@@ -889,8 +889,10 @@ measure_linker_cache() {
     bench_compiler_cache_measure "$_mlc_workload" "$_mlc_variant" link native \
         "$CACHE_RUNS" "$@" ||
         fail "compiler cache-miss link failed for $_mlc_workload/$_mlc_variant/$_mlc_linker"
-    verify_binary_parity "$_mlc_out" "$_mlc_kind" "$_mlc_exp_out" "$_mlc_exp_exit"         "$LOG_DIR/${_mlc_safe}.cache.parity" ||
-        fail "cache-miss link parity failed for $_mlc_workload/$_mlc_variant/$_mlc_linker"
+    if [ "${BENCH_COMPILER_CACHE_AVAILABLE:-0}" -eq 1 ]; then
+        verify_binary_parity "$_mlc_out" "$_mlc_kind" "$_mlc_exp_out" "$_mlc_exp_exit"         "$LOG_DIR/${_mlc_safe}.cache.parity" ||
+            fail "cache-miss link parity failed for $_mlc_workload/$_mlc_variant/$_mlc_linker"
+    fi
 }
 
 measure_linker_perf() {

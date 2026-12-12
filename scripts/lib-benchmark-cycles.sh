@@ -255,8 +255,8 @@ bench_cycles_init() {
         printf 'counter_groups\t%s\n' "$BENCH_CYCLES_GROUPS"
         printf 'scope\twhole process, user mode\n'
         printf 'runs\t%s\n' "$CYCLE_RUNS"
-        printf 'cpu_model\t%s\n' "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
-        awk '/^Cpus_allowed_list:/ {print "cpu_affinity\t" $2}' /proc/self/status
+        printf 'cpu_model\t%s\n' "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo 2>/dev/null | head -1)"
+        awk '/^Cpus_allowed_list:/ {print "cpu_affinity\t" $2}' /proc/self/status 2>/dev/null || true
         printf 'kernel\t%s\n' "$(uname -r)"
     } > "$WORKDIR/cycle-metadata.tsv"
     printf 'benchmark\tmode\timplementation\trun\tcycles\tinstructions\tbranches\tbranch_misses\tl1d_misses\tl1i_misses\n' \
@@ -543,6 +543,45 @@ bench_compiler_cache_find_time() {
     return 1
 }
 
+# bench_compiler_cache_launch RSS STAT GROUP CMD...
+#   Run CMD beneath the outer wall-clock/RSS wrapper and the inner perf stat.
+#   LC_ALL=C keeps perf and time output locale-independent; the optional CPU
+#   pin wraps perf so the compiler and its workers inherit the affinity.
+bench_compiler_cache_launch() {
+    _bccl_rss=$1
+    _bccl_stat=$2
+    _bccl_group=$3
+    shift 3
+    if [ -n "$BENCH_COMPILER_CACHE_PIN_CPU" ] && command -v taskset >/dev/null 2>&1; then
+        set -- taskset -c "$BENCH_COMPILER_CACHE_PIN_CPU" env LC_ALL=C \
+            "$BENCH_COMPILER_CACHE_PERF" stat --no-big-num -x ';' \
+            -o "$_bccl_stat" -e "$_bccl_group" -- "$@"
+    else
+        set -- env LC_ALL=C "$BENCH_COMPILER_CACHE_PERF" stat --no-big-num -x ';' \
+            -o "$_bccl_stat" -e "$_bccl_group" -- "$@"
+    fi
+    if [ "$BENCH_COMPILER_CACHE_RSS_METHOD" = gnu-time ]; then
+        LC_ALL=C "$BENCH_COMPILER_CACHE_TIME_BIN" -v -o "$_bccl_rss" "$@"
+    else
+        python3 - "$_bccl_rss" "$@" <<'PY'
+import os, sys
+rss_file = sys.argv[1]
+argv = sys.argv[2:]
+pid = os.fork()
+if pid == 0:
+    os.execvp(argv[0], argv)
+_, status, usage = os.wait4(pid, 0)
+with open(rss_file, "w") as stream:
+    stream.write("%d\n" % usage.ru_maxrss)
+if os.WIFEXITED(status):
+    sys.exit(os.WEXITSTATUS(status))
+if os.WIFSIGNALED(status):
+    os.kill(os.getpid(), os.WTERMSIG(status))
+sys.exit(1)
+PY
+    fi
+}
+
 # bench_compiler_cache_exec STAT STDOUT STDERR RSS GROUP CMD...
 #   Run CMD... beneath the outer wall-clock/RSS wrapper and the inner perf stat.
 #   Sets BENCH_COMPILER_CACHE_LAST_MS.
@@ -556,62 +595,8 @@ bench_compiler_cache_exec() {
     : > "$_bcce_rss"
     _bcce_start=$(bench_compiler_cache_now_ms)
     _bcce_status=0
-    if [ "$BENCH_COMPILER_CACHE_RSS_METHOD" = gnu-time ]; then
-        if [ -n "$BENCH_COMPILER_CACHE_PIN_CPU" ] && command -v taskset >/dev/null 2>&1; then
-            "$BENCH_COMPILER_CACHE_TIME_BIN" -v -o "$_bcce_rss" \
-                taskset -c "$BENCH_COMPILER_CACHE_PIN_CPU" \
-                "$BENCH_COMPILER_CACHE_PERF" stat --no-big-num -x ';' \
-                -o "$_bcce_stat" -e "$_bcce_group" -- "$@" \
-                >"$_bcce_stdout" 2>"$_bcce_stderr" || _bcce_status=$?
-        else
-            "$BENCH_COMPILER_CACHE_TIME_BIN" -v -o "$_bcce_rss" \
-                "$BENCH_COMPILER_CACHE_PERF" stat --no-big-num -x ';' \
-                -o "$_bcce_stat" -e "$_bcce_group" -- "$@" \
-                >"$_bcce_stdout" 2>"$_bcce_stderr" || _bcce_status=$?
-        fi
-    else
-        if [ -n "$BENCH_COMPILER_CACHE_PIN_CPU" ] && command -v taskset >/dev/null 2>&1; then
-            python3 - "$_bcce_rss" taskset -c "$BENCH_COMPILER_CACHE_PIN_CPU" \
-                "$BENCH_COMPILER_CACHE_PERF" stat --no-big-num -x ';' \
-                -o "$_bcce_stat" -e "$_bcce_group" -- "$@" \
-                >"$_bcce_stdout" 2>"$_bcce_stderr" <<'PY' || _bcce_status=$?
-import os, sys
-rss_file = sys.argv[1]
-argv = sys.argv[2:]
-pid = os.fork()
-if pid == 0:
-    os.execvp(argv[0], argv)
-_, status, usage = os.wait4(pid, 0)
-with open(rss_file, "w") as stream:
-    stream.write("%d\n" % usage.ru_maxrss)
-if os.WIFEXITED(status):
-    sys.exit(os.WEXITSTATUS(status))
-if os.WIFSIGNALED(status):
-    os.kill(os.getpid(), os.WTERMSIG(status))
-sys.exit(1)
-PY
-        else
-            python3 - "$_bcce_rss" \
-                "$BENCH_COMPILER_CACHE_PERF" stat --no-big-num -x ';' \
-                -o "$_bcce_stat" -e "$_bcce_group" -- "$@" \
-                >"$_bcce_stdout" 2>"$_bcce_stderr" <<'PY' || _bcce_status=$?
-import os, sys
-rss_file = sys.argv[1]
-argv = sys.argv[2:]
-pid = os.fork()
-if pid == 0:
-    os.execvp(argv[0], argv)
-_, status, usage = os.wait4(pid, 0)
-with open(rss_file, "w") as stream:
-    stream.write("%d\n" % usage.ru_maxrss)
-if os.WIFEXITED(status):
-    sys.exit(os.WEXITSTATUS(status))
-if os.WIFSIGNALED(status):
-    os.kill(os.getpid(), os.WTERMSIG(status))
-sys.exit(1)
-PY
-        fi
-    fi
+    bench_compiler_cache_launch "$_bcce_rss" "$_bcce_stat" "$_bcce_group" "$@" \
+        >"$_bcce_stdout" 2>"$_bcce_stderr" || _bcce_status=$?
     _bcce_end=$(bench_compiler_cache_now_ms)
     BENCH_COMPILER_CACHE_LAST_MS=$((_bcce_end - _bcce_start))
     return "$_bcce_status"
@@ -717,8 +702,9 @@ bench_compiler_cache_init() {
     if [ -n "$_bcci_compiler" ] && [ -x "$_bcci_compiler" ]; then
         _bcci_compiler_version=$("$_bcci_compiler" --version 2>&1 | sed -n '1p' || true)
     fi
-    _bcci_cpu_model=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | sed -n '1p')
-    _bcci_cpus_allowed=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
+    _bcci_cpu_model=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo 2>/dev/null | sed -n '1p')
+    _bcci_cpus_allowed=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status 2>/dev/null) ||
+        _bcci_cpus_allowed=
     _bcci_affinity=$(taskset -pc $$ 2>/dev/null || printf 'unknown')
     {
         printf 'key\tvalue\n'
@@ -847,14 +833,11 @@ bench_compiler_cache_measure() {
         if [ "$_bccm_failed" -eq 0 ]; then
             _bccm_old_ifs=$IFS
             IFS=$(printf '\t')
-            set -- $_bccm_counts
+            read -r _bccm_cache_misses _bccm_cache_refs _bccm_l1d _bccm_l1i \
+                _bccm_instructions _bccm_cycles <<EOF
+$_bccm_counts
+EOF
             IFS=$_bccm_old_ifs
-            _bccm_cache_misses=$1
-            _bccm_cache_refs=$2
-            _bccm_l1d=$3
-            _bccm_l1i=$4
-            _bccm_instructions=$5
-            _bccm_cycles=$6
             if [ "$BENCH_COMPILER_CACHE_LLC_LOADS" = supported ]; then
                 _bccm_stat="$_bccm_log.r$_bccm_run.llc-loads.stat"
                 _bccm_out="$_bccm_log.r$_bccm_run.llc-loads.stdout"
@@ -1011,8 +994,8 @@ bench_compiler_cache_compare() {
                 else if ($i == "median_cache_misses_u") col[file_index, "cache"] = i
                 else if ($i == "status") col[file_index, "status"] = i
             }
-            if (file_index == 1 && (!col[1, "workload"] || !col[1, "cache"] || !col[1, "status"]))
-                fail(ARGV[1] ": missing workload/median_cache_misses_u/status header")
+            if (!col[file_index, "workload"] || !col[file_index, "cache"] || !col[file_index, "status"])
+                fail(ARGV[file_index] ": missing workload/median_cache_misses_u/status header")
             next
         }
         {
@@ -1041,8 +1024,10 @@ bench_compiler_cache_compare() {
                 ratio = "n/a"; target = "no"; regression = "no"; status = "ok"
                 if (bs == "") status = "missing-base"
                 else if (bs == "unavailable" || b !~ /^[0-9]+$/) status = "unavailable-base"
+                else if (bs != "ok") status = "not-ok-base"
                 else if (cs == "") status = "missing-candidate"
                 else if (cs == "unavailable" || c !~ /^[0-9]+$/) status = "unavailable-candidate"
+                else if (cs != "ok") status = "not-ok-candidate"
                 else if (b + 0 <= 0) status = "zero-baseline"
                 else {
                     r = (c + 0.0) / (b + 0.0)
@@ -1113,7 +1098,15 @@ if [ "${1:-}" = --version ]; then
     printf 'fake perf 1\n'
     exit 0
 fi
-max=${0##*-}
+name=${0##*/}
+llc=0
+case "$name" in
+    *-llc)
+        llc=1
+        name=${name%-llc}
+        ;;
+esac
+max=${name##*-}
 out=
 events=
 while [ "$#" -gt 0 ]; do
@@ -1126,8 +1119,10 @@ while [ "$#" -gt 0 ]; do
 done
 case "$events" in
     LLC-loads:u | LLC-load-misses:u)
-        printf '# not supported\n' > "$out"
-        exit 1
+        if [ "$llc" -eq 0 ]; then
+            printf '# not supported\n' > "$out"
+            exit 1
+        fi
         ;;
 esac
 status=0
@@ -1158,6 +1153,8 @@ if [ "$count" -gt "$max" ]; then pct=82.00; fi
             L1-icache-load-misses:u) val=10 ;;
             instructions:u) val=2500 ;;
             cycles:u) val=1000 ;;
+            LLC-loads:u) val=40 ;;
+            LLC-load-misses:u) val=8 ;;
             *) val=1 ;;
         esac
         printf '%s;;%s;13150;%s;;\n' "$val" "$ev" "$pct"
@@ -1167,7 +1164,9 @@ exit "$status"
 EOF2
     cp "$_bccst_dir/fake-compiler-perf-template" "$_bccst_dir/fake-compiler-perf-6"
     cp "$_bccst_dir/fake-compiler-perf-template" "$_bccst_dir/fake-compiler-perf-3"
-    chmod +x "$_bccst_dir/fake-compiler-perf-6" "$_bccst_dir/fake-compiler-perf-3"
+    cp "$_bccst_dir/fake-compiler-perf-template" "$_bccst_dir/fake-compiler-perf-3-llc"
+    chmod +x "$_bccst_dir/fake-compiler-perf-6" "$_bccst_dir/fake-compiler-perf-3" \
+        "$_bccst_dir/fake-compiler-perf-3-llc"
     printf '#!/bin/sh\nprintf "ok\\n"\n' > "$_bccst_dir/fake-compiler-bin"
     chmod +x "$_bccst_dir/fake-compiler-bin"
 
@@ -1181,21 +1180,42 @@ EOF2
         fail "unsupported LLC-loads was not preserved"
     [ "$(awk -F '\t' '$1 == "llc_load_misses_u" {print $2}' "$_bccst_dir/available/compiler-cache-metadata.tsv")" = unsupported ] ||
         fail "unsupported LLC-load-misses was not preserved"
-    bench_compiler_cache_measure cache-demo build 1 stdlib 1 "$_bccst_dir/fake-compiler-bin" ||
+    bench_compiler_cache_measure cache-demo build 1 stdlib 2 "$_bccst_dir/fake-compiler-bin" ||
         fail "compiler-cache measure failed with fake perf"
     awk -F '\t' '
-        NR > 1 && $6 == "ok" && $7 == 100 && $8 == 500 && $9 == 30 && $10 == 10 &&
+        NR > 1 && $5 == NR - 1 && $6 == "ok" && $7 == 100 && $8 == 500 && $9 == 30 && $10 == 10 &&
             $11 == 2500 && $12 == 1000 && $13 == "n/a" && $14 == "n/a" &&
-            $15 == "100.00" && $16 == "40.000000" && $17 ~ /^[0-9.]+$/ && $18 ~ /^[0-9]+$/ { ok = 1 }
-        END { exit ok ? 0 : 1 }
+            $15 == "100.00" && $16 == "40.000000" && $17 ~ /^[0-9.]+$/ && $18 ~ /^[0-9]+$/ { ok++ }
+        END { exit (NR == 3 && ok == 2) ? 0 : 1 }
     ' "$_bccst_dir/available/compiler-cache-runs.tsv" ||
-        fail "compiler-cache run row is missing counts, n/a LLC, coverage or mpki"
+        fail "compiler-cache two-run rows are missing counts, n/a LLC, coverage or mpki"
     awk -F '\t' '
-        NR > 1 && $1 == "cache-demo" && $6 == 100 && $24 == "n/a" && $27 == "n/a" &&
+        NR > 1 && $1 == "cache-demo" && $5 == 2 && $6 == 100 && $24 == "n/a" && $27 == "n/a" &&
             $30 == "40.000000" && $34 == "100.00" && $35 == "ok" { ok = 1 }
         END { exit ok ? 0 : 1 }
     ' "$_bccst_dir/available/compiler-cache-summary.tsv" ||
-        fail "compiler-cache summary row is missing median/n-a/status fields"
+        fail "compiler-cache two-run summary row is missing median/n-a/status fields"
+
+    BENCH_COMPILER_CACHE_PERF_OVERRIDE="$_bccst_dir/fake-compiler-perf-3-llc"
+    bench_compiler_cache_init "$_bccst_dir/available-llc" "$_bccst_dir/fake-compiler-bin" ||
+        fail "compiler-cache init failed with an LLC-capable fake perf"
+    [ "$BENCH_COMPILER_CACHE_LLC_LOADS" = supported ] ||
+        fail "LLC-loads support was not detected"
+    [ "$BENCH_COMPILER_CACHE_LLC_MISSES" = supported ] ||
+        fail "LLC-load-misses support was not detected"
+    bench_compiler_cache_measure cache-llc build 1 stdlib 2 "$_bccst_dir/fake-compiler-bin" ||
+        fail "compiler-cache measure failed on an LLC-capable host"
+    awk -F '\t' '
+        NR > 1 && $5 == NR - 1 && $6 == "ok" && $13 == 40 && $14 == 8 { ok++ }
+        END { exit (NR == 3 && ok == 2) ? 0 : 1 }
+    ' "$_bccst_dir/available-llc/compiler-cache-runs.tsv" ||
+        fail "LLC-capable compiler-cache runs did not record LLC loads/misses"
+    awk -F '\t' '
+        NR > 1 && $1 == "cache-llc" && $5 == 2 && $24 == 40 && $25 == 40 && $26 == 40 &&
+            $27 == 8 && $28 == 8 && $29 == 8 && $35 == "ok" { ok = 1 }
+        END { exit ok ? 0 : 1 }
+    ' "$_bccst_dir/available-llc/compiler-cache-summary.tsv" ||
+        fail "LLC-capable compiler-cache summary did not record LLC medians"
 
     BENCH_COMPILER_CACHE_PERF_OVERRIDE="$_bccst_dir/fake-compiler-perf-6"
     bench_compiler_cache_init "$_bccst_dir/available6" "$_bccst_dir/fake-compiler-bin" ||
@@ -1229,12 +1249,16 @@ EOF2
     printf 'w3\tdefault\t1\tstdlib\tn/a\tunavailable\n' >> "$_bccst_base"
     printf 'w5\tdefault\t1\tstdlib\t50\tok\n' >> "$_bccst_base"
     printf 'w6\tdefault\t1\tstdlib\t0\tok\n' >> "$_bccst_base"
+    printf 'w7\tdefault\t1\tstdlib\t1000\tfailed\n' >> "$_bccst_base"
+    printf 'w8\tdefault\t1\tstdlib\t1000\tok\n' >> "$_bccst_base"
     printf 'workload\tmode\topt_level\tstdlib_route\tmedian_cache_misses_u\tstatus\n' > "$_bccst_cand"
     printf 'w1\tdefault\t1\tstdlib\t100\tok\n' >> "$_bccst_cand"
     printf 'w2\tdefault\t1\tstdlib\t2000\tok\n' >> "$_bccst_cand"
     printf 'w3\tdefault\t1\tstdlib\tn/a\tunavailable\n' >> "$_bccst_cand"
     printf 'w4\tdefault\t1\tstdlib\t10\tok\n' >> "$_bccst_cand"
     printf 'w6\tdefault\t1\tstdlib\t10\tok\n' >> "$_bccst_cand"
+    printf 'w7\tdefault\t1\tstdlib\t10\tok\n' >> "$_bccst_cand"
+    printf 'w8\tdefault\t1\tstdlib\t10\tfailed\n' >> "$_bccst_cand"
     bench_compiler_cache_compare "$_bccst_base" "$_bccst_cand" "$_bccst_dir/compare.tsv" ||
         fail "compiler-cache compare failed"
     awk -F '\t' '
@@ -1245,8 +1269,16 @@ EOF2
         $1 == "w4" && $10 == "missing-base" { w4 = 1 }
         $1 == "w5" && $10 == "missing-candidate" { w5 = 1 }
         $1 == "w6" && $10 == "zero-baseline" { w6 = 1 }
-        END { exit (hdr && w1 && w2 && w3 && w4 && w5 && w6) ? 0 : 1 }
+        $1 == "w7" && $7 == "n/a" && $8 == "no" && $9 == "no" && $10 == "not-ok-base" { w7 = 1 }
+        $1 == "w8" && $7 == "n/a" && $8 == "no" && $9 == "no" && $10 == "not-ok-candidate" { w8 = 1 }
+        END { exit (hdr && w1 && w2 && w3 && w4 && w5 && w6 && w7 && w8) ? 0 : 1 }
     ' "$_bccst_dir/compare.tsv" || fail "compiler-cache compare rows mismatch"
+    printf 'workload\tmode\topt_level\tstdlib_route\tcache_misses_u\tstate\n' \
+        > "$_bccst_dir/bad-candidate-summary.tsv"
+    if bench_compiler_cache_compare "$_bccst_base" "$_bccst_dir/bad-candidate-summary.tsv" \
+        "$_bccst_dir/compare-bad.tsv" 2>/dev/null; then
+        fail "compiler-cache compare accepted a candidate summary without a status header"
+    fi
 
     _bccst_check="$_bccst_root/scripts/check-compiler-cache-coverage.sh"
     [ -f "$_bccst_check" ] || fail "missing compiler-cache coverage checker: $_bccst_check"

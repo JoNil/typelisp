@@ -292,7 +292,7 @@ fi
 GATE_FAIL_PREFIX='[ir-count] '
 . "$ROOT/scripts/lib-gate.sh"
 . "$ROOT/scripts/lib-benchmark.sh"
-if [ "$CYCLES" -eq 1 ] || [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then
+if [ "$CYCLES" -eq 1 ] || [ "$COMPILER_CACHE_MISSES" -eq 1 ] || [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
     . "$ROOT/scripts/lib-benchmark-cycles.sh"
 fi
 
@@ -1050,7 +1050,6 @@ fi
 if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
     REALISTIC_KERNEL_CASES=$(benchmark_ci_case_csv "$ROOT" realistic-kernel) || exit 1
     if [ "$CYCLES" -eq 1 ]; then
-        . "$ROOT/scripts/lib-benchmark-cycles.sh"
         bench_cycles_init
     fi
     c_provenance_init

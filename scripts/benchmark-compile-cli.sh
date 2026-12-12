@@ -55,7 +55,7 @@ while [ "$#" -gt 0 ]; do
             exit 2
             ;;
         *)
-            [ -z "$SEED" ] || usage >&2
+            [ -z "$SEED" ] || { usage >&2; exit 2; }
             SEED=$1
             shift
             ;;
@@ -67,6 +67,12 @@ case "$CACHE_RUNS" in
         exit 2
         ;;
 esac
+
+GATE_FAIL_PREFIX='[compile-bench] '
+. "$ROOT/scripts/lib-gate.sh"
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    . "$ROOT/scripts/lib-benchmark-cycles.sh"
+fi
 
 if [ -z "$SEED" ] && [ -n "${TYPELISP_BIN:-}" ]; then
     SEED=$TYPELISP_BIN
@@ -131,13 +137,6 @@ printf 'build_opt_level\tworkload_opt_level\tphase\telapsed_ms\tname\n' > "$PROF
 printf 'build_opt_level\tworkload_opt_level\tboundary\towner\tlifetime\tcumulative_alloc_bytes\tretained_live_bytes\tpeak_delta_bytes\n' > "$PROFILE_LIFETIME_TSV"
 printf 'build_opt_level\tworkload_opt_level\tcompile_ms\tprofile_total_ms\tprofile_peak_live_delta_bytes\n' > "$SUMMARY_TSV"
 printf 'stage_label\tstart_epoch_ms\tend_epoch_ms\tcompiler\tcompiler_sha256\texit_code\tstdout\tstderr\targv\n' > "$COMMANDS_TSV"
-
-GATE_FAIL_PREFIX='[compile-bench] '
-. "$ROOT/scripts/lib-gate.sh"
-
-if [ "$CACHE_MISSES" -eq 1 ]; then
-    . "$ROOT/scripts/lib-benchmark-cycles.sh"
-fi
 
 cache_measure_compile() {
     _cmc_label=$1
