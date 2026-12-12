@@ -5092,27 +5092,44 @@
         (match spans
           [(Spans entries _ _ spmd) (Spans entries local count spmd)]))]))
 
-;; `function`'s indexed instruction locations, in program order. An index
-;; without per-function links has no instruction locations at all.
-(define (compiler-backend-function-instr-spans
+;; Whether `index` carries per-function instruction span links. `(None)` only
+;; occurs when the indexed table had zero instruction entries.
+(define (compiler-backend-instr-span-index-linked?
+  [index : (& index CompilerBackendSourceSpanIndex)]) : bool
+  (match index.instructions
+    [(None) false]
+    [(Links _ _) true]))
+
+;; First slot in `index.instructions` for `function`, or `-1` if absent.
+(define (compiler-backend-function-instr-span-head
+  [index : (& index CompilerBackendSourceSpanIndex)]
+  [function : i64]) : i64
+  (match index.instructions
+    [(None) -1]
+    [(Links heads _)
+      (match (backend_i64_i64_map.get (& heads) function)
+        [(LookupFound found) found]
+        [(LookupMissing) -1])]))
+
+;; Collect `function`'s indexed instruction locations starting from `head`
+;; (as returned by `compiler-backend-function-instr-span-head`), in program
+;; order.
+(define (compiler-backend-function-instr-spans-from-head
   [spans : (& spans compiler_ir_types.CompilerSourceSpans)]
   [index : (& index CompilerBackendSourceSpanIndex)]
-  [function : i64]) : compiler_ir_types.CompilerSourceSpansInstrEntryList
+  [head : i64]) : compiler_ir_types.CompilerSourceSpansInstrEntryList
   (match spans
     [(Spans _ instr-entries _ _)
       (match index.instructions
         [(None)
           (compiler_ir_types.compiler-source-spans-instr-entry-list-empty
             instr-entries.debug?)]
-        [(Links heads next)
+        [(Links _ next)
           (let
             [local : compiler_ir_types.CompilerSourceSpansInstrEntryList
               (compiler_ir_types.compiler-source-spans-instr-entry-list-empty
                 instr-entries.debug?)]
-            [slot : i64
-              (match (backend_i64_i64_map.get (& heads) function)
-                [(LookupFound found) found]
-                [(LookupMissing) -1])]
+            [slot : i64 head]
             (while (>= slot 0)
               (set!
                 local
@@ -5122,6 +5139,17 @@
               (set! slot (array-ref next slot)))
             (compiler_ir_types.compiler-source-spans-instr-entry-list-index
               local))])]))
+
+;; `function`'s indexed instruction locations, in program order. An index
+;; without per-function links has no instruction locations at all.
+(define (compiler-backend-function-instr-spans
+  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]
+  [index : (& index CompilerBackendSourceSpanIndex)]
+  [function : i64]) : compiler_ir_types.CompilerSourceSpansInstrEntryList
+  (compiler-backend-function-instr-spans-from-head
+    spans
+    index
+    (compiler-backend-function-instr-span-head index function)))
 
 ;; `name`'s source location through the index: the entry the backward
 ;; `compiler-source-spans-lookup-location` scan finds, without the scan.

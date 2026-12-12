@@ -4296,9 +4296,10 @@
 (define (abort-site-val
   [spans : (& ir.CompilerSourceSpans)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
+  [linked? : bool]
   [fname : i64]
   [ins : (& ir.CompilerIrInstr)]) : i64
-  (match (if (> ispans.len 0)
+  (match (if linked?
     (ir.compiler-source-spans-instr-entries-lookup-location
       ispans
       (ir.compiler-ir-symbol-typed-id fname)
@@ -4319,7 +4320,10 @@
 
 (define (abort-sites!
   [spans : (& ir.CompilerSourceSpans)]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
+  [ispans-ready? : bool]
+  [ispan-head : i64]
   [fname : i64]
   [seq : (& ir.CompilerIrBlockSeq)]
   [scan : (&mut ScanInfo)]
@@ -4327,48 +4331,71 @@
   [win? : bool]) : lmap.Map
   (let
     [m : lmap.Map (lmap.with-capacity 4)]
-    [located? (> (ir.compiler-source-spans-instr-count spans) 0)]
-    (unless (or win? located?) (return m))
-    (for [bi (it.range 0 seq.len)]
-      (let
-        [instrs (blk-instrs seq bi)]
-        (for [ii (it.range 0 instrs.len)]
-          (let
-            [ins (& (array-ref instrs.slots ii))]
-            [key (abort-site-key ins)]
-            (when (< key 0) (continue))
-            ;; Include plain calls (-1) for Win64 frame planning. Proven shifts
-            ;; and strength-reduced divides do not emit a guard.
-            (when
-              win?
-              (match ins
-                [(BinOp d op _ (Var v) _)
-                  (when
-                    (and
-                      (ir.compiler-ir-binop-shift? op)
-                      (shift-proven? sb v (ty-w (array-ref scan.var-tys d))))
-                    (continue))]
-                [(BinOp d _ _ (I64 n) _)
-                  (let
-                    [t (array-ref scan.var-tys d)]
-                    [v (norm-imm n t)]
-                    ;; Of the high-bit unsigned divisors only 2^63 takes
-                    ;; the shift path before emit-const-divmod!'s fallback.
-                    (when
-                      (or
-                        (> v 0)
-                        (= v (shl 1 63))
-                        (and (= (ty-s t) 1) (< v -1)))
-                      (continue)))]
-                [_ unit]))
+    [linked? : bool (bs.compiler-backend-instr-span-index-linked? span-index)]
+    [has-spans? : bool
+      (if linked?
+        (>= ispan-head 0)
+        (> (ir.compiler-source-spans-instr-count spans) 0))]
+    (unless (or win? has-spans?) (return m))
+    (let
+      [lazy-ispans : ir.CompilerSourceSpansInstrEntryList
+        (ir.compiler-source-spans-instr-entry-list-empty false)]
+      [loaded? : bool ispans-ready?]
+      (for [bi (it.range 0 seq.len)]
+        (let
+          [instrs (blk-instrs seq bi)]
+          (for [ii (it.range 0 instrs.len)]
             (let
-              [v (abort-site-val spans ispans fname ins)]
-              ;; The located lookup reserves its own home area. A plain
-              ;; symbol can bind outside this object, so honor Platform.
+              [ins (& (array-ref instrs.slots ii))]
+              [key (abort-site-key ins)]
+              (when (< key 0) (continue))
+              ;; Include plain calls (-1) for Win64 frame planning. Proven shifts
+              ;; and strength-reduced divides do not emit a guard.
               (when
-                (and win? (< v 0) (< scan.max-out-bytes 32))
-                (set! scan.max-out-bytes 32))
-              (when (or win? (>= v 0)) (lmap.insert-ref! (&mut m) key v)))))))
+                win?
+                (match ins
+                  [(BinOp d op _ (Var v) _)
+                    (when
+                      (and
+                        (ir.compiler-ir-binop-shift? op)
+                        (shift-proven? sb v (ty-w (array-ref scan.var-tys d))))
+                      (continue))]
+                  [(BinOp d _ _ (I64 n) _)
+                    (let
+                      [t (array-ref scan.var-tys d)]
+                      [v (norm-imm n t)]
+                      ;; Of the high-bit unsigned divisors only 2^63 takes
+                      ;; the shift path before emit-const-divmod!'s fallback.
+                      (when
+                        (or
+                          (> v 0)
+                          (= v (shl 1 63))
+                          (and (= (ty-s t) 1) (< v -1)))
+                        (continue)))]
+                  [_ unit]))
+              (let
+                [v : i64
+                  (if (not has-spans?)
+                    -1
+                    (begin
+                      (when
+                        (and linked? (not loaded?))
+                        (set!
+                          lazy-ispans
+                          (bs.compiler-backend-function-instr-spans-from-head
+                            spans
+                            span-index
+                            ispan-head))
+                        (set! loaded? true))
+                      (if ispans-ready?
+                        (abort-site-val spans ispans linked? fname ins)
+                        (abort-site-val spans (& lazy-ispans) linked? fname ins))))]
+                ;; The located lookup reserves its own home area. A plain
+                ;; symbol can bind outside this object, so honor Platform.
+                (when
+                  (and win? (< v 0) (< scan.max-out-bytes 32))
+                  (set! scan.max-out-bytes 32))
+                (when (or win? (>= v 0)) (lmap.insert-ref! (&mut m) key v))))))))
     m))
 
 ;; Cold abort stub tail: a located site calls the object's
@@ -7419,12 +7446,14 @@
                     (ir.compiler-ir-symbol-typed-id fname))
                   (ir.CompilerMaybeSourceLocation.No))]
               [floc : i64 (dbg-loc span-index (& fsrc))]
+              [ispan-head : i64
+                (bs.compiler-backend-function-instr-span-head span-index fname)]
               [ispans : ir.CompilerSourceSpansInstrEntryList
                 (if dbg?
-                  (bs.compiler-backend-function-instr-spans
+                  (bs.compiler-backend-function-instr-spans-from-head
                     spans
                     span-index
-                    fname)
+                    ispan-head)
                   (ir.compiler-source-spans-instr-entry-list-empty false))]
               [drec : mir_dbg.MirDebugFn
                 (dbg-record st pi fname (& fsrc) (and dbg? fp))]
@@ -7432,7 +7461,10 @@
               [sites
                 (abort-sites!
                   spans
+                  span-index
                   (& ispans)
+                  dbg?
+                  ispan-head
                   fname
                   seq
                   (&mut scan)

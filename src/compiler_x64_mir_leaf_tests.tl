@@ -4545,3 +4545,199 @@ entry:
                 8
                 40)
               "only the plain external call also needs caller home space")))))))
+
+(define (linux-abort-span-index-unit
+  [spans : (& ir.CompilerSourceSpans)]
+  [index-spans : ir.CompilerSourceSpans]
+  [debug? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [target (be_state.CompilerBackendTarget.Linux)]
+    [prog
+      (irt.program
+        "function @probe(x=%0:u64, n=%1:u64) -> u64 vars 5 {
+entry:
+  bounds_check %0, %1 message \"ok\"
+  %3 = div %0, %1 : u64
+  %4 = shl %3, %1 : u64
+  return %4
+}")]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [scratch (arena.make)]
+    [sink (mir_obj.mir-data-sink-attach! st target)]
+    (be_state.compiler-backend-state-set-opt-level! st 1)
+    (be_state.compiler-backend-state-set-debug-info! st debug?)
+    (be_state.compiler-backend-state-set-emission-target-policy!
+      st
+      (be_state.compiler-backend-target-policy-new target))
+    (match (ir.compiler-ir-clone-program-shell
+      (ast.ast-node-pool-reader-context-current)
+      (& prog))
+      [(Program _ fns exts _)
+        (let
+          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [plan
+            (match (data.compiler-backend-runtime-plan-with-backend-state
+              st
+              prog)
+              [(Ok p) p]
+              [(Err _) (io.panic "abort span index plan")])]
+          [pi
+            (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+              st
+              bases
+              fns
+              exts
+              (profile_state.compiler-profile-state-new))]
+          [idx
+            (be_state.compiler-backend-source-span-index-build-with-backend-state
+              st
+              index-spans)]
+          (match (mir_leaf.mir-try-emit-leaf-function!
+            bases
+            target
+            plan
+            pi
+            (& func)
+            (arena.raw-handle scratch)
+            0
+            -1
+            spans
+            (& idx))
+            [(Some _) unit]
+            [(None) (io.panic "Linux abort span-index probe missed MIR")]))])
+    (arena.destroy-safe! scratch)
+    (mir_obj.mir-data-sink-finish
+      sink
+      (text_buf.append
+        (text_buf.empty)
+        (scalar.compiler-backend-abort-table-trailer
+          target
+          false
+          0
+          (mir_obj.mir-data-sink-abort-kinds sink.address)
+          false
+          false)))))
+
+(define (assert-abort-rows-eq
+  [actual : (& mir_obj.MirObjectUnit)]
+  [expected : (& mir_obj.MirObjectUnit)]
+  [label : (& str)]) : unit
+  (test.assert-i64-eq
+    actual.fn-rows.len
+    expected.fn-rows.len
+    (string.copy label))
+  (for [i (iterator.range 0 actual.fn-rows.len)]
+    (let
+      [a (& (array-ref actual.fn-rows.slots i))]
+      [e (& (array-ref expected.fn-rows.slots i))]
+      (test.assert-i64-eq a.kind e.kind (string.copy label))
+      (test.assert-i64-eq a.loc e.loc (string.copy label))
+      (test.assert-owned-string-eq
+        (string.copy (& a.text))
+        (string.copy (& e.text))
+        (string.copy label)))))
+
+(test
+  mir-abort-sites-span-index
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [probe-sym
+      (ir.compiler-ir-symbol-typed-id (ir.compiler-ir-test-symbol "probe"))]
+    [other-sym
+      (ir.compiler-ir-symbol-typed-id (ir.compiler-ir-test-symbol "other"))]
+    [bounds-ins (irt.instr "bounds_check %0, %1 message \"ok\"")]
+    [div-ins (irt.instr "%3 = div %0, %1 : u64")]
+    [path-id (ci.intern "probe.tl")]
+    [other-spans
+      (ir.compiler-source-spans-insert-instr-located
+        (ir.compiler-source-spans-empty)
+        other-sym
+        (& div-ins)
+        path-id
+        (ast.ast-source-span 5 2 5 9))]
+    ;; 1. Absent function with linked index: 0 rows in non-debug and debug.
+    [absent-nd
+      (linux-abort-span-index-unit
+        (& other-spans)
+        (ir.compiler-source-spans-escape (& other-spans))
+        false)]
+    [absent-dbg
+      (linux-abort-span-index-unit
+        (& other-spans)
+        (ir.compiler-source-spans-escape (& other-spans))
+        true)]
+    (test.assert-i64-eq absent-nd.fn-rows.len 0 "absent non-debug has no rows")
+    (test.assert-i64-eq absent-dbg.fn-rows.len 0 "absent debug has no rows")
+    ;; 2. Present function with duplicate keys (newest wins) + unlocated shift:
+    ;; non-debug indexed, debug indexed, and unindexed (None) fallback all match.
+    (let
+      [present-spans
+        (ir.compiler-source-spans-insert-instr-located
+          (ir.compiler-source-spans-insert-instr-located
+            (ir.compiler-source-spans-insert-instr-located
+              (ir.compiler-source-spans-escape (& other-spans))
+              probe-sym
+              (& bounds-ins)
+              path-id
+              (ast.ast-source-span 20 5 20 12))
+            probe-sym
+            (& div-ins)
+            path-id
+            (ast.ast-source-span 10 1 10 8))
+          probe-sym
+          (& div-ins)
+          path-id
+          (ast.ast-source-span 42 7 42 15))]
+      [nd-indexed
+        (linux-abort-span-index-unit
+          (& present-spans)
+          (ir.compiler-source-spans-escape (& present-spans))
+          false)]
+      [dbg-indexed
+        (linux-abort-span-index-unit
+          (& present-spans)
+          (ir.compiler-source-spans-escape (& present-spans))
+          true)]
+      [nd-fallback
+        (linux-abort-span-index-unit
+          (& present-spans)
+          (ir.compiler-source-spans-empty)
+          false)]
+      ;; 3. Linked index without `probe` must never fall back to scanning `spans`.
+      [stale-linked
+        (linux-abort-span-index-unit
+          (& present-spans)
+          (ir.compiler-source-spans-escape (& other-spans))
+          false)]
+      (test.assert-i64-eq nd-indexed.fn-rows.len 2 "bounds + div located")
+      (test.assert-i64-eq
+        (array-ref nd-indexed.fn-rows.slots 0).kind
+        1
+        "bounds kind")
+      (test.assert-i64-eq
+        (array-ref nd-indexed.fn-rows.slots 0).loc
+        (scalar.compiler-backend-abort-row-location 20 5)
+        "bounds location")
+      (test.assert-i64-eq
+        (array-ref nd-indexed.fn-rows.slots 1).kind
+        2
+        "div kind")
+      (test.assert-i64-eq
+        (array-ref nd-indexed.fn-rows.slots 1).loc
+        (scalar.compiler-backend-abort-row-location 42 7)
+        "duplicate key newest-wins location")
+      (assert-abort-rows-eq
+        (& nd-indexed)
+        (& dbg-indexed)
+        "non-debug vs debug parity")
+      (assert-abort-rows-eq
+        (& nd-indexed)
+        (& nd-fallback)
+        "indexed vs (None) fallback parity")
+      (test.assert-i64-eq
+        stale-linked.fn-rows.len
+        0
+        "linked index absent key must not scan whole-program spans"))))
