@@ -19591,7 +19591,13 @@
             (Two ptr len 2 3))]
         [(ArrayData array)
           (TcIntrinsic
-            (tc-array-data-type ctx env (tc-context-expr-get ctx array))
+            (tc-array-data-type
+              ctx
+              env
+              array
+              (match (& sink)
+                [(TcSelectedSink.Query) false]
+                [_ (> tc-checked-expr-type-fact-recording-jobs 0)]))
             101
             (One array 0))]
         [(ProgramArgc) (TcIntrinsic (Ok (I64)) 122 (None))]
@@ -63908,6 +63914,33 @@
       false]
     [_ true]))
 
+;; Record the operand type of `__tl_array-data` when the semantic node is an
+;; expression kind skipped by `tc-checked-expr-type-fact-kind?` (such as `Var`
+;; or `Ann`), so lowering's `lower-array-data-targets-dyn-array?` can prove a
+;; `DynArray` operand while conflicting observations poison to `-1`.
+(define (tc-checked-expr-type-fact-record-array-data-operand!
+  [ctx : TcContext]
+  [array-id : i64]
+  [array-ty : (& ast.AstType)]) : unit
+  (let
+    [semantic : i64 (tc-context-semantic-id (& ctx) array-id)]
+    (when
+      (and
+        (>= semantic 0)
+        (not
+          (tc-checked-expr-type-fact-kind?
+            (& (tc-context-expr-get ctx semantic)))))
+      (tc-checked-expr-type-fact-store!
+        ctx
+        semantic
+        false
+        array-ty
+        -1
+        (not
+          (tc-checked-expr-type-fact-has-region?
+            (& (tc-resolve-type-ref ctx array-ty))
+            true))))))
+
 (define (tc-checked-expr-type-fact-record!
   [ctx : TcContext]
   [expr-id : i64]
@@ -96003,14 +96036,28 @@
 (define (tc-array-data-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [array : ast.AstExpr]) : ResultTcType
+  [array : i64]
+  [record-operand? : bool]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env "__tl_array-data"))]
-    [array-ty : ast.AstType (try (tc-expr ctx env array))]
-    (match (tc-type-strip-region (tc-resolve-type ctx array-ty))
+    [array-ty : ast.AstType
+      (try (tc-expr ctx env (tc-context-expr-get ctx array)))]
+    (match (tc-type-strip-region (tc-resolve-type-ref ctx (& array-ty)))
       [(Array elem-ty _)
+        (when
+          record-operand?
+          (tc-checked-expr-type-fact-record-array-data-operand!
+            ctx
+            array
+            (& array-ty)))
         (Ok (ast.ast-ty-mut-ptr (& (ast.ty-node-get elem-ty))))]
       [(DynArray elem-ty)
+        (when
+          record-operand?
+          (tc-checked-expr-type-fact-record-array-data-operand!
+            ctx
+            array
+            (& array-ty)))
         (Ok (ast.ast-ty-mut-ptr (& (ast.ty-node-get elem-ty))))]
       [_ (Err "typecheck: __tl_array-data requires an array")])))
 

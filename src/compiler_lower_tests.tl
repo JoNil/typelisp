@@ -3898,6 +3898,21 @@
           (ptr-cast (ptr-offset p 1) : (MutPtr Slot))
           (array-ref slots 0))))
     0))
+(define (use-slot [s : Slot] [dst : (MutPtr u8)]) : i64
+  (match s
+    [(Occupied a _ _)
+      (unsafe
+        (ptr-write! dst (cast a : u8)))
+      a]
+    [_ 0]))
+(define (dyn-array-data-keeps-raw-address-free) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 4)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (__tl_array-data out))]
+    (use-slot slot dst)))
 (define (fresh-slot [dst : (MutPtr Slot)]) : unit
   (unsafe
     (ptr-write! dst (Occupied 1 2 3))))
@@ -13283,6 +13298,18 @@
             "tl_memcpy")
           1)
         (= (lower-test-count functions "copy-fixed-array-data" (CopyBytes)) 0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "dyn-array-data-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "dyn-array-data-keeps-raw-address-free"
+            (CopyBytes))
+          0)
         (=
           (lower-test-function-call-count functions "fresh-slot" "tl_memcpy")
           0)
