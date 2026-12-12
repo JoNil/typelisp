@@ -113300,17 +113300,30 @@
 ;; does not.
 (define (opt-inline-instr-non-trap-call? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(Call _ callee _ _)
+    ;; Price the declared runtime target without changing the call's identity
+    ;; or effects. Only the total-switch trap uses a raw Unit call.
+    [(Call _ callee (Nil) (ast.AstType.Never))
       (let
-        [name : String (ir.compiler-ir-symbol-text callee)]
-        (not
-          (or
-            (string.eq (& name) "tl_oob_abort")
-            (string.eq (& name) "tl_div_abort")
-            (string.eq (& name) "tl_shift_abort"))))]
-    [(or (CallIndirect _) (CallIndirectC _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (SpmdCall _) (TailCall _ _ _)
-         (TailCallIndirect _ _ _) (Syscall _ _))
+        [link : i64
+          (if (< callee 0)
+            -1
+            (opt-effect-callee callee))]
+        (or
+          (< link 0)
+          (not
+            (cbi.compiler-builtin-id-any3?
+              link
+              cbi.compiler-builtin-id-tl-oob-abort
+              cbi.compiler-builtin-id-tl-div-abort
+              cbi.compiler-builtin-id-tl-shift-abort))))]
+    [(Call _ callee (Nil) (ast.AstType.Unit))
+      (or
+        (< callee 0)
+        (!= callee cbi.compiler-builtin-id-tl-oob-abort)
+        (!= (opt-effect-callee callee) callee))]
+    [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (TailCall _ _ _) (TailCallIndirect _ _ _) (Syscall _ _))
       true]
     [_ false]))
 
@@ -116032,14 +116045,7 @@
           [_ unit]))]
     [(Call _ cname args _)
       (+= acc.call-count 1)
-      (let
-        [name : String (ir.compiler-ir-symbol-text cname)]
-        (unless
-          (or
-            (string.eq (& name) "tl_oob_abort")
-            (string.eq (& name) "tl_div_abort")
-            (string.eq (& name) "tl_shift_abort"))
-          (+= acc.non-trap-calls 1)))
+      (when (opt-inline-instr-non-trap-call? instr) (+= acc.non-trap-calls 1))
       (when (= cname acc.func-name) (set! acc.self-recursive? true))
       (let
         [m : i64 (opt-inline-param-args-mask args acc.np)]
