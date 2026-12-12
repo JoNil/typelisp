@@ -223,6 +223,11 @@
   (active-key-id i64)
   ;; Stable source-facing macro display-name id -> defining source path.
   (definition-paths tc_i64_i64_map.Map)
+  ;; Per definition file, the direct module imports eligible for a free value.
+  (definition-import-heads tc_i64_i64_map.Map)
+  ;; Reuse the job's high-water storage across file resets and full rebuilds.
+  (definition-imports (__tl_dyn-array TcNameIdListNode))
+  (definition-import-count i64)
   ;; While an expansion's produced code is rewalked, the file that code was
   ;; written in (the macro's definition file, or the caller's file inside a
   ;; spliced caller operand); -1 outside such a walk. A macro call found there
@@ -876,6 +881,9 @@
         -1
         -1
         (tc_i64_i64_map.with-capacity 64)
+        (tc_i64_i64_map.with-capacity 0)
+        (__tl_make-array TcNameIdListNode 0)
+        0
         -1))
     (TcMacroCallSiteState
       (cast
@@ -3370,6 +3378,8 @@
     (set! data.expansion-path-id -1)
     (tc-cache-map-clear! (&mut data.seen-sites))
     (tc-cache-map-clear! (&mut data.definition-paths))
+    (tc-cache-map-clear! (&mut data.definition-import-heads))
+    (set! data.definition-import-count 0)
     (tc-macro-call-site-state-data-set! state data)))
 
 (define (tc-macro-call-site-text [id : i64]) : String
@@ -20353,19 +20363,19 @@
 ;; The symbol index of the function definition or extern the declared-name key
 ;; `key` denotes for `name`, or -1, once the key is known
 ;; (`tc-declared-name-key`, or a lookup of the same name that already resolved
-;; it). One value-map lookup, no name resolution.
+;; it). Keep the original module or hygiene identity when resolving an alias.
 (define (tc-declared-symbol-index [ctx : TcContext] [name : i64] [key : i64]) : i64
   (if (< key 0)
     -1
     (let
-      [moved : i64 (tc-move-value-symbol-handle-id ctx name)]
+      [direct : i64 (tc-selected-value-symbol-handle ctx name)]
       [handle : i64
-        (if (csym.compiler-symbols-handle-found? moved)
-          moved
-          (csym.compiler-symbols-lookup-value-id-or
-            (tc-context-symbols ctx)
-            key
-            (csym.compiler-symbols-missing-handle)))]
+        (cond
+          [(csym.compiler-symbols-handle-found? direct) direct]
+          [(!= key name) (tc-selected-value-symbol-handle ctx key)]
+          [(tc-stdlib-string-exported-helper-base-id? name)
+            (tc-stdlib-string-wrapper-handle (tc-context-symbols ctx) name)]
+          [else direct])]
       (if (and
         (csym.compiler-symbols-handle-found? handle)
         (or
@@ -20874,14 +20884,14 @@
       (set! index (+ index 1)))
     found))
 
-;; A nullary enum variant used as a value is a construction without operands.
 (define (tc-selected-symbol-kind? [ctx : TcContext] [name : i64] [kind : i64]) : bool
   (let
-    [handle : i64 (tc-move-value-symbol-handle-id ctx name)]
+    [handle : i64 (tc-selected-value-symbol-handle ctx name)]
     (and
       (csym.compiler-symbols-handle-found? handle)
       (= (csym.compiler-symbol-handle-kind handle) kind))))
 
+;; A nullary enum variant used as a value is a construction without operands.
 (define (tc-selected-publish-nullary-variant
   [ty : ast.AstType]
   [syntax : typed.TypedSyntax]
@@ -23793,7 +23803,7 @@
       (match expected
         [(ast.AstMaybeType.No) (ResultTcNameId.Ok name)]
         [(ast.AstMaybeType.Some want)
-          (if (tc-bare-variant-name-gate? ctx name)
+          (if (tc-expected-variant-name? ctx name want)
             (tc-expected-bare-variant-retarget! ctx env id name want)
             (ResultTcNameId.Ok name))])]))
 
@@ -23916,8 +23926,7 @@
     ResultTcUnit.Ok))
 
 ;; An unshadowed bare `stdlib.string` helper call (such as `string-length`,
-;; which `stdlib.runtime` also defines under the same bare alias key when the
-;; runtime prelude is loaded) must resolve to `stdlib.string`'s declaration.
+;; which `stdlib.runtime` also defines) must resolve to `stdlib.string`'s declaration.
 ;; Importing the module permits a bare helper call, but the function value
 ;; lives under its module key. Rewriting the head to that plain Var hygiene
 ;; global keeps direct-call resolution, global-effect tracking, and repeat
@@ -25453,10 +25462,9 @@
       (TcSelectedPlaceResult.Ok type TcSelectedPlace.Unrepresented sink)]
     [(ResultTcType.Err message) (TcSelectedPlaceResult.Err message sink)]))
 
-;; The symbol index of the module value `name` resolves to, or -1.
-;; The value symbol `name` names: the canonical lookup, then for a dotted name
-;; ordinary source lookup, which resolves a module value named with its own
-;; module's qualifier (`effects.deep.g`), as the global effect collector does.
+;; After lexical lookup, typing, global effects and lowering use the same
+;; declaration. A self-qualified value (effects.deep.g) can require ordinary
+;; dotted lookup even after the canonical module/alias lookup misses.
 (define (tc-selected-value-symbol-handle [ctx : TcContext] [name : i64]) : i64
   (let
     [direct : i64 (tc-move-value-symbol-handle-id ctx name)]
@@ -25487,24 +25495,9 @@
     -1
     (let
       [handle : i64 (tc-selected-value-symbol-handle ctx name)]
-      (if (not (csym.compiler-symbols-handle-found? handle))
-        -1
-        (let
-          [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-          [index : i64 (csym.compiler-symbol-handle-index handle)]
-          (cond
-            [(= kind (csym.compiler-symbol-kind-value-define)) index]
-            [(= kind (csym.compiler-symbol-kind-extern))
-              (let
-                [decls : (__tl_dyn-array ast.AstDecl)
-                  (csym.compiler-symbols-decls (tc-context-symbols ctx))]
-                (if (and (>= index 0) (< index (array-length decls)))
-                  (match (& (array-ref decls index))
-                    [(ast.AstDecl.Extern _ _ (ast.AstExternKind.Value) _ _)
-                      index]
-                    [_ -1])
-                  -1))]
-            [else -1]))))))
+      (if (tc-global-data-symbol? ctx handle)
+        (csym.compiler-symbol-handle-index handle)
+        -1))))
 
 ;; The place of module value `name` (`tc-selected-global-place`); a value
 ;; another module owns is noted so that a write to it is rejected
@@ -43354,7 +43347,9 @@
                   (tc-bind-id env name-id ty)))
               (tc-bind-id out id ty))))
         (set! pos (+ end 1))))
-    out))
+    ;; Transformer helpers are implicit declarations. Only parameters and
+    ;; lexical bindings above this layer shadow a builtin in the macro body.
+    (tc-env-with-cache-layer-over-explicit out)))
 
 (defstruct TcMacroHelperStateData
   (ready bool)
@@ -50042,6 +50037,22 @@
                   (+= j 1))
                 found)))))]))
 
+;; A combined program can include the wrappers through the runtime prelude
+;; or a transitive stdlib import. Only their owners may supply an otherwise
+;; unbound helper, including when a foreach looks up its body.
+(define (tc-stdlib-string-wrapper-handle
+  [symbols : (& csym.CompilerSymbols)]
+  [base-id : i64]) : i64
+  (csym.compiler-symbols-lookup-value-in-module-id-or
+    symbols
+    cbi.compiler-builtin-id-fix-stdlib_dot_string
+    base-id
+    (csym.compiler-symbols-lookup-value-in-module-id-or
+      symbols
+      cbi.compiler-builtin-id-runtime-module
+      base-id
+      (csym.compiler-symbols-missing-handle))))
+
 (define (tc-stdlib-string-helper-visible-or-wrapper-id?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -50053,25 +50064,45 @@
   (if (and
     source-match
     (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? source-id))
-    (or
-      (tc-context-is-stdlib-string? ctx)
-      (tc-context-imports-stdlib-string? ctx)
-      (match (tc-lookup-id env base-id)
-        [(Ok ty) (tc-stdlib-string-helper-wrapper-type? base ty)]
-        [(Err _) false])
-      (let
-        [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-        [handle : i64
-          (csym.compiler-symbols-lookup-value-id-or
-            symbols
-            base-id
-            (csym.compiler-symbols-missing-handle))]
-        (tc-stdlib-string-helper-declaration-wrapper? ctx symbols handle base))
-      (tc-stdlib-string-qualified-helper-id?
-        (tc-context-structural-session ctx)
-        lookup-id
-        base-id
-        base))
+    (let
+      [symbols (tc-context-symbols ctx)]
+      [handle : i64 (tc-selected-value-symbol-handle ctx lookup-id)]
+      ;; A module's own binding or an unqualified import takes precedence.
+      ;; An unrelated entry-module import cannot shadow the implicit helper.
+      (when
+        (not tc-builtin-classify-unshadowed?)
+        (when (tc-name-lexically-bound-id? env source-id) (return false))
+        (when
+          (csym.compiler-symbols-handle-found? handle)
+          (let
+            [owner : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                symbols
+                (csym.compiler-symbols-handle-decl-index handle)
+                -1)]
+            (unless
+              (or
+                (= owner cbi.compiler-builtin-id-runtime-module)
+                (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string))
+              (return false)))))
+      (or
+        (tc-context-is-stdlib-string? ctx)
+        (tc-context-imports-stdlib-string? ctx)
+        (and
+          (tc-source-value-bound-id? ctx env base-id)
+          (match (tc-lookup-id env base-id)
+            [(Ok ty) (tc-stdlib-string-helper-wrapper-type? base ty)]
+            [(Err _) false]))
+        (tc-stdlib-string-helper-declaration-wrapper?
+          ctx
+          symbols
+          (tc-stdlib-string-wrapper-handle symbols base-id)
+          base)
+        (tc-stdlib-string-qualified-helper-id?
+          (tc-context-structural-session ctx)
+          lookup-id
+          base-id
+          base)))
     (tc-stdlib-string-qualified-helper-id?
       (tc-context-structural-session ctx)
       lookup-id
@@ -65442,7 +65473,7 @@
                   (tc-context-expr-get ctx expr-id))
                 (match (& expr)
                   [(Var _)
-                    (if (tc-bare-variant-name-gate? ctx name)
+                    (if (tc-expected-variant-name? ctx name expected)
                       (let
                         [resolved
                           (try
@@ -67193,11 +67224,11 @@
 
 (define (tc-call-parameter-name-at
   [ctx : TcContext]
-  [func : ast.AstExpr]
+  [func : (& ast.AstExpr)]
   [index : i64]) : TcMaybeNameId
   (match (ast.ast-expr-unspan-with-segment-bases
     (tc-context-expr-segment-bases ctx)
-    (& func))
+    func)
     [(Lambda lambda-box)
       (match (ast.ast-lambda-box-shared-view lambda-box)
         [(Lambda params _ _) (tc-call-param-list-name-at (& params) index)])]
@@ -67206,7 +67237,7 @@
         [handle : i64
           (let
             [name-id : i64
-              (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) func)]
+              (tc-expr-var-name-id-ref (tc-context-expr-segment-bases ctx) func)]
             [module-id : i64 (tc-context-module-id ctx)]
             [symbols-ctx : TcContext ctx]
             (if (< name-id 0)
@@ -67253,7 +67284,7 @@
       (tc-global-shared-view func))
     "` argument "
     (string.int->string (+ index 1))
-    (match (tc-call-parameter-name-at ctx func index)
+    (match (tc-call-diagnostic-parameter ctx func index)
       [(Some name-id)
         (str_cat.str-cat
           " (parameter `"
@@ -67263,6 +67294,36 @@
           "`)")]
       [(No) ""])
     " type mismatch"))
+
+;; The default environment supplies the CPU query signatures even without a
+;; source declaration. When the provider is present its formal names are
+;; useful for diagnostics, without making its declarations visible as values.
+(define (tc-call-diagnostic-parameter
+  [ctx : TcContext]
+  [func : ast.AstExpr]
+  [index : i64])
+  (:cold) : TcMaybeNameId
+  (match (tc-call-parameter-name-at ctx (& func) index)
+    [(Some name) (Some name)]
+    [(No)
+      (let
+        [id (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) func)]
+        (when
+          (or
+            (< id 0)
+            (not
+              (tc-name-bound-persistent-key-id?
+                (tc-default-env-with-job-state (tc-context-job-state ctx))
+                (tc-entry-hidden-default-alias-key id))))
+          (return No))
+        (let
+          [provider (ci.intern "stdlib.cpu")]
+          (if (tc-imported-module-identity-id? ctx provider)
+            (tc-call-parameter-name-at
+              ctx
+              (& (Var (tc-module-name-id-by-id provider id)))
+              index)
+            No)))]))
 
 (define (tc-call-argument-expected-text-message
   [ctx : TcContext]
@@ -69407,12 +69468,7 @@
             [index : i64 0]
             [owned : TcNameIdList Nil]
             (while (< index (ast.ast-type-list-len all-params))
-              (match (tc-call-parameter-name-at
-                ctx
-                (ast.ast-expr-unspan-with-segment-bases
-                  (tc-context-expr-segment-bases ctx)
-                  func)
-                index)
+              (match (tc-call-parameter-name-at ctx func index)
                 [(Some name) (set! fixed (tc-name-id-list-add fixed name))]
                 [(No) unit])
               (+= index 1))
@@ -70332,31 +70388,14 @@
 
 (define (tc-call-extern-abi-for-name-id [ctx : TcContext] [name-id : i64]) : TcMaybeExternAbi
   (let
-    [symbols-ctx : TcContext ctx]
-    [structural-session : cis.InternStructuralSessionHandle
-      (tc-context-structural-session ctx)]
-    [lookup-id : i64 (tc-env-name-key-id structural-session name-id)]
-    [module-id : i64 (tc-context-module-id ctx)]
-    [handle : i64
-      (if (or
-        (macro-hygiene-global-id? structural-session name-id)
-        (tc-name-qualified-id? structural-session name-id))
-        (csym.compiler-symbols-lookup-value-id-or
-          (tc-context-symbols symbols-ctx)
-          lookup-id
-          (csym.compiler-symbols-missing-handle))
-        (csym.compiler-symbols-lookup-value-in-module-id-or
-          (tc-context-symbols symbols-ctx)
-          module-id
-          lookup-id
-          (csym.compiler-symbols-missing-handle)))]
+    [handle : i64 (tc-selected-value-symbol-handle ctx name-id)]
     (if (and
       (csym.compiler-symbols-handle-found? handle)
       (=
         (csym.compiler-symbol-handle-kind handle)
         (csym.compiler-symbol-kind-extern)))
       (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols symbols-ctx)
+        (tc-context-symbols ctx)
         (csym.compiler-symbol-handle-index handle))
         [(Ok (Extern decl-meta _ kind metadata _))
           (match kind
@@ -78778,6 +78817,51 @@
           (tc-call-builtin-name ctx env raw-name arg-count)]
         (= builtin.arm 23)))))
 
+;; A structural name already identifies its definition. A plain name can
+;; still require dotted resolution in the module containing the call.
+(define (tc-spmd-helper-name
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [raw-name : i64]) : TcNameLookup
+  (let
+    [session (tc-context-structural-session ctx)]
+    [text : String (tc-hygiene-name-text-id-for-session session raw-name)]
+    (when
+      (or
+        (tc-hygiene-global-name-id? session raw-name)
+        (tc-name-qualified-id? session raw-name))
+      (return (Ok text raw-name)))
+    ;; Parameters and enclosing lets become Outer on entry to foreach.
+    ;; Their function values cannot inherit a same-named helper's proof.
+    (when (tc-name-lexically-bound-id? env raw-name) (return (Err "")))
+    (when
+      (and
+        (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? raw-name)
+        (not
+          (csym.compiler-symbols-handle-found?
+            (tc-selected-value-symbol-handle ctx raw-name))))
+      (let
+        [symbols (tc-context-symbols ctx)]
+        [handle (tc-stdlib-string-wrapper-handle symbols raw-name)]
+        (when
+          (tc-stdlib-string-helper-declaration-wrapper?
+            ctx
+            symbols
+            handle
+            (& text))
+          (return
+            (Ok
+              text
+              (tc-tli-hydrated-decl-canonical-id
+                ctx
+                (csym.compiler-symbol-handle-index handle)))))))
+    (tc-source-name-lookup-key-with-field-check-lookup
+      ctx
+      env
+      text
+      raw-name
+      true)))
+
 (define (tc-spmd-inline-helper-resolve-name
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -78787,31 +78871,9 @@
     (tc-context-expr-segment-bases ctx)
     func)
     [(Var raw-name)
-      (let
-        [raw-text : String
-          (tc-hygiene-name-text-id-for-session
-            (tc-context-structural-session ctx)
-            raw-name)]
-        [source-name-id : i64
-          (macro-hygiene-global-source-name-id-or
-            (tc-context-structural-session ctx)
-            raw-name
-            raw-name)]
-        (cond
-          [(tc-spmd-env-has-local-id? spmd-env raw-name) (Err "")]
-          [(tc-hygiene-global-name-id?
-              (tc-context-structural-session ctx)
-              raw-name)
-            (Ok raw-text source-name-id)]
-          [(tc-name-qualified-id? (tc-context-structural-session ctx) raw-name)
-            (Ok raw-text raw-name)]
-          [else
-            (tc-source-name-lookup-key-with-field-check-lookup
-              ctx
-              env
-              raw-text
-              raw-name
-              true)]))]
+      (if (tc-spmd-env-has-local-id? spmd-env raw-name)
+        (Err "")
+        (tc-spmd-helper-name ctx env raw-name))]
     [_ (Err "")]))
 
 ;; A scalar math call can cross the ordinary ABI once per active lane when
@@ -78836,11 +78898,7 @@
   [env : TcTypeEnv]
   [expr : ast.AstExpr]) : i64
   (match (tc-spmd-inline-helper-resolve-name ctx env (TcSpmdEnv 0 0) (& expr))
-    [(Ok _ lookup-id)
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc-context-symbols ctx)
-        lookup-id
-        -1)]
+    [(Ok _ lookup-id) (tc-selected-value-symbol-handle ctx lookup-id)]
     [_ -1]))
 
 (define (tc-spmd-scalar-decl?
@@ -79110,6 +79168,13 @@
         (tc-spmd-inline-helper-from-decl ctx expr-bases name-id module-id inner))]
     [_ (Ok (No))]))
 
+(define (tc-spmd-helper-symbol-callable? [ctx : TcContext] [handle : i64]) : bool
+  (and
+    (tc-global-function-symbol? ctx handle)
+    (!=
+      (csym.compiler-symbol-handle-kind handle)
+      (csym.compiler-symbol-kind-defdispatch))))
+
 (define (tc-spmd-inline-helper-lookup
   [ctx : TcContext]
   [expr-bases : i64]
@@ -79117,51 +79182,41 @@
   [spmd-env : TcSpmdEnv]
   [func : (& ast.AstExpr)]) : ResultTcSpmdInlineHelper
   (match (tc-spmd-inline-helper-resolve-name ctx env spmd-env func)
-    [(Ok _ lookup-id)
-      (if (tc-spmd-inline-helper-stack-contains-for-state?
-        (tc-job-state-spmd-traversal (tc-context-job-state ctx))
-        lookup-id)
-        (Err
-          (tc-kind-message
-            (Spmd)
-            "typecheck: recursive SPMD helper call is not supported"))
+    [(Ok _ key)
+      (let
+        [handle : i64 (tc-selected-value-symbol-handle ctx key)]
+        (unless (tc-spmd-helper-symbol-callable? ctx handle) (return (Ok (No))))
         (let
-          [handle : i64
-            (csym.compiler-symbols-lookup-value-id-or
-              (tc-context-symbols ctx)
-              lookup-id
-              (csym.compiler-symbols-missing-handle))]
-          (if (csym.compiler-symbols-handle-found? handle)
-            (if (or
-              (=
-                (csym.compiler-symbol-handle-kind handle)
-                (csym.compiler-symbol-kind-function-define))
-              (=
-                (csym.compiler-symbol-handle-kind handle)
-                (csym.compiler-symbol-kind-extern)))
-              (let
-                [declaration-id : i64
-                  (csym.compiler-symbol-handle-index handle)]
-                [module-id : i64
-                  (csym.compiler-symbols-owner-module-id-at-index-or
-                    (tc-context-symbols (& ctx))
-                    declaration-id
-                    (tc-context-module-id ctx))]
-                [decl : ast.AstDecl
-                  (try
-                    (csym.compiler-symbols-decl-at-index
-                      (tc-context-symbols (& ctx))
-                      declaration-id))]
-                (if (tc-spmd-scalar-callee? ctx env declaration-id (& decl))
-                  (Ok (Scalar))
-                  (tc-spmd-inline-helper-from-decl
-                    ctx
-                    expr-bases
-                    lookup-id
-                    module-id
-                    decl)))
-              (Ok (No)))
-            (Ok (No)))))]
+          [declaration-id : i64 (csym.compiler-symbol-handle-index handle)]
+          ;; Recursion and source provenance follow the declaration across aliases.
+          [lookup-id : i64
+            (tc-tli-hydrated-decl-canonical-id ctx declaration-id)]
+          (when
+            (tc-spmd-inline-helper-stack-contains-for-state?
+              (tc-job-state-spmd-traversal (tc-context-job-state ctx))
+              lookup-id)
+            (return
+              (Err
+                (tc-kind-message
+                  (Spmd)
+                  "typecheck: recursive SPMD helper call is not supported"))))
+          (let
+            [symbols (tc-context-symbols ctx)]
+            [module-id : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                symbols
+                declaration-id
+                (tc-context-module-id ctx))]
+            [decl : ast.AstDecl
+              (try (csym.compiler-symbols-decl-at-index symbols declaration-id))]
+            (if (tc-spmd-scalar-callee? ctx env declaration-id (& decl))
+              (Ok (Scalar))
+              (tc-spmd-inline-helper-from-decl
+                ctx
+                expr-bases
+                lookup-id
+                module-id
+                decl)))))]
     [(Err message)
       (if (string.eq message "")
         (Ok (No))
@@ -79516,43 +79571,32 @@
       (tc-name-qualified? name)
       (tc-spmd-atomic-public-name? (tc-qualified-name-base name)))))
 
-(define (tc-spmd-program-imports-atomic? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(Import decl-meta (Spec _ path _ _ _))
-            (or
-              (string.eq path "stdlib/atomic.tl")
-              (string.eq path "atomic.tl")
-              (tc-spmd-program-imports-atomic? rest))]
-          [_ (tc-spmd-program-imports-atomic? rest)]))]))
-
-(define (tc-spmd-atomic-imported-symbol-for-name
+;; An imported module alone cannot confer atomic semantics on a same-named
+;; call. Typechecking, SIMD planning and emission require the selected extern.
+(define (tc-atomic-extern-symbol-for-name-id
   [ctx : TcContext]
-  [name : String]) : TcMaybeString
-  (if (and
-    (tc-spmd-atomic-public-name? name)
-    (let
-      [program : ast.AstProgram (tc-context-program ctx)]
-      (match program
-        [(Program decls-box)
-          (tc-spmd-program-imports-atomic?
-            (ast.ast-decl-list-box-shared-view decls-box))])))
-    (Some
-      (cond
-        [(string.eq name "atomic-i64-load") "tl_atomic_i64_load"]
-        [(string.eq name "atomic-i64-store!") "tl_atomic_i64_store"]
-        [(string.eq name "atomic-i64-add!") "tl_atomic_i64_add"]
-        [(string.eq name "atomic-i64-fetch-add!") "tl_atomic_i64_fetch_add"]
-        [(string.eq name "atomic-i32-load") "tl_atomic_i32_load"]
-        [(string.eq name "atomic-i32-store!") "tl_atomic_i32_store"]
-        [(string.eq name "atomic-i32-add!") "tl_atomic_i32_add"]
-        [(string.eq name "atomic-i32-fetch-add!") "tl_atomic_i32_fetch_add"]
-        [else ""]))
-    (No)))
+  [name : String]
+  [name-id : i64]) : String
+  (unless (tc-spmd-atomic-name-candidate? name) (return ""))
+  (let
+    [handle (tc-selected-value-symbol-handle ctx name-id)]
+    (unless
+      (and
+        (csym.compiler-symbols-handle-found? handle)
+        (=
+          (csym.compiler-symbol-handle-kind handle)
+          (csym.compiler-symbol-kind-extern)))
+      (return ""))
+    (match (csym.compiler-symbols-decl-at-index
+      (tc-context-symbols ctx)
+      (csym.compiler-symbol-handle-index handle))
+      [(Ok (Extern _ _ (Function) metadata _))
+        (let
+          [symbol (ast.ast-extern-metadata-symbol (& (deref metadata)))]
+          (if (tc-spmd-atomic-public-symbol? symbol)
+            symbol
+            ""))]
+      [_ ""])))
 
 (define (tc-spmd-atomic-call-symbol
   [ctx : TcContext]
@@ -79560,55 +79604,8 @@
   [spmd-env : TcSpmdEnv]
   [func : (& ast.AstExpr)]) : ResultTcString
   (match (tc-spmd-inline-helper-resolve-name ctx env spmd-env func)
-    [(Ok lookup-name lookup-id)
-      (if (string.eq lookup-name "")
-        (Ok "")
-        (match (let
-          [name : String lookup-name]
-          [name-id : i64 lookup-id]
-          (if (not
-            (tc-spmd-atomic-name-candidate? (tc-global-shared-view name)))
-            (TcMaybeString.No)
-            (let
-              [symbols (tc-context-symbols ctx)]
-              [direct : TcMaybeString
-                (let
-                  [lookup-id : i64 name-id]
-                  [handle : i64
-                    (csym.compiler-symbols-lookup-value-id-or
-                      symbols
-                      lookup-id
-                      (csym.compiler-symbols-missing-handle))]
-                  (if (csym.compiler-symbols-handle-found? handle)
-                    (if (=
-                      (csym.compiler-symbol-handle-kind handle)
-                      (csym.compiler-symbol-kind-extern))
-                      (match (csym.compiler-symbols-decl-at-index
-                        symbols
-                        (csym.compiler-symbol-handle-index handle))
-                        [(Ok decl)
-                          (match decl
-                            [(Extern decl-meta _ kind metadata _)
-                              (match kind
-                                [(Function)
-                                  (let
-                                    [symbol : String
-                                      (ast.ast-extern-metadata-symbol
-                                        (& (deref metadata)))]
-                                    (if (tc-spmd-atomic-public-symbol? symbol)
-                                      (Some symbol)
-                                      (No)))]
-                                [(Value) (No)])]
-                            [_ (No)])]
-                        [(Err _) (No)])
-                      (No))
-                    (No)))]
-              [source-name : String (tc-hygiene-global-symbol-name name)]
-              (match direct
-                [(Some symbol) (TcMaybeString.Some symbol)]
-                [(No) (tc-spmd-atomic-imported-symbol-for-name ctx source-name)]))))
-          [(Some symbol) (Ok symbol)]
-          [(No) (Ok "")]))]
+    [(Ok name name-id)
+      (Ok (tc-atomic-extern-symbol-for-name-id ctx name name-id))]
     [(Err message)
       (if (string.eq message "")
         (Ok "")
@@ -89396,10 +89393,14 @@
               (set! id inner)]
             [(Var name)
               (when
-                (and
-                  (tc-bare-variant-name-gate? ctx name)
-                  (tc-bare-variant-name-id? name)
-                  (not (tc-name-lexically-bound-id? env name)))
+                (or
+                  (and
+                    (tc-bare-variant-name-gate? ctx name)
+                    (tc-bare-variant-name-id? name)
+                    (not (tc-name-lexically-bound-id? env name)))
+                  (and
+                    (>= name (ci.intern-structural-key-base))
+                    (!= (tc-contextual-variant-spelling ctx name) name)))
                 (let
                   [expected : i64
                     (if (>= annotation 0)
@@ -92272,13 +92273,8 @@
     [_ -1]))
 
 ;; A function, value or struct constructor that the current module declares or
-;; imports unqualified under the variant's name. The root module keys values by
-;; bare name, which every module's flat aliases share, so there only the root's
-;; own declarations count.
-(define (tc-bare-variant-declaration-conflict?
-  [ctx : TcContext]
-  [handle : i64]
-  [struct? : bool]) : bool
+;; imports unqualified under the variant's name.
+(define (tc-bare-variant-declaration-conflict? [handle : i64] [struct? : bool]) : bool
   (and
     (csym.compiler-symbols-handle-found? handle)
     (if struct?
@@ -92288,14 +92284,7 @@
       (not
         (=
           (csym.compiler-symbol-handle-kind handle)
-          (csym.compiler-symbol-kind-enum-variant))))
-    (or
-      (not (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx)))
-      (csym.compiler-symbol-root-module-id?
-        (csym.compiler-symbols-owner-module-id-at-index-or
-          (tc-context-symbols ctx)
-          (csym.compiler-symbol-handle-index handle)
-          cbi.compiler-builtin-id-runtime-module)))))
+          (csym.compiler-symbol-kind-enum-variant))))))
 
 (define (tc-bare-variant-enum-name-id [ctx : TcContext] [handle : i64]) : i64
   (match (csym.compiler-symbols-decl-at-index
@@ -92451,6 +92440,30 @@
     [(or (Enum _) (EnumArgs _ _)) true]
     [_ false]))
 
+;; Only a bare template fallback participates in contextual selection.
+;; A qualified reference or an explicit declaration keeps its owner.
+(define (tc-contextual-variant-spelling [ctx : TcContext] [name : i64]) : i64
+  (if (< name (ci.intern-structural-key-base))
+    name
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      (tc-context-structural-session ctx)
+      name)
+      [(Some record)
+        (match record.role
+          [(Contextual) record.source-name-id]
+          [_ name])]
+      [(No) name])))
+
+(defmacro (tc-expected-variant-name?
+  [ctx : Expr]
+  [name : Expr]
+  [expected : Expr]) : Expr
+  `(or
+    (tc-bare-variant-name-gate? ,ctx ,name)
+    (and
+      (>= ,name (ci.intern-structural-key-base))
+      (tc-enum-shaped-type? (& ,expected)))))
+
 ;; R1/R2: where the expected type is an enum declaring `name-id`, the bare name
 ;; is that enum's variant unless a local binding shadows it; a same-named
 ;; module function, value or struct constructor makes it ambiguous. When the
@@ -92463,9 +92476,10 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [var-id : i64]
-  [name-id : i64]
+  [written : i64]
   [expected : ast.AstType]) : ResultTcNameId
   (let
+    [name-id : i64 (tc-contextual-variant-spelling ctx written)]
     [enum-id : i64
       (if (and
         (tc-bare-variant-declared-name? ctx name-id)
@@ -92482,24 +92496,26 @@
           name-id
           (csym.compiler-symbols-missing-handle)))]
     (cond
-      [(not (csym.compiler-symbols-handle-found? handle)) (Ok name-id)]
-      [(or
-          (tc-bare-variant-declaration-conflict?
-            ctx
-            (csym.compiler-symbols-lookup-value-in-module-id-or
-              (tc-context-symbols ctx)
-              (tc-context-module-id ctx)
-              name-id
-              (csym.compiler-symbols-missing-handle))
-            false)
-          (tc-bare-variant-declaration-conflict?
-            ctx
-            (csym.compiler-symbols-lookup-type-in-module-id-or
-              (tc-context-symbols ctx)
-              (tc-context-module-id ctx)
-              name-id
-              (csym.compiler-symbols-missing-handle))
-            true))
+      [(not (csym.compiler-symbols-handle-found? handle)) (Ok written)]
+      ;; A template fallback has already passed definition-site lookup.
+      ;; Caller bindings cannot shadow it, including a same-spelled local.
+      [(and
+          (= written name-id)
+          (or
+            (tc-bare-variant-declaration-conflict?
+              (csym.compiler-symbols-lookup-value-in-module-id-or
+                (tc-context-symbols ctx)
+                (tc-context-module-id ctx)
+                name-id
+                (csym.compiler-symbols-missing-handle))
+              false)
+            (tc-bare-variant-declaration-conflict?
+              (csym.compiler-symbols-lookup-type-in-module-id-or
+                (tc-context-symbols ctx)
+                (tc-context-module-id ctx)
+                name-id
+                (csym.compiler-symbols-missing-handle))
+              true)))
         (if (tc-name-lexically-bound-id? env name-id)
           (Ok name-id)
           (Err
@@ -92513,8 +92529,12 @@
                 "."
                 (ci.intern-str name-id)
                 " and a module-level declaration of that name are visible; qualify the variant"))))]
-      [(= (tc-bare-variant-visible-handle ctx name-id) handle) (Ok name-id)]
-      [(tc-name-lexically-bound-id? env name-id) (Ok name-id)]
+      [(and
+          (= written name-id)
+          (or
+            (= (tc-bare-variant-visible-handle ctx name-id) handle)
+            (tc-name-lexically-bound-id? env name-id)))
+        (Ok name-id)]
       [else
         (let
           [qualified-id : i64
@@ -92534,7 +92554,7 @@
           (tc-dotted-macro-journal-record!
             (tc-context-macro-state ctx)
             var-id
-            (Var name-id))
+            (Var written))
           (ast.ast-node-set! var-id (Var qualified-id))
           (Ok qualified-id))])))
 
@@ -102222,39 +102242,39 @@
           base-id
           fallback)))))
 
-(define (tc-move-value-symbol-handle-id [ctx : TcContext] [name-id : i64]) : i64
+(define (tc-bare-value-name-id? [ctx : TcContext] [name : i64]) : bool
+  (not
+    (or
+      (tc-name-qualified-id? (tc-context-structural-session ctx) name)
+      (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))))
+
+;; The first probe uses the declaration index alone. A miss can still name
+;; a function through a module alias, which needs ordinary call resolution.
+(define (tc-indexed-value-symbol-handle-id [ctx : TcContext] [name-id : i64]) : i64
   (let
     [lookup-id : i64
       (tc-env-name-key-id (tc-context-structural-session ctx) name-id)]
-    (if (macro-hygiene-global-id? (tc-context-structural-session ctx) name-id)
+    (if (or
+      (macro-hygiene-global-id? (tc-context-structural-session ctx) name-id)
+      (not (tc-bare-value-name-id? ctx name-id)))
       (csym.compiler-symbols-lookup-value-id-or
         (tc-context-symbols ctx)
         lookup-id
         (csym.compiler-symbols-missing-handle))
-      (if (or
-        (tc-name-qualified-id? (tc-context-structural-session ctx) name-id)
-        (>=
-          (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)
-          0))
-        (let
-          [direct : i64
-            (csym.compiler-symbols-lookup-value-id-or
-              (tc-context-symbols ctx)
-              lookup-id
-              (csym.compiler-symbols-missing-handle))]
-          (if (csym.compiler-symbols-handle-found? direct)
-            direct
-            (tc-move-qualified-value-symbol-handle-id
-              ctx
-              name-id
-              (csym.compiler-symbols-missing-handle))))
-        (let
-          [module-id : i64 (tc-context-module-id ctx)]
-          (csym.compiler-symbols-lookup-value-in-module-id-or
-            (tc-context-symbols ctx)
-            module-id
-            lookup-id
-            (csym.compiler-symbols-missing-handle)))))))
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        (tc-context-symbols ctx)
+        (tc-context-module-id ctx)
+        lookup-id
+        (csym.compiler-symbols-missing-handle)))))
+
+(define (tc-move-value-symbol-handle-id [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [direct : i64 (tc-indexed-value-symbol-handle-id ctx name-id)]
+    (if (or
+      (csym.compiler-symbols-handle-found? direct)
+      (tc-bare-value-name-id? ctx name-id))
+      direct
+      (tc-move-qualified-value-symbol-handle-id ctx name-id direct))))
 
 (define (tc-move-global-source-name [name-id : i64]) : String
   (tc-hygiene-global-symbol-name (tc-hygiene-name-text-id name-id)))
@@ -103704,29 +103724,6 @@
 ;; The symbol handle supplies declaration identity across aliases and modules.
 ;; Lexical binders win before symbol lookup; projected names peel only after
 ;; exact lookup fails, matching ordinary global-place disambiguation.
-;; The module-level value symbol `name` denotes, before prefix fallback.
-(define (tc-global-effect-symbol-handle [ctx : TcContext] [name : i64]) : i64
-  (let
-    [direct : i64 (tc-move-value-symbol-handle-id ctx name)]
-    (if (or
-      (csym.compiler-symbols-handle-found? direct)
-      (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))
-      direct
-      (match (tc-source-name-lookup-key-with-field-check-lookup
-        ctx
-        (tc-empty-env)
-        (tc-hygiene-name-text-id-for-session
-          (tc-context-structural-session ctx)
-          name)
-        name
-        false)
-        [(Ok _ key)
-          (csym.compiler-symbols-lookup-value-id-or
-            (tc-context-symbols ctx)
-            key
-            direct)]
-        [(Err _) direct]))))
-
 (define (tc-global-effect-handle
   [ctx : TcContext]
   [bound : TcNameIdList]
@@ -103741,7 +103738,7 @@
       (if (and (>= leading 0) (tc-name-id-list-contains bound leading))
         (csym.compiler-symbols-missing-handle)
         (let
-          [handle : i64 (tc-global-effect-symbol-handle ctx name)]
+          [handle : i64 (tc-selected-value-symbol-handle ctx name)]
           (if (csym.compiler-symbols-handle-found? handle)
             handle
             (let
@@ -103844,7 +103841,7 @@
       (tc_i64_i64_map.get-value-or (& collector.handle-cache) name 0)]
     (when (!= cached 0) (return (- cached 2)))
     (let
-      [handle : i64 (tc-global-effect-symbol-handle ctx name)]
+      [handle : i64 (tc-selected-value-symbol-handle ctx name)]
       [prefix : i64
         (if (csym.compiler-symbols-handle-found? handle)
           -1
@@ -103991,7 +103988,7 @@
         (unless
           (and
             (!= collector.spawn-state 0)
-            (not (tc-spawn-global-value-symbol? ctx handle)))
+            (not (tc-global-data-symbol? ctx handle)))
           (tc-global-effect-record! collector node 1 global)
           (unless
             collector.address-only
@@ -105981,14 +105978,6 @@
         false)]
     [_ false]))
 
-;; Whether pattern variable `name` binds a local: a qualified top-level name
-;; can only denote a nullary variant.
-(define (tc-global-effect-pattern-local? [ctx : TcContext] [name : i64]) : bool
-  (not
-    (or
-      (tc-name-qualified-id? (tc-context-structural-session ctx) name)
-      (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))))
-
 (define (tc-global-effect-bind-pattern!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -105997,7 +105986,8 @@
   (match pattern
     [(or (Var name _) (Binding name))
       (when
-        (and (not enum-arm) (tc-global-effect-pattern-local? ctx name))
+        ;; A qualified top-level name can only denote a nullary variant.
+        (and (not enum-arm) (tc-bare-value-name-id? ctx name))
         (tc-global-effect-bind-push! collector name (No) -1))]
     [(or (Tuple items) (Array items) (Slice items _) (Or items) (Fields items)
          (Field _ items) (Variant _ items))
@@ -106040,7 +106030,7 @@
             index
             (ast.ast-pattern-fallback))
             [(or (ast.AstPattern.Var name (No)) (ast.AstPattern.Binding name))
-              (when (tc-global-effect-pattern-local? ctx name) (return true))]
+              (when (tc-bare-value-name-id? ctx name) (return true))]
             [_ unit]))
         false)]
     [_ false]))
@@ -106079,7 +106069,7 @@
                   [(or (ast.AstPattern.Var name (No))
                        (ast.AstPattern.Binding name))
                     (when
-                      (tc-global-effect-pattern-local? ctx name)
+                      (tc-bare-value-name-id? ctx name)
                       (tc-global-effect-bind-push!
                         collector
                         name
@@ -107262,7 +107252,7 @@
                                     (and
                                       (!= collector.spawn-state 0)
                                       (not
-                                        (tc-spawn-global-value-symbol?
+                                        (tc-global-data-symbol?
                                           (deref ctx)
                                           handle)))
                                     (tc-global-effect-record!
@@ -111200,7 +111190,7 @@
     [(ast.AstDecl.Unsafe _) true]
     [_ false]))
 
-(define (tc-spawn-global-value-symbol? [ctx : TcContext] [handle : i64]) : bool
+(define (tc-global-data-symbol? [ctx : TcContext] [handle : i64]) : bool
   (if (not (csym.compiler-symbols-handle-found? handle))
     false
     (let
@@ -111533,12 +111523,12 @@
       [(or (Quote _) (Quasiquote _) (Comptime _) (TypeLiteral _)) false]
       [(Call _ _) true]
       [(Var name)
-        (tc-spawn-global-value-symbol?
+        (tc-global-data-symbol?
           ctx
           (tc-global-effect-collector-handle! ctx collector name))]
       [(Set name value)
         (or
-          (tc-spawn-global-value-symbol?
+          (tc-global-data-symbol?
             ctx
             (tc-global-effect-collector-handle! ctx collector name))
           (tc-spawn-global-unsafe-touches-global-or-call? ctx collector value))]
@@ -111593,7 +111583,7 @@
     [handle : i64 (tc-global-effect-collector-handle! ctx collector name)]
     (when
       (csym.compiler-symbols-handle-found? handle)
-      (if (tc-spawn-global-value-symbol? ctx handle)
+      (if (tc-global-data-symbol? ctx handle)
         (global_effects.add-write!
           (&mut collector.graph)
           node
@@ -111637,7 +111627,7 @@
       [w : tli_hydrate.TliHydratedGlobalWrite (array-ref (deref items) wi)]
       [handle : i64 (tc-global-effect-handle owner Nil w.symbol-id)]
       (when
-        (tc-spawn-global-value-symbol? owner handle)
+        (tc-global-data-symbol? owner handle)
         (let
           [global : i64 (csym.compiler-symbol-handle-index handle)]
           (global_effects.add-write!
@@ -115484,21 +115474,74 @@
     [(Unsafe inner) (macro-definition-path-note-decl! ctx module-id inner path)]
     [_ unit]))
 
+;; Keep the eligible imports, not a snapshot of the globals a module had
+;; before its declaration macros ran. A segmented append supplies only the
+;; delta and its starting module. A whole-program rebuild replaces the index.
 (define (macro-definition-paths-index!
   [ctx : TcContext]
   [decls : (& decls ast.AstDeclList)]
-  [paths : (& paths ast.AstDeclPathList)]) : unit
+  [paths : (& paths ast.AstDeclPathList)]
+  [delta-module : TcMaybeNameId]) : unit
   (let
-    [count : i64 (ast.ast-decl-list-len (& decls))]
-    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    (for [index (iterator.range 0 count)]
+    [sites
+      (tc-macro-call-site-state-ptr
+        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
+    [heads : tc_i64_i64_map.Map
+      (unsafe
+        (deref sites).definition-import-heads)]
+    [imports : (__tl_dyn-array TcNameIdListNode)
+      (unsafe
+        (deref sites).definition-imports)]
+    [count : i64
+      (unsafe
+        (deref sites).definition-import-count)]
+    [module-id : i64
+      (match delta-module
+        [(Some id) id]
+        [(No)
+          (tc-cache-map-clear! (&mut heads))
+          (set! count 0)
+          cbi.compiler-builtin-id-fix-empty])]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
         [decl : ast.AstDecl
-          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
-        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+          (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))]
         (match (ast.ast-decl-unwrapped (& decl))
           [(Module name) (set! module-id name)]
-          [_ (macro-definition-path-note-decl! ctx module-id decl path)])))))
+          [(Import _ (Spec (Module) _ (Some target) (Some alias) _))
+            ;; The loader can force a lazy import from a nested module in
+            ;; the entry macro's file. The file provenance bounds this
+            ;; fallback, while ordinary aliases stay in their own module.
+            (when
+              (!= alias cbi.compiler-builtin-id-fix-empty)
+              (let
+                [path (ast.ast-decl-path-list-provenance-id paths index -1)]
+                (when
+                  (>= path 0)
+                  (in-arena
+                    (unsafe
+                      (arena.from-raw-handle (deref sites).fixed-storage-arena))
+                    (let
+                      [prev (tc_i64_i64_map.get-value-or (& heads) path -1)]
+                      (tc_i64_i64_map.insert-ref! (&mut heads) path count)
+                      (if (< count (array-length imports))
+                        (set!
+                          (array-ref imports count)
+                          (TcNameIdListNode target prev))
+                        (__tl_array-push!
+                          imports
+                          (TcNameIdListNode target prev)))
+                      (set! count (+ count 1)))))))]
+          [_
+            (macro-definition-path-note-decl!
+              ctx
+              module-id
+              decl
+              (ast.ast-decl-path-list-get paths index ""))])))
+    (unsafe
+      (set! (deref sites).definition-import-heads heads)
+      (set! (deref sites).definition-imports imports)
+      (set! (deref sites).definition-import-count count))))
 
 (define (macro-decl-expansion-with-frame
   [ctx : TcContext]
@@ -122118,8 +122161,7 @@
       record.right-id]
     [(and
         (= record.kind (ci.intern-structural-kind-macro-global))
-        (>= record.left-id 0)
-        (<= record.left-id 4))
+        (ci.intern-macro-global-role-valid? record.left-id))
       record.right-id]
     [(and
         (= record.kind (ci.intern-structural-kind-macro-local))
@@ -122990,7 +123032,7 @@
     [handle : i64
       (macro-hygiene-binding-handle symbols module-id source-name-id)]
     (if (csym.compiler-symbols-handle-found? handle)
-      (csym.compiler-symbol-handle-index handle)
+      (csym.compiler-symbols-handle-decl-index handle)
       -1)))
 
 ;; The value, type or macro handle `source-name-id` names in `module-id`, in
@@ -123084,7 +123126,11 @@
     [handle : i64
       (macro-hygiene-binding-handle symbols module-id source-name-id)]
     [item-name-id : i64
-      (if (csym.compiler-symbols-handle-found? handle)
+      (if (and
+        (csym.compiler-symbols-handle-found? handle)
+        (!=
+          (csym.compiler-symbol-handle-kind handle)
+          (csym.compiler-symbol-kind-enum-variant)))
         (csym.compiler-symbols-decl-name-id-at-index
           symbols
           (csym.compiler-symbol-handle-index handle))
@@ -123181,6 +123227,16 @@
               definition-module-id
               source-name-id
               true)]
+          ;; An enum's flat alias can stand for several constructors. In
+          ;; the same scope let the expected type select the actual enum.
+          [(and
+              (>= binding-owner-module-id -1)
+              (not (macro-hygiene-cross-module? hygiene.use-context hygiene))
+              (tc-selected-symbol-kind?
+                hygiene.use-context
+                source-name-id
+                (csym.compiler-symbol-kind-enum-variant)))
+            source-name-id]
           [(>= binding-owner-module-id -1)
             (macro-hygiene-global-id
               (tc-macro-state-structural-session state)
@@ -123258,11 +123314,23 @@
                             hygiene.use-context
                             definition-module-id)
                           full-module-id)))
-                    (macro-hygiene-global-id
-                      session
-                      full-owner-id
-                      final-id
-                      false)]
+                    ;; A fully qualified variant already carries its module.
+                    ;; Keep the member spelling for contextual constructor
+                    ;; resolution instead of turning it into a bare global.
+                    (if (and
+                      (= full-owner-id full-module-id)
+                      (tc-selected-symbol-kind?
+                        (macro-hygiene-definition-context
+                          hygiene.use-context
+                          full-module-id)
+                        final-id
+                        (csym.compiler-symbol-kind-enum-variant)))
+                      source-name-id
+                      (macro-hygiene-global-id
+                        session
+                        full-owner-id
+                        final-id
+                        false))]
                   [else
                     ;; A projection or variant keeps the leading binding's owner.
                     (let
@@ -123366,13 +123434,7 @@
                           (cond
                             [(or
                                 (< reference-depth 0)
-                                (and
-                                  (not (= global-id source-name-id))
-                                  (or
-                                    (not (and env.generated? bare?))
-                                    (macro-hygiene-definition-binds-bare?
-                                      macro-name
-                                      source-name-id))))
+                                (!= global-id source-name-id))
                               global-id]
                             [env.output?
                               (let
@@ -123539,131 +123601,6 @@
         (tc-macro-ctfe-state env.state)))
     result))
 
-;; An import row binds `name` bare: a selected item, or a flat import whose
-;; target declares it. A qualified import binds only its alias.
-(define (macro-hygiene-import-row-binds?
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [decl : (& ast.AstDecl)]
-  [name : i64]) : bool
-  (match (ast.ast-decl-unwrapped decl)
-    [(Import _ (Spec kind _ (Some target) alias _))
-      (match kind
-        [(ModuleItem item)
-          (=
-            (match alias
-              [(Some bound) bound]
-              [(No) item])
-            name)]
-        [_
-          (match alias
-            [(Some bound)
-              (and
-                (= bound cbi.compiler-builtin-id-fix-empty)
-                (>=
-                  (macro-hygiene-module-declaration-index symbols target name)
-                  0))]
-            [(No) false])])]
-    [_ false]))
-
-;; The root's own import rows bind `name` bare. Its symbol keys also hold every
-;; module's bare aliases, so they cannot answer this.
-(define (macro-hygiene-root-import-binds? [ctx : TcContext] [name : i64]) : bool
-  (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-    [state : TcJobState (tc-context-job-state ctx)]
-    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    (if (macro-segmented-program-active? state)
-      (let
-        [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
-        (while iter.has-current
-          (let
-            ;; Borrowed: the iterator advances below.
-            [decls : (& iter ast.AstDeclList) (& iter.decls)]
-            [index : i64 iter.index]
-            (match (ast.ast-decl-list-ref-borrowed decls index)
-              [(Module _)
-                (set!
-                  module-id
-                  (ast.ast-decl-list-module-id-at
-                    decls
-                    index
-                    cbi.compiler-builtin-id-fix-empty))]
-              [_
-                (when
-                  (and
-                    (= module-id cbi.compiler-builtin-id-fix-empty)
-                    (macro-hygiene-import-row-binds?
-                      symbols
-                      (ast.ast-decl-list-ref-borrowed decls index)
-                      name))
-                  (return true))])
-            (macro-segmented-program-iter-advance! (&mut iter))))
-        false)
-      (match (tc-context-program ctx)
-        [(Program decls-box)
-          (let
-            [decls : (& decls-box ast.AstDeclList) (& (deref decls-box))]
-            (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-              (match (ast.ast-decl-list-ref-borrowed decls index)
-                [(Module _)
-                  (set!
-                    module-id
-                    (ast.ast-decl-list-module-id-at
-                      decls
-                      index
-                      cbi.compiler-builtin-id-fix-empty))]
-                [_
-                  (when
-                    (and
-                      (= module-id cbi.compiler-builtin-id-fix-empty)
-                      (macro-hygiene-import-row-binds?
-                        symbols
-                        (ast.ast-decl-list-ref-borrowed decls index)
-                        name))
-                    (return true))]))
-            false)]))))
-
-;; A definition-site binding of a bare output name wins only when the definition
-;; module binds it bare. Outside the root that is every binding its symbol keys
-;; hold; at the root, whose keys also alias every module's values, a value must
-;; be its own or one its imports bind.
-(define (macro-hygiene-definition-binds-bare?
-  [hygiene : MacroHygieneContext]
-  [name : i64]) : bool
-  (let
-    [ctx : TcContext hygiene.use-context]
-    [module-id : i64 hygiene.definition-module-id]
-    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-    (or
-      (not
-        (= (macro-source-module-id module-id) cbi.compiler-builtin-id-fix-empty))
-      (not
-        (csym.compiler-symbols-handle-found?
-          (csym.compiler-symbols-lookup-value-in-module-id-or
-            symbols
-            cbi.compiler-builtin-id-fix-empty
-            name
-            (csym.compiler-symbols-missing-handle))))
-      (>= (macro-hygiene-module-declaration-index symbols module-id name) 0)
-      (let
-        [lookup-module-id : i64 (macro-source-module-id module-id)]
-        [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-        [index : i64
-          (macro-hygiene-binding-declaration-index symbols module-id name)]
-        (and
-          (>= index 0)
-          (!=
-            (macro-source-module-id
-              (csym.compiler-symbols-owner-module-id-at-index-or
-                symbols
-                index
-                -2))
-            lookup-module-id)
-          (or
-            (!= lookup-module-id cbi.compiler-builtin-id-fix-empty)
-            (macro-hygiene-root-import-binds? ctx name)))))))
-
-;; A spelling the compiler itself reads: `else` in a `cond`, a declaration-macro
 ;; result kind or a comptime syntax type.
 (define (macro-hygiene-builtin-spelling? [id : i64]) : bool
   (or
@@ -123943,6 +123880,54 @@
             source-id]
           [else -1])))))
 
+;; Only a free value operand in its own definition file can use this fallback.
+(define (macro-hygiene-lazy-value-owner
+  [hygiene : MacroHygieneContext]
+  [name : i64]) : i64
+  (when
+    (or
+      tc-macro-hygiene-call-head?
+      (< hygiene.declaration-id 0)
+      (not (csym.compiler-symbol-root-module-id? hygiene.definition-module-id)))
+    (return -1))
+  (let
+    [ctx hygiene.use-context]
+    [sites
+      (tc-macro-call-site-state-view
+        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
+    [path
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols ctx)
+        hygiene.declaration-id
+        -1)]
+    (when (< path 0) (return -1))
+    (let
+      [heads : tc_i64_i64_map.Map
+        (unsafe
+          (deref sites).definition-import-heads)]
+      [cursor (tc_i64_i64_map.get-value-or (& heads) path -1)]
+      [symbols (tc-context-symbols ctx)]
+      [owner : i64 -1]
+      (while (>= cursor 0)
+        (let
+          [row
+            (unsafe
+              (array-ref (deref sites).definition-imports cursor))]
+          [handle
+            (csym.compiler-symbols-lookup-value-in-module-id-or
+              symbols
+              row.value
+              name
+              (csym.compiler-symbols-missing-handle))]
+          (when
+            (and
+              (tc-global-data-symbol? ctx handle)
+              (= row.value (tc-move-global-owner-module-id ctx handle)))
+            (when (and (>= owner 0) (!= owner row.value)) (return -1))
+            (set! owner row.value))
+          (set! cursor row.parent)))
+      owner)))
+
 ;; Resolve the fallback independently of any binder a receiving macro may
 ;; introduce. A name in that scope can still select the binder by its origin.
 (define (macro-hygiene-free-reference-id
@@ -123969,6 +123954,8 @@
         (let
           [session : cis.InternStructuralSessionHandle
             (macro-hygiene-env-structural-session env)]
+          [lazy-owner : i64
+            (macro-hygiene-lazy-value-owner macro-name source-id)]
           [captured? : bool
             (let
               [state : TcMacroState env.state]
@@ -124020,27 +124007,19 @@
                             [_ false]))]
                       [(No) false])))))]
           (cond
-            [(and
-                (or captured? (macro-hygiene-cross-module? ctx macro-name))
-                (let
-                  [registries : (& ctx csym.CompilerRegistries)
-                    (tc-context-registries ctx)]
-                  (match (csym.compiler-registries-lookup-variant-key-id
-                    registries
-                    (csym.compiler-symbol-name-id-key
-                      (if (csym.compiler-symbol-root-module-id?
-                        macro-name.definition-module-id)
-                        source-id
-                        (csym.compiler-composite-pair-key-id
-                          macro-name.definition-module-id
-                          source-id))))
-                    [(Some _) true]
-                    [(None) false])))
-              (macro-hygiene-global-id
-                session
-                macro-name.definition-module-id
-                source-id
-                false)]
+            [(or
+                (>= lazy-owner 0)
+                (and
+                  (or captured? (macro-hygiene-cross-module? ctx macro-name))
+                  (tc-bare-variant-declared-name? ctx source-id)))
+              (cis.intern-macro-global-identity-raw
+                (cis.intern-structural-session-macro-global-identity
+                  session
+                  Contextual
+                  (if (>= lazy-owner 0)
+                    lazy-owner
+                    macro-name.definition-module-id)
+                  source-id))]
             [(or
                 captured?
                 (and
@@ -141232,7 +141211,8 @@
 ;; retained top-env spine or source tail. A layer already re-resolved at the
 ;; current resolution generation is skipped: most splices add only functions,
 ;; and signatures waiting for a later generated import would otherwise be
-;; re-resolved at every splice before it.
+;; re-resolved at every splice before it. Return the next head from the same
+;; snapshot so the walk need not copy each cache again to follow the chain.
 (define (tc-top-env-reresolve-cache-node!
   [ctx : TcContext]
   [env : (& TcTypeEnv)]
@@ -141241,6 +141221,10 @@
     [cache : TcTypeEnvCache
       (unsafe
         (ptr-read cache-ptr))]
+    [next-head : i64
+      (if cache.partial
+        cache.below
+        -1)]
     [ids : tc_i64_i64_map.Map cache.ids]
     [values : (__tl_dyn-array ast.AstType) cache.values]
     [sidecar : (__tl_dyn-array i64) cache.unsafe-flags]
@@ -141252,11 +141236,11 @@
     [generation : i64 tc-top-env-resolution-generation]
     [read-index : i64 0]
     [write-index : i64 0]
-    (when (= (array-ref sidecar stamp-slot) generation) (return count))
+    (when (= (array-ref sidecar stamp-slot) generation) (return next-head))
     (when
       (= count 0)
       (set! (array-ref sidecar stamp-slot) generation)
-      (return 0))
+      (return next-head))
     ;; Names and offsets compact toward opposite ends of the candidate
     ;; space. The leaf lists between them stay put. Each starts with its
     ;; exclusive end so a changed signature can reuse its own space.
@@ -141406,45 +141390,29 @@
           0)))
     (set! (array-ref sidecar capacity) write-index)
     (set! (array-ref sidecar stamp-slot) generation)
-    write-index))
+    next-head))
 
 (define (tc-top-env-reresolve-caches! [ctx : TcContext] [env : TcTypeEnv]) : unit
   (let
     [store-handle : i64 env.store]
     [head : i64 env.head]
-    [done : bool false]
-    (begin
-      (cfg
-        compile-profile
-        (compiler-tc-macro-profile-metric-add!
-          (tc-context-macro-state ctx)
-          tc-profile-splice-env-reresolve-calls
-          1))
-      ;; A batch of consecutive module markers can leave a small raw prefix.
-      ;; Skip it to the first explicit layer, then follow only partial `below`
-      ;; links, exactly like the lookup chain being invalidated.
-      (while (not done)
-        (cond
-          [(= head -1) (set! done true)]
-          [(>= head 0)
-            (set!
-              head
-              (tc-type-env-binding-parent-at
-                (tc-type-env-binding-ptr store-handle head)))]
-          [else
-            (let
-              [cache-ptr : (Ptr TcTypeEnvCache)
-                (unsafe
-                  (int->ptr
-                    (cast (tc-type-env-cache-index head) : u64)
-                    : (Ptr TcTypeEnvCache)))]
-              [cache : TcTypeEnvCache
-                (unsafe
-                  (ptr-read (ptr-cast cache-ptr : (Ptr TcTypeEnvCache))))]
-              (tc-top-env-reresolve-cache-node! ctx (& env) cache-ptr)
-              (if cache.partial
-                (set! head cache.below)
-                (set! done true)))])))))
+    (cfg
+      compile-profile
+      (compiler-tc-macro-profile-metric-add!
+        (tc-context-macro-state ctx)
+        tc-profile-splice-env-reresolve-calls
+        1))
+    ;; Consecutive module markers can leave raw bindings above the first layer.
+    (while (!= head -1)
+      (set!
+        head
+        (if (>= head 0)
+          (tc-type-env-binding-parent-at
+            (tc-type-env-binding-ptr store-handle head))
+          (tc-top-env-reresolve-cache-node!
+            ctx
+            (& env)
+            (tc-type-env-cache-ptr store-handle (tc-type-env-cache-index head))))))))
 
 (define (tc-extend-top-env-for-splice
   [ctx : TcContext]
@@ -141844,7 +141812,13 @@
               (tc-context-body-state cur-ctx)
               (tc-context-semantic-observer cur-ctx))]
           [_definition-paths : unit
-            (macro-definition-paths-index! next-ctx next-decls next-paths)]
+            (macro-definition-paths-index!
+              next-ctx
+              next-decls
+              next-paths
+              (if reuse-segmented?
+                (Some module-id)
+                (No)))]
           (tc-macro-walk-set! state macro-expand-active-module "")
           (macro-expand-set-macro-names!
             state
@@ -144224,7 +144198,8 @@
                           (macro-definition-paths-index!
                             ctx
                             active-decls
-                            active-paths)]
+                            active-paths
+                            (No))]
                         (match (tc-stdlib-comptime-surface-ok-for-macro ctx)
                           [(Ok)
                             (match (tc-build-top-env-for-phase
