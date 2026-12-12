@@ -22,7 +22,10 @@ native_link_detect_host
 
 usage() {
     cat <<'EOF'
-usage: scripts/benchmark-compile-cli.sh [typelisp-seed]
+usage: scripts/benchmark-compile-cli.sh [--cache-misses] [typelisp-seed]
+
+Options:
+  --cache-misses  Measure compiler-invocation cache misses (opt-in)
 
 Environment:
   TYPELISP_BIN                         Seed compiler when no argument is given.
@@ -30,27 +33,45 @@ Environment:
   TYPELISP_COMPILE_BENCH_OPT_LEVELS    Space- or comma-separated opt levels (default "0 1 2").
   TYPELISP_COMPILE_BENCH_CHECK         Set to 1 to enforce the opt2/opt1 ratio limit.
   TYPELISP_COMPILE_BENCH_RATIO_LIMIT   Integer opt2/opt1 limit for check mode (default 2).
+  TYPELISP_COMPILE_BENCH_CACHE_RUNS    Compiler cache-miss trials per invocation (default 3).
 EOF
 }
 
-if [ "$#" -gt 1 ]; then
-    usage >&2
-    exit 2
-fi
-if [ "$#" -eq 1 ]; then
+CACHE_MISSES=0
+CACHE_RUNS=${TYPELISP_COMPILE_BENCH_CACHE_RUNS:-3}
+SEED=
+while [ "$#" -gt 0 ]; do
     case "$1" in
+        --cache-misses)
+            CACHE_MISSES=1
+            shift
+            ;;
         -h | --help)
             usage
             exit 0
             ;;
+        -*)
+            usage >&2
+            exit 2
+            ;;
+        *)
+            [ -z "$SEED" ] || usage >&2
+            SEED=$1
+            shift
+            ;;
     esac
-fi
+done
+case "$CACHE_RUNS" in
+    '' | *[!0-9]* | 0)
+        echo "TYPELISP_COMPILE_BENCH_CACHE_RUNS must be a positive integer" >&2
+        exit 2
+        ;;
+esac
 
-if [ "$#" -eq 1 ]; then
-    SEED=$1
-elif [ -n "${TYPELISP_BIN:-}" ]; then
+if [ -z "$SEED" ] && [ -n "${TYPELISP_BIN:-}" ]; then
     SEED=$TYPELISP_BIN
-else
+fi
+if [ -z "$SEED" ]; then
     fetch_stage0_compiler "$ROOT" || exit 1
     SEED=$(stage0_compiler_path "$ROOT") || exit 1
 fi
@@ -92,6 +113,9 @@ esac
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
 configure_toolchain
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    bench_compiler_cache_init "$WORKDIR" "$SEED"
+fi
 
 TIMINGS="$WORKDIR/timings.tsv"
 PROFILE_TSV="$WORKDIR/profile.tsv"
@@ -110,6 +134,20 @@ printf 'stage_label\tstart_epoch_ms\tend_epoch_ms\tcompiler\tcompiler_sha256\tex
 
 GATE_FAIL_PREFIX='[compile-bench] '
 . "$ROOT/scripts/lib-gate.sh"
+
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    . "$ROOT/scripts/lib-benchmark-cycles.sh"
+fi
+
+cache_measure_compile() {
+    _cmc_label=$1
+    _cmc_opt=$2
+    shift 2
+    [ "$CACHE_MISSES" -eq 1 ] || return 0
+    bench_compiler_cache_measure src/main.tl "$_cmc_label" "$_cmc_opt" stdlib+src \
+        "$CACHE_RUNS" "$@" ||
+        fail "$_cmc_label compiler cache-miss measurement failed"
+}
 
 show_failure_logs() {
     stdout=$1
@@ -244,6 +282,7 @@ compile_cli_to_asm() {
     fi
     end=$(now_ms)
     record_timing "$opt_level" "$label" "$((end - start))"
+    cache_measure_compile "$label" "$opt_level" "$@"
     [ -s "$asm" ] || fail "$label did not produce assembly: $asm"
 }
 
@@ -290,6 +329,7 @@ measure_compile_cli_to_asm() {
     end=$(now_ms)
     LAST_MEASURE_MS=$((end - start))
     record_timing "$opt_level" "$label" "$LAST_MEASURE_MS"
+    cache_measure_compile "$label" "$opt_level" "$@"
     [ -s "$asm" ] || fail "$label did not produce assembly: $asm"
 }
 
@@ -451,6 +491,7 @@ build_profile_driver() {
     fi
     end=$(now_ms)
     record_timing "$build_opt_level" "profile-driver-build" "$((end - start))"
+    cache_measure_compile "$label" "$build_opt_level" "$@"
     [ -s "$PROFILE_ASM" ] || fail "profile driver build did not produce assembly: $PROFILE_ASM"
     measure_step "$build_opt_level" "profile-driver-link" assemble_and_link "$build_bin" \
         "compile-profile-opt$build_opt_level" "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN"
@@ -628,3 +669,8 @@ echo "[compile-bench] profile lifetime: $PROFILE_LIFETIME_TSV"
 cat "$PROFILE_LIFETIME_TSV"
 echo "[compile-bench] commands: $COMMANDS_TSV"
 echo "[compile-bench] artifacts: $WORKDIR"
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    echo "[compile-bench] compiler cache metadata: $WORKDIR/compiler-cache-metadata.tsv"
+    echo "[compile-bench] compiler cache runs: $WORKDIR/compiler-cache-runs.tsv"
+    echo "[compile-bench] compiler cache summary: $WORKDIR/compiler-cache-summary.tsv"
+fi

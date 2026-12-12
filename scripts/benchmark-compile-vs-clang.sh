@@ -17,13 +17,19 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
+fail() {
+    echo "[compile-vs-clang] $*" >&2
+    exit 1
+}
+
 usage() {
     cat <<'EOF'
 usage: scripts/benchmark-compile-vs-clang.sh [options] [typelisp-compiler]
 
 Options:
   --runs N        Build repetitions per leg; each cell is the fastest (default: 3)
-  --only NAME     Measure only benchmarks/NAME
+  --only NAME     Measure only benchmarks/NAME (also accepted as --filter)
+  --cache-misses  Measure TypeLisp compiler build cache misses (opt-in)
   --no-perf       Skip the exact instructions:u counts (they are n/a)
   -h, --help      Show this help
 
@@ -39,6 +45,7 @@ COMPILER=
 RUNS=${TYPELISP_COMPILE_VS_CLANG_RUNS:-3}
 ONLY=
 PERF_WANTED=1
+CACHE_MISSES=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --runs)
@@ -49,13 +56,17 @@ while [ "$#" -gt 0 ]; do
             RUNS=$2
             shift 2
             ;;
-        --only)
+        --only | --filter)
             [ "$#" -ge 2 ] || {
-                echo "missing value for --only" >&2
+                echo "missing value for $1" >&2
                 exit 2
             }
             ONLY=$2
             shift 2
+            ;;
+        --cache-misses)
+            CACHE_MISSES=1
+            shift
             ;;
         --no-perf)
             PERF_WANTED=0
@@ -158,6 +169,11 @@ LOGDIR="$WORKDIR/log"
 rm -rf "$WORKDIR"
 mkdir -p "$BUILDDIR" "$LOGDIR"
 printf 'name\ttl_opt1_ms\ttl_opt1_kib\tclang_O0_ms\tclang_O0_kib\ttl_opt2_ms\ttl_opt2_kib\tclang_O2_ms\tclang_O2_kib\ttl_opt1_insns\tclang_O0_insns\ttl_opt2_insns\tclang_O2_insns\n' > "$RESULTS"
+
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    . "$ROOT/scripts/lib-benchmark-cycles.sh"
+    bench_compiler_cache_init "$WORKDIR" "$COMPILER"
+fi
 
 now_ms() {
     value=$(date +%s%3N 2>/dev/null || true)
@@ -299,6 +315,17 @@ record_leg() {
         SKIP_REASON="$_rl_label: $LAST_ERROR"
         return 1
     fi
+    if [ "$CACHE_MISSES" -eq 1 ]; then
+        case "$_rl_label" in
+            tl-opt1 | tl-opt2)
+                _rl_cache_opt=${_rl_label#tl-opt}
+                if ! bench_compiler_cache_measure "$name" "$_rl_label" "$_rl_cache_opt" stdlib+src "$RUNS" "$@"; then
+                    SKIP_REASON="$_rl_label: compiler cache-miss measurement failed"
+                    return 1
+                fi
+                ;;
+        esac
+    fi
     case "$_rl_label" in
         tl-opt1)
             TL1_MS=$BEST_MS
@@ -401,3 +428,8 @@ printf '[compile-vs-clang] headline: time TL/clang opt1:-O0 %sx, opt2:-O2 %sx; p
     "$(geomean_ratio 7 9)" \
     "$INSNS_SUMMARY"
 echo "[compile-vs-clang] results: $RESULTS"
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    echo "[compile-vs-clang] compiler cache metadata: $WORKDIR/compiler-cache-metadata.tsv"
+    echo "[compile-vs-clang] compiler cache runs: $WORKDIR/compiler-cache-runs.tsv"
+    echo "[compile-vs-clang] compiler cache summary: $WORKDIR/compiler-cache-summary.tsv"
+fi
