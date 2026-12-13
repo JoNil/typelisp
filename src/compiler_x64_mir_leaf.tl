@@ -4767,9 +4767,11 @@
             (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))]
         (when
           canon?
-          (when (= dr 10) (lea-addr! b 11 (MirAddr true dr no-reg 0 bias)))
-          (rr! b 10 sr)
-          (when (!= dr 10) (lea-addr! b 11 (MirAddr true dr no-reg 0 bias)))
+          (when (!= dr 10) (rr! b 10 sr))
+          (if (= bias 0)
+            (rr! b 11 dr)
+            (lea-addr! b 11 (MirAddr true dr no-reg 0 bias)))
+          (when (= dr 10) (rr! b 10 sr))
           (set! sr 10)
           (set! dr 11)
           (set! bias 0)))
