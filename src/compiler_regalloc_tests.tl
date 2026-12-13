@@ -22963,7 +22963,7 @@
            return %9
          }")]
       [p-float : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi Linux (& f-float))]
+        (compiler-reg-plan-function-scalar-for-abi Linux (& f-float))]
       [f-int : ir.CompilerIrFunction
         (irt.func
           "function @i64_select_false(a=%0:i64, b=%1:i64) -> i64 vars 6 {
@@ -22975,7 +22975,7 @@
            return %5
          }")]
       [p-int : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi Linux (& f-int))]
+        (compiler-reg-plan-function-scalar-for-abi Linux (& f-int))]
       (match (& p-float)
         [(Plan asgn _ _ _ _ _)
           (let
