@@ -3501,7 +3501,7 @@
   mir-dead-spill-stores-go-beside-xmm-registers
   ;; The zero register %xmm4 shares its number with %rsp. A 16-byte access
   ;; keeps both words it covers; the store to word 2 goes.
-  (for [k (iterator.range 0 3)]
+  (for [k (iterator.range 0 4)]
     (let
       [b (mir_obj.mir-fn-builder-new)]
       [cand : (__tl_dyn-array bool) (__tl_make-array bool 3)]
@@ -3516,6 +3516,16 @@
       (cond
         [(= k 0) (push-ins! (&mut b) mir_obj.mir-op-store-xmm 16 none rsp 4 0)]
         [(= k 1) (push-ins! (&mut b) mir_obj.mir-op-load-xmm 16 4 rsp none 0)]
+        ;; Setting a frame's %rbp reads no word.
+        [(= k 3)
+          (push-ins!
+            (&mut b)
+            mir_obj.mir-op-lea-idx
+            8
+            mir_leaf.r-rbp
+            rsp
+            none
+            0)]
         ;; A copy of %rsp itself may reach any slot.
         [else
           (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 mir_leaf.r-rcx rsp 0 0)])
@@ -3529,10 +3539,54 @@
       (for [w (iterator.range 0 3)]
         (test.assert-i64-eq
           (rsp-stores-at (& b) (* w 8))
-          (if (and (= w 2) (< k 2))
+          (if (or (= k 3) (and (= w 2) (< k 2)))
             0
             1)
           "only the unread word's store goes")))))
+
+;; Values that share a slot have one home. An object of two words (%1) and a
+;; pair (%2) rule out their words, though lone words %3 and %4 live there too.
+(test
+  mir-dead-spill-stores-skip-words-of-objects
+  (let
+    [none : (__tl_dyn-array i64) (__tl_make-array -1 -1 -1 -1 -1)]
+    [spill : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [scan
+      (mir_leaf.ScanInfo
+        true
+        (__tl_make-array bool 0)
+        (__tl_make-array bool 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array 8 8 256 8 8)
+        (__tl_make-array false true false false false)
+        (__tl_make-array 0 2 0 0 0)
+        (__tl_make-array i64 0)
+        (lmap.with-capacity 1)
+        false
+        false
+        false
+        false
+        false
+        0
+        false
+        (__tl_make-array i64 0)
+        0)]
+    (for [v (iterator.range 0 5)]
+      (set! (array-ref spill v) mir_leaf.reg-spill))
+    (let
+      [ds
+        (mir_leaf.dse-slots
+          5
+          (& spill)
+          (& (__tl_make-array 32 0 16 8 24))
+          (& none)
+          (& scan)
+          0
+          40)]
+      (for [w (iterator.range 0 5)]
+        (test.assert-true
+          (= (array-ref ds.cand w) (= w 4))
+          "only a lone word's own slot may lose its stores")))))
 
 (define (push-ins!
   [b : (&mut mir_obj.MirFnBuilder)]
@@ -5304,6 +5358,53 @@ entry:
           (>= (unit-fn-frame (& u) "large") 80)
           "the larger frame comes from MIR")))))
 
+;; A Linux frame over a page touches each page off %rsp before %rbp is set.
+(test
+  mir-anchored-frame-probes-pages-off-rsp
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text : String
+      "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
+function @paged(x=%0:i64) -> i64 vars 605 cold {
+entry:
+"]
+    (for [v (iterator.range 1 601)]
+      (set!
+        text
+        (str_cat.str-cat text "  %" (string.int->string v) " = alloc i64\n")))
+    (set!
+      text
+      (str_cat.str-cat
+        text
+        "  %601 = addr_of %600 storage 600
+  store_ptr %601, %0 : i64
+  %602 = call see(%601) : i64
+  %603 = load %601 : i64
+  %604 = add %602, %603 : i64
+  return %604
+}"))
+    (let
+      [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+      [touched : i64 0]
+      (for [i (iterator.range 0 u.fn-instrs.len)]
+        (let
+          [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+          [op : i64 (cast ins.op : i64)]
+          (when
+            (and
+              (= op mir_obj.mir-op-lea-idx)
+              (= (cast ins.dst : i64) mir_leaf.r-rbp))
+            (break))
+          (when
+            (mir_obj.mir-op-mem? op)
+            (test.assert-i64-eq
+              (cast ins.src1 : i64)
+              mir_leaf.r-rsp
+              "a probe stays off %rsp")
+            (+= touched 1))))
+      ;; The loop's end, its touch, and the touch of the last part of a page.
+      (test.assert-i64-eq touched 3 "probe accesses before %rbp is set"))))
+
 (test
   mir-unread-alloc-takes-no-slot
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -6178,3 +6279,187 @@ entry:
       (test.assert-true
         (string.eq (& mir-out) "183|")
         "a spilled base with a folded index exit code"))))
+
+;; Walk `needle` with symbolic values along one path: bit i of `path` takes the
+;; i-th conditional jump. `call gD` returns the next value of kind D (a digit);
+;; `call uDE..` must get the newest value among the kinds it names in its first
+;; argument register, wherever that value was kept since. Returns the number of
+;; `u` calls reached, or -1 if MIR did not emit the function.
+(define (kept-values-checked
+  [u : (& mir_obj.MirObjectUnit)]
+  [needle : (& str)]
+  [path : i64]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [first : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [blocks : i64 (array-ref u.fn-units.slots fi).block-start]
+        [regs : (Array i64 16) (array 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)]
+        [mem : (__tl_dyn-array i64) (__tl_make-array i64 256)]
+        [newest : (Array i64 10) (array 0 0 0 0 0 0 0 0 0 0)]
+        [made : i64 0]
+        [checked : i64 0]
+        [jumps : i64 path]
+        [at : i64 first]
+        (for [s (iterator.range 0 256)]
+          (set! (array-ref mem s) 0))
+        (for [_step (iterator.range 0 2000)]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots at)]
+            [op : i64 (cast ins.op : i64)]
+            [dst : i64 (cast ins.dst : i64)]
+            [base : i64 (cast ins.src1 : i64)]
+            ;; An anchored frame's %rbp is %rsp + 112.
+            [slot : i64
+              (if (and
+                (mir_obj.mir-op-mem? op)
+                (or (= base mir_leaf.r-rsp) (= base mir_leaf.r-rbp)))
+                (/
+                  (+
+                    (mir_obj.mir-instr-disp ins)
+                    (if (= base mir_leaf.r-rbp)
+                      112
+                      0))
+                  8)
+                -1)]
+            [to : i64
+              (if (or (= op mir_obj.mir-op-jmp) (= op mir_obj.mir-op-jcc))
+                (array-ref u.fn-block-starts.slots (+ blocks ins.imm))
+                -1)]
+            (+= at 1)
+            (cond
+              [(= op mir_obj.mir-op-ret) (return checked)]
+              [(= op mir_obj.mir-op-jmp) (set! at to)]
+              [(= op mir_obj.mir-op-jcc)
+                (when (= (bit-and jumps 1) 1) (set! at to))
+                (set! jumps (shr jumps 1))]
+              [(= op mir_obj.mir-op-mov-rr)
+                (set! (array-ref regs dst) (array-ref regs base))]
+              [(and (= op mir_obj.mir-op-store-r) (>= slot 0))
+                (set!
+                  (array-ref mem slot)
+                  (array-ref regs (cast ins.src2 : i64)))]
+              [(and (= op mir_obj.mir-op-load) (>= slot 0))
+                (set! (array-ref regs dst) (array-ref mem slot))]
+              [(= op mir_obj.mir-op-call-sym)
+                (let
+                  [sym : String
+                    (string.copy (& (array-ref u.fn-syms.slots ins.imm)))]
+                  [make? : bool (= (string.string-ref (& sym) 0) 'g')]
+                  [want : i64 0]
+                  (for [i (iterator.range 1 (string.string-length (& sym)))]
+                    (let
+                      [kind : i64
+                        (- (cast (string.string-ref (& sym) i) : i64) 48)]
+                      (when
+                        make?
+                        (+= made 1)
+                        (set! (array-ref newest kind) made))
+                      (when
+                        (> (array-ref newest kind) want)
+                        (set! want (array-ref newest kind)))))
+                  (unless
+                    make?
+                    (+= checked 1)
+                    (test.assert-i64-eq
+                      (array-ref
+                        regs
+                        (if u.coff
+                          1
+                          7))
+                      want
+                      (str_cat.str-cat
+                        (string.copy needle)
+                        ": wrong value at "
+                        (string.copy (& sym)))))
+                  (for [r (array 1 2 8 9 10 11)]
+                    (set! (array-ref regs r) 0))
+                  (unless
+                    u.coff
+                    (set! (array-ref regs 6) 0)
+                    (set! (array-ref regs 7) 0))
+                  (set!
+                    (array-ref regs 0)
+                    (if make?
+                      made
+                      0)))]
+              [(and (>= dst 0) (< dst 16) (!= dst mir_leaf.r-rsp))
+                (set! (array-ref regs dst) 0)]
+              [else unit])))
+        (io.panic "symbolic walk did not return"))))
+  -1)
+
+;; Seven values made and used twice over: each half keeps some in the frame
+;; across calls, in the same slots. A debug build saves %rbp there too.
+(test
+  mir-cold-spills-share-slots-of-dead-values
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g1 symbol \"g1\" : (-> i64) abi c
+extern @g2 symbol \"g2\" : (-> i64) abi c
+extern @g3 symbol \"g3\" : (-> i64) abi c
+extern @g4 symbol \"g4\" : (-> i64) abi c
+extern @g5 symbol \"g5\" : (-> i64) abi c
+extern @g6 symbol \"g6\" : (-> i64) abi c
+extern @g7 symbol \"g7\" : (-> i64) abi c
+extern @u1 symbol \"u1\" : (-> i64 unit) abi c
+extern @u2 symbol \"u2\" : (-> i64 unit) abi c
+extern @u3 symbol \"u3\" : (-> i64 unit) abi c
+extern @u4 symbol \"u4\" : (-> i64 unit) abi c
+extern @u5 symbol \"u5\" : (-> i64 unit) abi c
+extern @u6 symbol \"u6\" : (-> i64 unit) abi c
+extern @u7 symbol \"u7\" : (-> i64 unit) abi c
+function @halves() -> i64 vars 15 cold {
+entry:
+  %1 = call g1() : i64
+  %2 = call g2() : i64
+  %3 = call g3() : i64
+  %4 = call g4() : i64
+  %5 = call g5() : i64
+  %6 = call g6() : i64
+  %7 = call g7() : i64
+  %0 = call u1(%1) : unit
+  %0 = call u2(%2) : unit
+  %0 = call u3(%3) : unit
+  %0 = call u4(%4) : unit
+  %0 = call u5(%5) : unit
+  %0 = call u6(%6) : unit
+  %0 = call u7(%7) : unit
+  %8 = call g1() : i64
+  %9 = call g2() : i64
+  %10 = call g3() : i64
+  %11 = call g4() : i64
+  %12 = call g5() : i64
+  %13 = call g6() : i64
+  %14 = call g7() : i64
+  %0 = call u1(%8) : unit
+  %0 = call u2(%9) : unit
+  %0 = call u3(%10) : unit
+  %0 = call u4(%11) : unit
+  %0 = call u5(%12) : unit
+  %0 = call u6(%13) : unit
+  %0 = call u7(%14) : unit
+  return 0
+}"]
+    [frames : (Array i64 4) (array 16 48 24 48)]
+    (for [k (iterator.range 0 4)]
+      (let
+        [u
+          (ir-debug-unit
+            (& text)
+            (if (= (% k 2) 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2
+            true
+            (>= k 2))]
+        (test.assert-i64-eq
+          (kept-values-checked (& u) "halves" 0)
+          14
+          "every use is reached")
+        (test.assert-i64-eq
+          (unit-fn-frame (& u) "halves")
+          (array-ref frames k)
+          "the second half takes the first half's slots")))))
