@@ -88168,7 +88168,6 @@
   (iphi i64)
   (seed ir.CompilerIrValue)
   (inext i64)
-  (cond-var i64)
   (bound ir.CompilerIrValue))
 
 (defenum OptUnrollMbMaybeShape
@@ -88445,7 +88444,6 @@
   [body-labels : OptLabelSet]
   [body-blocks : ir.CompilerIrBlockList]
   [counter : OptBceMbMaybeCounter]
-  [cond-var : i64]
   [exit-label : i64]) : OptUnrollMbMaybeShape
   (match counter
     [(No) (No)]
@@ -88515,7 +88513,6 @@
                       iphi
                       seed
                       inext
-                      cond-var
                       bound))
                   (No)))])])]))
 
@@ -88568,7 +88565,6 @@
                           (owned_view.compiler-owned-reference-shared-view
                             body-blocks)
                           counter
-                          cond-var
                           exit-label))])])))])]))
 
 (define (opt-unroll-mb-clone-header-phi
