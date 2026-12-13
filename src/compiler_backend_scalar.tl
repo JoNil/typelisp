@@ -7293,17 +7293,6 @@
     (compiler-backend-emit-load-i64-immediate n reg)
     (asm2 "    movabsq $" (& (string.int->string n)) reg)))
 
-;; Implicit guards name the runtime entry directly. Trap if a provider
-;; returns instead of falling through to the unchecked operation.
-(define (compiler-backend-plain-abort-call
-  [backend-state : be_state.CompilerBackendState]
-  [symbol : (& str)]) : String
-  (be_state.compiler-backend-function-state-set-bool!
-    (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-plain-abort
-    true)
-  (str_cat.str-cat "    call " symbol "\n    ud2\n"))
-
 (define (compiler-backend-div-abort-asm
   [type-segment-bases : i64]
   [ty : (& compiler_ast_types.AstType)]
@@ -7321,7 +7310,7 @@
       (compiler-backend-abort-normalized-push-asm type-segment-bases ty "%rax")
       0
       backend-state)
-    (compiler-backend-plain-abort-call backend-state "tl_div_abort")))
+    (be_facts.compiler-backend-plain-abort-call backend-state "tl_div_abort")))
 
 (define (compiler-backend-div-zero-guard-asm
   [type-segment-bases : i64]
@@ -10615,7 +10604,9 @@
           (not count-signed?)
           0
           backend-state)
-        (compiler-backend-plain-abort-call backend-state "tl_shift_abort"))]
+        (be_facts.compiler-backend-plain-abort-call
+          backend-state
+          "tl_shift_abort"))]
     [negative-check : String
       (if count-signed?
         (str_cat.str-cat

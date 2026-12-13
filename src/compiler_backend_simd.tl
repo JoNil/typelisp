@@ -7,7 +7,6 @@
 (import stdlib.io)
 (import compiler_ir_types)
 (import compiler_ast_types)
-(import compiler_builtin_ids as cbi)
 (import compiler_diagnostic)
 (import compiler_optimize)
 (import compiler_abi)
@@ -4145,7 +4144,6 @@
 
 (define (compiler-backend-emit-vector-shuffle
   [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
   [function : String]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -4156,7 +4154,6 @@
   [active-lanes : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]) : be_state.ResultCompilerBackend
   (let
@@ -4239,16 +4236,6 @@
       (simd-local-label "vector_shuffle_" function current-label dst "_abort")]
     [permute-label : String
       (simd-local-label "vector_shuffle_" function current-label dst "_permute")]
-    [call-space : i64
-      (let
-        [args (compiler_ir_types.CompilerIrCallArgs.Nil)]
-        [types (compiler_ast_types.ast-type-list-new)]
-        (be_operand.compiler-backend-call-arg-space
-          target
-          args
-          types
-          false
-          program-index))]
     (if (not shape-ok)
       (be_operand.compiler-backend-avx2-shape-diagnostic
         type-segment-bases
@@ -4408,17 +4395,9 @@
                         (parts
                           abort-label
                           ":\n"
-                          (be_operand.compiler-backend-emit-call-space-sub
-                            call-space))
-                        (insn
-                          "call"
-                          (be_operand.compiler-backend-call-symbol-index
-                            cbi.compiler-builtin-id-tl-oob-abort
-                            plan
-                            program-index))
-                        (parts
-                          (be_operand.compiler-backend-emit-call-space-add
-                            call-space)
+                          (be_facts.compiler-backend-plain-abort-call
+                            program-index.backend-state
+                            "tl_oob_abort")
                           permute-label
                           ":\n")
                         (insn

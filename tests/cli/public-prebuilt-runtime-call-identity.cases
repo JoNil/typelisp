@@ -1,0 +1,224 @@
+# A C extern alias that reuses a runtime helper's name captures only the calls
+# that name it. The calls the compiler emits itself keep the runtime entry, and
+# its guard calls trap if that entry returns (#11620).
+do none
+target -
+opt 0 1 2 s
+
+file inlined.tl
+(import stdlib.atomic)
+(import stdlib.byte_buf)
+(extern (tl_oob_abort) : never (:symbol "other_bounds"))
+(extern (tl_shift_abort) : never (:symbol "other_shift"))
+(define (consumer [n : i64]) (:cold) : i64
+  (when (= n 99) (tl_oob_abort))
+  (when (= n 100) (tl_shift_abort))
+  (let [buf (atomic.i64-buffer n)]
+    [v (byte_buf.bytes-slice-view (byte_buf.str-as-bytes "abcdef") 1 n)]
+    (+ (atomic.i64-buffer-length (& buf)) (byte_buf.bytes-length v))))
+(define (main) : i64 (consumer 4))
+end-file
+
+file targets.tl
+(extern (tl_oob_abort) : never (:symbol "other_bounds"))
+end-file
+
+file root_before.tl
+(extern (tl_oob_abort) : never)
+(import targets as callbacks)
+(define (explicit [n : i64]) (:cold) : i64
+  (if (= n 0) (callbacks.tl_oob_abort) 30))
+(define (implicit [n : i64]) (:cold) : i64 (length (__tl_make-array i64 n)))
+(define (root-explicit [n : i64]) (:cold) : i64
+  (if (= n 0) (tl_oob_abort) 0))
+(define (main) : i64 (+ (root-explicit 1) (+ (explicit 1) (implicit 12))))
+end-file
+
+file before.tl
+(extern (tl_oob_abort) : never)
+(import targets as callbacks)
+(define (explicit [n : i64]) (:cold) : i64
+  (if (= n 0) (callbacks.tl_oob_abort) 30))
+(define (implicit [n : i64]) (:cold) : i64 (length (__tl_make-array i64 n)))
+(define (main) : i64 (+ (explicit 1) (implicit 12)))
+end-file
+
+file forms.tl
+(extern (tl_oob_abort) : i64)
+(extern (tl_shift_abort) : unit)
+(extern (tl_div_abort) : i64)
+(define (tail) (:cold) : i64 (let [f : (-> i64) tl_oob_abort] (f)))
+(define (returned) (:cold) : i64 (tl_div_abort))
+(define (unit-typed) (:cold) : unit (tl_shift_abort))
+(define (main) : i64 (if (= (returned) 1) (tail) (begin (unit-typed) 0)))
+end-file
+
+case runtime-call-identity-executed
+hosts linux
+file template.tl
+(import stdlib.string)
+(extern (tl_alloc_zeroed [n : i64]) : i64 (:symbol "llabs") (:link-lib "c"))
+(extern (tl_string_concat [n : i64]) : i64 (:symbol "labs") (:link-lib "c"))
+(extern (tl_oob_abort [n : i32]) : i32 (:symbol "abs") (:link-lib "c"))
+
+(define (explicit) (:cold) : i64
+  (+
+    (+ (tl_alloc_zeroed -1) (tl_string_concat -4))
+    (cast (tl_oob_abort -5) : i64)))
+
+(define (implicit [n : i64]) (:cold) : i64
+  (let [items (__tl_make-array i64 n)]
+    (set! (array-ref items 3) 12)
+    (+ (array-ref items 2) (array-ref items 3))))
+
+(define (joined [a : (& str)] [b : (& str)]) (:cold) : i64
+  (let [text (string.append a b)]
+    (if (string.eq (& text) "abc") 3 0)))
+
+(define (main) : i64
+  (+ (explicit) (+ (implicit COUNT) (joined "ab" "c"))))
+end-file
+sh sed 's/COUNT/4/' "{{dir}}/template.tl" > "{{dir}}/ok.tl"
+sh sed 's/COUNT/-4/' "{{dir}}/template.tl" > "{{dir}}/fail.tl"
+step prebuilt
+run build "{{dir}}/ok.tl" --opt-level {{opt}} -o "{{dir}}/ok{{exe}}" --message-format json-telemetry
+stdout contains "cache":"prebuilt-stdlib"
+stdout contains "result":"hit"
+exec "{{dir}}/ok{{exe}}"
+exit 25
+step prebuilt-guard
+run build "{{dir}}/fail.tl" --opt-level {{opt}} -o "{{dir}}/fail{{exe}}" --message-format json-telemetry
+stdout contains "result":"hit"
+exec "{{dir}}/fail{{exe}}"
+exit 134
+stderr contains array index out of bounds
+step source
+run build "{{dir}}/ok.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/ok-source{{exe}}" --message-format json-telemetry
+stdout contains "result":"miss"
+exec "{{dir}}/ok-source{{exe}}"
+exit 25
+step source-guard
+run build "{{dir}}/fail.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/fail-source{{exe}}"
+exec "{{dir}}/fail-source{{exe}}"
+exit 134
+stderr contains array index out of bounds
+
+# The evidence that the next case reads hydrated bodies, not stdlib source.
+case runtime-guard-identity-route
+hosts linux
+opt 2
+step prebuilt
+run build "{{work}}/inlined.tl" --opt-level 2 -o "{{dir}}/unlinked{{exe}}" --message-format json-telemetry
+exit nonzero
+stdout contains "cache":"prebuilt-stdlib"
+stdout contains "result":"hit"
+stdout contains undefined reference to other_
+
+# Both stdlib callees are inlined, so their guards sit in the function that
+# also makes the explicit calls.
+case runtime-guard-identity-inlined-prebuilt
+do compile
+source {{work}}/inlined.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_inlined_consumer
+not-match ^[[:space:]]+call _tl_stdlib_
+count = 1 ^[[:space:]]+call other_bounds$
+count = 1 ^[[:space:]]+call other_shift$
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+
+case runtime-guard-identity-inlined-source
+do compile
+source {{work}}/inlined.tl
+args --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_inlined_consumer
+not-match ^[[:space:]]+call _tl_stdlib_
+count = 1 ^[[:space:]]+call other_bounds$
+count = 1 ^[[:space:]]+call other_shift$
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+
+# An imported alias declared after the root's plain declaration of the same
+# runtime entry takes neither the compiler's calls nor the root's own.
+case runtime-guard-identity-before
+do compile
+source {{work}}/before.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+in fn _tl_before_explicit
+count = 1 ^[[:space:]]+call other_bounds$
+in fn _tl_before_implicit
+not-match ^[[:space:]]+call other_bounds$
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+
+case runtime-guard-identity-root-before
+do compile
+source {{work}}/root_before.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+in fn _tl_root_before_explicit
+count = 1 ^[[:space:]]+call other_bounds$
+in fn _tl_root_before_implicit
+not-match ^[[:space:]]+call other_bounds$
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+in fn _tl_root_before_root_explicit
+not-match ^[[:space:]]+call other_bounds$
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+
+# A tail call whose target devirtualizes to a runtime guard (-O2 and -Os), a
+# guard in front of a return, and a guard that returns unit. None may return,
+# and Win64 needs the 32-byte home area when the guard is the only call.
+case runtime-guard-terminal-tail-linux
+do compile
+source {{work}}/forms.tl
+args --no-prebuilt-stdlib
+target linux-x86_64
+opt 2 s
+in fn _tl_forms_tail
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+
+case runtime-guard-terminal-tail-windows
+do compile
+source {{work}}/forms.tl
+args --no-prebuilt-stdlib
+target windows-x86_64
+opt 2 s
+in fn _tl_forms_tail
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+match ^[[:space:]]+subq [$](40|56), %rsp$
+
+case runtime-guard-terminal-call-linux
+do compile
+source {{work}}/forms.tl
+args --no-prebuilt-stdlib
+target linux-x86_64
+opt 0 1 2 s
+in fn _tl_forms_returned
+after ^[[:space:]]+call tl_div_abort$
+next-line ^[[:space:]]+ud2$
+in fn _tl_forms_unit_typed
+after ^[[:space:]]+call tl_shift_abort$
+next-line ^[[:space:]]+ud2$
+
+case runtime-guard-terminal-call-windows
+do compile
+source {{work}}/forms.tl
+args --no-prebuilt-stdlib
+target windows-x86_64
+opt 0 1 2 s
+in fn _tl_forms_returned
+after ^[[:space:]]+call tl_div_abort$
+next-line ^[[:space:]]+ud2$
+match ^[[:space:]]+subq [$](40|56), %rsp$
+in fn _tl_forms_unit_typed
+after ^[[:space:]]+call tl_shift_abort$
+next-line ^[[:space:]]+ud2$
+match ^[[:space:]]+subq [$](40|56), %rsp$

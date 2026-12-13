@@ -1068,10 +1068,18 @@
       (bo.compiler-backend-index-function-defines? pi name)
       (<= tstack in-stack-args))))
 
-(define (call-out-bytes [fa : abi.CompilerRegTargetAbi] [name : i64] [ac : i64]) : i64
+(define (call-out-bytes
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [name : i64]
+  [ac : i64]) : i64
   (let
+    ;; The program declares no extern for an implicit runtime abort, whose
+    ;; provider still follows the platform contract.
     [conv : abi.CompilerCallConvention
-      (regalloc.compiler-reg-direct-call-convention name)]
+      (if (bf.compiler-backend-runtime-abort-call? pi name)
+        (Platform)
+        (regalloc.compiler-reg-direct-call-convention name))]
     [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
     [sh : i64 (abi.compiler-abi-outgoing-shadow-space fa conv)]
     [st : i64 (pick (> ac rcnt) (- ac rcnt) 0)]
@@ -1345,7 +1353,7 @@
                   (let
                     [ac : i64 (ir.compiler-ir-call-args-count args)]
                     [aw : i64 (call-words bases tp.abi pi name ac (&mut none))]
-                    [ob : i64 (call-out-bytes tp.abi name aw)]
+                    [ob : i64 (call-out-bytes tp.abi pi name aw)]
                     (when (> ob max-out) (set! max-out ob))
                     (for [k (it.range 0 ac)]
                       (let
@@ -1370,7 +1378,7 @@
                       (direct-tail-ok? tp.abi pi has-alloc in-stack name aw)
                       (set! has-calls true)
                       (let
-                        [ob : i64 (call-out-bytes tp.abi name aw)]
+                        [ob : i64 (call-out-bytes tp.abi pi name aw)]
                         (when (> ob max-out) (set! max-out ob)))))]
                 [(Store _ v _) (mark-val! (&mut refs) (&mut uses) v)]
                 [(or (BoundsCheck i l _) (CopyBytes i l _))
@@ -4234,6 +4242,10 @@
         (emit-call-args! b ctx fa pi name args ty sh false)
         (return false))
       (br! b mo.mir-op-call-sym 0 sid)
+      (when
+        (bf.compiler-backend-runtime-abort-call? pi name)
+        (br! b mo.mir-op-ud2 0 0)
+        (return true))
       (when (and c-ret? (ty-b? rt)) (mov! b mo.mir-op-mov-zx 1 r-rax r-rax 0 0))
       (if tail?
         (begin

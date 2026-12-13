@@ -21755,7 +21755,7 @@ f:
       (asm-has? body compare-op)
       (asm-has? body reduce-op)
       (asm-has? body extra)
-      (asm-has? body "    call tl_oob_abort")
+      (asm-has? body "    call tl_oob_abort\n    ud2\n")
       (asm-has? body "vector_shuffle_")
       (asm-lacks? body "_skip_")
       (> (string.string-length body) 0))))
@@ -49051,7 +49051,9 @@ entry:
         (and (>= kind 2) (<= kind 4)))
       "call form selected the wrong calling convention"))
   ;; Exercise production indexing, including distinct logical, source and link
-  ;; identities. An eight-argument signature crosses Win64's register boundary.
+  ;; identities. The source spelling names no callee: a call to that id is a
+  ;; call to something else. An eight-argument signature crosses Win64's
+  ;; register boundary.
   (for [kind (iterator.range 0 7)]
     (let
       [logical : i64 (ci.intern "convention_logical")]
@@ -49117,8 +49119,8 @@ entry:
                   link))]
             [platform? : bool
               (or
-                (< kind 3)
-                (and (= kind 4) (< alias 2))
+                (and (< kind 3) (!= alias 1))
+                (and (= kind 4) (= alias 0))
                 (and (= kind 5) (= alias 2)))]
             [call : ir.CompilerIrInstr
               (Call 0 name (compiler-backend-i64-immediate-call-args8) (I64))]
