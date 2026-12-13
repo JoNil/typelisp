@@ -49829,7 +49829,8 @@ entry:
         (ir.compiler-ir-function-seq-prepend
           (& (irt.func (string.copy text)))
           (& functions))))
-    ;; The function value gets a closure entry adapter.
+    ;; Both function values get closure entry adapters: one forwards to C and
+    ;; one to TypeLisp.
     (Program
       (ir.compiler-ir-global-seq-empty)
       (ir.compiler-ir-function-seq-prepend
@@ -49841,7 +49842,7 @@ entry:
             1
             (irt.blocks
               "entry:
-               %0 = call conv_sink(7, fn@conv_tl_six) : i64
+               %0 = call conv_sink(fn@conv_c_six, fn@conv_tl_six) : i64
                return %0")
             Ordinary
             false))
@@ -49869,7 +49870,7 @@ entry:
 
 ;; With Windows Internal registers, a Platform call passes its
 ;; fifth and sixth arguments at 32/40(%rsp) and an Internal call passes them in
-;; RSI/RDI. The adapter forwards register values; the other rows pass 14 and 15.
+;; RSI/RDI. Adapters forward register values; the other rows pass 14 and 15.
 (define (compiler-backend-convention-site-ok?
   [asm : (& asm str)]
   [label : (& label str)]
@@ -49880,10 +49881,11 @@ entry:
     (and
       (> (string.string-length body) 0)
       (if adapter?
-        (and
-          (not platform?)
-          (asm-has? body ", %rsi\n" ", %rdi\n")
-          (asm-lacks? body ", 32(%rsp)\n" ", 40(%rsp)\n"))
+        (if platform?
+          (asm-has? body ", 32(%rsp)\n" ", 40(%rsp)\n")
+          (and
+            (asm-has? body ", %rsi\n" ", %rdi\n")
+            (asm-lacks? body ", 32(%rsp)\n" ", 40(%rsp)\n")))
         (if platform?
           (and
             (asm-has? body "$14, 32(%rsp)\n" "$15, 40(%rsp)\n")
@@ -49925,20 +49927,21 @@ entry:
         (be_state.CompilerBackendTarget.Windows))]
     (match emitted
       [(Ok asm)
-        (for [kind (iterator.range 0 7)]
+        (for [kind (iterator.range 0 8)]
           (let
             [label : String
               (cond
                 [(= kind 0) "_tl_conv_tl"]
                 [(= kind 1) "_tl_conv_c"]
                 [(= kind 2) "_tl_conv_cfp"]
-                [(= kind 3) ".L_tl_fn_entry_conv_tl_six"]
-                [(= kind 4) "_tl_conv_rt"]
-                [(= kind 5) "_tl_conv_tls"]
+                [(= kind 3) ".L_tl_fn_entry_conv_c_six"]
+                [(= kind 4) ".L_tl_fn_entry_conv_tl_six"]
+                [(= kind 5) "_tl_conv_rt"]
+                [(= kind 6) "_tl_conv_tls"]
                 [else "_tl_conv_va"])]
             ;; The TLS intrinsic follows the allocator's classification of its
             ;; `Call`, which names no C callee.
-            [platform? : bool (not (or (= kind 0) (= kind 3) (= kind 5)))]
+            [platform? : bool (not (or (= kind 0) (= kind 4) (= kind 6)))]
             (test.assert-true
               (compiler-backend-convention-site-ok? (& asm) (& label) platform?)
               (str_cat.str-cat

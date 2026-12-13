@@ -28073,6 +28073,7 @@
 (define (compiler-backend-closure-adapter-outgoing-frame-space
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [param-types : (& compiler_ast_types.AstTypeList)]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
@@ -28082,11 +28083,11 @@
     [(be_state.CompilerBackendTarget.Linux)
       (be_operand.compiler-backend-round-up-16
         (+
-          (be_facts.compiler-backend-outgoing-shadow-space target (Internal))
+          (be_facts.compiler-backend-outgoing-shadow-space target convention)
           (be_calls.compiler-backend-linux-stack-arg-space
             type-segment-bases
             target
-            (Internal)
+            convention
             args
             param-types
             program-index)))]
@@ -28095,13 +28096,10 @@
       ;; per forwarded argument so a register-group never overruns the area.
       (be_operand.compiler-backend-round-up-16
         (+
-          (be_facts.compiler-backend-outgoing-shadow-space target (Internal))
+          (be_facts.compiler-backend-outgoing-shadow-space target convention)
           (be_calls.compiler-backend-windows-words-stack-space
             (* 2 (compiler_ir_types.compiler-ir-call-args-count args)))))]))
 
-;; Forward a closure call to `name` without its environment argument. The target
-;; is always TypeLisp code: lowering gives a C extern's function value an
-;; internal wrapper function (`lower-c-extern-function-value`).
 (define (compiler-backend-emit-closure-entry-adapter
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -28122,6 +28120,14 @@
           (compiler-backend-var-value-seq
             (be_facts.compiler-backend-type-list-count param-types)
             0)))]
+    [extern-call-info : i64
+      (be_operand.compiler-backend-index-extern-call-info program-index name)]
+    ;; The adapter is entered as an Internal closure, then forwards with its
+    ;; target's own convention: a C extern target receives a Platform call. Such
+    ;; an extern has no aggregate in its signature; lowering wraps the others
+    ;; (`lower-c-extern-function-value`).
+    [convention : compiler_abi.CompilerCallConvention
+      (compiler_regalloc.compiler-reg-direct-call-convention name)]
     ;; Group params spill word1 at -(8*(vars+rank+1))(%rbp) in the compact map
     ;; (no exposed group here), so the frame must cover one word per group
     ;; param (no red zone on Windows -- the outgoing stack-arg area would
@@ -28152,6 +28158,7 @@
         (compiler-backend-closure-adapter-outgoing-frame-space
           type-segment-bases
           target
+          convention
           args
           param-types
           program-index))]
@@ -28184,7 +28191,7 @@
         (be_calls.compiler-backend-emit-call-args
           type-segment-bases
           target
-          (Internal)
+          convention
           (compiler_regalloc.compiler-reg-assignment-table-empty)
           args
           param-types
@@ -28224,6 +28231,11 @@
             spills
             (be_operand.compiler-backend-emit-call-space-sub call-space)
             args-asm
+            (be_calls.compiler-backend-varargs-pre-call
+              type-segment-bases
+              target
+              extern-call-info
+              param-types)
             "    call "
             (be_operand.compiler-backend-call-symbol-index
               name

@@ -22215,9 +22215,39 @@
         [(Err _) false])
       false)))
 
-;; A C extern as a function value. Closure calls use the internal convention, so
-;; the value is an internal function `(lambda (params) (extern params))`, whose
-;; body is an ordinary direct C call.
+;; Whether `name-id`, used as a value of function type `ty`, is a C extern with
+;; an aggregate parameter or result. Only an aggregate's C ABI differs from its
+;; internal one by more than the registers of each convention. Whether a type is
+;; an aggregate does not depend on the target, so any C target's class tells.
+(define (lower-c-extern-value-needs-wrapper?
+  [ctx : tc_core.TcContext]
+  [name-id : i64]
+  [ty : (& ast.AstType)]) : bool
+  (and
+    (lower-c-extern-function-id? ctx name-id)
+    (match (tc_core.tc-type-strip-region
+      (tc_core.tc-resolve-type ctx (deref ty)))
+      [(Func params ret)
+        (let
+          [count : i64 (tc_core.tc-context-type-list-len ctx params)]
+          (for [index (iterator.range 0 (+ count 1))]
+            (match (lower-c-abi-aggregate-class
+              ctx
+              (LinuxScalar)
+              (&
+                (tc_core.tc-context-type-get
+                  ctx
+                  (if (= index count)
+                    ret
+                    (tc_core.tc-context-type-list-get ctx params index)))))
+              [(No) unit]
+              [_ (return true)]))
+          false)]
+      [_ false])))
+
+;; A C extern with an aggregate signature as a function value. Closure calls use
+;; the internal convention, so the value is an internal function
+;; `(lambda (params) (extern params))`, whose body is an ordinary direct C call.
 (define (lower-c-extern-function-value
   [scope : LowerExprScope]
   [state : LowerState]
@@ -22295,7 +22325,9 @@
                     (deref (& ty))))
                 (Var var-id)
                 ty))])]
-      [(lower-c-abi-extern-call? ctx state scope.env root-id)
+      [(and
+          (lower-mode-c-abi? (lower-state-mode state))
+          (lower-c-extern-value-needs-wrapper? ctx root-id (& ty)))
         (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))
           [(Func param-types ret)
             (lower-c-extern-function-value
@@ -73022,12 +73054,8 @@
         [logical-id : i64 (lower-name-cache-resolve-logical-id names name name)]
         (if (and
           (lower-symbol-function-value-id? ctx logical-id)
-          ;; A C extern's function value is a lowered wrapper, which the
-          ;; runtime initializer builds.
-          (not
-            (and
-              (lower-function-type? ty)
-              (lower-c-extern-function-id? ctx logical-id))))
+          ;; The runtime initializer builds a lowered wrapper's closure.
+          (not (lower-c-extern-value-needs-wrapper? ctx logical-id (& ty))))
           (let
             [display-name : String
               (match (lower-name-cache-resolve-id-display-ref names name)
