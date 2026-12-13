@@ -1,8 +1,14 @@
 ;; A C call passes a large struct by value wherever the arguments before it put
 ;; it: after a 12-byte struct, which takes two argument places on System V
 ;; (#11726), and in a variadic call, where the hidden result pointer also comes
-;; first. A `unit` argument after an integer literal is not a struct.
+;; first. A `unit` argument after an integer literal is not a struct. A struct of
+;; one integer goes in a register, so the registers of the other arguments are read
+;; before any is written.
 ;; C side: benchmarks/c_abi_memory_struct_args/baseline.c.
+(defstruct Word8
+  (:repr c)
+  (a i64))
+
 (defstruct Words12
   (:repr c)
   (a i32)
@@ -28,6 +34,7 @@
   non-null
   (-> Words12 Words24 i64 i64)))
 (extern (unit-after-int [y : Words24] [p : i64] [n : i64] [u : unit] [k : i64]) : i64 (:symbol "tl_cabi_unit_after_int"))
+(extern (word8 [x : Word8] [b : i64] [c : i64]) : i64 (:symbol "tl_cabi_word8"))
 (extern (variadic-sret [d : f64] ...) : Words24 (:symbol "tl_cabi_variadic_sret"))
 
 ;; The arguments are the caller's own parameters.
@@ -61,6 +68,11 @@
   (:cold) : i64
   (unit-after-int y p 5 unit 6))
 
+;; `c` arrives in the register that passes `b`.
+(define (swap-word8 [_first : i64] [c : i64] [b : i64] [x : Word8])
+  (:cold) : i64
+  (word8 x b c))
+
 (define (call-variadic [d : f64] [y : Words24] [k : i64])
   (:cold) : i64
   (let
@@ -79,4 +91,5 @@
       [(!= (local-words12 7) 1234567) 5]
       [(!= (call-unit (Words24 1 2 3) 4) 123456) 6]
       [(!= (call-variadic 0.5 y 7) 1234567) 7]
+      [(!= (swap-word8 0 3 2 (Word8 1)) 123) 8]
       [else 42])))

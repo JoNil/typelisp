@@ -9,6 +9,10 @@ int _fltused = 0;
  * address of either. Each digit of a result is one field, in argument order. */
 
 typedef struct {
+  int64_t a;
+} Word8;
+
+typedef struct {
   int32_t a;
   int32_t b;
   int32_t c;
@@ -28,6 +32,10 @@ typedef struct {
 
 static int64_t fold(int64_t x, int64_t y, int64_t z) {
   return x * 100 + y * 10 + z;
+}
+
+int64_t tl_cabi_word8(Word8 x, int64_t b, int64_t c) {
+  return fold(x.a, b, c);
 }
 
 int64_t tl_cabi_words12(Words12 x, Words24 y, int64_t k) {
