@@ -97906,6 +97906,51 @@ i0.cont:
                       (ir.compiler-ir-label "warm_trap")))
                   "ordinary returns and potentially trapping instructions never seed coldness"))]))])))
 
+;; A module's extern has its own callee identity, so a runtime trap is
+;; recognized by the link it declares and never by the end of its name.
+(test
+  c60-cold-module-extern-follows-link
+  (match (irt.program
+    "extern @ext_cold symbol \"ext_cold\" : (-> never) abi c cold
+     extern @left/tl_oob_abort symbol \"tl_oob_abort\" : (-> never) abi c
+     extern @right/tl_div_abort symbol \"tl_div_abort\" : (-> never) abi c
+     extern @right/stop symbol \"tl_shift_abort\" : (-> never) abi c
+     extern @other/tl_oob_abort symbol \"unrelated\" : (-> never) abi c
+     function @caller(x=%0:i64) -> i64 vars 4 {
+     entry:
+       switch %0 base 0 [0:bounds, 1:divide, 2:renamed, 3:redirected] default ok
+     bounds:
+       %1 = call left/tl_oob_abort() : never
+     divide:
+       %2 = call right/tl_div_abort() : never
+     renamed:
+       %3 = call right/stop() : never
+     redirected:
+       %4 = call other/tl_oob_abort() : never
+     ok:
+       return %0
+     }")
+    [(Program _ fns externs _)
+      (let
+        [callees (ir.compiler-ir-cold-callees-build (& fns) (& externs))]
+        (match (ir.compiler-ir-function-seq-borrow (& fns) 0)
+          [(Function _ _ _ _ blocks _ _)
+            (let
+              [cold (ir.compiler-ir-cold-block-label-set blocks (& callees))]
+              (for [label (array "bounds" "divide" "renamed")]
+                (test.assert-true
+                  (opt_i64_i64_map.contains?
+                    (& cold)
+                    (ir.compiler-ir-label label))
+                  "an extern linked to a runtime trap seeds coldness"))
+              (for [label (array "redirected" "ok")]
+                (test.assert-true
+                  (not
+                    (opt_i64_i64_map.contains?
+                      (& cold)
+                      (ir.compiler-ir-label label)))
+                  "a trap's name linked elsewhere stays warm")))]))]))
+
 (test
   c60-cold-inliner-rejects-warm-to-cold-and-gates-cold-sites
   (let

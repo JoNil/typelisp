@@ -13716,8 +13716,12 @@
               (when cold? (ir_i64_i64_map.insert-ref! (&mut out) name 1))]))
         (for [i (iterator.range 0 ecount)]
           (match (compiler-ir-extern-seq-borrow externs i)
-            [(Extern name _ _ _ _ _ _ _ _ _ _ cold?)
-              (when cold? (ir_i64_i64_map.insert-ref! (&mut out) name 1))]))
+            [(Extern name _ _ _ _ link _ _ _ _ _ cold?)
+              ;; A module's own declaration of a runtime trap has its own
+              ;; callee identity; only its link says that it is the trap.
+              (when
+                (or cold? (compiler-ir-runtime-control-flow-id? link))
+                (ir_i64_i64_map.insert-ref! (&mut out) name 1))]))
         out))))
 
 (define (compiler-ir-cold-abort-callee? [cname : i64]) : bool
