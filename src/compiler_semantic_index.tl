@@ -1968,7 +1968,9 @@
           [(Some handle) (Some handle)]
           [(None) None])])))
 
-(define (use-handle [ctx : tc.TcContext] [lookup-id : i64])
+;; `lookup-id` is the key that the source name `name-id` resolved to. A qualified
+;; variant has no value key, so its own spelling names it.
+(define (use-handle [ctx : tc.TcContext] [name-id : i64] [lookup-id : i64])
   (:cold) : CompilerSemanticMaybeHandle
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
@@ -1981,9 +1983,7 @@
             (match (csym.compiler-symbols-lookup-type-id symbols lookup-id)
               [(Some handle) (Some handle)]
               [(None)
-                (match (tc.tc-enum-qualified-variant-lookup-handle
-                  ctx
-                  lookup-id)
+                (match (tc.tc-dotted-alias-variant-handle ctx name-id)
                   [(Some handle) (Some handle)]
                   [(None) None])])])])))
 
@@ -2499,7 +2499,7 @@
       name-id
       true)
       [(Ok _ lookup-id)
-        (match (use-handle ctx lookup-id)
+        (match (use-handle ctx name-id lookup-id)
           [(Some handle)
             (let
               [module-id : i64 (handle-module-id ctx handle)]

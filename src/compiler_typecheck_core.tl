@@ -20671,27 +20671,12 @@
     regions
     (tc-type-strip-invalidate (tc-resolve-type ctx ty))))
 
-;; A macro's hygienic name for an enum variant of its definition module,
-;; looked up in that module's context exactly as legacy name lookup does (the
-;; variant caches are keyed by the context's module).
+;; Whether a macro's hygienic name spells an enum variant in the module that
+;; defines the macro.
 (define (tc-selected-hygienic-variant? [ctx : TcContext] [raw-name : i64]) : bool
-  (let
-    [session : cis.InternStructuralSessionHandle
-      (tc-context-structural-session ctx)]
-    [source : i64 (macro-hygiene-global-source-name-id-or session raw-name -1)]
-    [module-id : i64 (macro-hygiene-global-module-id session raw-name)]
-    [source-ctx : TcContext
-      (if (csym.compiler-symbol-root-module-id? module-id)
-        (tc-context-with-module-id ctx "" cbi.compiler-builtin-id-fix-empty)
-        (tc-context-with-module-id
-          ctx
-          (tc-env-key-name-text module-id)
-          module-id))]
-    (and
-      (>= source 0)
-      (match (tc-enum-qualified-variant-lookup-handle source-ctx source)
-        [(option_i64.Some _) true]
-        [(option_i64.None) false]))))
+  (match (tc-dotted-alias-variant-handle ctx raw-name)
+    [(option_i64.Some _) true]
+    [(option_i64.None) false]))
 
 ;; A call head carrying the runtime identity. The flag test keeps the common case
 ;; to one load, and the flag covers every creator of such a record.
@@ -122269,6 +122254,24 @@
         false)
       source-name-id)))
 
+;; Whether `module-id` binds `name-id` to an enum variant.
+(define (macro-hygiene-module-variant?
+  [symbols : (& symbols csym.CompilerSymbols)]
+  [module-id : i64]
+  [name-id : i64]) : bool
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        symbols
+        module-id
+        name-id
+        (csym.compiler-symbols-missing-handle))]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-enum-variant)))))
+
 ;; Whether a dotted name spells a variant in `module-id`: its own `E.V`, or `m.V`
 ;; or `m.E.V` by module path.
 (define (macro-hygiene-dotted-variant?
@@ -122284,12 +122287,10 @@
           module-id
           -1)
         (csym.compiler-symbols-missing-handle)))
-    (csym.compiler-symbols-handle-found?
-      (csym.compiler-symbols-lookup-value-in-module-id-or
-        symbols
-        (ci.intern-dotted-prefix-id name-id)
-        (ci.intern-dotted-final-id name-id)
-        (csym.compiler-symbols-missing-handle)))))
+    (macro-hygiene-module-variant?
+      symbols
+      (ci.intern-dotted-prefix-id name-id)
+      (ci.intern-dotted-final-id name-id))))
 
 (define (macro-hygiene-global-name-id
   [state : TcMacroState]
@@ -122350,6 +122351,17 @@
                       tail-id
                       -2)]
                   (cond
+                    ;; A bare variant means whichever enum is expected, so the
+                    ;; name keeps its qualifier.
+                    [(macro-hygiene-module-variant?
+                        (macro-hygiene-symbols hygiene)
+                        target-module-id
+                        tail-id)
+                      (macro-hygiene-global-id
+                        session
+                        definition-module-id
+                        source-name-id
+                        false)]
                     [(>= resolved-owner-module-id -1)
                       (macro-hygiene-global-id
                         session
@@ -122385,6 +122397,17 @@
                       final-id
                       -2))]
                 (cond
+                  ;; It resolves where the macro is defined, whatever module
+                  ;; owns a value that shares the enum's name.
+                  [(macro-hygiene-dotted-variant?
+                      (macro-hygiene-symbols hygiene)
+                      definition-module-id
+                      source-name-id)
+                    (macro-hygiene-global-id
+                      session
+                      definition-module-id
+                      source-name-id
+                      false)]
                   [(and
                       (>= full-owner-id -1)
                       (or
@@ -122398,17 +122421,6 @@
                       session
                       full-owner-id
                       final-id
-                      false)]
-                  ;; It resolves where the macro is defined, whatever module
-                  ;; owns a value that shares the enum's name.
-                  [(macro-hygiene-dotted-variant?
-                      (macro-hygiene-symbols hygiene)
-                      definition-module-id
-                      source-name-id)
-                    (macro-hygiene-global-id
-                      session
-                      definition-module-id
-                      source-name-id
                       false)]
                   [else
                     ;; A projection keeps the leading binding's owner.
