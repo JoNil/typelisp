@@ -1,4 +1,4 @@
-# Selfhost compile manifest: IR types, lowering, SPMD gang, pointer proof, optimizer, liveness, and stack traffic.
+# Selfhost compile manifest: IR types, lowering, SPMD gang, pointer proof, optimizer, and liveness.
 # Format: case|id|source|assembly|main-policy|direct|stage ... end
 
 case|selfhost_compiler_ir_types|src/compiler_ir_types.tl|assembly|none|direct
@@ -11,9 +11,6 @@ case|selfhost_compiler_ir_return_storage_tests|src/compiler_ir_return_storage_te
 end
 
 case|selfhost_compiler_liveness|src/compiler_liveness.tl|assembly|none|direct
-end
-
-case|selfhost_compiler_stack_traffic|src/compiler_stack_traffic.tl|assembly|none|direct
 end
 
 case|selfhost_compiler_lower|src/compiler_lower.tl|assembly|none|direct

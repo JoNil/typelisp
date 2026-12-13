@@ -862,10 +862,10 @@
     ;; B's authority was transferred to its own mirrored name table.
     (set!
       request-a.interns
-      (be_state.compiler-backend-state-exact-intern backend-state-a))
+      (be_state.compiler-backend-state-intern backend-state-a))
     (set!
       request-b.interns
-      (be_state.compiler-backend-state-exact-intern backend-state-b))
+      (be_state.compiler-backend-state-intern backend-state-b))
     (set!
       request-a.input-retirement
       (compiler_optimize.OptInputRetirement.Retire
@@ -1044,9 +1044,9 @@
             lower-b)
           (let
             [intern-a : ci.InternCompatState
-              (be_state.compiler-backend-state-exact-intern backend-state-a)]
+              (be_state.compiler-backend-state-intern backend-state-a)]
             [intern-b : ci.InternCompatState
-              (be_state.compiler-backend-state-exact-intern backend-state-b)]
+              (be_state.compiler-backend-state-intern backend-state-b)]
             [interns-ok? : bool
               (compiler-driver-reader-context-smoke-mirror-intern-state-ok?
                 (&mut intern-a)

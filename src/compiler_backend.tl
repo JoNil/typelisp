@@ -14126,14 +14126,6 @@
               instrs))
           result))]))
 
-(define (compiler-backend-emit-instrs
-  [ctx : be_state.CompilerBackendEmissionContext]
-  [fallthrough : be_state.CompilerBackendMaybeLabel]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
-  [index : i64]
-  [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-instrs-loop ctx fallthrough instrs index out))
-
 (define (compiler-backend-emit-block
   [ctx : be_state.CompilerBackendEmissionContext]
   [function-state : be_state.CompilerBackendFunctionState]
