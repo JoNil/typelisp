@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/call_result_homes/*	stage2-regalloc-backend-asm-shape-gates	@corpus	The c325-call-result-homes assembly-shape cases build these fixtures.

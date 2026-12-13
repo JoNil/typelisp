@@ -1573,14 +1573,6 @@
     representations
     (compiler-reg-profile-metrics-new)))
 
-(define (compiler-reg-function-var-types
-  [func : (& func ir.CompilerIrFunction)]) : CompilerRegVarTypes
-  (let
-    [func func]
-    (compiler-reg-function-var-types-with-representations
-      (& func)
-      (& (ir.compiler-ir-representation-index-empty)))))
-
 (define (compiler-reg-move-list-empty? [moves : (& moves CompilerRegMoveSeq)]) : bool
   (= moves.len 0))
 

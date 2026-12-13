@@ -50,7 +50,14 @@
       (= (reg.compiler-reg-low-bit-index32 0) 31)
       (= (reg.compiler-reg-low-bit-index32 0x100000000) 31))))
 
-;; Plan one function the way the backend's first scalar pass does. Vars from
+(define (compiler-reg-function-var-types [func : (& ir.CompilerIrFunction)]) : reg.CompilerRegVarTypes
+  (reg.compiler-reg-function-var-types-with-representations
+    func
+    (& (ir.compiler-ir-representation-index-empty))))
+
+;; Plan one function to completion in a single call. The backend's first scalar
+;; pass uses the same core but also captures the base state and defers the
+;; call-save split to its own later steps; this helper does neither. Vars from
 ;; `forced-spill-from` up are forced to memory; negative forces none.
 (define (compiler-reg-plan-function-scalar-cold-for-abi
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -63,7 +70,7 @@
     forced-spill-from
     (- 0 1)
     (>= forced-spill-from 0)
-    (reg.compiler-reg-function-var-types func)
+    (compiler-reg-function-var-types func)
     (reg.compiler-reg-assignment-table-empty)
     false
     false).plan)
@@ -152,7 +159,7 @@
       (reg.compiler-reg-function-group-vars
         (ast.ast-node-pool-reader-type-segment-bases)
         (& func)
-        (reg.compiler-reg-function-var-types (& func)))]
+        (compiler-reg-function-var-types (& func)))]
     (test.assert-true
       (live.compiler-live-set-contains? groups 2)
       "a forwarded indirect String result has storage for both words")))
@@ -1083,7 +1090,7 @@
           [liveness : live.CompilerFunctionLiveness
             (live.compiler-live-analyze-function-edge-precise (& func))]
           [types : reg.CompilerRegVarTypes
-            (reg.compiler-reg-function-var-types func)]
+            (compiler-reg-function-var-types func)]
           [weights : (__tl_dyn-array i64)
             (__tl_make-array i64 (ir.compiler-ir-block-seq-count (& seq)))]
           [max-c : (__tl_dyn-array i64) (__tl_make-array i64 0)]
@@ -1773,7 +1780,7 @@
       [count : i64 (compiler-reg-call-hole-round-values)]
       [vars : i64 (compiler-reg-call-hole-round-vars)]
       [type-info : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types func)]
+        (compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
         (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [initial-spilled : i64
@@ -1816,7 +1823,7 @@
     (let
       [func : ir.CompilerIrFunction (compiler-reg-call-free-loop-function)]
       [type-info : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types func)]
+        (compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
         (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [split-plan : reg.CompilerRegPlan
@@ -1878,7 +1885,7 @@
     (let
       [func : ir.CompilerIrFunction (compiler-reg-call-hole-csr-function)]
       [type-info : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types func)]
+        (compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
         (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [assignments : reg.CompilerRegAssignmentTable
@@ -2025,7 +2032,7 @@
       [func : ir.CompilerIrFunction
         (compiler-reg-call-hole-cold-arms-function arms callee)]
       [type-info : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types func)]
+        (compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
         (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       (test-ch-split-plan-function
@@ -2081,7 +2088,7 @@
              %6 = add %4, %5 : i64
              return %6
            }")]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
         (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [init-csrs : i64
@@ -2133,7 +2140,7 @@
              %6 = add %5, %3 : i64
              return %6
            }")]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
         (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [pa : reg.CompilerRegAssignmentTable
@@ -2216,7 +2223,7 @@
     [init : (&mut reg.CompilerRegScalarInitial)]) : reg.CompilerRegCallEvictSeq
     (let
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [vars : i64
         (match func
           [(Function _ _ _ v _ _ _) v])]
@@ -2268,7 +2275,7 @@
              return %11
            }")]
       [ti-pool : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types (& f-pool))]
+        (compiler-reg-function-var-types (& f-pool))]
       ;; Blocked {r8, r9} -> must NOT move %4 into rax/rsi/rdi/rcx/rdx/r10/r11.
       [i-blk : reg.CompilerRegScalarInitial
         (reg.compiler-reg-plan-scalar-core-with-defer
@@ -2382,7 +2389,7 @@
              return %6
            }")]
       [ti-cu : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types (& f-cu))]
+        (compiler-reg-function-var-types (& f-cu))]
       [i-cu : reg.CompilerRegScalarInitial
         (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
@@ -2442,7 +2449,7 @@
              return %8
            }")]
       [ti-mm : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types (& f-mm))]
+        (compiler-reg-function-var-types (& f-mm))]
       [i-mm : reg.CompilerRegScalarInitial
         (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
@@ -2511,7 +2518,7 @@
              %7 = add %5, %6 : i64
              return %7
            }")]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [init : reg.CompilerRegScalarInitial
         (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
@@ -2590,7 +2597,7 @@
              %12 = add %12, %15 : i64
              return %12
            }")]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [init : reg.CompilerRegScalarInitial
         (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
@@ -2709,7 +2716,7 @@
              %5 = add %4, %0 : i64
              return %5
            }")]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       ;; Control: empty esplit -> P7 evicts %0 from CSR %r12 into %rdi.
       [i-ctl : reg.CompilerRegScalarInitial
         (reg.compiler-reg-plan-scalar-core-with-defer
@@ -2843,7 +2850,7 @@
              %12 = add %12, %15 : i64
              return %12
            }")]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [regs : (Array i64 8)
         (array
           cabi.compiler-reg-id-rdi
@@ -3036,7 +3043,7 @@
              %6 = add %5, %3 : i64
              return %6
            }")]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [init : reg.CompilerRegScalarInitial
         (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
@@ -3262,8 +3269,7 @@
       [(Function name params ret vars blocks attr cold?)
         (let
           [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-          [ti : reg.CompilerRegVarTypes
-            (reg.compiler-reg-function-var-types func)]
+          [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
           [init : reg.CompilerRegScalarInitial
             (reg.compiler-reg-plan-scalar-core-with-defer
               tsb
@@ -3778,7 +3784,7 @@
           [type-info : reg.CompilerRegVarTypes
             (let
               [func (compiler-reg-loop-park-direct-function)]
-              (reg.compiler-reg-function-var-types func))]
+              (compiler-reg-function-var-types func))]
           [pre : i64 (compiler-reg-loop-park-block-index (& seq) "preheader")]
           [header : i64 (compiler-reg-loop-park-block-index (& seq) "header")]
           [exit : i64 (compiler-reg-loop-park-block-index (& seq) "exit")]
@@ -3899,7 +3905,7 @@
           [type-info : reg.CompilerRegVarTypes
             (let
               [func (compiler-reg-loop-park-splice-function)]
-              (reg.compiler-reg-function-var-types func))]
+              (compiler-reg-function-var-types func))]
           [pre : i64 (compiler-reg-loop-park-block-index (& seq) "preheader")]
           [header : i64 (compiler-reg-loop-park-block-index (& seq) "header")]
           [exit : i64 (compiler-reg-loop-park-block-index (& seq) "exit")]
@@ -5674,8 +5680,7 @@
     (match func
       [(Function name params ret vars blocks attr cold?)
         (let
-          [ti : reg.CompilerRegVarTypes
-            (reg.compiler-reg-function-var-types func)]
+          [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
           [rw : reg.CompilerRegCallSaveRewrite
             (reg.compiler-reg-caller-save-rewrite-blocks
               (owned_view.compiler-owned-reference-shared-view blocks)
@@ -5763,7 +5768,7 @@
   (define (test-single-pass-pipeline-clean? [func : (& ir.CompilerIrFunction)]) : bool
     (let
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
       [sp : reg.CompilerRegCallHoleSplit
         (reg.compiler-reg-plan-and-split-scalar
           tsb
@@ -6561,7 +6566,7 @@
           (reg.compiler-reg-function-arg-prefs-cached
             Linux
             (ast.ast-node-pool-reader-type-segment-bases)
-            (reg.compiler-reg-function-var-types (& indirect-call-arg-function))
+            (compiler-reg-function-var-types (& indirect-call-arg-function))
             (& indirect-call-arg-function)
             test-identity-coalesce
             4
@@ -7105,8 +7110,7 @@
           (reg.compiler-reg-function-arg-prefs-cached
             Windows
             (ast.ast-node-pool-reader-type-segment-bases)
-            (reg.compiler-reg-function-var-types
-              (& win64-arg-result-pref-function))
+            (compiler-reg-function-var-types (& win64-arg-result-pref-function))
             (& win64-arg-result-pref-function)
             test-identity-coalesce
             6
@@ -7289,7 +7293,7 @@
         (compiler-reg-invariant-descriptor-function extra)]
       (reg.compiler-reg-invariant-facts-build
         (& func)
-        (reg.compiler-reg-function-var-types func)))))
+        (compiler-reg-function-var-types func)))))
 
 (cfg
   test
@@ -8183,7 +8187,7 @@
       [table : reg.CompilerRegRematTable
         (reg.compiler-reg-remat-table-build
           (& func)
-          (reg.compiler-reg-function-var-types func))]
+          (compiler-reg-function-var-types func))]
       [candidates : (__tl_dyn-array i64) table.candidates]
       (and
         (= (array-ref candidates 0) 2)
@@ -9575,7 +9579,7 @@
       [types : reg.CompilerRegVarTypes
         (let
           [func (compiler-reg-select-var-types-function)]
-          (reg.compiler-reg-function-var-types func))]
+          (compiler-reg-function-var-types func))]
       (and
         (match (reg.compiler-reg-var-types-lookup types 3)
           [(Some (I64)) true]
@@ -10413,7 +10417,7 @@
 (define (compiler-reg-early-scratch-model-for-test) : reg.CompilerRegEarlyScratchModel
   (let
     [func : ir.CompilerIrFunction (compiler-reg-early-scratch-test-function)]
-    [types : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+    [types : reg.CompilerRegVarTypes (compiler-reg-function-var-types func)]
     (match (reg.compiler-reg-live-interval-selection
       (& func)
       (& (live.compiler-live-analyze-function (& func))))
@@ -13432,7 +13436,7 @@
             interval-index
             (& set-empty)
             (& (live.compiler-live-set-empty))))
-        (reg.compiler-reg-function-var-types func)
+        (compiler-reg-function-var-types func)
         interval-index
         false).parents]))
 
@@ -21090,8 +21094,7 @@
   [func : ir.CompilerIrFunction]
   [scalar-blocked? : bool]) : bool
   (let
-    [types : reg.CompilerRegVarTypes
-      (reg.compiler-reg-function-var-types (& func))]
+    [types : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
     (match (& func)
       [(Function _ _ _ _ blocks _ _)
         (match blocks
@@ -23033,8 +23036,7 @@
            return %4
          }")]
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      [ti : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types (& func))]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
       [sp : reg.CompilerRegCallHoleSplit
         (reg.compiler-reg-plan-and-split-scalar
           tsb
@@ -23151,7 +23153,7 @@
           Linux
           (& f-call)
           (- 0 1)
-          (reg.compiler-reg-function-var-types (& f-call))
+          (compiler-reg-function-var-types (& f-call))
           (cdiag.compiler-advisory-sink-new))]
       [le-c : reg.CompilerRegLoopEdit
         (reg.compiler-reg-plan-caller-save-loop-edit
@@ -23162,7 +23164,7 @@
           Linux
           (& f-addr)
           (- 0 1)
-          (reg.compiler-reg-function-var-types (& f-addr))
+          (compiler-reg-function-var-types (& f-addr))
           (cdiag.compiler-advisory-sink-new))]
       [le-a : reg.CompilerRegLoopEdit
         (reg.compiler-reg-plan-caller-save-loop-edit
@@ -23244,8 +23246,7 @@
            return %34
          }")]
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      [ti : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types (& func))]
+      [ti : reg.CompilerRegVarTypes (compiler-reg-function-var-types (& func))]
       [sp : reg.CompilerRegCallHoleSplit
         (reg.compiler-reg-plan-and-split-scalar
           tsb
@@ -23317,7 +23318,7 @@
           Linux
           (& func)
           (- 0 1)
-          (reg.compiler-reg-function-var-types (& func))
+          (compiler-reg-function-var-types (& func))
           (cdiag.compiler-advisory-sink-new))]
       [le : reg.CompilerRegLoopEdit
         (reg.compiler-reg-plan-caller-save-loop-edit

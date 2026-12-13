@@ -1,0 +1,19 @@
+# A register the backend borrows around a call is never a home of the call's
+# result (#11687). The integration manifest runs both fixtures at -O0 to -O2 on
+# each host; it has no -Os rows.
+
+args --stdlib-root {{root}}/stdlib
+
+case c325-pair-second-word-size
+source tests/integration/call_result_homes/pair_second_word.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case c325-no-free-scratch-size
+source tests/integration/call_result_homes/no_free_scratch.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42

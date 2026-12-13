@@ -112,7 +112,8 @@
 (define (compiler-reg-smoke-descriptor-pair-group-ok?) : bool
   (let
     [func : ir.CompilerIrFunction (compiler-reg-smoke-descriptor-pair-function)]
-    [types : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
+    [types : reg.CompilerRegVarTypes
+      (reg_tests.compiler-reg-function-var-types func)]
     [representations : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
     [groups : live.CompilerLiveI64Set

@@ -4070,7 +4070,14 @@
       (if (be_state.compiler-backend-function-scratch-bool?
         function-state
         be_state.compiler-backend-scratch-bool-emergency-pending)
-        (be_scalar.compiler-backend-emergency-append out head backend-state)
+        (begin
+          (be_operand.compiler-backend-emergency-elide-defined!
+            function-state
+            (compiler-backend-var-reserved-home-mask
+              (be_state.compiler-backend-function-scratch-assignment-index
+                function-state)
+              (compiler_ir_types.compiler-ir-instr-dst (& instr))))
+          (be_scalar.compiler-backend-emergency-append out head backend-state))
         (be_state.compiler-backend-asm-append out head))
       (match instr
         [(or (Call dst _ _ ty) (CallIndirect (box (fields dst ty)))
@@ -16643,7 +16650,7 @@
 (define compiler-backend-scavenge-reg-bit-count : i64
   30)
 
-(define (compiler-backend-scavenge-location-mask-ref
+(define (compiler-backend-scavenge-location-mask
   [location : (& location compiler_regalloc.CompilerRegLocation)]) : i64
   (match location
     [(Register reg) (be_operand.compiler-backend-scavenge-reg-id-bit reg)]
@@ -16652,10 +16659,6 @@
         (be_operand.compiler-backend-scavenge-reg-id-bit a)
         (be_operand.compiler-backend-scavenge-reg-id-bit b))]
     [_ 0]))
-
-(define (compiler-backend-scavenge-location-mask
-  [location : (& compiler_regalloc.CompilerRegLocation)]) : i64
-  (compiler-backend-scavenge-location-mask-ref location))
 
 (define compiler-backend-scavenge-ctz-table : (Array i64 64)
   (array
@@ -16830,7 +16833,7 @@
               (and (>= sv 0) (>= ev 0))
               (let
                 [loc-mask : i64
-                  (compiler-backend-scavenge-location-mask-ref
+                  (compiler-backend-scavenge-location-mask
                     (& (array-ref items v)))]
                 (when
                   (!= loc-mask 0)
@@ -17063,7 +17066,7 @@
               (and (>= sv 0) (>= ev 0))
               (let
                 [loc-mask : i64
-                  (compiler-backend-scavenge-location-mask-ref
+                  (compiler-backend-scavenge-location-mask
                     (& (array-ref items v)))]
                 (when
                   (!= loc-mask 0)
@@ -17423,15 +17426,22 @@
       true]
     [_ false]))
 
-(define (compiler-backend-var-reserved-home-bit
+(define (compiler-backend-var-reserved-home-mask
   [assignment-index : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]) : i64
-  (if (< var 0)
-    0
-    (be_operand.compiler-backend-scavenge-reg-id-bit
-      (compiler_regalloc.compiler-reg-assignment-table-primary-register-home
-        assignment-index
-        var))))
+  (let
+    [present : (__tl_dyn-array i64)
+      (compiler_regalloc.compiler-reg-assignment-table-present assignment-index)]
+    (if (or
+      (< var 0)
+      (>= var (array-length present))
+      (= (array-ref present var) 0))
+      0
+      (let
+        [items : (__tl_dyn-array compiler_regalloc.CompilerRegLocation)
+          (compiler_regalloc.compiler-reg-assignment-table-items
+            assignment-index)]
+        (compiler-backend-scavenge-location-mask (& (array-ref items var)))))))
 
 ;; Sound-scavenger reserved mask (LLVM RegScavenger model): the pooled-register
 ;; homes of the CURRENT instruction's operand (use) + result (def) vars. The
@@ -17467,7 +17477,7 @@
       (be_state.compiler-backend-function-scratch-assignment-index
         function-state)]
     [dst-bit : i64
-      (compiler-backend-var-reserved-home-bit
+      (compiler-backend-var-reserved-home-mask
         assignment-index
         (compiler_ir_types.compiler-ir-instr-dst instr))]
     [short : compiler_ir_types.CompilerIrShortVarUses
@@ -17476,8 +17486,10 @@
       (bit-or
         dst-bit
         (bit-or
-          (compiler-backend-var-reserved-home-bit assignment-index short.first)
-          (compiler-backend-var-reserved-home-bit assignment-index short.second)))
+          (compiler-backend-var-reserved-home-mask assignment-index short.first)
+          (compiler-backend-var-reserved-home-mask
+            assignment-index
+            short.second)))
       (unsafe
         (let
           [scratch : (MutPtr compiler_ir_types.CompilerIrIdList)
@@ -17493,7 +17505,7 @@
               mask
               (bit-or
                 mask
-                (compiler-backend-var-reserved-home-bit
+                (compiler-backend-var-reserved-home-mask
                   assignment-index
                   (deref id)))))
           (ptr-write! scratch ids)

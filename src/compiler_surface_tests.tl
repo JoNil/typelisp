@@ -2415,19 +2415,19 @@
         unit)
       (surface_facts.surface-typecheck-facts-clear!)
       (if (surface_facts.surface-typecheck-facts-publish!
-        (surface_facts.surface-facts-shared-view first))
+        (surface_facts.clone-surface-typecheck-facts (& first)))
         unit
         (set! ok false))
       ;; Invalid publication is atomic: the active first fragment survives.
       (if (surface_facts.surface-typecheck-facts-publish!
-        (surface_facts.surface-facts-shared-view bad-order))
+        (surface_facts.clone-surface-typecheck-facts (& bad-order)))
         (set! ok false)
         unit)
       (if (and
         (surface_facts.surface-typecheck-facts-active?)
         (surface-typecheck-facts-eq?
           (surface_facts.surface-typecheck-facts-current)
-          (surface_facts.surface-facts-shared-view first)))
+          (surface_facts.clone-surface-typecheck-facts (& first))))
         unit
         (set! ok false))
       (surface_facts.surface-typecheck-facts-clear!)
@@ -2436,14 +2436,14 @@
         unit)
       ;; A cleared publication can be reused without retaining stale facts.
       (if (surface_facts.surface-typecheck-facts-publish!
-        (surface_facts.surface-facts-shared-view first))
+        (surface_facts.clone-surface-typecheck-facts (& first)))
         unit
         (set! ok false))
       (if (and
         (surface_facts.surface-typecheck-facts-active?)
         (surface-typecheck-facts-eq?
           (surface_facts.surface-typecheck-facts-current)
-          (surface_facts.surface-facts-shared-view first)))
+          (surface_facts.clone-surface-typecheck-facts (& first))))
         unit
         (set! ok false))
       (surface_facts.surface-typecheck-facts-clear!)
