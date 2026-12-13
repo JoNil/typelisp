@@ -64520,9 +64520,7 @@ done:
   (first-root i64)
   (last-root i64)
   (poison-root i64)
-  (needs-roots bool)
-  (writes-memory bool)
-  (candidate i64))
+  (verdict i64))
 
 (define (opt-call-block-scan-same?
   [a : OptCallBlockScanSnapshot]
@@ -64533,9 +64531,7 @@ done:
     (= a.first-root b.first-root)
     (= a.last-root b.last-root)
     (= a.poison-root b.poison-root)
-    (= a.needs-roots b.needs-roots)
-    (= a.writes-memory b.writes-memory)
-    (= a.candidate b.candidate)))
+    (= a.verdict b.verdict)))
 
 (define (opt-call-block-scan-params) : ir.CompilerIrParamSeq
   (ir.compiler-ir-param-seq-prepend
@@ -64639,6 +64635,7 @@ done:
     [roots : opt.OptLicmRootEnv
       (opt.opt-licm-root-env-with-capacity 1 (opt_i64_i64_map.with-capacity 1))]
     [summaries : opt_i64_i64_map.Map (opt-call-memory-test-map known 1)]
+    [descriptor-globals : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (opt.opt-licm-root-env-seed-params!
       type-segment-bases
@@ -64649,22 +64646,31 @@ done:
     (let
       [first : i64 (opt-call-block-scan-root-code (& roots) 10)]
       (opt.opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
-      (OptCallBlockScanSnapshot
-        (opt-call-block-scan-root-code (& roots) 0)
-        first
-        (opt-call-block-scan-root-code (& roots) 10)
-        (opt-call-block-scan-root-code (& roots) (+ 9 count))
-        (opt-call-block-scan-root-code (& roots) 999)
-        (opt.opt-call-memory-blocks-need-roots? summaries blocks)
-        (opt.opt-call-memory-blocks-write-memory? blocks)
-        (opt.opt-call-memory-candidate-blocks
-          type-segment-bases
-          8
-          summaries
-          (& params)
-          roots
-          (opt_i64_i64_map.with-capacity 1)
-          (& blocks))))))
+      (let
+        [param-root : i64 (opt-call-block-scan-root-code (& roots) 0)]
+        [first-root : i64 (opt-call-block-scan-root-code (& roots) 10)]
+        [last-root : i64 (opt-call-block-scan-root-code (& roots) (+ 9 count))]
+        [poison-root : i64 (opt-call-block-scan-root-code (& roots) 999)]
+        [func : ir.CompilerIrFunction
+          (Function
+            (opt-test-symbol "dense_call_memory_fn")
+            params
+            (Unit)
+            16
+            blocks
+            Ordinary
+            false)]
+        (OptCallBlockScanSnapshot
+          param-root
+          first
+          first-root
+          last-root
+          poison-root
+          (opt.opt-call-memory-acyclic-verdict
+            type-segment-bases
+            (& descriptor-globals)
+            (& summaries)
+            (& func)))))))
 
 (define (opt-call-block-scan-case?
   [count : i64]
@@ -64684,15 +64690,11 @@ done:
     [writes? : bool (and (> count 0) (or (= mode 1) (= mode 4) (= mode 6)))]
     [needs? : bool (or writes? (and (> count 0) (= mode 2)))]
     [summary : i64
-      (if (and (> count 0) (= mode 3))
-        (bit-or 8 (opt.opt-call-memory-unknown-bit))
-        (bit-or
-          8
-          (if (and (> count 0) (= mode 5))
-            (opt.opt-call-memory-global-bit)
-            (if needs?
-              1
-              0))))]
+      (cond
+        [(and (> count 0) (= mode 3)) (opt.opt-call-memory-unknown-bit)]
+        [(and (> count 0) (= mode 5)) (opt.opt-call-memory-global-bit)]
+        [needs? 1]
+        [else 0])]
     (and
       (= expected.param-root 1)
       (= expected.first-pass -1)
@@ -64707,13 +64709,11 @@ done:
           1
           -1))
       (= expected.poison-root -1)
-      (= expected.needs-roots needs?)
-      (= expected.writes-memory writes?)
-      (= expected.candidate summary)
+      (= expected.verdict summary)
       (opt-call-block-scan-same? expected again))))
 
-;; Later writes cannot replace a true predicate, and they still add their bits
-;; after a call to a name with no row (an extern: `unknown`).
+;; Later writes still accumulate after a pointer write switches to the
+;; with-roots path, and after an extern call sets `unknown` in the fast scan.
 (define (opt-call-block-scan-tail-block) : ir.CompilerIrBlock
   (Block
     999
@@ -64735,18 +64735,27 @@ done:
       (opt-call-block-scan-tail-block))
     (Array (ir.CompilerIrBlockSeq builder.slots builder.len))))
 
-(define (opt-call-block-scan-early-candidate [blocks : ir.CompilerIrBlockList]) : i64
+(define (opt-call-block-scan-early-verdict
+  [params : ir.CompilerIrParamSeq]
+  [blocks : ir.CompilerIrBlockList]) : i64
   (let
     [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [descriptor-globals (opt_i64_i64_map.with-capacity 1)]
     [summaries (opt_i64_i64_map.with-capacity 1)]
-    (opt.opt-call-memory-candidate-blocks
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "dense_call_memory_early")
+        params
+        (Unit)
+        16
+        blocks
+        Ordinary
+        false)]
+    (opt.opt-call-memory-acyclic-verdict
       type-segment-bases
-      0
-      summaries
-      (& (ir.compiler-ir-param-seq-empty))
-      (opt.opt-licm-root-env-with-capacity 1 (opt_i64_i64_map.with-capacity 1))
-      (opt_i64_i64_map.with-capacity 1)
-      (& blocks))))
+      (& descriptor-globals)
+      (& summaries)
+      (& func))))
 
 (define (opt-call-block-scan-early-exits? [unresolved : i64]) : bool
   (let
@@ -64755,12 +64764,13 @@ done:
     [call : ir.CompilerIrBlockList
       (opt-call-block-scan-early-blocks (TailCall unresolved (Nil) (Unit)))]
     (and
-      (let
-        [summaries (opt_i64_i64_map.with-capacity 1)]
-        (opt.opt-call-memory-blocks-need-roots? summaries writes))
-      (opt.opt-call-memory-blocks-write-memory? writes)
       (=
-        (opt-call-block-scan-early-candidate call)
+        (opt-call-block-scan-early-verdict (opt-call-block-scan-params) writes)
+        (bit-or 1 (opt.opt-call-memory-global-bit)))
+      (=
+        (opt-call-block-scan-early-verdict
+          (ir.compiler-ir-param-seq-empty)
+          call)
         (bit-or
           (opt.opt-call-memory-unknown-bit)
           (opt.opt-call-memory-global-bit))))))
