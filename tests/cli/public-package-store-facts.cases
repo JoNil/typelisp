@@ -24,6 +24,28 @@ file dep/src/lib.tl
   (let [t (string.append "safe" "-text")] (string.string-length (& t))))
 
 (define (count! [out : (&mut i64)]) : unit (set! (deref out) (measure)))
+
+(define (idle) : unit unit)
+
+(define hook : (-> unit) idle)
+
+(define (set-hook! [f : (-> unit)]) : unit (set! hook f))
+
+(define (flush) : unit (hook))
+
+(define (len [x : i64]) : i64 (+ x 1))
+
+(define calls : i64 0)
+
+(define (add! [out : (&mut i64)] [n : i64]) : unit (+= (deref out) n))
+
+(define (keep-tagged [comptime n : i64]) : unit
+  (set! kept.text (string.append "safe" "-text")))
+
+(define (put-tagged [comptime n : i64] [s : String]) : unit
+  (set! (deref (&mut kept)) (Slot s)))
+
+(define (tally [comptime n : i64]) : i64 (begin (add! (&mut calls) n) calls))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin")
@@ -47,6 +69,51 @@ file variants/argument.tl
     (in-arena a (dep.put (&mut out)))
     (arena.destroy-safe! a)
     0))
+end-file
+file variants/template.tl
+(import stdlib.arena)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let [a (arena.make)] (in-arena a (dep.keep-tagged 3)) (arena.destroy-safe! a) 0))
+end-file
+file variants/template-borrow.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (in-arena a (dep.put-tagged 3 (string.append "safe" "-text")))
+    (arena.destroy-safe! a)
+    0))
+end-file
+file variants/hook.tl
+(import stdlib.arena)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (dep.set-hook! dep.keep)
+    (in-arena a (dep.flush))
+    (arena.destroy-safe! a)
+    0))
+end-file
+file variants/hook-elsewhere.tl
+(import stdlib.arena)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    [n : i64 0]
+    (dep.set-hook! dep.keep)
+    (dep.flush)
+    (set! n (in-arena a (+ (dep.len 3) (dep.tally 4))))
+    (arena.destroy-safe! a)
+    n))
 end-file
 file variants/ok.tl
 (import stdlib.arena)
@@ -72,6 +139,26 @@ sh cp "{{dir}}/variants/argument.tl" "{{dir}}/app/src/main.tl"
 run check --manifest-path "{{dir}}/app/typelisp.pkg"
 exit nonzero
 stderr contains cannot call `put` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena (via put)
+step template
+sh cp "{{dir}}/variants/template.tl" "{{dir}}/app/src/main.tl"
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit nonzero
+stderr contains it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via __tl_specialized_keep-tagged_
+step template-borrow
+sh cp "{{dir}}/variants/template-borrow.tl" "{{dir}}/app/src/main.tl"
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit nonzero
+stderr contains it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via __tl_specialized_put-tagged_
+step hook
+sh cp "{{dir}}/variants/hook.tl" "{{dir}}/app/src/main.tl"
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit nonzero
+stderr contains cannot call `flush` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via flush -> <indirect call/lambda> -> keep)
+step hook-elsewhere
+sh cp "{{dir}}/variants/hook-elsewhere.tl" "{{dir}}/app/src/main.tl"
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+stderr empty
 step ok
 sh cp "{{dir}}/variants/ok.tl" "{{dir}}/app/src/main.tl"
 run check --manifest-path "{{dir}}/app/typelisp.pkg"

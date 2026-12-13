@@ -104963,11 +104963,7 @@
       (tc-global-effect-graph-add-write!
         (&mut collector.graph)
         node
-        (if (and
-          (csym.compiler-symbols-handle-found? handle)
-          (=
-            (csym.compiler-symbol-handle-kind handle)
-            (csym.compiler-symbol-kind-value-define)))
+        (if (tc-spawn-global-value-symbol? ctx handle)
           (tc-arena-store-global-key collector.graph.indirect)
           (tc-arena-store-argument-key collector.graph.indirect))))))
 
@@ -105688,10 +105684,7 @@
       (let
         [handle : i64 (tc-global-effect-collector-handle! ctx collector root)]
         (and
-          (csym.compiler-symbols-handle-found? handle)
-          (=
-            (csym.compiler-symbol-handle-kind handle)
-            (csym.compiler-symbol-kind-value-define))
+          (tc-spawn-global-value-symbol? ctx handle)
           ;; Copy arguments create no global-place loan. Explicit borrows
           ;; retain their provenance even when the referent itself is Copy.
           (or
@@ -105706,7 +105699,7 @@
                       ctx
                       (csym.compiler-symbol-handle-index handle))]
                   (match (ast.ast-decl-unwrapped (& decl))
-                    [(Def _ _ (Some ty) _)
+                    [(or (Def _ _ (Some ty) _) (Extern _ _ _ _ ty))
                       (not (tc-move-global-copyable-type? owner ty 0))]
                     [(Def _ _ (No) init)
                       (let
@@ -106803,11 +106796,7 @@
                             (let
                               [kind : i64
                                 (csym.compiler-symbol-handle-kind handle)]
-                              (when
-                                (=
-                                  kind
-                                  (csym.compiler-symbol-kind-value-define))
-                                (set! collector.arena-pure false))
+                              (set! collector.arena-pure false)
                               (when
                                 (and
                                   (not collector.prefix-only)
@@ -108139,7 +108128,13 @@
           (let
             [row : (& facts tli_hydrate.TliHydratedFnSummaryRow)
               (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
-            (for [wi (iterator.range 0 (array-length row.global-writes))]
+            ;; The arena graph answers only arena-store keys, past every global.
+            (for [wi
+              (iterator.range
+                0
+                (if collector.arena
+                  0
+                  (array-length row.global-writes)))]
               (let
                 [w : tli_hydrate.TliHydratedGlobalWrite
                   (array-ref row.global-writes wi)]
@@ -108183,8 +108178,8 @@
                     (&mut collector.graph)
                     index
                     (tc-arena-store-parameter-key collector.graph.indirect p)))))
-            ;; The package path already connected the whole callable union.
-            (when package? (return true))
+            ;; The other graphs keep a package function's whole-union edge.
+            (when (and package? (not collector.arena)) (return true))
             ;; The arena graph reaches the union only through what the
             ;; interface names: all of it, or the call buckets by type.
             (when
@@ -108253,7 +108248,9 @@
             ;; of its parameter types' bucket, or of the plain union, as its
             ;; source references make it (#11063).
             (when
-              (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+              (and
+                (not package?)
+                (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0))
               (if collector.arena
                 (match (csym.compiler-symbols-decl-at-index
                   (tc-context-symbols owner)
@@ -108446,30 +108443,33 @@
                         (& ty)))
                     (match (& meta)
                       [(ast.AstExternMetadata.Metadata
-                        _
-                        _
-                        _
-                        _
-                        (Package _ _ _ _))
-                        ;; Package bodies may invoke a consumer callback retained
-                        ;; by an earlier call. Keep the whole callable union in
-                        ;; addition to the summary's writes and stores.
-                        (tc-global-effect-add-call!
-                          collector
-                          index
-                          collector.graph.indirect)
-                        (unless
-                          (!= collector.spawn-state 0)
-                          (let
-                            [_ : bool
+                          _
+                          _
+                          _
+                          _
+                          (Package _ _ _ _))
+                        ;; A package body may invoke a consumer callback retained
+                        ;; by an earlier call. The row names the callback types
+                        ;; the body calls, which is what the arena graph adds;
+                        ;; without a row, and in the other graphs, keep the
+                        ;; whole callable union.
+                        (let
+                          [seeded? : bool
+                            (and
+                              (= collector.spawn-state 0)
                               (tc-tli-hydrated-seed-global-effects!
                                 owner
                                 collector
                                 index
                                 module-id
                                 name
-                                true)]
-                            unit))]
+                                true))]
+                          (unless
+                            (and seeded? collector.arena)
+                            (tc-global-effect-add-call!
+                              collector
+                              index
+                              collector.graph.indirect)))]
                       [_
                         (unless
                           (and
