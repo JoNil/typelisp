@@ -709,9 +709,11 @@
   [intern-b : (&mut ci.InternCompatState)]) : bool
   (let
     [source-count-a : i64 (ci.intern-compat-state-pool-len intern-a)]
-    [generated-count-a : i64 (ci.intern-compat-state-generated-count intern-a)]
+    [generated-count-a : i64
+      (compiler_lower_tests.intern-compat-state-generated-count intern-a)]
     [source-count-b : i64 (ci.intern-compat-state-pool-len intern-b)]
-    [generated-count-b : i64 (ci.intern-compat-state-generated-count intern-b)]
+    [generated-count-b : i64
+      (compiler_lower_tests.intern-compat-state-generated-count intern-b)]
     [ok : bool (and (= source-count-b 0) (= generated-count-b 0))]
     [source-index : i64 0]
     [generated-index : i64 0]
@@ -743,7 +745,9 @@
     (and
       ok
       (= source-count-a (ci.intern-compat-state-pool-len intern-b))
-      (= generated-count-a (ci.intern-compat-state-generated-count intern-b))
+      (=
+        generated-count-a
+        (compiler_lower_tests.intern-compat-state-generated-count intern-b))
       (not
         (=
           (ci.intern-compat-state-table-id intern-a)
@@ -934,11 +938,14 @@
   [next : (& next ci.InternCompatState)]) : bool
   (let
     [source-count : i64 (ci.intern-compat-state-pool-len old)]
-    [generated-count : i64 (ci.intern-compat-state-generated-count old)]
+    [generated-count : i64
+      (compiler_lower_tests.intern-compat-state-generated-count old)]
     [ok : bool
       (and
         (= source-count (ci.intern-compat-state-pool-len next))
-        (= generated-count (ci.intern-compat-state-generated-count next)))]
+        (=
+          generated-count
+          (compiler_lower_tests.intern-compat-state-generated-count next)))]
     [index : i64 0]
     (while (and ok (< index source-count))
       (set!

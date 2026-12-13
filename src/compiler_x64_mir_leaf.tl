@@ -24,6 +24,7 @@
 (import stdlib.option)
 (import (option.option i64) as opt64)
 (import stdlib.string as str)
+(import stdlib.text_buf)
 (import stdlib.vector)
 
 ;; Caller-saved GP bitmask (Linux SysV & Win64 Internal):
@@ -127,6 +128,7 @@
   (fname i64)
   (compact? bool)
   (framed? bool)
+  (cold? bool)
   (daddr (__tl_dyn-array MirAddr))
   (calls? bool)
   ;; Block layout: IR block `bi` is MIR block `pos[bi] + boff`, and `order`
@@ -836,14 +838,19 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
-;; Framed and calling functions route through MIR at -O1 only. At -O2 the MIR
-;; lowering still lacks legacy patterns (rip-relative global operands, push vs
-;; frame), so -O2 keeps the frameless C260 leaf scope until a parity change.
-(define (framed-mir-enabled? [st : bs.CompilerBackendState]) : bool
-  (not
-    (or
-      (bs.compiler-backend-state-scalar-registers-enabled? st)
-      (bs.compiler-backend-state-unoptimized? st))))
+;; Whether `func` may call or use a frame in MIR: every function at -O1, the
+;; cold straight-line ones at -O2. The rest of -O2 and all of -Os keep the
+;; frameless leaf scope, as the MIR lowering still lacks legacy patterns.
+(define (framed-mir?
+  [st : bs.CompilerBackendState]
+  [func : (& ir.CompilerIrFunction)]) : bool
+  (cond
+    [(bs.compiler-backend-state-unoptimized? st) false]
+    [(not (bs.compiler-backend-state-scalar-registers-enabled? st)) true]
+    [(bs.compiler-backend-state-optimize-for-size? st) false]
+    [else
+      (match func
+        [(Function _ _ _ _ (Array seq) _ cold?) (and cold? (= seq.len 1))])]))
 
 ;; A scalar, pointer or thin-reference type: the frameless leaf scope.
 (define (leaf-ty? [bases : i64] [ty : (& ast.AstType)]) : bool
@@ -2306,6 +2313,66 @@
           (not (array-ref fstack v))
           (not (reg-skip? (array-ref regs v))))
         (set! (array-ref regs v) reg-remat)))))
+
+;; Word of two-word call result `d` that `ins` reads alone (a `Word`, whose
+;; home must not be `keep`), 2 when it takes both, or -1.
+(define (pair-use
+  [ins : (& ir.CompilerIrInstr)]
+  [d : i64]
+  [regs : (& (__tl_dyn-array i64))]
+  [keep : i64]) : i64
+  (match ins
+    [(or (Mov _ (Var v) _) (Return (Some (Var v)))) (pick (= v d) 2 -1)]
+    [(Word w (Var v) k _)
+      (pick (and (= v d) (!= (array-ref regs w) keep)) k -1)]
+    [_ -1]))
+
+;; A two-word call result that the next instructions take whole, or word by
+;; word, stays in %rax, %rdx: no var lives in them across the call, and those
+;; instructions only move the words out. The call is the result's only def:
+;; lowering gives every call a fresh id.
+(define (call-pair-homes!
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [scan : (& ScanInfo)]
+  [regs : (&mut (__tl_dyn-array i64))]
+  [regs1 : (&mut (__tl_dyn-array i64))]) : unit
+  (for [bi (it.range 0 seq.len)]
+    (match (& (array-ref seq.slots bi))
+      [(Block _ ins)
+        (for [i (it.range 0 (- ins.len 1))]
+          (match (& (array-ref ins.slots i))
+            [(Call d _ _ _)
+              (when
+                (and
+                  (grp? (array-ref scan.var-tys d))
+                  (not (array-ref scan.force-stack d)))
+                (let
+                  [n : i64 (array-ref scan.use-counts d)]
+                  [k : i64
+                    (pair-use (& (array-ref ins.slots (+ i 1))) d regs no-reg)]
+                  (when
+                    (or
+                      (and (= n 1) (>= k 0))
+                      (and
+                        (= n 2)
+                        (=
+                          (pair-use
+                            (& (array-ref ins.slots (+ i 1)))
+                            d
+                            regs
+                            abi.compiler-reg-id-rdx)
+                          0)
+                        (< (+ i 2) ins.len)
+                        (=
+                          (pair-use
+                            (& (array-ref ins.slots (+ i 2)))
+                            d
+                            regs
+                            no-reg)
+                          1)))
+                    (set! (array-ref regs d) r-rax)
+                    (set! (array-ref regs1 d) abi.compiler-reg-id-rdx))))]
+            [_ unit]))])))
 
 ;; Home kind of group var `id`: 0 register pair, 1 slot, -1 dead.
 (define (gdk [ctx : (& LeafCtx)] [id : i64]) : i64
@@ -4663,9 +4730,33 @@
             (when back? (return true))))]))
   false)
 
+;; `src` and `dst` are the base registers the thunk reads; see
+;; `compiler-backend-copy-thunk-key-xmm-mask` for the key format.
+(define (copy-thunk-key [size : i64] [src : i64] [dst : i64] [bias : i64]) : String
+  (let
+    [buf : text_buf.TextBuf
+      (text_buf.append (text_buf.empty) (str.int->string size))]
+    (set! buf (text_buf.append buf "|"))
+    (set! buf (text_buf.append buf (abi.compiler-abi-register-spelling src)))
+    (set! buf (text_buf.append buf "|"))
+    (set! buf (text_buf.append buf (abi.compiler-abi-register-spelling dst)))
+    (set! buf (text_buf.append buf "|"))
+    (set! buf (text_buf.append buf (str.int->string bias)))
+    (text_buf.render (text_buf.append buf "|%xmm2-5"))))
+
+(define (copy-thunk-known?
+  [b : (& mo.MirFnBuilder)]
+  [st : bs.CompilerBackendState]
+  [key : (& str)]) : bool
+  (for [i (it.range 0 b.thunk-keys.len)]
+    (when (str.eq (& (array-ref b.thunk-keys.slots i)) key) (return true)))
+  (bsc.compiler-backend-copy-thunk-registered? key st))
+
 ;; A copy legacy would route to a shared `tl_copy_chunks_N` thunk (same size
 ;; thresholds and program-wide site census) calls the same thunk, registered
 ;; with the legacy key and canonical body; its XMM mask joins the summary.
+;; A cold copy whose registers no thunk reads yet moves its addresses to
+;; legacy's cold pair %r10, %r11 rather than add another thunk body.
 ;; Returns 1 when emitted, 0 when the copy stays inline, -1 on failure.
 (define (try-copy-thunk!
   [b : (&mut mo.MirFnBuilder)]
@@ -4726,27 +4817,28 @@
           [else
             (lea-addr! b s2 sa)
             s2])]
-      [xmm : String
-        (if (>= size 32)
-          "%xmm2-5"
-          "%xmm2")]
       (when (< sr 0) (return -1))
+      (let
+        [canon? : bool
+          (and
+            ctx.cold?
+            (= (bit-and ctx.used 0xc00) 0)
+            (not (and (= sr 11) (= dr 10)))
+            (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))]
+        (when
+          canon?
+          (when (!= dr 10) (rr! b 10 sr))
+          (if (= bias 0)
+            (rr! b 11 dr)
+            (lea-addr! b 11 (MirAddr true dr no-reg 0 bias)))
+          (when (= dr 10) (rr! b 10 sr))
+          (set! sr 10)
+          (set! dr 11)
+          (set! bias 0)))
       (let
         [srcs : String (abi.compiler-abi-register-spelling sr)]
         [dsts : String (abi.compiler-abi-register-spelling dr)]
-        [key : String
-          (str.concat
-            (&
-              (str.concat
-                (& (str.concat (& (str.int->string size)) "|"))
-                (& (str.concat (& srcs) "|"))))
-            (&
-              (str.concat
-                (& (str.concat (& dsts) "|"))
-                (&
-                  (str.concat
-                    (& (str.concat (& (str.int->string bias)) "|"))
-                    (& xmm))))))]
+        [key : String (copy-thunk-key size sr dr bias)]
         [pend : i64 b.thunk-keys.len]
         [n : i64 -1]
         [mask : i64 0]
@@ -4788,7 +4880,7 @@
                   (bsc.compiler-backend-emit-copy-bytes-chunks-canonical
                     (& dsts)
                     (& srcs)
-                    (& xmm)
+                    "%xmm2-5"
                     0
                     size
                     bias)]
@@ -7464,6 +7556,10 @@
           (let
             [in-reg-cnt : i64
               (abi.compiler-abi-gp-arg-register-count tp.abi (Internal))]
+            [_pairs : unit
+              (when
+                framed?
+                (call-pair-homes! seq (& scan) (&mut regs) (&mut regs1)))]
             [frame : (__tl_dyn-array MirAddr)
               (frame-addrs! bases params seq (& scan) framed? (&mut regs))]
             [in-stack-args : i64
@@ -7702,6 +7798,7 @@
                       fname
                       compact?
                       framed?
+                      cold?
                       da0
                       scan.has-calls?
                       pos
@@ -7927,7 +8024,8 @@
   [spans : (& ir.CompilerSourceSpans)]
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [ipra-ctx : i64]
-  [cur-scc : i64]) : opt64.Option
+  [cur-scc : i64]
+  [framed? : bool]) : opt64.Option
   (match func
     [(Function fname params ret-ty orig-vars orig-blocks _ cold?)
       (let
@@ -7943,7 +8041,6 @@
         (if (bs.compiler-backend-state-scalar-registers-enabled? st)
           (let
             [o2p : O2Plan (plan-o2 bases tp.abi st pi func)]
-            [framed? : bool (framed-mir-enabled? st)]
             ;; A frameless leaf keeps its own blocks: the plan only splits calls.
             (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))
             (lower-blocks-and-commit!
@@ -7991,7 +8088,7 @@
             compact?
             ipra-ctx
             cur-scc
-            (framed-mir-enabled? st))))]))
+            framed?)))]))
 
 ;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion (shared
 ;; with it): the function is borrowed, so a fused one works on a clone.
@@ -8007,9 +8104,10 @@
   [spans : (& ir.CompilerSourceSpans)]
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [ipra-ctx : i64]
-  [cur-scc : i64]) : opt64.Option
+  [cur-scc : i64]
+  [framed? : bool]) : opt64.Option
   (if (and
-    (framed-mir-enabled? st)
+    framed?
     (match func
       [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))
     (let
@@ -8036,7 +8134,8 @@
         spans
         span-index
         ipra-ctx
-        cur-scc))
+        cur-scc
+        framed?))
     (lower-planned!
       bases
       target
@@ -8049,7 +8148,8 @@
       spans
       span-index
       ipra-ctx
-      cur-scc)))
+      cur-scc
+      framed?)))
 
 ;; --debug (-O1, as the legacy optimized emitter): `.loc`/`.cv_loc` rows per
 ;; IR instruction, the Linux %rbp frame chain (saved first, described by CFI
@@ -8157,17 +8257,9 @@
         (match func
           [(Function n _ _ _ _ _ _) n])]
       [sym : String (bo.compiler-backend-function-symbol-index pi name)]
+      [framed? : bool (framed-mir? st func)]
       (unless
-        (precheck?
-          bases
-          tp
-          st
-          plan
-          pi
-          func
-          (& sym)
-          has-spans?
-          (framed-mir-enabled? st))
+        (precheck? bases tp st plan pi func (& sym) has-spans? framed?)
         (return (None)))
       (let
         [scratch : arena.Arena
@@ -8188,4 +8280,5 @@
               spans
               span-index
               ipra-ctx
-              cur-scc)))))))
+              cur-scc
+              framed?)))))))

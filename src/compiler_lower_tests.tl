@@ -12027,6 +12027,9 @@
           (cdiag.compiler-diagnostic-message (__tl-box-place diag))]
         (string.contains (& message) fragment))]))
 
+(define (intern-compat-state-generated-count [state : (& ci.InternCompatState)]) : i64
+  (- (- (ci.intern-capacity) 1) (array-ref state.core 0).generated-next-id))
+
 ;; Selection, generated linker-name canonicalization, source metadata, and
 ;; diagnostic spans all belong to the caller's compile job. A same-shaped
 ;; installed decoy must not redirect any of those reads or receive mutations.
@@ -12093,7 +12096,7 @@
     [decoy-source-before : i64
       (ci.intern-compat-state-pool-len (& intern-decoy))]
     [decoy-generated-before : i64
-      (ci.intern-compat-state-generated-count (& intern-decoy))]
+      (intern-compat-state-generated-count (& intern-decoy))]
     [decoy-exprs-before : i64 (ast.ast-node-pool-context-expr-len pools-b)]
     [ok : bool false]
     (ci.intern-compat-state-install! intern-decoy)
@@ -12149,7 +12152,7 @@
             (ci.intern-compat-state-pool-len (& intern-decoy))
             decoy-source-before)
           (=
-            (ci.intern-compat-state-generated-count (& intern-decoy))
+            (intern-compat-state-generated-count (& intern-decoy))
             decoy-generated-before)
           (= (ast.ast-node-pool-context-expr-len pools-b) decoy-exprs-before))))
     (ci.intern-compat-state-install! active-intern-before)
@@ -15299,8 +15302,7 @@
       [lower-a : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state
           (owned_view.compiler-owned-shared-view intern-a))]
-      [generated-b-before : i64
-        (ci.intern-compat-state-generated-count intern-b)]
+      [generated-b-before : i64 (intern-compat-state-generated-count intern-b)]
       [expr-b-before : i64 (ast.ast-node-pool-context-expr-len pools-b)]
       [ok : bool false]
       (ci.intern-compat-state-install! intern-b)
@@ -15311,8 +15313,7 @@
           (ci.intern-compat-state-generated-name
             (&mut intern-b)
             "decoy-generated-b")]
-        [generated-b-after : i64
-          (ci.intern-compat-state-generated-count intern-b)]
+        [generated-b-after : i64 (intern-compat-state-generated-count intern-b)]
         [param-a : i64 (lower.lower-struct-cleanup-param-id lower-a)]
         [param-again-a : i64 (lower.lower-struct-cleanup-param-id lower-a)]
         [payload-a : i64 (lower.lower-enum-cleanup-payload-id lower-a 0)]
@@ -15341,10 +15342,8 @@
               (ci.intern-compat-state-table-id intern-a))
             (= param-a param-again-a)
             (= payload-a payload-again-a)
-            (= (ci.intern-compat-state-generated-count intern-a) 3)
-            (=
-              (ci.intern-compat-state-generated-count intern-b)
-              generated-b-after)
+            (= (intern-compat-state-generated-count intern-a) 3)
+            (= (intern-compat-state-generated-count intern-b) generated-b-after)
             (= generated-b-after (+ generated-b-before 1))
             (= (ci.intern-generated-count) generated-b-after)
             (string.eq
