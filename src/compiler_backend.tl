@@ -24822,20 +24822,6 @@
                   program-index.backend-state)
                 (be_facts.compiler-backend-phi-target-labels-for-blocks
                   emit-blocks-list))]
-            ;; #jump-forward: installed unconditionally (empty when the function
-            ;; has no jump-only block) so no previous function's table can leak
-            ;; into this one. Reads only the register plan and the const-hoist
-            ;; table, both fixed above, so the result is as deterministic as the
-            ;; assignment it derives from.
-            [_jump-forward : unit
-              (be_state.compiler-backend-function-state-set-i64-array!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                be_state.compiler-backend-function-i64-array-jump-forward
-                (be_calls.compiler-backend-jump-forward-build
-                  program-index.backend-state
-                  assignments
-                  emit-blocks-list))]
             ;; Must precede the parameter spills: those store incoming registers
             ;; into frame slots, and their references have to count.
             [_frame-slot-flag : unit
@@ -25206,6 +25192,21 @@
                 (& emit-blocks-list)
                 (& use-counts)
                 (& remat-addr-of-src))]
+            ;; #jump-forward: installed unconditionally (empty when the function
+            ;; has no jump-only block) so no previous function's table can leak
+            ;; into this one. Built after address forwarding is enabled: a phi
+            ;; copy whose source is a forwarded address is a `leaq` on the edge
+            ;; even when both vars share a home, so without those facts a block
+            ;; that has to emit it would look jump-only.
+            [_jump-forward : unit
+              (be_state.compiler-backend-function-state-set-i64-array!
+                (be_state.compiler-backend-state-function-state
+                  program-index.backend-state)
+                be_state.compiler-backend-function-i64-array-jump-forward
+                (be_calls.compiler-backend-jump-forward-build
+                  program-index.backend-state
+                  assignments
+                  emit-blocks-list))]
             [_fuse-need : unit
               (compiler-backend-fuse-need-enable!
                 program-index.backend-state
