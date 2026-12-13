@@ -25,7 +25,6 @@
 (import stdlib.string)
 (import stdlib.byte_buf_core)
 (import compiler_str_cat as str_cat)
-(import compiler_owned_view as owned_view)
 
 ;; Sort keys borrow stable input slots through the compiler's scalar arena
 ;; handle ABI. They never escape the planner or outlive its input collection.
@@ -85,19 +84,25 @@
               collections
               value)])])))
 
-;; The one whole-program walk.
+;; Standalone collection entry point used by backend unit tests; shares the
+;; fused pre-emission scanner.
 (define (compiler-backend-collect-program-collections
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]) : be_state.CompilerBackendProgramCollections
   (let
     [collections : be_state.CompilerBackendProgramCollections
       (be_state.compiler-backend-program-collections-new)]
+    [runtime-index : be_state.CompilerBackendRuntimeIndex
+      (compiler-backend-runtime-index-empty)]
+    [empty-copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     (compiler-backend-collect-global-collections!
       (&mut collections)
       (& globals))
-    (be_facts.compiler-backend-collect-functions!
+    (be_facts.compiler-backend-preemit-scan-functions!
       (&mut collections)
-      (& functions))
+      (&mut runtime-index)
+      functions
+      (&mut empty-copy-counts))
     collections))
 
 ;; Reverse-byte descending order places every terminated suffix after an
@@ -2052,42 +2057,83 @@
       (str_cat.str-cat "    call __tl_test_harness_bootstrap\n" initializers)
       initializers)))
 
-(define (compiler-backend-runtime-prelude-helper-function?
-  [name : String]
-  [helper : (& helper str)]) : bool
-  ;; Compare the leaf in place: equal length, then equal bytes at its start.
+(define (compiler-backend-runtime-prelude-leaf-eq?
+  [name : (& str)]
+  [start : i64]
+  [leaf-len : i64]
+  [helper : (& str)]) : bool
+  (and
+    (= leaf-len (string.string-length helper))
+    (be_operand.compiler-backend-string-prefix-at? name helper start)))
+
+;; Single header pass over `functions` recording which stdlib/runtime string
+;; helpers are defined in this program:
+;;   bit 0: substring, bit 1: str-view, bit 2: string-concat[3|4|5],
+;;   bit 3: int-to-string.
+(define (compiler-backend-runtime-prelude-helpers-mask
+  [backend-state : be_state.CompilerBackendState]
+  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : i64
   (let
-    [start : i64 (be_operand.compiler-backend-symbol-leaf-start name)]
-    (and
-      (= (- (string.string-length name) start) (string.string-length helper))
-      (be_operand.compiler-backend-string-prefix-at? name helper start)
-      (be_operand.compiler-backend-stdlib-runtime-function-name? name))))
-
-(define (compiler-backend-function-seq-defines-runtime-prelude-helper?
-  [backend-state : be_state.CompilerBackendState]
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [helper : String]) : bool
-  (compiler-backend-function-seq-defines-runtime-prelude-helper-from?
-    backend-state
-    functions
-    helper))
-
-(define (compiler-backend-function-seq-defines-runtime-prelude-helper-from?
-  [backend-state : be_state.CompilerBackendState]
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [helper : String]) : bool
-  (for [index
-    (iterator.range
-      0
-      (compiler_ir_types.compiler-ir-function-seq-count functions))]
-    (match (owned_view.compiler-owned-element-view functions.slots index)
-      [(Function name _ _ _ _ _ _)
-        (when
-          (compiler-backend-runtime-prelude-helper-function?
-            (be_state.compiler-backend-symbol-text-state backend-state name)
-            helper)
-          (return true))]))
-  false)
+    [mask : i64 0]
+    (for [index
+      (iterator.range
+        0
+        (compiler_ir_types.compiler-ir-function-seq-count functions))]
+      (match (compiler_ir_types.compiler-ir-function-seq-borrow functions index)
+        [(Function name _ _ _ _ _ _)
+          (let
+            [text : String
+              (be_state.compiler-backend-symbol-text-state backend-state name)]
+            (when
+              (be_operand.compiler-backend-stdlib-runtime-function-name?
+                (& text))
+              (let
+                [start : i64
+                  (be_operand.compiler-backend-symbol-leaf-start (& text))]
+                [leaf-len : i64 (- (string.string-length (& text)) start)]
+                (cond
+                  [(compiler-backend-runtime-prelude-leaf-eq?
+                      (& text)
+                      start
+                      leaf-len
+                      "substring")
+                    (set! mask (bit-or mask 1))]
+                  [(compiler-backend-runtime-prelude-leaf-eq?
+                      (& text)
+                      start
+                      leaf-len
+                      "str-view")
+                    (set! mask (bit-or mask 2))]
+                  [(or
+                      (compiler-backend-runtime-prelude-leaf-eq?
+                        (& text)
+                        start
+                        leaf-len
+                        "string-concat")
+                      (compiler-backend-runtime-prelude-leaf-eq?
+                        (& text)
+                        start
+                        leaf-len
+                        "string-concat3")
+                      (compiler-backend-runtime-prelude-leaf-eq?
+                        (& text)
+                        start
+                        leaf-len
+                        "string-concat4")
+                      (compiler-backend-runtime-prelude-leaf-eq?
+                        (& text)
+                        start
+                        leaf-len
+                        "string-concat5"))
+                    (set! mask (bit-or mask 4))]
+                  [(compiler-backend-runtime-prelude-leaf-eq?
+                      (& text)
+                      start
+                      leaf-len
+                      "int-to-string")
+                    (set! mask (bit-or mask 8))]
+                  [else unit]))))]))
+    mask))
 
 (define (compiler-backend-runtime-index-empty) : be_state.CompilerBackendRuntimeIndex
   (be_state.CompilerBackendRuntimeIndex
@@ -2111,19 +2157,6 @@
   [index : (& index be_state.CompilerBackendRuntimeIndex)]
   [name-id : i64]) : bool
   (backend_i64_i64_map.contains? (& index.calls) name-id))
-
-(define (compiler-backend-runtime-index-add-define
-  [index : be_state.CompilerBackendRuntimeIndex]
-  [name-id : i64]) : be_state.CompilerBackendRuntimeIndex
-  (let
-    [defines : backend_i64_i64_map.Map index.defines]
-    (backend_i64_i64_map.insert-ref! (&mut defines) name-id 1)
-    (be_state.CompilerBackendRuntimeIndex
-      defines
-      index.externs
-      index.calls
-      index.tlci-macro-entry-call-id
-      index.startup-profile)))
 
 (define (compiler-backend-runtime-index-add-extern-name
   [index : be_state.CompilerBackendRuntimeIndex]
@@ -2174,8 +2207,7 @@
       index)
     index))
 
-;; The program walk borrows each instruction in place and records call
-;; targets directly in the index's call map.
+;; Single-instruction runtime-index helper kept for unit tests.
 (define (compiler-backend-runtime-index-instr
   [index : (&mut be_state.CompilerBackendRuntimeIndex)]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
@@ -2187,45 +2219,6 @@
     [(SpmdCall payload)
       (backend_i64_i64_map.insert-ref! (&mut index.calls) payload.callee 1)]
     [_ unit]))
-
-(define (compiler-backend-runtime-index-blocks
-  [index : be_state.CompilerBackendRuntimeIndex]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : be_state.CompilerBackendRuntimeIndex
-  (let
-    [out : be_state.CompilerBackendRuntimeIndex index]
-    (match (& blocks)
-      [(Array seq)
-        (for [b
-          (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
-          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-            [(Block _ instrs)
-              (for [i (iterator.range 0 instrs.len)]
-                (compiler-backend-runtime-index-instr
-                  (&mut out)
-                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)))]))])
-    out))
-
-(define (compiler-backend-runtime-index-functions
-  [index : be_state.CompilerBackendRuntimeIndex]
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : be_state.CompilerBackendRuntimeIndex
-  (compiler-backend-runtime-index-function-seq index functions 0))
-
-(define (compiler-backend-runtime-index-function-seq
-  [index : be_state.CompilerBackendRuntimeIndex]
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [seq-index : i64]) : be_state.CompilerBackendRuntimeIndex
-  (if (>=
-    seq-index
-    (compiler_ir_types.compiler-ir-function-seq-count functions))
-    index
-    (match (owned_view.compiler-owned-element-view functions.slots seq-index)
-      [(Function name _ _ _ blocks _ _)
-        (compiler-backend-runtime-index-function-seq
-          (compiler-backend-runtime-index-blocks
-            (compiler-backend-runtime-index-add-define index name)
-            blocks)
-          functions
-          (+ seq-index 1))])))
 
 (define (compiler-backend-runtime-index-externs
   [backend-state : be_state.CompilerBackendState]
@@ -2291,26 +2284,16 @@
           externs
           (+ seq-index 1))])))
 
-(define (compiler-backend-runtime-index
-  [backend-state : be_state.CompilerBackendState]
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]) : be_state.CompilerBackendRuntimeIndex
-  (compiler-backend-runtime-index-arena-debug-call-links
-    (compiler-backend-runtime-index-functions
-      (compiler-backend-runtime-index-externs
-        backend-state
-        (compiler-backend-runtime-index-empty)
-        externs)
-      functions)
-    externs))
+(defstruct CompilerBackendPreemitPlan
+  (plan be_state.CompilerBackendRuntimePlan)
+  (index be_state.CompilerBackendRuntimeIndex)
+  (collections be_state.CompilerBackendProgramCollections))
 
-(define (compiler-backend-runtime-plan-with-index-for-with-backend-state
+(define (compiler-backend-runtime-plan-from-index
   [backend-state : be_state.CompilerBackendState]
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : be_state.ResultBackendRuntimePlanWithIndex
+  [index : (& index be_state.CompilerBackendRuntimeIndex)]) : be_state.CompilerBackendRuntimePlan
   (let
-    [index : be_state.CompilerBackendRuntimeIndex
-      (compiler-backend-runtime-index backend-state functions externs)]
     [defines-alloc : bool
       (or
         (compiler-backend-runtime-index-defines?
@@ -2348,39 +2331,12 @@
       (compiler-backend-runtime-index-defines?
         index
         cbi.compiler-builtin-id-tl-int-to-string)]
-    [provides-substring : bool
-      (compiler-backend-function-seq-defines-runtime-prelude-helper?
-        backend-state
-        functions
-        "substring")]
-    [provides-str-view : bool
-      (compiler-backend-function-seq-defines-runtime-prelude-helper?
-        backend-state
-        functions
-        "str-view")]
-    [provides-concat : bool
-      (be_state.backend-or4
-        (compiler-backend-function-seq-defines-runtime-prelude-helper?
-          backend-state
-          functions
-          "string-concat")
-        (compiler-backend-function-seq-defines-runtime-prelude-helper?
-          backend-state
-          functions
-          "string-concat3")
-        (compiler-backend-function-seq-defines-runtime-prelude-helper?
-          backend-state
-          functions
-          "string-concat4")
-        (compiler-backend-function-seq-defines-runtime-prelude-helper?
-          backend-state
-          functions
-          "string-concat5"))]
-    [provides-int-to-string : bool
-      (compiler-backend-function-seq-defines-runtime-prelude-helper?
-        backend-state
-        functions
-        "int-to-string")]
+    [prelude-mask : i64
+      (compiler-backend-runtime-prelude-helpers-mask backend-state functions)]
+    [provides-substring : bool (!= (bit-and prelude-mask 1) 0)]
+    [provides-str-view : bool (!= (bit-and prelude-mask 2) 0)]
+    [provides-concat : bool (!= (bit-and prelude-mask 4) 0)]
+    [provides-int-to-string : bool (!= (bit-and prelude-mask 8) 0)]
     [defines-region-mark : bool
       (compiler-backend-runtime-index-defines?
         index
@@ -2553,35 +2509,93 @@
           (>= call-id 0)
           (compiler-backend-runtime-index-calls? index call-id)))]
     [needs-startup-profile : bool index.startup-profile]
-    (Ok
-      (be_state.CompilerBackendRuntimePlanWithIndex
-        (Plan
-          needs-alloc
-          needs-substring
-          needs-str-view
-          needs-concat
-          needs-int-to-string
-          needs-region-mark
-          needs-region-reset
-          (be_state.CompilerBackendRuntimeTailPlan
-            needs-profile
-            needs-tlci-macro-entry
-            needs-arena-debug
-            needs-startup-profile))
-        index))))
+    (Plan
+      needs-alloc
+      needs-substring
+      needs-str-view
+      needs-concat
+      needs-int-to-string
+      needs-region-mark
+      needs-region-reset
+      (be_state.CompilerBackendRuntimeTailPlan
+        needs-profile
+        needs-tlci-macro-entry
+        needs-arena-debug
+        needs-startup-profile))))
+
+;; Single fused pre-emission whole-program IR sweep. Collects runtime-index
+;; (defines + calls), program collections (literals, symbol refs, SIMD/float
+;; flags, non-frozen globals, SPMD presence, switch-bearing functions), and
+;; `copy-thunk-size-counts` in one pass over `functions -> blocks -> instrs`,
+;; then publishes frozen globals and derives the runtime plan.
+(define (compiler-backend-preemit-plan-and-collections
+  [backend-state : be_state.CompilerBackendState]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : CompilerBackendPreemitPlan
+  (let
+    [collections : be_state.CompilerBackendProgramCollections
+      (be_state.compiler-backend-program-collections-new)]
+    [runtime-index : be_state.CompilerBackendRuntimeIndex
+      (compiler-backend-runtime-index-externs
+        backend-state
+        (compiler-backend-runtime-index-empty)
+        externs)]
+    [data : (MutPtr be_state.CompilerBackendStateData)
+      (be_state.compiler-backend-state-ptr backend-state)]
+    [copy-counts : (__tl_dyn-array i64)
+      (unsafe
+        (deref data).copy-thunk-size-counts)]
+    (compiler-backend-collect-global-collections! (&mut collections) globals)
+    (be_facts.compiler-backend-preemit-scan-functions!
+      (&mut collections)
+      (&mut runtime-index)
+      functions
+      (&mut copy-counts))
+    ;; W3(c): the fused sweep above is the whole-program cell-writer scan.
+    ;; Publishing here -- before any function is planned -- is what makes a
+    ;; frozen global's read rematerialisable in the allocator.
+    (compiler_regalloc.compiler-reg-frozen-globals-finish!)
+    (let
+      [final-index : be_state.CompilerBackendRuntimeIndex
+        (compiler-backend-runtime-index-arena-debug-call-links
+          runtime-index
+          externs)]
+      [plan : be_state.CompilerBackendRuntimePlan
+        (compiler-backend-runtime-plan-from-index
+          backend-state
+          functions
+          (& final-index))]
+      (CompilerBackendPreemitPlan plan final-index collections))))
 
 (define (compiler-backend-runtime-plan-for-with-backend-state
   [backend-state : be_state.CompilerBackendState]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.ResultBackendRuntimePlan
   (let
-    [planned
-      (try
-        (compiler-backend-runtime-plan-with-index-for-with-backend-state
+    [collections : be_state.CompilerBackendProgramCollections
+      (be_state.compiler-backend-program-collections-new)]
+    [runtime-index : be_state.CompilerBackendRuntimeIndex
+      (compiler-backend-runtime-index-externs
+        backend-state
+        (compiler-backend-runtime-index-empty)
+        (& externs))]
+    [empty-copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (be_facts.compiler-backend-preemit-scan-functions!
+      (&mut collections)
+      (&mut runtime-index)
+      (& functions)
+      (&mut empty-copy-counts))
+    (let
+      [final-index : be_state.CompilerBackendRuntimeIndex
+        (compiler-backend-runtime-index-arena-debug-call-links
+          runtime-index
+          (& externs))]
+      (Ok
+        (compiler-backend-runtime-plan-from-index
           backend-state
-          functions
-          externs))]
-    (Ok planned.plan)))
+          (& functions)
+          (& final-index))))))
 
 (define (compiler-backend-runtime-plan-with-backend-state
   [backend-state : be_state.CompilerBackendState]
@@ -2592,19 +2606,6 @@
   (match program
     [(Program _ functions externs _authority)
       (compiler-backend-runtime-plan-for-with-backend-state
-        backend-state
-        functions
-        externs)]))
-
-(define (compiler-backend-runtime-plan-with-index-with-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [program : (& compiler_ir_types.CompilerIrProgram)]) : be_state.ResultBackendRuntimePlanWithIndex
-  ;; Seed builtin/runtime ids before scratch-backed per-function emission. The
-  ;; runtime-plan id predicates are then lookup-only in scratch arenas.
-  (cbi.compiler-builtin-refresh!)
-  (match program
-    [(Program _ functions externs _authority)
-      (compiler-backend-runtime-plan-with-index-for-with-backend-state
         backend-state
         functions
         externs)]))
@@ -3756,6 +3757,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [switch-functions : (& (__tl_dyn-array i64))]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [runtime-features : runtime_common.CompilerBackendRuntimeFeatures]
@@ -3906,6 +3908,7 @@
                         type-segment-bases
                         target
                         functions
+                        switch-functions
                         program-index
                         (be_state.compiler-backend-state-absolute-switch-ok?
                           program-index.backend-state)
@@ -3997,34 +4000,24 @@
                                       "compose.entry_text"))
                                   prefix-buf)))))))))))))))))
 
-(defenum ResultCompilerBackendGlobalsAndCollections
-  (Ok text_buf.TextBuf be_state.CompilerBackendProgramCollections)
+(defenum ResultCompilerBackendGlobals
+  (Ok text_buf.TextBuf)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
 ;; The `.comm` size, the `Global` materialisation form and every fold read the
 ;; published IR storage, so it is published before globals are spelled.
-(define (compiler-backend-emit-globals-and-collections
+(define (compiler-backend-emit-globals
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : ResultCompilerBackendGlobalsAndCollections
+  [program-index : be_state.CompilerBackendProgramIndex]) : ResultCompilerBackendGlobals
   (let
     [_inline-aggregates : unit
       (compiler-backend-publish-global-storage!
         program-index.backend-state
         globals
         externs)]
-    [collections : be_state.CompilerBackendProgramCollections
-      (compiler-backend-collect-program-collections
-        (owned_view.compiler-owned-reference-shared-view globals)
-        functions)]
-    ;; W3(c): the walk above is the whole-program cell-writer scan. Publishing
-    ;; here -- before any function is planned -- is what makes a frozen global's
-    ;; read rematerialisable in the allocator.
-    [_frozen-globals-known : unit
-      (compiler_regalloc.compiler-reg-frozen-globals-finish!)]
     [sink-addr : i64
       (be_state.compiler-backend-state-mir-data-sink-address
         program-index.backend-state)]
@@ -4047,4 +4040,4 @@
             globals
             (text_buf.append (text_buf.empty) ".data\n")
             program-index)))]
-    (Ok globals-buf collections)))
+    (Ok globals-buf)))
