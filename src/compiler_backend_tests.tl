@@ -3128,10 +3128,10 @@
           (asm-has? asm "    call tl_cabi_wide_mem_make\n")
           (be_state.backend-and8
             (asm-has? asm "    call tl_cabi_nested_mem_score\n")
-            (asm-has? body "    movups (%r10), %xmm2\n")
-            (asm-has? body "    movups %xmm2, 0(%rsp)\n")
-            (asm-has? body "    movq 16(%r10), %xmm2\n")
-            (asm-has? body "    movq %xmm2, 16(%rsp)\n")
+            (asm-has? body "    movups (%r10), %xmm15\n")
+            (asm-has? body "    movups %xmm15, 0(%rsp)\n")
+            (asm-has? body "    movq 16(%r10), %xmm15\n")
+            (asm-has? body "    movq %xmm15, 16(%rsp)\n")
             (asm-lacks?
               body
               "    leaq 0(%rsp), %r10\n"
@@ -8401,22 +8401,22 @@ entry:
       (asm-has?
         asm-text
         "    movq %r12, %r10\n"
-        "    movups (%r10), %xmm2\n"
-        "    movups %xmm2, 0(%rsp)\n"
-        "    movq 16(%r10), %xmm2\n"
-        "    movq %xmm2, 16(%rsp)\n")
+        "    movups (%r10), %xmm15\n"
+        "    movups %xmm15, 0(%rsp)\n"
+        "    movq 16(%r10), %xmm15\n"
+        "    movq %xmm15, 16(%rsp)\n")
       (asm-has?
         asm9-text
         "    movb 8(%r10), %r10b\n"
         "    movb %r10b, 8(%rsp)\n")
-      (asm-lacks? asm9-text "    movd 8(%r10)," "    movd %xmm2, 8(%rsp)")
+      (asm-lacks? asm9-text "    movd 8(%r10)," "    movd %xmm15, 8(%rsp)")
       (asm-has?
         asm11-text
         "    movq %r12, %r10\n"
         "    movw 8(%r10), %r10w\n"
         "    movw %r10w, 8(%rsp)\n"
-        "    movq %r10, %xmm2\n"
-        "    movq %xmm2, %r10\n"
+        "    movq %r10, %xmm15\n"
+        "    movq %xmm15, %r10\n"
         "    movb 10(%r10), %r10b\n"
         "    movb %r10b, 10(%rsp)\n")
       (asm-lacks? asm11-text "    movd 8(%r10)," "    movd 10(%r10),")
