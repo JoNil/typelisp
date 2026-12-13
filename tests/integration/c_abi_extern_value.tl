@@ -1,6 +1,7 @@
 ;; A C function used as a function value still uses the target C ABI for its
 ;; aggregate arguments and results (#11657). The callers are cold, so each call
 ;; goes through the function value.
+(import c_abi_extern_value_decoy as decoy)
 (import c_abi_extern_value_dep as dep)
 
 ;; 16 bytes: two registers on SysV, by reference and through sret on Win64.
@@ -197,4 +198,5 @@
         17]
       [(or (!= global.a 7.5) (!= global.b 14.0)) 18]
       [(!= early 3047) 19]
+      [(!= decoy.triple-make 7) 20]
       [else 42])))
