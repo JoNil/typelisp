@@ -1,0 +1,4 @@
+# A struct of one SSE word keeps its changed field on the way to C (#11756).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_single_f64_struct|all|0,1,2|tests/integration/c_abi_single_f64_struct.tl|42|-|-|benchmarks/c_abi_single_f64_struct/baseline.c|-

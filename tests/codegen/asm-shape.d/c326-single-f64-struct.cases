@@ -1,0 +1,44 @@
+# A struct of one SSE word whose field changed is still an f64 when it is passed
+# to C (#11756). The integration row of the same fixture runs it at -O0, -O1 and
+# -O2; these cases pin -Os, which that manifest cannot select.
+
+args --stdlib-root {{root}}/stdlib
+source tests/integration/c_abi_single_f64_struct.tl
+opt s
+
+# System V passes the word in an SSE register.
+case single-f64-struct-linux
+target linux-x86_64
+in fn _tl_c_abi_single_f64_struct_param
+match ^[[:space:]]+movsd .*, %xmm0$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_looped
+match ^[[:space:]]+movsd .*, %xmm0$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_local
+match ^[[:space:]]+movsd .*, %xmm0$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_returned
+match ^[[:space:]]+movsd .*, %xmm0$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_items
+match ^[[:space:]]+movsd .*, %xmm0$
+
+# Win64 passes it in an integer register.
+case single-f64-struct-win64
+target windows-x86_64
+in fn _tl_c_abi_single_f64_struct_param
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_looped
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_local
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_returned
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_items
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
