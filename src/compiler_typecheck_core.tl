@@ -127537,8 +127537,13 @@
         (str_cat.str-cat
           "typecheck: macro hygiene source id unavailable: "
           lookup-name)))
-    ;; A spelled name still needs its alias resolved; a structural key does not.
-    (if (tc-env-key-has-name-id? lookup-id)
+    (if (and
+      (>=
+        (tc-name-first-dot-id (tc-context-structural-session ctx) lookup-id)
+        0)
+      (not
+        (tc-name-qualified-id? (tc-context-structural-session ctx) lookup-id))
+      (< (tc-qualified-name-last-slash lookup-name) 0))
       (macro-call-decl-from-source-name
         ctx
         decls
