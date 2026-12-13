@@ -8,6 +8,7 @@
 ;; independent fact/early-exit jobs and reuses one after a controlled failure
 ;; (refs #4705, #4884).
 (import compiler_driver_smoke_tests)
+(import compiler_lower_tests)
 (import compiler_load as load)
 (import compiler_ast_types as ast)
 (import compiler_typecheck_core as tc_core)
@@ -262,7 +263,8 @@
                     [before-decoy-len : i64
                       (ci.intern-compat-state-pool-len state-b)]
                     [before-decoy-generated : i64
-                      (ci.intern-compat-state-generated-count state-b)]
+                      (compiler_lower_tests.intern-compat-state-generated-count
+                        state-b)]
                     [before-decoy-structural-count : i64
                       (ci.intern-compat-state-structural-count state-b)]
                     [before-decoy-structural-id : i64
@@ -306,7 +308,8 @@
                     [after-decoy-len : i64
                       (ci.intern-compat-state-pool-len state-b)]
                     [after-decoy-generated : i64
-                      (ci.intern-compat-state-generated-count state-b)]
+                      (compiler_lower_tests.intern-compat-state-generated-count
+                        state-b)]
                     [after-decoy-structural-count : i64
                       (ci.intern-compat-state-structural-count state-b)]
                     [after-decoy-structural-id : i64
