@@ -32,6 +32,7 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.text_buf)
+(import value_bind)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import (vector.vector i64) as ivec)
@@ -1411,7 +1412,7 @@
 ;; Families with a generator. Seeds of any other family are refused, so a
 ;; seed never silently names a different program once its family lands.
 (define (family-known? [family : i64]) : bool
-  (and (>= family 0) (<= family 6)))
+  (and (>= family 0) (<= family 7)))
 
 ;; Every seed in [first, first + count) lies in one known family.
 (define (seeds-known? [first : i64] [count : i64]) : bool
@@ -1432,6 +1433,7 @@
       [(= family 3) (cleanup.generate g)]
       [(= family 4) (arena.generate g)]
       [(= family 5) (conc.generate g)]
+      [(= family 7) (value_bind.generate g)]
       [(= family 6)
         ;; The core case of the same index, then the strategy draws of the
         ;; family seed's stream, recorded as one sequence.
