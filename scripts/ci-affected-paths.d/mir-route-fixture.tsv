@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/tests/mir_route_fixture.tl	win64-seh-unwind-verifier	@compiler	Direct fixture input in verify-win64-seh-unwind.sh.

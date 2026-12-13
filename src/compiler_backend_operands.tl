@@ -1473,6 +1473,35 @@
           be_state.compiler-backend-scratch-bool-emergency-pending
           true)))))
 
+;; A borrowed register the bracketed instruction defines needs no bracket: its
+;; old value died there, and a restore would overwrite the result. `defined` is
+;; a scavenge-bit mask.
+(define (compiler-backend-emergency-elide-defined!
+  [function-state : be_state.CompilerBackendFunctionState]
+  [defined : i64]) : unit
+  (let
+    [regs : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-scratch-i64-array
+        function-state
+        be_state.compiler-backend-scratch-i64-array-emergency-regs)]
+    [locs : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-scratch-i64-array
+        function-state
+        be_state.compiler-backend-scratch-i64-array-emergency-save-locs)]
+    (for [i
+      (iterator.range
+        0
+        (be_state.compiler-backend-function-scratch-i64
+          function-state
+          be_state.compiler-backend-scratch-i64-emergency-pending-count))]
+      (unless
+        (=
+          (bit-and
+            defined
+            (compiler-backend-scavenge-reg-id-bit (array-ref regs i)))
+          0)
+        (set! (array-ref locs i) compiler-backend-emergency-loc-elided)))))
+
 (define (compiler-backend-emergency-add!
   [function-state : be_state.CompilerBackendFunctionState]
   [reg : String]) : unit
@@ -4710,8 +4739,10 @@
 ;; possibly an operand), use the first NON-EXCLUDED candidate: non-excluded =>
 ;; not an operand home AND not a template-fixed superset reg, so emergency-
 ;; wrapping it is sound (even a callee-saved or non-operand-occupied reg -- the
-;; wrap restores it). All-excluded is pathological/unreachable (exclude is
-;; superset(5)+a few operand homes vs candidate count) -> fallback last resort.
+;; wrap restores it). Only a call has homes enough to exclude every candidate.
+;; It then stages through the fallback even though that homes one of its
+;; arguments or its result: register arguments are read before the first staged
+;; one, and compiler-backend-emergency-elide-defined! keeps the result.
 ;; Returns the first non-excluded candidate index, or -1 = "use the fallback".
 (define (compiler-backend-scavenge-emergency-fallback-free?
   [function-state : be_state.CompilerBackendFunctionState]

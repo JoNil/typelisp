@@ -1,0 +1,9 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+qualified_macro_left_first|all|0,1,2|tests/integration/qualified_macro/left_first.tl|42|-|-|left.tl right.tl|-
+qualified_macro_right_first|all|0,1,2|tests/integration/qualified_macro/right_first.tl|42|-|-|left.tl right.tl|-
+qualified_macro_shadow_left_first|all|0,1,2|tests/integration/qualified_macro/shadow_left_first.tl|42|-|-|left.tl right.tl|-
+qualified_macro_shadow_right_first|all|0,1,2|tests/integration/qualified_macro/shadow_right_first.tl|42|-|-|left.tl right.tl|-
+qualified_macro_swapped|all|0,1,2|tests/integration/qualified_macro/swapped.tl|42|-|-|left.tl right.tl|-
+qualified_macro_chained|all|0,1,2|tests/integration/qualified_macro/chained.tl|42|-|-|left.tl right.tl third.tl|-
+qualified_macro_importers|all|0,1,2|tests/integration/qualified_macro/importers.tl|42|-|-|left.tl right.tl third.tl importer.tl|-
+qualified_macro_use_site|all|0,1,2|tests/integration/qualified_macro/use_site.tl|42|-|-|left.tl right.tl third.tl template_host.tl|-

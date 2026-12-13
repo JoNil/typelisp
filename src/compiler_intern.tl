@@ -4929,10 +4929,6 @@
   [id : i64]) : bool
   (intern-core-generated-id-active? (& (array-ref state.core 0)) id))
 
-(define (intern-compat-state-generated-count
-  [state : (& state InternCompatState)]) : i64
-  (- (- (intern-capacity) 1) (array-ref state.core 0).generated-next-id))
-
 (define (intern-generated-id-active? [id : i64]) : bool
   (let
     [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
