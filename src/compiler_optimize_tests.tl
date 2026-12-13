@@ -106188,3 +106188,112 @@ i0.cont:
     (test.assert-true
       (not (opt-og-writes? (& obj-esc) fn-b g1))
       "escaping g2 must not mark unescaped g1 writable in fn-b")))
+
+(define (opt-test-count-select-in-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (= label want-label)
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Select _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(test
+  opt-licm-hoists-invariant-scalar-select-only
+  ;; LICM hoists pure scalar Select (lanes 0) when all three operands are
+  ;; loop-invariant, and refuses loop-varying or vector (lanes > 0) Select.
+  (let
+    [hoist-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %9 = le %1, %2 : i64
+             %6 = select %9, %1, %2 lanes 0 : i64
+             %7 = add %4, %6 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [varying-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %9 = le %4, %2 : i64
+             %6 = select %9, %1, %2 lanes 0 : i64
+             %7 = add %4, %6 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [vector-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             %8 = splat %1 lanes 4 : i64
+             %9 = splat %2 lanes 4 : i64
+             %10 = tail_mask %1, %2 lanes 4
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %6 = select %10, %8, %9 lanes 4 : i64
+             %11 = vector_reduce_sum %6 lanes 4 : i64
+             %7 = add %4, %11 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [entry-label : i64 (ir.compiler-ir-label "entry")]
+    [loop-label : i64 (ir.compiler-ir-label "loop")]
+    [hoist-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks hoist-func)]
+    [varying-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks varying-func)]
+    [vector-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks vector-func)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& hoist-func))))
+      "hoisted scalar Select function must pass IR verification")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& hoist-blocks) entry-label)
+      1
+      "LICM must hoist invariant scalar Select into entry preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& hoist-blocks) loop-label)
+      0
+      "LICM must remove hoisted scalar Select from loop")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& varying-blocks) entry-label)
+      0
+      "LICM must not hoist loop-varying scalar Select into preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& varying-blocks) loop-label)
+      1
+      "LICM must keep loop-varying scalar Select inside loop")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& vector-blocks) entry-label)
+      0
+      "LICM must not hoist vector (lanes > 0) Select into preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& vector-blocks) loop-label)
+      1
+      "LICM must keep vector (lanes > 0) Select inside loop")))

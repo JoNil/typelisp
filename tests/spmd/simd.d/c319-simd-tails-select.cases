@@ -1,0 +1,76 @@
+# C319: branchless AVX2 tail-mask table, scalar Select loop limits, and
+# generalized SSE2 direct-map scalar tails (Linux + Win64 cross).
+
+target -
+opt 2
+
+case c319-avx2-tail-guards
+source tests/spmd/sse2_arithmetic_tail_guards.tl
+mode avx2
+in fn _tl_sse2_arithmetic_tail_guards_guarded
+count = 4 foreach_tail_mask\.[0-9]+:
+in fn _tl_sse2_arithmetic_tail_guards_rows
+contains row_origin_native
+contains foreach_tail_mask
+
+case c319-avx512-tail-guards
+source tests/spmd/sse2_arithmetic_tail_guards.tl
+mode avx512
+in fn _tl_sse2_arithmetic_tail_guards_guarded
+count = 5 foreach_tail_mask\.[0-9]+:
+in fn _tl_sse2_arithmetic_tail_guards_rows
+contains row_origin_native
+contains foreach_tail_mask
+
+case c319-tail-guards-run
+source tests/spmd/sse2_arithmetic_tail_guards.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+in stderr
+empty
+
+case c319-avx2-tail-mask-branchless
+source benchmarks/spmd_image_conv/bench.tl
+mode avx2
+in asm
+contains .L_tl_tail_mask_bytes
+not-contains _tail_skip_
+in fn _tl_bench_sobel_gx
+contains cmovge
+in fn _tl_bench_sobel_energy
+contains cmovle
+contains cmova
+not-contains _tail_skip_
+
+case c319-sse2-image-conv-no-tail-mask
+source benchmarks/spmd_image_conv/bench.tl
+mode sse2
+in fn _tl_bench_sobel_sqrt
+contains sqrtps
+contains sqrtss
+contains foreach_tail_body
+not-contains foreach_tail_mask
+in fn _tl_bench_conv_horiz
+contains foreach_tail_body
+not-contains foreach_tail_mask
+in fn _tl_bench_sobel_gx
+contains cmovge
+in fn _tl_bench_sobel_energy
+contains cmovle
+
+case c319-win64-avx2-tail-mask-cross
+source benchmarks/spmd_image_conv/bench.tl
+target windows-x86_64
+mode avx2
+in asm
+contains .L_tl_tail_mask_bytes
+not-contains _tail_skip_
+
+case c319-win64-sse2-tail-cross
+source benchmarks/spmd_image_conv/bench.tl
+target windows-x86_64
+mode sse2
+in fn _tl_bench_sobel_sqrt
+contains foreach_tail_body
+not-contains foreach_tail_mask

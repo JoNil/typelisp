@@ -1032,20 +1032,24 @@
               (compiler-composite-triple-left-id name-id)
               "<structural-module>")
             (compiler-enum-qualified-variant-name
-              (ci.intern-syntax-name-text-or
-                (compiler-composite-triple-middle-id name-id)
-                "<structural-name>")
-              (ci.intern-syntax-name-text-or
-                (compiler-composite-triple-right-id name-id)
-                "<structural-name>")))]
+              (&
+                (ci.intern-syntax-name-text-or
+                  (compiler-composite-triple-middle-id name-id)
+                  "<structural-name>"))
+              (&
+                (ci.intern-syntax-name-text-or
+                  (compiler-composite-triple-right-id name-id)
+                  "<structural-name>"))))]
         [(compiler-composite-pair-key-id? name-id)
           (compiler-enum-qualified-variant-name
-            (ci.intern-syntax-name-text-or
-              (compiler-composite-pair-left-id name-id)
-              "<structural-name>")
-            (ci.intern-syntax-name-text-or
-              (compiler-composite-pair-right-id name-id)
-              "<structural-name>"))]
+            (&
+              (ci.intern-syntax-name-text-or
+                (compiler-composite-pair-left-id name-id)
+                "<structural-name>"))
+            (&
+              (ci.intern-syntax-name-text-or
+                (compiler-composite-pair-right-id name-id)
+                "<structural-name>")))]
         [(ci.intern-renderable-id? name-id) (ci.intern-str name-id)]
         [else "<structural-symbol>"])]
     (if (or
@@ -1057,8 +1061,8 @@
         name))))
 
 (define (compiler-enum-qualified-variant-name
-  [enum-name : String]
-  [variant-name : String]) : String
+  [enum-name : (& str)]
+  [variant-name : (& str)]) : String
   (str_cat.str-cat enum-name "." variant-name))
 
 (define (compiler-enum-qualified-variant-name-id

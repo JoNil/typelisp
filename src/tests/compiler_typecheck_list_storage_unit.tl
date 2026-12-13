@@ -88,19 +88,14 @@
       (= (tc-string-list-len (& string-right)) 3)
       (= (tc-string-list-len (& growth-sibling)) 3)
       (= (tc-string-list-len (& string-deep)) 258)
-      (string.eq
-        (tc_core.tc-string-list-head
-          (tc_core.tc-string-list-copy-ref (& string-left)))
-        "left")
-      (string.eq
-        (tc_core.tc-string-list-head
-          (tc_core.tc-string-list-copy-ref (& string-right)))
-        "right")
+      (string.eq (tc_core.tc-string-list-head (& string-left)) "left")
+      (string.eq (tc_core.tc-string-list-head (& string-right)) "right")
       (string.eq (tc_core.tc-string-list-head scratch-child) "scratch-owned")
       (string.eq
         (tc_core.tc-string-list-head
-          (tc_core.tc-string-list-rest
-            (tc_core.tc-string-list-copy-ref (& string-left))))
+          (&
+            (tc_core.tc-string-list-rest
+              (tc_core.tc-string-list-copy-ref (& string-left)))))
         "base")
       (tc_core.tc-string-list-contains-ref (& string-left) "root")
       (not (tc_core.tc-string-list-contains-ref (& string-left) "right"))
