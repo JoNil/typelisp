@@ -10125,13 +10125,6 @@
       (str_cat.str-cat "    mov" suffix " (" ptr "), " rax "\n")
       (str_cat.str-cat "    mov" suffix " " value ", (" ptr ")\n"))))
 
-(define (compiler-backend-inline-memory-call-target
-  [name : String]
-  [call-symbol : (& str)]) : String
-  (if (be_facts.compiler-backend-inline-memory-call-name? name)
-    name
-    (be_state.compiler-backend-string-shared-view call-symbol)))
-
 (define (compiler-backend-inline-memory-call-asm
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
@@ -10384,15 +10377,7 @@
           (be_state.compiler-backend-state-function-state backend-state)
           be_state.compiler-backend-scratch-bool-cold-size-opt))]
     [inline-memory-name : String
-      (if (and
-        (be_state.compiler-backend-state-emission-target-policy backend-state).windows
-        (be_operand.compiler-backend-index-c-export? program-index name))
-        (be_operand.compiler-backend-index-extern-link-symbol
-          program-index
-          name)
-        (compiler-backend-inline-memory-call-target
-          (be_state.compiler-backend-symbol-text-index program-index name)
-          call-symbol))]
+      (be_facts.compiler-backend-inline-memory-helper program-index name)]
     (cond
       [(and
           (> fast-alloc-size 0)
@@ -10457,8 +10442,7 @@
               (be_operand.compiler-backend-index-function-defines?
                 program-index
                 name)))
-          (be_facts.compiler-backend-inline-memory-call-name?
-            inline-memory-name))
+          (not (string.eq inline-memory-name "")))
         (compiler-backend-emit-inline-call
           type-segment-bases
           target
@@ -10467,14 +10451,7 @@
           arg-assignments
           dst
           name
-          (if (and
-            (compiler-backend-tls-current-arena-call-id? name)
-            (not
-              (be_operand.compiler-backend-index-function-defines?
-                program-index
-                name)))
-            ""
-            inline-memory-name)
+          inline-memory-name
           args
           ty
           types

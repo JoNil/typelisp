@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/inline_memory_identity/*	stage2-regalloc-backend-asm-shape-gates	@corpus	Inlining of atomic and volatile helpers by link symbol is pinned through asm-shape.d/inline-memory-identity.cases.
