@@ -10392,7 +10392,6 @@
   (let
     [marker : ast.AstDeclList
       (tc_core.macro-module-import-marker-decls
-        "target"
         id
         (Some (+ id 1))
         (ast.ast-source-span 1 1 1 2))]
@@ -10658,7 +10657,6 @@
       (let
         [duplicate : ast.AstDeclList
           (tc_core.macro-module-import-marker-decls
-            "duplicate"
             t4
             (Some (+ t2 1))
             (ast.ast-source-span 1 1 1 2))]
@@ -10715,10 +10713,10 @@
       state
       (tc_core.macro-decl-list-reverse-into prefix (ast.ast-decl-list-new))
       (tc_core.macro-decl-path-list-reverse-into
-        (tc_core.macro-paths-for-decls macro-state prefix "prefix")
+        (tc_core.macro-paths-for-decls macro-state prefix (ci.intern "prefix"))
         (ast.ast-decl-path-list-new))
       (ast.clone-ast-decl-list (& source))
-      (tc_core.macro-paths-for-decls macro-state source "source"))
+      (tc_core.macro-paths-for-decls macro-state source (ci.intern "source")))
     (let
       [initial-ok : bool (macro-segmented-events-match-flat? state)]
       [initial-alias-ok : bool
@@ -10741,7 +10739,7 @@
         (tc_core.macro-segmented-program-splice-current!
           state
           (ast.clone-ast-decl-list (& delta))
-          (tc_core.macro-paths-for-decls macro-state delta "delta")
+          (tc_core.macro-paths-for-decls macro-state delta (ci.intern "delta"))
           false)]
       [split-ok : bool (macro-segmented-events-match-flat? state)]
       [split-alias-ok : bool
@@ -10753,7 +10751,7 @@
         (tc_core.macro-segmented-program-splice-current!
           state
           (ast.clone-ast-decl-list (& plain))
-          (tc_core.macro-paths-for-decls macro-state plain "plain")
+          (tc_core.macro-paths-for-decls macro-state plain (ci.intern "plain"))
           false)]
       [boundary-ok : bool (macro-segmented-events-match-flat? state)]
       [boundary-alias-ok : bool
@@ -10810,7 +10808,10 @@
           (set! source (str_cat.str-cat source "\n(generate)")))]
       [decls : ast.AstDeclList (tc-module-carry-test-decls pools (& source))]
       [paths : ast.AstDeclPathList
-        (tc_core.macro-paths-for-decls state (& decls) "alias-retain")]
+        (tc_core.macro-paths-for-decls
+          state
+          (& decls)
+          (ci.intern "alias-retain"))]
       [program : ast.AstProgram
         (ast.ast-program (tc-test-copy-decl-list (& decls)))]
       [symbols : csym.CompilerSymbols
@@ -10839,7 +10840,10 @@
       [delta : ast.AstDeclList
         (tc-module-carry-test-decls pools "(define (fresh) : i64 42)")]
       [delta-paths : ast.AstDeclPathList
-        (tc_core.macro-paths-for-decls state (& delta) "alias-retain")]
+        (tc_core.macro-paths-for-decls
+          state
+          (& delta)
+          (ci.intern "alias-retain"))]
       [base : tc_core.TcTypeEnv (tc_core.tc-empty-env-with-job-state job)]
       [missing : i64 (ci.intern "alias-retain-missing")]
       [pairs : (__tl_dyn-array i64) (__tl_make-array i64 4)]
@@ -10872,7 +10876,10 @@
                 ") : bool true))"))))
         (set!
           delta-paths
-          (tc_core.macro-paths-for-decls state (& delta) "alias-retain"))
+          (tc_core.macro-paths-for-decls
+            state
+            (& delta)
+            (ci.intern "alias-retain")))
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
           (& (ast.ast-decl-list-new))
@@ -12799,9 +12806,9 @@
           (tc_core.macro-flat-import-target-list-empty)
           403))
       (tc_core.macro-surface-call-decl-cache-ensure! state-a)
-      (tc_core.macro-surface-call-decl-cache-put! state-a 501 601 (No))
+      (tc_core.macro-surface-call-decl-cache-put! state-a 501 601 (& (No)))
       (tc_core.macro-surface-call-decl-cache-ensure! state-b)
-      (tc_core.macro-surface-call-decl-cache-put! state-b 501 601 (No))
+      (tc_core.macro-surface-call-decl-cache-put! state-b 501 601 (& (No)))
       (set!
         ok
         (and
@@ -12843,30 +12850,26 @@
         state-a
         0
         "tc-macro-state-isolation"
-        (ast.ast-decl-list-new)
+        (& (ast.ast-decl-list-new))
         0)
       (tc_core.macro-generated-decls-memo-put!
         state-b
         0
         "tc-macro-state-isolation"
-        (ast.ast-decl-list-new)
+        (& (ast.ast-decl-list-new))
         0)
       (tc_core.macro-generated-module-memo-put!
         state-a
         "tc-macro-state-isolation-module"
         901
-        (ast.ast-decl-list-new)
-        (ast.ast-decl-list-new)
-        "isolation-generator-a"
-        "isolation-a.tl")
+        (& (ast.ast-decl-list-new))
+        (& (ast.ast-decl-list-new)))
       (tc_core.macro-generated-module-memo-put!
         state-b
         "tc-macro-state-isolation-module"
         902
-        (ast.ast-decl-list-new)
-        (ast.ast-decl-list-new)
-        "isolation-generator-b"
-        "isolation-b.tl")
+        (& (ast.ast-decl-list-new))
+        (& (ast.ast-decl-list-new)))
       (tc_core.tc-macro-identity-intern-for-state
         state-a
         "tc-macro-state-isolation-owner-only")
@@ -12910,12 +12913,12 @@
           (match (tc_core.macro-generated-module-memo-get-catalog
             state-a
             "tc-macro-state-isolation-module")
-            [(Catalog target _ _ _ _ _) (= target 901)]
+            [(Catalog target _ _) (= target 901)]
             [_ false])
           (match (tc_core.macro-generated-module-memo-get-catalog
             state-b
             "tc-macro-state-isolation-module")
-            [(Catalog target _ _ _ _ _) (= target 902)]
+            [(Catalog target _ _) (= target 902)]
             [_ false])))
       ;; Independent live-symbol generations and declaration/splice rings must
       ;; survive another job's reset and destroy cadence.
@@ -13149,7 +13152,7 @@
           (match (tc_core.macro-generated-module-memo-get-catalog
             state-b
             "tc-macro-state-isolation-module")
-            [(Catalog target _ _ _ _ _) (= target 902)]
+            [(Catalog target _ _) (= target 902)]
             [_ false])
           (string.eq
             (tc-macro-walk-field state-a macro-expand-active-module)
@@ -13253,19 +13256,13 @@
         macro-expand-stdlib-tlci-module-ids
         (sym_i64_env.sym-i64-empty))
       (test.assert-true
-        (tc_core.macro-expand-stdlib-tlci-module-id?
-          left
-          (string.copy left-module))
+        (tc_core.macro-expand-stdlib-tlci-module-id? left left-module)
         "right provenance reset preserves left snapshot")
       (test.assert-false
-        (tc_core.macro-expand-stdlib-tlci-module-id?
-          left
-          (string.copy right-module))
+        (tc_core.macro-expand-stdlib-tlci-module-id? left right-module)
         "left snapshot does not trust right module")
       (test.assert-false
-        (tc_core.macro-expand-stdlib-tlci-module-id?
-          right
-          (string.copy right-module))
+        (tc_core.macro-expand-stdlib-tlci-module-id? right right-module)
         "right provenance reset is job-local"))))
 
 (test
@@ -13353,12 +13350,7 @@
         [(Err _) true]
         [_ false])]
     [macro-a-ok? : bool
-      (not
-        (tc_core.macro-node-uses-macro?
-          ctx-a
-          expr-bases-a
-          (ast.clone-ast-decl-list (& decls))
-          macro-a))]
+      (not (tc_core.macro-node-uses-macro? ctx-a expr-bases-a decls macro-a))]
     [macro-b-differs? : bool
       (tc_core.macro-node-uses-macro? ctx-a expr-bases-b decls macro-b)]
     [decoy-still-installed? : bool
@@ -13637,13 +13629,13 @@
         state
         module-id
         (memo-test-identity 0)
-        (memo-test-decls 1)
+        (& (memo-test-decls 1))
         0)
       (tc_core.macro-generated-decls-memo-put!
         state
         module-id
         (memo-test-identity other)
-        (memo-test-decls 2)
+        (& (memo-test-decls 2))
         0)
       (test.assert-i64-eq
         (memo-test-lookup state module-id 0)
@@ -13676,7 +13668,7 @@
         state
         module-id
         (memo-test-identity other)
-        (memo-test-decls 3)
+        (& (memo-test-decls 3))
         0)
       (test.assert-i64-eq
         (memo-test-lookup state module-id other)
@@ -13690,7 +13682,7 @@
         state
         module-id
         (memo-test-identity 0)
-        (memo-test-decls 4)
+        (& (memo-test-decls 4))
         0)
       (test.assert-i64-eq
         (memo-test-lookup state module-id 0)
@@ -18237,7 +18229,7 @@
       (tc_core.tc-context-expr-cell-address-live ctx)
       (tc_core.tc-context-type-cell-address-live ctx)
       arg
-      (tc_core.tc-context-expr-get ctx arg)
+      (& (tc_core.tc-context-expr-get ctx arg))
       record?)))
 
 (cfg
@@ -18540,7 +18532,7 @@
         state
         module-a
         "same-expansion"
-        (memo-test-decls 1)
+        (& (memo-test-decls 1))
         0)
       (test.assert-true
         (match (tc_core.macro-generated-decls-memo-get
@@ -18554,7 +18546,7 @@
         state
         module-b
         "same-expansion"
-        (memo-test-decls 2)
+        (& (memo-test-decls 2))
         0)
       (test.assert-i64-eq
         (match (tc_core.macro-generated-decls-memo-get
@@ -18587,7 +18579,7 @@
         state
         (tc_core.macro-decls-segment-scope state module-a 0)
         "segment-expansion"
-        (memo-test-decls 1)
+        (& (memo-test-decls 1))
         0)
       (test.assert-true
         (match (tc_core.macro-generated-decls-memo-get

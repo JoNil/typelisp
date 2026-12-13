@@ -180,7 +180,7 @@
   [generation : i64]) : bool
   (match (tlci_loader.tlci-loader-resolved-macro-entry
     loaded
-    (tlci_loader.TlciResolvedMacroEntry generation loaded.macro-entry-count))
+    (& (tlci_loader.TlciResolvedMacroEntry generation loaded.macro-entry-count)))
     [(Ok _) false]
     [(Err message)
       (string.eq message "tlci loader: macro entry handle is invalid")]))
