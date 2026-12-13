@@ -120564,26 +120564,6 @@
         (reader.sp-node-pool-truncate! mark)
         (Err diag)])))
 
-;; Append one form's declarations, keeping their parser-origin records reachable.
-(define (macro-decl-list-extend!
-  [out : (&mut out ast.AstDeclList)]
-  [items : (& items ast.AstDeclList)]) : unit
-  (let
-    [len : i64 (ast.ast-decl-list-len out)]
-    [needed : i64 (+ len (ast.ast-decl-list-len items))]
-    (when
-      (> needed (- (array-length out.slots) out.offset))
-      (let
-        [grown : ast.AstDeclList (ast.ast-decl-list-with-capacity (* needed 2))]
-        (macro-decl-list-append-from (&mut grown) out)
-        (parser.compiler-parse-decl-origin-register-list-aliases!
-          (& grown)
-          0
-          out)
-        (set! (deref out) grown)))
-    (macro-decl-list-append-from out items)
-    (parser.compiler-parse-decl-origin-register-list-aliases! out len items)))
-
 (define (macro-parse-decls-from-exprs
   [owner : (& owner MacroSexprOwner)]
   [dispatch : sym_i64_env.SymI64Env]
@@ -120600,7 +120580,7 @@
               dispatch
               (ast.ast-expr-list-get exprs index 0)
               origin))]
-        (macro-decl-list-extend! (&mut out) (& decls))))
+        (macro-decl-list-append-from (&mut out) (& decls))))
     (Ok out)))
 
 (define (macro-parse-decls-from-expr-id
