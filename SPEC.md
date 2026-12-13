@@ -7741,27 +7741,32 @@ is rejected (E0205) when its callee may, directly or through the calls it makes:
   the arena does.
 
 A by-value argument carrying a scratch region other than the active one is
-checked the same way at any call. A store of a literal, which is static data,
-of a struct, variant or tuple built only of literals and scalars, or of a value
-whose type carries a region, which lives in that region, is no allocation of
-the caller's arena; nor is an `if`, `match` or `begin` that yields only such
-values. Inside an `in-arena` whose arena has no region (a bare handle that is
-neither a tracked owner nor branded), a fresh allocation lands in that arena,
-not the caller's; a value brought in from outside it still counts. A call
-through a function value, including a local binding that shadows a function of
-the same name, may reach any function or lambda of the same parameter types
-whose value is taken, and the function value itself counts as an argument, so a
-closure capturing a mutable reference is checked like one. A local bound to a
-lambda, directly or through other such locals, and never assigned or mutably
-borrowed reaches that lambda alone, and its call counts it as an argument only
-when it captures more than scalars and strings. A function that calls its own
-function parameter inside such a form is not checked there: each call that
-passes it a function value checks that function as if called under a scoped
-arena. The answer comes from a summary of every checked body, so it is reported
-once the whole program is checked. A call inside `unsafe` is exempt: the caller
-states the store's lifetime obligation itself, and that exemption uses the
-block. Calls outside every scoped arena are unaffected, so a helper that grows
-a caller's vector stays valid there.
+checked the same way at any call. A store of a literal or top-level function,
+which are static data, of a scalar whose type a declaration, literal or
+operator gives, of a struct, variant or tuple written in place from such values
+alone, or of a value whose type carries a region, which lives in that region,
+is no allocation of the caller's arena; nor is an `if`, `match` or `begin` that
+yields only such values. Any other stored value counts as one, also a `String`
+parameter, a local holding a literal or an empty container, whether a function
+or a lambda stores it into a field or through a box. Inside an `in-arena` whose
+arena has no region (a bare handle that is neither a tracked owner nor
+branded), a fresh allocation lands in that arena, not the caller's; a value
+brought in from outside it still counts. A call through a function value,
+including a local binding that shadows a function of the same name, may reach
+any function or lambda of the same parameter types whose value is taken, and
+the function value itself counts as an argument, so a closure capturing a
+mutable reference is checked like one. A local bound to a lambda, directly or
+through other such locals, and never assigned or mutably borrowed reaches that
+lambda alone, and its call counts it as an argument only when it captures more
+than scalars and strings; a use that macro expansion copies into scopes where
+the name differs may reach any of them. A function that calls its own function
+parameter inside such a form is not checked there: each call that passes it a
+function value checks that function as if called under a scoped arena. The
+answer comes from a summary of every checked body, so it is reported once the
+whole program is checked. A call inside `unsafe` is exempt: the caller states
+the store's lifetime obligation itself, and that exemption uses the block.
+Calls outside every scoped arena are unaffected, so a helper that grows a
+caller's vector stays valid there.
 
 **Bare arena parameters (#8173):** inside a function, a bare `arena.Arena`
 parameter is an arena with an elided brand of its own: allocating through it

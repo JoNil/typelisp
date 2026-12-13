@@ -25,3 +25,10 @@ lambda_mut_store_literals_ok|run-exit|tests/safety/lambda_mut_store_literals_ok.
 lambda_mut_store_outside_arena_ok|run-exit|tests/safety/lambda_mut_store_outside_arena_ok.tl|42|-
 lambda_mut_store_arena_local_ok|run-exit|tests/safety/lambda_mut_store_arena_local_ok.tl|42|-
 lambda_mut_store_sibling_ok|run-exit|tests/safety/lambda_mut_store_sibling_ok.tl|42|-
+lambda_mut_store_macro_copies_reject|check-fail|tests/safety/lambda_mut_store_macro_copies_reject.tl|-|may store an allocation into a global, which would outlive the arena
+lambda_mut_store_macro_copy_global_reject|check-fail|tests/safety/lambda_mut_store_macro_copy_global_reject.tl|-|may store an allocation of that arena where it would outlive it
+lambda_mut_store_macro_copy_parameter_reject|check-fail|tests/safety/lambda_mut_store_macro_copy_parameter_reject.tl|-|may store an allocation into a global, which would outlive the arena
+lambda_mut_store_macro_span_reject|check-fail|tests/safety/lambda_mut_store_macro_span_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_reassigned_callee_reject|check-fail|tests/safety/lambda_mut_store_reassigned_callee_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_scalar_parts_ok|run-exit|tests/safety/lambda_mut_store_scalar_parts_ok.tl|42|-
+lambda_mut_store_function_sibling_ok|run-exit|tests/safety/lambda_mut_store_function_sibling_ok.tl|42|-
