@@ -1986,6 +1986,15 @@
         "(defenum E (Other) (neg i64))"
         "(define (f [neg : (-> i64 i64)]) : i64 0)"
         "(define (f) : i64 (g (lambda ([neg : (-> i64 i64)]) : i64 0)))")]
+    ;; Only a `define` function or a `defmacro` can be called qualified.
+    [unqualified : (__tl_dyn-array String)
+      (__tl_make-array
+        "(extern (replace! [a : i64]) : i64)"
+        "(extern replace! : (CFunc non-null (-> i64 i64)))"
+        "(defdispatch replace! (scalar f))"
+        "(defstruct replace! (x i64))"
+        "(defenum E (Other) (replace! i64))"
+        "(define (f [replace! : (-> i64 i64 i64)]) : i64 0)")]
     [names : (__tl_dyn-array String)
       (__tl_make-array
         "+"
@@ -2003,12 +2012,19 @@
         "unquote-splicing"
         "lane-value"
         "struct-get"
+        "cfg"
         "__tl_array-ref")]
     (for [index (iterator.range 0 (array-length rejected))]
       (unless
         (compiler-parse-error-ok?
           (string.copy (& (array-ref rejected index)))
           "parse: `neg` is a built-in form and cannot be declared as a function")
+        (return false)))
+    (for [index (iterator.range 0 (array-length unqualified))]
+      (unless
+        (compiler-parse-error-ok?
+          (string.copy (& (array-ref unqualified index)))
+          "parse: `replace!` is a built-in form and cannot be declared as a function")
         (return false)))
     (for [index (iterator.range 0 (array-length names))]
       (let
@@ -2027,7 +2043,8 @@
 (define (when [a : i64]) : i64 a)
 (define (bytes [begin : i64] [_ : (-> i64 i64)]) : i64 begin)
 (define (set! [a : i64] [b : i64]) : unit unit)
-(define (replace! [a : i64] [b : i64]) : i64 a)
+(defmacro (replace! [a : Expr] [b : Expr]) : i64 a)
+(define cfg : bool true)
 (define (main) : i64 (let [return : i64 1] return))")))
 
 (define (compiler-parse-box-ok?) : bool

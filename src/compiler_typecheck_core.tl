@@ -60701,15 +60701,14 @@
 (define (tc-callable-name-check [name : i64] [ty : (& ast.AstType)]) : ResultTcUnit
   (unless (parser.compiler-parse-callable-type? ty) (return Ok))
   (let
-    [name-id : i64 (ci.intern-active-syntax-source-name-id-or name true name)]
-    (if (parser.compiler-parse-form-head-tag?
-      (parser.compiler-parse-default-dispatch-tag-id name-id))
+    [form : i64 (parser.compiler-parse-form-name-id name)]
+    (if (< form 0)
+      Ok
       (tc-err-unit
         (TypeMismatch)
         (str_cat.str-cat
           "typecheck: "
-          (parser.compiler-parse-form-head-message (ci.intern-str name-id))))
-      Ok)))
+          (parser.compiler-parse-form-head-message (ci.intern-str form)))))))
 
 (define (tc-build-top-env-bind-decl-in-module
   [ctx : TcContext]
