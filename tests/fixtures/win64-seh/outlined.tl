@@ -6,6 +6,8 @@
 ;; the exception handler must find no unwind row at the fault, and the rows of
 ;; `sum1` must lead to `fault`. The sums have larger frames, addressed off
 ;; %rbp, so the unwind must also give `fault` its %rbp back.
+;; With two arguments the fault is in the end that both arms of `either` share,
+;; under the rows of `either` itself.
 (import stdlib.io)
 
 (defstruct Words
@@ -89,6 +91,22 @@
                   (deref w).c
                   (* 7 (+ (deref w).d (* 9 (+ (deref w).e (deref w).f)))))))))))))
 
+;; Both arms end alike, around calls no helper may make, and go on to one more
+;; call: a join that only returned would be copied into each arm.
+(define (either [w : (MutPtr Words)] [k : i64])
+  (:cold) : i64
+  (unsafe
+    (if (= k 2001)
+      (begin
+        (add 2001)
+        (set! (deref w).f (add (deref w).a))
+        (set! (deref w).e (add (deref w).b)))
+      (begin
+        (add 2002)
+        (set! (deref w).f (add (deref w).a))
+        (set! (deref w).e (add (deref w).b)))))
+  (+ (add 3) k))
+
 ;; Keep the direct build on the closed PE path. Importing the ntdll functions
 ;; directly would require an SDK link.
 (unsafe
@@ -135,7 +153,7 @@
   (unsafe
     (load-library (io.array-const-ptr (io.c-string "ntdll.dll")))))
 
-;; `fault`'s context just before it calls `sum1`, then a scratch area.
+;; `fault`'s context just before it calls `sum1` or `either`, then a scratch area.
 (define before : i64
   0)
 
@@ -155,14 +173,20 @@
             (io.array-const-ptr (io.c-string "RtlVirtualUnwind"))))]
       [scratch (+ before 4096)]
       [sp (read-word (+ context 0x98))]
-      ;; The fault is in the helper: a leaf, so its caller is at %rsp.
-      (unless (= (lookup (read-word (+ context 0xf8)) scratch 0) 0) (return 3))
+      [tail? (> (io.arg-count) 2)]
+      ;; The fault in the helper is in a leaf, so its caller is at %rsp. The
+      ;; one in a shared tail is in a function with rows.
+      (unless
+        (= (= (lookup (read-word (+ context 0xf8)) scratch 0) 0) (not tail?))
+        (return 3))
+      (unless
+        tail?
+        (store-word (+ context 0xf8) (read-word sp))
+        (store-word (+ context 0x98) (+ sp 8)))
       (let
-        [pc (read-word sp)]
+        [pc (read-word (+ context 0xf8))]
         [entry (lookup pc scratch 0)]
         (when (= entry 0) (return 4))
-        (store-word (+ context 0xf8) pc)
-        (store-word (+ context 0x98) (+ sp 8))
         (unwind
           0
           (read-word scratch)
@@ -211,7 +235,9 @@
         (or (= before 0) (= (handle 1 (ptr-addr-of fault-handler)) 0))
         (return 1))
       (capture before)
-      (+ (sum1 words) 2))))
+      (if (> (io.arg-count) 2)
+        (+ (either words 2002) 2)
+        (+ (sum1 words) 2)))))
 
 (define (main) : i64
   (when (> (io.arg-count) 1) (return (fault)))
@@ -220,4 +246,8 @@
     [p : (MutPtr Words)
       (unsafe
         (ptr-addr-of w))]
-    (% (+ (sum1 p) (+ (sum2 p) (sum3 p))) 251)))
+    (%
+      (+
+        (+ (sum1 p) (+ (sum2 p) (sum3 p)))
+        (* 251 (+ (either p 2001) (either p 2002))))
+      251)))

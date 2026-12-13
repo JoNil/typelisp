@@ -29617,6 +29617,8 @@ tl_shared_object_init:
                     (if (> compiler-backend-cold-outline-count 0)
                       (be_peephole.compiler-backend-arg-entry-optimize-with-ranges
                         final
+                        (be_state.compiler-backend-state-mir-data-sink-address
+                          backend-state)
                         (unsafe
                           (ptr-read
                             (int->ptr
@@ -29630,6 +29632,8 @@ tl_shared_object_init:
                         (&mut compiler-backend-cold-outline-ends))
                       (be_peephole.compiler-backend-arg-entry-optimize
                         final
+                        (be_state.compiler-backend-state-mir-data-sink-address
+                          backend-state)
                         (unsafe
                           (ptr-read
                             (int->ptr

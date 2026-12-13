@@ -837,8 +837,8 @@
       [(None) false])))
 
 ;; Whether `func` may call or use a frame in MIR: every function at -O1, the
-;; cold straight-line ones at -O2. The rest of -O2 and all of -Os keep the
-;; frameless leaf scope, as the MIR lowering still lacks legacy patterns.
+;; cold ones at -O2. Warm -O2 and all of -Os keep the frameless leaf scope, as
+;; the MIR lowering still lacks legacy patterns.
 (define (framed-mir?
   [st : bs.CompilerBackendState]
   [func : (& ir.CompilerIrFunction)]) : bool
@@ -848,7 +848,7 @@
     [(bs.compiler-backend-state-optimize-for-size? st) false]
     [else
       (match func
-        [(Function _ _ _ _ (Array seq) _ cold?) (and cold? (= seq.len 1))])]))
+        [(Function _ _ _ _ _ _ cold?) cold?])]))
 
 ;; A scalar, pointer or thin-reference type: the frameless leaf scope.
 (define (leaf-ty? [bases : i64] [ty : (& ast.AstType)]) : bool
@@ -965,18 +965,7 @@
       (when
         (or
           (< vars 0)
-          (and
-            (not framed?)
-            (or
-              (> params.len 6)
-              ;; Closed ELF -O2 now shares cold runs and tails in MIR.
-              (and
-                cold?
-                (or
-                  tp.windows
-                  (not (bs.compiler-backend-state-closed-executable? st))
-                  (not (bs.compiler-backend-state-scalar-registers-enabled? st))
-                  (bs.compiler-backend-state-optimize-for-size? st)))))
+          (and (not framed?) (or (> params.len 6) cold?))
           (not (ir.compiler-ir-function-abi-ordinary? fn-abi))
           (bc.compiler-backend-tls-current-arena-call-id? name)
           (cbi.compiler-builtin-backend-tl-alloc-id? name)
@@ -6189,10 +6178,8 @@
               [(Some (Remat inner))
                 (unless
                   (match (& inner)
-                    [(or (I64 _) (Bool _) (Char _) (Unit) (GlobalAddr _)
-                         (Global _))
-                      true]
-                    [_ false])
+                    [(Global _) true]
+                    [_ (remat-word? (& inner))])
                   (return -1))
                 (set! (array-ref regs v) reg-remat)
                 (set! (array-ref remats v) inner)]
@@ -7784,18 +7771,13 @@
                 (first-free (bit-and free-caller (bit-not (shl 1 s1))))
                 -1)]
             [saved-mask : i64 (bit-and used callee-gp-mask)]
+            [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
             ;; A Linux debug build keeps the %rbp frame chain (saved first).
-            [fp : bool
-              (and (bs.compiler-backend-state-debug-info? st) (not tp.windows))]
+            [fp : bool (and dbg? (not tp.windows))]
             [saved-regs : (Array i64 8) (array (pick fp r-rbp 0) 0 0 0 0 0 0 0)]
             [saved-cnt : i64 (pick fp 1 0)]
             [anchor? : bool
-              (and
-                framed?
-                cold?
-                scan.has-calls?
-                (>= local-bytes 80)
-                (not (bs.compiler-backend-state-debug-info? st)))]
+              (and framed? cold? scan.has-calls? (>= local-bytes 80) (not dbg?))]
             (when
               (and (< s1 0) need-scr?)
               (let
@@ -7805,6 +7787,13 @@
                   (set! s1 c1)
                   (set! saved-mask (bit-or saved-mask (shl 1 c1)))
                   (set! free-callee (bit-and free-callee (bit-not (shl 1 c1)))))))
+            ;; The plan may take every register it knows; %rbp is not one.
+            (when
+              (and (< s1 0) need-scr? cold? framed? (not dbg?))
+              (set! s1 r-rbp)
+              (set! anchor? false)
+              (set! (array-ref saved-regs 0) r-rbp)
+              (set! saved-cnt 1))
             (when
               (and (< s2 0) need-scr?)
               (let
@@ -7858,7 +7847,6 @@
                   (__tl_make-array i64 0))]
               [b : mo.MirFnBuilder
                 (mo.mir-fn-builder-with-capacity (mir-capacity-hint seq))]
-              [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
               [fsrc : ir.CompilerMaybeSourceLocation
                 (if dbg?
                   (bs.compiler-backend-source-span-index-lookup-location
