@@ -59563,9 +59563,11 @@
     (tc-arena-parameter-brand-prefix)))
 
 (define (tc-arena-parameter-brand? [region : i64]) : bool
-  (tc-generated-arena-brand-with-prefix-id?
-    region
-    (tc-arena-parameter-brand-prefix)))
+  (and
+    (ci.intern-generated-id-active? region)
+    (tc-generated-arena-brand-with-prefix-id?
+      region
+      (tc-arena-parameter-brand-prefix))))
 
 ;; The region of a handle copied out through a reference of lifetime `region`.
 (define (tc-view-lent-region [region : i64]) : i64
@@ -59580,10 +59582,13 @@
   (not
     (or (tc-program-lifetime-id? region) (tc-selected-arena-region? env region))))
 
+;; Every lifetime comparison asks this: the id test comes before any text.
 (define (tc-arena-lent-region? [region : i64]) : bool
-  (tc-generated-arena-brand-with-prefix-id?
-    region
-    (tc-arena-lent-region-prefix)))
+  (and
+    (ci.intern-generated-id-active? region)
+    (tc-generated-arena-brand-with-prefix-id?
+      region
+      (tc-arena-lent-region-prefix))))
 
 ;; Whether by-value `ty` holds a handle the function was lent: a copy of a bare
 ;; arena parameter, the parameter itself under a brand it is passed for, or a
