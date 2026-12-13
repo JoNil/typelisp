@@ -18171,13 +18171,6 @@
   64)
 (define compiler-backend-copy-thunk-min-bytes : i64
   48)
-(define compiler-backend-copy-thunk-size-opt-min-bytes : i64
-  32)
-
-;; Buckets `0..127` count `CopyBytes` sizes `4*i` (`0..508 B`); bucket `128`
-;; counts `>= 512 B`. Allocated inside `copy-thunk-arena` per program emission.
-(define compiler-backend-copy-thunk-size-bucket-max : i64
-  128)
 
 ;; Provisioned thunk table size. Past it, copies stay inline: the cap keeps
 ;; the per-emission table a fixed allocation and the decision local.
@@ -18229,13 +18222,6 @@
       (deref (be_state.compiler-backend-state-ptr state)).copy-thunk-count
       count)))
 
-(define (compiler-backend-copy-thunk-size-bucket [bytes : i64]) : i64
-  (let
-    [idx : i64 (/ bytes 4)]
-    (if (> idx compiler-backend-copy-thunk-size-bucket-max)
-      compiler-backend-copy-thunk-size-bucket-max
-      idx)))
-
 (define (compiler-backend-copy-thunk-size-count
   [state : be_state.CompilerBackendState]
   [bytes : i64]) : i64
@@ -18247,7 +18233,7 @@
     (if (= len 0)
       2
       (let
-        [bucket : i64 (compiler-backend-copy-thunk-size-bucket bytes)]
+        [bucket : i64 (be_state.compiler-backend-copy-thunk-size-bucket bytes)]
         (if (and (>= bucket 0) (< bucket len))
           (array-ref counts bucket)
           0)))))
@@ -18295,7 +18281,7 @@
 (define (compiler-backend-copy-thunk-min-threshold
   [backend-state : be_state.CompilerBackendState]) : i64
   (if (compiler-backend-size-opt-active? backend-state)
-    compiler-backend-copy-thunk-size-opt-min-bytes
+    be_state.compiler-backend-copy-thunk-size-opt-min-bytes
     (let
       [fn-state : be_state.CompilerBackendFunctionState
         (be_state.compiler-backend-state-function-state backend-state)]
