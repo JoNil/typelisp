@@ -1,0 +1,27 @@
+# Safety corpus cases: #11671 a lambda's store through its `&mut` parameter is in the callee-store summary, and a call or argument naming a lambda answers for that lambda alone.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+lambda_mut_store_field_reject|check-fail|tests/safety/lambda_mut_store_field_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_deref_field_reject|check-fail|tests/safety/lambda_mut_store_deref_field_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_branch_reject|check-fail|tests/safety/lambda_mut_store_branch_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_alias_local_reject|check-fail|tests/safety/lambda_mut_store_alias_local_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_scratch_reject|check-fail|tests/safety/lambda_mut_store_scratch_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_nested_field_reject|check-fail|tests/safety/lambda_mut_store_nested_field_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_tuple_reject|check-fail|tests/safety/lambda_mut_store_tuple_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_box_field_reject|check-fail|tests/safety/lambda_mut_store_box_field_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_constructor_reject|check-fail|tests/safety/lambda_mut_store_constructor_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_nested_lambda_reject|check-fail|tests/safety/lambda_mut_store_nested_lambda_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_box_function_reject|check-fail|tests/safety/lambda_mut_store_box_function_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_passed_reject|check-fail|tests/safety/lambda_mut_store_passed_reject.tl|-|may store an allocation of that arena where it would outlive it
+lambda_mut_store_in_struct_reject|check-fail|tests/safety/lambda_mut_store_in_struct_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_captured_reject|check-fail|tests/safety/lambda_mut_store_captured_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_captured_lambda_reject|check-fail|tests/safety/lambda_mut_store_captured_lambda_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_in_arena_reject|check-fail|tests/safety/lambda_mut_store_in_arena_reject.tl|-|may store an allocation through this argument, which would outlive the arena
+lambda_mut_store_reassigned_reject|check-fail|tests/safety/lambda_mut_store_reassigned_reject.tl|-|may store an allocation into a global, which would outlive the arena
+lambda_mut_store_reassigned_loop_reject|check-fail|tests/safety/lambda_mut_store_reassigned_loop_reject.tl|-|may store an allocation into a global, which would outlive the arena
+lambda_mut_store_reassigned_borrow_reject|check-fail|tests/safety/lambda_mut_store_reassigned_borrow_reject.tl|-|may store an allocation into a global, which would outlive the arena
+lambda_mut_store_shadowed_reject|check-fail|tests/safety/lambda_mut_store_shadowed_reject.tl|-|may store an allocation into a global, which would outlive the arena
+lambda_mut_store_literals_ok|run-exit|tests/safety/lambda_mut_store_literals_ok.tl|42|-
+lambda_mut_store_outside_arena_ok|run-exit|tests/safety/lambda_mut_store_outside_arena_ok.tl|42|-
+lambda_mut_store_arena_local_ok|run-exit|tests/safety/lambda_mut_store_arena_local_ok.tl|42|-
+lambda_mut_store_sibling_ok|run-exit|tests/safety/lambda_mut_store_sibling_ok.tl|42|-

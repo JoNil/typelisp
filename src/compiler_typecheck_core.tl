@@ -18426,6 +18426,12 @@
                         (let
                           [capture-types : (__tl_dyn-array ast.AstType)
                             (tc-selected-capture-types store lease (& captures))]
+                          [_closed : unit
+                            (when
+                              (tc-arena-store-closed? ctx (& capture-types))
+                              (tc-arena-store-mark!
+                                ctx
+                                (- tc-arena-store-closed-key input.body-id)))]
                           [saved-return-ty : ast.AstType
                             (if tc-atomic-arena-owner-seen?
                               (deref (& return-ty))
@@ -27902,10 +27908,11 @@
                         ctx
                         env
                         (tc-context-expr-get ctx receiver-id)))]
+                  ;; The field's view tag is the receiver's, not the value's: a
+                  ;; value typed with it would count as no allocation of the
+                  ;; caller's arena (`tc-arena-store-note-tagged!`).
                   [want : ast.AstType
-                    (if (not (tc-selected-query? (& sink)))
-                      (tc-type-strip-region (deref (& field-ty)))
-                      (deref (& field-ty)))]
+                    (tc-type-strip-region (deref (& field-ty)))]
                   (match (if (or raw? (tc-selected-query? (& sink)))
                     (TcSelectedPlaceResult.Ok
                       ast.AstType.Unit
@@ -95432,8 +95439,15 @@
         [(MutRef _ _) "&mut referent"]
         [_ "box"])]
     [inner-ty : ast.AstType (try (tc-box-set-inner-type ctx box-ty))]
+    ;; Typed without the contents' view tag, as a field store's value is
+    ;; (`tc-infer-selected-struct-set`).
     [value-ty
-      (try (tc-expr-with-expected-or-actual ctx env (& value) inner-ty))]
+      (try
+        (tc-expr-with-expected-or-actual
+          ctx
+          env
+          (& value)
+          (tc-type-strip-region inner-ty)))]
     [_
       (try
         (tc-expect-noting-shadow
@@ -103236,8 +103250,9 @@
 (defstruct TcArenaStoreQuery
   (kind i64)
   (callee i64)
-  ;; The call head's source node, or -1: a call of the enclosing function's
-  ;; parameter inside an arena scope is checked at that function's callers.
+  ;; The source node of the call head (kind 2: of the function value), or -1:
+  ;; a call of the enclosing function's parameter inside an arena scope is
+  ;; checked at that function's callers.
   (head i64)
   (function i64)
   (index i64)
@@ -103593,7 +103608,9 @@
   (match (tc-move-root-projection-var-id
     (tc-context-expr-bases ctx)
     (& (tc-context-expr-get ctx place)))
-    [(Some name) (tc-global-effect-write-name! ctx collector node name)]
+    [(Some name)
+      (tc-global-effect-write-name! ctx collector node name)
+      (tc-arena-store-lambda-use! ctx collector name -1)]
     [(No) unit]))
 
 ;; A function allocates in whatever arena its caller made active (SPEC 3.9).
@@ -103737,7 +103754,10 @@
                 (global_effects.link-at (& source.links) (- head 1))]
               [mapped-writer : i64
                 (tc-arena-store-remap-node indirect remap edge.node)]
-              (tc-global-effect-graph-add-write! out mapped-writer key)
+              ;; Negative keys name expressions and lambdas for queries.
+              (when
+                (>= key 0)
+                (tc-global-effect-graph-add-write! out mapped-writer key))
               (set! head edge.next)))]
         [_ unit]))))
 
@@ -103857,6 +103877,93 @@
         (unsafe
           (arena.tl_arena_set enclosing))
         node))))
+
+;; The node of lambda expression `id`, which its signature's `bucket` calls:
+;; a call or argument naming the lambda queries it alone (#11671).
+(define (tc-arena-store-lambda-node!
+  [ctx : TcContext]
+  [id : i64]
+  [bucket : i64]) : i64
+  (let
+    [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
+    [key : (Tuple i64 i64) (tuple (+ tc-arena-store-foreign-key 2) id)]
+    [nodes : arena_store_nodes.Map (tc-arena-store-query-nodes state)]
+    [found : i64 (arena_store_nodes.get-value-or (& nodes) key 0)]
+    [remap : effect_words.Vec
+      (unsafe
+        (deref state).arena-bucket-to-tli)]
+    (if (!= found 0)
+      found
+      (tc-arena-store-dag-insert!
+        state
+        key
+        bucket
+        -1
+        (tc-arena-store-remap-node
+          (unsafe
+            (deref state).count)
+          (& remap)
+          bucket)))))
+
+;; Keys a lambda's node writes: no capture can hold an allocation a call
+;; stores, or a local naming it is written. Key `(- -2 id)`: `id` names it.
+(define tc-arena-store-closed-key : i64
+  (+ tc-arena-store-foreign-key 1))
+(define tc-arena-store-reassigned-key : i64
+  (+ tc-arena-store-foreign-key 2))
+
+;; Expression `id` names local `name`, or writes it (`id` -1): record that for
+;; the lambda it is bound to, directly or through other locals, or for the
+;; union when it is bound to anything else.
+(define (tc-arena-store-lambda-use!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [name : i64]
+  [id : i64]) : unit
+  (when
+    (and
+      collector.arena
+      collector.contributes
+      (< collector.foreign 0)
+      (tc-arena-store-use-dag? (tc-global-call-effects-ensure! ctx)))
+    (let
+      [local : i64 name]
+      [index : i64 collector.bindings.len]
+      [node : i64 -1]
+      (while (and (< node 0) (> index 0))
+        (-= index 1)
+        (match (ast.ast-let-binding-list-get
+          (& collector.bindings)
+          index
+          (ast.ast-let-binding-fallback))
+          [(Binding bound _ init)
+            (when
+              (= bound local)
+              (set! node collector.graph.indirect)
+              (when
+                (>= init 0)
+                (let
+                  [value : i64 (tc-context-semantic-id ctx init)]
+                  (match (tc-context-expr-get ctx value)
+                    [(Var next)
+                      (set! local next)
+                      (set! node -1)]
+                    [(Lambda _)
+                      (set!
+                        node
+                        (tc-arena-store-lambda-node!
+                          ctx
+                          value
+                          collector.graph.indirect))]
+                    [_ unit]))))]))
+      (when
+        (>= node 0)
+        (global_effects.add-write!
+          (&mut collector.graph)
+          node
+          (if (>= id 0)
+            (- -2 id)
+            tc-arena-store-reassigned-key))))))
 
 ;; Whether a C function signature hands foreign code a callback, as a direct
 ;; extern's does (`tc-global-effect-extern-takes-callback?`).
@@ -104907,8 +105014,9 @@
     safe))
 
 ;; Whether expression `id` produces no active-arena allocation: a literal,
-;; scalar operator (SPEC 5.12), or top-level function symbol (which lowers to a
-;; static code address with no closure environment).
+;; scalar operator (SPEC 5.12), top-level function symbol (which lowers to a
+;; static code address with no closure environment), or an inline struct, enum
+;; or tuple of such values, through any branch.
 (define (tc-arena-store-static-value?
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -104917,10 +105025,78 @@
     [(Ann inner _) (tc-arena-store-static-value? ctx collector inner)]
     [(or (Literal _) (Cast _ _) (Unary _ _) (Binary _ _ _)) true]
     [(Var name)
-      (tc-global-function-symbol?
-        ctx
-        (tc-global-effect-collector-handle! ctx collector name))]
+      (let
+        [handle : i64 (tc-global-effect-collector-handle! ctx collector name)]
+        (or
+          (tc-global-function-symbol? ctx handle)
+          (tc-arena-store-constructor? handle)))]
+    [(If _ yes no)
+      (and
+        (tc-arena-store-static-value? ctx collector yes)
+        (tc-arena-store-static-value? ctx collector no))]
+    [(Begin items)
+      (and
+        (> items.len 0)
+        (tc-arena-store-static-value?
+          ctx
+          collector
+          (ast.ast-expr-list-get (& items) (- items.len 1) -1)))]
+    [(Tuple items) (tc-arena-store-static-values? ctx collector (& items))]
+    [(Call func args)
+      (and
+        (tc-arena-store-constructor?
+          (tc-global-effect-collector-handle!
+            ctx
+            collector
+            (tc-expr-var-name-id
+              (tc-context-expr-bases ctx)
+              (& (tc-context-expr-get ctx func)))))
+        (tc-arena-store-static-values? ctx collector (& args)))]
+    [(Match payload)
+      (match (& (deref payload))
+        [(Match _ arms)
+          (let
+            [static : bool true]
+            [entry : i64 collector.bindings.len]
+            (for [index (iterator.range 0 arms.len)]
+              (match (ast.ast-match-arm-list-get
+                arms
+                index
+                (ast.ast-match-arm-fallback))
+                [(Arm pattern body)
+                  (tc-global-effect-bind-pattern!
+                    ctx
+                    collector
+                    (& pattern)
+                    false)
+                  (unless
+                    (tc-arena-store-static-value? ctx collector body)
+                    (set! static false))
+                  (tc-global-effect-unbind-to! collector entry)]))
+            static)])]
     [_ false]))
+
+(define (tc-arena-store-static-values?
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [items : (& items ast.AstExprList)]) : bool
+  (for [index (iterator.range 0 items.len)]
+    (unless
+      (tc-arena-store-static-value?
+        ctx
+        collector
+        (ast.ast-expr-list-get items index -1))
+      (return false)))
+  true)
+
+(define (tc-arena-store-constructor? [handle : i64]) : bool
+  (and
+    (csym.compiler-symbols-handle-found? handle)
+    (let
+      [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+      (or
+        (= kind (csym.compiler-symbol-kind-defstruct))
+        (= kind (csym.compiler-symbol-kind-enum-variant))))))
 
 ;; `node` may store `value` (-1: a fresh allocation, as container growth
 ;; does) into a slot of type `slot` rooted at `root` (-1: through a pointer
@@ -105126,7 +105302,8 @@
       (global_effects.add-write!
         (&mut collector.graph)
         collector.declaration
-        (- -2 head)))))
+        (- -2 head)))
+    (tc-arena-store-lambda-use! ctx collector name head)))
 
 (define (tc-global-effect-resolved-callee
   [ctx : TcContext]
@@ -105964,14 +106141,39 @@
                 collector
                 (cond
                   [collector.arena
-                    (tc-arena-store-param-bucket!
-                      (deref ctx)
-                      collector.graph.indirect
-                      params
-                      ret
-                      false
-                      (tc-arena-store-use-dag?
-                        (tc-global-call-effects-ensure! (deref ctx))))]
+                    (let
+                      [dag? : bool
+                        (tc-arena-store-use-dag?
+                          (tc-global-call-effects-ensure! (deref ctx)))]
+                      [bucket : i64
+                        (tc-arena-store-param-bucket!
+                          (deref ctx)
+                          collector.graph.indirect
+                          params
+                          ret
+                          false
+                          dag?)]
+                      (if (or (not dag?) (>= collector.foreign 0))
+                        bucket
+                        (let
+                          [own : i64
+                            (tc-arena-store-lambda-node!
+                              (deref ctx)
+                              source-id
+                              bucket)]
+                          (global_effects.add-write!
+                            (&mut collector.graph)
+                            own
+                            (- -2 source-id))
+                          (when
+                            (tc_i64_i64_map.contains?
+                              (& collector.tagged)
+                              (- tc-arena-store-closed-key body))
+                            (global_effects.add-write!
+                              (&mut collector.graph)
+                              own
+                              tc-arena-store-closed-key))
+                          own)))]
                   [(!= collector.spawn-state 0)
                     (tc-spawn-global-param-bucket!
                       (deref ctx)
@@ -106545,6 +106747,9 @@
                       (tc-global-effect-var-needs-scan-input? (deref ctx) name))
                     (effect_words.push-ref! (&mut collector.scan-inputs) cur))
                   (unless
+                    cur-head
+                    (tc-arena-store-lambda-use! (deref ctx) collector name cur))
+                  (unless
                     collector.prefix-only
                     (let
                       [need-read : bool
@@ -106746,7 +106951,9 @@
                 (let
                   [is-local : bool
                     (tc-global-effect-bound-contains? collector name)]
-                  (unless is-local (set! collector.arena-pure false))
+                  (if is-local
+                    (tc-arena-store-lambda-use! (deref ctx) collector name -1)
+                    (set! collector.arena-pure false))
                   (when
                     (and
                       collector.capture-scan
@@ -106790,8 +106997,12 @@
                         collector.expr-bases
                         place)))
                     [(Some root)
-                      (unless
-                        (tc-global-effect-bound-contains? collector root)
+                      (if (tc-global-effect-bound-contains? collector root)
+                        (tc-arena-store-lambda-use!
+                          (deref ctx)
+                          collector
+                          root
+                          -1)
                         (let
                           [handle : i64
                             (tc-global-effect-collector-handle!
@@ -110041,7 +110252,7 @@
                     callee
                     head
                     -1
-                    -1
+                    tc-arena-store-captures-index
                     false
                     exempt
                     primary)))]
@@ -110110,7 +110321,7 @@
                             ctx
                             2
                             callee
-                            head
+                            (tc-arena-store-expr-node ctx at)
                             function
                             index
                             (tc-types-reach-writable-storage?
@@ -110125,6 +110336,58 @@
                             exempt
                             primary)))]
                     [_ unit])))]))))))
+
+;; The `index` of a kind 1 query for what the function value called may store
+;; through its captures.
+(define tc-arena-store-captures-index : i64
+  -2)
+
+;; The node `query` asks about: the lambda its `head` names, else its function
+;; or callee; -1 when its callers answer it, or the lambda captures nothing an
+;; allocation could be stored into.
+(define (tc-arena-store-query-node
+  [graph : (& graph global_effects.Graph)]
+  [query : (& query TcArenaStoreQuery)]) : i64
+  (let
+    [node : i64
+      (if (= query.kind 2)
+        query.function
+        query.callee)]
+    [named : i64 -1]
+    [cursor : i64
+      (if (>= query.head 0)
+        (tc_i64_i64_map.get-value-or (& graph.writers) (- -2 query.head) 0)
+        0)]
+    (while (!= cursor 0)
+      (let
+        [edge : global_effects.Edge
+          (global_effects.link-at (& graph.links) (- cursor 1))]
+        (when
+          (< edge.node graph.indirect)
+          (return
+            (if (>= query.callee graph.indirect)
+              -1
+              node)))
+        (set!
+          named
+          (if (or (= named -1) (= named edge.node))
+            edge.node
+            graph.indirect))
+        (set! cursor edge.next)))
+    (cond
+      [(or
+          (<= named graph.indirect)
+          (global_effects.direct-writer?
+            graph
+            named
+            tc-arena-store-reassigned-key))
+        node]
+      [(and
+          (= query.index tc-arena-store-captures-index)
+          (global_effects.direct-writer? graph named tc-arena-store-closed-key))
+        -1]
+      [(or (= query.kind 2) (>= query.callee graph.indirect)) named]
+      [else node])))
 
 ;; The effect node of function value argument `at` of function type `ty`: its
 ;; declaration, or the bucket of every function or lambda of that type.
@@ -110151,6 +110414,19 @@
               true))]
         [_ indirect])
       value)))
+
+;; Whether captures of `types` hold nothing a call could store an allocation
+;; into: a lambda may mutate its own copy of a captured container.
+(define (tc-arena-store-closed?
+  [ctx : TcContext]
+  [types : (& types (__tl_dyn-array ast.AstType))]) : bool
+  (for [index (iterator.range 0 (array-length types))]
+    (unless
+      (or
+        (tc-arena-store-plain-argument? (& (array-ref types index)))
+        (tc-arena-store-copy? ctx (Some (deref (& (array-ref types index))))))
+      (return false)))
+  true)
 
 ;; A C function pointer is a code address, like an integer (C277).
 (define (tc-arena-store-plain-argument? [ty : (& ty ast.AstType)]) : bool
@@ -110340,13 +110616,12 @@
         [query : TcArenaStoreQuery
           (unsafe
             (ptr-read (int->ptr (cast head : u64) : (Ptr TcArenaStoreQuery))))]
-        (unless
-          (and
-            (>= query.callee indirect)
-            (>= query.head 0)
-            (global_effects.written?
-              (& (tc-arena-store-query-graph state))
-              (- -2 query.head)))
+        [node : i64
+          (tc-arena-store-query-node
+            (& (tc-arena-store-query-graph state))
+            (& query))]
+        (when
+          (>= node 0)
           (let
             [path : effect_words.Vec
               (if (= query.kind 2)
@@ -110360,7 +110635,7 @@
                     [global : effect_words.Vec
                       (tc-arena-store-witness!
                         state
-                        query.function
+                        node
                         (tc-arena-store-global-key indirect))]
                     (if (or
                       (> (effect_words.len (& global)) 0)
@@ -110368,12 +110643,12 @@
                       global
                       (tc-arena-store-witness!
                         state
-                        query.function
+                        node
                         (tc-arena-store-argument-key indirect))))
                   (effect_words.new))
                 (tc-arena-store-witness!
                   state
-                  query.callee
+                  node
                   (if (= query.kind 0)
                     (tc-arena-store-global-key indirect)
                     (tc-arena-store-argument-key indirect))))]
