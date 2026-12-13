@@ -556,7 +556,7 @@ f2:
     (when (string.is-string-prefix-at f prefix 0) (return true)))
   false)
 
-;; MIR and legacy objects of the same -O1 program describe each MIR function
+;; MIR and legacy objects of the same optimized program describe each MIR function
 ;; alike: the same backtrace-map row, every legacy line row (function, file,
 ;; line, column) and no row outside the function's legacy source files. MIR
 ;; may hold more rows: legacy fuses a compare into its branch terminator and
@@ -578,7 +578,7 @@ f2:
     (test.assert-owned-string-eq
       mir-rows
       legacy-rows
-      "-O1 MIR backtrace-map rows must match legacy")
+      "Optimized MIR backtrace-map rows must match legacy")
     (for [name fns]
       (let
         [prefix (str_cat.str-cat (string.copy name) " ")]
@@ -649,6 +649,22 @@ f2:
               (string.int->string (row-word obj (+ map-base at) 56)))))))
     facts))
 
+;; Every debug MIR frame starts with push %rbp and mov %rsp, %rbp. After
+;; the push the CFA is rsp+16 and saved rbp is at CFA-16. Three bytes later
+;; DW_CFA_def_cfa_register must switch to rbp before any stack adjustment.
+(define (check-frame-setup! [code : (& str)] [obj : (& str)] [fde : i64]) : unit
+  (test.assert-i64-eq
+    (layout.compiler-object-layout-u32-at code 0)
+    0xe5894855
+    "push rbp and establish the frame pointer")
+  (let
+    [cfi : (Array i64 8) (array 0x41 0x0e 16 0x86 2 0x43 0x0d 6)]
+    (for [i (iterator.range 0 (length cfi))]
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u8-at obj (+ (+ fde 17) i))
+        (array-ref cfi i)
+        "CFA follows the frame pointer after the prologue"))))
+
 ;; ELF: each of `fns` has exactly one `.eh_frame` FDE over its code, and that
 ;; FDE covers exactly [sym, sym + size).
 (define (elf-check-fn-frames! [obj : (& str)] [fns : (& names.Vec)]) : unit
@@ -694,7 +710,11 @@ f2:
                     (> (+ begin range) start))
                   (+= covering 1)
                   (test.assert-i64-eq begin start "FDE starts at the function")
-                  (test.assert-i64-eq range len "FDE ends at the function end"))))
+                  (test.assert-i64-eq range len "FDE ends at the function end")
+                  (check-frame-setup!
+                    (& (elf-text obj (& view) start 4))
+                    obj
+                    (+ base at)))))
             (+= at (+ 4 record))))
         (test.assert-i64-eq covering 1 "one FDE covers each MIR function")))))
 
@@ -868,9 +888,10 @@ f2:
 (define (emit-debug-source-parity!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
-  [unoptimized? : bool]
+  [level : i64]
   [mir-count : i64]) : unit
   (let
+    [unoptimized? : bool (= level 0)]
     [coff? : bool (be_state.compiler-backend-target-coff? target)]
     [request : lower.CompilerLowerRequest
       (lower.compiler-lower-request
@@ -893,11 +914,7 @@ f2:
               [bs
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
-              (be_state.compiler-backend-state-set-opt-level!
-                bs
-                (if unoptimized?
-                  0
-                  1))
+              (be_state.compiler-backend-state-set-opt-level! bs level)
               (when
                 (and (not coff?) unoptimized?)
                 (be_state.compiler-backend-state-set-debug-formals!
@@ -1003,13 +1020,13 @@ f2:
                       (test.assert-true
                         (> mir-out.debug.dwarf-members.len 0)
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
-                ;; -O1 debug functions run on MIR, each with its own record.
+                ;; Optimized debug functions run on MIR, each with its own record.
                 (unless
                   unoptimized?
                   (test.assert-i64-eq
                     mir-out.debug.fns.len
                     (mir_obj.mir-object-unit-function-count (& mir-out))
-                    "every -O1 debug MIR function carries a debug record"))
+                    "every optimized debug MIR function carries a debug record"))
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))
                 obj.bytes))]
@@ -1026,11 +1043,7 @@ f2:
               [bs
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
-              (be_state.compiler-backend-state-set-opt-level!
-                bs
-                (if unoptimized?
-                  0
-                  1))
+              (be_state.compiler-backend-state-set-opt-level! bs level)
               (when
                 (and (not coff?) unoptimized?)
                 (be_state.compiler-backend-state-set-debug-formals!
@@ -1084,7 +1097,7 @@ f2:
                 obj.bytes))]
           [(Err _) (io.panic "lower failed in legacy debug parity test")])]
       ;; -O0 emits every function through legacy text: whole-object byte
-      ;; parity. -O1 lowers functions through MIR, whose code differs from
+      ;; parity. Optimized code lowers functions through MIR, whose code differs from
       ;; legacy, so each MIR function's debug metadata is compared instead
       ;; (`assert-debug-facts-equivalent!`), and on ELF one FDE must cover
       ;; exactly its code.
@@ -1124,6 +1137,14 @@ f2:
   (let
     [leaf (Node 7 (unsafe (int->ptr (cast 0 : u64) : (Ptr Node))))]
     (sum-pair (Pair 10 25) (& leaf))))
+"]
+    ;; The seventh argument forces outgoing stack space. At -O2 only the cold
+    ;; straight-line caller uses MIR; nothing but the unwinder reads its %rbp.
+    [stack-src
+      "(define (pick [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
+  (if (= n 0) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
+(define (caller [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
+(define (main) : i64 (caller 3))
 "]
     ;; -O1: all but main lower through MIR; `checked` ends in a noreturn call.
     ;; `shifted` guards both counts with a cold abort stub; a COFF object gives
@@ -1183,23 +1204,33 @@ f2:
     (emit-debug-source-parity!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
-      true
+      0
       0)
     (emit-debug-source-parity!
       (& src)
       (be_state.CompilerBackendTarget.Windows)
-      true
+      0
       0)
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
-      false
+      1
       6)
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
-      false
-      5)))
+      1
+      5)
+    (emit-debug-source-parity!
+      (& stack-src)
+      (be_state.CompilerBackendTarget.Linux)
+      2
+      1)
+    (emit-debug-source-parity!
+      (& stack-src)
+      (be_state.CompilerBackendTarget.Windows)
+      2
+      1)))
 
 ;; --- Per-MIR-function line rows, call frame and backtrace-map row ---------
 (define (packed-loc [file : i64] [line : i64] [col : i64]) : i64
