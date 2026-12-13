@@ -4984,7 +4984,7 @@
         (= (ci.intern-compat-state-structural-count intern-a) 10)
         (=
           (ci.intern-structural-record-slot-bytes)
-          (+ 29 (comptime (size-of (type String))))))]
+          (+ 36 (comptime (size-of (type String))))))]
     (ci.intern-compat-state-reset-to! (&mut intern-a) 0)
     (let
       [next-session-a : cis.InternStructuralSessionHandle
@@ -5444,11 +5444,11 @@
             (array-length
               (__tl-project-field
                 (array-ref intern-a.structural-table-cell 0)
-                kinds))
+                entries))
             2048)
           (=
             (ci.intern-structural-record-slot-bytes)
-            (+ 29 (comptime (size-of (type String)))))
+            (+ 36 (comptime (size-of (type String)))))
           (=
             (array-length
               (__tl-project-field
