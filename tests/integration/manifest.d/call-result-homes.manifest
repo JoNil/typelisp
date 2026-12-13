@@ -1,0 +1,3 @@
+# Format: id|host|opt-levels|source|exit|stdout|stderr|source-imports|stdin
+call_result_homes_pair_second_word|all|0,1,2|tests/integration/call_result_homes/pair_second_word.tl|42|-|-|-|-
+call_result_homes_no_free_scratch|all|0,1,2|tests/integration/call_result_homes/no_free_scratch.tl|42|-|-|-|-
