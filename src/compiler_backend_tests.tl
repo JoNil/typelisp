@@ -33809,11 +33809,9 @@ entry:
             (irt.instr "store_ptr %6, %3 : i64")
             after-store))))))
 
-(define (compiler-backend-divmod-polish-asm
-  [multi-use-result : bool]
-  [multi-use-producer : bool]
-  [immediate : bool]
-  [rbp-lhs : bool]) : be_state.ResultCompilerBackend
+(define (compiler-backend-divmod-polish-emit
+  [instrs : ir.CompilerIrInstrSeq]
+  [assignments : regalloc.CompilerRegAssignmentTable]) : be_state.ResultCompilerBackend
   (let
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
@@ -33832,13 +33830,6 @@ entry:
     [prev0-reg : i64 (state-emit-home-override0-reg backend-state)]
     [prev1-var : i64 (state-emit-home-override1-var backend-state)]
     [prev1-reg : i64 (state-emit-home-override1-reg backend-state)]
-    [assignments : regalloc.CompilerRegAssignmentTable
-      (compiler-backend-divmod-polish-assignments rbp-lhs)]
-    [instrs : ir.CompilerIrInstrSeq
-      (compiler-backend-divmod-polish-instrs
-        multi-use-result
-        multi-use-producer
-        immediate)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -33884,6 +33875,60 @@ entry:
           prev1-var
           prev1-reg))]
     result))
+
+(define (compiler-backend-divmod-polish-asm
+  [multi-use-result : bool]
+  [multi-use-producer : bool]
+  [immediate : bool]
+  [rbp-lhs : bool]) : be_state.ResultCompilerBackend
+  (compiler-backend-divmod-polish-emit
+    (compiler-backend-divmod-polish-instrs
+      multi-use-result
+      multi-use-producer
+      immediate)
+    (compiler-backend-divmod-polish-assignments rbp-lhs)))
+
+(define (compiler-backend-divmod-store-asm
+  [op : (& op str)]
+  [divisor : (& divisor str)]
+  [copy-read-after? : bool]) : be_state.ResultCompilerBackend
+  (compiler-backend-divmod-polish-emit
+    (irt.instrs
+      (str_cat.str-cat
+        "%1 = mov %0 : i64
+         %2 = "
+        op
+        " %0, "
+        divisor
+        " : i64
+         %3 = gep %4, 40 : u8
+         store_ptr %3, %2 : i64"
+        (if copy-read-after?
+          "\n%5 = mov %1 : i64"
+          "")))
+    (reg-homes "%0=%r12 %1=%r12 %2=%rax %3=%rdi %4=%rsi %5=%r13")))
+
+;; #11720: the fused divmod+store takes the result from SRC, so a quotient must
+;; not elect the dividend's home while a copy of the dividend is still read from
+;; that register. Without that read the home stays the one-copy choice.
+(test
+  backend-divmod-store-keeps-shared-dividend-home
+  (let
+    [ops : (Array String 2) (array "safe_div" "safe_mod")]
+    [divisors : (Array String 4) (array "4" "-4" "7" "10")]
+    (for [op (& ops)]
+      (for [divisor (& divisors)]
+        (test.assert-true
+          (asm-ok?
+            (compiler-backend-divmod-store-asm op divisor true)
+            (has ", 40(%rsi)\n" "    movq %r12, %r13\n")
+            (lacks ", %r12\n"))
+          (str_cat.str-cat op " by " divisor " overwrites a copy still read"))
+        (test.assert-true
+          (asm-ok?
+            (compiler-backend-divmod-store-asm op divisor false)
+            (has "    movq %r12, 40(%rsi)\n"))
+          (str_cat.str-cat op " by " divisor " leaves a dead dividend home"))))))
 
 (define (compiler-backend-divmod-producer-result-forwarding-ok?) : bool
   (match (compiler-backend-divmod-polish-asm false false false false)

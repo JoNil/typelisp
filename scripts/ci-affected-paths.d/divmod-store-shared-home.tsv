@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/divmod_store_shared_home.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The divmod-store-shared-home assembly-shape case builds this fixture.
