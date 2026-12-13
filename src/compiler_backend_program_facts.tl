@@ -221,20 +221,15 @@
         [(Function name params _ _ _ _ _)
           (when
             (be_operand.compiler-backend-index-c-export? index name)
-            (let
-              [raw : String
-                (be_operand.compiler-backend-index-extern-link-symbol
-                  index
-                  name)]
-              (when
-                (not (compiler-backend-inline-memory-call-name? (& raw)))
-                (let
-                  [plan : CompilerBackendCEntryPlan
-                    (compiler-backend-c-entry-plan
-                      type-segment-bases
-                      index
-                      params)]
-                  (when (<= plan.len 4) (return true))))))])))
+            (when
+              (string.eq (compiler-backend-inline-memory-helper index name) "")
+              (let
+                [plan : CompilerBackendCEntryPlan
+                  (compiler-backend-c-entry-plan
+                    type-segment-bases
+                    index
+                    params)]
+                (when (<= plan.len 4) (return true)))))])))
   false)
 
 (define (compiler-backend-c-entry-incoming-offset
@@ -2316,10 +2311,26 @@
     (string.eq name "tl_volatile_i32_load_ptr")
     (string.eq name "tl_volatile_i32_store_ptr")))
 
-(define (compiler-backend-inline-memory-call-name? [name : (& name str)]) : bool
-  (or
-    (compiler-backend-atomic-call-name? name)
-    (compiler-backend-volatile-call-name? name)))
+;; The atomic or volatile helper that NAME links to, or "". Its body and direct
+;; calls are emitted inline. A source name proves nothing: an extern spelled like
+;; a helper may link elsewhere, and only stdlib/runtime.tl defines the helpers.
+(define (compiler-backend-inline-memory-helper
+  [index : be_state.CompilerBackendProgramIndex]
+  [name : i64]) : String
+  (let
+    [symbol : String
+      (if (be_operand.compiler-backend-index-function-defines? index name)
+        (be_operand.compiler-backend-runtime-prelude-string-helper-symbol
+          (be_state.compiler-backend-symbol-text-index index name))
+        (compiler_abi.compiler-abi-internal-link-symbol
+          (be_state.compiler-backend-state-emission-target-policy
+            index.backend-state).abi
+          (be_operand.compiler-backend-index-extern-link-symbol index name)))]
+    (if (or
+      (compiler-backend-atomic-call-name? symbol)
+      (compiler-backend-volatile-call-name? symbol))
+      symbol
+      "")))
 
 (define (compiler-backend-switch-shape-message) : String
   "backend: CompilerIrInstr.Switch requires non-empty contiguous ordered cases")

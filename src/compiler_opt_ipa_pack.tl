@@ -120,40 +120,36 @@
   (match (ir.compiler-ir-param-seq-borrow params p)
     [(Param _ ty _) (ipa-pack-param-kind bases ty)]))
 
-(define (ipa-pack-function-gp-words
+(define (ipa-pack-count-words
   [bases : i64]
-  [params : (& ir.CompilerIrParamSeq)]) : i64
+  [params : (& ir.CompilerIrParamSeq)]
+  [mask : i64]
+  [all? : bool]
+  [gp? : bool]) : i64
   (let
     [total : i64 0]
     (for [p (iterator.range 0 params.len)]
-      (match (ir.compiler-ir-param-seq-borrow params p)
-        [(Param _ ty _) (+= total (ipa-pack-param-gp-words bases ty))]))
+      (when
+        (or all? (ipa-mask-has? mask p))
+        (match (ir.compiler-ir-param-seq-borrow params p)
+          [(Param _ ty _)
+            (+=
+              total
+              (if gp?
+                (ipa-pack-param-gp-words bases ty)
+                (ipa-pack-param-kind bases ty)))])))
     total))
+
+(define (ipa-pack-function-gp-words
+  [bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]) : i64
+  (ipa-pack-count-words bases params 0 true true))
 
 (define (ipa-pack-mask-words
   [bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [mask : i64]) : i64
-  (let
-    [total : i64 0]
-    (for [p (iterator.range 0 params.len)]
-      (when
-        (ipa-mask-has? mask p)
-        (+= total (ipa-param-kind-at bases params p))))
-    total))
-
-(define (ipa-pack-mask-gp-words
-  [bases : i64]
-  [params : (& ir.CompilerIrParamSeq)]
-  [mask : i64]) : i64
-  (let
-    [total : i64 0]
-    (for [p (iterator.range 0 params.len)]
-      (when
-        (ipa-mask-has? mask p)
-        (match (ir.compiler-ir-param-seq-borrow params p)
-          [(Param _ ty _) (+= total (ipa-pack-param-gp-words bases ty))])))
-    total))
+  (ipa-pack-count-words bases params mask false false))
 
 (define (ipa-pack-mask-ok?
   [bases : i64]
@@ -161,7 +157,7 @@
   [mask : i64]) : bool
   (and
     (>= (ipa-pack-mask-words bases params mask) ipa-pack-min-packed-words)
-    (>= (ipa-pack-mask-gp-words bases params mask) 2)))
+    (>= (ipa-pack-count-words bases params mask false true) 2)))
 
 (define (ipa-pack-param-var [params : (& ir.CompilerIrParamSeq)] [p : i64]) : i64
   (match (ir.compiler-ir-param-seq-borrow params p)
@@ -182,6 +178,16 @@
     [(or (Array values) (Sret values _)) (array-ref values index)]
     [(Nil) (io.panic "ipa-pack: call arg index on empty call args")]))
 
+(define (ipa-fill-i64! [arr : (&mut (__tl_dyn-array i64))] [n : i64] [v : i64]) : unit
+  (for [i (iterator.range 0 n)]
+    (set! (array-ref arr i) v)))
+
+(define (ipa-make-filled-i64 [n : i64] [v : i64]) : (__tl_dyn-array i64)
+  (let
+    [arr : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (ipa-fill-i64! (&mut arr) n v)
+    arr))
+
 ;; Bitmask of packable params: kind in {1, 2}, distinct var IDs, never redefined
 ;; or addr-taken in `blocks`.
 (define (ipa-pack-compute-packable-mask
@@ -192,9 +198,7 @@
   (when (or (<= params.len 0) (> params.len ipa-pack-max-params)) (return 0))
   (let
     [mask : i64 0]
-    [var-to-p : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
-    (for [i (iterator.range 0 (+ vars 1))]
-      (set! (array-ref var-to-p i) -1))
+    [var-to-p : (__tl_dyn-array i64) (ipa-make-filled-i64 (+ vars 1) -1)]
     (for [p (iterator.range 0 params.len)]
       (match (ir.compiler-ir-param-seq-borrow params p)
         [(Param _ ty v)
@@ -349,6 +353,22 @@
       out
       (ir.CompilerIrInstr.AddrOf ctx-addr (+ v0 (- slot-count 1)) slot-count))))
 
+(define (ipa-emit-slot-gep!
+  [out : (&mut ir.CompilerIrInstrBuilder)]
+  [nv : (&mut (__tl_dyn-array i64))]
+  [base-var : i64]
+  [slot : i64]) : i64
+  (let
+    [ptr-v : i64 (ipa-next-var! nv)]
+    (ir.compiler-ir-instr-builder-push!
+      out
+      (ir.CompilerIrInstr.Gep
+        ptr-v
+        (ir.CompilerIrValue.Var base-var)
+        (ir.CompilerIrValue.I64 slot)
+        (ast.AstType.U64)))
+    ptr-v))
+
 (define (ipa-emit-load-slot!
   [out : (&mut ir.CompilerIrInstrBuilder)]
   [nv : (&mut (__tl_dyn-array i64))]
@@ -357,23 +377,41 @@
   [ty : ast.AstType]
   [dst : i64]) : unit
   (let
-    [ptr-v : i64 (ipa-next-var! nv)]
-    (ir.compiler-ir-instr-builder-push!
-      out
-      (ir.CompilerIrInstr.Gep
-        ptr-v
-        (ir.CompilerIrValue.Var ctx-var)
-        (ir.CompilerIrValue.I64 slot)
-        (ast.AstType.U64)))
+    [ptr-v : i64 (ipa-emit-slot-gep! out nv ctx-var slot)]
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.Load dst (ir.CompilerIrValue.Var ptr-v) ty))))
+
+(define (ipa-emit-load-cached-lane!
+  [out : (&mut ir.CompilerIrInstrBuilder)]
+  [nv : (&mut (__tl_dyn-array i64))]
+  [blk-mat : (&mut (__tl_dyn-array i64))]
+  [ctx-var : i64]
+  [p : i64]
+  [lane : i64]
+  [slot : i64]) : i64
+  (let
+    [idx : i64 (+ (* p 3) 1 lane)]
+    [cached : i64 (array-ref blk-mat idx)]
+    (if (>= cached 0)
+      cached
+      (let
+        [v : i64 (ipa-next-var! nv)]
+        [ty : ast.AstType
+          (if (= lane 0)
+            (ast.AstType.U64)
+            (ast.AstType.I64))]
+        (ipa-emit-load-slot! out nv ctx-var slot ty v)
+        (set! (array-ref blk-mat idx) v)
+        v))))
 
 (define (ipa-emit-unpack-param!
   [bases : i64]
   [out : (&mut ir.CompilerIrInstrBuilder)]
   [nv : (&mut (__tl_dyn-array i64))]
+  [blk-mat : (&mut (__tl_dyn-array i64))]
   [ctx-var : i64]
+  [p : i64]
   [s0 : i64]
   [s1 : i64]
   [pty : (& ast.AstType)]
@@ -385,10 +423,8 @@
         (ipa-emit-load-slot! out nv ctx-var s0 (deref pty) dst)]
       [(and (= kind 2) (>= s0 0) (>= s1 0))
         (let
-          [v0 : i64 (ipa-next-var! nv)]
-          [v1 : i64 (ipa-next-var! nv)]
-          (ipa-emit-load-slot! out nv ctx-var s0 (ast.AstType.U64) v0)
-          (ipa-emit-load-slot! out nv ctx-var s1 (ast.AstType.I64) v1)
+          [v0 : i64 (ipa-emit-load-cached-lane! out nv blk-mat ctx-var p 0 s0)]
+          [v1 : i64 (ipa-emit-load-cached-lane! out nv blk-mat ctx-var p 1 s1)]
           (ir.compiler-ir-instr-builder-push!
             out
             (ir.CompilerIrInstr.Pack
@@ -407,14 +443,7 @@
   [val : ir.CompilerIrValue]
   [ty : ast.AstType]) : unit
   (let
-    [ptr-v : i64 (ipa-next-var! nv)]
-    (ir.compiler-ir-instr-builder-push!
-      out
-      (ir.CompilerIrInstr.Gep
-        ptr-v
-        (ir.CompilerIrValue.Var ctx-addr)
-        (ir.CompilerIrValue.I64 slot)
-        (ast.AstType.U64)))
+    [ptr-v : i64 (ipa-emit-slot-gep! out nv ctx-addr slot)]
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.StorePtr (ir.CompilerIrValue.Var ptr-v) val ty))))
@@ -588,10 +617,8 @@
     [word0-used : (__tl_dyn-array bool) (__tl_make-array bool np)]
     [word1-used : (__tl_dyn-array bool) (__tl_make-array bool np)]
     [non-word-used : (__tl_dyn-array bool) (__tl_make-array bool np)]
-    [var-to-p : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
+    [var-to-p : (__tl_dyn-array i64) (ipa-make-filled-i64 (+ vars 1) -1)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
-    (for [i (iterator.range 0 (+ vars 1))]
-      (set! (array-ref var-to-p i) -1))
     (for [p (iterator.range 0 np)]
       (let
         [v : i64 (ipa-pack-param-var params p)]
@@ -989,7 +1016,7 @@
           (let
             [mpos : ipa_i64_map.Map
               (ipa_i64_map.with-capacity (+ (* mcount 2) 1))]
-            [map-p : (__tl_dyn-array i64) (__tl_make-array i64 (* mcount k))]
+            [map-p : (__tl_dyn-array i64) (ipa-make-filled-i64 (* mcount k) -1)]
             [visited : (__tl_dyn-array bool) (__tl_make-array bool mcount)]
             [queue : (__tl_dyn-array i64) (__tl_make-array i64 mcount)]
             [qtail : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -998,9 +1025,7 @@
               (ipa_i64_map.insert-ref!
                 (&mut mpos)
                 (array-ref members (+ mstart m))
-                m)
-              (for [j (iterator.range 0 k)]
-                (set! (array-ref map-p (+ (* m k) j)) -1)))
+                m))
             (for [j (iterator.range 0 k)]
               (set! (array-ref map-p j) (array-ref cand-rep-p j)))
             (set! (array-ref visited 0) true)
@@ -1073,12 +1098,9 @@
               [any-whole : (__tl_dyn-array bool) (__tl_make-array bool k)]
               [member-non-word : (__tl_dyn-array bool)
                 (__tl_make-array bool (* mcount k))]
-              [cand-slot0 : (__tl_dyn-array i64) (__tl_make-array i64 k)]
-              [cand-slot1 : (__tl_dyn-array i64) (__tl_make-array i64 k)]
+              [cand-slot0 : (__tl_dyn-array i64) (ipa-make-filled-i64 k -1)]
+              [cand-slot1 : (__tl_dyn-array i64) (ipa-make-filled-i64 k -1)]
               [slot : i64 0]
-              (for [j (iterator.range 0 k)]
-                (set! (array-ref cand-slot0 j) -1)
-                (set! (array-ref cand-slot1 j) -1))
               (for [m (iterator.range 0 mcount)]
                 (match (ir.compiler-ir-function-seq-borrow
                   functions
@@ -1368,7 +1390,7 @@
         pmask
         target-blk)]
     [lw : i64 (ipa-pack-mask-words bases f-params linv)]
-    [lgp : i64 (ipa-pack-mask-gp-words bases f-params linv)]
+    [lgp : i64 (ipa-pack-count-words bases f-params linv false true)]
     (when
       (and (>= lw ipa-pack-min-packed-words) (>= lgp 2))
       (let
@@ -1655,33 +1677,26 @@
   (let
     [base : String
       (str_cat.str-cat (ir.compiler-ir-symbol-text orig-sym) "__ipa_pack")]
-    [cand : i64 (ir.compiler-ir-symbol-mint! (& base))]
-    [cid : i64 (ir.compiler-ir-symbol-id cand)]
-    (when
-      (and
-        (< (ipa_i64_map.get-value-or fn-id-to-idx cid -1) 0)
-        (not (ipa_i64_map.contains? (& used-syms) cid)))
-      (ipa_i64_map.insert-ref! used-syms cid 1)
-      (return cand))
-    (let
-      [suffix : i64 1]
-      (while true
-        (let
-          [alt : String
+    [suffix : i64 0]
+    (while true
+      (let
+        [name : String
+          (if (= suffix 0)
+            (string.copy (& base))
             (str_cat.str-cat
               (string.copy (& base))
               "_"
-              (string.int->string suffix))]
-          [sym : i64 (ir.compiler-ir-symbol-mint! (& alt))]
-          [sid : i64 (ir.compiler-ir-symbol-id sym)]
-          (when
-            (and
-              (< (ipa_i64_map.get-value-or fn-id-to-idx sid -1) 0)
-              (not (ipa_i64_map.contains? (& used-syms) sid)))
-            (ipa_i64_map.insert-ref! used-syms sid 1)
-            (return sym)))
-        (+= suffix 1)))
-    cand))
+              (string.int->string suffix)))]
+        [sym : i64 (ir.compiler-ir-symbol-mint! (& name))]
+        [sid : i64 (ir.compiler-ir-symbol-id sym)]
+        (when
+          (and
+            (< (ipa_i64_map.get-value-or fn-id-to-idx sid -1) 0)
+            (not (ipa_i64_map.contains? used-syms sid)))
+          (ipa_i64_map.insert-ref! used-syms sid 1)
+          (return sym)))
+      (+= suffix 1))
+    orig-sym))
 
 (define (ipa-prepend-no-pred-entry
   [cfg : (& IpaCfgLoops)]
@@ -1824,9 +1839,9 @@
 
 (define (ipa-instr-is-call? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
-         (Syscall _ _))
+    [(Call _ _ _ ty) (not (ipa-never-type? ty))]
+    [(or (CallIndirect _) (CallIndirectC _) (CallCAbiStoreResult _)
+         (CallIndirectCAbiStoreResult _) (SpmdCall _) (Syscall _ _))
       true]
     [_ false]))
 
@@ -1862,11 +1877,11 @@
                   (let
                     [p : i64 (array-ref var-to-p use.id)]
                     (when
-                      (and (>= p 0) (>= (array-ref blk-mat p) 0))
+                      (and (>= p 0) (>= (array-ref blk-mat (* p 3)) 0))
                       (ir.compiler-ir-instr-rewrite-use!
                         rw
                         u
-                        (ir.CompilerIrValue.Var (array-ref blk-mat p)))))))))))
+                        (ir.CompilerIrValue.Var (array-ref blk-mat (* p 3))))))))))))
       (ir.compiler-ir-instr-rewrite-finish rw instr)]))
 
 (define (ipa-remap-blocks-vars
@@ -1950,9 +1965,12 @@
   (place (__tl_dyn-array i64))
   (remat-main (__tl_dyn-array bool))
   (w-var (__tl_dyn-array i64)) ;; 2-stride: p*2 + lane
-  (global-subst (__tl_dyn-array i64)))
+  (global-subst (__tl_dyn-array i64))
+  (single-def (__tl_dyn-array bool)))
 
 (define (ipa-clone-analyze-unpack
+  [bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]
   [plan : (& IpaPackPlan)]
   [cfg : (& IpaCfgLoops)]
   [body : (& body ir.CompilerIrBlockList)]
@@ -1968,25 +1986,22 @@
     [is-loop-kind? : bool (= (array-ref plan.fn-kind f) ipa-pack-kind-loop)]
     [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool (+ vars 1))]
     [def-count : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
+    [single-def : (__tl_dyn-array bool) (__tl_make-array bool (+ vars 1))]
     [loop-has-call : (__tl_dyn-array bool)
       (__tl_make-array bool (+ cfg.loop-count 1))]
     [has-call? : bool false]
-    [place : (__tl_dyn-array i64) (__tl_make-array i64 (* np 3))]
+    [place : (__tl_dyn-array i64) (ipa-make-filled-i64 (* np 3) -1)]
+    [orig-place : (__tl_dyn-array i64) (__tl_make-array i64 (* np 3))]
+    [use-count : (__tl_dyn-array i64) (__tl_make-array i64 np)]
     [in-cf : (__tl_dyn-array bool) (__tl_make-array bool (* np 3))]
     [in-loop : (__tl_dyn-array bool) (__tl_make-array bool (* np 3))]
     [has-phi : (__tl_dyn-array bool) (__tl_make-array bool np)]
     [remat-main : (__tl_dyn-array bool) (__tl_make-array bool np)]
-    [w-var : (__tl_dyn-array i64) (__tl_make-array i64 (* np 2))]
-    [global-subst : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
+    [w-var : (__tl_dyn-array i64) (ipa-make-filled-i64 (* np 2) -1)]
+    [global-subst : (__tl_dyn-array i64) (ipa-make-filled-i64 (+ vars 1) -1)]
     [word-sites : (__tl_dyn-array IpaWordSite) (__tl_make-array IpaWordSite 8)]
     [ws-len : i64 0]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
-    (for [i (iterator.range 0 (+ vars 1))]
-      (set! (array-ref global-subst i) -1))
-    (for [i (iterator.range 0 (* np 3))]
-      (set! (array-ref place i) -1))
-    (for [i (iterator.range 0 (* np 2))]
-      (set! (array-ref w-var i) -1))
     ;; Mark params with def-count=2 so params never satisfy def-count==1.
     (for [p (iterator.range 0 new-params.len)]
       (let
@@ -2074,6 +2089,7 @@
                                       0))]
                                 (when in-l? (set! (array-ref in-loop idx) true))
                                 (when cf? (set! (array-ref in-cf idx) true))
+                                (+= (array-ref use-count p) 1)
                                 (set!
                                   (array-ref place idx)
                                   (ipa-ncd-add cfg (array-ref place idx) b))
@@ -2109,43 +2125,128 @@
                                     in-l?
                                     (set! (array-ref in-loop idx) true))
                                   (when cf? (set! (array-ref in-cf idx) true))
+                                  (+= (array-ref use-count p) 1)
                                   (set!
                                     (array-ref place idx)
                                     (ipa-ncd-add cfg (array-ref place idx) b)))))))])))])))])
+    (for [i (iterator.range 0 (* np 3))]
+      (set! (array-ref orig-place i) (array-ref place i)))
     ;; Decide hoist vs rematerialize across {0:main, 1:w0, 2:w1}.
-    (for [p (iterator.range 0 np)]
-      (when
-        (ipa-mask-has? mask p)
-        (for [sub (iterator.range 0 3)]
+    ;; First commit unconditionally-hoisted unpacks and count their register
+    ;; footprint; only if the clone has spare callee-saved GP registers
+    ;; (`hoisted-words + pkind <= 3`) also hoist loop-used SCC params (e.g.
+    ;; `src` + `st` in recursive parsers, while skipping high-pressure clones
+    ;; like `bt-range-scan`).
+    (let
+      [hoisted-words : i64 0]
+      (for [p (iterator.range 0 np)]
+        (when
+          (ipa-mask-has? mask p)
           (let
-            [idx : i64 (+ (* p 3) sub)]
+            [pkind : i64 (ipa-param-kind-at bases params p)]
+            (for [sub (iterator.range 0 3)]
+              (let
+                [idx : i64 (+ (* p 3) sub)]
+                (when
+                  (>= (array-ref place idx) 0)
+                  (if (or
+                    (not has-call?)
+                    (<= slot-count 6)
+                    (array-ref in-cf idx)
+                    (and is-loop-kind? (array-ref in-loop idx))
+                    (and (= sub 0) (array-ref has-phi p)))
+                    (begin
+                      (+=
+                        hoisted-words
+                        (if (= sub 0)
+                          pkind
+                          1))
+                      (set!
+                        (array-ref place idx)
+                        (ipa-lift-out-of-loops cfg (array-ref place idx)))
+                      (when
+                        (> sub 0)
+                        (set!
+                          (array-ref w-var (+ (* p 2) (- sub 1)))
+                          (ipa-next-var! nv))))
+                    (begin
+                      (set! (array-ref place idx) -1)
+                      (when (= sub 0) (set! (array-ref remat-main p) true))))))))))
+      (when
+        (and (not is-loop-kind?) (< hoisted-words 3))
+        (for [p (iterator.range 0 np)]
+          (let
+            [idx : i64 (* p 3)]
+            [pkind : i64 (ipa-param-kind-at bases params p)]
             (when
-              (>= (array-ref place idx) 0)
-              (if (or
-                (not has-call?)
-                (<= slot-count 6)
-                (array-ref in-cf idx)
-                (and is-loop-kind? (array-ref in-loop idx))
-                (and (= sub 0) (array-ref has-phi p)))
-                (begin
-                  (set!
-                    (array-ref place idx)
-                    (ipa-lift-out-of-loops cfg (array-ref place idx)))
-                  (when
-                    (> sub 0)
-                    (set!
-                      (array-ref w-var (+ (* p 2) (- sub 1)))
-                      (ipa-next-var! nv))))
-                (begin
-                  (set! (array-ref place idx) -1)
-                  (when (= sub 0) (set! (array-ref remat-main p) true)))))))))
+              (and
+                (ipa-mask-has? mask p)
+                (array-ref remat-main p)
+                (array-ref in-loop idx)
+                (>= (array-ref use-count p) 3)
+                (<= (+ hoisted-words pkind) 3))
+              (+= hoisted-words pkind)
+              (set! (array-ref remat-main p) false)
+              (set!
+                (array-ref place idx)
+                (ipa-lift-out-of-loops cfg (array-ref orig-place idx))))))))
+    (for [v (iterator.range 0 vars)]
+      (set!
+        (array-ref single-def v)
+        (and (= (array-ref def-count v) 1) (not (array-ref addr-taken v)))))
     ;; Direct var substitution ONLY for single-def non-param non-addr-taken dst.
     (for [k (iterator.range 0 ws-len)]
       (let
         [ws (& (array-ref word-sites k))]
         [wv : i64 (array-ref w-var (+ (* ws.p 2) ws.lane))]
         (when (>= wv 0) (set! (array-ref global-subst ws.dst) wv))))
-    (IpaClonePlan place remat-main w-var global-subst)))
+    (IpaClonePlan place remat-main w-var global-subst single-def)))
+
+(define (ipa-cfg-idom-path-call-free?
+  [cfg : (& IpaCfgLoops)]
+  [has-call : (& (__tl_dyn-array bool))]
+  [seen : (&mut (__tl_dyn-array i64))]
+  [stack : (&mut (__tl_dyn-array i64))]
+  [stamp : i64]
+  [d : i64]
+  [b : i64]) : bool
+  (let
+    [p0 : i64 (array-ref cfg.pred-off b)]
+    [p1 : i64 (array-ref cfg.pred-off (+ b 1))]
+    (when (= p0 p1) (return false))
+    (when
+      (and (= (- p1 p0) 1) (= (array-ref cfg.pred-edges p0) d))
+      (return true))
+    (set! (array-ref stack 0) b)
+    (let
+      [sp : i64 1]
+      (while (> sp 0)
+        (-= sp 1)
+        (let
+          [cur : i64 (array-ref stack sp)]
+          (for [e
+            (iterator.range
+              (array-ref cfg.pred-off cur)
+              (array-ref cfg.pred-off (+ cur 1)))]
+            (let
+              [pred : i64 (array-ref cfg.pred-edges e)]
+              (when
+                (and
+                  (>= pred 0)
+                  (>= (array-ref cfg.rpo-num pred) 0)
+                  (!= pred d))
+                (when
+                  (or
+                    (array-ref has-call pred)
+                    (= pred b)
+                    (not (ipa-cfg-dominates? cfg d pred)))
+                  (return false))
+                (when
+                  (!= (array-ref seen pred) stamp)
+                  (set! (array-ref seen pred) stamp)
+                  (set! (array-ref stack sp) pred)
+                  (+= sp 1)))))))
+      true)))
 
 (define (ipa-clone-emit-block
   [bases : i64]
@@ -2170,8 +2271,6 @@
     [insert-pos : i64 0]
     [out : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len 8))]
-    (for [p (iterator.range 0 np)]
-      (set! (array-ref blk-mat p) -1))
     (while (< insert-pos instrs.len)
       (match (ir.compiler-ir-instr-seq-borrow instrs insert-pos)
         [(or (Phi _ _ _) (Alloc _ _) (AddrOf _ _ _)) (+= insert-pos 1)]
@@ -2198,31 +2297,27 @@
           (if (and
             (= (ipa-param-kind-at bases params p) 2)
             (ipa-plan-word-only? plan f p))
-            (begin
-              (when
-                (and
-                  (>= s0 0)
-                  (= (array-ref cplan.place (+ (* p 3) 1)) b)
-                  (>= (array-ref cplan.w-var (* p 2)) 0))
-                (ipa-emit-load-slot!
-                  (&mut out)
-                  nv
-                  ctx-var
-                  s0
-                  (ast.AstType.U64)
-                  (array-ref cplan.w-var (* p 2))))
-              (when
-                (and
-                  (>= s1 0)
-                  (= (array-ref cplan.place (+ (* p 3) 2)) b)
-                  (>= (array-ref cplan.w-var (+ (* p 2) 1)) 0))
-                (ipa-emit-load-slot!
-                  (&mut out)
-                  nv
-                  ctx-var
-                  s1
-                  (ast.AstType.I64)
-                  (array-ref cplan.w-var (+ (* p 2) 1)))))
+            (for [lane (iterator.range 0 2)]
+              (let
+                [sl : i64
+                  (if (= lane 0)
+                    s0
+                    s1)]
+                [wv : i64 (array-ref cplan.w-var (+ (* p 2) lane))]
+                (when
+                  (and
+                    (>= sl 0)
+                    (= (array-ref cplan.place (+ (* p 3) 1 lane)) b)
+                    (>= wv 0))
+                  (ipa-emit-load-slot!
+                    (&mut out)
+                    nv
+                    ctx-var
+                    sl
+                    (if (= lane 0)
+                      (ast.AstType.U64)
+                      (ast.AstType.I64))
+                    wv))))
             (when
               (= (array-ref cplan.place (* p 3)) b)
               (match (ir.compiler-ir-param-seq-borrow params p)
@@ -2231,7 +2326,9 @@
                     bases
                     (&mut out)
                     nv
+                    blk-mat
                     ctx-var
+                    p
                     s0
                     s1
                     pty
@@ -2244,18 +2341,25 @@
         (match instr
           [(Word dst (Var src) lane wty)
             (when
-              (and (>= src 0) (< src vars))
+              (and (>= src 0) (< src vars) (or (= lane 0) (= lane 1)))
               (let
                 [p : i64 (array-ref var-to-p src)]
                 (when
-                  (and
-                    (>= p 0)
-                    (ipa-plan-word-only? plan f p)
-                    (or (= lane 0) (= lane 1)))
+                  (>= p 0)
                   (let
-                    [wv : i64 (array-ref cplan.w-var (+ (* p 2) lane))]
-                    (if (>= wv 0)
-                      (begin
+                    [lidx : i64 (+ (* p 3) 1 lane)]
+                    [cached : i64 (array-ref blk-mat lidx)]
+                    [wonly? : bool (ipa-plan-word-only? plan f p)]
+                    [wv : i64
+                      (if wonly?
+                        (array-ref cplan.w-var (+ (* p 2) lane))
+                        -1)]
+                    [slot : i64
+                      (if (= lane 0)
+                        (ipa-plan-slot0 plan f p)
+                        (ipa-plan-slot1 plan f p))]
+                    (cond
+                      [(>= wv 0)
                         (when
                           (or
                             (< dst 0)
@@ -2267,22 +2371,56 @@
                               dst
                               (ir.CompilerIrValue.Var wv)
                               wty)))
-                        (set! handled? true))
-                      (let
-                        [slot : i64
-                          (if (= lane 0)
-                            (ipa-plan-slot0 plan f p)
-                            (ipa-plan-slot1 plan f p))]
-                        (when
-                          (>= slot 0)
-                          (ipa-emit-load-slot!
-                            (&mut out)
-                            nv
-                            ctx-var
-                            slot
-                            wty
-                            dst)
-                          (set! handled? true))))))))]
+                        (set! handled? true)]
+                      [(>= cached 0)
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut out)
+                          (ir.CompilerIrInstr.Mov
+                            dst
+                            (ir.CompilerIrValue.Var cached)
+                            wty))
+                        (set! handled? true)]
+                      [(and
+                        (>= slot 0)
+                        (or wonly? (array-ref cplan.remat-main p)))
+                        (let
+                          [exact-ty? : bool
+                            (match (& wty)
+                              [(U64) (= lane 0)]
+                              [(I64) (= lane 1)]
+                              [_ false])]
+                          (if (and
+                            exact-ty?
+                            (>= dst 0)
+                            (< dst vars)
+                            (array-ref cplan.single-def dst))
+                            (begin
+                              (ipa-emit-load-slot!
+                                (&mut out)
+                                nv
+                                ctx-var
+                                slot
+                                wty
+                                dst)
+                              (set! (array-ref blk-mat lidx) dst))
+                            (let
+                              [lv : i64
+                                (ipa-emit-load-cached-lane!
+                                  (&mut out)
+                                  nv
+                                  blk-mat
+                                  ctx-var
+                                  p
+                                  lane
+                                  slot)]
+                              (ir.compiler-ir-instr-builder-push!
+                                (&mut out)
+                                (ir.CompilerIrInstr.Mov
+                                  dst
+                                  (ir.CompilerIrValue.Var lv)
+                                  wty)))))
+                        (set! handled? true)]
+                      [else unit])))))]
           [_ unit])
         (unless
           handled?
@@ -2300,7 +2438,7 @@
                   (and
                     (>= p 0)
                     (array-ref cplan.remat-main p)
-                    (< (array-ref blk-mat p) 0))
+                    (< (array-ref blk-mat (* p 3)) 0))
                   (match (ir.compiler-ir-param-seq-borrow params p)
                     [(Param _ pty _)
                       (let
@@ -2309,12 +2447,14 @@
                           bases
                           (&mut out)
                           nv
+                          blk-mat
                           ctx-var
+                          p
                           (ipa-plan-slot0 plan f p)
                           (ipa-plan-slot1 plan f p)
                           pty
                           lv)
-                        (set! (array-ref blk-mat p) lv))])))))
+                        (set! (array-ref blk-mat (* p 3)) lv))])))))
           (ir.compiler-ir-instr-builder-push!
             (&mut out)
             (ipa-rewrite-instr-vars
@@ -2325,10 +2465,7 @@
               vars
               true
               (ir.compiler-ir-instr-seq-ref instrs i)))
-          (when
-            (ipa-instr-is-call? instr)
-            (for [p (iterator.range 0 np)]
-              (set! (array-ref blk-mat p) -1))))))
+          (when (ipa-instr-is-call? instr) (ipa-fill-i64! blk-mat (* np 3) -1)))))
     (ir.CompilerIrBlock.Block lbl (ir.compiler-ir-instr-builder-to-seq out))))
 
 (define (ipa-build-packed-clone
@@ -2352,10 +2489,7 @@
         [_cnt : unit
           (for [p (iterator.range 0 params.len)]
             (unless (ipa-mask-has? mask p) (+= new-np 1)))]
-        [vmap : (__tl_dyn-array i64) (__tl_make-array i64 (+ orig-vars 1))]
-        [_iv : unit
-          (for [i (iterator.range 0 (+ orig-vars 1))]
-            (set! (array-ref vmap i) -1))]
+        [vmap : (__tl_dyn-array i64) (ipa-make-filled-i64 (+ orig-vars 1) -1)]
         [vars : i64 (+ orig-vars new-np)]
         [nv : (__tl_dyn-array i64) (__tl_make-array i64 1)]
         [pb : ir.CompilerIrParamBuilder
@@ -2408,9 +2542,7 @@
           (if need-entry?
             (build-cfg-loops (& body))
             cfg0)]
-        [var-to-p : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
-        (for [i (iterator.range 0 (+ vars 1))]
-          (set! (array-ref var-to-p i) -1))
+        [var-to-p : (__tl_dyn-array i64) (ipa-make-filled-i64 (+ vars 1) -1)]
         (for [p (iterator.range 0 params.len)]
           (when
             (ipa-mask-has? mask p)
@@ -2426,6 +2558,8 @@
         (let
           [cplan : IpaClonePlan
             (ipa-clone-analyze-unpack
+              bases
+              params
               plan
               (& cfg)
               (& body)
@@ -2438,41 +2572,116 @@
           (match (& body)
             [(Array seq)
               (let
-                [out-blocks : ir.CompilerIrBlockBuilder
-                  (ir.compiler-ir-block-builder-with-capacity seq.len)]
+                [bc : i64 seq.len]
+                [mstride : i64 (* params.len 3)]
+                [has-call : (__tl_dyn-array bool) (__tl_make-array bool bc)]
+                [is-hdr : (__tl_dyn-array bool) (__tl_make-array bool bc)]
+                [rpo-order : (__tl_dyn-array i64) (ipa-make-filled-i64 bc -1)]
+                [exit-mat : (__tl_dyn-array i64)
+                  (ipa-make-filled-i64 (* bc mstride) -1)]
+                [out-arr : (__tl_dyn-array ir.CompilerIrBlock)
+                  (__tl_make-array ir.CompilerIrBlock bc)]
+                [seen : (__tl_dyn-array i64) (__tl_make-array i64 bc)]
+                [stack : (__tl_dyn-array i64) (__tl_make-array i64 bc)]
                 [rw : ir.CompilerIrInstrRewrite
                   (ir.compiler-ir-instr-rewrite-new)]
                 [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
-                [blk-mat : (__tl_dyn-array i64)
-                  (__tl_make-array i64 params.len)]
-                (for [b (iterator.range 0 seq.len)]
+                [blk-mat : (__tl_dyn-array i64) (__tl_make-array i64 mstride)]
+                [stamp : i64 0]
+                [reach-end : i64 0]
+                (for [l (iterator.range 0 cfg.loop-count)]
+                  (let
+                    [h : i64 (array-ref cfg.loop-header l)]
+                    (when
+                      (and (>= h 0) (< h bc))
+                      (set! (array-ref is-hdr h) true))))
+                (for [b (iterator.range 0 bc)]
+                  (let
+                    [r : i64 (array-ref cfg.rpo-num b)]
+                    (when
+                      (and (>= r 0) (< r bc))
+                      (set! (array-ref rpo-order r) b)
+                      (when (>= r reach-end) (set! reach-end (+ r 1)))))
                   (match (ir.compiler-ir-block-seq-borrow seq b)
-                    [(Block lbl instrs)
-                      (ir.compiler-ir-block-builder-push!
-                        (&mut out-blocks)
-                        (ipa-clone-emit-block
-                          bases
-                          plan
-                          (& cplan)
-                          params
-                          (& vmap)
-                          (& var-to-p)
-                          f
-                          b
-                          0
-                          vars
-                          lbl
-                          instrs
-                          (&mut rw)
-                          (&mut uses)
-                          (&mut blk-mat)
-                          (&mut nv)))]))
+                    [(Block _ instrs)
+                      (for [i (iterator.range 0 instrs.len)]
+                        (when
+                          (ipa-instr-is-call?
+                            (ir.compiler-ir-instr-seq-borrow instrs i))
+                          (set! (array-ref has-call b) true)
+                          (break)))]))
+                (for [b (iterator.range 0 bc)]
+                  (when
+                    (< (array-ref cfg.rpo-num b) 0)
+                    (set! (array-ref rpo-order reach-end) b)
+                    (+= reach-end 1)))
+                ;; Emit blocks in RPO order (unreachable last) so idom(b)'s exit
+                ;; cache is ready whenever all paths idom(b) -> b are call-free.
+                (for [r (iterator.range 0 reach-end)]
+                  (let
+                    [b : i64 (array-ref rpo-order r)]
+                    (when
+                      (>= b 0)
+                      (let
+                        [d : i64 (array-ref cfg.idom b)]
+                        [inherit? : bool
+                          (and
+                            (>= (array-ref cfg.rpo-num b) 0)
+                            (>= d 0)
+                            (!= d b)
+                            (not (array-ref is-hdr b))
+                            (begin
+                              (+= stamp 1)
+                              (ipa-cfg-idom-path-call-free?
+                                (& cfg)
+                                (& has-call)
+                                (&mut seen)
+                                (&mut stack)
+                                stamp
+                                d
+                                b)))]
+                        (if inherit?
+                          (let
+                            [base-off : i64 (* d mstride)]
+                            (for [k (iterator.range 0 mstride)]
+                              (set!
+                                (array-ref blk-mat k)
+                                (array-ref exit-mat (+ base-off k)))))
+                          (ipa-fill-i64! (&mut blk-mat) mstride -1))
+                        (match (ir.compiler-ir-block-seq-borrow seq b)
+                          [(Block lbl instrs)
+                            (set!
+                              (array-ref out-arr b)
+                              (ipa-clone-emit-block
+                                bases
+                                plan
+                                (& cplan)
+                                params
+                                (& vmap)
+                                (& var-to-p)
+                                f
+                                b
+                                0
+                                vars
+                                lbl
+                                instrs
+                                (&mut rw)
+                                (&mut uses)
+                                (&mut blk-mat)
+                                (&mut nv)))])
+                        (let
+                          [boff : i64 (* b mstride)]
+                          (for [k (iterator.range 0 mstride)]
+                            (set!
+                              (array-ref exit-mat (+ boff k))
+                              (array-ref blk-mat k))))))))
                 (ir.CompilerIrFunction.Function
                   (array-ref plan.fn-clone-sym f)
                   new-params
                   ret
                   (array-ref nv 0)
-                  (ir.compiler-ir-block-builder-to-list out-blocks)
+                  (ir.CompilerIrBlockList.Array
+                    (ir.CompilerIrBlockSeq out-arr bc))
                   (ir.CompilerIrFunctionAbi.Ordinary)
                   cold?))])))]))
 
@@ -2760,13 +2969,12 @@
         [group-count : i64 0]
         [group-next : (__tl_dyn-array i64) (__tl_make-array i64 8)]
         [group-next-len : i64 0]
-        [blk-group-head : (__tl_dyn-array i64) (__tl_make-array i64 cfg.bcount)]
+        [blk-group-head : (__tl_dyn-array i64)
+          (ipa-make-filled-i64 cfg.bcount -1)]
         [redirs : (__tl_dyn-array IpaCallerRedirect)
           (__tl_make-array IpaCallerRedirect 8)]
         [redir-count : i64 0]
         (set! (array-ref nv 0) cvars)
-        (for [b (iterator.range 0 cfg.bcount)]
-          (set! (array-ref blk-group-head b) -1))
         (match cblocks
           [(Array seq)
             (for [b (iterator.range 0 seq.len)]
@@ -2990,12 +3198,10 @@
     [used-syms : ipa_i64_map.Map
       (ipa_i64_map.with-capacity (+ (* (+ externs.len globals.len) 2) 16))]
     [fn-id-to-idx : ipa_i64_map.Map (ipa_i64_map.with-capacity (+ (* n 2) 1))]
-    [fn-elig-idx : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [fn-elig-idx : (__tl_dyn-array i64) (ipa-make-filled-i64 n -1)]
     [elig-fn : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [packable-mask : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [ecount : i64 0]
-    (for [i (iterator.range 0 n)]
-      (set! (array-ref fn-elig-idx i) -1))
     (for [i (iterator.range 0 externs.len)]
       (match (ir.compiler-ir-extern-seq-borrow externs i)
         [(Extern name-id _ _ _ _ sym-id _ provided _ _ _ _)
@@ -3060,19 +3266,13 @@
           fn-elig-idx
           (__tl_make-array i64 n)
           (__tl_make-array i64 n)
+          (ipa-make-filled-i64 n -1)
+          (ipa-make-filled-i64 n -1)
           (__tl_make-array i64 n)
-          (__tl_make-array i64 n)
-          (__tl_make-array i64 n)
-          (__tl_make-array i64 ptlen)
-          (__tl_make-array i64 ptlen)
+          (ipa-make-filled-i64 ptlen -1)
+          (ipa-make-filled-i64 ptlen -1)
           (__tl_make-array bool ptlen)
           0)]
-      (for [i (iterator.range 0 n)]
-        (set! (array-ref plan.fn-scc i) -1)
-        (set! (array-ref plan.fn-clone-sym i) -1))
-      (for [i (iterator.range 0 ptlen)]
-        (set! (array-ref plan.param-slot0 i) -1)
-        (set! (array-ref plan.param-slot1 i) -1))
       ;; 3. Phase 1: Tarjan SCC over eligible functions with O(ecount) bucketing.
       (let
         [scc : IpaSccGraph

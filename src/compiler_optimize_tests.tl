@@ -108790,6 +108790,652 @@ i0.cont:
         "live local unaffected after mutating by-value call")
       (test.assert-i64-eq dead-res 159 "dead-after-call local mutated sum"))))
 
+(define (opt-test-count-loads-in-func
+  [func : (& ir.CompilerIrFunction)]
+  [only-label : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks func)]
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view (& blocks))]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (or (< only-label 0) (= label only-label))
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Load _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-count-muls-in-func
+  [func : (& ir.CompilerIrFunction)]
+  [only-label : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks func)]
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view (& blocks))]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (or (< only-label 0) (= label only-label))
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(BinOp _ (Mul) _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-find-opt-func [src : (& str)] [target : (& str)]) : ir.CompilerIrFunction
+  (let
+    [prog : ir.CompilerIrProgram (irt.program (string.copy src))]
+    (match (opt.optimize-program-with-spans-and-level
+      (& prog)
+      (ir.compiler-source-spans-empty)
+      2)
+      [(opt.CompilerOptimizedProgram.Program opt-prog _)
+        (match (& opt-prog)
+          [(Program _ fns _ _)
+            (let
+              [count : i64 (ir.compiler-ir-function-seq-count fns)]
+              (for [i (iterator.range 0 count)]
+                (match (& (array-ref fns.slots i))
+                  [(Function fname _ _ _ _ _ _)
+                    (when
+                      (string.eq (ir.compiler-ir-symbol-text fname) target)
+                      (let
+                        [f : ir.CompilerIrFunction
+                          (ir.compiler-ir-function-seq-ref fns i)]
+                        (test.assert-true
+                          (opt.opt-verify-ok?
+                            (& (opt.opt-verify-function (& f))))
+                          "optimized function must pass IR verification")
+                        (return f)))]))
+              (io.panic "opt-test-find-opt-func: target function not found"))])])))
+
+(test
+  opt-ipa-pack-call-free-reuse-and-scc-loop-hoist
+  ;; Live `compiler_opt_ipa_pack.tl` behaviors:
+  ;; (a) Call-free dominated-block unpack reuse and fat-ref lane-cache reuse
+  ;;     eliminate reloads in `cf_join` (both `word` and whole-ref `Pack`),
+  ;;     while a call on one diamond arm invalidates reuse in `post_call`.
+  ;; (b) Spare-register SCC loop-param hoisting lifts up to 3 heavily-used
+  ;;     loop params into `pre` while respecting the <=3 word cap and >=3 use
+  ;;     threshold.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [fat-ty : ast.AstType
+      (ast.ast-ty-ref-with-pools pools 0 (& (ast.AstType.Bytes)))]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [cf-name : i64 (opt-test-symbol "pack_cf_reuse")]
+    [cf-pb : ir.CompilerIrParamBuilder
+      (ir.compiler-ir-param-builder-with-capacity 7)]
+    [_cp0 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "buf" fat-ty 0))]
+    [_cp1 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a1" (I64) 1))]
+    [_cp2 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a2" (I64) 2))]
+    [_cp3 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a3" (I64) 3))]
+    [_cp4 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a4" (I64) 4))]
+    [_cp5 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a5" (I64) 5))]
+    [_cp6 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "n" (I64) 6))]
+    [cf-fn : ir.CompilerIrFunction
+      (Function
+        cf-name
+        (ir.compiler-ir-param-builder-to-seq cf-pb)
+        (I64)
+        32
+        (irt.blocks
+          "entry:
+             %7 = eq %6, 0 : i64
+             branch %7, done, step
+           done:
+             return %5
+           step:
+             %8 = word %0, 0 : u64
+             %9 = word %0, 1 : i64
+             %10 = add %1, %2 : i64
+             %11 = lt %6, 5 : i64
+             branch %11, cf_left, cf_right
+           cf_left:
+             %12 = add %10, 1 : i64
+             jump cf_join
+           cf_right:
+             %13 = add %10, 2 : i64
+             jump cf_join
+           cf_join:
+             %14 = phi [%12, cf_left], [%13, cf_right] : i64
+             %15 = word %0, 1 : i64
+             %16 = add %1, %15 : i64
+             %17 = call ext_use_buf(%0) : i64
+             %18 = add %16, %17 : i64
+             %19 = add %18, %14 : i64
+             jump split
+           split:
+             %20 = add %3, %4 : i64
+             %21 = lt %6, 3 : i64
+             branch %21, call_arm, nocall_arm
+           call_arm:
+             %22 = sub %6, 1 : i64
+             %23 = call pack_cf_reuse(%0, %1, %2, %3, %4, %5, %22) : i64
+             jump post_call
+           nocall_arm:
+             jump post_call
+           post_call:
+             %24 = phi [%23, call_arm], [0, nocall_arm] : i64
+             %25 = add %3, %24 : i64
+             %26 = add %19, %20 : i64
+             %27 = add %26, %25 : i64
+             %28 = sub %6, 2 : i64
+             %29 = call pack_cf_reuse(%0, %1, %2, %3, %4, %5, %28) : i64
+             %30 = add %27, %29 : i64
+             return %30")
+        Ordinary
+        false)]
+    [cf-fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_cf-push : unit (ir.compiler-ir-function-builder-push! (&mut cf-fb) cf-fn)]
+    [cf-packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        (ir.compiler-ir-function-builder-to-seq cf-fb)
+        false
+        false)]
+    [loop-name : i64 (opt-test-symbol "pack_scc_loop_hoist")]
+    [loop-fn : ir.CompilerIrFunction
+      (Function
+        loop-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, a6=%6:i64, n=%7:i64")
+        (I64)
+        32
+        (irt.blocks
+          "entry:
+             %8 = eq %7, 0 : i64
+             branch %8, done, pre
+           done:
+             return %6
+           pre:
+             jump loop
+           loop:
+             %9 = phi [0, pre], [%24, loop] : i64
+             %10 = phi [0, pre], [%27, loop] : i64
+             %11 = add %0, %0 : i64
+             %12 = add %11, %0 : i64
+             %13 = add %1, %1 : i64
+             %14 = add %13, %1 : i64
+             %15 = add %2, %2 : i64
+             %16 = add %15, %2 : i64
+             %17 = add %3, %3 : i64
+             %18 = add %17, %3 : i64
+             %19 = add %12, %14 : i64
+             %20 = add %16, %18 : i64
+             %21 = add %19, %20 : i64
+             %22 = add %21, %4 : i64
+             %25 = sub %7, 1 : i64
+             %26 = call pack_scc_loop_hoist(%0, %1, %2, %3, %4, %5, %6, %25) : i64
+             %23 = add %10, %22 : i64
+             %27 = add %23, %26 : i64
+             %24 = add %9, 1 : i64
+             %28 = lt %24, %7 : i64
+             branch %28, loop, exit
+           exit:
+             %29 = add %27, %5 : i64
+             return %29")
+        Ordinary
+        false)]
+    [loop-fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_loop-push : unit
+      (ir.compiler-ir-function-builder-push! (&mut loop-fb) loop-fn)]
+    [loop-packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        (ir.compiler-ir-function-builder-to-seq loop-fb)
+        false
+        false)]
+    [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    (test.assert-i64-eq
+      cf-packed.len
+      2
+      "pack_cf_reuse must produce wrapper and packed clone")
+    (test.assert-i64-eq
+      loop-packed.len
+      2
+      "pack_scc_loop_hoist must produce wrapper and packed clone")
+    (let
+      [cf-clone (ir.compiler-ir-function-seq-borrow (& cf-packed) 1)]
+      [loop-clone (ir.compiler-ir-function-seq-borrow (& loop-packed) 1)]
+      [step-lbl : i64 (ir.compiler-ir-label "step")]
+      [cf-join-lbl : i64 (ir.compiler-ir-label "cf_join")]
+      [split-lbl : i64 (ir.compiler-ir-label "split")]
+      [post-call-lbl : i64 (ir.compiler-ir-label "post_call")]
+      [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+      [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+      (test.assert-true
+        (opt.opt-verify-ok?
+          (& (opt.opt-verify-final-function-with-bases new-bases cf-clone)))
+        "pack_cf_reuse packed clone must pass IR verification")
+      (test.assert-true
+        (opt.opt-verify-ok?
+          (& (opt.opt-verify-final-function-with-bases new-bases loop-clone)))
+        "pack_scc_loop_hoist packed clone must pass IR verification")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone step-lbl)
+        4
+        "step must load buf.0, buf.1, a1, a2 once each")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone cf-join-lbl)
+        0
+        "cf_join must reuse call-free dominated unpack and cached fat-ref lanes")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone split-lbl)
+        2
+        "split must load a3 and a4")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone post-call-lbl)
+        1
+        "post_call must reload a3 across intervening call_arm")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func loop-clone pre-lbl)
+        3
+        "spare-register SCC loop hoisting must lift 3 loop-used params to pre")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func loop-clone loop-lbl)
+        2
+        "register-pressure cap and use-count threshold must leave 2 loads in loop"))))
+
+(test
+  opt-licm-bare-global-header-offset-zero-hoists-unless-addr-taken
+  ;; (b) Bare offset-0 `load @global : u64` on a header-typed global hoists out
+  ;; of loops when !addr-taken and is refused when the global is addr-taken.
+  (let
+    [clean-src
+      "global @hdr : String = unit
+       function @main(n=%0:i64) -> unit vars 12 {
+       entry:
+         %1 = lt 0, %0 : i64
+         branch %1, pre, exit
+       pre:
+         jump loop
+       loop:
+         %2 = phi [0, pre], [%7, loop] : i64
+         %3 = gep @hdr, 1 : i64
+         %4 = load %3 : i64
+         %5 = load @hdr : u64
+         bounds_check %2, %4 message \"oob\"
+         %6 = gep %5, %2 : u8
+         store_ptr %6, 65 : u8
+         %7 = add %2, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, loop, exit
+       exit:
+         return
+       }"]
+    [taken-src
+      "global @hdr : String = unit
+       extern @ext_take symbol \"ext_take\" : (-> (Ptr String) unit) abi c
+       function @main(n=%0:i64) -> unit vars 14 {
+       entry:
+         %1 = lt 0, %0 : i64
+         branch %1, pre, exit
+       pre:
+         jump loop
+       loop:
+         %2 = phi [0, pre], [%7, loop] : i64
+         %3 = gep @hdr, 1 : i64
+         %4 = load %3 : i64
+         %5 = load @hdr : u64
+         bounds_check %2, %4 message \"oob\"
+         %6 = gep %5, %2 : u8
+         store_ptr %6, 65 : u8
+         %7 = add %2, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, loop, exit
+       exit:
+         %9 = mov &@hdr : (Ptr String)
+         %10 = call ext_take(%9) : unit
+         return
+       }"]
+    [clean-fn : ir.CompilerIrFunction (opt-test-find-opt-func clean-src "main")]
+    [taken-fn : ir.CompilerIrFunction (opt-test-find-opt-func taken-src "main")]
+    [clean-ir : String (opt-test-render-func (& clean-fn))]
+    [taken-ir : String (opt-test-render-func (& taken-fn))]
+    [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+    [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-true
+      (>= (opt-test-count-loads-in-func (& clean-fn) pre-lbl) 2)
+      "bare offset-0 global header and length must hoist into preheader when !addr-taken")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& clean-fn) loop-lbl)
+      0
+      "no header loads may remain in loop when !addr-taken")
+    (test.assert-true
+      (string.contains (& clean-ir) "load @hdr : u64")
+      "clean function must preserve hoisted bare global header load")
+    (test.assert-true
+      (>= (opt-test-count-loads-in-func (& taken-fn) loop-lbl) 1)
+      "addr-taken bare offset-0 global header load must stay inside loop")
+    (test.assert-true
+      (string.contains (& taken-ir) "load @hdr : u64")
+      "addr-taken function must keep bare global header load")))
+
+(test
+  opt-immutable-global-hoists-and-cses-while-mutated-refused
+  ;; (c) Strictly immutable globals (never stored, !addr-taken, non-RuntimeGlobal)
+  ;; hoist out of loops across unknown calls and CSE across calls in global GVN,
+  ;; while mutated or addr-taken globals are refused.
+  (let
+    [loop-imm-src
+      "global @imm_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 14 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @imm_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         return %12
+       }"]
+    [loop-mut-src
+      "global @mut_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 14 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @mut_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         store @mut_g, %12 : i64
+         return %12
+       }"]
+    [loop-taken-src
+      "global @taken_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 16 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @taken_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         %13 = mov &@taken_g : (Ptr i64)
+         %14 = call ext_work(%13) : i64
+         %15 = add %12, %14 : i64
+         return %15
+       }"]
+    [gvn-imm-src
+      "global @imm_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 8 {
+       entry:
+         %2 = mul %0, @imm_g : i64
+         %3 = call ext_work(%1) : i64
+         %4 = mul %0, @imm_g : i64
+         %5 = add %2, %4 : i64
+         %6 = add %5, %3 : i64
+         return %6
+       }"]
+    [gvn-mut-src
+      "global @mut_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 8 {
+       entry:
+         %2 = mul %0, @mut_g : i64
+         %3 = call ext_work(%1) : i64
+         %4 = mul %0, @mut_g : i64
+         %5 = add %2, %4 : i64
+         %6 = add %5, %3 : i64
+         store @mut_g, %6 : i64
+         return %6
+       }"]
+    [loop-imm : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-imm-src "main")]
+    [loop-mut : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-mut-src "main")]
+    [loop-taken : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-taken-src "main")]
+    [gvn-imm : ir.CompilerIrFunction
+      (opt-test-find-opt-func gvn-imm-src "main")]
+    [gvn-mut : ir.CompilerIrFunction
+      (opt-test-find-opt-func gvn-mut-src "main")]
+    [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+    [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-imm) pre-lbl)
+      1
+      "immutable global multiply must hoist into preheader across extern call")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-imm) loop-lbl)
+      0
+      "immutable global multiply must leave loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-mut) loop-lbl)
+      1
+      "mutated global multiply must stay inside loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-taken) loop-lbl)
+      1
+      "addr-taken global multiply must stay inside loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& gvn-imm) -1)
+      1
+      "immutable global multiply must CSE across call in global GVN")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& gvn-mut) -1)
+      2
+      "mutated global multiply must not CSE across call in global GVN")))
+
+(test
+  opt-rotate-ssa-declines-multi-exit-with-exit-before-body
+  ;; Multi-exit search loops where exit-label precedes body-label (e.g. tailrec
+  ;; `(if done exit body)`) must stay top-tested for #block-placement exit
+  ;; sinking, while the same multi-exit loop with body-label before exit-label
+  ;; still rotates.
+  (let
+    [before-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       done:
+         return -1
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       }"]
+    [after-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       done:
+         return -1
+       }"]
+    [jump-before-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       done:
+         jump after_loop
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       after_loop:
+         return -1
+       }"]
+    [before-prog : ir.CompilerIrProgram (irt.program (string.copy before-src))]
+    [before-early-prog : ir.CompilerIrProgram
+      (irt.program (string.copy before-src))]
+    [after-prog : ir.CompilerIrProgram (irt.program (string.copy after-src))]
+    [jump-before-prog : ir.CompilerIrProgram
+      (irt.program (string.copy jump-before-src))]
+    [before-fn : ir.CompilerIrFunction
+      (match (& before-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [before-early-fn : ir.CompilerIrFunction
+      (match (& before-early-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [after-fn : ir.CompilerIrFunction
+      (match (& after-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [jump-before-fn : ir.CompilerIrFunction
+      (match (& jump-before-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [before-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-fn))]
+    [before-early-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-early-fn))]
+    [after-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-fn))]
+    [jump-before-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& jump-before-fn))]
+    [_a1 : unit (opt.opt-function-addr-taken-install! 8 (& before-blocks))]
+    [before-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& before-blocks))
+        false
+        true
+        before-fn)
+        [(Result next _) next])]
+    [_a2 : unit
+      (opt.opt-function-addr-taken-install! 8 (& before-early-blocks))]
+    [before-early-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-result
+        (opt.opt-cfg-context-build-borrowed (& before-early-blocks))
+        false
+        before-early-fn)
+        [(Result next _) next])]
+    [_a3 : unit (opt.opt-function-addr-taken-install! 8 (& after-blocks))]
+    [after-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& after-blocks))
+        false
+        true
+        after-fn)
+        [(Result next _) next])]
+    [_a4 : unit (opt.opt-function-addr-taken-install! 8 (& jump-before-blocks))]
+    [jump-before-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& jump-before-blocks))
+        false
+        true
+        jump-before-fn)
+        [(Result next _) next])]
+    [land-lbl : i64 (ir.compiler-ir-label "hdr__rotate_land")]
+    [before-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-late-out))]
+    [before-early-out-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-early-out))]
+    [after-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-late-out))]
+    [jump-before-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& jump-before-late-out))]
+    (test.assert-false
+      (opt.opt-cfg-block-exists? (& before-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa must decline Return exit-label before body-label")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& before-early-out-blocks) land-lbl)
+      "early multi-exit rotate_ssa still rotates for pre-LICM/BCE landing block")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& after-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa rotates when body-label precedes exit-label")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& jump-before-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa rotates when preceding exit-label is a Jump forwarder")))
+
 (define (opt-test-count-bitcast-in-label
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [want-label : i64]) : i64

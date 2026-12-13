@@ -1,0 +1,5 @@
+# An atomic operation's name proves nothing without its link (#11658).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+spmd_atomic_named_extern_reject|check-fail|tests/safety/spmd_atomic_named_extern_reject.tl|-|foreach calls with varying arguments are not supported
+spmd_atomic_star_import_reject|check-fail|tests/safety/spmd_atomic_import/star_reject.tl|-|foreach calls with varying arguments are not supported
+spmd_atomic_shadowing_parameter_reject|check-fail|tests/safety/spmd_atomic_import/parameter_reject.tl|-|foreach calls with varying arguments are not supported
