@@ -1,5 +1,10 @@
 #include <stdint.h>
 
+#ifdef _WIN32
+/* clang's float-use marker for the CRT-free Windows link. */
+int _fltused = 0;
+#endif
+
 typedef struct {
   uint64_t a;
   uint64_t b;
