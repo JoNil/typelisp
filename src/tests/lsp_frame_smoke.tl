@@ -774,7 +774,7 @@
     (match (format_rules.format-rules-render-source-width-result
       (string.copy (& messy))
       80)
-      [(ResultFormatString.Ok formatted)
+      [(Ok formatted)
         (let
           [rendered : String
             (json.stringify
@@ -786,7 +786,7 @@
             (string.contains (& formatted) (& sig))
             (string.contains (& rendered) (& newtext-key))
             (string.contains (& rendered) (& range-key))))]
-      [(ResultFormatString.Err _) false])))
+      [(Err _) false])))
 
 (define (lsp-format-edit-text-smoke-ok?) : bool
   (let

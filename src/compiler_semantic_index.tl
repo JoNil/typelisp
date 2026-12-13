@@ -1981,7 +1981,7 @@
             (match (csym.compiler-symbols-lookup-type-id symbols lookup-id)
               [(Some handle) (Some handle)]
               [(None)
-                (match (tc.tc-enum-qualified-variant-constructor-handle
+                (match (tc.tc-enum-qualified-variant-lookup-handle
                   ctx
                   lookup-id)
                   [(Some handle) (Some handle)]

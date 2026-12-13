@@ -761,6 +761,9 @@ Examples:
 - Module-qualified imported variants use the same dotted member form, for
   example `json.Json.Null` through an alias or `pkg.json.Json.Null` through a
   visible full module path. `Color::Red` is not TypeLisp syntax.
+- A qualifier names one enum, resolved in the module that writes it. A variant
+  which that enum does not declare is an error, also in a pattern whose
+  scrutinee has one of that name.
 
 #### 3.5.2 Structs (product types)
 

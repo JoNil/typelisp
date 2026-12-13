@@ -790,7 +790,7 @@
                     (match pattern
                       [(Variant name-id args-box)
                         (and
-                          (= name-id (ci.intern "Some"))
+                          (= name-id (producer-test-name-id "Some"))
                           (=
                             (__tl-project-field
                               (& (__tl-box-place args-box))

@@ -1029,15 +1029,15 @@
                                     out
                                     true)
                                   out)]
-                              [result-name : String
-                                (type-nominal-name next-result)]
+                              ;; Bare names mean the variants of the result's own
+                              ;; enum, whichever module declares it.
                               [done-pattern : comptime.Pattern
                                 (comptime.pattern-variant
-                                  (comptime.string-append result-name ".Done")
+                                  "Done"
                                   (comptime.pattern-list-empty))]
                               [item-pattern : comptime.Pattern
                                 (comptime.pattern-variant
-                                  (comptime.string-append result-name ".Item")
+                                  "Item"
                                   (comptime.pattern-list-cons
                                     payload-pattern
                                     (comptime.pattern-list-empty)))]

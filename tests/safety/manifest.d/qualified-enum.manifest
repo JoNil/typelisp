@@ -1,0 +1,8 @@
+# A qualifier whose module has no such enum is rejected, whatever enum another
+# module declares under that name (#11654).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+qualified_enum_self_missing_reject|check-fail|tests/safety/qualified_enum/self_missing_reject.tl|tests/safety/qualified_enum/self_missing.tl:2:11|error[E0201]: typecheck: unbound name self_missing.E.A
+qualified_enum_alias_missing_reject|check-fail|tests/safety/qualified_enum/alias_missing_reject.tl|tests/safety/qualified_enum/alias_missing_reject.tl:5:11|error[E0201]: typecheck: unbound name l.E.A
+qualified_enum_entry_enum_reject|check-fail|tests/safety/qualified_enum/entry_enum_reject.tl|tests/safety/qualified_enum/entry_enum_reject.tl:7:11|error[E0201]: typecheck: unbound name lone.E.A
+qualified_enum_wrong_enum_reject|check-fail|tests/safety/qualified_enum/wrong_enum_reject.tl|tests/safety/qualified_enum/wrong_enum_reject.tl:4:11|error[E0201]: typecheck: unbound name other.Missing.A

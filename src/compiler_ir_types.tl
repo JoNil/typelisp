@@ -916,7 +916,7 @@
 
 ;; Storage and sequence constructors for the macro templates in this file. A
 ;; template names nothing of this module by type: a module-qualified type
-;; (`compiler_ir_types.CompilerIrValueSeq`) does not resolve when this module
+;; (`CompilerIrValueSeq`) does not resolve when this module
 ;; is the compilation root, and an unqualified one does not resolve where the
 ;; macro expands in another module.
 (define (compiler-ir-value-storage [count : i64]) : (__tl_dyn-array
@@ -1006,15 +1006,14 @@
   `(let
     [call-args ,args]
     (match call-args
-      [(compiler_ir_types.CompilerIrCallArgs.Nil)
-        (compiler_ir_types.CompilerIrCallArgs.Nil)]
-      [(compiler_ir_types.CompilerIrCallArgs.One value)
-        (compiler_ir_types.CompilerIrCallArgs.One (,mapper ,@contexts value))]
-      [(compiler_ir_types.CompilerIrCallArgs.Two (box (fields first second)))
+      [(CompilerIrCallArgs.Nil) (CompilerIrCallArgs.Nil)]
+      [(CompilerIrCallArgs.One value)
+        (CompilerIrCallArgs.One (,mapper ,@contexts value))]
+      [(CompilerIrCallArgs.Two (box (fields first second)))
         (compiler-ir-call-args-two
           (,mapper ,@contexts first)
           (,mapper ,@contexts second))]
-      [(compiler_ir_types.CompilerIrCallArgs.Array values)
+      [(CompilerIrCallArgs.Array values)
         (let
           [count : i64 (array-length values)]
           [out (compiler-ir-value-storage count)]
@@ -1027,8 +1026,8 @@
                 (unsafe
                   (ptr-read (ptr-offset (__tl_array-data values) index)))))
             (set! index (+ index 1)))
-          (compiler_ir_types.CompilerIrCallArgs.Array out))]
-      [(compiler_ir_types.CompilerIrCallArgs.Sret values sret-index)
+          (CompilerIrCallArgs.Array out))]
+      [(CompilerIrCallArgs.Sret values sret-index)
         (let
           [count : i64 (array-length values)]
           [out (compiler-ir-value-storage count)]
@@ -1041,7 +1040,7 @@
                 (unsafe
                   (ptr-read (ptr-offset (__tl_array-data values) index)))))
             (set! index (+ index 1)))
-          (compiler_ir_types.CompilerIrCallArgs.Sret out sret-index))])))
+          (CompilerIrCallArgs.Sret out sret-index))])))
 
 ;; SPMD mapping changes only each value. The IR-owned mechanics preserve the
 ;; value class and type metadata, visit exactly logical [0, len), and allocate
@@ -1060,10 +1059,10 @@
     (while (< index count)
       (match (unsafe
         (ptr-read (ptr-offset (__tl_array-data source) index)))
-        [(compiler_ir_types.CompilerIrSpmdCallArg.Arg class value ty)
+        [(CompilerIrSpmdCallArg.Arg class value ty)
           (set!
             (array-ref out index)
-            (compiler_ir_types.CompilerIrSpmdCallArg.Arg
+            (CompilerIrSpmdCallArg.Arg
               class
               (,mapper ,@contexts class value)
               ty))])
@@ -1884,7 +1883,7 @@
 
 ;; The macro templates below name roles through these functions. A
 ;; module-qualified nullary variant written in a template,
-;; `(compiler_ir_types.CompilerIrOperandRole.Scalar)`, misresolves when this
+;; `(CompilerIrOperandRole.Scalar)`, misresolves when this
 ;; module is the compilation root: the checker takes the first enum of the
 ;; module with a variant of that name (CompilerIrSpmdBackend.Scalar).
 (define (compiler-ir-role-scalar) : CompilerIrOperandRole
@@ -2072,7 +2071,7 @@
     (while (< case-index switch-cases.len)
       (match (unsafe
         (ptr-read (ptr-offset (__tl_array-data case-slots) case-index)))
-        [(compiler_ir_types.CompilerIrSwitchCase.Case _ case-label)
+        [(CompilerIrSwitchCase.Case _ case-label)
           (,visitor ,@contexts case-label)])
       (set! case-index (+ case-index 1)))))
 
@@ -2102,11 +2101,9 @@
         ["value" `(,mapper ,@contexts ,role ,operand)]
         ["maybe"
           `(match ,operand
-            [(compiler_ir_types.CompilerIrMaybeValue.No)
-              (compiler_ir_types.CompilerIrMaybeValue.No)]
-            [(compiler_ir_types.CompilerIrMaybeValue.Some use-value)
-              (compiler_ir_types.CompilerIrMaybeValue.Some
-                (,mapper ,@contexts ,role use-value))])]
+            [(CompilerIrMaybeValue.No) (CompilerIrMaybeValue.No)]
+            [(CompilerIrMaybeValue.Some use-value)
+              (CompilerIrMaybeValue.Some (,mapper ,@contexts ,role use-value))])]
         ["values"
           `(compiler-ir-value-seq-map ,operand ,mapper ,@contexts ,role)]
         ["args" `(compiler-ir-call-args-map ,operand ,mapper ,@contexts ,role)]
@@ -2189,16 +2186,10 @@
         (while (< spmd-index spmd-args.len)
           (match (unsafe
             (ptr-read (ptr-offset (__tl_array-data spmd-slots) spmd-index)))
-            [(compiler_ir_types.CompilerIrSpmdCallArg.Arg
-                arg-class
-                arg-value
-                arg-ty)
+            [(CompilerIrSpmdCallArg.Arg arg-class arg-value arg-ty)
               (set!
                 (array-ref spmd-out spmd-index)
-                (compiler_ir_types.CompilerIrSpmdCallArg.Arg
-                  arg-class
-                  ,value-out
-                  ,type-out))])
+                (CompilerIrSpmdCallArg.Arg arg-class ,value-out ,type-out))])
           (set! spmd-index (+ spmd-index 1)))
         (compiler-ir-spmd-call-arg-seq-of spmd-out spmd-args.len)))))
 
@@ -2208,13 +2199,9 @@
   [type-mapper : Expr]
   [contexts : Expr ...]) : CompilerIrSpmdCallResult
   `(match ,result
-    [(compiler_ir_types.CompilerIrSpmdCallResult.Unit)
-      (compiler-ir-spmd-call-result-unit)]
-    [(compiler_ir_types.CompilerIrSpmdCallResult.Value
-        result-dst
-        class
-        result-ty)
-      (compiler_ir_types.CompilerIrSpmdCallResult.Value
+    [(CompilerIrSpmdCallResult.Unit) (compiler-ir-spmd-call-result-unit)]
+    [(CompilerIrSpmdCallResult.Value result-dst class result-ty)
+      (CompilerIrSpmdCallResult.Value
         (compiler-ir-map-field result-dst ,def-mapper ,@contexts)
         class
         (compiler-ir-map-field result-ty ,type-mapper ,@contexts))]))
@@ -2242,10 +2229,10 @@
     (while (< case-index switch-cases.len)
       (match (unsafe
         (ptr-read (ptr-offset (__tl_array-data case-slots) case-index)))
-        [(compiler_ir_types.CompilerIrSwitchCase.Case tag case-label)
+        [(CompilerIrSwitchCase.Case tag case-label)
           (set!
             (array-ref case-out case-index)
-            (compiler_ir_types.CompilerIrSwitchCase.Case
+            (CompilerIrSwitchCase.Case
               tag
               (,label-mapper ,@contexts case-label)))])
       (set! case-index (+ case-index 1)))
@@ -2274,10 +2261,10 @@
     (while (< slot-index return-slots.len)
       (match (unsafe
         (ptr-read (ptr-offset (__tl_array-data slot-items) slot-index)))
-        [(compiler_ir_types.CompilerIrCAbiReturnSlot.Slot slot-ty offset)
+        [(CompilerIrCAbiReturnSlot.Slot slot-ty offset)
           (set!
             (array-ref slot-out slot-index)
-            (compiler_ir_types.CompilerIrCAbiReturnSlot.Slot
+            (CompilerIrCAbiReturnSlot.Slot
               (,type-mapper ,@contexts slot-ty)
               offset))])
       (set! slot-index (+ slot-index 1)))
@@ -2331,89 +2318,88 @@
     [condition : Expr '(compiler-ir-role-condition)]
     [phi-input : Expr '(compiler-ir-role-phi-input)]
     `(match ,instr
-      [(compiler_ir_types.CompilerIrInstr.Mov dst src ty)
-        (compiler_ir_types.CompilerIrInstr.Mov
+      [(CompilerIrInstr.Mov dst src ty)
+        (CompilerIrInstr.Mov
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar src ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Alloc dst ty)
-        (compiler_ir_types.CompilerIrInstr.Alloc
+      [(CompilerIrInstr.Alloc dst ty)
+        (CompilerIrInstr.Alloc
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.AddrOf dst src _storage-words)
-        (compiler_ir_types.CompilerIrInstr.AddrOf
+      [(CompilerIrInstr.AddrOf dst src _storage-words)
+        (CompilerIrInstr.AddrOf
           (compiler-ir-map-field dst ,@def-tail)
           src
           _storage-words)]
-      [(compiler_ir_types.CompilerIrInstr.Gep dst base offset ty)
-        (compiler_ir_types.CompilerIrInstr.Gep
+      [(CompilerIrInstr.Gep dst base offset ty)
+        (CompilerIrInstr.Gep
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address base ,@use-tail)
           (compiler-ir-map-use value ,scalar offset ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Load dst src ty)
-        (compiler_ir_types.CompilerIrInstr.Load
+      [(CompilerIrInstr.Load dst src ty)
+        (CompilerIrInstr.Load
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address src ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.StoreOwned ptr value ty)
-        (compiler_ir_types.CompilerIrInstr.StoreOwned
+      [(CompilerIrInstr.StoreOwned ptr value ty)
+        (CompilerIrInstr.StoreOwned
           (compiler-ir-map-use value ,address ptr ,@use-tail)
           (compiler-ir-map-use value ,scalar value ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.StorePtr ptr value ty)
-        (compiler_ir_types.CompilerIrInstr.StorePtr
+      [(CompilerIrInstr.StorePtr ptr value ty)
+        (CompilerIrInstr.StorePtr
           (compiler-ir-map-use value ,address ptr ,@use-tail)
           (compiler-ir-map-use value ,scalar value ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.CopyBytes ptr src size)
-        (compiler_ir_types.CompilerIrInstr.CopyBytes
+      [(CompilerIrInstr.CopyBytes ptr src size)
+        (CompilerIrInstr.CopyBytes
           (compiler-ir-map-use value ,address ptr ,@use-tail)
           (compiler-ir-map-use value ,address src ,@use-tail)
           size)]
-      [(compiler_ir_types.CompilerIrInstr.BoundsCheck index length ok-label)
-        (compiler_ir_types.CompilerIrInstr.BoundsCheck
+      [(CompilerIrInstr.BoundsCheck index length ok-label)
+        (CompilerIrInstr.BoundsCheck
           (compiler-ir-map-use value ,scalar index ,@use-tail)
           (compiler-ir-map-use value ,scalar length ,@use-tail)
           (compiler-ir-map-field ok-label ,@label-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Cast dst src from-ty to-ty)
-        (compiler_ir_types.CompilerIrInstr.Cast
+      [(CompilerIrInstr.Cast dst src from-ty to-ty)
+        (CompilerIrInstr.Cast
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar src ,@use-tail)
           (compiler-ir-map-field from-ty ,@type-tail)
           (compiler-ir-map-field to-ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Bitcast dst src from-ty to-ty)
-        (compiler_ir_types.CompilerIrInstr.Bitcast
+      [(CompilerIrInstr.Bitcast dst src from-ty to-ty)
+        (CompilerIrInstr.Bitcast
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar src ,@use-tail)
           (compiler-ir-map-field from-ty ,@type-tail)
           (compiler-ir-map-field to-ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.BinOp dst op lhs rhs ty)
-        (compiler_ir_types.CompilerIrInstr.BinOp
+      [(CompilerIrInstr.BinOp dst op lhs rhs ty)
+        (CompilerIrInstr.BinOp
           (compiler-ir-map-field dst ,@def-tail)
           op
           (compiler-ir-map-use value ,scalar lhs ,@use-tail)
           (compiler-ir-map-use value ,scalar rhs ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.UnOp dst op src ty)
-        (compiler_ir_types.CompilerIrInstr.UnOp
+      [(CompilerIrInstr.UnOp dst op src ty)
+        (CompilerIrInstr.UnOp
           (compiler-ir-map-field dst ,@def-tail)
           op
           (compiler-ir-map-use value ,scalar src ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.LaneId dst lanes ty)
-        (compiler_ir_types.CompilerIrInstr.LaneId
+      [(CompilerIrInstr.LaneId dst lanes ty)
+        (CompilerIrInstr.LaneId
           (compiler-ir-map-field dst ,@def-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Splat dst value lanes ty)
-        (compiler_ir_types.CompilerIrInstr.Splat
+      [(CompilerIrInstr.Splat dst value lanes ty)
+        (CompilerIrInstr.Splat
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar value ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.VectorBinOp
-          (box (fields dst op lhs rhs lanes ty)))
+      [(CompilerIrInstr.VectorBinOp (box (fields dst op lhs rhs lanes ty)))
         (ir-instr-vector-bin-op
           (compiler-ir-map-field dst ,@def-tail)
           op
@@ -2421,8 +2407,7 @@
           (compiler-ir-map-use value ,vector rhs ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.VectorUnOp
-          (box (fields dst op src mask lanes ty)))
+      [(CompilerIrInstr.VectorUnOp (box (fields dst op src mask lanes ty)))
         (ir-instr-vector-un-op-masked
           (compiler-ir-map-field dst ,@def-tail)
           (clone-compiler-ir-un-op (& op))
@@ -2430,8 +2415,7 @@
           (compiler-ir-map-use maybe ,mask mask ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.VectorPrefix
-          (box (fields dst op src carry lanes ty)))
+      [(CompilerIrInstr.VectorPrefix (box (fields dst op src carry lanes ty)))
         (ir-instr-vector-prefix
           (compiler-ir-map-field dst ,@def-tail)
           op
@@ -2439,15 +2423,14 @@
           (compiler-ir-map-use value ,scalar carry ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.VectorReduce dst op src lanes ty)
-        (compiler_ir_types.CompilerIrInstr.VectorReduce
+      [(CompilerIrInstr.VectorReduce dst op src lanes ty)
+        (CompilerIrInstr.VectorReduce
           (compiler-ir-map-field dst ,@def-tail)
           op
           (compiler-ir-map-use value ,vector src ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.VectorCompare
-          (box (fields dst op lhs rhs lanes ty)))
+      [(CompilerIrInstr.VectorCompare (box (fields dst op lhs rhs lanes ty)))
         (ir-instr-vector-compare
           (compiler-ir-map-field dst ,@def-tail)
           op
@@ -2455,25 +2438,25 @@
           (compiler-ir-map-use value ,vector rhs ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.MaskBinOp dst op lhs rhs lanes)
-        (compiler_ir_types.CompilerIrInstr.MaskBinOp
+      [(CompilerIrInstr.MaskBinOp dst op lhs rhs lanes)
+        (CompilerIrInstr.MaskBinOp
           (compiler-ir-map-field dst ,@def-tail)
           op
           (compiler-ir-map-use value ,mask lhs ,@use-tail)
           (compiler-ir-map-use value ,mask rhs ,@use-tail)
           lanes)]
-      [(compiler_ir_types.CompilerIrInstr.MaskNot dst src lanes)
-        (compiler_ir_types.CompilerIrInstr.MaskNot
+      [(CompilerIrInstr.MaskNot dst src lanes)
+        (CompilerIrInstr.MaskNot
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,mask src ,@use-tail)
           lanes)]
-      [(compiler_ir_types.CompilerIrInstr.MaskReduce dst op src lanes)
-        (compiler_ir_types.CompilerIrInstr.MaskReduce
+      [(CompilerIrInstr.MaskReduce dst op src lanes)
+        (CompilerIrInstr.MaskReduce
           (compiler-ir-map-field dst ,@def-tail)
           op
           (compiler-ir-map-use value ,mask src ,@use-tail)
           lanes)]
-      [(compiler_ir_types.CompilerIrInstr.Select
+      [(CompilerIrInstr.Select
           (box (fields dst mask on-true on-false lanes ty)))
         (ir-instr-select
           (compiler-ir-map-field dst ,@def-tail)
@@ -2482,30 +2465,28 @@
           (compiler-ir-map-use value ,vector on-false ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.FloatMulAdd
-          (box (fields dst a b c ty)))
+      [(CompilerIrInstr.FloatMulAdd (box (fields dst a b c ty)))
         (ir-instr-float-mul-add
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar a ,@use-tail)
           (compiler-ir-map-use value ,scalar b ,@use-tail)
           (compiler-ir-map-use value ,scalar c ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.VectorLoad dst base index lanes ty)
-        (compiler_ir_types.CompilerIrInstr.VectorLoad
+      [(CompilerIrInstr.VectorLoad dst base index lanes ty)
+        (CompilerIrInstr.VectorLoad
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address base ,@use-tail)
           (compiler-ir-map-use value ,scalar index ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.VectorStore
-          (box (fields base index value lanes ty)))
+      [(CompilerIrInstr.VectorStore (box (fields base index value lanes ty)))
         (ir-instr-vector-store
           (compiler-ir-map-use value ,address base ,@use-tail)
           (compiler-ir-map-use value ,scalar index ,@use-tail)
           (compiler-ir-map-use value ,vector value ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.PredicatedStore
+      [(CompilerIrInstr.PredicatedStore
           (box (fields base index value mask lanes ty)))
         (ir-instr-predicated-store
           (compiler-ir-map-use value ,address base ,@use-tail)
@@ -2514,7 +2495,7 @@
           (compiler-ir-map-use value ,mask mask ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.PredicatedLoad
+      [(CompilerIrInstr.PredicatedLoad
           (box (fields dst base index mask lanes ty)))
         (ir-instr-predicated-load
           (compiler-ir-map-field dst ,@def-tail)
@@ -2523,7 +2504,7 @@
           (compiler-ir-map-use value ,mask mask ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.GatherLoad
+      [(CompilerIrInstr.GatherLoad
           (box (fields dst base index-base index lane-offset lanes ty)))
         (ir-instr-gather-load
           (compiler-ir-map-field dst ,@def-tail)
@@ -2533,7 +2514,7 @@
           lane-offset
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.VectorShuffle
+      [(CompilerIrInstr.VectorShuffle
           (box
             (fields dst source selector-low selector-high active-lanes lanes ty)))
         (ir-instr-vector-shuffle
@@ -2544,70 +2525,64 @@
           (compiler-ir-map-use value ,scalar active-lanes ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.TailMask dst index len lanes)
-        (compiler_ir_types.CompilerIrInstr.TailMask
+      [(CompilerIrInstr.TailMask dst index len lanes)
+        (CompilerIrInstr.TailMask
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar index ,@use-tail)
           (compiler-ir-map-use value ,scalar len ,@use-tail)
           lanes)]
-      [(compiler_ir_types.CompilerIrInstr.EntryArgc dst)
-        (compiler_ir_types.CompilerIrInstr.EntryArgc
-          (compiler-ir-map-field dst ,@def-tail))]
-      [(compiler_ir_types.CompilerIrInstr.EntryArgv dst)
-        (compiler_ir_types.CompilerIrInstr.EntryArgv
-          (compiler-ir-map-field dst ,@def-tail))]
-      [(compiler_ir_types.CompilerIrInstr.EntryEnvp dst)
-        (compiler_ir_types.CompilerIrInstr.EntryEnvp
-          (compiler-ir-map-field dst ,@def-tail))]
-      [(compiler_ir_types.CompilerIrInstr.CpuId dst leaf subleaf reg-index)
-        (compiler_ir_types.CompilerIrInstr.CpuId
+      [(CompilerIrInstr.EntryArgc dst)
+        (CompilerIrInstr.EntryArgc (compiler-ir-map-field dst ,@def-tail))]
+      [(CompilerIrInstr.EntryArgv dst)
+        (CompilerIrInstr.EntryArgv (compiler-ir-map-field dst ,@def-tail))]
+      [(CompilerIrInstr.EntryEnvp dst)
+        (CompilerIrInstr.EntryEnvp (compiler-ir-map-field dst ,@def-tail))]
+      [(CompilerIrInstr.CpuId dst leaf subleaf reg-index)
+        (CompilerIrInstr.CpuId
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar leaf ,@use-tail)
           (compiler-ir-map-use value ,scalar subleaf ,@use-tail)
           reg-index)]
-      [(compiler_ir_types.CompilerIrInstr.Xgetbv dst index)
-        (compiler_ir_types.CompilerIrInstr.Xgetbv
+      [(CompilerIrInstr.Xgetbv dst index)
+        (CompilerIrInstr.Xgetbv
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar index ,@use-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Syscall dst args)
-        (compiler_ir_types.CompilerIrInstr.Syscall
+      [(CompilerIrInstr.Syscall dst args)
+        (CompilerIrInstr.Syscall
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Call dst name args ty)
-        (compiler_ir_types.CompilerIrInstr.Call
+      [(CompilerIrInstr.Call dst name args ty)
+        (CompilerIrInstr.Call
           (compiler-ir-map-field dst ,@def-tail)
           name
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirect
-          (box (fields dst callee args ty)))
+      [(CompilerIrInstr.CallIndirect (box (fields dst callee args ty)))
         (ir-instr-call-indirect
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirectC
-          (box (fields dst callee args ty)))
+      [(CompilerIrInstr.CallIndirectC (box (fields dst callee args ty)))
         (ir-instr-call-indirect-c
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult
-          (box (fields base name args slots)))
+      [(CompilerIrInstr.CallCAbiStoreResult (box (fields base name args slots)))
         (ir-instr-call-cabi-store-result
           (compiler-ir-map-use value ,address base ,@use-tail)
           name
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-c-abi-slots slots ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult
+      [(CompilerIrInstr.CallIndirectCAbiStoreResult
           (box (fields base callee args slots)))
         (ir-instr-call-indirect-cabi-store-result
           (compiler-ir-map-use value ,address base ,@use-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-c-abi-slots slots ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.SpmdCall
+      [(CompilerIrInstr.SpmdCall
           (box (fields callee backend lanes active-mask args result origin)))
         (ir-instr-spmd-call-with-origin
           callee
@@ -2621,37 +2596,33 @@
             ,type-mapper
             ,@contexts)
           (clone-compiler-ir-spmd-call-origin (& origin)))]
-      [(compiler_ir_types.CompilerIrInstr.TailCall name args ty)
-        (compiler_ir_types.CompilerIrInstr.TailCall
+      [(CompilerIrInstr.TailCall name args ty)
+        (CompilerIrInstr.TailCall
           name
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Store name value ty)
-        (compiler_ir_types.CompilerIrInstr.Store
+      [(CompilerIrInstr.Store name value ty)
+        (CompilerIrInstr.Store
           name
           (compiler-ir-map-use value ,scalar value ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Jump label)
-        (compiler_ir_types.CompilerIrInstr.Jump
-          (compiler-ir-map-field label ,@label-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Branch cond true-label false-label)
-        (compiler_ir_types.CompilerIrInstr.Branch
+      [(CompilerIrInstr.Jump label)
+        (CompilerIrInstr.Jump (compiler-ir-map-field label ,@label-tail))]
+      [(CompilerIrInstr.Branch cond true-label false-label)
+        (CompilerIrInstr.Branch
           (compiler-ir-map-use value ,condition cond ,@use-tail)
           (compiler-ir-map-field true-label ,@label-tail)
           (compiler-ir-map-field false-label ,@label-tail))]
-      [(compiler_ir_types.CompilerIrInstr.TotalEnumBranch
-          cond
-          true-label
-          false-label)
-        (compiler_ir_types.CompilerIrInstr.TotalEnumBranch
+      [(CompilerIrInstr.TotalEnumBranch cond true-label false-label)
+        (CompilerIrInstr.TotalEnumBranch
           (compiler-ir-map-use value ,condition cond ,@use-tail)
           (compiler-ir-map-field true-label ,@label-tail)
           (compiler-ir-map-field false-label ,@label-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Return value)
-        (compiler_ir_types.CompilerIrInstr.Return
+      [(CompilerIrInstr.Return value)
+        (CompilerIrInstr.Return
           (compiler-ir-map-use maybe ,scalar value ,@use-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Phi dst inputs ty)
-        (compiler_ir_types.CompilerIrInstr.Phi
+      [(CompilerIrInstr.Phi dst inputs ty)
+        (CompilerIrInstr.Phi
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-phi-inputs-rebuild
             inputs
@@ -2660,35 +2631,35 @@
             ,label-mapper
             ,@contexts)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Pack dst words ty)
-        (compiler_ir_types.CompilerIrInstr.Pack
+      [(CompilerIrInstr.Pack dst words ty)
+        (CompilerIrInstr.Pack
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use values ,scalar words ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Word dst src index ty)
-        (compiler_ir_types.CompilerIrInstr.Word
+      [(CompilerIrInstr.Word dst src index ty)
+        (CompilerIrInstr.Word
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,scalar src ,@use-tail)
           index
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.TailCallIndirect callee args ty)
-        (compiler_ir_types.CompilerIrInstr.TailCallIndirect
+      [(CompilerIrInstr.TailCallIndirect callee args ty)
+        (CompilerIrInstr.TailCallIndirect
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.Switch index base cases default-label)
-        (compiler_ir_types.CompilerIrInstr.Switch
+      [(CompilerIrInstr.Switch index base cases default-label)
+        (CompilerIrInstr.Switch
           (compiler-ir-map-use value ,condition index ,@use-tail)
           base
           (compiler-ir-map-switch-cases cases ,@label-tail)
           (compiler-ir-map-field default-label ,@label-tail))]
-      [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
+      [(CompilerIrInstr.TotalEnumSwitch
           index
           base
           cases
           default-label
           trap-label)
-        (compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
+        (CompilerIrInstr.TotalEnumSwitch
           (compiler-ir-map-use value ,condition index ,@use-tail)
           base
           (compiler-ir-map-switch-cases cases ,@label-tail)
@@ -3562,76 +3533,68 @@
   [visitor : Expr]
   [contexts : Expr ...]) : unit
   `(match ,instr
-    [(compiler_ir_types.CompilerIrInstr.Mov _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Alloc _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _storage-words) unit]
-    [(compiler_ir_types.CompilerIrInstr.Gep _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Load _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.StoreOwned _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.StorePtr _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.CopyBytes _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.BoundsCheck _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Cast _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Bitcast _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.BinOp _ _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.UnOp _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.LaneId _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Splat _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.VectorBinOp _) unit]
-    [(compiler_ir_types.CompilerIrInstr.VectorUnOp _) unit]
-    [(compiler_ir_types.CompilerIrInstr.VectorPrefix _) unit]
-    [(compiler_ir_types.CompilerIrInstr.VectorReduce _ _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.VectorCompare _) unit]
-    [(compiler_ir_types.CompilerIrInstr.MaskBinOp _ _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.MaskNot _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.MaskReduce _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Select _) unit]
-    [(compiler_ir_types.CompilerIrInstr.FloatMulAdd _) unit]
-    [(compiler_ir_types.CompilerIrInstr.VectorLoad _ _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.VectorStore _) unit]
-    [(compiler_ir_types.CompilerIrInstr.PredicatedStore _) unit]
-    [(compiler_ir_types.CompilerIrInstr.PredicatedLoad _) unit]
-    [(compiler_ir_types.CompilerIrInstr.GatherLoad _) unit]
-    [(compiler_ir_types.CompilerIrInstr.VectorShuffle _) unit]
-    [(compiler_ir_types.CompilerIrInstr.TailMask _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.EntryArgc _) unit]
-    [(compiler_ir_types.CompilerIrInstr.EntryArgv _) unit]
-    [(compiler_ir_types.CompilerIrInstr.EntryEnvp _) unit]
-    [(compiler_ir_types.CompilerIrInstr.CpuId _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Xgetbv _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Syscall _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Call _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirect _) unit]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) unit]
-    [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult _) unit]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult _) unit]
-    [(compiler_ir_types.CompilerIrInstr.SpmdCall _) unit]
-    [(compiler_ir_types.CompilerIrInstr.TailCall _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Store _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Jump label) (,visitor ,@contexts label)]
-    [(compiler_ir_types.CompilerIrInstr.Branch _ true-label false-label)
+    [(CompilerIrInstr.Mov _ _ _) unit]
+    [(CompilerIrInstr.Alloc _ _) unit]
+    [(CompilerIrInstr.AddrOf _ _ _storage-words) unit]
+    [(CompilerIrInstr.Gep _ _ _ _) unit]
+    [(CompilerIrInstr.Load _ _ _) unit]
+    [(CompilerIrInstr.StoreOwned _ _ _) unit]
+    [(CompilerIrInstr.StorePtr _ _ _) unit]
+    [(CompilerIrInstr.CopyBytes _ _ _) unit]
+    [(CompilerIrInstr.BoundsCheck _ _ _) unit]
+    [(CompilerIrInstr.Cast _ _ _ _) unit]
+    [(CompilerIrInstr.Bitcast _ _ _ _) unit]
+    [(CompilerIrInstr.BinOp _ _ _ _ _) unit]
+    [(CompilerIrInstr.UnOp _ _ _ _) unit]
+    [(CompilerIrInstr.LaneId _ _ _) unit]
+    [(CompilerIrInstr.Splat _ _ _ _) unit]
+    [(CompilerIrInstr.VectorBinOp _) unit]
+    [(CompilerIrInstr.VectorUnOp _) unit]
+    [(CompilerIrInstr.VectorPrefix _) unit]
+    [(CompilerIrInstr.VectorReduce _ _ _ _ _) unit]
+    [(CompilerIrInstr.VectorCompare _) unit]
+    [(CompilerIrInstr.MaskBinOp _ _ _ _ _) unit]
+    [(CompilerIrInstr.MaskNot _ _ _) unit]
+    [(CompilerIrInstr.MaskReduce _ _ _ _) unit]
+    [(CompilerIrInstr.Select _) unit]
+    [(CompilerIrInstr.FloatMulAdd _) unit]
+    [(CompilerIrInstr.VectorLoad _ _ _ _ _) unit]
+    [(CompilerIrInstr.VectorStore _) unit]
+    [(CompilerIrInstr.PredicatedStore _) unit]
+    [(CompilerIrInstr.PredicatedLoad _) unit]
+    [(CompilerIrInstr.GatherLoad _) unit]
+    [(CompilerIrInstr.VectorShuffle _) unit]
+    [(CompilerIrInstr.TailMask _ _ _ _) unit]
+    [(CompilerIrInstr.EntryArgc _) unit]
+    [(CompilerIrInstr.EntryArgv _) unit]
+    [(CompilerIrInstr.EntryEnvp _) unit]
+    [(CompilerIrInstr.CpuId _ _ _ _) unit]
+    [(CompilerIrInstr.Xgetbv _ _) unit]
+    [(CompilerIrInstr.Syscall _ _) unit]
+    [(CompilerIrInstr.Call _ _ _ _) unit]
+    [(CompilerIrInstr.CallIndirect _) unit]
+    [(CompilerIrInstr.CallIndirectC _) unit]
+    [(CompilerIrInstr.CallCAbiStoreResult _) unit]
+    [(CompilerIrInstr.CallIndirectCAbiStoreResult _) unit]
+    [(CompilerIrInstr.SpmdCall _) unit]
+    [(CompilerIrInstr.TailCall _ _ _) unit]
+    [(CompilerIrInstr.Store _ _ _) unit]
+    [(CompilerIrInstr.Jump label) (,visitor ,@contexts label)]
+    [(CompilerIrInstr.Branch _ true-label false-label)
       (,visitor ,@contexts true-label)
       (,visitor ,@contexts false-label)]
-    [(compiler_ir_types.CompilerIrInstr.TotalEnumBranch
-      _
-      true-label
-      false-label)
+    [(CompilerIrInstr.TotalEnumBranch _ true-label false-label)
       (,visitor ,@contexts true-label)
       (,visitor ,@contexts false-label)]
-    [(compiler_ir_types.CompilerIrInstr.Return _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Phi _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Pack _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Word _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.Switch _ _ cases default-label)
+    [(CompilerIrInstr.Return _) unit]
+    [(CompilerIrInstr.Phi _ _ _) unit]
+    [(CompilerIrInstr.Pack _ _ _) unit]
+    [(CompilerIrInstr.Word _ _ _ _) unit]
+    [(CompilerIrInstr.TailCallIndirect _ _ _) unit]
+    [(CompilerIrInstr.Switch _ _ cases default-label)
       (,visitor ,@contexts default-label)
       (compiler-ir-switch-cases-visit cases ,visitor ,@contexts)]
-    [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
-      _
-      _
-      cases
-      default-label
-      trap-label)
+    [(CompilerIrInstr.TotalEnumSwitch _ _ cases default-label trap-label)
       (,visitor ,@contexts default-label)
       (if (= trap-label -1)
         unit

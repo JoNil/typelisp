@@ -2430,8 +2430,8 @@
               cfgs
               cache-scope
               observer)
-              [(ResultCompilerTypecheck.Ok _) (ResultTlTestInlineCheck.Ok)]
-              [(ResultCompilerTypecheck.Err diag)
+              [(Ok _) (ResultTlTestInlineCheck.Ok)]
+              [(Err diag)
                 (ResultTlTestInlineCheck.Err
                   (if (events.machine?)
                     (begin
@@ -3005,14 +3005,14 @@
           (tltest-cfgs target invocation)
           cache-scope
           (tc_core.TcSemanticObserver 0))])
-      [(ResultCompilerTypecheck.Ok _)
+      [(Ok _)
         (cli_option.cli-tool-write-report
           (str_cat.str-cat
             "TypeLisp test typecheck passed: "
             (string.int->string count)
             " test(s)\n"))
         0]
-      [(ResultCompilerTypecheck.Err diag)
+      [(Err diag)
         (io.print-error
           (tltest-render-source-diagnostic
             source
@@ -5775,11 +5775,11 @@
       (& (compiler_load.compiler-load-dirname (& source)))
       (tltest-cfgs target invocation)
       cache-scope)
-      [(ResultCompilerTypecheck.Ok _)
+      [(Ok _)
         (cli_option.cli-tool-write-report
           "TypeLisp test typecheck passed: 0 test(s)\n")
         0]
-      [(ResultCompilerTypecheck.Err diag)
+      [(Err diag)
         (io.print-error
           (driver.compiler-driver-render-source-diagnostic
             (cdiag.compiler-diagnostic-with-fallback-path
@@ -6146,8 +6146,8 @@
             (& (compiler_load.compiler-load-dirname (& source)))
             cfgs
             scope)
-            [(ResultCompilerTypecheck.Ok _) (Ok 1 1)]
-            [(ResultCompilerTypecheck.Err diag)
+            [(Ok _) (Ok 1 1)]
+            [(Err diag)
               (io.print-error
                 (tltest-render-source-diagnostic
                   source

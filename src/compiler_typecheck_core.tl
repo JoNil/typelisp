@@ -44186,7 +44186,7 @@
               direct-call-target)
             (Ok ty))]
         [(Err message)
-          (match (tc-dotted-alias-variant-handle ctx name name-id)
+          (match (tc-dotted-alias-variant-handle ctx name-id)
             [(Some handle) (tc-variant-constructor-type-for-handle ctx handle)]
             [(None)
               (tc-variant-constructor-type-for-lookup-or-id
@@ -48563,10 +48563,7 @@
     [(TcNameLookup.Ok _ lookup-id)
       (or
         (tc-source-name-bound-exact-id? env lookup-id)
-        (match (tc-dotted-alias-variant-handle
-          ctx
-          (ci.intern-str name-id)
-          name-id)
+        (match (tc-dotted-alias-variant-handle ctx name-id)
           [(Some _) true]
           [(None)
             (if (and (not definition-site?) (tc-bare-variant-name-id? name-id))
@@ -48577,7 +48574,7 @@
     [(TcNameLookup.Err _)
       (and
         (not definition-site?)
-        (match (tc-enum-qualified-variant-constructor-handle ctx name-id)
+        (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
           [(Some _) true]
           [(None) false]))]))
 
@@ -51410,143 +51407,119 @@
                   key-id)))]
           [(None) None])))))
 
-(define (tc-enum-qualified-variant-constructor-handle
-  [ctx : TcContext]
-  [name-id : i64]) : option_i64.Option
-  (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
-    [(Some handle) (Some handle)]
-    [(None)
-      (let
-        [base-id : i64
-          (if (tc-name-qualified-id?
-            (tc-context-structural-session ctx)
-            name-id)
-            (tc-qualified-name-base-id name-id)
-            name-id)]
-        [dotted-parts-id : i64
-          (tc-enum-qualified-variant-dotted-parts-id base-id)]
-        [enum-id : i64
-          (cond
-            [(csym.compiler-composite-triple-key-id? base-id)
-              (csym.compiler-composite-triple-middle-id base-id)]
-            [(csym.compiler-composite-pair-key-id? base-id)
-              (csym.compiler-composite-pair-left-id base-id)]
-            [(csym.compiler-composite-pair-key-id? dotted-parts-id)
-              (csym.compiler-composite-pair-left-id dotted-parts-id)]
-            [else -1])]
-        [variant-id : i64
-          (cond
-            [(csym.compiler-composite-triple-key-id? base-id)
-              (csym.compiler-composite-triple-right-id base-id)]
-            [(csym.compiler-composite-pair-key-id? base-id)
-              (csym.compiler-composite-pair-right-id base-id)]
-            [(csym.compiler-composite-pair-key-id? dotted-parts-id)
-              (csym.compiler-composite-pair-right-id dotted-parts-id)]
-            [else -1])]
-        (if (or (< enum-id 0) (< variant-id 0))
-          None
-          (match (tc-variant-handle-for-enum-id-and-name-id
-            ctx
-            enum-id
-            variant-id)
-            [(Some handle) (Some handle)]
-            [(None)
-              (let
-                [_ensure : unit
-                  (let
-                    [registry-id : i64
-                      (csym.compiler-registries-identity
-                        (tc-context-registries ctx))]
-                    (if (and
-                      tc-canonical-enum-decl-index-ready
-                      (= tc-canonical-enum-decl-index-registry-id registry-id))
-                      unit
-                      (let
-                        [decls : (__tl_dyn-array ast.AstDecl)
-                          (csym.compiler-symbols-decls (tc-context-symbols ctx))]
-                        [count : i64
-                          (csym.compiler-symbols-decl-count
-                            (tc-context-symbols ctx))]
-                        [prev-arena : i64 (arena.tl_arena_current)]
-                        [index-arena : i64 (arena.tl_arena_make)]
-                        [_switch : unit
-                          (unsafe
-                            (arena.tl_arena_set index-arena))]
-                        [positions : csym.CompilerSymbolMap
-                          (csym.compiler-symbol-map-with-capacity 64)]
-                        [index : i64 0]
-                        (while (< index count)
-                          (match (owned_view.compiler-owned-element-view
-                            decls
-                            index)
-                            [(or (DefEnum _ name _ _)
-                                 (DefEnumLifetimes _ name _ _ _))
-                              (tc-canonical-enum-decl-index-bind!
-                                (&mut positions)
-                                name
-                                index)]
-                            [_ unit])
-                          (set! index (+ index 1)))
-                        (if (= tc-canonical-enum-decl-index-arena 0)
-                          unit
-                          (unsafe
-                            (arena.tl_arena_destroy
-                              tc-canonical-enum-decl-index-arena)))
-                        (set! tc-canonical-enum-decl-index-positions positions)
-                        (set!
-                          tc-canonical-enum-decl-index-registry-id
-                          registry-id)
-                        (set! tc-canonical-enum-decl-index-arena index-arena)
-                        (set! tc-canonical-enum-decl-index-ready true)
-                        (unsafe
-                          (arena.tl_arena_set prev-arena)))))]
-                [key-id : i64 (ci.intern (tc-variant-member-name-text enum-id))]
-                [value : i64
-                  (csym.compiler-symbol-map-lookup-handle-id
-                    (& tc-canonical-enum-decl-index-positions)
-                    key-id)]
-                (if (<= value 0)
-                  None
-                  (let
-                    [index : i64 (- value 1)]
-                    (match (owned_view.compiler-owned-element-view
-                      (csym.compiler-symbols-decls (tc-context-symbols ctx))
-                      index)
-                      [(or (DefEnum _ _ _ variants)
-                           (DefEnumLifetimes _ _ _ _ variants))
-                        (tc-variant-handle-in-list-at
-                          (tc-context-structural-session ctx)
-                          (csym.compiler-symbol-make-handle
-                            (csym.compiler-symbol-kind-defenum)
-                            index)
-                          variant-id
-                          (& variants)
-                          0)]
-                      [_ None]))))])))]))
-
-(define (tc-enum-qualified-variant-dotted-parts-id [name-id : i64]) : i64
-  (if (or (< name-id 0) (>= name-id (ci.intern-capacity)))
-    -1
+;; The registry handle of the variant a dotted source name spells: `m.V`, or
+;; `E.V` and `m.E.V`, where the qualifier names one enum. The qualifier is never
+;; dropped: -1 when what it names has no such variant, whatever other modules
+;; declare.
+(define (tc-source-dotted-variant-handle [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [enum-id : i64 (ci.intern-dotted-prefix-id name-id)]
+    [variant-id : i64 (ci.intern-dotted-final-id name-id)]
+    [registries : (& ctx csym.CompilerRegistries) (tc-context-registries ctx)]
+    ;; Most dotted names are fields or items. The registry also binds each
+    ;; declared variant's bare name, so those stop here.
+    (when
+      (or
+        (< enum-id 0)
+        (<
+          (csym.compiler-registries-lookup-variant-key-id-or
+            registries
+            (csym.compiler-symbol-name-id-key variant-id)
+            -1)
+          0))
+      (return -1))
     (let
-      [name : String (tc-env-key-name-text name-id)]
-      [len : i64 (string.string-length name)]
-      [data : (Ptr u8)
-        (unsafe
-          (string-data (& name)))]
-      [last-dot : i64 -1]
-      (for [index (iterator.range 0 len)]
-        (if (=
-          (unsafe
-            (ptr-read (ptr-offset data index)))
-          (cast 46 : u8))
-          (set! last-dot index)
-          unit))
-      (if (or (<= last-dot 0) (>= last-dot (- len 1)))
-        -1
-        (csym.compiler-composite-pair-key-id
-          (ci.intern (string.substring name 0 last-dot))
-          (ci.intern
-            (string.substring name (+ last-dot 1) (- len (+ last-dot 1)))))))))
+      [local-handle : i64
+        (if (< (ci.intern-first-dot enum-id) 0)
+          (csym.compiler-registries-lookup-variant-key-id-or
+            registries
+            (csym.compiler-symbol-module-key-id-by-id
+              (tc-context-module-id ctx)
+              (csym.compiler-enum-qualified-variant-name-id enum-id variant-id))
+            -1)
+          -1)]
+      ;; A module alias of the same name comes first.
+      (when
+        (and
+          (>= local-handle 0)
+          (< (tc-source-alias-target-id-or ctx enum-id -1) 0))
+        (return local-handle)))
+    (let
+      [item-handle : i64
+        (csym.compiler-registries-lookup-variant-key-id-or
+          registries
+          (tc-source-dotted-item-key-id ctx name-id)
+          -1)]
+      [module-enum-id : i64
+        (if (or (>= item-handle 0) (< (ci.intern-first-dot enum-id) 0))
+          -1
+          (tc-source-dotted-item-key-id ctx enum-id))]
+      (cond
+        [(>= item-handle 0) item-handle]
+        [(>= module-enum-id 0)
+          (csym.compiler-registries-lookup-variant-key-id-or
+            registries
+            (tc-qualified-variant-key-id-by-id module-enum-id variant-id)
+            -1)]
+        ;; The syntax types need no import; any other module path does.
+        [(and
+            (>= (ci.intern-first-dot enum-id) 0)
+            (match (tc-stdlib-comptime-syntax-alias-type
+              (ci.intern-str enum-id))
+              [(Some _) false]
+              [(No) true]))
+          -1]
+        [else
+          (csym.compiler-registries-lookup-variant-key-id-or
+            registries
+            (match (tc-selected-layout-type ctx (& (ast.AstType.Var enum-id)))
+              [(or (Enum enum-name) (EnumArgs enum-name _))
+                (tc-qualified-variant-key-id-by-id enum-name variant-id)]
+              [_
+                ;; A generated module names an entry-module enum bare: the entry
+                ;; module has no path to qualify it with.
+                (if (ci.intern-generated-id-active? (tc-context-module-id ctx))
+                  (csym.compiler-enum-qualified-variant-name-id
+                    enum-id
+                    variant-id)
+                  -1)])
+            -1)]))))
+
+;; The key an item name `m.x` spells: the module that `m` names, and `x`.
+(define (tc-source-dotted-item-key-id [ctx : TcContext] [name-id : i64]) : i64
+  (match (tc-dotted-type-name-lookup-from-id
+    ctx
+    (ci.intern-str name-id)
+    name-id)
+    [(TcNameLookup.Ok _ key-id) key-id]
+    [(TcNameLookup.Err _)
+      ;; A generated module's import can still be only a lazy stub.
+      (let
+        [target-module-id : i64
+          (tc-source-alias-target-id-or
+            ctx
+            (ci.intern-leading-dot-id name-id)
+            -1)]
+        (if (< target-module-id 0)
+          -1
+          (tc-qualified-name-key-id
+            target-module-id
+            (ci.intern-dotted-tail-id name-id))))]))
+
+;; The module that the current module's import alias `alias-id` names.
+(define (tc-source-alias-target-id-or
+  [ctx : TcContext]
+  [alias-id : i64]
+  [fallback : i64]) : i64
+  (match (tc-context-program ctx)
+    [(ast.AstProgram.Program decls-box)
+      (match (tc-source-dotted-alias-target-id-in-context
+        ctx
+        (deref decls-box)
+        (tc-context-module-id ctx)
+        alias-id)
+        [(TcMaybeNameId.Some target-module-id) target-module-id]
+        [(TcMaybeNameId.No) fallback])]))
 
 (define (tc-enum-qualified-variant-lookup-key-id
   [ctx : TcContext]
@@ -51557,7 +51530,6 @@
     name-id)
     (let
       [registries : (& ctx csym.CompilerRegistries) (tc-context-registries ctx)]
-      [module : String (tc-context-module ctx)]
       [registry-id : i64 (csym.compiler-registries-identity registries)]
       [cached : i64
         (tc-context-source-qualified-variant-key-cache-get
@@ -51568,52 +51540,55 @@
       (if (= cached -2)
         (let
           [structural : bool (>= name-id (ci.intern-capacity))]
-          [module-key-id : i64
-            (if (and
-              (not structural)
-              (> (string.string-length module) 0)
-              (not
-                (tc-name-qualified-id?
-                  (tc-context-structural-session ctx)
-                  name-id)))
-              (csym.compiler-symbol-dotted-variant-key-id-in-module-or
-                name-id
-                module-id
-                -1)
-              -1)]
-          [module-handle : i64
-            (if (< module-key-id 0)
-              -1
-              (match (csym.compiler-registries-lookup-variant-key-id
-                registries
-                module-key-id)
-                [(Some handle) handle]
-                [(None) -1]))]
-          [fallback-key-id : i64
-            (if structural
-              (csym.compiler-symbol-name-id-key name-id)
-              (csym.compiler-symbol-dotted-variant-key-id-in-module-or
-                name-id
-                (csym.compiler-symbol-root-module-id)
-                -1))]
-          [fallback-handle : i64
-            (if (or (>= module-handle 0) (< fallback-key-id 0))
-              -1
-              (match (csym.compiler-registries-lookup-variant-key-id
-                registries
-                fallback-key-id)
-                [(Some handle) handle]
-                [(None) -1]))]
-          [resolved : i64
-            (if (>= module-handle 0)
-              module-key-id
-              (if (>= fallback-handle 0)
-                fallback-key-id
-                -1))]
+          [candidate : i64
+            (cond
+              [structural (csym.compiler-symbol-name-id-key name-id)]
+              [(ci.intern-qualified? name-id)
+                (csym.compiler-symbol-dotted-variant-key-id-in-module-or
+                  name-id
+                  module-id
+                  -1)]
+              [else
+                ;; A name that an import alias respells is left to
+                ;; `tc-dotted-alias-variant-handle`.
+                (let
+                  [handle : i64 (tc-source-dotted-variant-handle ctx name-id)]
+                  [local-key-id : i64
+                    (csym.compiler-symbol-dotted-variant-key-id-in-module-or
+                      name-id
+                      module-id
+                      -1)]
+                  [path-key-id : i64
+                    (csym.compiler-symbol-dotted-variant-key-id-in-module-or
+                      name-id
+                      (csym.compiler-symbol-root-module-id)
+                      -1)]
+                  (cond
+                    [(< handle 0) -1]
+                    [(=
+                        handle
+                        (csym.compiler-registries-lookup-variant-key-id-or
+                          registries
+                          local-key-id
+                          -1))
+                      local-key-id]
+                    [(=
+                        handle
+                        (csym.compiler-registries-lookup-variant-key-id-or
+                          registries
+                          path-key-id
+                          -1))
+                      path-key-id]
+                    [else -1]))])]
           [resolved-handle : i64
-            (if (>= module-handle 0)
-              module-handle
-              fallback-handle)]
+            (csym.compiler-registries-lookup-variant-key-id-or
+              registries
+              candidate
+              -1)]
+          [resolved : i64
+            (if (>= resolved-handle 0)
+              candidate
+              -1)]
           (tc-context-source-qualified-variant-key-cache-put!
             ctx
             registry-id
@@ -51758,11 +51733,6 @@
                 name-id)
               -1)))]
       [(No) unit])
-    (when
-      source-lookup?
-      (match (tc-dotted-alias-flat-variant-key-id ctx env name name-id)
-        [(Some flat-key-id) (return (Ok name flat-key-id))]
-        [(None) unit]))
     (if (tc-source-name-bound-exact-id? env name-id)
       (Ok name name-id)
       (Err (tc-unresolved-dotted-name-message name)))))
@@ -91540,6 +91510,20 @@
   [variant-name-id : i64]
   [fallback : i64]) : i64
   (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    ;; A qualifier names its own enum, never the expected one.
+    (when
+      (and
+        (>= (tc-name-first-dot-id session variant-name-id) 0)
+        (or
+          (macro-hygiene-global-id? session variant-name-id)
+          (not (tc-name-qualified-id? session variant-name-id))))
+      (return
+        (match (tc-dotted-alias-variant-handle ctx variant-name-id)
+          [(Some handle) handle]
+          [(None) fallback]))))
+  (let
     [handle : i64
       (let
         [fallback : i64 (csym.compiler-symbols-missing-handle)]
@@ -91552,57 +91536,24 @@
             registries
             variant-name-id
             fallback)
-          (if (and
-            (>= variant-name-id 0)
-            (< variant-name-id (ci.intern-capacity))
-            (>=
-              (tc-name-first-dot-id
-                (tc-context-structural-session ctx)
-                variant-name-id)
-              0))
-            (let
-              [variant-name : String (ci.intern-str variant-name-id)]
-              (match (tc-dotted-alias-variant-handle
-                ctx
-                variant-name
-                variant-name-id)
-                [(Some handle) handle]
-                [(None)
-                  (match (tc-enum-qualified-variant-lookup-handle
-                    ctx
-                    variant-name-id)
-                    [(Some handle) handle]
-                    [(None)
-                      (match (tc-dotted-type-name-lookup-from-id
-                        ctx
-                        variant-name
-                        variant-name-id)
-                        [(Ok _ lookup-id)
-                          (csym.compiler-registries-lookup-variant-id-or
-                            registries
-                            lookup-id
-                            fallback)]
-                        [(Err _) fallback])])]))
-            (let
-              [handle : i64
-                (csym.compiler-registries-lookup-variant-id-or
-                  registries
-                  variant-name-id
-                  (csym.compiler-symbols-missing-handle))]
-              (if (and
-                (csym.compiler-symbols-handle-found? handle)
-                (let
-                  [owner-id : i64 (tc-variant-owner-id-or ctx handle -1)]
-                  (or
-                    (tc-nominal-name-id-eq? owner-id enum-name-id)
-                    (tc-nominal-name-id-canonical-eq? ctx owner-id enum-name-id))))
-                handle
-                (csym.compiler-registries-lookup-variant-key-id-or
-                  registries
-                  (tc-qualified-variant-key-id-by-id
-                    enum-name-id
-                    variant-name-id)
-                  fallback))))))]
+          (let
+            [handle : i64
+              (csym.compiler-registries-lookup-variant-id-or
+                registries
+                variant-name-id
+                (csym.compiler-symbols-missing-handle))]
+            (if (and
+              (csym.compiler-symbols-handle-found? handle)
+              (let
+                [owner-id : i64 (tc-variant-owner-id-or ctx handle -1)]
+                (or
+                  (tc-nominal-name-id-eq? owner-id enum-name-id)
+                  (tc-nominal-name-id-canonical-eq? ctx owner-id enum-name-id))))
+              handle
+              (csym.compiler-registries-lookup-variant-key-id-or
+                registries
+                (tc-qualified-variant-key-id-by-id enum-name-id variant-name-id)
+                fallback)))))]
     (cond
       [(csym.compiler-symbols-handle-found? handle) handle]
       [else
@@ -92298,273 +92249,21 @@
             [(Err _) (tc-qualified-variant-name enum-name variant-name)])
           (tc-qualified-variant-name enum-name variant-name)))]))
 
-(define (tc-dotted-alias-flat-variant-key-id
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [name : (& name str)]
-  [name-id : i64]) : option_i64.Option
-  (match (tc-dotted-lookup-source ctx name-id)
-    [(TcDottedLookupSource.Source source module)
-      (tc-dotted-alias-flat-variant-source-key-id
-        (tc-dotted-lookup-context ctx module)
-        env
-        name
-        source)]
-    [_ option_i64.None]))
-
-(define (tc-dotted-alias-flat-variant-source-key-id
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [_name : (& _name str)]
-  [name-id : i64]) : option_i64.Option
-  (let
-    [alias-id : i64 (ci.intern-leading-dot-id name-id)]
-    [tail-id : i64 (ci.intern-dotted-tail-id name-id)]
-    [enum-name-id : i64
-      (if (>= tail-id 0)
-        (ci.intern-leading-dot-id tail-id)
-        -1)]
-    [variant-id : i64
-      (if (>= tail-id 0)
-        (ci.intern-dotted-tail-id tail-id)
-        -1)]
-    (if (or (< alias-id 0) (< enum-name-id 0) (< variant-id 0))
-      option_i64.None
-      (let
-        [target-module-id : i64
-          (match (tc-context-program ctx)
-            [(ast.AstProgram.Program decls-box)
-              (match (tc-source-dotted-alias-target-id-in-context
-                ctx
-                (deref decls-box)
-                (tc-context-module-id ctx)
-                alias-id)
-                [(TcMaybeNameId.Some target-id) target-id]
-                [(TcMaybeNameId.No) -1])])]
-        [target-qualified-key-id : i64
-          (csym.compiler-symbol-module-key-id-by-id
-            target-module-id
-            (csym.compiler-enum-qualified-variant-name-id
-              enum-name-id
-              variant-id))]
-        [target-flat-key-id : i64
-          (csym.compiler-symbol-module-key-id-by-id target-module-id variant-id)]
-        [alias-qualified-key-id : i64
-          (csym.compiler-symbol-module-key-id-by-id
-            alias-id
-            (csym.compiler-enum-qualified-variant-name-id
-              enum-name-id
-              variant-id))]
-        [alias-flat-key-id : i64
-          (csym.compiler-symbol-module-key-id-by-id alias-id variant-id)]
-        [enum-qualified-key-id : i64
-          (csym.compiler-enum-qualified-variant-name-id enum-name-id variant-id)]
-        (cond
-          [(and
-              (>= target-module-id 0)
-              (tc-source-name-bound-exact-id? env target-qualified-key-id))
-            (option_i64.Some target-qualified-key-id)]
-          [(and
-              (>= target-module-id 0)
-              (tc-source-name-bound-exact-id? env target-flat-key-id))
-            (option_i64.Some target-flat-key-id)]
-          [(tc-source-name-bound-exact-id? env alias-qualified-key-id)
-            (option_i64.Some alias-qualified-key-id)]
-          [(tc-source-name-bound-exact-id? env alias-flat-key-id)
-            (option_i64.Some alias-flat-key-id)]
-          [(tc-source-name-bound-exact-id? env enum-qualified-key-id)
-            (option_i64.Some enum-qualified-key-id)]
-          [(tc-source-name-bound-exact-id? env variant-id)
-            (option_i64.Some variant-id)]
-          [else option_i64.None])))))
-
-(define (tc-dotted-alias-variant-key-id
-  [ctx : TcContext]
-  [variant-name : String]
-  [variant-name-id : i64]) : option_i64.Option
-  (match (tc-dotted-lookup-source ctx variant-name-id)
-    [(TcDottedLookupSource.Source source module)
-      (tc-dotted-alias-variant-source-key-id
-        (tc-dotted-lookup-context ctx module)
-        variant-name
-        source)]
-    [_ option_i64.None]))
-
-(define (tc-dotted-alias-variant-source-key-id
-  [ctx : TcContext]
-  [_variant-name : String]
-  [variant-name-id : i64]) : option_i64.Option
-  ;; Alias spelling metadata exists only for source names. Structural symbol
-  ;; keys have already been resolved and must not index the source-name pool.
-  (when
-    (or (< variant-name-id 0) (>= variant-name-id (ci.intern-capacity)))
-    (return None))
-  (let
-    [alias-id : i64 (ci.intern-leading-dot-id variant-name-id)]
-    [tail-id : i64 (ci.intern-dotted-tail-id variant-name-id)]
-    [tail-tail-id : i64
-      (if (>= tail-id 0)
-        (ci.intern-dotted-tail-id tail-id)
-        -1)]
-    [enum-name-id : i64
-      (if (>= tail-tail-id 0)
-        (ci.intern-leading-dot-id tail-id)
-        -1)]
-    [base-name-id : i64
-      (if (>= tail-tail-id 0)
-        tail-tail-id
-        tail-id)]
-    (if (or
-      (< alias-id 0)
-      (< base-name-id 0)
-      (= (string.string-length (ci.intern-str alias-id)) 0)
-      (= (string.string-length (ci.intern-str base-name-id)) 0)
-      (and
-        (>= tail-tail-id 0)
-        (or
-          (< enum-name-id 0)
-          (= (string.string-length (ci.intern-str enum-name-id)) 0))))
-      option_i64.None
-      (match (tc-context-program ctx)
-        [(ast.AstProgram.Program decls-box)
-          (match (tc-source-dotted-alias-target-id-in-context
-            ctx
-            (deref decls-box)
-            (tc-context-module-id ctx)
-            alias-id)
-            [(TcMaybeNameId.Some target-module-id)
-              (let
-                [key-id : i64
-                  (csym.compiler-symbol-module-key-id-by-id
-                    target-module-id
-                    (if (< enum-name-id 0)
-                      base-name-id
-                      (csym.compiler-enum-qualified-variant-name-id
-                        enum-name-id
-                        base-name-id)))]
-                (match (csym.compiler-registries-lookup-variant-key-id
-                  (tc-context-registries ctx)
-                  key-id)
-                  [(option_i64.Some _) (option_i64.Some key-id)]
-                  [(option_i64.None)
-                    (let
-                      [alias-key-id : i64
-                        (csym.compiler-symbol-module-key-id-by-id
-                          target-module-id
-                          base-name-id)]
-                      (match (csym.compiler-registries-lookup-variant-key-id
-                        (tc-context-registries ctx)
-                        alias-key-id)
-                        [(option_i64.Some _) (option_i64.Some alias-key-id)]
-                        [(option_i64.None) option_i64.None]))]))]
-            [(TcMaybeNameId.No) option_i64.None])]))))
-
+;; The variant a dotted name spells, also through an import alias. A macro's
+;; name resolves in the module that defines the macro.
 (define (tc-dotted-alias-variant-handle
   [ctx : TcContext]
-  [variant-name : (& variant-name str)]
   [variant-name-id : i64]) : option_i64.Option
   (match (tc-dotted-lookup-source ctx variant-name-id)
     [(TcDottedLookupSource.Source source module)
-      (tc-dotted-alias-variant-source-handle
-        (tc-dotted-lookup-context ctx module)
-        variant-name
-        source)]
-    [_ option_i64.None]))
-
-(define (tc-dotted-alias-variant-source-handle
-  [ctx : TcContext]
-  [_variant-name : (& _variant-name str)]
-  [variant-name-id : i64]) : option_i64.Option
-  (when
-    (or (< variant-name-id 0) (>= variant-name-id (ci.intern-capacity)))
-    (return None))
-  (match (tc-dotted-alias-variant-key-id ctx "" variant-name-id)
-    [(option_i64.Some key-id)
-      (csym.compiler-registries-lookup-variant-key-id
-        (tc-context-registries ctx)
-        key-id)]
-    [(option_i64.None)
       (let
-        [tail-id : i64 (ci.intern-dotted-tail-id variant-name-id)]
-        [enum-id : i64
-          (if (>= tail-id 0)
-            (ci.intern-leading-dot-id tail-id)
-            -1)]
-        [base-id : i64
-          (if (>= tail-id 0)
-            (ci.intern-dotted-tail-id tail-id)
-            -1)]
-        (if (or (< enum-id 0) (< base-id 0))
+        [handle : i64
+          (tc-source-dotted-variant-handle
+            (tc-dotted-lookup-context ctx module)
+            source)]
+        (if (< handle 0)
           option_i64.None
-          (match (csym.compiler-registries-lookup-variant-id
-            (tc-context-registries ctx)
-            base-id)
-            [(option_i64.Some handle)
-              (if (=
-                (tc-qualified-name-base-id
-                  (tc-variant-owner-id-or ctx handle -1))
-                enum-id)
-                (option_i64.Some handle)
-                (tc-dotted-alias-variant-handle-for-enum-id
-                  ctx
-                  variant-name-id
-                  enum-id
-                  base-id))]
-            [(option_i64.None)
-              (tc-dotted-alias-variant-handle-for-enum-id
-                ctx
-                variant-name-id
-                enum-id
-                base-id)])))]))
-
-(define (tc-dotted-alias-variant-handle-for-enum-id
-  [ctx : TcContext]
-  [variant-name-id : i64]
-  [enum-id : i64]
-  [variant-id : i64]) : option_i64.Option
-  (match (tc-dotted-lookup-source ctx variant-name-id)
-    [(TcDottedLookupSource.Source source module)
-      (if (and
-        (tc-env-key-has-name-id? enum-id)
-        (tc-env-key-has-name-id? variant-id))
-        (let
-          [ctx : TcContext (tc-dotted-lookup-context ctx module)]
-          [variant-name-id : i64 source]
-          [alias-id : i64 (ci.intern-leading-dot-id variant-name-id)]
-          [alias-enum-key-id : i64
-            (csym.compiler-symbol-module-key-id-by-id alias-id enum-id)]
-          (match (tc-variant-handle-for-enum-id-and-name-id
-            ctx
-            alias-enum-key-id
-            variant-id)
-            [(option_i64.Some handle) (option_i64.Some handle)]
-            [(option_i64.None)
-              (match (tc-context-program ctx)
-                [(ast.AstProgram.Program decls-box)
-                  (match (tc-source-dotted-alias-target-id-in-context
-                    ctx
-                    (deref decls-box)
-                    (tc-context-module-id ctx)
-                    alias-id)
-                    [(TcMaybeNameId.Some target-module-id)
-                      (match (tc-variant-handle-for-enum-id-and-name-id
-                        ctx
-                        (csym.compiler-symbol-module-key-id-by-id
-                          target-module-id
-                          enum-id)
-                        variant-id)
-                        [(option_i64.Some handle) (option_i64.Some handle)]
-                        [(option_i64.None)
-                          (tc-variant-handle-for-enum-id-and-name-id
-                            ctx
-                            enum-id
-                            variant-id)])]
-                    [(TcMaybeNameId.No)
-                      (tc-variant-handle-for-enum-id-and-name-id
-                        ctx
-                        enum-id
-                        variant-id)])])]))
-        option_i64.None)]
+          (option_i64.Some handle)))]
     [_ option_i64.None]))
 
 (define (tc-variant-handle-for-enum-id-and-name-id
@@ -92597,30 +92296,6 @@
             [_ None])]
         [(Err _) None])
       None)))
-
-(define tc-canonical-enum-decl-index-ready : bool
-  false)
-(define tc-canonical-enum-decl-index-registry-id : i64
-  -1)
-(define tc-canonical-enum-decl-index-arena : i64
-  0)
-(define tc-canonical-enum-decl-index-positions : csym.CompilerSymbolMap
-  (csym.compiler-symbol-map-with-capacity 16))
-
-(define (tc-canonical-enum-decl-index-bind!
-  [positions : (&mut positions csym.CompilerSymbolMap)]
-  [name-id : i64]
-  [position : i64]) : unit
-  (let
-    [key-id : i64 (ci.intern (tc-variant-member-name-text name-id))]
-    [value : i64 (+ position 1)]
-    [previous : i64
-      (csym.compiler-symbol-map-lookup-handle-id positions key-id)]
-    (cond
-      [(< previous 0)
-        (csym.compiler-symbol-map-bind-id! positions key-id value)]
-      [(= previous value) unit]
-      [else (csym.compiler-symbol-map-bind-id! positions key-id 0)])))
 
 (define (tc-variant-handle-in-list-at
   [session : cis.InternStructuralSessionHandle]
@@ -98568,7 +98243,7 @@
               [(ResultTcBinding.Fault error) (ResultTcBinding.Fault error)]
               [(ResultTcBinding.Err message)
                 (tc-binding-unrepresented
-                  (match (tc-dotted-alias-variant-handle ctx name-text name)
+                  (match (tc-dotted-alias-variant-handle ctx name)
                     [(option_i64.Some handle)
                       (tc-variant-constructor-type-for-handle ctx handle)]
                     [(option_i64.None)
@@ -98622,7 +98297,7 @@
   [ctx : TcContext]
   [name-id : i64]
   [message : String]) : ResultTcType
-  (match (tc-enum-qualified-variant-constructor-handle ctx name-id)
+  (match (tc-enum-qualified-variant-lookup-handle ctx name-id)
     [(Some handle) (tc-variant-constructor-type-for-handle ctx handle)]
     [(None) (Err message)]))
 
@@ -102719,12 +102394,7 @@
       (>=
         (tc-dotted-name-first-dot-id (tc-context-structural-session ctx) name)
         0)
-      (match (tc-dotted-alias-variant-handle
-        ctx
-        (tc-hygiene-name-text-id-for-session
-          (tc-context-structural-session ctx)
-          name)
-        name)
+      (match (tc-dotted-alias-variant-handle ctx name)
         [(option_i64.Some _) true]
         [(option_i64.None) false]))
     (match (tc-type-strip-region (tc-resolve-type ctx (ast.AstType.Var name)))
@@ -122599,6 +122269,28 @@
         false)
       source-name-id)))
 
+;; Whether a dotted name spells a variant in `module-id`: its own `E.V`, or `m.V`
+;; or `m.E.V` by module path.
+(define (macro-hygiene-dotted-variant?
+  [symbols : (& symbols csym.CompilerSymbols)]
+  [module-id : i64]
+  [name-id : i64]) : bool
+  (or
+    (csym.compiler-symbols-handle-found?
+      (csym.compiler-symbols-lookup-value-id-or
+        symbols
+        (csym.compiler-symbol-dotted-variant-key-id-in-module-or
+          name-id
+          module-id
+          -1)
+        (csym.compiler-symbols-missing-handle)))
+    (csym.compiler-symbols-handle-found?
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        symbols
+        (ci.intern-dotted-prefix-id name-id)
+        (ci.intern-dotted-final-id name-id)
+        (csym.compiler-symbols-missing-handle)))))
+
 (define (macro-hygiene-global-name-id
   [state : TcMacroState]
   [source-name-id : i64]
@@ -122707,8 +122399,19 @@
                       full-owner-id
                       final-id
                       false)]
+                  ;; It resolves where the macro is defined, whatever module
+                  ;; owns a value that shares the enum's name.
+                  [(macro-hygiene-dotted-variant?
+                      (macro-hygiene-symbols hygiene)
+                      definition-module-id
+                      source-name-id)
+                    (macro-hygiene-global-id
+                      session
+                      definition-module-id
+                      source-name-id
+                      false)]
                   [else
-                    ;; A projection or variant keeps the leading binding's owner.
+                    ;; A projection keeps the leading binding's owner.
                     (let
                       [leading-owner-id : i64
                         (macro-hygiene-binding-owner-module-id-or

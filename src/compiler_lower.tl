@@ -20081,8 +20081,8 @@
   (match (csym.compiler-registries-variant-name-id-indexed
     (tc_core.tc-context-symbols ctx)
     handle)
-    [(option_i64.Some name-id) name-id]
-    [(option_i64.None) fallback]))
+    [(Some name-id) name-id]
+    [(None) fallback]))
 
 (define (lower-type-debug-kind [ty : (& ast.AstType)])
   (:cold) : String
@@ -28490,8 +28490,8 @@
       (match (csym.compiler-registries-variant-name-id-indexed
         (tc_core.tc-context-symbols ctx)
         handle)
-        [(option_i64.Some name-id) name-id]
-        [(option_i64.None) -1])]
+        [(Some name-id) name-id]
+        [(None) -1])]
     [tag-state : LowerState
       (lower-store-at-offset
         state
@@ -73311,8 +73311,8 @@
             (match (csym.compiler-registries-variant-name-id-indexed
               symbols
               handle)
-              [(option_i64.Some id) id]
-              [(option_i64.None) -1])]
+              [(Some id) id]
+              [(None) -1])]
           (unless
             (and (= args.len count) (lower-static-data-pad! data offset))
             (return false))

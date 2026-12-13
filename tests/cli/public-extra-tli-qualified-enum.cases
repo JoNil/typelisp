@@ -1,0 +1,195 @@
+# Prebuilt (--extra-tli) and source parity for #11654: `gen.E.A` names `gen`'s
+# enum in both import orders, inside `gen`, in its macros and in a consumer, and
+# a prebuilt module without `E` never borrows another module's.
+# The last case rejects wrong qualifiers in patterns and unimported paths.
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case qualified-enum-extra-tli
+file lib/gen.tl
+(defenum E
+  (A i64))
+
+(define (take [e : E]) : i64
+  (match e
+    [(A n)
+      (if (< (- n 43) 0)
+        42
+        1)]))
+
+(define (get) : i64
+  (take (gen.E.A 42)))
+
+(defmacro (expand [value : Expr]) : Expr
+  `(match (gen.E.A ,value)
+    [(gen.E.A n) (gen.take (gen.E.A n))]))
+end-file
+file lib/other.tl
+(defenum E
+  (A u64))
+end-file
+file lib/lone.tl
+(define (one) : i64 1)
+end-file
+file lib/gen_first.tl
+(import gen)
+(import other)
+(import lone)
+
+(define (main) : i64
+  (gen.get))
+end-file
+file use/gen_first.tl
+(import gen)
+(import other)
+
+(define (main) : i64
+  (match (gen.E.A 42)
+    [(gen.E.A n) (+ (gen.take (gen.E.A n)) (- (gen.expand 42) (gen.get)))]))
+end-file
+file lib/other_first.tl
+(import other)
+(import gen)
+(import lone)
+
+(define (main) : i64
+  (gen.get))
+end-file
+file use/other_first.tl
+(import other)
+(import gen)
+
+(define (main) : i64
+  (match (gen.E.A 42)
+    [(gen.E.A n) (+ (gen.take (gen.E.A n)) (- (gen.expand 42) (gen.get)))]))
+end-file
+file use/missing.tl
+(import other)
+(import lone)
+
+(define (main) : i64
+  (match (lone.E.A 42)
+    [_ 1]))
+end-file
+step emit-gen-first
+run compile "{{dir}}/lib/gen_first.tl" --emit-tli --target {{host-target}} -o "{{dir}}/gen_first.tli"
+exit 0
+stderr empty
+step prebuilt-gen-first-use-gen-first
+run compile "{{dir}}/use/gen_first.tl" --extra-tli "{{dir}}/gen_first.tli" --target {{host-target}} -o "{{dir}}/gen_first.s"
+exit 0
+stderr empty
+step prebuilt-gen-first-use-other-first
+run compile "{{dir}}/use/other_first.tl" --extra-tli "{{dir}}/gen_first.tli" --target {{host-target}} -o "{{dir}}/other_first.s"
+exit 0
+stderr empty
+step prebuilt-gen-first-missing-reject
+run compile "{{dir}}/use/missing.tl" --extra-tli "{{dir}}/gen_first.tli" --target {{host-target}} -o "{{dir}}/missing.s"
+exit 1
+stderr contains E0201
+stderr contains unbound name lone.E.A
+step emit-other-first
+run compile "{{dir}}/lib/other_first.tl" --emit-tli --target {{host-target}} -o "{{dir}}/other_first.tli"
+exit 0
+stderr empty
+step prebuilt-other-first-use-gen-first
+run compile "{{dir}}/use/gen_first.tl" --extra-tli "{{dir}}/other_first.tli" --target {{host-target}} -o "{{dir}}/gen_first.s"
+exit 0
+stderr empty
+step prebuilt-other-first-use-other-first
+run compile "{{dir}}/use/other_first.tl" --extra-tli "{{dir}}/other_first.tli" --target {{host-target}} -o "{{dir}}/other_first.s"
+exit 0
+stderr empty
+step prebuilt-other-first-missing-reject
+run compile "{{dir}}/use/missing.tl" --extra-tli "{{dir}}/other_first.tli" --target {{host-target}} -o "{{dir}}/missing.s"
+exit 1
+stderr contains E0201
+stderr contains unbound name lone.E.A
+step source-gen-first
+sh cp "{{dir}}/lib/gen.tl" "{{dir}}/lib/other.tl" "{{dir}}/lib/lone.tl" "{{dir}}/use/"
+run run "{{dir}}/use/gen_first.tl"
+exit 42
+step source-other-first
+run run "{{dir}}/use/other_first.tl"
+exit 42
+step source-missing-reject
+run compile "{{dir}}/use/missing.tl" --target {{host-target}} -o "{{dir}}/missing.s"
+exit 1
+stderr contains E0201
+stderr contains unbound name lone.E.A
+
+case qualified-enum-wrong-qualifier
+file other.tl
+(defenum E
+  (A i64))
+end-file
+file lone.tl
+;; Declares no enum; `other` declares the `E` a guess would find.
+(define (one) : i64
+  1)
+end-file
+file unimported.tl
+(define (get) : i64
+  (match (other.E.A 42)
+    [(A n) n]))
+end-file
+file matcher.tl
+(import other)
+(import stdlib.comptime)
+
+(defenum E
+  (A i64))
+
+(define (value) : E
+  (A 42))
+
+(defmacro (wrong [scrutinee : Expr]) : Expr
+  `(match ,scrutinee
+    [(other.E.A n) n]))
+end-file
+file unimported_reject.tl
+(import other)
+(import unimported)
+
+(define (main) : i64
+  (unimported.get))
+end-file
+file pattern_missing_reject.tl
+(import other)
+(import lone)
+
+(define (main) : i64
+  (match (other.E.A 42)
+    [(lone.E.A n) n]))
+end-file
+file wrong_pattern_enum_reject.tl
+(import other)
+
+(define (main) : i64
+  (match (other.E.A 42)
+    [(other.Missing.A n) n]))
+end-file
+file macro_pattern_reject.tl
+(import matcher)
+
+(define (main) : i64
+  (matcher.wrong (matcher.value)))
+end-file
+step unimported
+run check "{{dir}}/unimported_reject.tl"
+exit 1
+stderr contains unknown qualified name other.E.A
+step pattern-missing
+run check "{{dir}}/pattern_missing_reject.tl"
+exit 1
+stderr contains unknown variant lone.E.A
+step wrong-pattern-enum
+run check "{{dir}}/wrong_pattern_enum_reject.tl"
+exit 1
+stderr contains unknown variant other.Missing.A
+step macro-pattern
+run check "{{dir}}/macro_pattern_reject.tl"
+exit 1
+stderr contains variant E.A belongs to enum other/E, not matcher/E
