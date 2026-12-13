@@ -1,0 +1,5 @@
+# Narrow integer to float casts of a value whose register holds garbage above its width (#11717).
+# tests/codegen/asm-shape.d/c326-narrow-int-to-float.cases also runs the source at -Os.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+narrow_int_to_float_casts|all|0,1,2|tests/integration/narrow_int_to_float_casts.tl|42|-|-|-|-

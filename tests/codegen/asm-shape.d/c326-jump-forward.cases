@@ -1,0 +1,13 @@
+# Jump forwarding keeps a jump-only block whose phi takes a forwarded local
+# address: the edge recomputes the address (#11695). Both targets have to build,
+# and the conditional jump has to land on the block that holds the `leaq`.
+
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+
+case jump-forward-forwarded-address
+source tests/integration/jump_forward_forwarded_address.tl
+target linux-x86_64 windows-x86_64
+opt 2 s
+in fn _tl_jump_forward_forwarded_address_pick
+metric jumps-into-jump-only-blocks = 0
+count = 1 ^[[:space:]]+leaq [-0-9]+\(%rsp\), %rax$
