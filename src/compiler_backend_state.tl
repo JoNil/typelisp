@@ -3020,8 +3020,13 @@
   22)
 (define compiler-backend-scratch-i64-loop-block-count : i64
   23)
-(define compiler-backend-scratch-i64-count : i64
+
+;; One more than the bytes reserved at %rsp for outgoing stack arguments, or 0
+;; when no frame was planned (an emitter called on its own).
+(define compiler-backend-scratch-i64-outgoing-reserve : i64
   24)
+(define compiler-backend-scratch-i64-count : i64
+  25)
 (define compiler-backend-scratch-bool-emergency-pending : i64
   0)
 (define compiler-backend-scratch-bool-emergency-used : i64

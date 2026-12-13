@@ -1,0 +1,8 @@
+# Stack arguments of closure, variadic C and indirect C calls stay inside the area the
+# caller reserves for them (#11719, #11731).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+closure_stack_space_pair_args|all|0,1,2|tests/integration/closure_stack_space/pair_args.tl|0|13\n490\n119\n196\n196\n|-|stdlib/io.tl|-
+closure_stack_space_mixed_args|all|0,1,2|tests/integration/closure_stack_space/mixed_args.tl|0|2272\n19\n19\n71\n74030\n15\n935153\n643383\n791366\n19\n71\n15\n|-|stdlib/io.tl stdlib/string.tl|-
+closure_stack_space_recursion|all|0,1,2|tests/integration/closure_stack_space/recursion.tl|0|146\n186\n150\n350\n257\n154\n146\n186\n372\n85\n186\n410\n146\n186\n146\n186\n186\n410\n5\n|-|stdlib/io.tl|-
+c_abi_variadic_stack_args|all|0,1,2|tests/integration/c_abi_variadic_stack_args.tl|0|54403\n51\n58\n54\n7\n58\n74\n|-|benchmarks/c_abi_variadic_stack_args/baseline.c stdlib/io.tl|-
+c_abi_indirect_memory_stack_arg|all|0,1,2|tests/integration/c_abi_indirect_memory_stack_arg.tl|42|-|-|benchmarks/c_abi_indirect_memory_stack_arg/baseline.c|-

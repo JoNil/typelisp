@@ -6487,13 +6487,16 @@
 (define (compiler-backend-outgoing-stack-arg-slot
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
-  [stack-idx : i64]) : String
+  [stack-idx : i64]
+  [backend-state : be_state.CompilerBackendState]) : String
   (str_cat.str-cat
     (string.int->string
-      (be_facts.compiler-backend-outgoing-stack-arg-offset
+      (be_facts.compiler-backend-outgoing-stack-arg-store-offset
         target
         convention
-        stack-idx))
+        stack-idx
+        8
+        backend-state))
     "(%rsp)"))
 
 (define (compiler-backend-emit-group-stack-word-copy
@@ -6572,7 +6575,8 @@
                       (compiler-backend-outgoing-stack-arg-slot
                         target
                         convention
-                        stack-idx)
+                        stack-idx
+                        backend-state)
                       backend-state))]
                 [s1
                   (try
@@ -6583,7 +6587,8 @@
                       (compiler-backend-outgoing-stack-arg-slot
                         target
                         convention
-                        (+ stack-idx 1))
+                        (+ stack-idx 1)
+                        backend-state)
                       backend-state))]
                 (Ok (str_cat.str-cat s0 s1)))]
             [(No) (backend-err "backend: const-pack missing word 1")])]
@@ -6619,14 +6624,16 @@
                   (compiler-backend-outgoing-stack-arg-slot
                     target
                     convention
-                    stack-idx))
+                    stack-idx
+                    backend-state))
                 (compiler-backend-emit-group-stack-word-copy
                   word1
                   scratch
                   (compiler-backend-outgoing-stack-arg-slot
                     target
                     convention
-                    (+ stack-idx 1))))))])]
+                    (+ stack-idx 1)
+                    backend-state)))))])]
     [_
       (backend-err
         "backend: register-group stack argument requires var operand")]))
@@ -6712,7 +6719,8 @@
               (compiler-backend-outgoing-stack-arg-slot
                 target
                 convention
-                stack-idx)
+                stack-idx
+                backend-state)
               backend-state)]
           [(No)
             (let
@@ -6731,7 +6739,8 @@
                   (compiler-backend-outgoing-stack-arg-slot
                     target
                     convention
-                    stack-idx))))]))]
+                    stack-idx
+                    backend-state))))]))]
     [_
       (backend-err "backend: register-group call argument requires var operand")]))
 
@@ -19121,10 +19130,12 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [dst-offset : i64
-      (be_facts.compiler-backend-outgoing-stack-arg-offset
+      (be_facts.compiler-backend-outgoing-stack-arg-store-offset
         target
         convention
-        stack-idx)]
+        stack-idx
+        size
+        backend-state)]
     [src-asm
       (try
         (be_operand.compiler-backend-emit-load-value

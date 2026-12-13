@@ -2210,6 +2210,35 @@
   [stack-idx : i64]) : i64
   (+ (compiler-backend-outgoing-shadow-space target convention) (* stack-idx 8)))
 
+;; Reserve `bytes` at %rsp for the stack arguments emitted from here on.
+(define (compiler-backend-outgoing-reserve-set!
+  [backend-state : be_state.CompilerBackendState]
+  [bytes : i64]) : unit
+  (be_state.compiler-backend-function-scratch-set-i64!
+    (be_state.compiler-backend-state-function-state backend-state)
+    be_state.compiler-backend-scratch-i64-outgoing-reserve
+    (+ bytes 1)))
+
+;; The offset to store `bytes` of an outgoing argument at. A store past the
+;; reserved area would overwrite the caller's own frame, so it fails the compile.
+(define (compiler-backend-outgoing-stack-arg-store-offset
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [stack-idx : i64]
+  [bytes : i64]
+  [backend-state : be_state.CompilerBackendState]) : i64
+  (let
+    [offset : i64
+      (compiler-backend-outgoing-stack-arg-offset target convention stack-idx)]
+    [reserve : i64
+      (be_state.compiler-backend-function-scratch-i64
+        (be_state.compiler-backend-state-function-state backend-state)
+        be_state.compiler-backend-scratch-i64-outgoing-reserve)]
+    (when
+      (and (> reserve 0) (>= (+ offset bytes) reserve))
+      (io.panic "backend: stack argument outside the reserved outgoing area"))
+    offset))
+
 ;; Byte offset from %rbp where the `stack-idx`-th INCOMING stack argument lives.
 ;; Internal functions reserve no shadow space on either target, so the first
 ;; stack arg sits at 16(%rbp) (saved %rbp + return address).
@@ -3784,20 +3813,28 @@
 (define (compiler-backend-call-instr-outgoing-shadow-space
   [target : be_state.CompilerBackendTarget]
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]
+  [stack-space : i64]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (if (= (compiler-backend-outgoing-shadow-space target (Platform)) 0)
     0
     (match instr
       [(or (Call _ name _ _) (TailCall name _ _))
-        ;; An emitted abort call reserves its home area through the plain-abort
-        ;; flag, so a trap block the emitter drops does not cost a frame.
-        (if (compiler-backend-runtime-abort-call? program-index name)
-          0
-          (compiler-backend-direct-call-outgoing-shadow-space
-            target
-            (compiler_regalloc.compiler-reg-direct-call-convention name)
-            program-index
-            name))]
+        (cond
+          ;; Stack arguments are stored above the home area, even for a callee
+          ;; that never uses it.
+          [(> stack-space 0)
+            (compiler-backend-outgoing-shadow-space
+              target
+              (compiler_regalloc.compiler-reg-direct-call-convention name))]
+          ;; An emitted abort call reserves its home area through the plain-abort
+          ;; flag, so a trap block the emitter drops does not cost a frame.
+          [(compiler-backend-runtime-abort-call? program-index name) 0]
+          [else
+            (compiler-backend-direct-call-outgoing-shadow-space
+              target
+              (compiler_regalloc.compiler-reg-direct-call-convention name)
+              program-index
+              name)])]
       [(or (CallIndirect _) (TailCallIndirect _ _ _) (SpmdCall _)
            (BoundsCheck _ _ _))
         0]
