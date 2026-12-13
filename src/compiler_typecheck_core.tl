@@ -20786,7 +20786,9 @@
                 (csym.compiler-symbol-kind-defstruct))
               (=
                 (csym.compiler-symbol-handle-kind handle)
-                (csym.compiler-symbol-kind-enum-variant)))))))))
+                (csym.compiler-symbol-kind-enum-variant))))))
+      ;; A field of a value named like the import or enum (SPEC 4.4.3).
+      (not (tc-dotted-place-name-id? ctx env raw-name)))))
 
 ;; A bare variant name of an imported module's enum, which legacy typing
 ;; resolves to its constructor function in the whole program although it names
@@ -24308,7 +24310,7 @@
                     (if (tc-default-builtin-unshadowed-id? env name-id)
                       true
                       (match (tc-active-region env)
-                        [(Some _) (tc-constructor-name-id? ctx name-id)]
+                        [(Some _) constructor?]
                         [(No) false]))
                     false)))]
             [spawn? : bool
