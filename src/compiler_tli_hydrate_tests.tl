@@ -1069,9 +1069,8 @@
     [print-macros : i64 0]
     (for [index (iterator.range 0 (array-length row.types))]
       (let
-        [ty : hydrate.TliHydratedType
-          (hydrate.tli-hydrate-type-decl (& (array-ref row.types index)))]
-        (when (and (> ty.size 0) (> ty.align 0)) (+= layouts 1))))
+        [ty (& (array-ref row.types index))]
+        (when (and (> ty.layout-size 0) (> ty.layout-align 0)) (+= layouts 1))))
     (for [index (iterator.range 0 (array-length row.functions))]
       (let
         [fn : hydrate.TliHydratedFunction

@@ -1250,7 +1250,7 @@
       (unsafe
         (deref state).arena-call-types)]
     [calls : (__tl_dyn-array indices.Vec) (__tl_make-array indices.Vec buckets)]
-    (for [slot (iterator.range 0 (i64_map.capacity (& recorded)))]
+    (for [slot (iterator.range 0 (i64_map.iter-end (& recorded)))]
       (match (i64_map.entry-at (& recorded) slot)
         [(EntrySome signature node)
           (let

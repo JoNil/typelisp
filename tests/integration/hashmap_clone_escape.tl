@@ -9,10 +9,10 @@
 ;; The occupied slot indexes of `map`, in slot order, folded into one number.
 (define (slot-order-hash [map : (& map imap.Map)]) : i64
   (let
-    [capacity : i64 (imap.capacity map)]
+    [end : i64 (imap.iter-end map)]
     [index : i64 (imap.next-occupied map 0)]
     [hash : i64 7]
-    (while (< index capacity)
+    (while (< index end)
       (set! hash (+ (* hash 31) index))
       (set! index (imap.next-occupied map (+ index 1))))
     hash))

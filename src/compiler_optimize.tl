@@ -793,54 +793,6 @@
 
 (cfg
   (any compile-profile test)
-  (define (compiler-opt-load-cse-profile-note-max
-    [metrics : profile_state.CompilerProfileMetrics]
-    [metric : i64]
-    [value : i64]) : unit
-    (if (> value (array-ref metrics.values metric))
-      (profile_state.compiler-profile-metrics-set! metrics metric value)
-      unit)))
-
-(cfg
-  (any compile-profile test)
-  (define (compiler-opt-load-cse-profile-note-table-size
-    [metrics : profile_state.CompilerProfileMetrics]
-    [size : i64]) : unit
-    (compiler-opt-load-cse-profile-note-max
-      metrics
-      compiler-opt-load-cse-profile-max-table-size-metric
-      size)))
-
-(cfg
-  (any compile-profile test)
-  (define (compiler-opt-load-cse-profile-note-kinds-size
-    [metrics : profile_state.CompilerProfileMetrics]
-    [size : i64]) : unit
-    (compiler-opt-load-cse-profile-note-max
-      metrics
-      compiler-opt-load-cse-profile-max-kinds-size-metric
-      size)))
-
-(cfg
-  (any compile-profile test)
-  (define (compiler-opt-load-cse-profile-note-table-cap-hit
-    [metrics : profile_state.CompilerProfileMetrics]) : unit
-    (profile_state.compiler-profile-metrics-add!
-      metrics
-      compiler-opt-load-cse-profile-table-cap-hits-metric
-      1)))
-
-(cfg
-  (any compile-profile test)
-  (define (compiler-opt-load-cse-profile-note-kinds-cap-hit
-    [metrics : profile_state.CompilerProfileMetrics]) : unit
-    (profile_state.compiler-profile-metrics-add!
-      metrics
-      compiler-opt-load-cse-profile-kinds-cap-hits-metric
-      1)))
-
-(cfg
-  (any compile-profile test)
   (define (compiler-opt-load-cse-profile-note-field-key-drop
     [metrics : profile_state.CompilerProfileMetrics]) : unit
     (profile_state.compiler-profile-metrics-add!
@@ -870,22 +822,26 @@
         (profile_state.compiler-profile-state-metrics right)]
       (compiler-opt-load-cse-profile-reset left)
       (compiler-opt-load-cse-profile-reset right)
-      (compiler-opt-load-cse-profile-note-table-size
-        (compiler-opt-global-shared-view left-metrics)
-        4)
-      (compiler-opt-load-cse-profile-note-table-size
-        (compiler-opt-global-shared-view right-metrics)
+      (profile_state.compiler-profile-state-metric-set!
+        right
+        compiler-opt-load-cse-profile-max-table-size-metric
         19)
-      (compiler-opt-load-cse-profile-note-table-size
-        (compiler-opt-global-shared-view left-metrics)
+      (profile_state.compiler-profile-state-metric-set!
+        left
+        compiler-opt-load-cse-profile-max-table-size-metric
         7)
-      (compiler-opt-load-cse-profile-note-kinds-size
-        (compiler-opt-global-shared-view left-metrics)
+      (profile_state.compiler-profile-state-metric-set!
+        left
+        compiler-opt-load-cse-profile-max-kinds-size-metric
         6)
-      (compiler-opt-load-cse-profile-note-table-cap-hit
-        (compiler-opt-global-shared-view left-metrics))
-      (compiler-opt-load-cse-profile-note-kinds-cap-hit
-        (compiler-opt-global-shared-view left-metrics))
+      (profile_state.compiler-profile-state-metric-set!
+        left
+        compiler-opt-load-cse-profile-table-cap-hits-metric
+        1)
+      (profile_state.compiler-profile-state-metric-set!
+        left
+        compiler-opt-load-cse-profile-kinds-cap-hits-metric
+        1)
       (compiler-opt-load-cse-profile-note-field-key-drop left-metrics)
       (compiler-opt-load-cse-profile-reset right)
       (compiler-opt-load-cse-profile-note-field-key-drop right-metrics)
@@ -3675,7 +3631,7 @@
       (for [index (iterator.range 0 (array-length values))]
         (opt-update-value-use! (& (array-ref values index)) ,update ,@contexts))]))
 
-;; A borrowed specialization of compiler-ir-instr-visit-uses for liveness.
+;; A specialization of `ir.compiler-ir-instr-uses-into!` for liveness.
 ;; Short scalar shapes dispatch first. Calls read their arguments and any
 ;; indirect callee, C ABI calls also read the result buffer, and SPMD calls
 ;; read the active mask. Phi and Pack read the visible sequence in order.
@@ -14652,26 +14608,17 @@
                 false
                 check-dead-phis?)]))])))
 
-(define (opt-verify-final-function-with-globals
-  [type-segment-bases : i64]
-  [func : (& func ir.CompilerIrFunction)]
-  [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
-  (opt-verify-final-function-with-globals-mode
-    type-segment-bases
-    func
-    globals
-    true))
-
 (define (opt-verify-final-function-with-bases
   [type-segment-bases : i64]
   [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (let
     [empty-globals : return_storage.GlobalCells
       (return_storage.global-cells-none)]
-    (opt-verify-final-function-with-globals
+    (opt-verify-final-function-with-globals-mode
       type-segment-bases
       func
-      (& empty-globals))))
+      (& empty-globals)
+      true)))
 
 (define (opt-verify-final-function-allowing-dead-phis
   [type-segment-bases : i64]
@@ -16542,7 +16489,7 @@
   (match facts
     [(Facts counts _ _)
       (let
-        [capacity : i64 (opt_i64_i64_map.capacity counts)]
+        [capacity : i64 (opt_i64_i64_map.iter-end counts)]
         [i : i64 (opt_i64_i64_map.next-occupied counts 0)]
         (while (< i capacity)
           (match (opt_i64_i64_map.entry-at counts i)
@@ -59992,23 +59939,14 @@
     (opt_i64_i64_map.with-capacity 1)
     (opt_i64_i64_map.with-capacity 1)))
 
-;; --- bce_version test entries (moved from compiler_optimize.tl) ------------
-(define (opt-count-bounds-instr-seq-from
-  [slots : (& slots (__tl_dyn-array ir.CompilerIrInstr))]
-  [count : i64]
-  [acc : i64]) : i64
-  (for [index (iterator.range 0 count)]
-    (set!
-      acc
-      (+
-        acc
-        (match (owned_view.compiler-owned-element-view slots index)
-          [(BoundsCheck _ _ _) 1]
-          [_ 0]))))
-  acc)
-
 (define (opt-count-bounds-instr-seq [instrs : (& ir.CompilerIrInstrSeq)]) : i64
-  (opt-count-bounds-instr-seq-from instrs.slots instrs.len 0))
+  (let
+    [count : i64 0]
+    (for [index (iterator.range 0 instrs.len)]
+      (match (owned_view.compiler-owned-element-view instrs.slots index)
+        [(BoundsCheck _ _ _) (+= count 1)]
+        [_ unit]))
+    count))
 
 (define (opt-count-bounds-blocks
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : i64
@@ -79468,7 +79406,7 @@
       (opt-bce-mb-body-defs-used-linear (& defs.vars) uses acc)]
     [else
       (let
-        [capacity : i64 (opt_i64_i64_map.capacity uses)]
+        [capacity : i64 (opt_i64_i64_map.iter-end uses)]
         [hits : (__tl_dyn-array i64)
           (__tl_make-array i64 (opt_i64_i64_map.len uses))]
         [k : i64 0]
@@ -122265,7 +122203,7 @@
     (let
       [out (opt-program-rows-map index rows false capacity)]
       [at (opt_i64_i64_map.next-occupied (& opt-effect-links) 0)]
-      (while (< at (opt_i64_i64_map.capacity (& opt-effect-links)))
+      (while (< at (opt_i64_i64_map.iter-end (& opt-effect-links)))
         (match (opt_i64_i64_map.entry-at (& opt-effect-links) at)
           [(EntrySome name link)
             (let
@@ -123291,7 +123229,7 @@
 ;; `(& global)` was taken -- lowered to `CompilerIrValue.GlobalAddr name`. Disqualifying a
 ;; global on EITHER signal leaves only provably-never-written globals, whose value
 ;; equals the initializer at every use. The disqualify walk reaches operands
-;; through `ir.compiler-ir-instr-uses-into!` (compiler-ir-instr-visit-uses, which has no wildcard arm), so adding
+;; through `ir.compiler-ir-instr-uses-into!`, which has no wildcard arm, so adding
 ;; a new IR instruction fails to compile until its operands are classified
 ;; there -- a new operand position can never silently escape the address-taken
 ;; check.
@@ -123522,7 +123460,7 @@
             (&mut (ir.compiler-ir-id-list-new))
             (opt_i64_i64_map.with-capacity 8)
             instr)]
-        [capacity : i64 (opt_i64_i64_map.capacity (& gep-vars))]
+        [capacity : i64 (opt_i64_i64_map.iter-end (& gep-vars))]
         [i : i64 (opt_i64_i64_map.next-occupied (& gep-vars) 0)]
         (while (< i capacity)
           (match (opt_i64_i64_map.entry-at (& gep-vars) i)
@@ -132499,7 +132437,7 @@
   [dst : (&mut opt_i64_i64_map.Map)]
   [src : (& opt_i64_i64_map.Map)]) : unit
   (let
-    [capacity : i64 (opt_i64_i64_map.capacity src)]
+    [capacity : i64 (opt_i64_i64_map.iter-end src)]
     [i : i64 (opt_i64_i64_map.next-occupied src 0)]
     (while (< i capacity)
       (match (opt_i64_i64_map.entry-at src i)
@@ -134953,7 +134891,7 @@
   [map : (& map opt_i64_i64_map.Map)]
   [var : i64]) : unit
   (let
-    [end : i64 (opt_i64_i64_map.capacity map)]
+    [end : i64 (opt_i64_i64_map.iter-end map)]
     [i : i64 (opt_i64_i64_map.next-occupied map 0)]
     (while (< i end)
       (match (opt_i64_i64_map.entry-at map i)
@@ -136677,7 +136615,7 @@
       (let
         [at : i64
           (opt_i64_i64_map.next-occupied (& (deref state).bases.heads) from)]
-        (if (< at (opt_i64_i64_map.capacity (& (deref state).bases.heads)))
+        (if (< at (opt_i64_i64_map.iter-end (& (deref state).bases.heads)))
           at
           -1))]))
 

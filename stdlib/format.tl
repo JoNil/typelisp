@@ -2109,6 +2109,7 @@
     [slot : comptime.Expr T]
     [key-type : comptime.Expr T]
     [value-type : comptime.Expr T]
+    [has-slot-state : bool false]
     [ready : bool true]
     [index : i64 0]
     [field : i64 0]
@@ -2125,13 +2126,14 @@
       (if map?
         (struct-field-count slot)
         (enum-variant-count slot)))
-    ;; A map slot has `key`/`value` fields; a set slot's `Occupied` payload is
-    ;; its key.
+    ;; A map slot has `key`/`value` fields (and `state` except for sentinel-key
+    ;; scalar maps); a set slot's `Occupied` payload is its key.
     (while (< field fields)
       (if map?
         (match (struct-field-name slot field)
           ["key" (set! key-type (struct-field-type slot field))]
           ["value" (set! value-type (struct-field-type slot field))]
+          ["state" (set! has-slot-state true)]
           [_ unit])
         (if (string.eq (enum-variant-name slot field) "Occupied")
           (set! key-type (enum-variant-payload-type slot field 0))
@@ -2231,6 +2233,26 @@
             (array-ref
               (__tl-project-field-name __tl_debug_unordered_collection "slots")
               __tl_debug_unordered_scan))]
+        [key-expr : comptime.Expr
+          (if (if map?
+            (not has-slot-state)
+            false)
+            `(let
+              [__tl_debug_unordered_cap : i64
+                (-
+                  (array-length
+                    (__tl-project-field-name
+                      __tl_debug_unordered_collection
+                      "slots"))
+                  2)]
+              [__tl_debug_unordered_key : i64
+                (if (< __tl_debug_unordered_scan __tl_debug_unordered_cap)
+                  (__tl-project-field-name __tl_debug_unordered_slot "key")
+                  (if (= __tl_debug_unordered_scan __tl_debug_unordered_cap)
+                    0
+                    (- -9223372036854775807 1)))]
+              __tl_debug_unordered_key)
+            `(__tl-project-field-name __tl_debug_unordered_slot "key"))]
         [render : comptime.Expr
           (if map?
             `(let
@@ -2242,7 +2264,7 @@
                 (stdlib.format.format-materialize-at!
                   stdlib.format.debug-unordered-fragment!
                   ,(comptime.type-expr key-type)
-                  (__tl-project-field-name __tl_debug_unordered_slot "key")
+                  ,key-expr
                   __tl_debug_unordered_child
                   __tl_debug_unordered_status))
               (set!

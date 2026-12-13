@@ -553,34 +553,6 @@
         2000)]
     [_ (- 0 1)]))
 
-(define (compiler-ir-smoke-record-value!
-  [seen : (&mut (__tl_dyn-array i64))]
-  [value : compiler_ir_types.CompilerIrValue]) : unit
-  (let
-    [count : i64 (array-ref seen 0)]
-    (set! (array-ref seen (+ count 1)) (compiler-ir-smoke-value-code value))
-    (set! (array-ref seen 0) (+ count 1))))
-
-(define (compiler-ir-smoke-spmd-class-code
-  [class : compiler_ir_types.CompilerIrSpmdValueClass]) : i64
-  (match class
-    [(Uniform) 10000]
-    [(Varying) 20000]
-    [(Mask) 30000]))
-
-(define (compiler-ir-smoke-record-spmd-value!
-  [seen : (&mut (__tl_dyn-array i64))]
-  [class : compiler_ir_types.CompilerIrSpmdValueClass]
-  [value : compiler_ir_types.CompilerIrValue]) : unit
-  (let
-    [count : i64 (array-ref seen 0)]
-    (set!
-      (array-ref seen (+ count 1))
-      (+
-        (compiler-ir-smoke-spmd-class-code class)
-        (compiler-ir-smoke-value-code value)))
-    (set! (array-ref seen 0) (+ count 1))))
-
 (define (compiler-ir-smoke-many-values) : (__tl_dyn-array
     compiler_ir_types.CompilerIrValue)
   (__tl_make-array
@@ -589,7 +561,7 @@
     (compiler_ir_types.CompilerIrValue.Var 4)
     (compiler_ir_types.CompilerIrValue.Bool true)))
 
-(define (compiler-ir-smoke-call-arg-map-visit-ok?) : bool
+(define (compiler-ir-smoke-call-arg-map-ok?) : bool
   (let
     [nil-mapped : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-map
@@ -606,16 +578,12 @@
         (compiler_ir_types.compiler-ir-call-args-two (I64 7) (Var 2))
         compiler-ir-smoke-map-value
         10)]
-    [many : compiler_ir_types.CompilerIrCallArgs
-      (Array (compiler-ir-smoke-many-values))]
     [many-mapped : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-map
         (compiler_ir_types.CompilerIrCallArgs.Array
           (compiler-ir-smoke-many-values))
         compiler-ir-smoke-map-value
         10)]
-    [sret : compiler_ir_types.CompilerIrCallArgs
-      (Sret (compiler-ir-smoke-many-values) 2)]
     [sret-mapped : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-map
         (compiler_ir_types.CompilerIrCallArgs.Sret
@@ -623,29 +591,6 @@
           2)
         compiler-ir-smoke-map-value
         10)]
-    [seen : (__tl_dyn-array i64) (__tl_make-array i64 12)]
-    [_visited : unit
-      (begin
-        (compiler_ir_types.compiler-ir-call-args-visit
-          (compiler_ir_types.CompilerIrCallArgs.Nil)
-          compiler-ir-smoke-record-value!
-          (&mut seen))
-        (compiler_ir_types.compiler-ir-call-args-visit
-          (compiler_ir_types.CompilerIrCallArgs.One (Var 1))
-          compiler-ir-smoke-record-value!
-          (&mut seen))
-        (compiler_ir_types.compiler-ir-call-args-visit
-          (compiler_ir_types.compiler-ir-call-args-two (Var 2) (I64 7))
-          compiler-ir-smoke-record-value!
-          (&mut seen))
-        (compiler_ir_types.compiler-ir-call-args-visit
-          many
-          compiler-ir-smoke-record-value!
-          (&mut seen))
-        (compiler_ir_types.compiler-ir-call-args-visit
-          sret
-          compiler-ir-smoke-record-value!
-          (&mut seen)))]
     (and
       (match nil-mapped
         [(Nil) true]
@@ -680,21 +625,9 @@
             (= (compiler-ir-smoke-value-code (array-ref values 1)) 1009)
             (= (compiler-ir-smoke-value-code (array-ref values 2)) 14)
             (= (compiler-ir-smoke-value-code (array-ref values 3)) 2001))]
-        [_ false])
-      (= (array-ref seen 0) 11)
-      (= (array-ref seen 1) 1)
-      (= (array-ref seen 2) 2)
-      (= (array-ref seen 3) 1007)
-      (= (array-ref seen 4) 3)
-      (= (array-ref seen 5) 1009)
-      (= (array-ref seen 6) 4)
-      (= (array-ref seen 7) 2001)
-      (= (array-ref seen 8) 3)
-      (= (array-ref seen 9) 1009)
-      (= (array-ref seen 10) 4)
-      (= (array-ref seen 11) 2001))))
+        [_ false]))))
 
-(define (compiler-ir-smoke-value-seq-map-visit-ok?) : bool
+(define (compiler-ir-smoke-value-seq-map-ok?) : bool
   (let
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrValue)
       (__tl_make-array compiler_ir_types.CompilerIrValue 4)]
@@ -711,25 +644,16 @@
         (compiler_ir_types.clone-compiler-ir-value-seq (& values))
         compiler-ir-smoke-map-value
         10)]
-    [seen : (__tl_dyn-array i64) (__tl_make-array i64 3)]
-    [_visited : unit
-      (compiler_ir_types.compiler-ir-value-seq-visit
-        values
-        compiler-ir-smoke-record-value!
-        (&mut seen))]
     (and
       (= mapped.len 2)
       (= (array-length mapped.slots) 2)
       (= (compiler-ir-smoke-value-code (array-ref mapped.slots 0)) 15)
-      (= (compiler-ir-smoke-value-code (array-ref mapped.slots 1)) 1011)
-      (= (array-ref seen 0) 2)
-      (= (array-ref seen 1) 5)
-      (= (array-ref seen 2) 1011))))
+      (= (compiler-ir-smoke-value-code (array-ref mapped.slots 1)) 1011))))
 
-(define (compiler-ir-smoke-spmd-map-visit-ok?) : bool
+(define (compiler-ir-smoke-spmd-map-ok?) : bool
   (let
     ;; Six physical slots and four logical arguments make an accidental
-    ;; capacity walk observable through both result size and visit count.
+    ;; capacity walk observable through the result size.
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrSpmdCallArg)
       (__tl_make-array compiler_ir_types.CompilerIrSpmdCallArg 6)]
     [_slots-init : unit
@@ -759,12 +683,6 @@
         (compiler_ir_types.clone-compiler-ir-spmd-call-arg-seq (& args))
         compiler-ir-smoke-spmd-map-value
         10)]
-    [seen : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    [_visited : unit
-      (compiler_ir_types.compiler-ir-spmd-call-args-visit
-        args
-        compiler-ir-smoke-record-spmd-value!
-        (&mut seen))]
     (and
       (= mapped.len 4)
       (= (array-length mapped.slots) 4)
@@ -779,12 +697,7 @@
         [_ false])
       (match (& (array-ref mapped.slots 3))
         [(Arg (Mask) (I64 literal) (String)) (= literal 7)]
-        [_ false])
-      (= (array-ref seen 0) 4)
-      (= (array-ref seen 1) 10001)
-      (= (array-ref seen 2) 20002)
-      (= (array-ref seen 3) 30003)
-      (= (array-ref seen 4) 31007))))
+        [_ false]))))
 
 (define (compiler-ir-smoke-spmd-call-args) : compiler_ir_types.CompilerIrSpmdCallArgSeq
   (let
@@ -2880,9 +2793,7 @@
 ;; in constructor order, the def is 1 and labels count from 70. The expected
 ;; summary pins each variant's uses (role letter and var), def, successor
 ;; labels and whether it states a destination type; the remaining checks hold
-;; the macros consistent with each other.
-(define compiler-ir-smoke-operand-visits : i64
-  0)
+;; the rewrite macros consistent with the collected uses.
 (define compiler-ir-smoke-operand-labels : String
   "")
 
@@ -2925,57 +2836,27 @@
     [(PhiInput) "P"]
     [(Condition) "D"]))
 
-(define (compiler-ir-smoke-use-text
-  [delta : i64]
-  [role : compiler_ir_types.CompilerIrOperandRole]
-  [acc : String]
-  [value : compiler_ir_types.CompilerIrValue]) : String
-  (str_cat.str-cat
-    acc
-    " "
-    (compiler-ir-smoke-role-letter role)
-    (match value
-      [(Var id) (string.int->string (+ id delta))]
-      [_ "?"])))
-
 (define (compiler-ir-smoke-uses-text
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]
   [delta : i64]) : String
   (let
-    [instr : compiler_ir_types.CompilerIrInstr
-      (compiler_ir_types.clone-compiler-ir-instr instr)]
-    [empty : String ""]
-    (compiler_ir_types.compiler-ir-instr-fold-uses
-      instr
-      empty
-      compiler-ir-smoke-use-text
-      delta)))
-
-(define (compiler-ir-smoke-count-use
-  [_role : compiler_ir_types.CompilerIrOperandRole]
-  [_value : compiler_ir_types.CompilerIrValue]) : unit
-  (+= compiler-ir-smoke-operand-visits 1))
-
-(define (compiler-ir-smoke-count-fold
-  [_role : compiler_ir_types.CompilerIrOperandRole]
-  [acc : i64]
-  [_value : compiler_ir_types.CompilerIrValue]) : i64
-  (+ acc 1))
-
-(define (compiler-ir-smoke-visits-match-fold?
-  [instr : compiler_ir_types.CompilerIrInstr]) : bool
-  (let
-    [zero : i64 0]
-    (set! compiler-ir-smoke-operand-visits 0)
-    (compiler_ir_types.compiler-ir-instr-visit-uses
-      (compiler_ir_types.clone-compiler-ir-instr (& instr))
-      compiler-ir-smoke-count-use)
-    (=
-      compiler-ir-smoke-operand-visits
-      (compiler_ir_types.compiler-ir-instr-fold-uses
-        instr
-        zero
-        compiler-ir-smoke-count-fold))))
+    [uses : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    [text : String ""]
+    (compiler_ir_types.compiler-ir-instr-uses-into! instr (&mut uses))
+    (for [index (iterator.range 0 uses.len)]
+      (let
+        [use : compiler_ir_types.CompilerIrUse (array-ref uses.slots index)]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            " "
+            (compiler-ir-smoke-role-letter use.role)
+            (match use.kind
+              [(VarUse) (string.int->string (+ use.id delta))]
+              [_ "?"])))))
+    text))
 
 (define (compiler-ir-smoke-shift-use
   [delta : i64]
@@ -3037,9 +2918,12 @@
         [(SpmdCall _) true]
         [_ false])]
     [mapped : compiler_ir_types.CompilerIrInstr
-      (compiler_ir_types.compiler-ir-instr-map-uses
+      (compiler_ir_types.compiler-ir-instr-map
         (compiler_ir_types.clone-compiler-ir-instr (& instr))
         compiler-ir-smoke-shift-use
+        _
+        _
+        _
         100)]
     [renamed : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.compiler-ir-instr-map
@@ -3055,10 +2939,6 @@
               (compiler_ir_types.clone-compiler-ir-instr (& instr)))
             expected))
         1]
-      [(not
-          (compiler-ir-smoke-visits-match-fold?
-            (compiler_ir_types.clone-compiler-ir-instr (& instr))))
-        2]
       [(not
           (string.eq
             (compiler-ir-smoke-uses-text mapped 0)
@@ -4040,24 +3920,28 @@
             (= grown-instr-count 6)
             (= grown-instr-entries.len 6)
             (= (array-length grown-instr-entries.slots) 8))])
-      (match (compiler_ir_types.compiler-source-spans-entry-list-lookup
-        (& entries)
+      (match (compiler_ir_types.compiler-source-spans-entry-array-lookup-location
+        (& entries.slots)
+        (- entries.len 1)
         second)
-        [(Some found)
+        [(Some (fields [found span]))
           (and
             (= (ast.ast-source-span-start-line found) 4)
             (= (ast.ast-source-span-end-col found) 8))]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-entry-list-lookup
-        (& grown-entries)
+      (match (compiler_ir_types.compiler-source-spans-entry-array-lookup-location
+        (& grown-entries.slots)
+        (- grown-entries.len 1)
         grow)
-        [(Some found)
+        [(Some (fields [found span]))
           (and
             (= (ast.ast-source-span-start-line found) 7)
             (= (ast.ast-source-span-end-col found) 12))]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup (& shadowed) same)
-        [(Some found)
+      (match (compiler_ir_types.compiler-source-spans-lookup-location
+        (& shadowed)
+        same)
+        [(Some (fields [found span]))
           (and
             (= (ast.ast-source-span-start-line found) 7)
             (= (ast.ast-source-span-end-col found) 12))]
@@ -4069,15 +3953,17 @@
       (string.eq
         (compiler_ir_types.compiler-ir-symbol-id-text source-provenance)
         (compiler_ir_types.compiler-ir-symbol-id-text generated-provenance))
-      (match (compiler_ir_types.compiler-source-spans-lookup
+      (match (compiler_ir_types.compiler-source-spans-lookup-location
         (& same-spelling)
         source-provenance)
-        [(Some found) (= (ast.ast-source-span-start-line found) 1)]
+        [(Some (fields [found span]))
+          (= (ast.ast-source-span-start-line found) 1)]
         [(No) false])
-      (match (compiler_ir_types.compiler-source-spans-lookup
+      (match (compiler_ir_types.compiler-source-spans-lookup-location
         (& same-spelling)
         generated-provenance)
-        [(Some found) (= (ast.ast-source-span-start-line found) 4)]
+        [(Some (fields [found span]))
+          (= (ast.ast-source-span-start-line found) 4)]
         [(No) false])
       (match (compiler_ir_types.compiler-source-spans-lookup-instr
         (& instr-spans)
@@ -5133,38 +5019,6 @@
       (= short.first 11)
       (= short.second -1))))
 
-(define (compiler-ir-smoke-visit-use-into!
-  [out : (&mut out compiler_ir_types.CompilerIrUseList)]
-  [vars? : bool]
-  [role : compiler_ir_types.CompilerIrOperandRole]
-  [value : compiler_ir_types.CompilerIrValue]) : unit
-  (compiler_ir_types.compiler-ir-use-borrowed-push! out vars? role (& value)))
-
-(define (compiler-ir-smoke-use-list-eq?
-  [a : (& a compiler_ir_types.CompilerIrUseList)]
-  [b : (& b compiler_ir_types.CompilerIrUseList)]) : bool
-  (if (!= a.len b.len)
-    false
-    (let
-      [index : i64 0]
-      (while (< index a.len)
-        (let
-          [ua : compiler_ir_types.CompilerIrUse
-            (compiler_ir_types.compiler-ir-use-list-get
-              a
-              index
-              (compiler_ir_types.compiler-ir-use-fallback))]
-          [ub : compiler_ir_types.CompilerIrUse
-            (compiler_ir_types.compiler-ir-use-list-get
-              b
-              index
-              (compiler_ir_types.compiler-ir-use-fallback))]
-          (unless
-            (and (= ua.role ub.role) (= ua.kind ub.kind) (= ua.id ub.id))
-            (return false)))
-        (set! index (+ index 1)))
-      true)))
-
 (define (compiler-ir-smoke-make-phi [g-sym : i64]) : compiler_ir_types.CompilerIrInstr
   (compiler_ir_types.CompilerIrInstr.Phi
     9
@@ -5182,52 +5036,42 @@
               (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))))))
     (ast.AstType.I64)))
 
-;; Verify Phi operand roles from `compiler-ir-instr-uses-into!` and
-;; `compiler-ir-instr-symbol-uses-into!` match `compiler-ir-instr-visit-uses`.
-(define (compiler-ir-smoke-phi-role-parity-ok?) : bool
+;; Phi operands keep their PhiInput role in both use collections; the symbol
+;; collection drops the var and both drop the constant.
+(define (compiler-ir-smoke-phi-role-ok?) : bool
   (let
     [g-sym : i64 (compiler-ir-smoke-symbol-id "phi_global")]
     [phi : compiler_ir_types.CompilerIrInstr (compiler-ir-smoke-make-phi g-sym)]
-    [all-into : compiler_ir_types.CompilerIrUseList
+    [all : compiler_ir_types.CompilerIrUseList
       (compiler_ir_types.compiler-ir-use-list-new)]
-    [sym-into : compiler_ir_types.CompilerIrUseList
+    [symbols : compiler_ir_types.CompilerIrUseList
       (compiler_ir_types.compiler-ir-use-list-new)]
-    [all-visit : compiler_ir_types.CompilerIrUseList
-      (compiler_ir_types.compiler-ir-use-list-new)]
-    [sym-visit : compiler_ir_types.CompilerIrUseList
-      (compiler_ir_types.compiler-ir-use-list-new)]
-    (compiler_ir_types.compiler-ir-instr-uses-into! (& phi) (&mut all-into))
+    (compiler_ir_types.compiler-ir-instr-uses-into! (& phi) (&mut all))
     (compiler_ir_types.compiler-ir-instr-symbol-uses-into!
       (& phi)
-      (&mut sym-into))
-    (compiler_ir_types.compiler-ir-instr-visit-uses
-      (compiler-ir-smoke-make-phi g-sym)
-      compiler-ir-smoke-visit-use-into!
-      (&mut all-visit)
-      true)
-    (compiler_ir_types.compiler-ir-instr-visit-uses
-      (compiler-ir-smoke-make-phi g-sym)
-      compiler-ir-smoke-visit-use-into!
-      (&mut sym-visit)
-      false)
+      (&mut symbols))
     (and
-      (= all-into.len 2)
-      (= sym-into.len 1)
-      (=
-        (array-ref all-into.slots 0).role
-        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
-      (=
-        (array-ref all-into.slots 1).role
-        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
-      (=
-        (array-ref sym-into.slots 0).role
-        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
-      (compiler-ir-smoke-use-list-eq? (& all-into) (& all-visit))
-      (compiler-ir-smoke-use-list-eq? (& sym-into) (& sym-visit)))))
+      (= all.len 2)
+      (compiler-ir-smoke-phi-use-is? (& all) 0 (VarUse) 13)
+      (compiler-ir-smoke-phi-use-is? (& all) 1 (GlobalUse) g-sym)
+      (= symbols.len 1)
+      (compiler-ir-smoke-phi-use-is? (& symbols) 0 (GlobalUse) g-sym))))
+
+(define (compiler-ir-smoke-phi-use-is?
+  [uses : (& uses compiler_ir_types.CompilerIrUseList)]
+  [index : i64]
+  [kind : compiler_ir_types.CompilerIrUseKind]
+  [id : i64]) : bool
+  (let
+    [use : compiler_ir_types.CompilerIrUse (array-ref uses.slots index)]
+    (and
+      (= use.role (compiler_ir_types.CompilerIrOperandRole.PhiInput))
+      (= use.kind kind)
+      (= use.id id))))
 
 (define (main) : i64
   (unless (compiler-ir-smoke-compact-layout-ok?) (return 29))
-  (unless (compiler-ir-smoke-phi-role-parity-ok?) (return 30))
+  (unless (compiler-ir-smoke-phi-role-ok?) (return 30))
   (let
     [frame-failure : i64 (compiler-ir-smoke-frame-exposure-failure)]
     [site-failure : i64 (compiler-ir-smoke-frame-site-failure)]
@@ -5253,9 +5097,9 @@
       (compiler-ir-smoke-representation-index-failure)]
     (unless (= representation-failure 0) (return (+ 11 representation-failure))))
   (unless (compiler-ir-smoke-store-owned-ok?) (return 21))
-  (unless (compiler-ir-smoke-call-arg-map-visit-ok?) (return 22))
-  (unless (compiler-ir-smoke-spmd-map-visit-ok?) (return 23))
-  (unless (compiler-ir-smoke-value-seq-map-visit-ok?) (return 24))
+  (unless (compiler-ir-smoke-call-arg-map-ok?) (return 22))
+  (unless (compiler-ir-smoke-spmd-map-ok?) (return 23))
+  (unless (compiler-ir-smoke-value-seq-map-ok?) (return 24))
   (unless (= (compiler-ir-smoke-operand-api-failure) 0) (return 25))
   (let
     [private-abi-failure : i64 (compiler-ir-smoke-spmd-private-abi-failure)]

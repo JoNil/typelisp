@@ -166,56 +166,6 @@
       "stdlib fallback and later invocations must use their own environment snapshots")))
 
 (test
-  resolved-compiler-cache-effects
-  (config-test-check
-    (=
-      (load.resolved-compiler-field-count)
-      (comptime (enum-variant-count (type load.ResolvedCompilerField))))
-    "every resolved compiler field must have a cache effect")
-  (let
-    [target : load.ResolvedCompilerEffects
-      (load.resolved-compiler-field-effects Target)]
-    [backend : load.ResolvedCompilerEffects
-      (load.resolved-compiler-field-effects BackendMode)]
-    [opt-level : load.ResolvedCompilerEffects
-      (load.resolved-compiler-field-effects OptLevel)]
-    [stdlib-roots : load.ResolvedCompilerEffects
-      (load.resolved-compiler-field-effects StdlibRoots)]
-    [cfgs : load.ResolvedCompilerEffects
-      (load.resolved-compiler-field-effects Cfg)]
-    [debug : load.ResolvedCompilerEffects
-      (load.resolved-compiler-field-effects Debug)]
-    [profile : load.ResolvedCompilerEffects
-      (load.resolved-compiler-field-effects Profile)]
-    (config-test-check
-      (and
-        target.frontend
-        target.runtime-lower
-        target.runtime-codegen
-        target.artifact-lookup
-        backend.runtime-lower
-        backend.runtime-codegen
-        backend.tlci-catalog
-        opt-level.runtime-lower
-        opt-level.runtime-optimize
-        opt-level.runtime-codegen
-        stdlib-roots.discovery
-        cfgs.frontend
-        cfgs.runtime-codegen
-        debug.frontend
-        debug.runtime-lower
-        debug.runtime-optimize
-        debug.runtime-codegen
-        profile.artifact-lookup
-        (not
-          (or
-            backend.frontend
-            opt-level.frontend
-            profile.frontend
-            profile.runtime-codegen)))
-      "config fields must be classified by their consumers")))
-
-(test
   resolved-source-config-command-defaults
   (let
     [options : cli.CliCompileOptions (config-test-options Linux 1)]

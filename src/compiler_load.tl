@@ -249,10 +249,6 @@
   (CompilerLoadNoModuleId)
   (CompilerLoadSomeModuleId String i64))
 
-(defenum CompilerLoadMaybeDecl
-  (CompilerLoadNoDecl)
-  (CompilerLoadSomeDecl ast.AstDecl))
-
 (defenum ResultCompilerLoadInclude
   (:must-use)
   (Ok ast.AstDecl)
@@ -2617,9 +2613,11 @@
 (define (compiler-load-dependency-catalog-slot-for-provenance-id
   [state : (& CompilerLoadSessionState)]
   [provenance-id : i64]) : i64
-  (compiler-load-dependency-catalog-handle-slot-for-provenance-id
-    (compiler-load-session-state-dependency-catalog-handle state)
-    provenance-id))
+  (if (< provenance-id 0)
+    -1
+    (compiler-load-dependency-catalog-handle-slot-for-provenance-path
+      (compiler-load-session-state-dependency-catalog-handle state)
+      (& (ci.intern-str provenance-id)))))
 
 (define (compiler-load-dependency-catalog-handle-slot-for-provenance-path
   [handle : CompilerLoadDependencyCatalogHandle]
@@ -2647,15 +2645,6 @@
             (set! best index)
             (set! best-len root-len))))
       best)))
-
-(define (compiler-load-dependency-catalog-handle-slot-for-provenance-id
-  [handle : CompilerLoadDependencyCatalogHandle]
-  [provenance-id : i64]) : i64
-  (if (< provenance-id 0)
-    -1
-    (compiler-load-dependency-catalog-handle-slot-for-provenance-path
-      handle
-      (& (ci.intern-str provenance-id)))))
 
 (define (compiler-load-dependency-catalog-lookup-macro
   [state : (& CompilerLoadSessionState)]
@@ -8535,11 +8524,6 @@
               (& macro-modules))
             macro-seen)]
         [(Err diag) (Err diag)])]
-    [(Err diag) (Err diag)]))
-
-(define (compiler-load-drop-paths [result : ResultCompilerLoadWithPaths]) : ResultCompilerLoad
-  (match result
-    [(Ok decls _ _ seen) (Ok decls seen)]
     [(Err diag) (Err diag)]))
 
 (define (compiler-load-parse-context-name-id [name : (& name str)]) : i64
@@ -15303,7 +15287,9 @@
   [path : (& str)]
   [source : (& str)]
   [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoad
-  (compiler-load-drop-paths (compiler-load-source-with-paths path source seen)))
+  (match (compiler-load-source-with-paths path source seen)
+    [(Ok decls _ _ loaded) (Ok decls loaded)]
+    [(Err diag) (Err diag)]))
 
 (define (compiler-load-file-with-paths-and-roots
   [path : (& str)]
@@ -18360,81 +18346,6 @@
   (debug bool)
   (profile pkg_profile.PackageProfile))
 
-(define (resolved-compiler-field-count) : i64
-  (comptime (struct-field-count (type ResolvedCompilerValues))))
-
-(defenum ResolvedCompilerField
-  (Target)
-  (BackendMode)
-  (OptLevel)
-  (StdlibRoots)
-  (Cfg)
-  (Debug)
-  (Profile))
-
-(defstruct ResolvedCompilerEffects
-  (name String)
-  (discovery bool)
-  (frontend bool)
-  (runtime-lower bool)
-  (runtime-optimize bool)
-  (runtime-codegen bool)
-  (tlci-catalog bool)
-  (artifact-lookup bool))
-
-;; Stdlib roots affect ordered discovery. The frontend consumes discovery as
-;; a child. Profile selects the artifact location once its values are resolved.
-(define (resolved-compiler-field-effects [field : ResolvedCompilerField]) : ResolvedCompilerEffects
-  (match field
-    [(Target)
-      (ResolvedCompilerEffects "target" false true true false true false true)]
-    [(BackendMode)
-      (ResolvedCompilerEffects
-        "backend-mode"
-        false
-        false
-        true
-        false
-        true
-        true
-        false)]
-    [(OptLevel)
-      (ResolvedCompilerEffects
-        "opt-level"
-        false
-        false
-        true
-        true
-        true
-        false
-        false)]
-    [(StdlibRoots)
-      (ResolvedCompilerEffects
-        "stdlib-roots"
-        true
-        false
-        false
-        false
-        false
-        false
-        false)]
-    ;; The closed-executable-image predicate also selects machine outlining
-    ;; on applicable emission routes.
-    [(Cfg)
-      (ResolvedCompilerEffects "cfgs" false true false false true false false)]
-    [(Debug)
-      (ResolvedCompilerEffects "debug" false true true true true false false)]
-    [(Profile)
-      (ResolvedCompilerEffects
-        "profile"
-        false
-        false
-        false
-        false
-        false
-        false
-        true)]))
-
 (defenum ResolvedCompilerOrigin
   (Builtin)
   (OptimizationDefault)
@@ -20298,7 +20209,7 @@
           [(List (slice (Sym key _) (Sym subject _) value) _)
             (let
               [kind : String (compiler-load-symbol-text key)]
-              [name : String (compiler-load-symbol-text subject)]
+              [name : String (compiler-load-manifest-owned-syntax-text subject)]
               (cond
                 [(string.eq kind "baseline")
                   (let

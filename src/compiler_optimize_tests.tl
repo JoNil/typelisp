@@ -13472,11 +13472,11 @@
   [left : (& left opt_i64_i64_map.Map)]
   [right : (& right opt_i64_i64_map.Map)]) : bool
   (let
-    [capacity : i64 (opt_i64_i64_map.capacity left)]
+    [capacity : i64 (opt_i64_i64_map.iter-end left)]
     [same : bool
       (and
         (= (opt_i64_i64_map.len left) (opt_i64_i64_map.len right))
-        (= capacity (opt_i64_i64_map.capacity right)))]
+        (= capacity (opt_i64_i64_map.iter-end right)))]
     [index : i64 0]
     (while (and same (< index capacity))
       (match (opt_i64_i64_map.entry-at left index)
@@ -94457,27 +94457,21 @@ return
     [start : i64 0]
     (opt.opt-blocks-fold blocks start opt-ds-test-count-store-instr name)))
 
-(define (opt-ds-test-count-global-use
-  [global-name : i64]
-  [_role : ir.CompilerIrOperandRole]
-  [acc : i64]
-  [value : ir.CompilerIrValue]) : i64
-  (match (& value)
-    [(Global name)
-      (if (= (ir.compiler-ir-symbol-id name) global-name)
-        (+ acc 1)
-        acc)]
-    [_ acc]))
-
 (define (opt-ds-test-instr-global-uses
   [global-name : i64]
   [acc : i64]
   [instr : ir.CompilerIrInstr]) : i64
-  (ir.compiler-ir-instr-fold-uses
-    instr
-    acc
-    opt-ds-test-count-global-use
-    global-name))
+  (let
+    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    [count : i64 acc]
+    (ir.compiler-ir-instr-uses-into! (& instr) (&mut uses))
+    (for [index (iterator.range 0 uses.len)]
+      (let
+        [use : ir.CompilerIrUse (array-ref uses.slots index)]
+        (match use.kind
+          [(GlobalUse) (when (= use.id global-name) (+= count 1))]
+          [_ unit])))
+    count))
 
 (define (opt-ds-test-count-var-def-instr
   [var : i64]
