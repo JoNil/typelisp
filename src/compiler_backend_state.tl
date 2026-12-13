@@ -2103,9 +2103,6 @@
   (unsafe
     (deref (compiler-backend-state-view state)).intern-state))
 
-(define (compiler-backend-state-exact-intern [state : CompilerBackendState]) : ci.InternCompatState
-  (compiler-backend-state-intern state))
-
 (define (compiler-backend-state-owner-arena [state : CompilerBackendState]) : i64
   (unsafe
     (deref (compiler-backend-state-view state)).owner-arena))
@@ -2985,16 +2982,6 @@
 (define compiler-backend-scratch-i64-current-source-function : i64
   12)
 
-;; Object emission: the label id of the block emitted next (-1 after a
-;; function's last block), and the var and x86 condition code of a compare
-;; whose flags are still live (-1 when the previous instruction was not one).
-(define compiler-backend-scratch-i64-object-next-label : i64
-  13)
-(define compiler-backend-scratch-i64-object-flags-var : i64
-  14)
-(define compiler-backend-scratch-i64-object-flags-cc : i64
-  15)
-
 ;; The SIMD staging region (#7497): its size, planned before the body from
 ;; the census of stack-backed SIMD routes; the frame offset of its lowest
 ;; byte; and the largest request an emitted route made, which must equal the
@@ -3020,8 +3007,13 @@
   22)
 (define compiler-backend-scratch-i64-loop-block-count : i64
   23)
-(define compiler-backend-scratch-i64-count : i64
+
+;; One more than the bytes reserved at %rsp for outgoing stack arguments, or 0
+;; when no frame was planned (an emitter called on its own).
+(define compiler-backend-scratch-i64-outgoing-reserve : i64
   24)
+(define compiler-backend-scratch-i64-count : i64
+  25)
 (define compiler-backend-scratch-bool-emergency-pending : i64
   0)
 (define compiler-backend-scratch-bool-emergency-used : i64

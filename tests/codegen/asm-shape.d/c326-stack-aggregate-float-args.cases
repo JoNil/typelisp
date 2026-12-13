@@ -1,0 +1,41 @@
+# The copy of a by-value aggregate argument leaves the loaded float arguments
+# alone (#11716). The integration row of the same fixture runs it at -O0, -O1
+# and -O2; these cases pin -Os, which that manifest cannot select.
+
+args --stdlib-root {{root}}/stdlib
+source tests/integration/c_abi_stack_aggregate_float_args.tl
+opt s
+
+# System V copies the aggregate to the outgoing area among the register loads,
+# so its scratch is never one of the eight float argument registers.
+case stack-aggregate-float-args-linux
+target linux-x86_64
+in fn _tl_c_abi_stack_aggregate_float_args_call_f3
+match ^[[:space:]]+movups \(%r[a-z0-9]+\), %xmm[0-9]+$
+not-match ^[[:space:]]+movups .*, %xmm[0-7]$
+in fn _tl_c_abi_stack_aggregate_float_args_call_f4
+match ^[[:space:]]+movups \(%r[a-z0-9]+\), %xmm[0-9]+$
+not-match ^[[:space:]]+movups .*, %xmm[0-7]$
+in fn _tl_c_abi_stack_aggregate_float_args_call_full
+match ^[[:space:]]+movups \(%r[a-z0-9]+\), %xmm[0-9]+$
+not-match ^[[:space:]]+movups .*, %xmm[0-7]$
+in fn _tl_c_abi_stack_aggregate_float_args_call_mixed
+match ^[[:space:]]+movups \(%r[a-z0-9]+\), %xmm[0-9]+$
+not-match ^[[:space:]]+movups .*, %xmm[0-7]$
+in fn _tl_c_abi_stack_aggregate_float_args_call_native
+match ^[[:space:]]+movups \(%r[a-z0-9]+\), %xmm[0-9]+$
+not-match ^[[:space:]]+movups .*, %xmm[0-7]$
+# The adapter of the function value `native` marshals the same call again.
+in asm
+narrow ranges:^\.L_tl_fn_entry_c_abi_stack_aggregate_float_args_.*native:$~call _tl_c_abi_stack_aggregate_float_args_native$
+match ^[[:space:]]+movups \(%r[a-z0-9]+\), %xmm[0-9]+$
+not-match ^[[:space:]]+movups .*, %xmm[0-7]$
+
+# Win64 passes the address of a copy, which is complete before the first
+# argument register is loaded.
+case stack-aggregate-float-args-win64
+target windows-x86_64
+in fn _tl_c_abi_stack_aggregate_float_args_call_f3
+match ^[[:space:]]+movups \(%r[a-z0-9]+\), %xmm[0-9]+$
+narrow ranges:movsd .*\(%r[a-z0-9]+\), %xmm0$~call tl_cabi_stack_f3_w24
+not-contains movups

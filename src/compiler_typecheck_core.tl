@@ -20381,10 +20381,7 @@
       [handle : i64
         (if (csym.compiler-symbols-handle-found? moved)
           moved
-          (csym.compiler-symbols-lookup-value-id-or
-            (tc-context-symbols ctx)
-            key
-            (csym.compiler-symbols-missing-handle)))]
+          (tc-callee-symbol-handle ctx key))]
       (if (and
         (csym.compiler-symbols-handle-found? handle)
         (or
@@ -20770,7 +20767,14 @@
         ;; Struct constructors, and variants also through an import alias or
         ;; a hygienic name.
         (let
-          [handle : i64 (tc-move-value-symbol-handle-id ctx raw-name)]
+          [direct : i64 (tc-move-value-symbol-handle-id ctx raw-name)]
+          [handle : i64
+            (if (csym.compiler-symbols-handle-found? direct)
+              direct
+              (csym.compiler-symbols-lookup-value-id-or
+                (tc-context-symbols ctx)
+                info.lookup-id
+                (csym.compiler-symbols-missing-handle)))]
           (and
             (csym.compiler-symbols-handle-found? handle)
             (or
@@ -20779,7 +20783,9 @@
                 (csym.compiler-symbol-kind-defstruct))
               (=
                 (csym.compiler-symbol-handle-kind handle)
-                (csym.compiler-symbol-kind-enum-variant)))))))))
+                (csym.compiler-symbol-kind-enum-variant))))))
+      ;; A field of a value named like the import or enum (SPEC 4.4.3).
+      (not (tc-dotted-place-name-id? ctx env raw-name)))))
 
 ;; A bare variant name of an imported module's enum, which legacy typing
 ;; resolves to its constructor function in the whole program although it names
@@ -24200,21 +24206,11 @@
                   [(Err message) (return (TcSelectedResult.Err message sink))]))]
             [_ unit])
           (let
-            [nominal-constructor? : bool
-              (and
-                constructor?
-                (or
-                  (tc-lifetime-constructor-ret? (deref (& ret)))
-                  (tc-constructor-name-id?
-                    ctx
-                    (tc-expr-var-name-id
-                      (tc-context-expr-segment-bases ctx)
-                      (& (tc-context-expr-get ctx func-id))))))]
             [shadow : i64 -1]
             [lifetimes : ast.AstLifetimeList
               (cond
                 [region-function? (ast.ast-lifetime-list-new)]
-                [nominal-constructor?
+                [constructor?
                   (match (& ret)
                     [(or (ast.AstType.StructArgs _ names)
                          (ast.AstType.EnumArgs _ names))
@@ -24291,7 +24287,7 @@
             [scoped? : bool
               (and
                 lifetime?
-                (not nominal-constructor?)
+                (not constructor?)
                 (tc-call-lifetimes-call-scoped?
                   ctx
                   (& params)
@@ -24311,7 +24307,7 @@
                     (if (tc-default-builtin-unshadowed-id? env name-id)
                       true
                       (match (tc-active-region env)
-                        [(Some _) (tc-constructor-name-id? ctx name-id)]
+                        [(Some _) constructor?]
                         [(No) false]))
                     false)))]
             [spawn? : bool
@@ -24360,7 +24356,7 @@
                 func-id
                 key
                 direct?
-                nominal-constructor?
+                constructor?
                 owner-kind
                 args
                 (& params)
@@ -24397,7 +24393,7 @@
                             func-id
                             key
                             direct?
-                            nominal-constructor?
+                            constructor?
                             owner-kind
                             args
                             (& params)
@@ -25468,6 +25464,26 @@
             key
             direct)]
         [(Err _) direct]))))
+
+;; The declaration a call head denotes. No module binds an implicit string helper
+;; such as a bare `string-length`: its declaration is `stdlib.string`'s, or the
+;; runtime prelude's when that module is not loaded.
+(define (tc-callee-symbol-handle [ctx : TcContext] [key : i64]) : i64
+  (let
+    [handle : i64 (tc-selected-value-symbol-handle ctx key)]
+    (if (or
+      (csym.compiler-symbols-handle-found? handle)
+      (not (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? key)))
+      handle
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        (tc-context-symbols ctx)
+        cbi.compiler-builtin-id-fix-stdlib_dot_string
+        key
+        (csym.compiler-symbols-lookup-value-in-module-id-or
+          (tc-context-symbols ctx)
+          cbi.compiler-builtin-id-runtime-module
+          key
+          handle)))))
 
 (define (tc-selected-global-index
   [ctx : TcContext]
@@ -78593,18 +78609,17 @@
           (tc-hygiene-name-text-id-for-session
             (tc-context-structural-session ctx)
             raw-name)]
-        [source-name-id : i64
-          (macro-hygiene-global-source-name-id-or
-            (tc-context-structural-session ctx)
-            raw-name
-            raw-name)]
         (cond
           [(tc-spmd-env-has-local-id? spmd-env raw-name) (Err "")]
-          [(tc-hygiene-global-name-id?
-              (tc-context-structural-session ctx)
-              raw-name)
-            (Ok raw-text source-name-id)]
-          [(tc-name-qualified-id? (tc-context-structural-session ctx) raw-name)
+          ;; A macro template's name keeps its identity: its declaration is the
+          ;; macro module's, never the caller's of the same spelling.
+          [(or
+              (tc-hygiene-global-name-id?
+                (tc-context-structural-session ctx)
+                raw-name)
+              (tc-name-qualified-id?
+                (tc-context-structural-session ctx)
+                raw-name))
             (Ok raw-text raw-name)]
           [else
             (tc-source-name-lookup-key-with-field-check-lookup
@@ -78637,11 +78652,7 @@
   [env : TcTypeEnv]
   [expr : ast.AstExpr]) : i64
   (match (tc-spmd-inline-helper-resolve-name ctx env (TcSpmdEnv 0 0) (& expr))
-    [(Ok _ lookup-id)
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc-context-symbols ctx)
-        lookup-id
-        -1)]
+    [(Ok _ lookup-id) (tc-callee-symbol-handle ctx lookup-id)]
     [_ -1]))
 
 (define (tc-spmd-scalar-decl?
@@ -78926,11 +78937,7 @@
             (Spmd)
             "typecheck: recursive SPMD helper call is not supported"))
         (let
-          [handle : i64
-            (csym.compiler-symbols-lookup-value-id-or
-              (tc-context-symbols ctx)
-              lookup-id
-              (csym.compiler-symbols-missing-handle))]
+          [handle : i64 (tc-callee-symbol-handle ctx lookup-id)]
           (if (csym.compiler-symbols-handle-found? handle)
             (if (or
               (=
@@ -79088,11 +79095,7 @@
   (when (< name-id 0) (return -1))
   (let
     [symbols (tc-context-symbols ctx)]
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        symbols
-        name-id
-        (csym.compiler-symbols-missing-handle))]
+    [handle : i64 (tc-callee-symbol-handle ctx name-id)]
     (if (csym.compiler-symbols-handle-found? handle)
       (csym.compiler-symbols-provenance-id-at-index-or
         symbols
@@ -101811,7 +101814,15 @@
     (if (macro-hygiene-global-id? (tc-context-structural-session ctx) name-id)
       (csym.compiler-symbols-lookup-value-id-or
         (tc-context-symbols ctx)
-        lookup-id
+        (if (csym.compiler-symbol-root-module-id?
+          (macro-hygiene-global-module-id
+            (tc-context-structural-session ctx)
+            name-id))
+          (macro-hygiene-global-source-name-id-or
+            (tc-context-structural-session ctx)
+            name-id
+            name-id)
+          lookup-id)
         (csym.compiler-symbols-missing-handle))
       (if (or
         (tc-name-qualified-id? (tc-context-structural-session ctx) name-id)
@@ -103287,29 +103298,6 @@
 ;; The symbol handle supplies declaration identity across aliases and modules.
 ;; Lexical binders win before symbol lookup; projected names peel only after
 ;; exact lookup fails, matching ordinary global-place disambiguation.
-;; The module-level value symbol `name` denotes, before prefix fallback.
-(define (tc-global-effect-symbol-handle [ctx : TcContext] [name : i64]) : i64
-  (let
-    [direct : i64 (tc-move-value-symbol-handle-id ctx name)]
-    (if (or
-      (csym.compiler-symbols-handle-found? direct)
-      (< (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))
-      direct
-      (match (tc-source-name-lookup-key-with-field-check-lookup
-        ctx
-        (tc-empty-env)
-        (tc-hygiene-name-text-id-for-session
-          (tc-context-structural-session ctx)
-          name)
-        name
-        false)
-        [(Ok _ key)
-          (csym.compiler-symbols-lookup-value-id-or
-            (tc-context-symbols ctx)
-            key
-            direct)]
-        [(Err _) direct]))))
-
 (define (tc-global-effect-handle
   [ctx : TcContext]
   [bound : TcNameIdList]
@@ -103324,7 +103312,7 @@
       (if (and (>= leading 0) (tc-name-id-list-contains bound leading))
         (csym.compiler-symbols-missing-handle)
         (let
-          [handle : i64 (tc-global-effect-symbol-handle ctx name)]
+          [handle : i64 (tc-selected-value-symbol-handle ctx name)]
           (if (csym.compiler-symbols-handle-found? handle)
             handle
             (let
@@ -103439,7 +103427,7 @@
       (tc_i64_i64_map.get-value-or (& collector.handle-cache) name 0)]
     (when (!= cached 0) (return (- cached 2)))
     (let
-      [handle : i64 (tc-global-effect-symbol-handle ctx name)]
+      [handle : i64 (tc-selected-value-symbol-handle ctx name)]
       [prefix : i64
         (if (csym.compiler-symbols-handle-found? handle)
           -1

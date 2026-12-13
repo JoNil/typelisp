@@ -1,0 +1,2 @@
+# Format: id|host|opt-levels|source|exit|stdout|stderr|source-imports|stdin
+unroll_pair_counter|all|0,1,2|tests/integration/unroll_pair_counter.tl|42|-|-|-|-

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/c_abi_stack_aggregate_float_args.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The stack copy of an aggregate argument at -Os is pinned through asm-shape.d/c326-stack-aggregate-float-args.cases.

@@ -13,8 +13,8 @@ gate. Runtime owners must pass through that gate before their
 code is emitted.
 
 The richer ABI, feature, anchor, terminal, and event evidence is decoded by
-`compiler_x64_executable_template_evidence.tl`; selection, event parsing, and
-canonical identity live in their corresponding modules. Those modules support
+`compiler_x64_executable_template_evidence.tl`, and its event transcripts are
+parsed by `compiler_x64_executable_template_events.tl`. Those modules support
 focused validation without entering every compiler build's import graph. The
 TSV keeps one physical line per row, with `\\n` and `\\\\` as its only field
 escapes. Embedding this compact payload avoids spending the compiler's fixed
@@ -27,13 +27,12 @@ The checked inventory has these bounds:
 | Assembly | 71 | 67 fixed variants are size/hash pinned and 4 startup fragments are composed dynamically |
 | Total | 71 | Registry storage capacity is 71 rows |
 
-Runtime selection uses a fixed capacity of 20 IDs. The full Linux and Windows
-sets select 16 and 16 rows, respectively. Profile and arena-debug combinations
-and the sixteen sanitizer variants have separate IDs, so a feature change cannot reuse the identity of a
-different rendered variant.
+Profile and arena-debug combinations and the sixteen sanitizer variants have
+separate IDs, so a feature change cannot reuse the identity of a different
+rendered variant.
 
 Each row records its producer and schema, target and ABI, feature gate,
-entry/interior/end anchors, related data, terminal behavior, and an ordered
+entry/interior/end anchors, terminal behavior, and an ordered
 event transcript. The transcript contains 4,507 reviewed events in 26,071
 bytes. Its closed event codes are:
 
@@ -64,20 +63,15 @@ special fallthrough and abnormal-return paths keep named provenance in their
 own contribution rows. Stack-relative events retain the affected stack slot
 without repeating the full assembly instruction.
 
-`compiler-x64-template-semantic-identity` serializes every semantic field and
-the exact rendered executable with length delimiters. This full serialization,
-rather than the drift hash, is the canonical identity. It is independent of
-registry insertion order, hash-table order, checkout path, arena history, and
-worker count. The fixed-payload size and `stdlib.hash.string-key` values are
+The fixed-payload size and `stdlib.hash.string-key` values are
 fast review tripwires: they make an edited assembly template
 fail at its emission gate until the catalog row is deliberately updated.
 
 The structural check
 `scripts/check-x64-executable-template-registry.sh` pins all runtime gates,
 startup gates, Win64 SEH procedure anchors, and data-only byte directive sites. Registry tests cover
-closed parsing, identity mutations, target/ABI and anchor rejection, duplicate
-selection, all profile/debug runtime variants, Windows context/callback
-semantics, and the fixed construction bounds.
+closed parsing, payload drift, target/ABI and anchor completeness, all
+profile/debug runtime variants, and Windows context/callback semantics.
 
 Final executable ranges, generated-function frame facts, native-link evidence,
 and compatibility decisions belong to the later certification layers. Those
