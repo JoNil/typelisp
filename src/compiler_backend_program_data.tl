@@ -1,6 +1,7 @@
 ;; compiler_backend_program_data.tl - Program literals, globals and runtime function plans.
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
+(import compiler_backend_scalar as be_scalar)
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_ir_types)
@@ -1850,6 +1851,25 @@
                 (mir_obj.mir-data-sink-end-unit! sink (& section) 0 item-start))))]))
     (Ok (text_buf.empty))))
 
+(define (compiler-backend-global-init-group-word-store
+  [type-segment-bases : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [ty : (& compiler_ast_types.AstType)]
+  [word-index : i64]
+  [cell : (& str)]) : String
+  (be_scalar.compiler-backend-emit-group-word-move
+    (be_scalar.compiler-backend-group-return-reg
+      type-segment-bases
+      program-index
+      ty
+      word-index)
+    cell
+    (be_facts.compiler-backend-group-word-sse?
+      type-segment-bases
+      program-index
+      ty
+      word-index)))
+
 (define (compiler-backend-global-init-call
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -1889,19 +1909,25 @@
       "\n"
       (cond
         [inline? ""]
-        ;; A register-group init returns word0:word1 in %rax:%rdx; store
-        ;; both into the inline 16-byte global slot.
+        ;; Store each word of a register-group result from the register its
+        ;; class returns in.
         [(be_facts.compiler-backend-group-type?
             type-segment-bases
             program-index
             ty)
           (str_cat.str-cat
-            "    movq %rax, "
-            symbol
-            "(%rip)\n    movq %rdx, "
-            symbol
-            "+8(%rip)\n"
-            "")]
+            (compiler-backend-global-init-group-word-store
+              type-segment-bases
+              program-index
+              ty
+              0
+              (str_cat.str-cat symbol "(%rip)"))
+            (compiler-backend-global-init-group-word-store
+              type-segment-bases
+              program-index
+              ty
+              1
+              (str_cat.str-cat symbol "+8(%rip)")))]
         [(be_operand.compiler-backend-float-type? ty)
           (str_cat.str-cat
             "    "

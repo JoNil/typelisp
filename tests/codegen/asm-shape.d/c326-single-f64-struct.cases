@@ -139,6 +139,27 @@ match ^[[:space:]]+movsd %xmm0, _tl_c_abi_single_f64_struct_global\(%rip\)$
 match ^[[:space:]]+movsd %xmm0, _tl_c_abi_single_f64_struct_global_pair32\(%rip\)$
 not-match ^[[:space:]]+movq %rax, _tl_c_abi_single_f64_struct_(first_)?global
 
+# A two-word struct returns in the registers its words' classes name (#11768).
+case two-word-struct-global-init
+source tests/integration/global_two_word_struct_init.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+match ^[[:space:]]+movsd %xmm0, _tl_global_two_word_struct_init_two_floats\(%rip\)$
+match ^[[:space:]]+movsd %xmm1, _tl_global_two_word_struct_init_two_floats\+8\(%rip\)$
+match ^[[:space:]]+movsd %xmm0, _tl_global_two_word_struct_init_float_int\(%rip\)$
+match ^[[:space:]]+movq %rax, _tl_global_two_word_struct_init_float_int\+8\(%rip\)$
+match ^[[:space:]]+movq %rax, _tl_global_two_word_struct_init_int_float\(%rip\)$
+match ^[[:space:]]+movsd %xmm0, _tl_global_two_word_struct_init_int_float\+8\(%rip\)$
+match ^[[:space:]]+movq %rax, _tl_global_two_word_struct_init_two_ints\(%rip\)$
+match ^[[:space:]]+movq %rdx, _tl_global_two_word_struct_init_two_ints\+8\(%rip\)$
+
+case two-word-struct-global-init-run
+source tests/integration/global_two_word_struct_init.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
 # The integration rows cannot select -Os, so globals also run here at every level.
 case single-f64-struct-global-run
 hosts linux
@@ -166,10 +187,22 @@ file provider/src/lib.tl
 (defstruct P2
   (a f32)
   (b f32))
+(defstruct FF
+  (a f64)
+  (b f64))
+(defstruct FI
+  (a f64)
+  (b i64))
 (define first : F1 (F1 1.0))
 (define second : F1 (F1 42.0))
 (define pair : P2 (P2 (cast 3.0 : f32) (cast 4.0 : f32)))
+(define two-floats : FF (FF 5.0 6.0))
+(define float-int : FI (FI 7.0 8))
 (define (second-int) (:cold) : i64 (cast second.d : i64))
+(define (two-words) (:cold) : i64
+  (+
+    (cast (+ (* two-floats.a 1000.0) (* two-floats.b 100.0)) : i64)
+    (+ (* 10 (cast float-int.a : i64)) float-int.b)))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "1.0.0") (kind "bin")
@@ -183,6 +216,7 @@ file app/src/main.tl
     [(!= (cast provider.first.d : i64) 1) 1]
     [(!= (provider.second-int) 42) 2]
     [(!= (cast provider.pair.b : i64) 4) 3]
+    [(!= (provider.two-words) 5678) 4]
     [else (f1-int provider.second)]))
 end-file
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}

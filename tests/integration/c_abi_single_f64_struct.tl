@@ -231,8 +231,7 @@
 
 (define (extern-written)
   (:cold) : i64
-  (unsafe
-    (set! extern-f1 (F1 42.0)))
+  (set! extern-f1 (F1 42.0))
   (f1-int (F1 9.0))
   (let
     [x : F1 extern-f1]
