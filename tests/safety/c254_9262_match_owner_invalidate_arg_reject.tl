@@ -14,20 +14,10 @@
     [owner
       (let
         [text (in-arena owner (string.append "owned" "-text"))]
-        [w (ti.I64SpawnErr "none")]
-        (let
-          [res : i64
-            (release
-              owner
-              (match (ti.spawn
-                (lambda () : i64
-                  (string-length text)))
-                [(ti.I64SpawnOk w2)
-                  (set! w (ti.I64SpawnOk w2))
-                  42]
-                [(ti.I64SpawnErr _) 1]))]
-          (match w
-            [(ti.I64SpawnOk h)
-              (ti.join-value-or (ti.join h) -1)
-              res]
-            [(ti.I64SpawnErr _) res])))]))
+        (release
+          owner
+          (match (ti.spawn
+            (lambda () : i64
+              (string-length text)))
+            [(ti.I64SpawnOk _) 42]
+            [(ti.I64SpawnErr _) 1])))]))
