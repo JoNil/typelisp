@@ -106410,3 +106410,319 @@ i0.cont:
           (& gvn-blocks))
         (& gvn-fresh)
         "global_gvn OptUseCache matches fresh scan after CSE"))))
+
+(test
+  gep-offset-declined-after-preheader-preserves-use-cache
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @gep_declined_cache(a=%0:i64, b=%1:i64, n=%2:i64, start=%3:i64, seed=%4:i64) -> i64 vars 24 {
+           entry:
+             %5 = gt %2, 0 : bool
+             branch %5, left, right
+           left:
+             jump loop
+           right:
+             jump loop
+           loop:
+             %10 = phi [%4, left], [%4, right], [%15, body] : i64
+             %11 = lt %10, %2 : bool
+             branch %11, body, exit
+           body:
+             %18 = mul %0, %10 : i64
+             %12 = add %3, %10 : i64
+             %13 = gep %18, %12 : i64
+             %14 = load %13 : i64
+             %15 = add %10, 1 : i64
+             jump loop
+           exit:
+             return 0
+         }")]
+    [frame0 : i64 (opt.opt-function-frame (& func))]
+    [blocks0 : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+    [storage0 : u64 (opt.opt-pass-body-storage (& func))]
+    [fresh0 : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array frame0 (& blocks0))]
+    ;; Confirm the input actually triggers preheader synthesis before declining.
+    (let
+      [probe-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+      [probe-ctx : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& blocks0))]
+      (match (opt.opt-gep-offset-prepare-preheaders
+        tsb
+        (opt.opt-function-blocks (& func))
+        probe-ctx
+        frame0
+        (+ 1 (ir.compiler-ir-block-list-count (& blocks0)))
+        (&mut probe-cache))
+        [(Result staged-blocks _ staged-frame preheader-changed?)
+          (test.assert-true
+            preheader-changed?
+            "gep_offset regression fixture must synthesize a preheader")
+          (let
+            [staged-fresh : (__tl_dyn-array i64)
+              (opt.opt-collect-blocks-uses-array staged-frame (& staged-blocks))]
+            (test.assert-true
+              (or
+                (!= (array-length staged-fresh) (array-length fresh0))
+                (!= (array-ref staged-fresh 4) (array-ref fresh0 4)))
+              "synthesized preheader must alter use counts vs original"))]))
+    (let
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [gen0 : i64 state.body-gen]
+      [_warm : unit
+        (let
+          [warm-blocks : ir.CompilerIrBlockList
+            (opt.opt-function-blocks (& state.func))]
+          [warm
+            (opt.opt-use-cache-counts (&mut state.uses) frame0 (& warm-blocks))]
+          (opt-assert-use-counts-match
+            frame0
+            warm
+            (& fresh0)
+            "pre-warmed OptUseCache matches fresh scan"))]
+      (match (opt.opt-gep-offset-function-with-context-result
+        tsb
+        (& (opt.opt-pass-ctx (& state)))
+        true
+        (&mut state.uses)
+        (& state.func))
+        [(Result out-func _)
+          (test.assert-true
+            (opt.opt-pass-same-body? (& out-func) storage0 frame0)
+            "declined gep_offset must return unchanged function body")
+          (test.assert-i64-eq
+            state.body-gen
+            gen0
+            "declined gep_offset must not bump body-gen")
+          (let
+            [out-blocks : ir.CompilerIrBlockList
+              (opt.opt-function-blocks (& out-func))]
+            [cached
+              (opt.opt-use-cache-counts (&mut state.uses) frame0 (& out-blocks))]
+            (test.assert-i64-eq
+              (array-length cached)
+              (array-length fresh0)
+              "declined gep_offset must keep cached use array length matching original")
+            (opt-assert-use-counts-match
+              frame0
+              cached
+              (& fresh0)
+              "declined gep_offset must keep state.uses matching original function"))]))))
+
+(test
+  block-merge-rejected-commit-preserves-use-cache
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; Non-SSA entry (%5 defined twice) forces opt-function-pass-commit to
+    ;; reject after multi-round speculative block merging (c1->c2, then b1->b2).
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @bm_reject_cache(a=%0:i64, cond=%1:bool) -> i64 vars 16 {
+           entry:
+             %5 = add %0, 1 : i64
+             %5 = add %0, 2 : i64
+             branch %1, b1, b2
+           b1:
+             %6 = add %0, 10 : i64
+             %11 = lt %6, %0 : bool
+             branch %11, c1, c3
+           b2:
+             %7 = add %0, 10 : i64
+             %12 = lt %7, %0 : bool
+             branch %12, c2, c3
+           c1:
+             %8 = add %0, 3 : i64
+             return %8
+           c2:
+             %9 = add %0, 3 : i64
+             return %9
+           c3:
+             %10 = add %0, 9 : i64
+             return %10
+         }")]
+    [frame0 : i64 (opt.opt-function-frame (& func))]
+    [blocks0 : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+    [orig-block-count : i64 (ir.compiler-ir-block-list-count (& blocks0))]
+    [fresh0 : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array frame0 (& blocks0))]
+    ;; Confirm speculative multi-round merge actually fires and alters use counts.
+    (let
+      [probe-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+      (match (opt.opt-identical-block-merge-blocks
+        tsb
+        (& blocks0)
+        frame0
+        true
+        (&mut probe-cache))
+        [(Result merged-blocks merged?)
+          (test.assert-true
+            merged?
+            "block_merge regression fixture must find speculative merges")
+          (test.assert-true
+            (<
+              (ir.compiler-ir-block-list-count (& merged-blocks))
+              (- orig-block-count 1))
+            "block_merge regression fixture must perform multi-round merge")
+          (let
+            [merged-fresh : (__tl_dyn-array i64)
+              (opt.opt-collect-blocks-uses-array frame0 (& merged-blocks))]
+            (test.assert-true
+              (!= (array-ref merged-fresh 0) (array-ref fresh0 0))
+              "speculative merged blocks must have fewer uses of %0 than original"))]))
+    (let
+      [s : opt.OptPassState
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)]
+      [gen0 : i64 s.body-gen]
+      [after : opt.OptPassState
+        (opt.opt-pass-with-result
+          (opt.opt-identical-block-merge-final-pass
+            tsb
+            (opt.opt-pass-func s)
+            true
+            (&mut s.uses))
+          s)]
+      [after-blocks : ir.CompilerIrBlockList
+        (opt.opt-function-blocks (& after.func))]
+      (test.assert-i64-eq
+        after.body-gen
+        gen0
+        "rejected block_merge must not bump body-gen")
+      (test.assert-i64-eq
+        (ir.compiler-ir-block-list-count (& after-blocks))
+        orig-block-count
+        "rejected block_merge must keep original unmerged blocks")
+      (opt-assert-use-counts-match
+        frame0
+        (opt.opt-use-cache-counts (&mut after.uses) frame0 (& after-blocks))
+        (& fresh0)
+        "rejected multi-round block_merge must keep s.uses matching unmerged function"))))
+
+(test
+  copy-subst-instr-reports-narrow-literal-and-word-mutations
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
+    [env : opt.OptCopyEnv (opt.opt-copy-env-empty)]
+    (opt.opt-copy-env-push!
+      (&mut env)
+      (opt.OptCopyEntry.Copy 9 (ir.CompilerIrValue.I64 1)))
+    (opt.opt-copy-env-push!
+      (&mut env)
+      (opt.OptCopyEntry.PackWord 4 0 (ir.CompilerIrValue.Var 0)))
+    ;; Unnormalized narrow literal with no Var operands substituted must set rw.changed?.
+    (let
+      [instr : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Mov 2 (ir.CompilerIrValue.I64 256) (ast.AstType.U8))]
+      (opt.opt-copy-subst-instr! (&mut rw) (& env) (&mut instr))
+      (test.assert-true
+        rw.changed?
+        "opt-copy-subst-instr! must set rw.changed? on narrow literal normalization")
+      (match (& instr)
+        [(Mov dst (I64 n) (U8))
+          (test.assert-i64-eq dst 2 "normalized Mov keeps dst")
+          (test.assert-i64-eq n 0 "Mov %2 (I64 256) (U8) must normalize to 0")]
+        [_ (test.assert-true false "expected normalized Mov u8")]))
+    ;; Already-normalized narrow literal must leave rw.changed? false.
+    (let
+      [instr : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Mov 2 (ir.CompilerIrValue.I64 5) (ast.AstType.U8))]
+      (opt.opt-copy-subst-instr! (&mut rw) (& env) (&mut instr))
+      (test.assert-true
+        (not rw.changed?)
+        "opt-copy-subst-instr! must not report change for already-normalized narrow literal"))
+    ;; PackWord substitution without operand substitution must also set rw.changed?.
+    (let
+      [instr : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Word
+          2
+          (ir.CompilerIrValue.Var 4)
+          0
+          (ast.AstType.I64))]
+      (opt.opt-copy-subst-instr! (&mut rw) (& env) (&mut instr))
+      (test.assert-true
+        rw.changed?
+        "opt-copy-subst-instr! must set rw.changed? on PackWord substitution")
+      (match (& instr)
+        [(Mov dst (Var src) (I64))
+          (test.assert-i64-eq dst 2 "substituted Word keeps dst")
+          (test.assert-i64-eq src 0 "substituted Word resolves packed var")]
+        [_ (test.assert-true false "expected Mov from PackWord substitution")]))
+    ;; End-to-end gvn / opt-dom-load-block with non-empty forward env must
+    ;; commit the normalized narrow literal and bump body-gen.
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @gvn_narrow_lit(a=%0:i64) -> i64 vars 6 {
+             entry:
+               store @gvn_narrow_cell, %0 : i64
+               %2 = mov 256 : u8
+               %3 = cast %2 : u8 to i64
+               return %3
+           }")]
+      [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [gen0 : i64 state.body-gen]
+      (match (opt.opt-dom-load-cse-blocks
+        (profile_state.compiler-profile-state-metrics
+          (profile_state.compiler-profile-state-new))
+        tsb
+        (& (opt.opt-pass-ctx (& state)))
+        (& (opt.opt-pass-params state))
+        (& summaries.call-memory)
+        (& summaries.global-cell)
+        true
+        (opt.opt-pass-frame state)
+        (opt.opt-pass-blocks state))
+        [(Result next-blocks next-frame changed?)
+          (test.assert-true
+            changed?
+            "gvn / opt-dom-load-block must report changed? on narrow literal normalization")
+          (set!
+            state
+            (opt.opt-pass-with-frame-blocks next-frame next-blocks state))
+          (test.assert-i64-eq
+            state.body-gen
+            (+ gen0 1)
+            "gvn narrow literal normalization must bump body-gen")
+          (let
+            [committed-blocks : ir.CompilerIrBlockList
+              (opt.opt-function-blocks (& state.func))]
+            (match (& committed-blocks)
+              [(Array seq)
+                (match (ir.compiler-ir-block-seq-borrow seq 0)
+                  [(Block _ instrs)
+                    (match (ir.compiler-ir-instr-seq-borrow instrs 1)
+                      [(Mov dst (I64 n) (U8))
+                        (test.assert-i64-eq
+                          dst
+                          2
+                          "gvn normalized Mov keeps dst")
+                        (test.assert-i64-eq
+                          n
+                          0
+                          "gvn must commit Mov %2 (I64 0) (U8)")]
+                      [_
+                        (test.assert-true
+                          false
+                          "expected normalized Mov u8 in committed block")])])]))]))))
