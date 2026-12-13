@@ -2100,6 +2100,28 @@ lifetime on a view (see below) is not arena provenance: the borrow it records is
 checked as a loan, and a Copy value read through it may be joined at its plain
 type.
 
+**Values moved out of arena storage (#11653).** A borrow of an arena value has
+the arena's region as its lifetime, and a value taken out of a place
+(`replace!`, `__tl_array-take!`) is still allocated where the place is. Its type
+names every arena region of that storage, whether the path to it starts at the
+value itself, at a `&mut`, at a call result, or at a frame slot, temporary or
+`with` binder that holds arena values. `(&mut b)` of such a slot keeps those
+regions on its referent. A callee can do the same with a `&mut` it is lent, so a
+call result names the arena regions of the storage its arguments lend whenever
+its type can hold an owned part of that storage: a part's own type, a type
+holding one, or, for a function value, which is copied out, any function type.
+The tie is by type alone: a result such as an `i64`, or of a type that shares no
+owned part with the storage, stays plain, but a callee that returns a fresh value
+of a matching type is tied too, such as a new `String` from a callee lent a
+struct with a `String` field. A tied value follows the rules above: it may not be
+passed by value to a plain parameter, returned, or used after its arena ends.
+
+A `&mut` whose lifetime is an arena region converts to no other lifetime, except
+for the length of one call. Two parameters that share a lifetime, `(&mut r T)`
+twice, therefore cannot take a reference into an arena and one into other
+storage, whatever the result type (E0206); give them separate lifetimes. Section
+5.16 covers what the callee stores.
+
 A value from an arena that an explicit end can reclaim (an `arena.make` owner's
 brand or phase) may be stored only into storage whose type names that arena:
 outliving the target lexically is not enough, since a safe destroy, rewind or
@@ -7758,6 +7780,20 @@ whole program is checked. A call inside `unsafe` is exempt: the caller states
 the store's lifetime obligation itself, and that exemption uses the block.
 Calls outside every scoped arena are unaffected, so a helper that grows a
 caller's vector stays valid there.
+
+A call that lends storage of an arena through a `&mut`, held directly or inside
+a by-value argument, is checked at any call (#11653), since the callee can move
+a value out of it. It is rejected (E0205) when the callee may, directly or
+through the calls it makes, take a value of one of the storage's owned part types
+out of a place and
+
+- store into a global; or
+- store through an argument that refers to other storage with room for such a
+  part, or through what a called closure captures.
+
+Storing into storage of the same region is no escape. A function value is copied
+out rather than taken, so lending one needs no take. A `with` cleanup is checked
+as a call with the binding's value.
 
 **Bare arena parameters (#8173):** inside a function, a bare `arena.Arena`
 parameter is an arena with an elided brand of its own: allocating through it
