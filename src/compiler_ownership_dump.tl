@@ -378,16 +378,20 @@
               out
               (str_cat.str-cat "bb" (string.int->string i) ":\n"))
             (while (< j (array-length block.instructions))
-              (text_buf.append!
-                out
-                (str_cat.str-cat
-                  "  "
-                  (ownership-dump-operation
-                    (& (array-ref block.instructions j).operation))
-                  (ownership-dump-source
-                    (& (array-ref block.instructions j).source)
-                    body-path)
-                  "\n"))
+              (let
+                [decoded : own.OwnershipOperation
+                  (own.ownership-instruction-decode
+                    (& body.id)
+                    (& (array-ref block.instructions j)))]
+                (text_buf.append!
+                  out
+                  (str_cat.str-cat
+                    "  "
+                    (ownership-dump-operation (& decoded))
+                    (ownership-dump-source
+                      (& (array-ref block.sources j))
+                      body-path)
+                    "\n")))
               (set! j (+ j 1)))
             (text_buf.append!
               out

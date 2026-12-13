@@ -532,6 +532,7 @@
         (& (lower_i64_i64_map.with-capacity 1))
         (& (optimize.opt-global-cell-summary-empty))
         false
+        (&mut (optimize.opt-use-cache-new))
         func)
         [(Result next _) next])]))
 
@@ -3411,7 +3412,11 @@
                 program
                 (ir.compiler-ir-representation-index-empty))]
             [split : ir.CompilerIrFunction
-              (optimize.opt-group-split-function bases (& representations) func)]
+              (optimize.opt-group-split-function
+                bases
+                (& representations)
+                (&mut (optimize.opt-use-cache-new))
+                func)]
             (match (optimize.opt-verify-function
               (&
                 (optimize.opt-ssa-construct-function-with-representations

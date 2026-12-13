@@ -9178,6 +9178,16 @@
               program-index
               vars
               backend-state))]
+        (when
+          (be_facts.compiler-backend-runtime-abort-call? program-index name)
+          (return
+            (Ok
+              (str_cat.str-cat
+                args-asm
+                varargs-pre-call
+                (be_facts.compiler-backend-plain-abort-call
+                  backend-state
+                  target-symbol)))))
         (if (and
           frame-safe
           (= call-space 0)
@@ -10582,6 +10592,16 @@
                   target
                   extern-call-info
                   param-types))
+              (when
+                (be_facts.compiler-backend-runtime-abort-call?
+                  program-index
+                  name)
+                (be_state.compiler-backend-asm-append
+                  (&mut seq)
+                  (be_facts.compiler-backend-plain-abort-call
+                    backend-state
+                    (& call-symbol)))
+                (return (Ok (be_state.compiler-backend-asm-buf-finish (& seq)))))
               (if (= (string.string-length (& zero-fill)) 0)
                 (be_state.compiler-backend-asm-append4
                   (&mut seq)
