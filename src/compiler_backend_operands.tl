@@ -1985,11 +1985,14 @@
       (+= i 1))
     found))
 
+;; Whether NAME is a definition of module `stdlib.runtime`. Names are spelled
+;; `module/leaf` or `path::module/leaf`; the path proves nothing.
 (define (compiler-backend-stdlib-runtime-function-name? [name : (& name str)]) : bool
-  (or
-    (compiler-backend-string-contains? name "stdlib/runtime.tl::")
-    (compiler-backend-string-contains? name "stdlib\\runtime.tl::")
-    (compiler-backend-string-contains? name "stdlib.runtime/")))
+  (let
+    [start : i64 (- (compiler-backend-symbol-leaf-start name) 15)]
+    (and
+      (compiler-backend-string-prefix-at? name "stdlib.runtime/" start)
+      (or (= start 0) (= (string.string-ref name (- start 1)) ':')))))
 
 (define (compiler-backend-runtime-prelude-string-helper-symbol-for-leaf
   [leaf : String]) : String
@@ -3851,7 +3854,7 @@
 (define (compiler-backend-remat-load-asm
   [state : be_state.CompilerBackendState]
   [name : i64]
-  [reg : String]) : String
+  [reg : (& str)]) : String
   (str_cat.str-cat
     "    movq "
     (compiler-backend-remat-load-operand state name)

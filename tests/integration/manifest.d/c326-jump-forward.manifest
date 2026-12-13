@@ -1,0 +1,4 @@
+# A jump-only block whose phi takes a forwarded local address still emits the edge copy (#11695).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+jump_forward_forwarded_address|all|0,1,2|tests/integration/jump_forward_forwarded_address.tl|42|-|-|-|-

@@ -1,0 +1,205 @@
+# A narrow integer is converted to a float at its own width (gate
+# stage2-regalloc-backend-asm-shape-gates, #11717). SysV and Win64 both leave the
+# bits above a C function's narrow result undefined, and TypeLisp arithmetic
+# leaves a carry there. An i32 converts from its low half; the other narrow types
+# are extended into a scratch register first.
+
+file narrow_ret.tl
+(extern (ret-i8 [a : i64]) : i8 (:symbol "ret_i8"))
+(extern (ret-i16 [a : i64]) : i16 (:symbol "ret_i16"))
+(extern (ret-i32 [a : i64]) : i32 (:symbol "ret_i32"))
+(extern (ret-u8 [a : i64]) : u8 (:symbol "ret_u8"))
+(extern (ret-u16 [a : i64]) : u16 (:symbol "ret_u16"))
+(extern (ret-u32 [a : i64]) : u32 (:symbol "ret_u32"))
+
+(define (i8-f64 [a : i64]) (:cold) : f64 (cast (ret-i8 a) : f64))
+(define (i8-f32 [a : i64]) (:cold) : f32 (cast (ret-i8 a) : f32))
+(define (i16-f64 [a : i64]) (:cold) : f64 (cast (ret-i16 a) : f64))
+(define (i16-f32 [a : i64]) (:cold) : f32 (cast (ret-i16 a) : f32))
+(define (i32-f64 [a : i64]) (:cold) : f64 (cast (ret-i32 a) : f64))
+(define (i32-f32 [a : i64]) (:cold) : f32 (cast (ret-i32 a) : f32))
+(define (u8-f64 [a : i64]) (:cold) : f64 (cast (ret-u8 a) : f64))
+(define (u8-f32 [a : i64]) (:cold) : f32 (cast (ret-u8 a) : f32))
+(define (u16-f64 [a : i64]) (:cold) : f64 (cast (ret-u16 a) : f64))
+(define (u16-f32 [a : i64]) (:cold) : f32 (cast (ret-u16 a) : f32))
+(define (u32-f64 [a : i64]) (:cold) : f64 (cast (ret-u32 a) : f64))
+(define (u32-f32 [a : i64]) (:cold) : f32 (cast (ret-u32 a) : f32))
+
+;; Each callee returns its argument unchanged, so every bit above the result
+;; type's width is garbage.
+(define (main) : i64
+  (let
+    [raw : i64 1311768467015237760]
+    (cond
+      [(!= (i8-f64 raw) -128.0) 1]
+      [(!= (i8-f32 raw) -128.0) 2]
+      [(!= (i16-f64 raw) -32640.0) 3]
+      [(!= (i16-f32 raw) -32640.0) 4]
+      [(!= (i32-f64 raw) -2147450752.0) 5]
+      [(!= (i32-f32 raw) -2147450752.0) 6]
+      [(!= (u8-f64 raw) 128.0) 7]
+      [(!= (u8-f32 raw) 128.0) 8]
+      [(!= (u16-f64 raw) 32896.0) 9]
+      [(!= (u16-f32 raw) 32896.0) 10]
+      [(!= (u32-f64 raw) 2147516544.0) 11]
+      [(!= (u32-f32 raw) 2147516416.0) 12]
+      [else 42])))
+end-file
+
+file narrow_ret_callees.s
+.text
+.globl ret_i8
+ret_i8:
+.globl ret_i16
+ret_i16:
+.globl ret_i32
+ret_i32:
+.globl ret_u8
+ret_u8:
+.globl ret_u16
+ret_u16:
+.globl ret_u32
+ret_u32:
+    movq %rdi, %rax
+    ret
+.section .note.GNU-stack,"",@progbits
+end-file
+
+# Under register pressure an extern word is re-read at its use. The narrowing cast
+# folded into that use still takes only the low bits, also when a shared object
+# reaches the word through the GOT.
+file reread_extern.tl
+(extern wide-word (:symbol "wide_word") : i64)
+(extern (same [x : i64]) : i64 (:symbol "same_word"))
+
+(define (reread [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [k : i64])
+  (:cold) : f64
+  (let
+    [word : i64 wide-word]
+    [r : i64 (same a)]
+    [rest : i64
+      (+
+        r
+        (bit-xor
+          (* k a)
+          (bit-xor
+            (* a b)
+            (bit-xor (* b c) (bit-xor (* c d) (bit-xor (* d e) (* e k)))))))]
+    (+ (cast (cast word : i16) : f64) (cast rest : f64))))
+
+(define (main) : i64 (if (= (reread 0 0 0 0 0 0) -12817.0) 42 1))
+end-file
+
+file reread_extern_word.s
+.data
+.globl wide_word
+wide_word:
+    .quad 1311768467294899695
+.text
+.globl same_word
+same_word:
+    movq %rdi, %rax
+    ret
+.section .note.GNU-stack,"",@progbits
+end-file
+
+case narrow-int-to-float-c-return
+source {{work}}/narrow_ret.tl
+target linux-x86_64 windows-x86_64
+opt 2 s
+in fn _tl_narrow_ret_i8_f64
+after ^[[:space:]]+call ret_i8$
+next-line ^[[:space:]]+movsbq %al, %r8$
+after ^[[:space:]]+movsbq %al, %r8$
+next-line ^[[:space:]]+cvtsi2sdq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_i8_f32
+after ^[[:space:]]+call ret_i8$
+next-line ^[[:space:]]+movsbq %al, %r8$
+after ^[[:space:]]+movsbq %al, %r8$
+next-line ^[[:space:]]+cvtsi2ssq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_i16_f64
+after ^[[:space:]]+call ret_i16$
+next-line ^[[:space:]]+movswq %ax, %r8$
+after ^[[:space:]]+movswq %ax, %r8$
+next-line ^[[:space:]]+cvtsi2sdq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_i16_f32
+after ^[[:space:]]+call ret_i16$
+next-line ^[[:space:]]+movswq %ax, %r8$
+after ^[[:space:]]+movswq %ax, %r8$
+next-line ^[[:space:]]+cvtsi2ssq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_i32_f64
+after ^[[:space:]]+call ret_i32$
+next-line ^[[:space:]]+cvtsi2sdl %eax, %xmm[0-9]+$
+in fn _tl_narrow_ret_i32_f32
+after ^[[:space:]]+call ret_i32$
+next-line ^[[:space:]]+cvtsi2ssl %eax, %xmm[0-9]+$
+in fn _tl_narrow_ret_u8_f64
+after ^[[:space:]]+call ret_u8$
+next-line ^[[:space:]]+movzbl %al, %r8d$
+after ^[[:space:]]+movzbl %al, %r8d$
+next-line ^[[:space:]]+cvtsi2sdq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_u8_f32
+after ^[[:space:]]+call ret_u8$
+next-line ^[[:space:]]+movzbl %al, %r8d$
+after ^[[:space:]]+movzbl %al, %r8d$
+next-line ^[[:space:]]+cvtsi2ssq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_u16_f64
+after ^[[:space:]]+call ret_u16$
+next-line ^[[:space:]]+movzwl %ax, %r8d$
+after ^[[:space:]]+movzwl %ax, %r8d$
+next-line ^[[:space:]]+cvtsi2sdq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_u16_f32
+after ^[[:space:]]+call ret_u16$
+next-line ^[[:space:]]+movzwl %ax, %r8d$
+after ^[[:space:]]+movzwl %ax, %r8d$
+next-line ^[[:space:]]+cvtsi2ssq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_u32_f64
+after ^[[:space:]]+call ret_u32$
+next-line ^[[:space:]]+movl %eax, %r8d$
+after ^[[:space:]]+movl %eax, %r8d$
+next-line ^[[:space:]]+cvtsi2sdq %r8, %xmm[0-9]+$
+in fn _tl_narrow_ret_u32_f32
+after ^[[:space:]]+call ret_u32$
+next-line ^[[:space:]]+movl %eax, %r8d$
+after ^[[:space:]]+movl %eax, %r8d$
+next-line ^[[:space:]]+cvtsi2ssq %r8, %xmm[0-9]+$
+
+case narrow-int-to-float-c-return-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run assemble "{{work}}/narrow_ret_callees.s" -o "{{dir}}/callees.o"
+exec "{{compiler}}" build "{{work}}/narrow_ret.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/callees.o" -o "{{dir}}/main"
+stderr empty
+exec "{{dir}}/main"
+exit 42
+
+case narrow-int-to-float-reread-extern-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run assemble "{{work}}/reread_extern_word.s" -o "{{dir}}/word.o"
+exec "{{compiler}}" build "{{work}}/reread_extern.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/word.o" -o "{{dir}}/main"
+stderr empty
+exec "{{dir}}/main"
+exit 42
+
+case narrow-int-to-float-reread-extern-shared-object
+hosts linux
+do none
+target -
+opt 2 s
+exec env TYPELISP_BACKEND_CODE_MODEL=shared-object "{{compiler}}" compile "{{work}}/reread_extern.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dso.s"
+stderr empty
+exec grep -A 3 'wide_word@GOTPCREL(%rip), %r8$' "{{dir}}/dso.s"
+stdout contains movq (%r8), %r8
+stdout contains movswq %r8w, %r8
+
+case narrow-int-to-float-wrap-run
+source tests/integration/narrow_int_to_float_casts.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42

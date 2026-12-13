@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/jump_forward_forwarded_address.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The edge copy of a forwarded address past a jump-only block is pinned through asm-shape.d/c326-jump-forward.cases.
