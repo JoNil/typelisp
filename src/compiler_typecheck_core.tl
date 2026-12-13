@@ -79252,7 +79252,7 @@
                         [else Varying]))])
                 args-env)]))])))
 
-(define (tc-spmd-atomic-public-symbol? [symbol : (& symbol str)]) : bool
+(define (tc-atomic-public-symbol? [symbol : (& symbol str)]) : bool
   (or
     (string.eq symbol "tl_atomic_i64_load")
     (string.eq symbol "tl_atomic_i64_store")
@@ -79263,7 +79263,7 @@
     (string.eq symbol "tl_atomic_i32_add")
     (string.eq symbol "tl_atomic_i32_fetch_add")))
 
-(define (tc-spmd-atomic-public-name? [name : (& str)]) : bool
+(define (tc-atomic-public-name? [name : (& str)]) : bool
   (or
     (string.eq name "atomic-i64-load")
     (string.eq name "atomic-i64-store!")
@@ -79274,106 +79274,74 @@
     (string.eq name "atomic-i32-add!")
     (string.eq name "atomic-i32-fetch-add!")))
 
-(define (tc-spmd-atomic-name-candidate? [name : (& str)]) : bool
-  (or
-    (tc-spmd-atomic-public-name? name)
-    (tc-spmd-atomic-public-symbol? name)
-    (and
-      (tc-name-qualified? name)
-      (tc-spmd-atomic-public-name? (& (tc-qualified-name-base name))))))
+;; The link symbol of the `stdlib.atomic` operation that a call of NAME-ID
+;; reaches, or "". The declaration the name resolves to decides, never its
+;; spelling: it is an operation only if it links to one.
+(define (tc-atomic-call-symbol [ctx : TcContext] [name-id : i64]) : String
+  (let
+    [handle : i64 (tc-selected-value-symbol-handle ctx name-id)]
+    (if (not
+      (and
+        (csym.compiler-symbols-handle-found? handle)
+        (=
+          (csym.compiler-symbol-handle-kind handle)
+          (csym.compiler-symbol-kind-extern))))
+      ""
+      (match (csym.compiler-symbols-decl-at-index
+        (tc-context-symbols ctx)
+        (csym.compiler-symbol-handle-index handle))
+        [(Ok (Extern _ name (Function) metadata _))
+          (let
+            [symbol : String
+              (ast.ast-extern-metadata-symbol (& (deref metadata)))]
+            [decl-name : String (tc-env-key-name-text name)]
+            (if (and
+              (tc-atomic-public-symbol? symbol)
+              (or
+                (tc-atomic-public-name? decl-name)
+                (tc-atomic-public-symbol? decl-name)))
+              symbol
+              ""))]
+        [_ ""]))))
 
-(define (tc-spmd-program-imports-atomic? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(Import decl-meta (Spec _ path _ _ _))
-            (or
-              (string.eq path "stdlib/atomic.tl")
-              (string.eq path "atomic.tl")
-              (tc-spmd-program-imports-atomic? rest))]
-          [_ (tc-spmd-program-imports-atomic? rest)]))]))
-
-(define (tc-spmd-atomic-imported-symbol-for-name
-  [ctx : TcContext]
-  [name : String]) : TcMaybeString
-  (if (and
-    (tc-spmd-atomic-public-name? name)
-    (let
-      [program : ast.AstProgram (tc-context-program ctx)]
-      (match program
-        [(Program decls-box)
-          (tc-spmd-program-imports-atomic? (deref decls-box))])))
-    (Some
-      (cond
-        [(string.eq name "atomic-i64-load") "tl_atomic_i64_load"]
-        [(string.eq name "atomic-i64-store!") "tl_atomic_i64_store"]
-        [(string.eq name "atomic-i64-add!") "tl_atomic_i64_add"]
-        [(string.eq name "atomic-i64-fetch-add!") "tl_atomic_i64_fetch_add"]
-        [(string.eq name "atomic-i32-load") "tl_atomic_i32_load"]
-        [(string.eq name "atomic-i32-store!") "tl_atomic_i32_store"]
-        [(string.eq name "atomic-i32-add!") "tl_atomic_i32_add"]
-        [(string.eq name "atomic-i32-fetch-add!") "tl_atomic_i32_fetch_add"]
-        [else ""]))
-    (No)))
+;; The canonical key of entry-module value NAME-ID when a `.*` import binds it,
+;; else NAME-ID. The symbol table can give that bare name to another loaded
+;; module's declaration; the import's owner module is recorded with its type.
+(define (tc-unaliased-import-key-id [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [owner-modules : sym_i64_env.SymI64Env tc-unqualified-import-owner-modules]
+    [owner : i64
+      (if (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx))
+        (sym_i64_env.sym-i64-lookup-id-or owner-modules name-id -1)
+        -1)]
+    [handle : i64 (tc-selected-value-symbol-handle ctx name-id)]
+    (if (or
+      (< owner 0)
+      ;; A selected import already holds the bare key, maybe under an alias.
+      (=
+        owner
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          (tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle)
+          -1)))
+      name-id
+      (tc-module-name-id-by-id owner name-id))))
 
 (define (tc-spmd-atomic-call-symbol
   [ctx : TcContext]
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
-  [func : (& ast.AstExpr)]) : ResultTcString
-  (match (tc-spmd-inline-helper-resolve-name ctx env spmd-env func)
-    [(Ok lookup-name lookup-id)
-      (if (string.eq lookup-name "")
-        (Ok "")
-        (match (let
-          [name : String lookup-name]
-          [name-id : i64 lookup-id]
-          (if (not (tc-spmd-atomic-name-candidate? (& name)))
-            (TcMaybeString.No)
-            (let
-              [symbols (tc-context-symbols ctx)]
-              [handle : i64
-                (csym.compiler-symbols-lookup-value-id-or
-                  symbols
-                  name-id
-                  (csym.compiler-symbols-missing-handle))]
-              (cond
-                [(not (csym.compiler-symbols-handle-found? handle))
-                  (tc-spmd-atomic-imported-symbol-for-name
-                    ctx
-                    (tc-hygiene-global-symbol-name name))]
-                ;; A declaration is the helper only if it links to it.
-                [(=
-                    (csym.compiler-symbol-handle-kind handle)
-                    (csym.compiler-symbol-kind-extern))
-                  (match (csym.compiler-symbols-decl-at-index
-                    symbols
-                    (csym.compiler-symbol-handle-index handle))
-                    [(Ok decl)
-                      (match decl
-                        [(Extern decl-meta _ kind metadata _)
-                          (match kind
-                            [(Function)
-                              (let
-                                [symbol : String
-                                  (ast.ast-extern-metadata-symbol
-                                    (& (deref metadata)))]
-                                (if (tc-spmd-atomic-public-symbol? symbol)
-                                  (TcMaybeString.Some symbol)
-                                  (TcMaybeString.No)))]
-                            [(Value) (TcMaybeString.No)])]
-                        [_ (TcMaybeString.No)])]
-                    [(Err _) (TcMaybeString.No)])]
-                [else (TcMaybeString.No)]))))
-          [(Some symbol) (Ok symbol)]
-          [(No) (Ok "")]))]
-    [(Err message)
-      (if (string.eq message "")
-        (Ok "")
-        (Err message))]))
+  [func : (& ast.AstExpr)]) : String
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-segment-bases ctx)
+    func)
+    [(Var name)
+      (if (or
+        (tc-spmd-env-has-local-id? spmd-env name)
+        (tc-name-lexically-bound-id? env name))
+        ""
+        (tc-atomic-call-symbol ctx (tc-unaliased-import-key-id ctx name)))]
+    [_ ""]))
 
 (define (tc-spmd-atomic-call-with-symbol
   [ctx : TcContext]
@@ -79415,7 +79383,7 @@
   [func : ast.AstExpr]
   [args : (& ast.AstExprList)]) : ResultTcSpmdExprInfo
   (let
-    [symbol (try (tc-spmd-atomic-call-symbol ctx env spmd-env func))]
+    [symbol (tc-spmd-atomic-call-symbol ctx env spmd-env func)]
     (if (string.eq symbol "")
       (if (tc-type-env-scoped-runtime-active? env)
         (let
@@ -79680,7 +79648,7 @@
     (return
       (tc-spmd-masked-if-expr-list-at ctx expr-bases env spmd-env (& args) 0)))
   (let
-    [symbol (try (tc-spmd-atomic-call-symbol ctx env spmd-env func))]
+    [symbol (tc-spmd-atomic-call-symbol ctx env spmd-env func)]
     (if (string.eq symbol "")
       (if (tc-type-env-scoped-runtime-active? env)
         (let

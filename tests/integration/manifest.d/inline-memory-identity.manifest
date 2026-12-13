@@ -1,3 +1,5 @@
 # A call is inlined when it links to an atomic or volatile helper, not when its name is one (#11658).
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 inline_memory_identity|all|0,1,2|tests/integration/inline_memory_identity/main.tl|42|-|-|redirect.tl benchmarks/inline_memory_identity/baseline.c|stage-stdlib
+# An imported name is a helper or atomic operation only by its declaration.
+inline_memory_identity_imports|all|0,1,2|tests/integration/inline_memory_identity/imports.tl|42|-|-|ubuf.tl real.tl mystdlib/runtime.tl benchmarks/inline_memory_identity/baseline.c|stage-stdlib

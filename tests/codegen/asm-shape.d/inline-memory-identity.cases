@@ -37,3 +37,12 @@ count = 1 ^[[:space:]]+call _tl_defined_tl_atomic_i64_load_ptr$
 in fn _tl_defined_tl_atomic_i64_load_ptr
 match 78
 not-match ^[[:space:]]+(call|jmp) 
+
+# An imported name is an operation or runtime helper by its declaration: the
+# star-imported `atomic-i64-load` is a C function, and `mystdlib.runtime` keeps
+# its own body.
+case inline-memory-identity-imports
+source {{root}}/tests/integration/inline_memory_identity/imports.tl
+in asm
+count = 1 ^[[:space:]]+call my_buf_load$
+count = 1 ^[[:space:]]+call _tl_mystdlib_runtime.*atomic_i64_load_ptr$

@@ -34,3 +34,5 @@ int64_t my_volatile_i64_load(int64_t *p) { return hit(11, p == words); }
 void my_volatile_i64_store(int64_t *p, int64_t v) { hit(12, p == words && v == 5); }
 int32_t my_volatile_i32_load(int32_t *p) { return hit(13, p == ints); }
 void my_volatile_i32_store(int32_t *p, int32_t v) { hit(14, p == ints && v == 5); }
+
+int64_t my_buf_load(void *items, int64_t index) { return items ? 700 + index : 0; }
