@@ -3972,6 +3972,38 @@
     (if (ptr-null? p)
       0
       (use-slot slot dst))))
+(defstruct TagRef
+  (:lifetimes a)
+  (tag u64)
+  (r (& a u8)))
+(define (dyn-array-ref-pun-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [addr : u64
+      (unsafe
+        (ptr-read (ptr-cast (__tl_array-data (__tl_make-array (& x))) : (Ptr u64))))]
+    (if (= addr 0)
+      0
+      (use-slot slot dst))))
+(define (tag-ref-ptr-offset-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [tr : (TagRef x) (TagRef 0 (& x))]
+    [addr : u64
+      (unsafe
+        (ptr-read (ptr-offset (ptr-addr-of tr.tag) 1)))]
+    (if (= addr 0)
+      0
+      (use-slot slot dst))))
+(define (ref-free-struct-ptr-offset-keeps-raw-address-free [p : Pair] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [v : i64
+      (unsafe
+        (ptr-read (ptr-offset (ptr-addr-of p.left) 1)))]
+    (if (= v 0)
+      0
+      (use-slot slot dst))))
 (define (array-set-raw-overlap) : i64
   (let
     [slots : (Array Slot 2) (array (Occupied 1 2 3) (Empty))]
@@ -13451,6 +13483,28 @@
             "ref-free-array-literal-keeps-raw-address-free"
             (CopyBytes))
           0)
+        (=
+          (lower-test-count functions "dyn-array-ref-pun-snapshots" (CopyBytes))
+          1)
+        (=
+          (lower-test-count
+            functions
+            "tag-ref-ptr-offset-snapshots"
+            (CopyBytes))
+          1)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-struct-ptr-offset-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-struct-ptr-offset-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (compiler-lower-checked-expr-type-fact-region-merge-ok?)
         (=
           (lower-test-function-call-count
             functions
@@ -23647,6 +23701,110 @@
       (tuple-ref control 1)
       0
       "unrelated deferred stdlib extern stays deferred on non-colliding package export")))
+
+(define (compiler-lower-checked-expr-type-fact-region-merge-ok?) : bool
+  (let
+    [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [ctx : tc_core.TcContext
+      (tc_core.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        0
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    [facts : tc_core.TcCheckedLetBindingFactState
+      (tc_core.tc-job-state-checked-let-binding-facts job)]
+    [r1 : i64 (ci.intern "r1")]
+    [r2 : i64 (ci.intern "r2")]
+    [a-lt : i64 (ci.intern "a")]
+    [e0 : i64 (ast.ast-node-pool-context-expr-push pools (Var r1))]
+    [e1 : i64 (ast.ast-node-pool-context-expr-push pools (Var r2))]
+    [e2 : i64 (ast.ast-node-pool-context-expr-push pools (Var a-lt))]
+    [i64-id : i64 (ast.ast-node-pool-context-type-push pools (I64))]
+    [u8-id : i64 (ast.ast-node-pool-context-type-push pools (U8))]
+    [ref-id : i64 (ast.ast-node-pool-context-type-push pools (Ref a-lt i64-id))]
+    [dyn-ref : ast.AstType (DynArray ref-id)]
+    [dyn-ref-id : i64
+      (ast.ast-node-pool-context-type-push pools (DynArray ref-id))]
+    [r1-dyn-ref : ast.AstType (Region r1 dyn-ref-id)]
+    [dyn-u8 : ast.AstType (DynArray u8-id)]
+    [dyn-u8-id : i64
+      (ast.ast-node-pool-context-type-push pools (DynArray u8-id))]
+    [r1-dyn-u8 : ast.AstType (Region r1 dyn-u8-id)]
+    [r2-dyn-u8 : ast.AstType (Region r2 dyn-u8-id)]
+    [none : ast.AstMaybeType (No)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (tc_core.tc-checked-let-binding-facts-begin! facts false)
+    (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 7)
+    ;; Case (a): outer Region r1 on a ref-holding DynArray must survive an un-regioned repeat.
+    (tc_core.tc-checked-expr-type-fact-store!
+      ctx
+      e0
+      false
+      (& r1-dyn-ref)
+      -1
+      false)
+    (tc_core.tc-checked-expr-type-fact-store! ctx e0 false (& dyn-ref) -1 false)
+    ;; Case (b): distinct outer Regions r1 vs r2 must poison the slot (-1 -> Miss).
+    (tc_core.tc-checked-expr-type-fact-store!
+      ctx
+      e1
+      false
+      (& r1-dyn-u8)
+      -1
+      false)
+    (tc_core.tc-checked-expr-type-fact-store!
+      ctx
+      e1
+      false
+      (& r2-dyn-u8)
+      -1
+      false)
+    ;; Case (c): un-regioned entry upgrades to outer Region r1 and clears lifetime-free bit 2.
+    (tc_core.tc-checked-expr-type-fact-store! ctx e2 false (& dyn-u8) -1 true)
+    (tc_core.tc-checked-expr-type-fact-store!
+      ctx
+      e2
+      false
+      (& r1-dyn-u8)
+      -1
+      false)
+    (tc_core.tc-checked-let-binding-facts-freeze! facts)
+    (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 7)
+    (let
+      [ok : bool
+        (and
+          (match (tc_core.tc-checked-expr-type-fact ctx e0 (& none) false)
+            [(Hit (Region got-r got-inner))
+              (and (= got-r r1) (= got-inner dyn-ref-id))]
+            [_ false])
+          (match (tc_core.tc-checked-expr-type-fact ctx e1 (& none) false)
+            [(Miss) true]
+            [_ false])
+          (match (tc_core.tc-checked-expr-type-fact ctx e2 (& none) false)
+            [(Hit (Region got-r got-inner))
+              (and (= got-r r1) (= got-inner dyn-u8-id))]
+            [_ false])
+          (match (tc_core.tc-checked-expr-type-fact ctx e2 (& none) true)
+            [(Miss) true]
+            [_ false]))]
+      (tc_core.tc-checked-let-binding-facts-finish! facts)
+      (unsafe
+        (ast.ast-node-pool-context-install! saved))
+      ok)))
+
+(test
+  compiler-lower-checked-expr-type-fact-region-merge
+  (test.assert-true
+    (compiler-lower-checked-expr-type-fact-region-merge-ok?)
+    "checked expr type facts preserve outer Region and poison distinct Regions"))
 
 (test
   compiler-lower-vector-loop-select-and-sse2-scalar-tail

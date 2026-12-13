@@ -23,6 +23,16 @@
   (first Big5)
   (second Big5))
 
+(defstruct TagRef
+  (:lifetimes a)
+  (tag u64)
+  (r (& a Big5)))
+
+(defstruct TagPairRef
+  (:lifetimes a)
+  (tag u64)
+  (r (& a Pair5)))
+
 (define global-pair5 : Pair5
   (Pair5 (Big5 1 2 3 4 5) (Big5 6 7 8 9 10)))
 
@@ -465,6 +475,68 @@
         (ptr-read (ptr-cast (ptr-addr-of r) : (Ptr (MutPtr Big5)))))]
     (= (clobber-and-read-big5 p words) 10)))
 
+;; Finding 1: `DynArray` of `(& T)` cannot stay `raw-address-free?` across call-arg snapshot or overlapping `ptr-write!`.
+(define (f1-dyn-array-ref) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [p : (MutPtr Big5)
+      (unsafe
+        (int->ptr
+          (ptr-read
+            (ptr-cast (__tl_array-data (__tl_make-array (& words))) : (Ptr u64)))
+          : (MutPtr Big5)))]
+    (= (clobber-and-read-big5 p words) 10)))
+
+(define (f1-dyn-array-ref-overlap) : bool
+  (let
+    [pair : Pair5 (Pair5 (Big5 1 2 3 4 5) (Big5 6 7 8 9 10))]
+    [p : (MutPtr i32)
+      (unsafe
+        (int->ptr
+          (ptr-read
+            (ptr-cast (__tl_array-data (__tl_make-array (& pair))) : (Ptr u64)))
+          : (MutPtr i32)))]
+    (unsafe
+      (ptr-write! (ptr-cast (ptr-offset p 1) : (MutPtr Big5)) pair.first))
+    (and
+      (= pair.first.a 1)
+      (= pair.first.b 1)
+      (= pair.first.c 2)
+      (= pair.first.d 3)
+      (= pair.first.e 4)
+      (= pair.second.a 5)
+      (= pair.second.b 7))))
+
+;; Finding 2: `ptr-offset (ptr-addr-of tr.tag) 1` into a ref-holding root container cannot stay `raw-address-free?`.
+(define (f2-tagref-ptr-offset) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [tr : (TagRef words) (TagRef 0 (& words))]
+    [p : (MutPtr Big5)
+      (unsafe
+        (int->ptr
+          (ptr-read (ptr-offset (ptr-addr-of tr.tag) 1))
+          : (MutPtr Big5)))]
+    (= (clobber-and-read-big5 p words) 10)))
+
+(define (f2-tagref-ptr-offset-overlap) : bool
+  (let
+    [pair : Pair5 (Pair5 (Big5 1 2 3 4 5) (Big5 6 7 8 9 10))]
+    [tr : (TagPairRef pair) (TagPairRef 0 (& pair))]
+    [p : (MutPtr i32)
+      (unsafe
+        (int->ptr (ptr-read (ptr-offset (ptr-addr-of tr.tag) 1)) : (MutPtr i32)))]
+    (unsafe
+      (ptr-write! (ptr-cast (ptr-offset p 1) : (MutPtr Big5)) pair.first))
+    (and
+      (= pair.first.a 1)
+      (= pair.first.b 1)
+      (= pair.first.c 2)
+      (= pair.first.d 3)
+      (= pair.first.e 4)
+      (= pair.second.a 5)
+      (= pair.second.b 7))))
+
 (define (main) : i64
   (let
     [sizes : (Array i64 8) (array 2 3 4 5 6 16 44 45)]
@@ -501,4 +573,8 @@
       (return 19))
     (unless (sibling-double-ptr-read-ref-view) (return 20))
     (unless (sibling-ptr-cast-addr-of-ref) (return 21))
+    (unless (f1-dyn-array-ref) (return 22))
+    (unless (f1-dyn-array-ref-overlap) (return 23))
+    (unless (f2-tagref-ptr-offset) (return 24))
+    (unless (f2-tagref-ptr-offset-overlap) (return 25))
     42))

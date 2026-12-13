@@ -14227,12 +14227,7 @@
             (&mut (__tl-project-field (__tl-box-place d) storage-roots))
             derived
             r))
-        (when
-          (> rk 0)
-          (lower_i64_i64_map.insert-ref!
-            (&mut (__tl-project-field (__tl-box-place d) storage-raw-views))
-            derived
-            rk)))]
+        (when (> rk 0) (lower-state-storage-raw-view-note-kind! s derived rk)))]
     [_ unit]))
 
 (define (lower-state-storage-root-name-note!
@@ -14322,9 +14317,6 @@
     (if (> k 0)
       k
       0)))
-
-(define (lower-state-storage-raw-view? [s : LowerState] [v : i64]) : bool
-  (> (lower-state-storage-raw-view-kind s v) 0))
 
 (define (lower-fresh-root-min
   [s : LowerState]
@@ -14933,7 +14925,8 @@
 
 (define (lower-ref-free? [c : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
   (let
-    [r : ast.AstType (tc_core.tc-resolve-type-ref c ty)]
+    [r : ast.AstType
+      (tc_core.tc-type-strip-region (tc_core.tc-resolve-type-ref c ty))]
     (and
       (not (tc_core.tc-type-contains-reference? (& r)))
       (match (& r)
@@ -14943,72 +14936,69 @@
 (define (lower-ref-view-elem [ctx : (& tc_core.TcContext)] [ptr : i64]) : i64
   (let
     [c (deref ctx)]
-    [s1 (lower-context-semantic-id ctx ptr)]
-    [s2
-      (if (< s1 0)
+    [s (lower-context-semantic-id ctx ptr)]
+    [tid : i64 -1]
+    (when (< s 0) (return -1))
+    (set!
+      s
+      (match (tc_core.tc-context-expr-get c s)
+        [(PtrRead x) (lower-context-semantic-id ctx x)]
+        [_ -1]))
+    (when (< s 0) (return -1))
+    (match (tc_core.tc-context-expr-get c s)
+      [(PtrCast d1 t)
+        (set! tid t)
+        (set! s (lower-context-semantic-id ctx d1))]
+      [_ (return -1)])
+    (when (< s 0) (return -1))
+    (set!
+      s
+      (match (tc_core.tc-context-expr-get c s)
+        [(ArrayData x) (lower-context-semantic-id ctx x)]
+        [_ -1]))
+    (when (< s 0) (return -1))
+    (let
+      [el
+        (match (tc_core.tc-context-expr-get c s)
+          [(ast.AstExpr.Array es)
+            (if (= es.len 1)
+              (ast.ast-expr-list-get (& es) 0 -1)
+              -1)]
+          [_ -1])]
+      [rid
+        (match (lower-checked-ty c s)
+          [(Some (Array ae 1))
+            (match (lower-ty-erased c ae)
+              [(or (Ref _ id) (MutRef _ id)) id]
+              [_ -1])]
+          [_ -1])]
+      [target
+        (match (lower-ty-erased c tid)
+          [(Ptr o)
+            (match (lower-ty-erased c o)
+              [(Ptr id) id]
+              [_ -1])]
+          [_ -1])]
+      (if (or (< el 0) (< rid 0) (< target 0))
         -1
-        (match (tc_core.tc-context-expr-get c s1)
-          [(PtrRead x) (lower-context-semantic-id ctx x)]
-          [_ -1]))]
-    (if (< s2 0)
-      -1
-      (match (tc_core.tc-context-expr-get c s2)
-        [(PtrCast d1 tid)
-          (let
-            [s3 (lower-context-semantic-id ctx d1)]
-            [s4
-              (if (< s3 0)
-                -1
-                (match (tc_core.tc-context-expr-get c s3)
-                  [(ArrayData x) (lower-context-semantic-id ctx x)]
-                  [_ -1]))]
-            [el
-              (if (< s4 0)
-                -1
-                (match (tc_core.tc-context-expr-get c s4)
-                  [(ast.AstExpr.Array es)
-                    (if (= es.len 1)
-                      (ast.ast-expr-list-get (& es) 0 -1)
-                      -1)]
-                  [_ -1]))]
-            [rid
-              (match (lower-checked-ty c s4)
-                [(Some (Array ae 1))
-                  (match (lower-ty-erased c ae)
-                    [(or (Ref _ id) (MutRef _ id)) id]
-                    [_ -1])]
-                [_ -1])]
-            [target
-              (match (lower-ty-erased c tid)
-                [(Ptr o)
-                  (match (lower-ty-erased c o)
-                    [(Ptr id) id]
-                    [_ -1])]
-                [_ -1])]
-            (if (or (< el 0) (< rid 0) (< target 0))
-              -1
-              (let
-                [r (lower-ty-erased c rid)]
-                (if (and
-                  (match (& r)
-                    [(or (Var _) (VarArgs _ _)) false]
-                    [_ true])
-                  (tc_core.tc-type-eq-ref (& r) (& (lower-ty-erased c target))))
-                  el
-                  -1))))]
-        [_ -1]))))
+        (let
+          [r (lower-ty-erased c rid)]
+          (if (and
+            (match (& r)
+              [(or (Var _) (VarArgs _ _)) false]
+              [_ true])
+            (tc_core.tc-type-eq-ref (& r) (& (lower-ty-erased c target))))
+            el
+            -1))))))
 
 (define (lower-dyn-array-elem-ptr? [ctx : (& tc_core.TcContext)] [ptr : i64]) : bool
   (let
     [c (deref ctx)]
-    [s1 (lower-context-semantic-id ctx ptr)]
-    [b
-      (if (< s1 0)
-        -1
-        (match (tc_core.tc-context-expr-get c s1)
-          [(PtrOffset x _) (lower-context-semantic-id ctx x)]
-          [(ArrayData _) s1]
-          [_ -1]))]
+    [b (lower-context-semantic-id ctx ptr)]
+    (when (< b 0) (return false))
+    (match (tc_core.tc-context-expr-get c b)
+      [(PtrOffset x _) (set! b (lower-context-semantic-id ctx x))]
+      [_ unit])
     (and
       (>= b 0)
       (match (tc_core.tc-context-expr-get c b)
@@ -15032,7 +15022,8 @@
     [c (deref ctx)]
     [sem (lower-context-semantic-id ctx arr)]
     (match (lower-checked-ty c sem)
-      [(Some (DynArray _)) true]
+      [(Some (DynArray eid))
+        (lower-ref-free? c (& (tc_core.tc-context-type-get c eid)))]
       [(Some (Array eid _))
         (match (tc_core.tc-context-expr-get c sem)
           [(ast.AstExpr.Array _)
@@ -18160,27 +18151,6 @@
                 (lower-snapshot-one-word c s (& val) (& ty)))]
             [_ (Expr s val ty)])))]))
 
-(define (lower-store-aggregate-overlap-safe?
-  [c : tc_core.TcContext]
-  [s : LowerState]
-  [src : (& ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]
-  [sz : i64]
-  [mark : i64]
-  [raw? : bool]) : bool
-  (or
-    (> sz lower-inline-copy-threshold)
-    (<= sz (lower-copy-chunk-size sz))
-    (= sz 16)
-    (and (>= mark 0) (>= (lower-fresh-root-min s src true) mark))
-    (lower-operand-storage-immutable? c s src ty)
-    (and
-      (not raw?)
-      (lower-state-raw-address-free? s)
-      (match src
-        [(Var v) (< (lower-state-storage-raw-view-kind s v) 2)]
-        [_ true]))))
-
 (define (lower-store-aggregate-bytes
   [c : tc_core.TcContext]
   [s : LowerState]
@@ -18191,7 +18161,18 @@
   [raw? : bool]) : LowerState
   (let
     [sz : i64 (lower-type-size c ty)]
-    (if (lower-store-aggregate-overlap-safe? c s (& src) ty sz mark raw?)
+    (if (or
+      (> sz lower-inline-copy-threshold)
+      (<= sz (lower-copy-chunk-size sz))
+      (= sz 16)
+      (and (>= mark 0) (>= (lower-fresh-root-min s (& src) true) mark))
+      (lower-operand-storage-immutable? c s (& src) ty)
+      (and
+        (not raw?)
+        (lower-state-raw-address-free? s)
+        (match (& src)
+          [(Var v) (< (lower-state-storage-raw-view-kind s v) 2)]
+          [_ true])))
       (lower-copy-bytes s dst 0 src 0 sz)
       (lower-emit-memcpy s (deref dst) 0 src 0 sz))))
 
@@ -18218,7 +18199,7 @@
     (lower-inline-aggregate-abi-copy-needed? ctx ty)
     (lower-state-raw-address-free? state)
     (match value
-      [(Var v) (not (lower-state-storage-raw-view? state v))]
+      [(Var v) (= (lower-state-storage-raw-view-kind state v) 0)]
       [_ false])))
 
 (define (lower-global-storage-assignment
@@ -25921,7 +25902,7 @@
                 ;; the root's owner, so a view is stable only if that name is
                 ;; never written in this body (an unnamed root cannot be).
                 (or
-                  (not (lower-state-storage-raw-view? state var-id))
+                  (= (lower-state-storage-raw-view-kind state var-id) 0)
                   (let
                     [owner : i64 (lower-state-storage-root-name state root)]
                     (or
@@ -26608,40 +26589,42 @@
     (set! scan.incomplete true)
     (set! scan.incomplete-address scan.address-found)))
 
-;; Proof 2's non-escaping `ptr-addr-of` idiom; `ptr-cast` is allowed only when
-;; the `ptr-addr-of` target's checked type contains no references.
+;; Proof 2's non-escaping `ptr-addr-of` idiom; `ptr-cast`/`ptr-offset` require
+;; a ref-free root container.
 (define (lower-body-proof-pointer-address!
   [ctx : tc_core.TcContext]
   [scan : (&mut scan LowerBodyProofScan)]
   [pointer : i64]) : unit
   (let
-    [cur : i64 pointer]
+    [cur : i64 (lower-context-semantic-id (& ctx) pointer)]
     [cast? : bool false]
     (while (>= cur 0)
-      (let
-        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
-        (if (>= spanned 0)
-          (set! cur spanned)
-          (match (ast.ast-expr-segment-bases-get scan.bases cur)
-            [(or (ast.AstExpr.MacroExpansion inner _ _)
-                 (ast.AstExpr.Ann inner _) (ast.AstExpr.PtrOffset inner _))
-              (set! cur inner)]
-            [(ast.AstExpr.PtrCast inner _)
-              (set! cast? true)
-              (set! cur inner)]
-            [(ast.AstExpr.PtrAddrOf _)
-              (when
-                (or
-                  (not cast?)
-                  (match (lower-checked-ty ctx cur)
-                    [(Some (or (Ptr id) (MutPtr id)))
-                      (lower-ref-free?
-                        ctx
-                        (& (tc_core.tc-context-type-get ctx id)))]
-                    [_ false]))
-                (set! scan.pointer-address true))
-              (return unit)]
-            [_ (return unit)]))))))
+      (match (ast.ast-expr-segment-bases-get scan.bases cur)
+        [(ast.AstExpr.Ann inner _)
+          (set! cur (lower-context-semantic-id (& ctx) inner))]
+        [(or (ast.AstExpr.PtrCast inner _) (ast.AstExpr.PtrOffset inner _))
+          (set! cast? true)
+          (set! cur (lower-context-semantic-id (& ctx) inner))]
+        [(ast.AstExpr.PtrAddrOf place)
+          (when
+            (or
+              (not cast?)
+              (let
+                [root : i64 (lower-context-semantic-id (& ctx) place)]
+                (while (>= root 0)
+                  (match (ast.ast-expr-segment-bases-get scan.bases root)
+                    [(or (ast.AstExpr.Ann inner _)
+                         (ast.AstExpr.StructGet inner _)
+                         (ast.AstExpr.TupleRef inner _)
+                         (ast.AstExpr.ArrayRef inner _))
+                      (set! root (lower-context-semantic-id (& ctx) inner))]
+                    [_ (break)]))
+                (match (lower-checked-ty ctx root)
+                  [(Some ty) (lower-ref-free? ctx (& ty))]
+                  [_ false])))
+            (set! scan.pointer-address true))
+          (return unit)]
+        [_ (return unit)]))))
 
 ;; A write place contributes all names, including from a computed place.
 (define (lower-written-roots-note-mentions-id!
@@ -26952,7 +26935,7 @@
                 base
                 child-exposure
                 child-loop?
-                (if read-pointer?
+                (if (and read-pointer? scan.pointer-address)
                   (ReadPointer)
                   child-writes)
                 scan))
@@ -33222,14 +33205,15 @@
   [place : (& ast.AstExpr)]
   [all-proj? : bool]) : bool
   (match (lower-context-unspan (& scope.ctx) place)
-    [(or (StructGet inner _) (TupleRef inner _) (ArrayRef inner _)
-         (Ann inner _))
+    [(StructGet inner _)
+      (lower-raw-deref-place?
+        scope
+        state
+        (& (lower-context-expr-get scope.ctx inner))
+        all-proj?)]
+    [(or (TupleRef inner _) (ArrayRef inner _) (Ann inner _))
       (and
-        (or
-          all-proj?
-          (match (lower-context-unspan (& scope.ctx) place)
-            [(StructGet _ _) true]
-            [_ false]))
+        all-proj?
         (lower-raw-deref-place?
           scope
           state

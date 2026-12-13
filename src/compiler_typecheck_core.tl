@@ -7977,6 +7977,28 @@
             [(TcSelectedSink.Query) true]
             [_ false])
           (return (tc-selected-unrepresented result sink)))
+        (when
+          (and
+            (> tc-checked-expr-type-fact-recording-jobs 0)
+            (match (& result)
+              [(Ok _) true]
+              [_ false]))
+          (let
+            [root : i64 (tc-context-semantic-id (& ctx) place-id)]
+            (while (>= root 0)
+              (match (tc-context-expr-get ctx root)
+                [(or (StructGet inner _) (TupleRef inner _) (ArrayRef inner _))
+                  (set! root (tc-context-semantic-id (& ctx) inner))]
+                [_ (break)]))
+            (when
+              (>= root 0)
+              (match (tc-ptr-addr-of-place
+                ctx
+                env
+                (& (tc-context-expr-get ctx root)))
+                [(Ok rty)
+                  (tc-checked-expr-type-fact-store-intrinsic! ctx root (& rty))]
+                [_ unit]))))
         (let
           [indices : (__tl_dyn-array i64) (tc-selected-no-i64s)]
           (if (not (tc-selected-addressable-place? ctx (& place)))
@@ -63489,16 +63511,22 @@
                               (&
                                 (tc-type-strip-region-ref (& (array-ref ov oi))))
                               (& (tc-type-strip-region-ref result)))
-                            (begin
-                              (unless
-                                lifetime-free?
-                                (set! (array-ref ov oi) (deref result))
-                                (set!
-                                  (array-ref
-                                    (deref data).expr-type-slots
-                                    expr-id)
-                                  (bit-and slot (bit-not 2))))
-                              true)))))
+                            (match (& (array-ref ov oi))
+                              [(Region _ _)
+                                (match result
+                                  [(Region _ _) false]
+                                  [_ true])]
+                              [_
+                                (match result
+                                  [(Region _ _)
+                                    (set! (array-ref ov oi) (deref result))
+                                    (set!
+                                      (array-ref
+                                        (deref data).expr-type-slots
+                                        expr-id)
+                                      (bit-and slot (bit-not 2)))
+                                    true]
+                                  [_ false])])))))
                     (set! (array-ref (deref data).expr-type-slots expr-id) -1))]
                 [(>= inline 0)
                   (set!
@@ -95072,6 +95100,25 @@
           (Err "typecheck: string-from-bytes pointer must point at u8"))]
       [_ (Err "typecheck: string-from-bytes requires a raw u8 pointer")])))
 
+(define (tc-checked-expr-type-fact-store-intrinsic!
+  [ctx : TcContext]
+  [id : i64]
+  [ty : (& ast.AstType)]) : unit
+  (let
+    [inl : i64 (tc-checked-expr-type-fact-inline-code ty)]
+    (tc-checked-expr-type-fact-store!
+      ctx
+      id
+      false
+      ty
+      inl
+      (or
+        (>= inl 0)
+        (not
+          (tc-checked-expr-type-fact-has-region?
+            (& (tc-resolve-type-ref ctx ty))
+            true))))))
+
 (define (tc-array-data-type
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -95081,22 +95128,14 @@
     [_ (try (tc-require-unsafe ctx env "__tl_array-data"))]
     [array-expr : ast.AstExpr (tc-context-expr-get ctx array)]
     [array-ty : ast.AstType (try (tc-expr ctx env array-expr))]
-    [resolved : ast.AstType (tc-resolve-type-ref ctx (& array-ty))]
-    (match (tc-type-strip-region resolved)
+    (match (tc-type-strip-region (tc-resolve-type-ref ctx (& array-ty)))
       [(or (Array elem-ty _) (DynArray elem-ty))
         (when
           record-operand?
-          (let
-            [sem : i64 (tc-context-semantic-id (& ctx) array)]
-            (when
-              (>= sem 0)
-              (tc-checked-expr-type-fact-store!
-                ctx
-                sem
-                false
-                (& array-ty)
-                -1
-                (not (tc-checked-expr-type-fact-has-region? (& resolved) true))))))
+          (tc-checked-expr-type-fact-store-intrinsic!
+            ctx
+            (tc-context-semantic-id (& ctx) array)
+            (& array-ty)))
         (Ok (ast.ast-ty-mut-ptr (& (ast.ty-node-get elem-ty))))]
       [_ (Err "typecheck: __tl_array-data requires an array")])))
 
