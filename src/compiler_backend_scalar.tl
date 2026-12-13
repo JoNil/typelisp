@@ -5135,19 +5135,52 @@
                   offset)
                 ty
                 reg)]
-            ;; Rematerialise the value into `reg` (constants/addresses are i64-class,
-            ;; so the immediate/leaq materialisation is width-correct for any use).
+            ;; A recompute yields the home's whole word, but a folded narrowing
+            ;; cast reads that home at its own narrower `ty`: narrow a literal
+            ;; here and extend any other value in `reg`. The cell is not loaded
+            ;; at `ty`, because an extern global in a shared object only has a
+            ;; word-load form.
             [(RematLoad name)
-              (be_operand.compiler-backend-remat-load-asm
-                backend-state
-                name
-                reg)]
+              (str_cat.str-cat
+                (be_operand.compiler-backend-remat-load-asm
+                  backend-state
+                  name
+                  reg)
+                (compiler-backend-emit-load-register-to-reg
+                  type-segment-bases
+                  (string.copy reg)
+                  ty
+                  reg))]
             [(Remat value)
-              (be_operand.compiler-backend-load-value-asm
-                (compiler_regalloc.compiler-reg-assignment-table-empty)
-                value
-                reg
-                backend-state)])]
+              (match (be_operand.compiler-backend-value-as-i64 (& value))
+                [(Some n)
+                  (compiler-backend-emit-load-i64-immediate
+                    (if (be_facts.compiler-backend-type-signed?
+                      type-segment-bases
+                      ty)
+                      (compiler-backend-normalized-signed-immediate
+                        type-segment-bases
+                        n
+                        ty)
+                      (cast
+                        (compiler-backend-normalized-unsigned-immediate
+                          type-segment-bases
+                          n
+                          ty)
+                        : i64))
+                    reg)]
+                [(None)
+                  (str_cat.str-cat
+                    (be_operand.compiler-backend-load-value-asm
+                      (compiler_regalloc.compiler-reg-assignment-table-empty)
+                      value
+                      reg
+                      backend-state)
+                    (compiler-backend-emit-load-register-to-reg
+                      type-segment-bases
+                      (string.copy reg)
+                      ty
+                      reg))])])]
         [(No)
           (compiler-backend-emit-load-memory-to-reg
             type-segment-bases
@@ -20275,12 +20308,25 @@
     [_ ""]))
 
 (define (compiler-backend-int-to-float-cast-reg-asm
-  [src-reg : String]
+  [src-reg : (& str)]
+  [i32? : bool]
   [to-ty : (& to-ty compiler_ast_types.AstType)]
   [dst-reg : (& dst-reg str)]) : String
-  (match to-ty
-    [(F32) (asm2 "    cvtsi2ssq " src-reg dst-reg)]
-    [_ (asm2 "    cvtsi2sdq " src-reg dst-reg)]))
+  (asm2
+    (&
+      (str_cat.str-cat
+        "    cvtsi2"
+        (compiler-backend-u64-to-float-cast-op to-ty)
+        (if i32?
+          "l "
+          "q ")))
+    (&
+      (compiler-backend-register-part
+        src-reg
+        (if i32?
+          4
+          8)))
+    dst-reg))
 
 (define (compiler-backend-u64-to-float-cast-op
   [to-ty : (& to-ty compiler_ast_types.AstType)]) : String
@@ -20306,7 +20352,7 @@
   [current-label : i64]
   [dst : i64]
   [to-ty : (& to-ty compiler_ast_types.AstType)]
-  [value-reg : String]
+  [value-reg : (& str)]
   [result-reg : (& result-reg str)]
   [scratch-reg : String]) : String
   (let
@@ -20503,93 +20549,77 @@
   (let
     [dst-home : String
       (compiler-backend-var-register-home backend-state assignments dst)]
-    [src-reg : String
-      (be_operand.compiler-backend-value-scalar-register
-        backend-state
-        assignments
-        src)]
-    (if (and
-      (not (compiler_optimize.opt-type-eq type-segment-bases from-ty (& (U64))))
-      (be_operand.compiler-backend-string-prefix-at? dst-home "%xmm" 0)
-      (not (string.eq src-reg "")))
-      (Ok (compiler-backend-int-to-float-cast-reg-asm src-reg to-ty dst-home))
-      (if (not
-        (compiler_optimize.opt-type-eq type-segment-bases from-ty (& (U64))))
-        (let
-          [load-src-reg? : bool (string.eq src-reg "")]
-          [src-tmp : String
-            (if load-src-reg?
-              (compiler-backend-cast-scratch dst false backend-state)
-              src-reg)]
-          [dst-tmp : String
-            (compiler-backend-cast-scratch dst true backend-state)]
-          [load
-            (try
-              (if load-src-reg?
-                (compiler-backend-emit-load-typed-value-to-reg
-                  type-segment-bases
-                  assignments
-                  src
-                  from-ty
-                  src-tmp
-                  program-index)
-                (be_state.ResultCompilerBackend.Ok "")))]
-          (Ok
-            (str_cat.str-cat
-              load
-              (compiler-backend-int-to-float-cast-reg-asm src-tmp to-ty dst-tmp)
-              (be_operand.compiler-backend-emit-store-float-var
-                assignments
-                dst
-                dst-tmp
-                to-ty
-                backend-state))))
-        (let
-          [value-reg : String
-            (compiler-backend-cast-scratch dst false backend-state)]
-          [scratch-exclude : (__tl_dyn-array String)
+    [result-reg : String
+      (if (be_operand.compiler-backend-string-prefix-at? dst-home "%xmm" 0)
+        dst-home
+        (compiler-backend-cast-scratch dst true backend-state))]
+    [u64? : bool
+      (compiler_optimize.opt-type-eq type-segment-bases from-ty (& (U64)))]
+    [i32? : bool
+      (compiler_optimize.opt-type-eq type-segment-bases from-ty (& (I32)))]
+    ;; A narrow register home can hold garbage above its type's width. An i32
+    ;; converts from its low half; every other narrow type is extended into a
+    ;; scratch, because its home may stay live.
+    [src-home : String
+      (if (and
+        (not u64?)
+        (or
+          i32?
+          (=
+            (be_operand.compiler-backend-type-size type-segment-bases from-ty)
+            8)))
+        (be_operand.compiler-backend-value-scalar-register
+          backend-state
+          assignments
+          src)
+        "")]
+    [load-src? : bool (string.eq src-home "")]
+    [value-reg : String
+      (if load-src?
+        (compiler-backend-cast-scratch dst false backend-state)
+        src-home)]
+    [load
+      (try
+        (if load-src?
+          (compiler-backend-emit-load-typed-value-to-reg
+            type-segment-bases
+            assignments
+            src
+            from-ty
+            value-reg
+            program-index)
+          (be_state.ResultCompilerBackend.Ok "")))]
+    [convert : String
+      (if u64?
+        (compiler-backend-u64-to-float-cast-asm
+          function
+          current-label
+          dst
+          to-ty
+          value-reg
+          result-reg
+          (be_operand.compiler-backend-scavenge-reg
+            dst
             (be_operand.compiler-backend-one-exclude
-              (compiler-backend-register-spelling value-reg))]
-          [scratch-reg : String
-            (be_operand.compiler-backend-scavenge-reg
-              dst
-              scratch-exclude
-              1
-              "%r9"
-              backend-state)]
-          [result-reg : String
-            (if (be_operand.compiler-backend-string-prefix-at?
-              dst-home
-              "%xmm"
-              0)
-              dst-home
-              (compiler-backend-cast-scratch dst true backend-state))]
-          [load
-            (try
-              (compiler-backend-emit-load-typed-value-to-reg
-                type-segment-bases
-                assignments
-                src
-                from-ty
-                value-reg
-                program-index))]
-          (Ok
-            (str_cat.str-cat
-              load
-              (compiler-backend-u64-to-float-cast-asm
-                function
-                current-label
-                dst
-                to-ty
-                value-reg
-                result-reg
-                scratch-reg)
-              (be_operand.compiler-backend-emit-store-float-var
-                assignments
-                dst
-                result-reg
-                to-ty
-                backend-state))))))))
+              (compiler-backend-register-spelling value-reg))
+            1
+            "%r9"
+            backend-state))
+        (compiler-backend-int-to-float-cast-reg-asm
+          value-reg
+          i32?
+          to-ty
+          result-reg))]
+    (Ok
+      (str_cat.str-cat
+        load
+        convert
+        (be_operand.compiler-backend-emit-store-float-var
+          assignments
+          dst
+          result-reg
+          to-ty
+          backend-state)))))
 
 (define (compiler-backend-emit-float-to-int-cast
   [function : String]
