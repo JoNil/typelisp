@@ -127393,6 +127393,8 @@
                     lookup-name-id))]
               [_ (Ok imported-decl)]))]))))
 
+;; `lookup-name-id` is resolved: its qualifier is a module identity, which an
+;; import alias with the same spelling must not capture.
 (define (macro-call-decl-from-name
   [ctx : TcContext]
   [decls : ast.AstDeclList]
@@ -127400,8 +127402,6 @@
   [module-id : i64]
   [lookup-name : String]
   [lookup-name-id : i64]
-  [source-name-id : i64]
-  [definition-module-id : i64]
   [call-expr : ast.AstExpr]) : ResultMacroCallDecl
   (let
     [slash : i64 (tc-qualified-name-last-slash lookup-name)]
@@ -127409,29 +127409,10 @@
       (let
         [ctx : TcContext (tc-context-with-module-id ctx module module-id)]
         [name : String lookup-name]
-        [hygiene-source-id : i64
-          (macro-hygiene-global-source-name-id-or
-            (tc-context-structural-session ctx)
-            source-name-id
-            source-name-id)]
-        [source-id : i64 hygiene-source-id]
-        [lookup-qualifier-id : i64 (tc-qualified-name-module-id lookup-name-id)]
-        [source-qualifier-id : i64 (tc-qualified-name-module-id source-id)]
-        [qualifier-id : i64
-          (if (>= lookup-qualifier-id 0)
-            lookup-qualifier-id
-            (if (>= source-qualifier-id 0)
-              source-qualifier-id
-              definition-module-id))]
+        [target-module-id : i64 (tc-qualified-name-module-id lookup-name-id)]
         [base-id : i64 (tc-qualified-name-base-id lookup-name-id)]
-        (if (and (>= qualifier-id 0) (>= base-id 0))
+        (if (and (>= target-module-id 0) (>= base-id 0))
           (let
-            [target-module-id : i64
-              (macro-resolve-qualified-module-id
-                ctx
-                decls
-                (tc-context-module-id ctx)
-                qualifier-id)]
             [macro-handle : i64
               (csym.compiler-symbols-lookup-macro-in-module-id-or
                 (tc-context-symbols ctx)
@@ -127504,16 +127485,24 @@
   ;; module.
   [use-site? : bool]) : ResultMacroCallDecl
   (if (tc-source-legacy-core-macro-compat? (tc-global-shared-view lookup-name))
-    (macro-call-decl-from-name
-      ctx
-      decls
-      module
-      module-id
-      lookup-name
-      lookup-name-id
-      lookup-name-id
-      -1
-      call-expr)
+    ;; This spelling skips the source lookup, so resolve its alias here.
+    (let
+      [resolved-id : i64
+        (tc-qualified-name-key-id
+          (macro-resolve-qualified-module-id
+            ctx
+            decls
+            module-id
+            (tc-qualified-name-module-id lookup-name-id))
+          (tc-qualified-name-base-id lookup-name-id))]
+      (macro-call-decl-from-name
+        ctx
+        decls
+        module
+        module-id
+        lookup-name
+        resolved-id
+        call-expr))
     (let
       [source-ctx : TcContext
         (tc-context-with-program
@@ -127531,8 +127520,6 @@
             module-id
             resolved-name
             resolved-id
-            lookup-name-id
-            -1
             call-expr)]
         [(Err message)
           ;; A qualifier this module does not import names no macro here:
@@ -127558,13 +127545,8 @@
         (str_cat.str-cat
           "typecheck: macro hygiene source id unavailable: "
           lookup-name)))
-    (if (and
-      (>=
-        (tc-name-first-dot-id (tc-context-structural-session ctx) lookup-id)
-        0)
-      (not
-        (tc-name-qualified-id? (tc-context-structural-session ctx) lookup-id))
-      (< (tc-qualified-name-last-slash lookup-name) 0))
+    ;; A spelled name still needs its alias resolved; a structural key does not.
+    (if (tc-env-key-has-name-id? lookup-id)
       (macro-call-decl-from-source-name
         ctx
         decls
@@ -127581,8 +127563,6 @@
         definition-module-id
         lookup-name
         lookup-id
-        lookup-id
-        definition-module-id
         call-expr))))
 
 ;; If `func` names a visible macro, return that macro's decl. Bare local macros
@@ -127611,8 +127591,6 @@
             (macro-source-module-id (tc-context-module-id ctx))
             (tc-nominal-name-id-display name)
             name
-            name
-            -1
             call-expr)
           (if (tc-hygiene-global-name-id?
             (tc-context-structural-session ctx)
