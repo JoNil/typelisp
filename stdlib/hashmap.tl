@@ -18,15 +18,22 @@
 ;# hand-written `eq-<kebab-name>`/`hash-<kebab-name>` hooks, and its fields are
 ;# never reflected here.
 ;#
-;# Slots are interleaved tagged structs whose state is
+;# Slots for general families are interleaved tagged structs whose state is
 ;# `Empty | Tombstone | Occupied`. The stored hash makes a probe step cheap for
-;# keys whose equality is expensive. The `i64 -> i64` family omits the hash
-;# field: `key-eq?` for an i64 key is a single compare, so the hash guarded
-;# nothing while costing a word per slot -- a quarter of the slot, of
-;# allocation, of zeroing, and of probe cache traffic.
-;# Growth recomputes `hash-key` per occupied slot instead. The hash function,
+;# keys whose equality is expensive. The `i64 -> i64` scalar family omits both
+;# the hash field and the 8-byte state tag: each slot is 16 bytes
+;# (`{ key: i64, value: i64 }`, 4 slots per 64-byte cache line with no line
+;# straddling). In the `cap` hash buckets `0..cap-1`, `key == 0` encodes Empty
+;# (matching `tl_alloc_zeroed`) and `key == i64::MIN` encodes Tombstone, so
+;# `(shl key 1) == 0` tests empty/tombstone in one shift without a 64-bit
+;# immediate. Two out-of-band sentinel slots at `slots[cap]` (key `0`) and
+;# `slots[cap + 1]` (key `i64::MIN`) store `{ key: 1, value }` when present and
+;# `{ key: 0, value: 0 }` when absent, giving exact semantics for all `2^64`
+;# `i64` keys across every lookup, mutation, `MutEntry`, iteration, and Debug
+;# path while keeping `Map` at three words. Growth recomputes `hash-key` per
+;# occupied slot and copies the two sentinel slots. The hash function,
 ;# capacity policy, probe order, first-tombstone rule, and growth condition are
-;# shared, so slot indices and iteration order are identical under either.
+;# shared.
 ;#
 ;# Read-only lookups go through one index-returning `find-index` helper rather
 ;# than the `GeneratedHashmapProbe` value: `Found`/`Absent`/`Full` is a payload
@@ -283,11 +290,12 @@
       (if (string.eq key-kind "i64")
         (string.eq value-kind "i64")
         false)]
-    ;; Scalar slots are bitwise-movable. Rehash through raw pointers so the
-    ;; capacity invariants discharge bounds once, then copy each contiguous
-    ;; 32-byte slot through aggregate ptr-write!; lowering emits two 16-byte
-    ;; load/store chunks. Other families reconstruct slots so String and
-    ;; aggregate keys/values receive their required owned copies.
+    ;; Scalar slots are 16-byte bitwise-movable `{ key, value }` pairs. Rehash
+    ;; through raw pointers so the capacity invariants discharge bounds once,
+    ;; then copy each 16-byte slot with `ptr-write!` and preserve the two
+    ;; out-of-band sentinel slots at `cap` (key 0) and `cap + 1` (key i64::MIN).
+    ;; Other families reconstruct slots so String and aggregate keys/values
+    ;; receive their required owned copies.
     [grow-rehash-body : comptime.Expr
       (if scalar-family
         `(let
@@ -300,31 +308,40 @@
             (unsafe
               (ptr-cast (__tl_array-data fresh) : (MutPtr GeneratedHashmapSlot)))]
           (while (< scan old-capacity)
-            (match (unsafe
-              (__tl-project-field-name (deref old-ptr) "state"))
-              [GeneratedHashmapSlotState.Occupied
+            (let
+              [key : ,K
+                (unsafe
+                  (__tl-project-field-name (deref old-ptr) "key"))]
+              (if (= (shl key 1) 0)
+                unit
                 (let
-                  [key : ,K
-                    (unsafe
-                      (__tl-project-field-name (deref old-ptr) "key"))]
                   [index : i64 (slot-index (hash-key key) mask)]
-                  (while (match (unsafe
-                    (__tl-project-field-name
-                      (deref (ptr-offset fresh-data index))
-                      "state"))
-                    [GeneratedHashmapSlotState.Empty false]
-                    [_ true])
+                  (while (not
+                    (=
+                      (unsafe
+                        (__tl-project-field-name
+                          (deref (ptr-offset fresh-data index))
+                          "key"))
+                      0))
                     (set! index (bit-and (+ index 1) mask)))
                   (unsafe
                     (ptr-write!
                       (ptr-offset fresh-data index)
-                      (ptr-read old-ptr))))]
-              [_ unit])
+                      (ptr-read old-ptr))))))
             (set!
               old-ptr
               (unsafe
                 (ptr-offset old-ptr 1)))
-            (set! scan (+ scan 1))))
+            (set! scan (+ scan 1)))
+          (if (> old-capacity 0)
+            (begin
+              (unsafe
+                (ptr-write! (ptr-offset fresh-data cap) (ptr-read old-ptr)))
+              (unsafe
+                (ptr-write!
+                  (ptr-offset fresh-data (+ cap 1))
+                  (ptr-read (ptr-offset old-ptr 1)))))
+            unit))
         `(let
           [old-slots : (& map (__tl_dyn-array GeneratedHashmapSlot))
             (& map.slots)]
@@ -361,45 +378,53 @@
               (ptr-cast
                 (__tl_array-data map.slots)
                 : (Ptr GeneratedHashmapSlot)))]
-          [cap : i64 (__tl_array-length slots)]
-          ;; A zero-length table is reachable through a ZII-initialized map, and
-          ;; its mask would be -1 -- the guard is what keeps the masked cursor
-          ;; in bounds, not decoration.
+          [cap : i64 (- (__tl_array-length slots) 2)]
+          ;; A zero-length (or forged <= 2) table is reachable through a
+          ;; ZII-initialized map, and its mask would be -1 -- the guard is what
+          ;; keeps both the sentinel slots and the masked cursor in bounds.
           (if (<= cap 0)
             fallback
-            (let
-              [mask : i64 (- cap 1)]
-              [cursor : i64 (slot-index (hash-key key) mask)]
-              [start : i64 cursor]
-              (while true
-                ;; Occupied leads the arm order: it is the tag every
-                ;; collision step reads, so the common step classifies a
-                ;; slot in one compare instead of falling through two.
-                (let
-                  [slot-ptr : (Ptr GeneratedHashmapSlot)
-                    (unsafe
-                      (ptr-offset data cursor))]
-                  (match (unsafe
-                    (__tl-project-field-name (deref slot-ptr) "state"))
-                    [GeneratedHashmapSlotState.Occupied
-                      (if (=
+            (if (= (shl key 1) 0)
+              (let
+                [slot-ptr : (Ptr GeneratedHashmapSlot)
+                  (unsafe
+                    (ptr-offset data (+ cap (bit-and (shr key 63) 1))))]
+                (if (=
+                  (unsafe
+                    (__tl-project-field-name (deref slot-ptr) "key"))
+                  0)
+                  fallback
+                  (unsafe
+                    (__tl-project-field-name (deref slot-ptr) "value"))))
+              (let
+                [mask : i64 (- cap 1)]
+                [cursor : i64 (slot-index (hash-key key) mask)]
+                [start : i64 cursor]
+                (while true
+                  ;; `key` is guaranteed neither 0 nor i64::MIN here, so a
+                  ;; Tombstone (`i64::MIN`) fails both compares and advances
+                  ;; without a separate tombstone branch.
+                  (let
+                    [slot-ptr : (Ptr GeneratedHashmapSlot)
+                      (unsafe
+                        (ptr-offset data cursor))]
+                    [slot-key : i64
+                      (unsafe
+                        (__tl-project-field-name (deref slot-ptr) "key"))]
+                    (if (= slot-key key)
+                      (return
                         (unsafe
-                          (__tl-project-field-name (deref slot-ptr) "key"))
-                        key)
-                        (return
-                          (unsafe
-                            (__tl-project-field-name (deref slot-ptr) "value")))
-                        (set! cursor (bit-and (+ cursor 1) mask)))]
-                    [GeneratedHashmapSlotState.Empty (return fallback)]
-                    [GeneratedHashmapSlotState.Tombstone
-                      (set! cursor (bit-and (+ cursor 1) mask))]))
-                ;; Wrap detection is the walked bound: a masked cursor over
-                ;; a positive power-of-two capacity returns to `start` only
-                ;; after visiting all `cap` slots.
-                (if (= cursor start)
-                  (return fallback)
-                  unit))
-              fallback)))
+                          (__tl-project-field-name (deref slot-ptr) "value")))
+                      (if (= slot-key 0)
+                        (return fallback)
+                        (set! cursor (bit-and (+ cursor 1) mask)))))
+                  ;; Wrap detection is the walked bound: a masked cursor over
+                  ;; a positive power-of-two capacity returns to `start` only
+                  ;; after visiting all `cap` slots.
+                  (if (= cursor start)
+                    (return fallback)
+                    unit))
+                fallback))))
         `(lookup-value-or (get map key) fallback))]
     [update-slot-body : comptime.Expr
       `(set-occupied-value! (&mut map.slots) index value)]
@@ -409,113 +434,132 @@
         `(if (< capacity 4)
           (- capacity 1)
           (- capacity (shr capacity 2))))]
+    [insert-sentinel-decl : comptime.Expr
+      (if scalar-family
+        `(define (insert-sentinel-ref!
+          [map : (&mut map Map)]
+          [key : ,K]
+          [value : ,V])
+          (:cold) : unit
+          (let
+            [cap : i64 (- (__tl_array-length map.slots) 2)]
+            (if (<= cap 0)
+              (begin
+                (grow! map)
+                (set! cap (- (__tl_array-length map.slots) 2)))
+              unit)
+            (let
+              [data : (MutPtr GeneratedHashmapSlot)
+                (unsafe
+                  (ptr-cast
+                    (__tl_array-data map.slots)
+                    : (MutPtr GeneratedHashmapSlot)))]
+              [slot-ptr : (MutPtr GeneratedHashmapSlot)
+                (unsafe
+                  (ptr-offset data (+ cap (bit-and (shr key 63) 1))))]
+              [was-empty : bool
+                (=
+                  (unsafe
+                    (__tl-project-field-name (deref slot-ptr) "key"))
+                  0)]
+              (unsafe
+                (ptr-write! slot-ptr (GeneratedHashmapSlot 1 value)))
+              (if was-empty
+                (set! map.len (+ map.len 1))
+                unit)
+              unit)))
+        `(begin))]
     [insert-ref-body : comptime.Expr
       (if scalar-family
-        `(let
-          [cap : i64 (__tl_array-length map.slots)]
-          ;; Preserve the pre-probe len + deleted condition through the
-          ;; cached limit: below the threshold at least one Empty slot
-          ;; remains in the table.
-          ;; Perform this exactly once before deriving data or probing, so a
-          ;; grow cannot invalidate the raw pointer used by the loop.
-          ;; `len` and `growth-limit` are public, so a forged pair can skip
-          ;; the threshold; the capacity term reads the backing array itself,
-          ;; so a zero-capacity (ZII) table always grows before its mask
-          ;; (-1) is derived (#10946). One unsigned compare covers both: it
-          ;; holds exactly when `0 < growth-limit - len <= cap`, which the
-          ;; unforged range satisfies iff `len < growth-limit`, and which no
-          ;; zero-capacity table satisfies. It adds no block, so the hot
-          ;; insert stays inlinable, and the probe reuses `cap`.
-          (if (<
-            (cast (- (- map.growth-limit map.len) 1) : u64)
-            (cast cap : u64))
-            unit
-            (begin
-              (grow! map)
-              (set! cap (__tl_array-length map.slots))))
+        `(begin
+          (if (= (shl key 1) 0)
+            (return (insert-sentinel-ref! map key value))
+            unit)
           (let
-            [data : (MutPtr GeneratedHashmapSlot)
-              (unsafe
-                (ptr-cast
-                  (__tl_array-data map.slots)
-                  : (MutPtr GeneratedHashmapSlot)))]
-            ;; with-capacity and grow! preserve a positive power-of-two
-            ;; capacity, and the guard above grows an empty table, making the
-            ;; masked initial cursor in bounds.
-            [hash : i64 (hash-key key)]
-            [mask : i64 (- cap 1)]
-            [cursor : i64 (slot-index hash mask)]
-            [start : i64 cursor]
-            [first : i64 -1]
-            ;; The growth predicate leaves an Empty slot in a table whose
-            ;; fields are not forged; otherwise the masked cursor returns to
-            ;; `start` after `cap` steps, which ends the loop below.
-            (while true
-              (let
-                [slot-ptr : (MutPtr GeneratedHashmapSlot)
-                  (unsafe
-                    (ptr-offset data cursor))]
-                (match (unsafe
-                  (__tl-project-field-name (deref slot-ptr) "state"))
-                  [GeneratedHashmapSlotState.Empty
+            [raw-cap : i64 (- (__tl_array-length map.slots) 2)]
+            [cap : i64 (bit-and raw-cap (bit-not (shr raw-cap 63)))]
+            ;; Preserve the pre-probe len + deleted condition through the
+            ;; cached limit: below the threshold at least one Empty slot
+            ;; remains in the table.
+            ;; Perform this exactly once before deriving data or probing, so a
+            ;; grow cannot invalidate the raw pointer used by the loop.
+            ;; `cap` is clamped non-negative branchlessly so a ZII or forged
+            ;; <= 2 array always grows before its mask (-1) is derived (#10946)
+            ;; without adding basic blocks that would inhibit inlining.
+            (if (<
+              (cast (- (- map.growth-limit map.len) 1) : u64)
+              (cast cap : u64))
+              unit
+              (begin
+                (grow! map)
+                (set! cap (- (__tl_array-length map.slots) 2))))
+            (let
+              [data : (MutPtr GeneratedHashmapSlot)
+                (unsafe
+                  (ptr-cast
+                    (__tl_array-data map.slots)
+                    : (MutPtr GeneratedHashmapSlot)))]
+              ;; with-capacity and grow! preserve a positive power-of-two
+              ;; capacity, and the guard above grows an empty table, making
+              ;; the masked initial cursor in bounds.
+              [hash : i64 (hash-key key)]
+              [mask : i64 (- cap 1)]
+              [cursor : i64 (slot-index hash mask)]
+              [start : i64 cursor]
+              [first : i64 -1]
+              (while true
+                (let
+                  [slot-ptr : (MutPtr GeneratedHashmapSlot)
+                    (unsafe
+                      (ptr-offset data cursor))]
+                  [slot-key : i64
+                    (unsafe
+                      (__tl-project-field-name (deref slot-ptr) "key"))]
+                  (if (= slot-key 0)
                     (if (< first 0)
                       (begin
                         (unsafe
-                          (ptr-write!
-                            slot-ptr
-                            (GeneratedHashmapSlot
-                              (GeneratedHashmapSlotState.Occupied)
-                              key
-                              value)))
+                          (ptr-write! slot-ptr (GeneratedHashmapSlot key value)))
                         (set! map.len (+ map.len 1))
                         (return unit))
                       (begin
                         (unsafe
                           (ptr-write!
                             (ptr-offset data first)
-                            (GeneratedHashmapSlot
-                              (GeneratedHashmapSlotState.Occupied)
-                              key
-                              value)))
+                            (GeneratedHashmapSlot key value)))
                         (set! map.len (+ map.len 1))
                         (set! map.growth-limit (+ map.growth-limit 1))
-                        (return unit)))]
-                  [GeneratedHashmapSlotState.Tombstone
-                    (if (< first 0)
-                      (set! first cursor)
-                      unit)
-                    (set! cursor (bit-and (+ cursor 1) mask))]
-                  [GeneratedHashmapSlotState.Occupied
-                    (if (=
-                      (unsafe
-                        (__tl-project-field-name (deref slot-ptr) "key"))
-                      key)
+                        (return unit)))
+                    (if (= slot-key key)
                       (begin
                         (unsafe
                           (ptr-write!
-                            (ptr-offset (ptr-cast slot-ptr : (MutPtr i64)) 2)
+                            (ptr-offset (ptr-cast slot-ptr : (MutPtr i64)) 1)
                             value))
                         (return unit))
-                      (set! cursor (bit-and (+ cursor 1) mask)))]))
-              ;; Map values may be shallow-copied while sharing their
-              ;; slot descriptor. Preserve the prior Full-table behavior
-              ;; for a stale copied len without a per-probe counter.
-              (if (= cursor start)
-                (if (< first 0)
-                  (return unit)
-                  (begin
-                    (unsafe
-                      (ptr-write!
-                        (ptr-offset data first)
-                        (GeneratedHashmapSlot
-                          (GeneratedHashmapSlotState.Occupied)
-                          key
-                          value)))
-                    (set! map.len (+ map.len 1))
-                    (set! map.growth-limit (+ map.growth-limit 1))
-                    (return unit)))
-                unit))
-            unit))
+                      (begin
+                        (if (=
+                          (bit-or (shl slot-key 1) (bit-not (shr first 63)))
+                          0)
+                          (set! first cursor)
+                          unit)
+                        (set! cursor (bit-and (+ cursor 1) mask))))))
+                ;; Map values may be shallow-copied while sharing their
+                ;; slot descriptor. Preserve the prior Full-table behavior
+                ;; for a stale copied len without a per-probe counter.
+                (if (= cursor start)
+                  (if (< first 0)
+                    (return unit)
+                    (begin
+                      (unsafe
+                        (ptr-write!
+                          (ptr-offset data first)
+                          (GeneratedHashmapSlot key value)))
+                      (set! map.len (+ map.len 1))
+                      (set! map.growth-limit (+ map.growth-limit 1))
+                      (return unit)))
+                  unit))
+              unit)))
         `(begin
           (if (needs-grow? map)
             (grow! map)
@@ -545,11 +589,9 @@
               [GeneratedHashmapProbe.Full
                 (grow! map)
                 (insert-ref! map key value)]))))]
-    ;; Probe body. The scalar arm has no stored hash to pre-compare against, so
-    ;; it confirms the key directly, and Occupied leads the arm order because it
-    ;; is the tag every collision step reads. Probe order, wrap rule,
-    ;; first-tombstone reuse, and the walked bound are identical either way, so
-    ;; a key lands in the same slot index and iteration order is unchanged.
+    ;; Probe body. The scalar arm uses sentinel keys (0 = Empty, i64::MIN =
+    ;; Tombstone) with out-of-band sentinel slots at `capacity` and
+    ;; `capacity + 1`.
     [probe-decl : comptime.Expr
       (if scalar-family
         `(define (probe
@@ -559,37 +601,40 @@
           [hash : i64]) : GeneratedHashmapProbe
           (if (<= capacity 0)
             (GeneratedHashmapProbe.Full)
-            (let
-              [cursor : i64 (slot-index hash (- capacity 1))]
-              [walked : i64 0]
-              [first : i64 -1]
-              [mask : i64 (- capacity 1)]
-              (while (< walked capacity)
-                (let
-                  [slot : (& slots GeneratedHashmapSlot)
-                    (& (array-ref slots cursor))]
-                  (match (__tl-project-field-name slot "state")
-                    [GeneratedHashmapSlotState.Occupied
-                      (if ,probe-key-eq-body
-                        (return (GeneratedHashmapProbe.Found cursor))
+            (if (= (shl key 1) 0)
+              (let
+                [idx : i64 (+ capacity (bit-and (shr key 63) 1))]
+                (if (= (__tl-project-field-name (array-ref slots idx) "key") 0)
+                  (GeneratedHashmapProbe.Absent idx)
+                  (GeneratedHashmapProbe.Found idx)))
+              (let
+                [cursor : i64 (slot-index hash (- capacity 1))]
+                [walked : i64 0]
+                [first : i64 -1]
+                [mask : i64 (- capacity 1)]
+                (while (< walked capacity)
+                  (let
+                    [slot-key : i64
+                      (__tl-project-field-name (array-ref slots cursor) "key")]
+                    (if (= slot-key key)
+                      (return (GeneratedHashmapProbe.Found cursor))
+                      (if (= slot-key 0)
+                        (return
+                          (GeneratedHashmapProbe.Absent
+                            (if (>= first 0)
+                              first
+                              cursor)))
                         (begin
+                          (if (= (shl slot-key 1) 0)
+                            (if (< first 0)
+                              (set! first cursor)
+                              unit)
+                            unit)
                           (set! cursor (bit-and (+ cursor 1) mask))
-                          (set! walked (+ walked 1))))]
-                    [GeneratedHashmapSlotState.Empty
-                      (return
-                        (GeneratedHashmapProbe.Absent
-                          (if (>= first 0)
-                            first
-                            cursor)))]
-                    [GeneratedHashmapSlotState.Tombstone
-                      (if (< first 0)
-                        (set! first cursor)
-                        unit)
-                      (set! cursor (bit-and (+ cursor 1) mask))
-                      (set! walked (+ walked 1))])))
-              (if (>= first 0)
-                (GeneratedHashmapProbe.Absent first)
-                (GeneratedHashmapProbe.Full)))))
+                          (set! walked (+ walked 1)))))))
+                (if (>= first 0)
+                  (GeneratedHashmapProbe.Absent first)
+                  (GeneratedHashmapProbe.Full))))))
         `(define (probe
           [slots : (& slots (__tl_dyn-array GeneratedHashmapSlot))]
           [capacity : i64]
@@ -631,12 +676,9 @@
                 (GeneratedHashmapProbe.Absent first)
                 (GeneratedHashmapProbe.Full))))))]
     ;; One index-returning lookup backs get/contains/remove for every family.
-    ;; The scalar arm scans through the raw data pointer with the probe order,
-    ;; wrap rule and bound `probe` uses; the general arm keeps `probe` so the
-    ;; stored-hash pre-compare still guards an expensive `key-eq?`. Absent is
-    ;; -1. First-tombstone reuse is an insert-side rule and is never observable
-    ;; through a read-only lookup, so dropping the payload enum here changes no
-    ;; slot index and no iteration order.
+    ;; The scalar arm scans through the raw data pointer with sentinel keys;
+    ;; the general arm keeps `probe` so the stored-hash pre-compare still
+    ;; guards an expensive `key-eq?`. Absent is -1.
     [find-index-decl : comptime.Expr
       (if scalar-family
         `(define (find-index [map : (& map Map)] [key : ,query-key-type]) : i64
@@ -648,34 +690,40 @@
                 (ptr-cast
                   (__tl_array-data map.slots)
                   : (Ptr GeneratedHashmapSlot)))]
-            [cap : i64 (__tl_array-length slots)]
+            [cap : i64 (- (__tl_array-length slots) 2)]
             (if (<= cap 0)
               -1
-              (let
-                [mask : i64 (- cap 1)]
-                [cursor : i64 (slot-index (hash-key key) mask)]
-                [start : i64 cursor]
-                (while true
-                  (let
-                    [slot-ptr : (Ptr GeneratedHashmapSlot)
-                      (unsafe
-                        (ptr-offset data cursor))]
-                    (match (unsafe
-                      (__tl-project-field-name (deref slot-ptr) "state"))
-                      [GeneratedHashmapSlotState.Occupied
-                        (if (=
-                          (unsafe
-                            (__tl-project-field-name (deref slot-ptr) "key"))
-                          key)
-                          (return cursor)
-                          (set! cursor (bit-and (+ cursor 1) mask)))]
-                      [GeneratedHashmapSlotState.Empty (return -1)]
-                      [GeneratedHashmapSlotState.Tombstone
-                        (set! cursor (bit-and (+ cursor 1) mask))]))
-                  (if (= cursor start)
-                    (return -1)
-                    unit))
-                -1))))
+              (if (= (shl key 1) 0)
+                (let
+                  [idx : i64 (+ cap (bit-and (shr key 63) 1))]
+                  (if (=
+                    (unsafe
+                      (__tl-project-field-name
+                        (deref (ptr-offset data idx))
+                        "key"))
+                    0)
+                    -1
+                    idx))
+                (let
+                  [mask : i64 (- cap 1)]
+                  [cursor : i64 (slot-index (hash-key key) mask)]
+                  [start : i64 cursor]
+                  (while true
+                    (let
+                      [slot-key : i64
+                        (unsafe
+                          (__tl-project-field-name
+                            (deref (ptr-offset data cursor))
+                            "key"))]
+                      (if (= slot-key key)
+                        (return cursor)
+                        (if (= slot-key 0)
+                          (return -1)
+                          (set! cursor (bit-and (+ cursor 1) mask)))))
+                    (if (= cursor start)
+                      (return -1)
+                      unit))
+                  -1)))))
         `(define (find-index [map : (& map Map)] [key : ,query-key-type]) : i64
           (match (probe
             (& map.slots)
@@ -686,50 +734,52 @@
             [_ -1])))]
     ;; Scalar lookup walks the probe itself rather than routing through
     ;; `find-index` and then re-deriving the slot from the returned index.
-    ;; `find-index` only ever reports a slot it has already classified Occupied
-    ;; with a matching key, so the bounds check `array-ref` repeats and the
-    ;; state re-match after it are both provably redundant, and the index round
-    ;; trip costs a call besides. The probe order, hash, wrap rule and
-    ;; terminating bound below are the ones `find-index` uses, character for
-    ;; character, so a key resolves to the same slot and iteration order is
-    ;; untouched.
     [scalar-lookup-body : comptime.Expr
       `(let
         [slots : (& map (__tl_dyn-array GeneratedHashmapSlot)) (& map.slots)]
         [data : (Ptr GeneratedHashmapSlot)
           (unsafe
             (ptr-cast (__tl_array-data map.slots) : (Ptr GeneratedHashmapSlot)))]
-        [cap : i64 (__tl_array-length slots)]
+        [cap : i64 (- (__tl_array-length slots) 2)]
         (if (<= cap 0)
           (LookupMissing)
-          (let
-            [mask : i64 (- cap 1)]
-            [cursor : i64 (slot-index (hash-key key) mask)]
-            [start : i64 cursor]
-            (while true
-              (let
-                [slot-ptr : (Ptr GeneratedHashmapSlot)
+          (if (= (shl key 1) 0)
+            (let
+              [slot-ptr : (Ptr GeneratedHashmapSlot)
+                (unsafe
+                  (ptr-offset data (+ cap (bit-and (shr key 63) 1))))]
+              (if (=
+                (unsafe
+                  (__tl-project-field-name (deref slot-ptr) "key"))
+                0)
+                (LookupMissing)
+                (LookupFound
                   (unsafe
-                    (ptr-offset data cursor))]
-                (match (unsafe
-                  (__tl-project-field-name (deref slot-ptr) "state"))
-                  [GeneratedHashmapSlotState.Occupied
-                    (if (=
-                      (unsafe
-                        (__tl-project-field-name (deref slot-ptr) "key"))
-                      key)
-                      (return
-                        (LookupFound
-                          (unsafe
-                            (__tl-project-field-name (deref slot-ptr) "value"))))
-                      (set! cursor (bit-and (+ cursor 1) mask)))]
-                  [GeneratedHashmapSlotState.Empty (return (LookupMissing))]
-                  [GeneratedHashmapSlotState.Tombstone
-                    (set! cursor (bit-and (+ cursor 1) mask))]))
-              (if (= cursor start)
-                (return (LookupMissing))
-                unit))
-            (LookupMissing))))]
+                    (__tl-project-field-name (deref slot-ptr) "value")))))
+            (let
+              [mask : i64 (- cap 1)]
+              [cursor : i64 (slot-index (hash-key key) mask)]
+              [start : i64 cursor]
+              (while true
+                (let
+                  [slot-ptr : (Ptr GeneratedHashmapSlot)
+                    (unsafe
+                      (ptr-offset data cursor))]
+                  [slot-key : i64
+                    (unsafe
+                      (__tl-project-field-name (deref slot-ptr) "key"))]
+                  (if (= slot-key key)
+                    (return
+                      (LookupFound
+                        (unsafe
+                          (__tl-project-field-name (deref slot-ptr) "value"))))
+                    (if (= slot-key 0)
+                      (return (LookupMissing))
+                      (set! cursor (bit-and (+ cursor 1) mask)))))
+                (if (= cursor start)
+                  (return (LookupMissing))
+                  unit))
+              (LookupMissing)))))]
     [get-borrowed-body : comptime.Expr
       (if scalar-family
         scalar-lookup-body
@@ -753,31 +803,50 @@
         scalar-lookup-body
         `(get-borrowed map ,owned-query-key))]
     [get-value-borrowed-body : comptime.Expr
-      `(let
-        [index : i64 (find-index map key)]
-        (if (< index 0)
-          (borrowed-value-missing map)
-          (match (__tl-project-field-name (array-ref map.slots index) "state")
-            [GeneratedHashmapSlotState.Occupied
-              (borrowed-value-found (slot-value-borrowed map index))]
-            [_ (borrowed-value-missing map)])))]
+      (if scalar-family
+        `(let
+          [index : i64 (find-index map key)]
+          (if (< index 0)
+            (borrowed-value-missing map)
+            (if (=
+              (shl
+                (__tl-project-field-name (array-ref map.slots index) "key")
+                1)
+              0)
+              (borrowed-value-missing map)
+              (borrowed-value-found (slot-value-borrowed map index)))))
+        `(let
+          [index : i64 (find-index map key)]
+          (if (< index 0)
+            (borrowed-value-missing map)
+            (match (__tl-project-field-name (array-ref map.slots index) "state")
+              [GeneratedHashmapSlotState.Occupied
+                (borrowed-value-found (slot-value-borrowed map index))]
+              [_ (borrowed-value-missing map)]))))]
     [mut-entry-value-or-body : comptime.Expr
-      `(if entry.present
-        (let
-          [slot (& (array-ref entry.slots entry.index))]
-          (match (__tl-project-field-name slot "state")
-            [GeneratedHashmapSlotState.Occupied ,copy-slot-value]
-            [_ fallback]))
-        fallback)]
+      (if scalar-family
+        `(if entry.present
+          (let
+            [slot (& (array-ref entry.slots entry.index))]
+            (if (= (shl (__tl-project-field-name slot "key") 1) 0)
+              fallback
+              (__tl-project-field-name slot "value")))
+          fallback)
+        `(if entry.present
+          (let
+            [slot (& (array-ref entry.slots entry.index))]
+            (match (__tl-project-field-name slot "state")
+              [GeneratedHashmapSlotState.Occupied ,copy-slot-value]
+              [_ fallback]))
+          fallback))]
     [mut-entry-set-body : comptime.Expr
       `(if entry.present
         (set-occupied-value! entry.slots entry.index value)
         unit)]
-    ;; Iteration walks every slot of the table, so the bounds check `array-ref`
+    ;; Iteration walks every slot of the table (including the two trailing
+    ;; sentinel slots for the scalar family), so the bounds check `array-ref`
     ;; repeats per slot is pure overhead against a cursor the loop condition
-    ;; already bounds by the same length. The scalar arm reads through the raw
-    ;; data pointer; the visit order, and therefore the iteration order, is
-    ;; unchanged.
+    ;; already bounds by the same length.
     [next-occupied-body : comptime.Expr
       (if scalar-family
         `(let
@@ -787,16 +856,22 @@
               (ptr-cast
                 (__tl_array-data map.slots)
                 : (Ptr GeneratedHashmapSlot)))]
-          [cap : i64 (__tl_array-length slots)]
+          [raw-len : i64 (__tl_array-length slots)]
           [index : i64
             (if (< from 0)
               0
               from)]
-          (while (< index cap)
-            (match (unsafe
-              (__tl-project-field-name (deref (ptr-offset data index)) "state"))
-              [GeneratedHashmapSlotState.Occupied (return index)]
-              [_ (set! index (+ index 1))]))
+          (while (< index raw-len)
+            (if (=
+              (shl
+                (unsafe
+                  (__tl-project-field-name
+                    (deref (ptr-offset data index))
+                    "key"))
+                1)
+              0)
+              (set! index (+ index 1))
+              (return index)))
           index)
         `(let
           [index : i64
@@ -812,26 +887,36 @@
           index))]
     [entry-at-body : comptime.Expr
       (if scalar-family
-        `(if (and (>= index 0) (< index (capacity map)))
-          (let
-            [data : (Ptr GeneratedHashmapSlot)
-              (unsafe
-                (ptr-cast
-                  (__tl_array-data map.slots)
-                  : (Ptr GeneratedHashmapSlot)))]
-            [slot-ptr : (Ptr GeneratedHashmapSlot)
-              (unsafe
-                (ptr-offset data index))]
-            (match (unsafe
-              (__tl-project-field-name (deref slot-ptr) "state"))
-              [GeneratedHashmapSlotState.Occupied
-                (EntrySome
-                  (unsafe
-                    (__tl-project-field-name (deref slot-ptr) "key"))
-                  (unsafe
-                    (__tl-project-field-name (deref slot-ptr) "value")))]
-              [_ (EntryNone)]))
-          (EntryNone))
+        `(let
+          [raw-len : i64 (__tl_array-length map.slots)]
+          (if (and (>= index 0) (< index raw-len))
+            (let
+              [data : (Ptr GeneratedHashmapSlot)
+                (unsafe
+                  (ptr-cast
+                    (__tl_array-data map.slots)
+                    : (Ptr GeneratedHashmapSlot)))]
+              [slot-ptr : (Ptr GeneratedHashmapSlot)
+                (unsafe
+                  (ptr-offset data index))]
+              [slot-key : i64
+                (unsafe
+                  (__tl-project-field-name (deref slot-ptr) "key"))]
+              (if (= (shl slot-key 1) 0)
+                (EntryNone)
+                (let
+                  [cap : i64 (- raw-len 2)]
+                  [real-key : i64
+                    (if (< index cap)
+                      slot-key
+                      (if (= index cap)
+                        0
+                        (- -9223372036854775807 1)))]
+                  (EntrySome
+                    real-key
+                    (unsafe
+                      (__tl-project-field-name (deref slot-ptr) "value"))))))
+            (EntryNone)))
         `(if (and (>= index 0) (< index (capacity map)))
           (let
             [slot : (& map GeneratedHashmapSlot)
@@ -841,21 +926,14 @@
                 (EntrySome ,copy-slot-key ,copy-slot-value)]
               [_ (EntryNone)]))
           (EntryNone)))]
-    ;; The scalar family drops the stored hash field; every other family keeps
-    ;; it, because their `key-eq?` is expensive enough that the hash pre-compare
-    ;; earns its slot word. State leads both structs so their field offsets
-    ;; remain exactly those of the former enum layout.
+    ;; The scalar family drops both the stored hash field and the 8-byte state
+    ;; enum, using sentinel keys (0 = Empty, i64::MIN = Tombstone) in 16-byte
+    ;; slots. Every other family keeps `state` and `hash`.
     [slot-payload-decl : comptime.Expr
       (if scalar-family
-        `(begin
-          (defenum GeneratedHashmapSlotState
-            (Empty)
-            (Tombstone)
-            (Occupied))
-          (defstruct GeneratedHashmapSlot
-            (state GeneratedHashmapSlotState)
-            (key ,K)
-            (value ,V)))
+        `(defstruct GeneratedHashmapSlot
+          (key ,K)
+          (value ,V))
         `(begin
           (defenum GeneratedHashmapSlotState
             (Empty)
@@ -886,11 +964,7 @@
             [slot : (&mut slots GeneratedHashmapSlot)
               (&mut (array-ref slots index))]
             (__tl-project-set-field-name slot "key" key)
-            (__tl-project-set-field-name slot "value" value)
-            (__tl-project-set-field-name
-              slot
-              "state"
-              (GeneratedHashmapSlotState.Occupied))))
+            (__tl-project-set-field-name slot "value" value)))
         `(define (publish-occupied!
           [slots : (&mut slots (__tl_dyn-array GeneratedHashmapSlot))]
           [index : i64]
@@ -907,6 +981,163 @@
               slot
               "state"
               (GeneratedHashmapSlotState.Occupied)))))]
+    [set-occupied-value-body : comptime.Expr
+      (if scalar-family
+        `(let
+          [slot : (&mut slots GeneratedHashmapSlot)
+            (&mut (array-ref slots index))]
+          (if (= (shl (__tl-project-field-name slot "key") 1) 0)
+            unit
+            (__tl-project-set-field-name slot "value" value))
+          unit)
+        `(let
+          [slot : (&mut slots GeneratedHashmapSlot)
+            (&mut (array-ref slots index))]
+          (match (__tl-project-field-name slot "state")
+            [GeneratedHashmapSlotState.Occupied
+              (__tl-project-set-field-name slot "value" value)]
+            [_ unit])
+          unit))]
+    [mark-occupied-tombstone-body : comptime.Expr
+      (if scalar-family
+        `(let
+          [slot : (&mut slots GeneratedHashmapSlot)
+            (&mut (array-ref slots index))]
+          (__tl-project-set-field-name slot "key" (- -9223372036854775807 1)))
+        `(let
+          [slot : (&mut slots GeneratedHashmapSlot)
+            (&mut (array-ref slots index))]
+          (__tl-project-set-field-name
+            slot
+            "state"
+            (GeneratedHashmapSlotState.Tombstone))))]
+    [with-capacity-alloc-count : comptime.Expr
+      (if scalar-family
+        `(stdlib.checked_size.add cap 2)
+        `cap)]
+    [capacity-body : comptime.Expr
+      (if scalar-family
+        `(let
+          [raw : i64 (__tl_array-length map.slots)]
+          (if (> raw 2)
+            (- raw 2)
+            0))
+        `(__tl_array-length map.slots))]
+    [clone-map-body : comptime.Expr
+      (if scalar-family
+        `(let
+          [raw-len : i64 (__tl_array-length map.slots)]
+          [fresh : (__tl_dyn-array GeneratedHashmapSlot)
+            (__tl_make-array GeneratedHashmapSlot raw-len)]
+          [old-ptr : (Ptr GeneratedHashmapSlot)
+            (unsafe
+              (ptr-cast
+                (__tl_array-data map.slots)
+                : (Ptr GeneratedHashmapSlot)))]
+          [fresh-ptr : (MutPtr GeneratedHashmapSlot)
+            (unsafe
+              (ptr-cast (__tl_array-data fresh) : (MutPtr GeneratedHashmapSlot)))]
+          [index : i64 0]
+          (while (< index raw-len)
+            (unsafe
+              (ptr-write!
+                (ptr-offset fresh-ptr index)
+                (ptr-read (ptr-offset old-ptr index))))
+            (set! index (+ index 1)))
+          (Map fresh map.len map.growth-limit))
+        `(let
+          [cap : i64 (capacity map)]
+          [fresh : (__tl_dyn-array GeneratedHashmapSlot)
+            (__tl_make-array GeneratedHashmapSlot cap)]
+          [index : i64 0]
+          (while (< index cap)
+            (let
+              [slot : (& map GeneratedHashmapSlot)
+                (& (array-ref map.slots index))]
+              (match (__tl-project-field-name slot "state")
+                [GeneratedHashmapSlotState.Occupied ,clone-occupied]
+                [GeneratedHashmapSlotState.Tombstone
+                  (mark-occupied-tombstone! (&mut fresh) index)]
+                [_ unit]))
+            (set! index (+ index 1)))
+          (Map fresh map.len map.growth-limit)))]
+    [clear-ref-body : comptime.Expr
+      (if scalar-family
+        `(let
+          [raw-len : i64 (__tl_array-length map.slots)]
+          [cap : i64
+            (if (> raw-len 2)
+              (- raw-len 2)
+              0)]
+          [data : (MutPtr GeneratedHashmapSlot)
+            (unsafe
+              (ptr-cast
+                (__tl_array-data map.slots)
+                : (MutPtr GeneratedHashmapSlot)))]
+          [index : i64 0]
+          (while (< index raw-len)
+            (unsafe
+              (ptr-write! (ptr-cast (ptr-offset data index) : (MutPtr i64)) 0))
+            (set! index (+ index 1)))
+          (set! map.len 0)
+          (set! map.growth-limit (growth-limit-for cap)))
+        `(let
+          [cap : i64 (capacity-mut map)]
+          [index : i64 0]
+          (while (< index cap)
+            (__tl-project-set-field-name
+              (array-ref map.slots index)
+              "state"
+              (GeneratedHashmapSlotState.Empty))
+            (set! index (+ index 1)))
+          (set! map.len 0)
+          (set! map.growth-limit (growth-limit-for cap))))]
+    [grow-alloc-count : comptime.Expr
+      (if scalar-family
+        `(stdlib.checked_size.add new-capacity 2)
+        `new-capacity)]
+    [grow-cap-expr : comptime.Expr
+      (if scalar-family
+        `(- (__tl_array-length fresh) 2)
+        `(__tl_array-length fresh))]
+    [remove-borrowed-ref-body : comptime.Expr
+      (if scalar-family
+        `(let
+          [index : i64 (find-index (& map) key)]
+          (if (< index 0)
+            (RemoveMissing)
+            (let
+              [cap : i64 (capacity-mut map)]
+              (if (< index cap)
+                (begin
+                  (mark-occupied-tombstone! (&mut map.slots) index)
+                  (set! map.len (- map.len 1))
+                  (set! map.growth-limit (- map.growth-limit 1))
+                  (RemoveOk))
+                (begin
+                  (__tl-project-set-field-name
+                    (array-ref map.slots index)
+                    "key"
+                    0)
+                  (set! map.len (- map.len 1))
+                  (RemoveOk))))))
+        `(let
+          [index : i64 (find-index (& map) key)]
+          (if (< index 0)
+            (RemoveMissing)
+            (begin
+              (mark-occupied-tombstone! (&mut map.slots) index)
+              (set! map.len (- map.len 1))
+              (set! map.growth-limit (- map.growth-limit 1))
+              (RemoveOk)))))]
+    [mut-entry-probe-cap : comptime.Expr
+      (if scalar-family
+        `(let
+          [raw : i64 (array-length slots)]
+          (if (> raw 2)
+            (- raw 2)
+            0))
+        `(array-length slots))]
     (if (string.eq value-kind "unsupported")
       (comptime.comptime-error
         (comptime.string-append
@@ -969,24 +1200,11 @@
           [slots : (&mut slots (__tl_dyn-array GeneratedHashmapSlot))]
           [index : i64]
           [value : ,V]) : unit
-          (let
-            [slot : (&mut slots GeneratedHashmapSlot)
-              (&mut (array-ref slots index))]
-            (match (__tl-project-field-name slot "state")
-              [GeneratedHashmapSlotState.Occupied
-                (__tl-project-set-field-name slot "value" value)]
-              [_ unit])
-            unit))
+          ,set-occupied-value-body)
         (define (mark-occupied-tombstone!
           [slots : (&mut slots (__tl_dyn-array GeneratedHashmapSlot))]
           [index : i64]) : unit
-          (let
-            [slot : (&mut slots GeneratedHashmapSlot)
-              (&mut (array-ref slots index))]
-            (__tl-project-set-field-name
-              slot
-              "state"
-              (GeneratedHashmapSlotState.Tombstone))))
+          ,mark-occupied-tombstone-body)
         (define (round-capacity [capacity : i64]) : i64
           (if (and (>= capacity 1) (= (bit-and capacity (- capacity 1)) 0))
             capacity
@@ -1006,7 +1224,7 @@
                   1
                   capacity))]
             (Map
-              (__tl_make-array GeneratedHashmapSlot cap)
+              (__tl_make-array GeneratedHashmapSlot ,with-capacity-alloc-count)
               0
               (growth-limit-for cap))))
         (define (new) : Map
@@ -1014,38 +1232,15 @@
         (define (len [map : (& map Map)]) : i64
           map.len)
         (define (capacity [map : (& map Map)]) : i64
+          ,capacity-body)
+        (define (iter-end [map : (& map Map)]) : i64
           (__tl_array-length map.slots))
         (define (clone-map [map : (& map Map)]) : Map
-          (let
-            [cap : i64 (capacity map)]
-            [fresh : (__tl_dyn-array GeneratedHashmapSlot)
-              (__tl_make-array GeneratedHashmapSlot cap)]
-            [index : i64 0]
-            (while (< index cap)
-              (let
-                [slot : (& map GeneratedHashmapSlot)
-                  (& (array-ref map.slots index))]
-                (match (__tl-project-field-name slot "state")
-                  [GeneratedHashmapSlotState.Occupied ,clone-occupied]
-                  [GeneratedHashmapSlotState.Tombstone
-                    (mark-occupied-tombstone! (&mut fresh) index)]
-                  [_ unit]))
-              (set! index (+ index 1)))
-            (Map fresh map.len map.growth-limit)))
+          ,clone-map-body)
         (define (capacity-mut [map : (&mut map Map)]) : i64
-          (__tl_array-length map.slots))
+          ,capacity-body)
         (define (clear-ref! [map : (&mut map Map)]) : unit
-          (let
-            [cap : i64 (capacity-mut map)]
-            [index : i64 0]
-            (while (< index cap)
-              (__tl-project-set-field-name
-                (array-ref map.slots index)
-                "state"
-                (GeneratedHashmapSlotState.Empty))
-              (set! index (+ index 1)))
-            (set! map.len 0)
-            (set! map.growth-limit (growth-limit-for cap))))
+          ,clear-ref-body)
         (define (deleted [map : (& map Map)]) : i64
           (- (growth-limit-for (capacity map)) map.growth-limit))
         (define (is-empty? [map : (& map Map)]) : bool
@@ -1093,18 +1288,19 @@
               (round-capacity
                 (stdlib.checked_size.add old-capacity old-capacity))]
             [fresh : (__tl_dyn-array GeneratedHashmapSlot)
-              (__tl_make-array GeneratedHashmapSlot new-capacity)]
+              (__tl_make-array GeneratedHashmapSlot ,grow-alloc-count)]
             [scan : i64 0]
             ;; Read the capacity back off `fresh` and mask with that, under an
             ;; explicit `cap >= 1` guard. `__tl_array-length fresh` is
-            ;; `new-capacity` by construction, so the arithmetic is unchanged --
-            ;; but it gives the optimizer ONE value serving as both the mask base
-            ;; and the bound on every `array-ref fresh`, which is what lets it
-            ;; prove `hash & (cap - 1)` is in range and drop the probe-loop
-            ;; bounds checks. Masking only bounds the index when `cap >= 1`
-            ;; (at `cap = 0` the mask is -1 and masking bounds nothing), so the
+            ;; `new-capacity` (or `new-capacity + 2` for scalar sentinel slots)
+            ;; by construction, so the arithmetic is unchanged -- but it gives
+            ;; the optimizer ONE value serving as both the mask base and the
+            ;; bound on every `array-ref fresh`, which is what lets it prove
+            ;; `hash & (cap - 1)` is in range and drop the probe-loop bounds
+            ;; checks. Masking only bounds the index when `cap >= 1` (at
+            ;; `cap = 0` the mask is -1 and masking bounds nothing), so the
             ;; guard is what makes the proof available rather than decoration.
-            [cap : i64 (__tl_array-length fresh)]
+            [cap : i64 ,grow-cap-expr]
             [mask : i64 (- cap 1)]
             (if (>= cap 1)
               ,grow-rehash-body
@@ -1113,6 +1309,7 @@
             (set! map.growth-limit (growth-limit-for cap))))
         (define (needs-grow? [map : (&mut map Map)]) : bool
           (>= map.len map.growth-limit))
+        ,insert-sentinel-decl
         (define (insert-ref! [map : (&mut map Map)] [key : ,K] [value : ,V]) : unit
           ,insert-ref-body)
         (define (insert-or-update-ref!
@@ -1132,15 +1329,7 @@
         (define (remove-borrowed-ref!
           [map : (&mut map Map)]
           [key : ,query-key-type]) : RemoveResult
-          (let
-            [index : i64 (find-index (& map) key)]
-            (if (< index 0)
-              (RemoveMissing)
-              (begin
-                (mark-occupied-tombstone! (&mut map.slots) index)
-                (set! map.len (- map.len 1))
-                (set! map.growth-limit (- map.growth-limit 1))
-                (RemoveOk)))))
+          ,remove-borrowed-ref-body)
         (define (remove-ref! [map : (&mut map Map)] [key : ,K]) : RemoveResult
           (remove-borrowed-ref! map ,owned-query-key))
         (define (remove-ok? [result : RemoveResult]) : bool
@@ -1174,7 +1363,7 @@
             [slots : (&mut map (__tl_dyn-array GeneratedHashmapSlot))
               (&mut map.slots)]
             [result : GeneratedHashmapProbe
-              (probe (& slots) (array-length slots) ,reusable-query-key hash)]
+              (probe (& slots) ,mut-entry-probe-cap ,reusable-query-key hash)]
             (match result
               [(GeneratedHashmapProbe.Found index)
                 (MutEntry slots index true ,query-owned-key hash)]
@@ -1689,3 +1878,235 @@
         (hashmap-test-family-probes 3 4096))
       0
       "dense ids never probe")))
+
+;: Exhaustive semantics for sentinel keys (`0` and `i64::MIN`) alongside
+;: ordinary keys across every scalar i64 -> i64 API, growth, tombstones,
+;: cloning, ZII, clearing, and iteration.
+(cfg
+  test
+  (test
+    hashmap-i64-sentinel-keys-exact-semantics
+    (let
+      [kmin : i64 (- -9223372036854775807 1)]
+      [m : hashmap_i64_i64.Map (hashmap_i64_i64.with-capacity 4)]
+      (test.assert-false (hashmap_i64_i64.contains? (& m) 0) "0 starts absent")
+      (test.assert-false
+        (hashmap_i64_i64.contains? (& m) kmin)
+        "i64::MIN starts absent")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) 0 -99)
+        -99
+        "0 missing fallback")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) kmin -99)
+        -99
+        "i64::MIN missing fallback")
+      (test.assert-false
+        (hashmap_i64_i64.remove-ok? (hashmap_i64_i64.remove! m 0))
+        "remove absent 0")
+      (test.assert-false
+        (hashmap_i64_i64.remove-ok? (hashmap_i64_i64.remove! m kmin))
+        "remove absent i64::MIN")
+      (hashmap_i64_i64.insert! m 0 100)
+      (hashmap_i64_i64.insert! m kmin 200)
+      (hashmap_i64_i64.insert! m -1 300)
+      (hashmap_i64_i64.insert! m 1 400)
+      (test.assert-i64-eq
+        (hashmap_i64_i64.len (& m))
+        4
+        "len includes 0, i64::MIN, -1, 1")
+      (test.assert-true (hashmap_i64_i64.contains? (& m) 0) "contains 0")
+      (test.assert-true
+        (hashmap_i64_i64.contains-borrowed? (& m) kmin)
+        "contains-borrowed i64::MIN")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) 0 -1)
+        100
+        "get-value-or 0")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.lookup-value-or (hashmap_i64_i64.get (& m) kmin) -1)
+        200
+        "get i64::MIN")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.lookup-value-or
+          (hashmap_i64_i64.get-borrowed (& m) 0)
+          -1)
+        100
+        "get-borrowed 0")
+      (test.assert-true
+        (hashmap_i64_i64.borrowed-value-found?
+          (hashmap_i64_i64.get-value-borrowed (& m) 0))
+        "get-value-borrowed 0")
+      (test.assert-true
+        (hashmap_i64_i64.borrowed-value-found?
+          (hashmap_i64_i64.get-value-borrowed (& m) kmin))
+        "get-value-borrowed i64::MIN")
+      ;; Overwrite and insert-if-absent on sentinel keys preserve len.
+      (hashmap_i64_i64.insert-or-update! m 0 101)
+      (hashmap_i64_i64.insert! m kmin 201)
+      (test.assert-false
+        (hashmap_i64_i64.insert-if-absent! m 0 999)
+        "insert-if-absent 0 already present")
+      (test.assert-false
+        (hashmap_i64_i64.insert-if-absent! m kmin 999)
+        "insert-if-absent i64::MIN already present")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.len (& m))
+        4
+        "overwrites preserve len")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) 0 -1)
+        101
+        "overwrite 0")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) kmin -1)
+        201
+        "overwrite i64::MIN")
+      ;; MutEntry reads and writes sentinel keys in place.
+      (let
+        [e0 : (hashmap_i64_i64.MutEntry m)
+          (hashmap_i64_i64.get-mut-entry (&mut m) 0)]
+        (test.assert-true
+          (hashmap_i64_i64.mut-entry-present? (& e0))
+          "mut-entry 0 present")
+        (test.assert-i64-eq
+          (hashmap_i64_i64.mut-entry-value-or (& e0) -1)
+          101
+          "mut-entry 0 value")
+        (hashmap_i64_i64.mut-entry-set! e0 102))
+      (let
+        [em : (hashmap_i64_i64.MutEntry m)
+          (hashmap_i64_i64.get-mut-entry (&mut m) kmin)]
+        (test.assert-true
+          (hashmap_i64_i64.mut-entry-present? (& em))
+          "mut-entry i64::MIN present")
+        (test.assert-i64-eq
+          (hashmap_i64_i64.mut-entry-value-or (& em) -1)
+          201
+          "mut-entry i64::MIN value")
+        (hashmap_i64_i64.mut-entry-set! em 202))
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) 0 -1)
+        102
+        "mut-entry-set 0")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) kmin -1)
+        202
+        "mut-entry-set i64::MIN")
+      ;; Iteration yields 0, i64::MIN, -1, and 1.
+      (let
+        [end : i64 (hashmap_i64_i64.iter-end (& m))]
+        [idx : i64 (hashmap_i64_i64.next-occupied (& m) 0)]
+        [seen : i64 0]
+        [saw-zero : bool false]
+        [saw-min : bool false]
+        [val-sum : i64 0]
+        (while (< idx end)
+          (match (hashmap_i64_i64.entry-at (& m) idx)
+            [(EntrySome k v)
+              (set! seen (+ seen 1))
+              (set! val-sum (+ val-sum v))
+              (if (= k 0)
+                (set! saw-zero true)
+                unit)
+              (if (= k kmin)
+                (set! saw-min true)
+                unit)]
+            [(EntryNone) unit])
+          (set! idx (hashmap_i64_i64.next-occupied (& m) (+ idx 1))))
+        (test.assert-i64-eq seen 4 "iteration sees all 4 entries")
+        (test.assert-true saw-zero "iteration yields key 0")
+        (test.assert-true saw-min "iteration yields key i64::MIN")
+        (test.assert-i64-eq val-sum 1004 "iteration sums all values"))
+      ;; Remove, tombstone reuse, grow/rehash, and re-insert.
+      (test.assert-true
+        (hashmap_i64_i64.remove-ok? (hashmap_i64_i64.remove! m 0))
+        "remove 0")
+      (test.assert-false (hashmap_i64_i64.contains? (& m) 0) "0 gone")
+      (test.assert-true (hashmap_i64_i64.contains? (& m) kmin) "i64::MIN kept")
+      (test.assert-true
+        (hashmap_i64_i64.remove-ok? (hashmap_i64_i64.remove-borrowed! m kmin))
+        "remove i64::MIN")
+      (test.assert-false (hashmap_i64_i64.contains? (& m) kmin) "i64::MIN gone")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.len (& m))
+        2
+        "len after removing both sentinels")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.deleted (& m))
+        0
+        "removing sentinels creates no table tombstones")
+      (match (hashmap_i64_i64.entry-or-insert! m 0 555)
+        [(EntryOrInsertInserted v)
+          (test.assert-i64-eq v 555 "entry-or-insert inserts 0")]
+        [_ (test.assert-true false "entry-or-insert should insert 0")])
+      (match (hashmap_i64_i64.entry-or-insert! m kmin 666)
+        [(EntryOrInsertInserted v)
+          (test.assert-i64-eq v 666 "entry-or-insert inserts i64::MIN")]
+        [_ (test.assert-true false "entry-or-insert should insert i64::MIN")])
+      (test.assert-true
+        (hashmap_i64_i64.remove-ok? (hashmap_i64_i64.remove! m -1))
+        "remove -1 makes tombstone")
+      (hashmap_i64_i64.insert! m 2 20)
+      (hashmap_i64_i64.insert! m 3 30)
+      (hashmap_i64_i64.insert! m 4 40)
+      (hashmap_i64_i64.insert! m 5 50)
+      (hashmap_i64_i64.insert! m 6 60)
+      (hashmap_i64_i64.insert! m 7 70)
+      (hashmap_i64_i64.grow! (&mut m))
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) 0 -1)
+        555
+        "0 survives grow")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) kmin -1)
+        666
+        "i64::MIN survives grow")
+      (test.assert-i64-eq
+        (hashmap_i64_i64.get-value-or (& m) -1 -1)
+        -1
+        "removed -1 stays absent after grow")
+      ;; Clone preserves sentinel keys.
+      (let
+        [copy : hashmap_i64_i64.Map (hashmap_i64_i64.clone-map (& m))]
+        (test.assert-i64-eq
+          (hashmap_i64_i64.get-value-or (& copy) 0 -1)
+          555
+          "clone preserves 0")
+        (test.assert-i64-eq
+          (hashmap_i64_i64.get-value-or (& copy) kmin -1)
+          666
+          "clone preserves i64::MIN")
+        (test.assert-i64-eq
+          (hashmap_i64_i64.len (& copy))
+          (hashmap_i64_i64.len (& m))
+          "clone preserves len"))
+      ;; Clear removes sentinel keys as well as table slots.
+      (hashmap_i64_i64.clear-ref! (&mut m))
+      (test.assert-i64-eq (hashmap_i64_i64.len (& m)) 0 "clear resets len")
+      (test.assert-false (hashmap_i64_i64.contains? (& m) 0) "clear drops 0")
+      (test.assert-false
+        (hashmap_i64_i64.contains? (& m) kmin)
+        "clear drops i64::MIN")
+      ;; ZII map supports inserting sentinel keys first.
+      (let
+        [zii : (Array hashmap_i64_i64.Map 1) (make-array hashmap_i64_i64.Map 1)]
+        (hashmap_i64_i64.insert-ref! (&mut (array-ref zii 0)) 0 11)
+        (hashmap_i64_i64.insert-ref! (&mut (array-ref zii 0)) kmin 22)
+        (hashmap_i64_i64.insert-ref! (&mut (array-ref zii 0)) 3 33)
+        (test.assert-i64-eq
+          (hashmap_i64_i64.len (& (array-ref zii 0)))
+          3
+          "zii sentinel inserts len")
+        (test.assert-i64-eq
+          (hashmap_i64_i64.get-value-or (& (array-ref zii 0)) 0 -1)
+          11
+          "zii sentinel 0")
+        (test.assert-i64-eq
+          (hashmap_i64_i64.get-value-or (& (array-ref zii 0)) kmin -1)
+          22
+          "zii sentinel i64::MIN")
+        (test.assert-i64-eq
+          (hashmap_i64_i64.get-value-or (& (array-ref zii 0)) 3 -1)
+          33
+          "zii normal key after sentinels")))))

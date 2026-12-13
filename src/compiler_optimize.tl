@@ -16542,7 +16542,7 @@
   (match facts
     [(Facts counts _ _)
       (let
-        [capacity : i64 (opt_i64_i64_map.capacity counts)]
+        [capacity : i64 (opt_i64_i64_map.iter-end counts)]
         [i : i64 (opt_i64_i64_map.next-occupied counts 0)]
         (while (< i capacity)
           (match (opt_i64_i64_map.entry-at counts i)
@@ -79468,7 +79468,7 @@
       (opt-bce-mb-body-defs-used-linear (& defs.vars) uses acc)]
     [else
       (let
-        [capacity : i64 (opt_i64_i64_map.capacity uses)]
+        [capacity : i64 (opt_i64_i64_map.iter-end uses)]
         [hits : (__tl_dyn-array i64)
           (__tl_make-array i64 (opt_i64_i64_map.len uses))]
         [k : i64 0]
@@ -122265,7 +122265,7 @@
     (let
       [out (opt-program-rows-map index rows false capacity)]
       [at (opt_i64_i64_map.next-occupied (& opt-effect-links) 0)]
-      (while (< at (opt_i64_i64_map.capacity (& opt-effect-links)))
+      (while (< at (opt_i64_i64_map.iter-end (& opt-effect-links)))
         (match (opt_i64_i64_map.entry-at (& opt-effect-links) at)
           [(EntrySome name link)
             (let
@@ -123522,7 +123522,7 @@
             (&mut (ir.compiler-ir-id-list-new))
             (opt_i64_i64_map.with-capacity 8)
             instr)]
-        [capacity : i64 (opt_i64_i64_map.capacity (& gep-vars))]
+        [capacity : i64 (opt_i64_i64_map.iter-end (& gep-vars))]
         [i : i64 (opt_i64_i64_map.next-occupied (& gep-vars) 0)]
         (while (< i capacity)
           (match (opt_i64_i64_map.entry-at (& gep-vars) i)
@@ -132499,7 +132499,7 @@
   [dst : (&mut opt_i64_i64_map.Map)]
   [src : (& opt_i64_i64_map.Map)]) : unit
   (let
-    [capacity : i64 (opt_i64_i64_map.capacity src)]
+    [capacity : i64 (opt_i64_i64_map.iter-end src)]
     [i : i64 (opt_i64_i64_map.next-occupied src 0)]
     (while (< i capacity)
       (match (opt_i64_i64_map.entry-at src i)
@@ -134953,7 +134953,7 @@
   [map : (& map opt_i64_i64_map.Map)]
   [var : i64]) : unit
   (let
-    [end : i64 (opt_i64_i64_map.capacity map)]
+    [end : i64 (opt_i64_i64_map.iter-end map)]
     [i : i64 (opt_i64_i64_map.next-occupied map 0)]
     (while (< i end)
       (match (opt_i64_i64_map.entry-at map i)
@@ -136677,7 +136677,7 @@
       (let
         [at : i64
           (opt_i64_i64_map.next-occupied (& (deref state).bases.heads) from)]
-        (if (< at (opt_i64_i64_map.capacity (& (deref state).bases.heads)))
+        (if (< at (opt_i64_i64_map.iter-end (& (deref state).bases.heads)))
           at
           -1))]))
 

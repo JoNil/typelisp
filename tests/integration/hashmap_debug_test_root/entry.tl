@@ -20,6 +20,19 @@
     unit
     (io.panic "map debug mismatch")))
 
+(test
+  map-debug-renders-sentinel-keys
+  (let
+    [m : int-map.Map (int-map.with-capacity 4)]
+    (int-map.insert! m 0 10)
+    (int-map.insert! m (- -9223372036854775807 1) 20)
+    (int-map.insert! m 5 50)
+    (if (string.eq
+      (format.format "{:?}" m)
+      "{-9223372036854775808: 20, 0: 10, 5: 50}")
+      unit
+      (io.panic "map debug sentinel mismatch"))))
+
 (define (main) : i64
   (if (string.eq (render) "{5: 50, 9: 90}")
     42

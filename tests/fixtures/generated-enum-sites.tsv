@@ -17,14 +17,13 @@ stdlib/vector.tl	vector	4	,pop-name	ordinary full	Pop	public	exclude	Ok transfer
 stdlib/vector.tl	vector	5	,iter-next-name	ordinary full	IterNext	public	exclude	Reports exhaustion or a shared item borrow.
 stdlib/vector.tl	vector	6	,iter-mut-next-name	ordinary full	IterMutNext	public	exclude	Reports exhaustion or lends a mutable item borrow.
 stdlib/vector.tl	vector	7	,into-next-name	ordinary full	IntoNext	public	exclude	Reports exhaustion or transfers the next value from the consuming iterator.
-stdlib/hashmap.tl	hashmap	1	GeneratedHashmapSlotState	scalar slot	GeneratedHashmapSlotState	internal	exclude	Empty, Tombstone and Occupied encode a scalar slot's storage state.
-stdlib/hashmap.tl	hashmap	2	GeneratedHashmapSlotState	hashed slot	GeneratedHashmapSlotState	internal	exclude	Empty, Tombstone and Occupied encode a hashed slot's storage state.
-stdlib/hashmap.tl	hashmap	3	GeneratedHashmapProbe	all	GeneratedHashmapProbe	internal	exclude	Found, Absent and Full guide internal probing and growth.
-stdlib/hashmap.tl	hashmap	4	Lookup	all	Lookup	public	exclude	Reports a missing key or returns its value.
-stdlib/hashmap.tl	hashmap	5	BorrowedValueLookup	all	BorrowedValueLookup	public	exclude	Reports a missing key or borrows its value.
-stdlib/hashmap.tl	hashmap	6	RemoveResult	all	RemoveResult	public	exclude	Reports whether a key was present and removed.
-stdlib/hashmap.tl	hashmap	7	EntryOrInsertResult	all	EntryOrInsertResult	public	exclude	Reports whether the returned value already existed or was inserted.
-stdlib/hashmap.tl	hashmap	8	Entry	all	Entry	public	exclude	Reports whether a slot holds a key/value pair and copies it when present.
+stdlib/hashmap.tl	hashmap	1	GeneratedHashmapSlotState	hashed slot	GeneratedHashmapSlotState	internal	exclude	Empty, Tombstone and Occupied encode a hashed slot's storage state.
+stdlib/hashmap.tl	hashmap	2	GeneratedHashmapProbe	all	GeneratedHashmapProbe	internal	exclude	Found, Absent and Full guide internal probing and growth.
+stdlib/hashmap.tl	hashmap	3	Lookup	all	Lookup	public	exclude	Reports a missing key or returns its value.
+stdlib/hashmap.tl	hashmap	4	BorrowedValueLookup	all	BorrowedValueLookup	public	exclude	Reports a missing key or borrows its value.
+stdlib/hashmap.tl	hashmap	5	RemoveResult	all	RemoveResult	public	exclude	Reports whether a key was present and removed.
+stdlib/hashmap.tl	hashmap	6	EntryOrInsertResult	all	EntryOrInsertResult	public	exclude	Reports whether the returned value already existed or was inserted.
+stdlib/hashmap.tl	hashmap	7	Entry	all	Entry	public	exclude	Reports whether a slot holds a key/value pair and copies it when present.
 stdlib/set.tl	set	1	Slot	key-generic	Slot	internal	exclude	Empty, Tombstone and Occupied encode slot state for every supported key type.
 stdlib/set.tl	set	2	Probe	key-generic	Probe	internal	exclude	Found, Absent and Full guide internal probing and growth.
 stdlib/set.tl	set	3	Entry	key-generic	Entry	public	exclude	Reports an optional key copied from an occupied slot.

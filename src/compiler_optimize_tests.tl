@@ -13472,11 +13472,11 @@
   [left : (& left opt_i64_i64_map.Map)]
   [right : (& right opt_i64_i64_map.Map)]) : bool
   (let
-    [capacity : i64 (opt_i64_i64_map.capacity left)]
+    [capacity : i64 (opt_i64_i64_map.iter-end left)]
     [same : bool
       (and
         (= (opt_i64_i64_map.len left) (opt_i64_i64_map.len right))
-        (= capacity (opt_i64_i64_map.capacity right)))]
+        (= capacity (opt_i64_i64_map.iter-end right)))]
     [index : i64 0]
     (while (and same (< index capacity))
       (match (opt_i64_i64_map.entry-at left index)
