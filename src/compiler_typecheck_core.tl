@@ -24658,9 +24658,13 @@
         [ret : ast.AstType (deref (& ret))]
         (match (tc-check-thread-safe-spawn-call ctx env func args params ret)
           [(ResultTcNameIdList.Err message)
-            (if (string.contains
-              (& message)
-              "scoped-region and lifetime-parameterized values cannot cross thread boundaries")
+            (if (or
+              (string.contains
+                (& message)
+                "it holds an arena of unknown origin")
+              (string.contains
+                (& message)
+                "scoped-region and lifetime-parameterized values cannot cross thread boundaries"))
               (ResultTcUnit.Err message)
               ResultTcUnit.Ok)]
           [_ ResultTcUnit.Ok]))
@@ -72156,6 +72160,14 @@
               (not (tc-env-capture-marker-key? key (& ty))))
             (let
               [name : String (ci.intern-str key)]
+              ;; A lent bare handle is rejected for what it is, not its region.
+              [ty : ast.AstType
+                (match (tc-type-strip-region-ref (& ty))
+                  [(Struct nominal)
+                    (if (tc-arena-nominal-name-id? nominal)
+                      (ast.AstType.Struct nominal)
+                      ty)]
+                  [_ ty])]
               (when
                 (tc-expr-uses-free-name-ref?
                   expr-bases
@@ -104200,10 +104212,9 @@
 
 ;; The keys of a store that can hold an arena handle (a function value can
 ;; capture one), into a global or through a writable argument (#11558).
-(define (tc-arena-handle-global-key [indirect : i64]) : i64
+(define tc-arena-handle-global-key : i64
   -4611686018427387904)
-
-(define (tc-arena-handle-argument-key [indirect : i64]) : i64
+(define tc-arena-handle-argument-key : i64
   -4611686018427387903)
 
 (define (tc-arena-store-argument-key [indirect : i64]) : i64
@@ -105544,8 +105555,8 @@
     (let
       [key : i64
         (if (tc-arena-store-global-root? ctx collector root)
-          (tc-arena-handle-global-key collector.graph.indirect)
-          (tc-arena-handle-argument-key collector.graph.indirect))]
+          tc-arena-handle-global-key
+          tc-arena-handle-argument-key)]
       (tc-global-effect-graph-add-write! (&mut collector.graph) node key)))
   (unless
     (or
@@ -108945,7 +108956,7 @@
                 (global_effects.add-write!
                   (&mut collector.graph)
                   index
-                  (tc-arena-handle-global-key collector.graph.indirect)))
+                  tc-arena-handle-global-key))
               (when
                 (!=
                   (bit-and row.effect-flags tli.tli-fn-keeps-handle-argument)
@@ -108953,7 +108964,7 @@
                 (global_effects.add-write!
                   (&mut collector.graph)
                   index
-                  (tc-arena-handle-argument-key collector.graph.indirect)))))
+                  tc-arena-handle-argument-key))))
           true)))))
 
 (define (tc-global-effect-scan-declaration!
@@ -111109,8 +111120,8 @@
                   query.callee
                   (cond
                     [(= query.kind 0) (tc-arena-store-global-key indirect)]
-                    [(= query.kind 3) (tc-arena-handle-global-key indirect)]
-                    [(= query.kind 4) (tc-arena-handle-argument-key indirect)]
+                    [(= query.kind 3) tc-arena-handle-global-key]
+                    [(= query.kind 4) tc-arena-handle-argument-key]
                     [else (tc-arena-store-argument-key indirect)])))]
             (when
               (> (effect_words.len (& path)) 0)

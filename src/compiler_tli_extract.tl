@@ -936,12 +936,10 @@
             (effects.summary!
               (&mut arena-graph)
               (tc.tc-arena-store-argument-key count))
+            (effects.summary! (&mut arena-graph) tc.tc-arena-handle-global-key)
             (effects.summary!
               (&mut arena-graph)
-              (tc.tc-arena-handle-global-key count))
-            (effects.summary!
-              (&mut arena-graph)
-              (tc.tc-arena-handle-argument-key count))
+              tc.tc-arena-handle-argument-key)
             (effects.summary! (&mut graph) (+ count 1))
             arena-graph
             any
