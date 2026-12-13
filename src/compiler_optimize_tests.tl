@@ -104326,6 +104326,256 @@ i0.cont:
             "nested counter-free 1-check probe must not version"))])))
 
 (test
+  c319-scaled-add-dom-nonneg-soundness
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; Case A: x = mul y, 3 under dominating x >= 0; z = x + 1 can wrap
+    ;; (y = -3074457345618258603 => x = I64_MAX >= 0, z = I64_MIN < n).
+    ;; Non-power-of-two k = 3 must NOT use the zero-fence shortcut.
+    [case-a-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_neg_case_a(arr=%0:(__tl_dyn-array i64), ys=%1:u64, rounds=%2:i64, n=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt 0, %2 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [0, pre], [%22, latch] : i64
+           %10 = phi [0, pre], [%21, latch] : i64
+           %11 = gep %1, %9 : i64
+           %12 = load %11 : i64
+           %13 = mul %12, 3 : i64
+           %14 = ge %13, 0 : i64
+           branch %14, nonneg, latch
+         nonneg:
+           %15 = add %13, 1 : i64
+           %16 = lt %15, %3 : i64
+           branch %16, access, latch
+         access:
+           bounds_check %15, %5 message \"case_a_chk\"
+           %17 = gep %7, %15 : i64
+           %18 = load %17 : i64
+           %19 = add %10, %18 : i64
+           jump latch
+         latch:
+           %21 = phi [%10, loop], [%10, nonneg], [%19, access] : i64
+           %22 = add %9, 1 : i64
+           %23 = lt %22, %2 : i64
+           branch %23, loop, exit
+         exit:
+           %24 = phi [0, entry], [%21, latch] : i64
+           return %24
+         }")]
+    ;; Positive control for Case A: k = 2 (power of two) clears bit 0 so
+    ;; x = 2*y >= 0 implies x <= I64_MAX - 1 and x + 1 cannot wrap.
+    [case-a-pow2-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_pos_pow2(arr=%0:(__tl_dyn-array i64), ys=%1:u64, rounds=%2:i64, n=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt 0, %2 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [0, pre], [%22, latch] : i64
+           %10 = phi [0, pre], [%21, latch] : i64
+           %11 = gep %1, %9 : i64
+           %12 = load %11 : i64
+           %13 = mul %12, 2 : i64
+           %14 = ge %13, 0 : i64
+           branch %14, nonneg, latch
+         nonneg:
+           %15 = add %13, 1 : i64
+           %16 = lt %15, %3 : i64
+           branch %16, access, latch
+         access:
+           bounds_check %15, %5 message \"pow2_chk\"
+           %17 = gep %7, %15 : i64
+           %18 = load %17 : i64
+           %19 = add %10, %18 : i64
+           jump latch
+         latch:
+           %21 = phi [%10, loop], [%10, nonneg], [%19, access] : i64
+           %22 = add %9, 1 : i64
+           %23 = lt %22, %2 : i64
+           branch %23, loop, exit
+         exit:
+           %24 = phi [0, entry], [%21, latch] : i64
+           return %24
+         }")]
+    ;; Case B: x = mul y, 2 under dominating y < n and x >= 0; z = x + 2 wraps
+    ;; when y = -4611686018427387905 < n <= I64_MAX/2 (x = I64_MAX - 1 >= 0,
+    ;; z = I64_MIN < n). Without proving y >= 0, fence on y must NOT elide check.
+    [case-b-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_neg_case_b(arr=%0:(__tl_dyn-array i64), ys=%1:u64, rounds=%2:i64, n=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt 0, %2 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [0, pre], [%24, latch] : i64
+           %10 = phi [0, pre], [%23, latch] : i64
+           %11 = gep %1, %9 : i64
+           %12 = load %11 : i64
+           %13 = lt %12, %3 : i64
+           branch %13, y_ok, latch
+         y_ok:
+           %14 = mul %12, 2 : i64
+           %15 = ge %14, 0 : i64
+           branch %15, nonneg, latch
+         nonneg:
+           %16 = add %14, 2 : i64
+           %17 = lt %16, %3 : i64
+           branch %17, access, latch
+         access:
+           bounds_check %16, %5 message \"case_b_chk\"
+           %18 = gep %7, %16 : i64
+           %19 = load %18 : i64
+           %20 = add %10, %19 : i64
+           jump latch
+         latch:
+           %23 = phi [%10, loop], [%10, y_ok], [%10, nonneg], [%20, access] : i64
+           %24 = add %9, 1 : i64
+           %25 = lt %24, %2 : i64
+           branch %25, loop, exit
+         exit:
+           %26 = phi [0, entry], [%23, latch] : i64
+           return %26
+         }")]
+    ;; Positive control for Case B: adding dominating y >= 0 makes 2*y + 2
+    ;; sound under the wrap fence n <=u I64_MAX/2.
+    [case-b-pos-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_pos_case_b(arr=%0:(__tl_dyn-array i64), ys=%1:u64, rounds=%2:i64, n=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt 0, %2 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [0, pre], [%24, latch] : i64
+           %10 = phi [0, pre], [%23, latch] : i64
+           %11 = gep %1, %9 : i64
+           %12 = load %11 : i64
+           %27 = ge %12, 0 : i64
+           branch %27, y_nonneg, latch
+         y_nonneg:
+           %13 = lt %12, %3 : i64
+           branch %13, y_ok, latch
+         y_ok:
+           %14 = mul %12, 2 : i64
+           %15 = ge %14, 0 : i64
+           branch %15, nonneg, latch
+         nonneg:
+           %16 = add %14, 2 : i64
+           %17 = lt %16, %3 : i64
+           branch %17, access, latch
+         access:
+           bounds_check %16, %5 message \"case_b_pos_chk\"
+           %18 = gep %7, %16 : i64
+           %19 = load %18 : i64
+           %20 = add %10, %19 : i64
+           jump latch
+         latch:
+           %23 = phi [%10, loop], [%10, y_nonneg], [%10, y_ok], [%10, nonneg], [%20, access] : i64
+           %24 = add %9, 1 : i64
+           %25 = lt %24, %2 : i64
+           branch %25, loop, exit
+         exit:
+           %26 = phi [0, entry], [%23, latch] : i64
+           return %26
+         }")]
+    (match (& case-a-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "case A non-pow2 3*y+1 verifies")
+          (test.assert-true
+            (and
+              (not (string.contains (& txt) "__bce_fast"))
+              (string.contains (& txt) "case_a_chk"))
+            "3*y+1 under dominating x >= 0 must not elide bounds_check"))])
+    (match (& case-a-pow2-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "pow2 2*y+1 positive control verifies")
+          (test.assert-true
+            (string.contains (& txt) "__bce_fast")
+            "pow2 2*y+1 under dominating x >= 0 still versions cleanly"))])
+    (match (& case-b-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "case B negative-y 2*y+2 verifies")
+          (test.assert-true
+            (and
+              (not (string.contains (& txt) "__bce_fast"))
+              (string.contains (& txt) "case_b_chk"))
+            "2*y+2 under dominating x >= 0 without y >= 0 must not elide bounds_check"))])
+    (match (& case-b-pos-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "case B positive control verifies")
+          (test.assert-true
+            (and
+              (string.contains (& txt) "__bce_fast")
+              (string.contains (& txt) "4611686018427387903"))
+            "2*y+2 with dominating y >= 0 and y < n versions with I64_MAX/2 fence"))])))
+
+(test
   c319-const-mask-shift-bce
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]

@@ -82927,41 +82927,41 @@
 ;; Is `x + c` (c >= 0) free of wrapping where it is computed?
 (define (opt-bce-dom-add-no-wrap?
   [ctx : (& (OptBceDomCtx all body defs doms))]
+  [phis : (&mut phis OptNonnegPhis)]
   [x : (& ir.CompilerIrValue)]
   [c : i64]
   [where : i64]
+  [fuel : i64]
   [cell : (&mut cell (__tl_dyn-array i64))]
   [acc : (&mut OptBceGuardBuf)]) : bool
+  (when
+    (or
+      (= c 0)
+      (and (= c 1) (opt-bce-dom-fact-strict-below? ctx (& ctx.facts) x where)))
+    (return true))
   (let
     [mx : i64 (opt-bce-dom-i64-max)]
-    (cond
-      [(= c 0) true]
-      [(and (= c 1) (opt-bce-dom-fact-strict-below? ctx (& ctx.facts) x where))
-        true]
-      [else
-        (match x
-          [(Var id)
-            (match (opt-bce-dom-def ctx id)
-              [(Some dl instr)
-                (match (opt-bce-dom-scale-factor (& instr))
-                  [(Some y k)
-                    (when
-                      (> k 1)
-                      (return
-                        (or
-                          (<= c (% mx k))
-                          (opt-bce-dom-fence!
-                            ctx
-                            (& (Var y))
-                            dl
-                            (/ (- mx c) k)
-                            true
-                            cell
-                            acc))))]
-                  [(No) unit])]
+    (match x
+      [(Var id)
+        (match (opt-bce-dom-def ctx id)
+          [(Some dl instr)
+            (match (opt-bce-dom-scale-factor (& instr))
+              [(Some y k)
+                (when
+                  (> k 1)
+                  (let
+                    [yv : ir.CompilerIrValue (Var y)]
+                    [lim : i64 (/ (- mx c) k)]
+                    (return
+                      (or
+                        (and (= (bit-and k (- k 1)) 0) (< c k))
+                        (and
+                          (opt-bce-dom-fence! ctx (& yv) dl lim true cell acc)
+                          (opt-bce-dom-nonneg? ctx phis (& yv) dl fuel cell acc))))))]
               [(No) unit])]
-          [_ unit])
-        (opt-bce-dom-fence! ctx x where (- mx c) false cell acc)])))
+          [(No) unit])]
+      [_ unit])
+    (opt-bce-dom-fence! ctx x where (- mx c) false cell acc)))
 
 ;; v >= 0 wherever v is live below `where`.
 (define (opt-bce-dom-nonneg?
@@ -83046,9 +83046,11 @@
                               acc)
                             (opt-bce-dom-add-no-wrap?
                               ctx
+                              phis
                               (& (opt-bce-dom-canon ctx (& (Var y))))
                               c
                               dl
+                              nf
                               cell
                               acc))]
                         [(No) false])]

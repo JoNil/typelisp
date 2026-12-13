@@ -83,6 +83,51 @@
         (set! idx (array-ref next idx))))
     acc))
 
+(define (scaled-add-case-a
+  [a : (& a (__tl_dyn-array i64))]
+  [y0 : i64]
+  [n : i64]) : i64
+  (let
+    [acc : i64 (array-ref a 0)]
+    [y : i64 y0]
+    [done? : bool false]
+    (while (not done?)
+      (let
+        [x : i64 (* y 3)]
+        (if (>= x 0)
+          (let
+            [z : i64 (+ x 1)]
+            (if (< z n)
+              (begin
+                (+= acc (array-ref a z))
+                (set! y z))
+              (set! done? true)))
+          (set! done? true))))
+    acc))
+
+(define (scaled-add-case-b
+  [a : (& a (__tl_dyn-array i64))]
+  [y0 : i64]
+  [n : i64]) : i64
+  (let
+    [acc : i64 (array-ref a 0)]
+    [y : i64 y0]
+    (while (< y n)
+      (let
+        [x : i64 (* y 2)]
+        (if (>= x 0)
+          (let
+            [z1 : i64 (+ x 1)]
+            [z2 : i64 (+ x 2)]
+            (if (< z2 n)
+              (begin
+                (when (< z1 n) (+= acc (array-ref a z1)))
+                (+= acc (array-ref a z2))
+                (set! y z2))
+              (set! y n)))
+          (set! y n))))
+    acc))
+
 (define (main) : i64
   (let
     [mode : i64 (string.>int (io.arg 1))]
@@ -140,9 +185,19 @@
             (set! (array-ref hk i) (- 100 i)))
           ;; I64_MAX/2 + 1: must reject 2*i+2 fast path and trap cleanly on slow path.
           (nested-heap-sift! (&mut hk) (&mut hv) 1 4611686018427387904))]
-      [else
+      [(= mode 4)
         (let
           [ta : (__tl_dyn-array i64) (__tl_make-array i64 32)]
           [tb : (__tl_dyn-array i64) (__tl_make-array i64 8)]
           ;; (shr 0xffffffffu32 27) = 31 >= 8: must reject fast path and trap cleanly.
-          (mask-shift-sum (& ta) (& tb) 2 (cast 4294967295 : u32)))])))
+          (mask-shift-sum (& ta) (& tb) 2 (cast 4294967295 : u32)))]
+      [(= mode 5)
+        (let
+          [a : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+          ;; 3 * -3074457345618258603 = I64_MAX >= 0, + 1 = I64_MIN < 10: must trap.
+          (scaled-add-case-a (& a) -3074457345618258603 10))]
+      [else
+        (let
+          [a : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+          ;; 2 * -4611686018427387905 = I64_MAX - 1 >= 0, + 2 = I64_MIN < 10: must trap.
+          (scaled-add-case-b (& a) -4611686018427387905 10))])))
