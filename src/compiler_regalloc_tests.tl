@@ -11200,7 +11200,8 @@
           (& straight)
           false
           (& clobber-eligible)
-          (& (reg.compiler-reg-function-alu-prefer-rhs (& straight)))))]
+          (& (reg.compiler-reg-function-alu-prefer-rhs (& straight)))
+          (reg.compiler-reg-function-var-types (& straight))))]
     [noncomm : ir.CompilerIrFunction
       (compiler-reg-destructive-noncommutative-function)]
     [noncomm-moves : reg.CompilerRegMoveSeq
@@ -18578,7 +18579,8 @@
           func
           strict-pairs
           (& eligible)
-          (& (reg.compiler-reg-function-alu-prefer-rhs func))))]))
+          (& (reg.compiler-reg-function-alu-prefer-rhs func))
+          (reg.compiler-reg-function-var-types func)))]))
 
 (define (compiler-reg-function-phi-touched-safe
   [func : (& ir.CompilerIrFunction)]

@@ -57738,3 +57738,280 @@ entry:
               "no same-program private helper has that name")]
           [(Ok _) false])
         "fused pre-emission scan still diagnoses malformed SpmdCall when there are 0 SpmdPrivate functions"))))
+
+(test
+  backend-normalized-narrow-ext-elision
+  ;; Single-def non-addr-taken narrow loads and 32-bit zero-extending ALU ops
+  ;; elide redundant register-to-register widening extensions even with
+  ;; multiple readers, while unverified Phis, signed/unsigned mismatches,
+  ;; computed i32 ALU->i64 casts (32-bit ALU zero-extends, never sign-extends),
+  ;; addr-taken vars, and spilled reloads preserve explicit extension.
+  (let
+    [prog : ir.CompilerIrProgram
+      (irt.program
+        "function @sink(x=%0:i64) -> i64 vars 1 {
+entry:
+  return %0
+}
+function @pos_load_u8_multi(p=%0:i64, q=%1:i64) -> u64 vars 6 {
+entry:
+  %2 = load %0 : u8
+  store_ptr %1, %2 : u8
+  %3 = cast %2 : u8 to u64
+  %4 = cast %2 : u8 to i64
+  %5 = add %3, %4 : u64
+  return %5
+}
+function @pos_load_u16_multi(p=%0:i64, q=%1:i64) -> u64 vars 5 {
+entry:
+  %2 = load %0 : u16
+  store_ptr %1, %2 : u16
+  %3 = cast %2 : u16 to u64
+  %4 = add %3, 1 : u64
+  return %4
+}
+function @pos_load_u32_multi(p=%0:i64) -> u64 vars 6 {
+entry:
+  %1 = load %0 : u32
+  %2 = eq %1, 7 : u32
+  %3 = cast %1 : u32 to u64
+  %4 = cast %2 : bool to u64
+  %5 = add %3, %4 : u64
+  return %5
+}
+function @pos_load_i32_multi(p=%0:i64) -> i64 vars 6 {
+entry:
+  %1 = load %0 : i32
+  %2 = eq %1, 5 : i32
+  %3 = cast %1 : i32 to i64
+  %4 = cast %2 : bool to i64
+  %5 = add %3, %4 : i64
+  return %5
+}
+function @pos_u32_alu_to_u64(a=%0:u32, b=%1:u32) -> u64 vars 7 {
+entry:
+  %2 = shr %0, 3 : u32
+  %3 = bit_and %2, %1 : u32
+  %4 = cast %2 : u32 to u64
+  %5 = cast %3 : u32 to u64
+  %6 = add %4, %5 : u64
+  return %6
+}
+function @neg_phi_u8(c=%0:bool, p=%1:i64, q=%2:i64) -> u64 vars 7 {
+entry:
+  branch %0, b1, b2
+b1:
+  %3 = load %1 : u8
+  jump join
+b2:
+  %4 = load %2 : u8
+  jump join
+join:
+  %5 = phi [%3, b1], [%4, b2] : u8
+  %6 = cast %5 : u8 to u64
+  return %6
+}
+function @neg_signed_mismatch(p=%0:i64) -> i64 vars 6 {
+entry:
+  %1 = load %0 : u8
+  %2 = cast %1 : i8 to i64
+  %3 = load %0 : i8
+  %4 = cast %3 : u8 to i64
+  %5 = add %2, %4 : i64
+  return %5
+}
+function @neg_i32_add_to_i64(a=%0:i32, b=%1:i32) -> i64 vars 4 {
+entry:
+  %2 = add %0, %1 : i32
+  %3 = cast %2 : i32 to i64
+  return %3
+}
+function @neg_i32_sub_to_i64(a=%0:i32, b=%1:i32) -> i64 vars 4 {
+entry:
+  %2 = sub %0, %1 : i32
+  %3 = cast %2 : i32 to i64
+  return %3
+}
+function @neg_i32_mul_to_i64(a=%0:i32, b=%1:i32) -> i64 vars 4 {
+entry:
+  %2 = mul %0, %1 : i32
+  %3 = cast %2 : i32 to i64
+  return %3
+}
+function @neg_i32_shr_to_i64(a=%0:i32) -> i64 vars 3 {
+entry:
+  %1 = shr %0, 1 : i32
+  %2 = cast %1 : i32 to i64
+  return %2
+}
+function @neg_addr_taken_u8(p=%0:i64) -> u64 vars 6 {
+entry:
+  %1 = load %0 : u8
+  %2 = addr_of %1
+  %3 = call @sink(%2) : i64
+  %4 = cast %1 : u8 to u64
+  %5 = add %4, %3 : u64
+  return %5
+}
+function @neg_spilled_i32_reload(p=%0:i64) -> i64 vars 28 {
+entry:
+  %1 = load %0 : i32
+  %2 = gep %0, 4 : i64
+  %3 = load %2 : i32
+  %4 = gep %0, 8 : i64
+  %5 = load %4 : i32
+  %6 = gep %0, 12 : i64
+  %7 = load %6 : i32
+  %8 = gep %0, 16 : i64
+  %9 = load %8 : i32
+  %10 = gep %0, 20 : i64
+  %11 = load %10 : i32
+  %12 = gep %0, 24 : i64
+  %13 = load %12 : i32
+  %14 = call @sink(0) : i64
+  %15 = cast %1 : i32 to i64
+  %16 = cast %3 : i32 to i64
+  %17 = cast %5 : i32 to i64
+  %18 = cast %7 : i32 to i64
+  %19 = cast %9 : i32 to i64
+  %20 = cast %11 : i32 to i64
+  %21 = cast %13 : i32 to i64
+  %22 = add %15, %16 : i64
+  %23 = add %17, %18 : i64
+  %24 = add %19, %20 : i64
+  %25 = add %22, %23 : i64
+  %26 = add %25, %24 : i64
+  %27 = add %26, %21 : i64
+  return %27
+}
+function @main() -> i64 vars 1 {
+entry:
+  return 0
+}")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [st-lin : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [st-win : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [_
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        st-lin
+        true)]
+    [_
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        st-win
+        true)]
+    [res-lin
+      (compiler-backend-test-emit-program-with-state
+        st-lin
+        (be_state.CompilerBackendTarget.Linux)
+        (& prog)
+        (& spans)
+        false)]
+    [res-win
+      (compiler-backend-test-emit-program-with-state
+        st-win
+        (be_state.CompilerBackendTarget.Windows)
+        (& prog)
+        (& spans)
+        false)]
+    (match res-lin
+      [(Err d)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (& (deref d))))]
+      [(Ok text)
+        (let
+          [b-u8
+            (compiler-backend-asm-function-body text "_tl_pos_load_u8_multi")]
+          [b-u16
+            (compiler-backend-asm-function-body text "_tl_pos_load_u16_multi")]
+          [b-u32
+            (compiler-backend-asm-function-body text "_tl_pos_load_u32_multi")]
+          [b-i32
+            (compiler-backend-asm-function-body text "_tl_pos_load_i32_multi")]
+          [b-alu
+            (compiler-backend-asm-function-body text "_tl_pos_u32_alu_to_u64")]
+          [b-phi (compiler-backend-asm-function-body text "_tl_neg_phi_u8")]
+          [b-sign
+            (compiler-backend-asm-function-body text "_tl_neg_signed_mismatch")]
+          [b-iadd
+            (compiler-backend-asm-function-body text "_tl_neg_i32_add_to_i64")]
+          [b-isub
+            (compiler-backend-asm-function-body text "_tl_neg_i32_sub_to_i64")]
+          [b-imul
+            (compiler-backend-asm-function-body text "_tl_neg_i32_mul_to_i64")]
+          [b-ishr
+            (compiler-backend-asm-function-body text "_tl_neg_i32_shr_to_i64")]
+          [b-addr
+            (compiler-backend-asm-function-body text "_tl_neg_addr_taken_u8")]
+          [b-spill
+            (compiler-backend-asm-function-body
+              text
+              "_tl_neg_spilled_i32_reload")]
+          (test.assert-true
+            (and (asm-has? b-u8 "movzbl (") (asm-lacks? b-u8 "movzbl %"))
+            "multi-reader u8 Load elides redundant reg-to-reg movzbl")
+          (test.assert-true
+            (and (asm-has? b-u16 "movzwl (") (asm-lacks? b-u16 "movzwl %"))
+            "multi-reader u16 Load elides redundant reg-to-reg movzwl")
+          (test.assert-true
+            (and (asm-has? b-u32 "movl (") (asm-lacks? b-u32 "movl %"))
+            "multi-reader u32 Load elides redundant reg-to-reg movl")
+          (test.assert-true
+            (and (asm-has? b-i32 "movslq (") (asm-lacks? b-i32 "movslq %"))
+            "multi-reader i32 Load elides redundant reg-to-reg movslq")
+          (test.assert-true
+            (and
+              (asm-has? b-alu "shrl ")
+              (asm-has? b-alu "andl ")
+              (asm-lacks? b-alu "movl %"))
+            "32-bit shr/and -> u64 elides redundant movl")
+          (test.assert-true
+            (asm-has? b-phi "movzbl %")
+            "unverified Phi keeps explicit movzbl extension")
+          (test.assert-true
+            (and (asm-has? b-sign "movsbq %") (asm-has? b-sign "movzbl %"))
+            "signed/unsigned mismatch preserves movsbq and movzbl")
+          (test.assert-true
+            (and
+              (asm-has? b-iadd "movslq %")
+              (asm-has? b-isub "movslq %")
+              (asm-has? b-imul "movslq %")
+              (asm-has? b-ishr "movslq %"))
+            "computed i32 add/sub/mul/shr -> i64 preserves movslq sign-extension")
+          (test.assert-true
+            (or
+              (asm-has? b-addr "movzbl -")
+              (asm-has? b-addr "movzbl 0(")
+              (asm-has? b-addr "(%rsp),")
+              (asm-has? b-addr "(%rbp),"))
+            "addr-taken narrow var keeps memory-extending movzbl reload")
+          (test.assert-true
+            (or
+              (asm-has? b-spill "movslq -")
+              (asm-has? b-spill "(%rsp),")
+              (asm-has? b-spill "(%rbp),"))
+            "spilled narrow i32 reload keeps memory-extending movslq")
+          (test.assert-true
+            (match (source_tests.assemble-for-target
+              (& text)
+              (be_state.CompilerBackendTarget.Linux))
+              [(Ok _) true]
+              [(Err _) false])
+            "Linux normalized narrow-ext asm assembles cleanly"))])
+    (match res-win
+      [(Err d)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (& (deref d))))]
+      [(Ok text)
+        (test.assert-true
+          (match (source_tests.assemble-for-target
+            (& text)
+            (be_state.CompilerBackendTarget.Windows))
+            [(Ok _) true]
+            [(Err _) false])
+          "Windows normalized narrow-ext asm assembles cleanly")])))

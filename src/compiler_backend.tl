@@ -25207,6 +25207,15 @@
                 (& emit-params)
                 (& emit-blocks-list)
                 has-vector-float-binop)]
+            [_normalized-ext : unit
+              (be_state.compiler-backend-function-state-set-i64-array!
+                function-state
+                be_state.compiler-backend-function-i64-array-normalized-ext
+                (compiler_regalloc.compiler-reg-norm-ext
+                  (cond [plan-has-reg-home? emit-vars] [else 0])
+                  (& emit-params)
+                  (& emit-blocks-list)
+                  types))]
             [_shift-count-bounds : unit
               (be_state.compiler-backend-function-state-set-i64-array!
                 (be_state.compiler-backend-state-function-state
