@@ -3874,6 +3874,138 @@
             [_ unit])]))))
 
 ;; --- Public entry point ------------------------------------------------------
+(define (opt-range-cvp-blocks-in-scratch
+  [type-segment-bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]
+  [entry-id : i64]
+  [block-count : i64]
+  [block-labels : (& c (__tl_dyn-array i64))]
+  [block-id-map : (& c (__tl_dyn-array i64))]
+  [block-dense : (& c (__tl_dyn-array ir.CompilerIrBlock))]
+  [reachable : (& c (__tl_dyn-array bool))]
+  [rpo-num : (& c (__tl_dyn-array i64))]
+  [tin : (& c (__tl_dyn-array i64))]
+  [tout : (& c (__tl_dyn-array i64))]
+  [dom-child-off : (__tl_dyn-array i64)]
+  [dom-child-ids : (__tl_dyn-array i64)]
+  [pred-off : (& c (__tl_dyn-array i64))]
+  [pred-edges : (& c (__tl_dyn-array i64))]
+  [addr-taken-marks : (& (__tl_dyn-array bool))]
+  [nonneg-globals : (& g opt_i64_i64_map.Map)]
+  [scratch-handle : i64]
+  [blocks : ir.CompilerIrBlockList]) : OptRangeResult
+  (let
+    [cfg-view : (OptRangeCfg c g)
+      (OptRangeCfg
+        block-dense
+        block-labels
+        block-id-map
+        reachable
+        rpo-num
+        tin
+        tout
+        pred-off
+        pred-edges
+        nonneg-globals)]
+    [cfg (& cfg-view)]
+    [outer : arena.Arena
+      (unsafe
+        (arena.from-raw-handle (arena.raw-handle (arena.current))))]
+    [out-blocks : (__tl_dyn-array ir.CompilerIrBlock)
+      (__tl_make-array ir.CompilerIrBlock block-count)]
+    [out-changed : (__tl_dyn-array bool) (opt-range-bool-arr block-count)]
+    [out-frame : i64 frame]
+    [any-changed : bool
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle scratch-handle))
+        (let
+          [scratch-mark : i64 (arena.tl_region_mark)]
+          [vals-arr : (__tl_dyn-array OptRangeVal) (opt-range-val-arr frame)]
+          [copy-arr : (__tl_dyn-array i64) (opt-range-i64-arr frame)]
+          [flags-arr : (__tl_dyn-array i64) (opt-range-i64-arr frame)]
+          [top-v : OptRangeVal (opt-range-top)]
+          [_init-vars : unit
+            (for [v (iterator.range 0 frame)]
+              (set! (array-ref vals-arr v) (opt-range-val-copy (& top-v)))
+              (set! (array-ref copy-arr v) -1)
+              (when
+                (and
+                  (< v (array-length addr-taken-marks))
+                  (array-ref addr-taken-marks v))
+                (set! (array-ref flags-arr v) 16)))]
+          [st : OptRangeState
+            (OptRangeState
+              outer
+              type-segment-bases
+              frame
+              block-count
+              vals-arr
+              (opt-range-i64-arr frame)
+              (opt-range-i64-arr frame)
+              (opt-range-i64-arr frame)
+              (opt-range-i64-arr frame)
+              (opt-range-i64-arr frame)
+              copy-arr
+              flags-arr
+              (__tl_make-array OptRangeTrailEntry 64)
+              0
+              64
+              (__tl_make-array OptRangeRelFact 32)
+              0
+              32
+              (opt-range-bool-arr block-count)
+              dom-child-off
+              dom-child-ids
+              out-blocks
+              out-changed
+              false
+              frame
+              (opt-range-i64-arr 0)
+              0)]
+          (opt-range-prescan! (&mut st) params cfg)
+          (opt-range-sort-dom-children! (&mut st) rpo-num)
+          (opt-range-dfs! (&mut st) cfg entry-id)
+          (set! out-blocks st.out-blocks)
+          (set! out-changed st.out-changed)
+          (set! out-frame st.next-var)
+          (let
+            [changed : bool st.any-changed]
+            (unsafe
+              ;; lint-allow: raw-arena-op -- rewind transient range scratch after DFS; all outputs live in outer arena.
+              (arena.tl_region_reset scratch-mark))
+            changed)))]
+    (if (not any-changed)
+      (Result blocks frame)
+      (match (& blocks)
+        [(Array bseq)
+          (let
+            [builder : ir.CompilerIrBlockBuilder
+              (ir.compiler-ir-block-builder-new)]
+            [nblocks : i64 (ir.compiler-ir-block-seq-count (& bseq))]
+            (for [i (iterator.range 0 nblocks)]
+              (let
+                [blk : ir.CompilerIrBlock
+                  (ir.compiler-ir-block-seq-ref (& bseq) i)]
+                (match (& blk)
+                  [(Block lbl _)
+                    (let
+                      [bid : i64
+                        (ir.compiler-ir-label-id-find
+                          block-id-map
+                          block-labels
+                          lbl)]
+                      (if (and
+                        (>= bid 0)
+                        (< bid block-count)
+                        (array-ref out-changed bid))
+                        (ir.compiler-ir-block-builder-push!
+                          (&mut builder)
+                          (replace! (array-ref out-blocks bid) blk))
+                        (ir.compiler-ir-block-builder-push! (&mut builder) blk)))])))
+            (Result (ir.compiler-ir-block-builder-to-list builder) out-frame))]))))
+
 (define (opt-range-cvp-blocks
   [type-segment-bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
@@ -3893,123 +4025,62 @@
   [pred-edges : (& c (__tl_dyn-array i64))]
   [addr-taken-marks : (& (__tl_dyn-array bool))]
   [nonneg-globals : (& g opt_i64_i64_map.Map)]
+  [range-scratch-handle : i64]
   [blocks : ir.CompilerIrBlockList]) : OptRangeResult
-  (if (or
-    (<= frame 0)
-    (<= block-count 0)
-    (< entry-id 0)
-    (>= entry-id block-count))
-    (Result blocks frame)
-    (if (not (array-ref reachable entry-id))
-      (Result blocks frame)
+  (cond
+    [(or
+        (<= frame 0)
+        (<= block-count 0)
+        (< entry-id 0)
+        (>= entry-id block-count)
+        (not (array-ref reachable entry-id)))
+      (Result blocks frame)]
+    [(= range-scratch-handle 0)
       (let
-        [cfg-view : (OptRangeCfg c g)
-          (OptRangeCfg
-            block-dense
+        [scratch : arena.Arena (arena.make)]
+        [res : OptRangeResult
+          (opt-range-cvp-blocks-in-scratch
+            type-segment-bases
+            params
+            frame
+            entry-id
+            block-count
             block-labels
             block-id-map
+            block-dense
             reachable
             rpo-num
             tin
             tout
+            dom-child-off
+            dom-child-ids
             pred-off
             pred-edges
-            nonneg-globals)]
-        [cfg (& cfg-view)]
-        [outer : arena.Arena
-          (unsafe
-            (arena.from-raw-handle (arena.raw-handle (arena.current))))]
-        [scratch : arena.Arena (arena.make)]
-        [out-blocks : (__tl_dyn-array ir.CompilerIrBlock)
-          (__tl_make-array ir.CompilerIrBlock block-count)]
-        [out-changed : (__tl_dyn-array bool) (opt-range-bool-arr block-count)]
-        [out-frame : i64 frame]
-        [any-changed : bool
-          (in-arena
-            (unsafe
-              (arena.from-raw-handle (arena.raw-handle scratch)))
-            (let
-              [vals-arr : (__tl_dyn-array OptRangeVal)
-                (opt-range-val-arr frame)]
-              [copy-arr : (__tl_dyn-array i64) (opt-range-i64-arr frame)]
-              [flags-arr : (__tl_dyn-array i64) (opt-range-i64-arr frame)]
-              [top-v : OptRangeVal (opt-range-top)]
-              [_init-vars : unit
-                (for [v (iterator.range 0 frame)]
-                  (set! (array-ref vals-arr v) (opt-range-val-copy (& top-v)))
-                  (set! (array-ref copy-arr v) -1)
-                  (when
-                    (and
-                      (< v (array-length addr-taken-marks))
-                      (array-ref addr-taken-marks v))
-                    (set! (array-ref flags-arr v) 16)))]
-              [st : OptRangeState
-                (OptRangeState
-                  outer
-                  type-segment-bases
-                  frame
-                  block-count
-                  vals-arr
-                  (opt-range-i64-arr frame)
-                  (opt-range-i64-arr frame)
-                  (opt-range-i64-arr frame)
-                  (opt-range-i64-arr frame)
-                  (opt-range-i64-arr frame)
-                  copy-arr
-                  flags-arr
-                  (__tl_make-array OptRangeTrailEntry 64)
-                  0
-                  64
-                  (__tl_make-array OptRangeRelFact 32)
-                  0
-                  32
-                  (opt-range-bool-arr block-count)
-                  dom-child-off
-                  dom-child-ids
-                  out-blocks
-                  out-changed
-                  false
-                  frame
-                  (opt-range-i64-arr 0)
-                  0)]
-              (opt-range-prescan! (&mut st) params cfg)
-              (opt-range-sort-dom-children! (&mut st) rpo-num)
-              (opt-range-dfs! (&mut st) cfg entry-id)
-              (set! out-blocks st.out-blocks)
-              (set! out-changed st.out-changed)
-              (set! out-frame st.next-var)
-              st.any-changed))]
+            addr-taken-marks
+            nonneg-globals
+            (arena.raw-handle scratch)
+            blocks)]
         (arena.destroy-safe! scratch)
-        (if (not any-changed)
-          (Result blocks frame)
-          (match (& blocks)
-            [(Array bseq)
-              (let
-                [builder : ir.CompilerIrBlockBuilder
-                  (ir.compiler-ir-block-builder-new)]
-                [nblocks : i64 (ir.compiler-ir-block-seq-count (& bseq))]
-                (for [i (iterator.range 0 nblocks)]
-                  (let
-                    [blk : ir.CompilerIrBlock
-                      (ir.compiler-ir-block-seq-ref (& bseq) i)]
-                    (match (& blk)
-                      [(Block lbl _)
-                        (let
-                          [bid : i64
-                            (ir.compiler-ir-label-id-find
-                              block-id-map
-                              block-labels
-                              lbl)]
-                          (if (and
-                            (>= bid 0)
-                            (< bid block-count)
-                            (array-ref out-changed bid))
-                            (ir.compiler-ir-block-builder-push!
-                              (&mut builder)
-                              (replace! (array-ref out-blocks bid) blk))
-                            (ir.compiler-ir-block-builder-push!
-                              (&mut builder)
-                              blk)))])))
-                (Result
-                  (ir.compiler-ir-block-builder-to-list builder)
-                  out-frame))]))))))
+        res)]
+    [else
+      (opt-range-cvp-blocks-in-scratch
+        type-segment-bases
+        params
+        frame
+        entry-id
+        block-count
+        block-labels
+        block-id-map
+        block-dense
+        reachable
+        rpo-num
+        tin
+        tout
+        dom-child-off
+        dom-child-ids
+        pred-off
+        pred-edges
+        addr-taken-marks
+        nonneg-globals
+        range-scratch-handle
+        blocks)]))

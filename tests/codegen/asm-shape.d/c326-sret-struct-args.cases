@@ -1,5 +1,5 @@
-# A by-value aggregate reaches the callee as bytes when the call returns through
-# a hidden pointer or goes through a function value (#11725, #11737). The
+# A large by-value struct reaches a C callee as bytes after a hidden result
+# pointer (#11725), after a 12-byte struct (#11726) and in a variadic call. The
 # integration rows run the same fixtures at -O0, -O1 and -O2; that manifest
 # cannot select -Os.
 
@@ -30,9 +30,17 @@ in fn _tl_c_abi_sret_struct_args_call_clobber
 count = 2 ^[[:space:]]+call tl_cabi_sret_clobber$
 count = 2 ^[[:space:]]+movups %xmm[0-9]+, [0-9]*\(%r[a-z0-9]+\)$
 
-case c326-fn-value-aggregate-args-size
-source tests/integration/fn_value_aggregate_args.tl
+case c326-memory-struct-args-size-linux
+source tests/integration/c_abi_memory_struct_args.tl
 target linux-x86_64
 opt s
-do build-run
-exit 42
+in fn _tl_c_abi_memory_struct_args_forward_words12
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_memory_struct_args_forward_floats12
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_memory_struct_args_local_words12
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_memory_struct_args_call_variadic
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+# Two double arguments.
+count = 1 ^[[:space:]]+movb \$2, %al$

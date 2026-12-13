@@ -2857,8 +2857,6 @@
           ty
           ctx.assignments
           ctx.types
-          ctx.functions
-          ctx.externs
           ctx.program-index
           ctx.vars
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
@@ -3125,8 +3123,6 @@
             ctx.assignments
             ctx.types
             ctx.vars
-            ctx.functions
-            ctx.externs
             ctx.program-index
             (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state)
@@ -4002,8 +3998,6 @@
                   ctx.assignments
                   ctx.assignments
                   ctx.types
-                  ctx.functions
-                  ctx.externs
                   ctx.program-index
                   ctx.vars
                   instr-diag
@@ -8436,7 +8430,6 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
       (be_calls.compiler-backend-call-param-types-for-call
-        type-segment-bases
         name
         args
         types
@@ -8444,8 +8437,7 @@
         extern-call-info
         program-index)]
     [c-abi? : bool
-      (be_facts.compiler-backend-extern-call-info-aggregate-params?
-        extern-call-info)]
+      (be_facts.compiler-backend-extern-call-info-memory-args? extern-call-info)]
     [call-space : i64
       (be_operand.compiler-backend-call-arg-space
         target
@@ -8561,92 +8553,6 @@
       [(Err message)
         (be_state.compiler-backend-instr-error-from instr-diag message)])))
 
-(define (compiler-backend-top-level-structural-source-type?
-  [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]) : bool
-  (match ty
-    [(Region _ inner)
-      (compiler-backend-top-level-structural-source-type?
-        type-segment-bases
-        (compiler_ast_types.ast-type-segment-bases-get type-segment-bases inner))]
-    [(or (Tuple _) (Array _ _)) true]
-    [_ false]))
-
-(define (compiler-backend-type-list-has-top-level-structural-source-at?
-  [type-segment-bases : i64]
-  [types : (& types compiler_ast_types.AstTypeList)]) : bool
-  (for [index (iterator.range 0 (compiler_ast_types.ast-type-list-len types))]
-    (when
-      (compiler-backend-top-level-structural-source-type?
-        type-segment-bases
-        (compiler_ast_types.ast-type-segment-bases-get
-          type-segment-bases
-          (compiler_ast_types.ast-type-list-get
-            types
-            index
-            (compiler_ast_types.ast-type-id-fallback))))
-      (return true))
-    unit)
-  false)
-
-(define (compiler-backend-effective-normal-indirect-param-types
-  [type-segment-bases : i64]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [func : (& compiler_ir_types.CompilerIrValue)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [_functions : (& _functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [_externs : (& _externs compiler_ir_types.CompilerIrExternSeq)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
-  (let
-    [declared : compiler_ast_types.AstTypeList
-      (be_calls.compiler-backend-indirect-call-param-types
-        type-segment-bases
-        types
-        func
-        program-index)]
-    (match func
-      ;; A known function's program-index signature is already the physical
-      ;; ABI list (including hidden structural results), so never substitute
-      ;; actual source-var types for it.
-      [(Function _) declared]
-      [_
-        (if (or
-          (not
-            (=
-              (compiler_ir_types.compiler-ir-call-args-count args)
-              (be_facts.compiler-backend-type-list-count declared)))
-          (compiler-backend-type-list-has-top-level-structural-source-at?
-            type-segment-bases
-            (& declared)))
-          (be_calls.compiler-backend-call-actual-param-types
-            type-segment-bases
-            types
-            (& (be_state.CompilerBackendGlobalTypeTable.Empty))
-            args)
-          declared)])))
-
-(define (compiler-backend-indirect-tail-call-register-only?
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [types : (& types compiler_ast_types.AstTypeList)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : bool
-  (=
-    (be_calls.compiler-backend-call-stack-arg-count
-      type-segment-bases
-      target
-      (Internal)
-      args
-      types
-      false
-      0
-      1
-      0
-      1
-      0
-      program-index)
-    0))
-
 (define (compiler-backend-scavenge-tail-call-target-reg
   [backend-state : be_state.CompilerBackendState]) : String
   ;; Tail jumps restore callee-saved homes before the final jmp. Keep the closure
@@ -8698,21 +8604,17 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [arg-assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [param-types : compiler_ast_types.AstTypeList
-      (compiler-backend-effective-normal-indirect-param-types
+      (be_calls.compiler-backend-effective-normal-indirect-param-types
         type-segment-bases
         types
         func
         args
-        functions
-        externs
         program-index)]
     [effective-arg-assignments : compiler_regalloc.CompilerRegAssignmentTable
       (if (be_calls.compiler-backend-declared-first-call-arg-accepts-rax-forward?
@@ -8859,8 +8761,6 @@
   [ty : compiler_ast_types.AstType]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
@@ -8875,8 +8775,6 @@
     assignments
     assignments
     types
-    functions
-    externs
     program-index
     vars
     instr-diag
@@ -8894,20 +8792,16 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [vars : i64]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [param-types : compiler_ast_types.AstTypeList
-      (compiler-backend-effective-normal-indirect-param-types
+      (be_calls.compiler-backend-effective-normal-indirect-param-types
         type-segment-bases
         types
         func
         args
-        functions
-        externs
         program-index)]
     [register-only : bool
       (and
@@ -8918,12 +8812,14 @@
             backend-state
             (& blocks)
             current-label))
-        (compiler-backend-indirect-tail-call-register-only?
-          type-segment-bases
-          target
-          args
-          param-types
-          program-index))]
+        (=
+          (be_calls.compiler-backend-closure-call-stack-arg-count
+            type-segment-bases
+            target
+            args
+            param-types
+            program-index)
+          0))]
     (match (be_calls.compiler-backend-emit-call-args
       type-segment-bases
       target
@@ -9208,7 +9104,6 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
       (be_calls.compiler-backend-call-param-types-for-call
-        type-segment-bases
         name
         args
         types
@@ -9216,8 +9111,7 @@
         extern-call-info
         program-index)]
     [c-abi? : bool
-      (be_facts.compiler-backend-extern-call-info-aggregate-params?
-        extern-call-info)]
+      (be_facts.compiler-backend-extern-call-info-memory-args? extern-call-info)]
     [call-space : i64
       (be_calls.compiler-backend-call-stack-arg-layout-space
         type-segment-bases
@@ -14122,14 +14016,6 @@
               function-state
               instrs))
           result))]))
-
-(define (compiler-backend-emit-instrs
-  [ctx : be_state.CompilerBackendEmissionContext]
-  [fallthrough : be_state.CompilerBackendMaybeLabel]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
-  [index : i64]
-  [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-instrs-loop ctx fallthrough instrs index out))
 
 (define (compiler-backend-emit-block
   [ctx : be_state.CompilerBackendEmissionContext]
@@ -24811,10 +24697,14 @@
                   type-segment-bases
                   target
                   emit-blocks-list
-                  plan-types
+                  types
                   global-types
                   program-index)
                 0)]
+            [_outgoing-reserve : unit
+              (be_facts.compiler-backend-outgoing-reserve-set!
+                program-index.backend-state
+                planned-outgoing-space)]
             ;; The base the dynamic bottom-of-frame slots (cycle temps,
             ;; emergency spill) count down from: the maximum callee-save
             ;; area, and NOTHING else. Initialized before parameter spills so
@@ -27997,28 +27887,25 @@
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [param-types : (& compiler_ast_types.AstTypeList)]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
-  (match target
-    ;; The adapter's forwarded call does not dip on Linux -> reserve
-    ;; its actual outgoing space in the adapter frame.
-    [(be_state.CompilerBackendTarget.Linux)
-      (be_operand.compiler-backend-round-up-16
+  (be_operand.compiler-backend-round-up-16
+    (match target
+      ;; The adapter's forwarded call does not dip on Linux -> reserve
+      ;; its actual outgoing space in the adapter frame.
+      [(be_state.CompilerBackendTarget.Linux)
+        (be_calls.compiler-backend-call-stack-arg-layout-space
+          type-segment-bases
+          target
+          convention
+          args
+          param-types
+          false
+          program-index)]
+      ;; Two positions per forwarded argument: Win64 passes wider aggregates by
+      ;; reference, so a register group is the widest.
+      [(be_state.CompilerBackendTarget.Windows)
         (+
           (be_facts.compiler-backend-outgoing-shadow-space target convention)
-          (be_calls.compiler-backend-linux-stack-arg-space
-            type-segment-bases
-            target
-            convention
-            args
-            param-types
-            program-index)))]
-    [(be_state.CompilerBackendTarget.Windows)
-      ;; No callee signature here -- size conservatively at two positions
-      ;; per forwarded argument so a register-group never overruns the area.
-      (be_operand.compiler-backend-round-up-16
-        (+
-          (be_facts.compiler-backend-outgoing-shadow-space target convention)
-          (be_calls.compiler-backend-windows-words-stack-space
-            (* 2 (compiler_ir_types.compiler-ir-call-args-count args)))))]))
+          (* 16 (compiler_ir_types.compiler-ir-call-args-count args)))])))
 
 (define (compiler-backend-emit-closure-entry-adapter
   [type-segment-bases : i64]

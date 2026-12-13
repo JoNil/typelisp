@@ -2657,6 +2657,7 @@
         [with-bare-value : csym.CompilerSymbols
           (csym.compiler-symbols-add-value-alias-key-id
             (& symbols)
+            provider
             (csym.compiler-symbol-module-key-id-by-id root value-name)
             bare-value)]
         [with-bare : csym.CompilerSymbols

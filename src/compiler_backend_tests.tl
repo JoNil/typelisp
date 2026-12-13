@@ -341,7 +341,7 @@
         be_state.compiler-backend-asm-seq-capacity)]
     [_
       (try
-        (backend.compiler-backend-emit-instrs
+        (backend.compiler-backend-emit-instrs-loop
           ctx
           fallthrough
           instrs
@@ -8220,17 +8220,12 @@ entry:
         (Var 2)
         (ir.clone-compiler-ir-call-args (& dynamic-args))
         (I64))]
-    [no-functions : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-function-seq-empty)]
-    [no-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     [effective-dynamic-types : ast.AstTypeList
-      (backend.compiler-backend-effective-normal-indirect-param-types
+      (be_calls.compiler-backend-effective-normal-indirect-param-types
         bases
         dynamic-types
         (& (ir.CompilerIrValue.Var 2))
         dynamic-args
-        no-functions
-        no-externs
         index)]
     [effective-dynamic-type : ast.AstType
       (ast.ast-type-segment-bases-get
@@ -9958,7 +9953,7 @@ entry:
         (& worded.strings.items)
         "word-string")
       (compiler-backend-test-float-seq-contains?
-        (& (be_data.compiler-backend-program-collections-floats worded))
+        (& worded.floats.items)
         (F64)
         (compiler-backend-test-f64-bits "2.5")))))
 
@@ -10054,7 +10049,7 @@ entry:
           (& collections.bytes.items)
           "arg-bytes")
         (compiler-backend-string-list-contains?
-          (& (be_data.compiler-backend-program-collections-bytes collections))
+          (& collections.bytes.items)
           "return-bytes")))))
 
 (define (compiler-backend-ir-walker-group-metadata-array-ok?) : bool
@@ -22909,15 +22904,10 @@ entry:
           (compiler-backend-program-collections-new)
           (irt.instr "%0 = tail_mask %1, %2 lanes 8"))]
       (and
-        (be_data.compiler-backend-program-collections-uses-avx2-i64-lane-id?
-          qword)
-        (not
-          (be_data.compiler-backend-program-collections-uses-avx2-i64-lane-id?
-            dword))
-        (be_data.compiler-backend-program-collections-uses-tail-mask-table?
-          qword)
-        (be_data.compiler-backend-program-collections-uses-tail-mask-table?
-          dword)))))
+        qword.uses-avx2-i64-lane-id
+        (not dword.uses-avx2-i64-lane-id)
+        qword.uses-tail-mask-table
+        dword.uses-tail-mask-table))))
 
 (define (compiler-backend-avx512-mask-not-assignments) : regalloc.CompilerRegAssignmentTable
   (reg-homes "%0=%k1 %1=%k2"))
@@ -30672,8 +30662,7 @@ entry:
       (be_facts.compiler-backend-collect-instr-collections
         f64
         (irt.instr "%2 = cast %0 : f32 to u64"))]
-    [floats : be_state.BackendFloatSeq
-      (be_data.compiler-backend-program-collections-floats both)]
+    [floats : be_state.BackendFloatSeq both.floats.items]
     (and
       (= floats.len 2)
       (match (__tl-project-field
@@ -36435,8 +36424,6 @@ entry:
         assignments
         types
         1
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")
         backend-state)]
@@ -36734,8 +36721,6 @@ entry:
 (define (compiler-backend-known-function-indirect-call-emit
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
   (let
-    [functions : ir.CompilerIrFunctionSeq
-      (compiler-backend-known-function-call-functions)]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-known-function-call-index)]
     [backend-state : be_state.CompilerBackendState index.backend-state]
@@ -36748,8 +36733,6 @@ entry:
       (I64)
       (regalloc.compiler-reg-assignment-table-empty)
       (regalloc.compiler-reg-var-types-empty)
-      functions
-      (ir.compiler-ir-extern-seq-empty)
       index
       2
       (cdiag.compiler-diagnostic-at-start "" "")
@@ -36758,8 +36741,6 @@ entry:
 (define (compiler-backend-dynamic-indirect-call-emit
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
   (let
-    [functions : ir.CompilerIrFunctionSeq
-      (compiler-backend-known-function-call-functions)]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-known-function-call-index)]
     [backend-state : be_state.CompilerBackendState index.backend-state]
@@ -36772,8 +36753,6 @@ entry:
       (I64)
       (regalloc.compiler-reg-assignment-table-empty)
       (regalloc.compiler-reg-var-types-empty)
-      functions
-      (ir.compiler-ir-extern-seq-empty)
       index
       2
       (cdiag.compiler-diagnostic-at-start "" "")
@@ -36834,8 +36813,6 @@ entry:
   (match (be_facts.compiler-backend-target-arg-reg target (Platform) 1)
     [(Ok arg-reg)
       (let
-        [functions : ir.CompilerIrFunctionSeq
-          (compiler-backend-known-function-call-functions)]
         [index : be_state.CompilerBackendProgramIndex
           (compiler-backend-known-function-call-index)]
         [assignments : regalloc.CompilerRegAssignmentTable
@@ -36855,8 +36832,6 @@ entry:
             (I64)
             assignments
             (regalloc.compiler-reg-var-types-empty)
-            functions
-            (ir.compiler-ir-extern-seq-empty)
             index
             2
             (cdiag.compiler-diagnostic-at-start "" "")
@@ -36909,8 +36884,6 @@ entry:
   (match (be_facts.compiler-backend-target-arg-reg target (Platform) 1)
     [(Ok arg-reg)
       (let
-        [functions : ir.CompilerIrFunctionSeq
-          (compiler-backend-known-function-call-functions)]
         [index : be_state.CompilerBackendProgramIndex
           (compiler-backend-known-function-call-index)]
         [assignments : regalloc.CompilerRegAssignmentTable
@@ -36924,8 +36897,6 @@ entry:
           (I64)
           assignments
           (regalloc.compiler-reg-var-types-empty)
-          functions
-          (ir.compiler-ir-extern-seq-empty)
           index
           2
           (cdiag.compiler-diagnostic-at-start "" "")
@@ -45915,12 +45886,6 @@ entry:
       (be_peephole.compiler-backend-peephole-owner-key-eq? marked plain)
       (not (be_peephole.compiler-backend-peephole-owner-key-from-store? plain))
       (be_peephole.compiler-backend-peephole-owner-key-from-store? marked)
-      (not
-        (be_peephole.compiler-backend-peephole-owner-key-known?
-          (be_peephole.compiler-backend-peephole-call-preserved-owner marked)))
-      (be_peephole.compiler-backend-peephole-owner-key-eq?
-        (be_peephole.compiler-backend-peephole-call-preserved-owner plain)
-        plain)
       (=
         (be_peephole.compiler-backend-peephole-owner-key-mark-store
           (be_peephole.compiler-backend-peephole-owner-key-unknown))
@@ -56456,8 +56421,6 @@ entry:
         assignments
         types
         2
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")
         backend-state)]
@@ -56519,8 +56482,6 @@ entry:
         assignments
         types7
         2
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")
         backend-state)]

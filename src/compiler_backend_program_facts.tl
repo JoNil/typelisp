@@ -641,13 +641,6 @@
           ret-ty))]
     [_ (No)]))
 
-;; The parameters a C call passes arguments for, when the result comes back
-;; through a hidden pointer: that pointer goes first, and the declared
-;; signature leaves it out.
-(define (compiler-backend-param-types-with-hidden-result
-  [param-types : compiler_ast_types.AstTypeList]) : compiler_ast_types.AstTypeList
-  (compiler_ast_types.ast-type-cons (& (U64)) (& param-types)))
-
 (define (compiler-backend-program-index-extern-call-info
   [type-segment-bases : i64]
   [ty : (& compiler_ast_types.AstType)]
@@ -683,28 +676,6 @@
           0))
       (* (+ fixed-count 1) 4))))
 
-;; The signature a direct call's arguments are matched against: one parameter
-;; per argument. An internal extern's type already lists its hidden pointer.
-(define (compiler-backend-program-index-extern-call-signature
-  [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]
-  [c-abi? : bool]
-  [return-storage : (& compiler_ir_types.CompilerIrReturnStorage)]) : be_state.CompilerBackendMaybeSignature
-  (let
-    [declared : be_state.CompilerBackendMaybeSignature
-      (compiler-backend-program-index-extern-signature type-segment-bases ty)]
-    (match return-storage
-      [(Some _)
-        (if c-abi?
-          (match declared
-            [(Some param-types ret-ty)
-              (Some
-                (compiler-backend-param-types-with-hidden-result param-types)
-                ret-ty)]
-            [(No) (No)])
-          declared)]
-      [(None) declared])))
-
 (define (compiler-backend-program-index-extern-signature-seq-into
   [type-segment-bases : i64]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
@@ -718,19 +689,7 @@
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
     signature-ids
     (match (compiler_ir_types.compiler-ir-extern-seq-ref externs seq-index)
-      [(Extern
-          extern-name-id
-          _
-          extern-name
-          ty
-          abi
-          link-symbol-id
-          _
-          _
-          return-storage
-          _
-          _
-          _)
+      [(Extern extern-name-id _ extern-name ty abi link-symbol-id _ _ _ _ _ _)
         (let
           [call-info : i64
             (compiler-backend-program-index-extern-call-info
@@ -740,11 +699,9 @@
           (set! (array-ref names out-index) extern-name)
           (set!
             (array-ref signatures out-index)
-            (compiler-backend-program-index-extern-call-signature
+            (compiler-backend-program-index-extern-signature
               type-segment-bases
-              ty
-              (be_operand.compiler-backend-extern-call-info-c-abi? call-info)
-              (& return-storage)))
+              ty))
           (set! (array-ref call-infos out-index) call-info)
           (when
             (be_operand.compiler-backend-extern-call-info-c-abi? call-info)
@@ -1716,6 +1673,12 @@
 (define (compiler-backend-extern-call-info-aggregate-params? [info : i64]) : bool
   (>= (% info 4) 2))
 
+;; May a C call pass a struct in memory? A declared parameter says so; a
+;; variadic call may also pass one after its declared parameters. Bits 2 and up
+;; hold the fixed argument count plus one, and are zero otherwise.
+(define (compiler-backend-extern-call-info-memory-args? [info : i64]) : bool
+  (>= info 2))
+
 (define (compiler-backend-index-function-signature
   [index : be_state.CompilerBackendProgramIndex]
   [name : i64]) : be_state.CompilerBackendMaybeSignature
@@ -2247,6 +2210,35 @@
   [convention : compiler_abi.CompilerCallConvention]
   [stack-idx : i64]) : i64
   (+ (compiler-backend-outgoing-shadow-space target convention) (* stack-idx 8)))
+
+;; Reserve `bytes` at %rsp for the stack arguments emitted from here on.
+(define (compiler-backend-outgoing-reserve-set!
+  [backend-state : be_state.CompilerBackendState]
+  [bytes : i64]) : unit
+  (be_state.compiler-backend-function-scratch-set-i64!
+    (be_state.compiler-backend-state-function-state backend-state)
+    be_state.compiler-backend-scratch-i64-outgoing-reserve
+    (+ bytes 1)))
+
+;; The offset to store `bytes` of an outgoing argument at. A store past the
+;; reserved area would overwrite the caller's own frame, so it fails the compile.
+(define (compiler-backend-outgoing-stack-arg-store-offset
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [stack-idx : i64]
+  [bytes : i64]
+  [backend-state : be_state.CompilerBackendState]) : i64
+  (let
+    [offset : i64
+      (compiler-backend-outgoing-stack-arg-offset target convention stack-idx)]
+    [reserve : i64
+      (be_state.compiler-backend-function-scratch-i64
+        (be_state.compiler-backend-state-function-state backend-state)
+        be_state.compiler-backend-scratch-i64-outgoing-reserve)]
+    (when
+      (and (> reserve 0) (>= (+ offset bytes) reserve))
+      (io.panic "backend: stack argument outside the reserved outgoing area"))
+    offset))
 
 ;; Byte offset from %rbp where the `stack-idx`-th INCOMING stack argument lives.
 ;; Internal functions reserve no shadow space on either target, so the first
@@ -3838,20 +3830,28 @@
 (define (compiler-backend-call-instr-outgoing-shadow-space
   [target : be_state.CompilerBackendTarget]
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]
+  [stack-space : i64]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (if (= (compiler-backend-outgoing-shadow-space target (Platform)) 0)
     0
     (match instr
       [(or (Call _ name _ _) (TailCall name _ _))
-        ;; An emitted abort call reserves its home area through the plain-abort
-        ;; flag, so a trap block the emitter drops does not cost a frame.
-        (if (compiler-backend-runtime-abort-call? program-index name)
-          0
-          (compiler-backend-direct-call-outgoing-shadow-space
-            target
-            (compiler_regalloc.compiler-reg-direct-call-convention name)
-            program-index
-            name))]
+        (cond
+          ;; Stack arguments are stored above the home area, even for a callee
+          ;; that never uses it.
+          [(> stack-space 0)
+            (compiler-backend-outgoing-shadow-space
+              target
+              (compiler_regalloc.compiler-reg-direct-call-convention name))]
+          ;; An emitted abort call reserves its home area through the plain-abort
+          ;; flag, so a trap block the emitter drops does not cost a frame.
+          [(compiler-backend-runtime-abort-call? program-index name) 0]
+          [else
+            (compiler-backend-direct-call-outgoing-shadow-space
+              target
+              (compiler_regalloc.compiler-reg-direct-call-convention name)
+              program-index
+              name)])]
       [(or (CallIndirect _) (TailCallIndirect _ _ _) (SpmdCall _)
            (BoundsCheck _ _ _))
         0]

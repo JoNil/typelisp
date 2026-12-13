@@ -676,297 +676,27 @@
     [(Some ty) ty]
     [(No) (I64)]))
 
-(define (compiler-backend-call-actual-param-type-for-index
-  [type-segment-bases : i64]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [fixed-types : (& fixed-types compiler_ast_types.AstTypeList)]
-  [fixed-count : i64]
-  [index : i64]) : compiler_ast_types.AstType
-  (if (< index fixed-count)
-    (if (< index (compiler_ast_types.ast-type-list-len (& fixed-types)))
-      (compiler_ast_types.ast-type-segment-bases-get
-        type-segment-bases
-        (compiler_ast_types.ast-type-list-get
-          (& fixed-types)
-          index
-          (compiler_ast_types.ast-type-id-fallback)))
-      (compiler-backend-call-actual-type
-        types
-        global-types
-        (& (be_facts.compiler-backend-call-arg-at args index))))
-    (compiler-backend-call-actual-type
-      types
-      global-types
-      (& (be_facts.compiler-backend-call-arg-at args index)))))
-
-(define (compiler-backend-call-actual-param-types-fill
-  [type-segment-bases : i64]
-  [out : (&mut out compiler_ast_types.AstTypeList)]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [fixed-types : compiler_ast_types.AstTypeList]
-  [fixed-count : i64]
-  [index : i64]) : unit
-  (unless
-    (>= index (compiler_ir_types.compiler-ir-call-args-count args))
-    (compiler_ast_types.ast-type-list-push
-      out
-      (compiler_ast_types.ast-node-pool-reader-type-push
-        (&
-          (compiler-backend-call-actual-param-type-for-index
-            type-segment-bases
-            types
-            global-types
-            args
-            fixed-types
-            fixed-count
-            index))))
-    (compiler-backend-call-actual-param-types-fill
-      type-segment-bases
-      out
-      types
-      global-types
-      args
-      fixed-types
-      fixed-count
-      (+ index 1))))
-
-(define (compiler-backend-call-actual-param-types-from
-  [type-segment-bases : i64]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [fixed-types : compiler_ast_types.AstTypeList]
-  [fixed-count : i64]
-  [index : i64]) : compiler_ast_types.AstTypeList
-  (let
-    [out : compiler_ast_types.AstTypeList
-      (compiler_ast_types.ast-type-list-with-capacity
-        (compiler_ir_types.compiler-ir-call-args-count args))]
-    (compiler-backend-call-actual-param-types-fill
-      type-segment-bases
-      (&mut out)
-      types
-      global-types
-      args
-      fixed-types
-      fixed-count
-      index)
-    out))
-
-;; The type of a C argument passed as one value. A struct of one word is in a
-;; register by now; its own type would read as a struct passed on the stack and
-;; keep the call from the parallel register moves.
-(define (compiler-backend-call-c-abi-scalar-type
-  [type-segment-bases : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [ty : compiler_ast_types.AstType]) : compiler_ast_types.AstType
-  (if (or
-    (string.eq
-      (be_facts.compiler-backend-aggregate-type-name type-segment-bases ty)
-      "")
-    (be_facts.compiler-backend-group-type? type-segment-bases program-index ty))
-    ty
-    (U64)))
-
-(define (compiler-backend-call-c-abi-param-types-fill
-  [type-segment-bases : i64]
-  [out : (&mut out compiler_ast_types.AstTypeList)]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [declared-types : compiler_ast_types.AstTypeList]
-  [decl-index : i64]
-  [arg-index : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]) : unit
-  (if (>= arg-index (compiler_ir_types.compiler-ir-call-args-count args))
-    unit
-    (if (>=
-      decl-index
-      (compiler_ast_types.ast-type-list-len (& declared-types)))
-      (compiler-backend-call-actual-param-types-fill
-        type-segment-bases
-        out
-        types
-        global-types
-        args
-        (compiler_ast_types.ast-type-list-new)
-        0
-        arg-index)
-      (let
-        [declared : i64
-          (compiler_ast_types.ast-type-list-get
-            (& declared-types)
-            decl-index
-            (compiler_ast_types.ast-type-id-fallback))]
-        [declared-ty : compiler_ast_types.AstType
-          (compiler_ast_types.ast-type-segment-bases-get
-            type-segment-bases
-            declared)]
-        [memory-size : i64
-          (compiler-backend-c-memory-aggregate-marker-size args (+ arg-index 1))]
-        [aggregate? : bool
-          (not
-            (string.eq
-              (be_facts.compiler-backend-aggregate-type-name
-                type-segment-bases
-                declared-ty)
-              ""))]
-        (if (and (> memory-size 0) aggregate?)
-          (begin
-            (compiler_ast_types.ast-type-list-push
-              out
-              (compiler_ast_types.ast-node-pool-reader-type-push
-                (& declared-ty)))
-            (compiler_ast_types.ast-type-list-push
-              out
-              (compiler_ast_types.ast-node-pool-reader-type-push (& (I64))))
-            (compiler_ast_types.ast-type-list-push
-              out
-              (compiler_ast_types.ast-node-pool-reader-type-push (& (Unit))))
-            (compiler-backend-call-c-abi-param-types-fill
-              type-segment-bases
-              out
-              types
-              global-types
-              args
-              declared-types
-              (+ decl-index 1)
-              (+ arg-index 3)
-              program-index))
-          (if (and
-            aggregate?
-            (be_facts.compiler-backend-group-type?
-              type-segment-bases
-              program-index
-              declared-ty)
-            (<
-              (+ arg-index 1)
-              (compiler_ir_types.compiler-ir-call-args-count args)))
-            (begin
-              (compiler_ast_types.ast-type-list-push
-                out
-                (compiler_ast_types.ast-node-pool-reader-type-push
-                  (&
-                    (compiler-backend-call-actual-param-type-at
-                      types
-                      global-types
-                      args
-                      arg-index))))
-              (compiler_ast_types.ast-type-list-push
-                out
-                (compiler_ast_types.ast-node-pool-reader-type-push
-                  (&
-                    (compiler-backend-call-actual-param-type-at
-                      types
-                      global-types
-                      args
-                      (+ arg-index 1)))))
-              (compiler-backend-call-c-abi-param-types-fill
-                type-segment-bases
-                out
-                types
-                global-types
-                args
-                declared-types
-                (+ decl-index 1)
-                (+ arg-index 2)
-                program-index))
-            (begin
-              (compiler_ast_types.ast-type-list-push
-                out
-                (compiler_ast_types.ast-node-pool-reader-type-push
-                  (&
-                    (compiler-backend-call-c-abi-scalar-type
-                      type-segment-bases
-                      program-index
-                      (compiler-backend-call-actual-param-type-at
-                        types
-                        global-types
-                        args
-                        arg-index)))))
-              (compiler-backend-call-c-abi-param-types-fill
-                type-segment-bases
-                out
-                types
-                global-types
-                args
-                declared-types
-                (+ decl-index 1)
-                (+ arg-index 1)
-                program-index))))))))
-
-(define (compiler-backend-call-c-abi-param-types-from
-  [type-segment-bases : i64]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [declared-types : compiler_ast_types.AstTypeList]
-  [arg-index : i64]
-  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
-  (let
-    [out : compiler_ast_types.AstTypeList
-      (compiler_ast_types.ast-type-list-with-capacity
-        (compiler_ir_types.compiler-ir-call-args-count args))]
-    (compiler-backend-call-c-abi-param-types-fill
-      type-segment-bases
-      (&mut out)
-      types
-      global-types
-      args
-      declared-types
-      0
-      arg-index
-      program-index)
-    out))
-
-(define (compiler-backend-call-actual-param-type-at
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [index : i64]) : compiler_ast_types.AstType
-  (if (< index (compiler_ir_types.compiler-ir-call-args-count args))
-    (compiler-backend-call-actual-type
-      types
-      global-types
-      (& (be_facts.compiler-backend-call-arg-at args index)))
-    (I64)))
-
+;; The type of each argument value, in order.
 (define (compiler-backend-call-actual-param-types
-  [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]) : compiler_ast_types.AstTypeList
-  (compiler-backend-call-actual-param-types-from
-    type-segment-bases
-    types
-    global-types
-    args
-    (compiler_ast_types.ast-type-list-new)
-    0
-    0))
-
-(define (compiler-backend-call-c-abi-param-types
-  [type-segment-bases : i64]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [declared-types : compiler_ast_types.AstTypeList]
-  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
-  (compiler-backend-call-c-abi-param-types-from
-    type-segment-bases
-    types
-    global-types
-    args
-    declared-types
-    0
-    program-index))
+  (let
+    [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
+    [out : compiler_ast_types.AstTypeList
+      (compiler_ast_types.ast-type-list-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (compiler_ast_types.ast-type-list-push
+        (&mut out)
+        (compiler_ast_types.ast-node-pool-reader-type-push
+          (&
+            (compiler-backend-call-actual-type
+              types
+              global-types
+              (& (be_facts.compiler-backend-call-arg-at args index)))))))
+    out))
 
 (define (compiler-backend-call-param-types-for-call
-  [type-segment-bases : i64]
   [name : i64]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_regalloc.CompilerRegVarTypes]
@@ -976,53 +706,20 @@
   (let
     [param-types : compiler_ast_types.AstTypeList
       (compiler-backend-call-param-types-index name index)]
-    [fixed-count : i64
-      (compiler-backend-extern-call-info-fixed-count extern-call-info)]
-    (if (be_facts.compiler-backend-extern-call-info-aggregate-params?
-      extern-call-info)
-      (compiler-backend-call-c-abi-param-types
-        type-segment-bases
-        types
-        global-types
-        args
-        param-types
-        index)
-      (if (< fixed-count 0)
-        (if (=
-          (compiler_ir_types.compiler-ir-call-args-count args)
-          (be_facts.compiler-backend-type-list-count param-types))
-          param-types
-          (compiler-backend-call-actual-param-types
-            type-segment-bases
-            types
-            global-types
-            args))
-        (compiler-backend-call-actual-param-types-from
-          type-segment-bases
-          types
-          global-types
-          args
-          param-types
-          fixed-count
-          0)))))
+    (if (and
+      (not
+        (be_facts.compiler-backend-extern-call-info-memory-args?
+          extern-call-info))
+      (=
+        (compiler_ir_types.compiler-ir-call-args-count args)
+        (be_facts.compiler-backend-type-list-count param-types)))
+      param-types
+      (compiler-backend-call-actual-param-types types global-types args))))
 
 (define (compiler-backend-stack-slots-for-size [size : i64]) : i64
   (if (<= size 0)
     0
     (/ (+ size 7) 8)))
-
-(define (compiler-backend-c-memory-aggregate-type?
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [c-abi? : bool]
-  [ty : (& compiler_ast_types.AstType)]) : bool
-  (and
-    c-abi?
-    (be_state.compiler-backend-target-sysv-aggregates? target (Platform))
-    (not
-      (string.eq
-        (be_facts.compiler-backend-aggregate-type-name type-segment-bases ty)
-        ""))))
 
 (define (compiler-backend-private-memory-type?
   [type-segment-bases : i64]
@@ -1035,14 +732,23 @@
     (be_state.compiler-backend-target-sysv-aggregates? target convention)
     (> (be_facts.compiler-backend-abi-memory-size-ref type-segment-bases ty) 0)))
 
-(define (compiler-backend-c-memory-aggregate-marker-size
+;; The size of the struct that the C argument at `index` passes by value in
+;; memory, or 0. Lowering writes such an argument as three values: its address,
+;; its size and `(Unit)`. No other C argument is `(Unit)`, so the marker finds the
+;; struct wherever earlier arguments put it.
+(define (compiler-backend-c-memory-arg-size
+  [target : be_state.CompilerBackendTarget]
+  [c-abi? : bool]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [index : i64]) : i64
-  (if (< (+ index 1) (compiler_ir_types.compiler-ir-call-args-count args))
-    (match (be_facts.compiler-backend-call-arg-at args index)
-      [(I64 size)
+  (if (and
+    c-abi?
+    (be_state.compiler-backend-target-sysv-aggregates? target (Platform))
+    (< (+ index 2) (compiler_ir_types.compiler-ir-call-args-count args)))
+    (match (be_facts.compiler-backend-call-arg-at args (+ index 2))
+      [(Unit)
         (match (be_facts.compiler-backend-call-arg-at args (+ index 1))
-          [(Unit) size]
+          [(I64 size) size]
           [_ 0])]
       [_ 0])
     0))
@@ -1212,9 +918,8 @@
         (match convention
           [(Internal) false]
           [_ true])
-        (be_facts.compiler-backend-extern-call-info-aggregate-params?
-          extern-call-info)
-        (>= (compiler-backend-extern-call-info-fixed-count extern-call-info) 0))
+        (be_facts.compiler-backend-extern-call-info-memory-args?
+          extern-call-info))
       (return true))
     (when (<= arg-count 0) (return false))
     (when
@@ -1275,16 +980,8 @@
               (compiler_ast_types.ast-type-id-fallback)))
           (I64))]
       [is-float : bool (be_operand.compiler-backend-float-type? arg-ty)]
-      [memory-aggregate? : bool
-        (compiler-backend-c-memory-aggregate-type?
-          type-segment-bases
-          target
-          c-abi?
-          arg-ty)]
       [memory-size : i64
-        (if memory-aggregate?
-          (compiler-backend-c-memory-aggregate-marker-size args (+ arg-index 1))
-          0)]
+        (compiler-backend-c-memory-arg-size target c-abi? args arg-index)]
       [private-memory-size : i64
         (if (not c-abi?)
           (be_facts.compiler-backend-abi-memory-size-ref
@@ -2001,32 +1698,6 @@
       c-abi?
       program-index)))
 
-(define (compiler-backend-windows-words-stack-space [stack-words : i64]) : i64
-  (if (> stack-words 0)
-    (be_operand.compiler-backend-round-up-16 (* stack-words 8))
-    0))
-
-;; The actual System V outgoing stack-arg space for a named non-C-ABI call.
-;; Used to size the prologue frame's reserved outgoing region so calls need no
-;; per-call %rsp dip. The closure (indirect) cases reuse
-;; windows-closure-stack-arg-space, whose `1 + 2*args` word bound is an
-;; ABI-generic upper bound.
-(define (compiler-backend-linux-stack-arg-space
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [types : (& compiler_ast_types.AstTypeList)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : i64
-  (compiler-backend-call-stack-arg-space
-    type-segment-bases
-    target
-    convention
-    args
-    types
-    false
-    program-index))
-
 ;; Private scalar SPMD calls carry the active mask before the source helper
 ;; parameters, and their hidden callee signature already records that complete
 ;; internal ABI. Size its stack-passed tail from the signature so the ordinary
@@ -2068,59 +1739,112 @@
         program-index)]
     [_ 0]))
 
-;; Indirect (closure) calls carry no callee signature here, so size conservatively:
-;; the leading environment pointer plus two stack words per argument is always an
-;; upper bound on the real footprint.
-(define (compiler-backend-windows-closure-stack-arg-space
-  [args : compiler_ir_types.CompilerIrCallArgs]) : i64
-  (compiler-backend-windows-words-stack-space
-    (+ 1 (* 2 (compiler_ir_types.compiler-ir-call-args-count args)))))
-
-(define (compiler-backend-linux-closure-stack-arg-space-actual-from
+(define (compiler-backend-top-level-structural-source-type?
   [type-segment-bases : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [words : i64]) : i64
-  (for [index
-    (iterator.range 0 (compiler_ir_types.compiler-ir-call-args-count args))]
-    (let
-      [arg-ty : compiler_ast_types.AstType
-        (compiler-backend-call-actual-type
-          types
-          (& (be_state.CompilerBackendGlobalTypeTable.Empty))
-          (& (be_facts.compiler-backend-call-arg-at args index)))]
-      [memory-size : i64
-        (be_facts.compiler-backend-abi-memory-size-ref
+  [ty : compiler_ast_types.AstType]) : bool
+  (match ty
+    [(Region _ inner)
+      (compiler-backend-top-level-structural-source-type?
+        type-segment-bases
+        (compiler_ast_types.ast-type-segment-bases-get type-segment-bases inner))]
+    [(or (Tuple _) (Array _ _)) true]
+    [_ false]))
+
+(define (compiler-backend-type-list-has-top-level-structural-source-at?
+  [type-segment-bases : i64]
+  [types : (& types compiler_ast_types.AstTypeList)]) : bool
+  (for [index (iterator.range 0 (compiler_ast_types.ast-type-list-len types))]
+    (when
+      (compiler-backend-top-level-structural-source-type?
+        type-segment-bases
+        (compiler_ast_types.ast-type-segment-bases-get
           type-segment-bases
-          arg-ty)]
-      [arg-words : i64
-        (if (> memory-size 0)
-          (compiler-backend-stack-slots-for-size memory-size)
-          (if (be_facts.compiler-backend-group-type?
-            type-segment-bases
-            program-index
-            arg-ty)
-            2
-            1))]
-      (set! words (+ words arg-words))))
-  (compiler-backend-windows-words-stack-space words))
+          (compiler_ast_types.ast-type-list-get
+            types
+            index
+            (compiler_ast_types.ast-type-id-fallback))))
+      (return true))
+    unit)
+  false)
 
-(define (compiler-backend-linux-closure-stack-arg-space-actual
+;; The argument types a closure call is laid out by. The emitter and the
+;; outgoing-area planner both read them here, so they size the same arguments.
+(define (compiler-backend-effective-normal-indirect-param-types
   [type-segment-bases : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [types : compiler_regalloc.CompilerRegVarTypes]
+  [func : (& compiler_ir_types.CompilerIrValue)]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
+  (let
+    [declared : compiler_ast_types.AstTypeList
+      (compiler-backend-indirect-call-param-types
+        type-segment-bases
+        types
+        func
+        program-index)]
+    (match func
+      ;; A known function's program-index signature is already the physical
+      ;; ABI list (including hidden structural results), so never substitute
+      ;; actual source-var types for it.
+      [(Function _) declared]
+      [_
+        (if (or
+          (!=
+            (compiler_ir_types.compiler-ir-call-args-count args)
+            (be_facts.compiler-backend-type-list-count declared))
+          (compiler-backend-type-list-has-top-level-structural-source-at?
+            type-segment-bases
+            (& declared)))
+          (compiler-backend-call-actual-param-types
+            types
+            (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+            args)
+          declared)])))
+
+;; Stack words a closure call stores for its arguments. Argument register zero
+;; holds the closure environment.
+(define (compiler-backend-closure-call-stack-arg-count
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [param-types : (& compiler_ast_types.AstTypeList)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : i64
+  (compiler-backend-call-stack-arg-count
+    type-segment-bases
+    target
+    (Internal)
+    args
+    param-types
+    false
+    0
+    1
+    0
+    1
+    0
+    program-index))
+
+(define (compiler-backend-closure-call-stack-arg-space
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [func : (& compiler_ir_types.CompilerIrValue)]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
-  ;; Include the hidden closure environment pointer (one GP word) and then
-  ;; every actual argument.  This is intentionally a rounded upper bound for
-  ;; indirect calls: register placement is dynamic, while an encoded MEMORY
-  ;; value may occupy any number of outgoing stack slots.
-  (compiler-backend-linux-closure-stack-arg-space-actual-from
-    type-segment-bases
-    args
-    types
-    program-index
-    1))
+  (be_operand.compiler-backend-round-up-16
+    (*
+      8
+      (compiler-backend-closure-call-stack-arg-count
+        type-segment-bases
+        target
+        args
+        (&
+          (compiler-backend-effective-normal-indirect-param-types
+            type-segment-bases
+            types
+            func
+            args
+            program-index))
+        program-index))))
 
 (define (compiler-backend-instr-needs-outgoing-space?
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
@@ -2145,7 +1869,6 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
       (compiler-backend-call-param-types-for-call
-        type-segment-bases
         name
         args
         types
@@ -2161,8 +1884,7 @@
       convention
       args
       param-types
-      (be_facts.compiler-backend-extern-call-info-aggregate-params?
-        extern-call-info)
+      (be_facts.compiler-backend-extern-call-info-memory-args? extern-call-info)
       program-index)))
 
 (define (compiler-backend-c-abi-indirect-stack-arg-space
@@ -2216,25 +1938,21 @@
         global-types
         program-index)]
     [(compiler_ir_types.CompilerIrInstr.CallIndirect (box payload))
-      (match target
-        [(be_state.CompilerBackendTarget.Windows)
-          (compiler-backend-windows-closure-stack-arg-space payload.args)]
-        [(be_state.CompilerBackendTarget.Linux)
-          (compiler-backend-linux-closure-stack-arg-space-actual
-            type-segment-bases
-            payload.args
-            types
-            program-index)])]
-    [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ args _)
-      (match target
-        [(be_state.CompilerBackendTarget.Windows)
-          (compiler-backend-windows-closure-stack-arg-space args)]
-        [(be_state.CompilerBackendTarget.Linux)
-          (compiler-backend-linux-closure-stack-arg-space-actual
-            type-segment-bases
-            args
-            types
-            program-index)])]
+      (compiler-backend-closure-call-stack-arg-space
+        type-segment-bases
+        target
+        payload.callee
+        payload.args
+        types
+        program-index)]
+    [(compiler_ir_types.CompilerIrInstr.TailCallIndirect func args _)
+      (compiler-backend-closure-call-stack-arg-space
+        type-segment-bases
+        target
+        func
+        args
+        types
+        program-index)]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC (box payload))
       (compiler-backend-c-abi-indirect-stack-arg-space
         type-segment-bases
@@ -2309,22 +2027,26 @@
         (when
           (compiler-backend-instr-needs-outgoing-space? instr)
           (set! needed true)
-          (set!
-            max-space
-            (compiler_regalloc.compiler-reg-max
+          (let
+            [stack-space : i64
+              (compiler-backend-instr-outgoing-stack-space
+                type-segment-bases
+                target
+                (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+                types
+                global-types
+                program-index)]
+            (set!
               max-space
-              (+
-                (be_facts.compiler-backend-call-instr-outgoing-shadow-space
-                  target
-                  instr
-                  program-index)
-                (compiler-backend-instr-outgoing-stack-space
-                  type-segment-bases
-                  target
-                  (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
-                  types
-                  global-types
-                  program-index)))))))
+              (compiler_regalloc.compiler-reg-max
+                max-space
+                (+
+                  (be_facts.compiler-backend-call-instr-outgoing-shadow-space
+                    target
+                    instr
+                    stack-space
+                    program-index)
+                  stack-space)))))))
     (CompilerBackendOutgoingFrameScan needed max-space)))
 
 (define (compiler-backend-outgoing-frame-scan-blocks
@@ -2411,10 +2133,12 @@
     [slot : String
       (str_cat.str-cat
         (string.int->string
-          (be_facts.compiler-backend-outgoing-stack-arg-offset
+          (be_facts.compiler-backend-outgoing-stack-arg-store-offset
             target
             convention
-            stack-idx))
+            stack-idx
+            8
+            backend-state))
         "(%rsp)\n")]
     (if is-float
       (let
@@ -3168,19 +2892,20 @@
         type-segment-bases
         target
         convention
+        args
         types
         c-abi?
         program-index))))
 
-(define (compiler-backend-types-all-gp-int-from?
+(define (compiler-backend-types-all-gp-int?
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [count : i64]) : bool
-  (for [index (iterator.range 0 count)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : bool
+  (for [index (iterator.range 0 (compiler_ast_types.ast-type-list-len types))]
     (let
       [ty : compiler_ast_types.AstType
         (compiler_ast_types.ast-type-segment-bases-get
@@ -3196,11 +2921,7 @@
             type-segment-bases
             program-index
             (& ty))
-          (compiler-backend-c-memory-aggregate-type?
-            type-segment-bases
-            target
-            c-abi?
-            (& ty))
+          (> (compiler-backend-c-memory-arg-size target c-abi? args index) 0)
           (compiler-backend-private-memory-type?
             type-segment-bases
             target
@@ -3209,22 +2930,6 @@
             (& ty)))
         (return false))))
   true)
-
-(define (compiler-backend-types-all-gp-int?
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
-  [types : (& types compiler_ast_types.AstTypeList)]
-  [c-abi? : bool]
-  [program-index : be_state.CompilerBackendProgramIndex]) : bool
-  (compiler-backend-types-all-gp-int-from?
-    type-segment-bases
-    target
-    convention
-    (& types)
-    c-abi?
-    program-index
-    (compiler_ast_types.ast-type-list-len (& types))))
 
 ;; GP thresholds match compiler-reg-arg-reg-limit-for-abi: six for Internal,
 ;; six for SysV Platform and four for Win64 Platform.
@@ -3272,16 +2977,8 @@
         (if is-float
           (+ float-idx 1)
           float-idx)]
-      [memory-aggregate? : bool
-        (compiler-backend-c-memory-aggregate-type?
-          type-segment-bases
-          target
-          c-abi?
-          arg-ty)]
       [memory-size : i64
-        (if memory-aggregate?
-          (compiler-backend-c-memory-aggregate-marker-size args (+ arg-index 1))
-          0)]
+        (compiler-backend-c-memory-arg-size target c-abi? args arg-index)]
       [private-memory-size : i64
         (if (not c-abi?)
           (be_facts.compiler-backend-abi-memory-size-ref
@@ -3710,6 +3407,7 @@
         type-segment-bases
         target
         convention
+        args
         types
         c-abi?
         program-index))))
@@ -3815,10 +3513,12 @@
     [(OutgoingStackArgArea)
       (str_cat.str-cat
         (string.int->string
-          (be_facts.compiler-backend-outgoing-stack-arg-offset
+          (be_facts.compiler-backend-outgoing-stack-arg-store-offset
             target
             convention
-            stack-idx))
+            stack-idx
+            8
+            backend-state))
         "(%rsp)")]
     [(IncomingStackArgArea)
       (compiler-backend-tail-final-stack-slot target stack-idx backend-state)]))
@@ -4014,12 +3714,7 @@
                   types
                   index))
               0)
-            (not
-              (compiler-backend-c-memory-aggregate-type?
-                type-segment-bases
-                target
-                c-abi?
-                ty))))
+            (= (compiler-backend-c-memory-arg-size target c-abi? args index) 0)))
           unit
           (set! ok false)))
       (set! index (+ index 1)))
@@ -4450,11 +4145,7 @@
             program-index
             (& ty))]
         [mem-agg? : bool
-          (compiler-backend-c-memory-aggregate-type?
-            type-segment-bases
-            target
-            c-abi?
-            (& ty))]
+          (> (compiler-backend-c-memory-arg-size target c-abi? args index) 0)]
         [private-mem? : bool
           (compiler-backend-private-memory-type?
             type-segment-bases
@@ -8998,7 +8689,6 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
       (compiler-backend-call-param-types-for-call
-        type-segment-bases
         name
         args
         types
@@ -9006,8 +8696,7 @@
         extern-call-info
         program-index)]
     [c-abi? : bool
-      (be_facts.compiler-backend-extern-call-info-aggregate-params?
-        extern-call-info)]
+      (be_facts.compiler-backend-extern-call-info-memory-args? extern-call-info)]
     [call-space : i64
       (be_operand.compiler-backend-call-arg-space
         target
@@ -10191,7 +9880,6 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
       (compiler-backend-call-param-types-for-call
-        type-segment-bases
         name
         args
         types
@@ -10199,8 +9887,7 @@
         extern-call-info
         program-index)]
     [c-abi? : bool
-      (be_facts.compiler-backend-extern-call-info-aggregate-params?
-        extern-call-info)]
+      (be_facts.compiler-backend-extern-call-info-memory-args? extern-call-info)]
     [call-space : i64
       (be_operand.compiler-backend-call-arg-space
         target
@@ -10483,7 +10170,6 @@
               name)]
           [param-types : compiler_ast_types.AstTypeList
             (compiler-backend-call-param-types-for-call
-              type-segment-bases
               name
               args
               types
@@ -10509,7 +10195,7 @@
                 backend-state)
               -1)]
           [c-abi? : bool
-            (be_facts.compiler-backend-extern-call-info-aggregate-params?
+            (be_facts.compiler-backend-extern-call-info-memory-args?
               extern-call-info)]
           [c-return? : bool
             (be_operand.compiler-backend-extern-call-info-c-abi?
@@ -11284,6 +10970,15 @@
               16
               32)
             (compiler-backend-spmd-avx2-special-count args))))]
+    ;; This call lowers %rsp by its own area, below the function's.
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [frame-reserve : i64
+      (be_state.compiler-backend-function-scratch-i64
+        function-state
+        be_state.compiler-backend-scratch-i64-outgoing-reserve)]
+    [_reserve : unit
+      (be_facts.compiler-backend-outgoing-reserve-set! backend-state call-space)]
     [uniform-asm
       (try
         (compiler-backend-emit-call-args
@@ -11303,6 +10998,10 @@
           program-index
           vars
           program-index.backend-state))]
+    (be_state.compiler-backend-function-scratch-set-i64!
+      function-state
+      be_state.compiler-backend-scratch-i64-outgoing-reserve
+      frame-reserve)
     (if avx512?
       (let
         [vector-asm
@@ -12801,42 +12500,25 @@
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
   (let
-    [signature-types : compiler_ast_types.AstTypeList
+    [declared-param-types : compiler_ast_types.AstTypeList
       (compiler-backend-indirect-call-param-types
         type-segment-bases
         types
         func
         program-index)]
-    ;; A function pointer's type leaves out the hidden result pointer; a named
-    ;; function's indexed signature lists it.
-    [declared-param-types : compiler_ast_types.AstTypeList
-      (match func
-        [(Function _) signature-types]
-        [_
-          (match args
-            [(Sret _ _)
-              (be_facts.compiler-backend-param-types-with-hidden-result
-                signature-types)]
-            [_ signature-types])])]
-    (if (be_facts.compiler-backend-type-list-has-aggregate?
-      type-segment-bases
-      declared-param-types)
-      (compiler-backend-call-c-abi-param-types
-        type-segment-bases
+    (if (and
+      (not
+        (be_facts.compiler-backend-type-list-has-aggregate?
+          type-segment-bases
+          declared-param-types))
+      (=
+        (compiler_ir_types.compiler-ir-call-args-count args)
+        (be_facts.compiler-backend-type-list-count declared-param-types)))
+      declared-param-types
+      (compiler-backend-call-actual-param-types
         types
         (& (be_state.CompilerBackendGlobalTypeTable.Empty))
-        args
-        declared-param-types
-        program-index)
-      (if (=
-        (compiler_ir_types.compiler-ir-call-args-count args)
-        (be_facts.compiler-backend-type-list-count declared-param-types))
-        declared-param-types
-        (compiler-backend-call-actual-param-types
-          type-segment-bases
-          types
-          (& (be_state.CompilerBackendGlobalTypeTable.Empty))
-          args)))))
+        args))))
 
 (define (compiler-backend-spmd-private-vector-arg-reg [index : i64]) : String
   (if (and (>= index 0) (< index 8))
