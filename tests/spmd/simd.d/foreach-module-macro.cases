@@ -1,0 +1,112 @@
+# A macro template's callee names the macro module's declaration. A foreach in
+# a non-entry module must find it there, never in its own module (#11529).
+target -
+opt 0 2
+mode scalar sse2 avx2 avx512
+
+file kernel.tl
+(import stdlib.math)
+(define (roots [xs : (& xs (__tl_dyn-array f64))] [out : (&mut out (__tl_dyn-array f64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (math.sqrt (array-ref xs i)))))
+(define (exps [xs : (& xs (__tl_dyn-array f64))] [out : (&mut out (__tl_dyn-array f64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (math.exp (array-ref xs i)))))
+(define (logs [xs : (& xs (__tl_dyn-array f64))] [out : (&mut out (__tl_dyn-array f64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (math.log (array-ref xs i)))))
+(define (squares [xs : (& xs (__tl_dyn-array f64))] [out : (&mut out (__tl_dyn-array f64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (math.pow (array-ref xs i) 2.0))))
+end-file
+file foreach_module_math.tl
+(import kernel)
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array f64) (__tl_make-array f64 8)]
+    [out : (__tl_dyn-array f64) (__tl_make-array f64 8)]
+    (kernel.exps (& xs) (&mut out))
+    (when (!= (array-ref out 3) 1.0) (return 1))
+    (set! (array-ref xs 3) 1.0)
+    (kernel.logs (& xs) (&mut out))
+    (when (!= (array-ref out 3) 0.0) (return 2))
+    (set! (array-ref xs 3) 3.0)
+    (kernel.squares (& xs) (&mut out))
+    (when (!= (cast (+ (array-ref out 3) 0.5) : i64) 9) (return 3))
+    (set! (array-ref xs 3) 1764.0)
+    (kernel.roots (& xs) (&mut out))
+    (cast (array-ref out 3) : i64)))
+end-file
+
+file provider.tl
+(define (helper [x : i64]) : i64
+  (+ x 41))
+(defmacro (call-helper [x : Expr]) : Expr
+  `(helper ,x))
+end-file
+file caller.tl
+(import provider)
+(define (helper [x : i64]) : i64
+  (* x 7))
+(define (run) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8]) (set! (array-ref out i) (provider.call-helper i)))
+    (+ (array-ref out 1) (helper 0))))
+end-file
+file foreach_module_macro.tl
+(import caller)
+(define (main) : i64
+  (caller.run))
+end-file
+
+case spmd-foreach-module-math
+source {{work}}/foreach_module_math.tl
+do build-run
+exit 42
+
+case spmd-foreach-module-macro
+source {{work}}/foreach_module_macro.tl
+do build-run
+exit 42
+
+# The same macro from a prebuilt package dependency.
+case spmd-foreach-module-package-macro
+mode scalar avx512
+
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define (helper [x : i64])
+  (:spmd-callable
+    (specialization
+      (lanes 8)
+      (args varying)
+      (result varying)
+      (index-param 0)))
+  : i64
+  (+ x 41))
+(defmacro (call-helper [x : Expr]) : Expr
+  `(helper ,x))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import src.caller as caller)
+(define (main) : i64
+  (caller.run))
+end-file
+file app/src/caller.tl
+(module src.caller)
+(import provider.src.lib as provider)
+(define (helper [x : i64]) : i64
+  (* x 7))
+(define (run) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8]) (set! (array-ref out i) (provider.call-helper i)))
+    (+ (array-ref out 1) (helper 0))))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 0
+# `exec` would run the avx512 build on hosts without it; this uses the emulator.
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
