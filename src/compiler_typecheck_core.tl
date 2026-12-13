@@ -20770,7 +20770,14 @@
         ;; Struct constructors, and variants also through an import alias or
         ;; a hygienic name.
         (let
-          [handle : i64 (tc-move-value-symbol-handle-id ctx raw-name)]
+          [direct : i64 (tc-move-value-symbol-handle-id ctx raw-name)]
+          [handle : i64
+            (if (csym.compiler-symbols-handle-found? direct)
+              direct
+              (csym.compiler-symbols-lookup-value-id-or
+                (tc-context-symbols ctx)
+                info.lookup-id
+                (csym.compiler-symbols-missing-handle)))]
           (and
             (csym.compiler-symbols-handle-found? handle)
             (or
@@ -24200,21 +24207,11 @@
                   [(Err message) (return (TcSelectedResult.Err message sink))]))]
             [_ unit])
           (let
-            [nominal-constructor? : bool
-              (and
-                constructor?
-                (or
-                  (tc-lifetime-constructor-ret? (deref (& ret)))
-                  (tc-constructor-name-id?
-                    ctx
-                    (tc-expr-var-name-id
-                      (tc-context-expr-segment-bases ctx)
-                      (& (tc-context-expr-get ctx func-id))))))]
             [shadow : i64 -1]
             [lifetimes : ast.AstLifetimeList
               (cond
                 [region-function? (ast.ast-lifetime-list-new)]
-                [nominal-constructor?
+                [constructor?
                   (match (& ret)
                     [(or (ast.AstType.StructArgs _ names)
                          (ast.AstType.EnumArgs _ names))
@@ -24291,7 +24288,7 @@
             [scoped? : bool
               (and
                 lifetime?
-                (not nominal-constructor?)
+                (not constructor?)
                 (tc-call-lifetimes-call-scoped?
                   ctx
                   (& params)
@@ -24360,7 +24357,7 @@
                 func-id
                 key
                 direct?
-                nominal-constructor?
+                constructor?
                 owner-kind
                 args
                 (& params)
@@ -24397,7 +24394,7 @@
                             func-id
                             key
                             direct?
-                            nominal-constructor?
+                            constructor?
                             owner-kind
                             args
                             (& params)
