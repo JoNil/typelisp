@@ -3497,6 +3497,43 @@
       8
       "the last row still starts at the ret")))
 
+(test
+  mir-dead-spill-stores-go-beside-xmm-registers
+  ;; The zero register %xmm4 shares its number with %rsp. A 16-byte access
+  ;; keeps both words it covers; the store to word 2 goes.
+  (for [k (iterator.range 0 3)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [cand : (__tl_dyn-array bool) (__tl_make-array bool 3)]
+      [rsp : i64 mir_leaf.r-rsp]
+      [none : i64 mir_leaf.no-reg]
+      (for [w (iterator.range 0 3)]
+        (set! (array-ref cand w) true))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (for [w (iterator.range 0 3)]
+        (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax (* w 8)))
+      (push-ins! (&mut b) mir_obj.mir-op-xorps-zero 16 4 0 0 0)
+      (cond
+        [(= k 0) (push-ins! (&mut b) mir_obj.mir-op-store-xmm 16 none rsp 4 0)]
+        [(= k 1) (push-ins! (&mut b) mir_obj.mir-op-load-xmm 16 4 rsp none 0)]
+        ;; A copy of %rsp itself may reach any slot.
+        [else
+          (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 mir_leaf.r-rcx rsp 0 0)])
+      (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+      (let
+        [ends (mir_leaf.tail-ends-new)]
+        (mir_leaf.drop-dead-spill-stores!
+          (&mut b)
+          (& (mir_leaf.DseSlots 0 cand))
+          (&mut ends)))
+      (for [w (iterator.range 0 3)]
+        (test.assert-i64-eq
+          (rsp-stores-at (& b) (* w 8))
+          (if (and (= w 2) (< k 2))
+            0
+            1)
+          "only the unread word's store goes")))))
+
 (define (push-ins!
   [b : (&mut mir_obj.MirFnBuilder)]
   [op : i64]
@@ -5140,99 +5177,6 @@ entry:
       "an addressed stack pair is copied")))
 
 (test
-  mir-static-image-symbol-address-is-imm32
-  ;; `movl $sym` needs the address below 4 GiB: only a symbol the object
-  ;; defines, in a closed ELF link. Elsewhere, and for an import, the address
-  ;; stays %rip-relative.
-  (cbi.compiler-builtin-initialize-for-parse!)
-  (let
-    [text
-      "global @table : (Array i64 4) = 0 inline 32 8
-extern @imported symbol \"imported_table\" : (Array i64 4) abi typelisp
-function @defined() -> (Ptr i64) vars 2 cold {
-entry:
-  %0 = gep @table, 1 : i64
-  return %0
-}
-function @foreign() -> (Ptr i64) vars 2 cold {
-entry:
-  %0 = gep @imported, 1 : i64
-  return %0
-}"]
-    [op : i64 mir_obj.mir-op-lea-sym]
-    (for [k (iterator.range 0 3)]
-      (let
-        [u
-          (ir-unit
-            (& text)
-            (if (= k 2)
-              (be_state.CompilerBackendTarget.Windows)
-              (be_state.CompilerBackendTarget.Linux))
-            1
-            (!= k 1))]
-        (test.assert-i64-eq
-          (unit-fn-width-count (& u) "defined" op 4)
-          (if (= k 0)
-            1
-            0)
-          "only a closed ELF link takes an absolute address")
-        (test.assert-i64-eq
-          (unit-fn-width-count (& u) "defined" op 8)
-          (if (= k 0)
-            0
-            1)
-          "an open link and Win64 keep %rip addressing")
-        (test.assert-i64-eq
-          (unit-fn-width-count (& u) "foreign" op 4)
-          0
-          "an import never takes an absolute address")
-        (when
-          (= k 0)
-          (let
-            [object
-              (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
-            [bytes
-              (buf.to-array (buf.from-string (string.copy (& object.bytes))))]
-            [req
-              (elf_reader.ElfReadRequest
-                (elf_reader.ElfIdentity 1 2)
-                (elf_reader.default-limits))]
-            [abs : i64 0]
-            (match (elf_reader.read-object (& bytes) (& req))
-              [(ReadObject obj)
-                (for [i (iterator.range 0 (array-length obj.relocations))]
-                  (match (& (array-ref obj.relocations i).kind)
-                    [(Abs32) (+= abs 1)]
-                    [(Abs32Signed)
-                      (io.panic "movl zero-extends: R_X86_64_32S is wrong")]
-                    [_ unit]))]
-              [_ (io.panic "the object must read back")])
-            (test.assert-i64-eq abs 1 "movl $sym takes one R_X86_64_32"))))))
-  ;; Linked and run: the address of a global struct and a function descriptor.
-  (let
-    [src
-      "(defstruct Table (a i64) (b i64) (c i64))
-(define table : Table (Table 3 5 7))
-(define (third [t : (& Table)]) (:cold) : i64 t.c)
-(define (twice [x : i64]) (:cold) : i64 (* x 2))
-(define (apply1 [f : (-> i64 i64)] [x : i64]) (:cold) : i64 (f x))
-(define (pick [k : i64]) (:cold) : (-> i64 i64) (if (= k 0) twice (lambda ([x : i64]) : i64 (+ x 1))))
-(define (main) : i64 (+ (third (& table)) (apply1 (pick 0) 20)))
-"]
-    (for [lvl (iterator.range 1 3)]
-      (let
-        [mir-out (checked-ops-build-run (& src) lvl true 4)]
-        [txt-out (checked-ops-build-run (& src) lvl false 0)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "absolute addresses must match the legacy exit code")
-        (when
-          (cfg linux true false)
-          (test.assert-true
-            (string.eq (& mir-out) "47|")
-            "absolute address program exit code"))))))
-
-(test
   mir-call-result-pair-stays-only-until-its-next-use
   ;; %1 is each function's two-word call result. It keeps %rax, %rdx when the
   ;; next instructions take it whole or word 0 before word 1, and nothing else
@@ -5513,3 +5457,367 @@ entry:
           (test.assert-true
             (string.eq (& mir-out) "221|")
             "two-word call result program exit code"))))))
+
+(test
+  mir-static-image-symbol-address-is-imm32
+  ;; `movl $sym` needs the address below 4 GiB: only a symbol the object
+  ;; defines, in a closed ELF link. Elsewhere, and for an import, the address
+  ;; stays %rip-relative.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "global @table : (Array i64 4) = 0 inline 32 8
+extern @imported symbol \"imported_table\" : (Array i64 4) abi typelisp
+function @defined() -> (Ptr i64) vars 2 cold {
+entry:
+  %0 = gep @table, 1 : i64
+  return %0
+}
+function @foreign() -> (Ptr i64) vars 2 cold {
+entry:
+  %0 = gep @imported, 1 : i64
+  return %0
+}"]
+    [op : i64 mir_obj.mir-op-lea-sym]
+    (for [k (iterator.range 0 3)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if (= k 2)
+              (be_state.CompilerBackendTarget.Windows)
+              (be_state.CompilerBackendTarget.Linux))
+            1
+            (!= k 1))]
+        (test.assert-i64-eq
+          (unit-fn-width-count (& u) "defined" op 4)
+          (if (= k 0)
+            1
+            0)
+          "only a closed ELF link takes an absolute address")
+        (test.assert-i64-eq
+          (unit-fn-width-count (& u) "defined" op 8)
+          (if (= k 0)
+            0
+            1)
+          "an open link and Win64 keep %rip addressing")
+        (test.assert-i64-eq
+          (unit-fn-width-count (& u) "foreign" op 4)
+          0
+          "an import never takes an absolute address")
+        (when
+          (= k 0)
+          (let
+            [object
+              (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+            [bytes
+              (buf.to-array (buf.from-string (string.copy (& object.bytes))))]
+            [req
+              (elf_reader.ElfReadRequest
+                (elf_reader.ElfIdentity 1 2)
+                (elf_reader.default-limits))]
+            [abs : i64 0]
+            (match (elf_reader.read-object (& bytes) (& req))
+              [(ReadObject obj)
+                (for [i (iterator.range 0 (array-length obj.relocations))]
+                  (match (& (array-ref obj.relocations i).kind)
+                    [(Abs32) (+= abs 1)]
+                    [(Abs32Signed)
+                      (io.panic "movl zero-extends: R_X86_64_32S is wrong")]
+                    [_ unit]))]
+              [_ (io.panic "the object must read back")])
+            (test.assert-i64-eq abs 1 "movl $sym takes one R_X86_64_32"))))))
+  ;; Linked and run: the address of a global struct and a function descriptor.
+  (let
+    [src
+      "(defstruct Table (a i64) (b i64) (c i64))
+(define table : Table (Table 3 5 7))
+(define (third [t : (& Table)]) (:cold) : i64 t.c)
+(define (twice [x : i64]) (:cold) : i64 (* x 2))
+(define (apply1 [f : (-> i64 i64)] [x : i64]) (:cold) : i64 (f x))
+(define (pick [k : i64]) (:cold) : (-> i64 i64) (if (= k 0) twice (lambda ([x : i64]) : i64 (+ x 1))))
+(define (main) : i64 (+ (third (& table)) (apply1 (pick 0) 20)))
+"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [mir-out (checked-ops-build-run (& src) lvl true 4)]
+        [txt-out (checked-ops-build-run (& src) lvl false 0)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "absolute addresses must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) "47|")
+            "absolute address program exit code"))))))
+
+;; The lowest %rsp displacement `needle` loads from. Fails unless %rsp stands at
+;; the prologue's depth at each %rsp access, and is never an index.
+(define (lowest-frame-load [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (let
+    [frame : i64 (unit-fn-frame u needle)]
+    [low : i64 1000000]
+    [depth : i64 0]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (when
+        (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+        (let
+          [start : i64 (array-ref u.fn-units.slots fi).instr-start]
+          [len : i64 (array-ref u.fn-units.slots fi).instr-len]
+          (for [ii (iterator.range start (+ start len))]
+            (let
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+              [op : i64 (cast ins.op : i64)]
+              (cond
+                [(= (cast ins.dst : i64) mir_leaf.r-rsp)
+                  (test.assert-i64-eq
+                    op
+                    mir_obj.mir-op-alu-ri
+                    "only the prologue and epilogue move %rsp")
+                  (set! depth (- frame depth))]
+                [(and
+                  (mir_obj.mir-op-mem? op)
+                  (= (cast ins.src1 : i64) mir_leaf.r-rsp))
+                  (test.assert-i64-eq depth frame "an access inside the frame")
+                  (when
+                    (and
+                      (= op mir_obj.mir-op-load)
+                      (< (mir_obj.mir-instr-disp ins) low))
+                    (set! low (mir_obj.mir-instr-disp ins)))]
+                [else unit])
+              (test.assert-true
+                (or
+                  (!= (cast ins.src2 : i64) mir_leaf.r-rsp)
+                  (= op mir_obj.mir-op-mov-rr))
+                "%rsp is no index register"))))))
+    low))
+
+(test
+  mir-frame-object-addresses-need-no-slot
+  ;; Every value of these functions spills (a call, and no register parameter
+  ;; is an address). An address inside the two-word object %1..%2 takes no
+  ;; slot: its uses go off %rsp, also after a call and as a call argument.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
+extern @nine symbol \"nine\" : (-> i64 i64 i64 i64 i64 i64 i64 (Ptr i64) i64 i64) abi c
+function @inside(x=%0:i64) -> i64 vars 7 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = addr_of %2 storage 2
+  %4 = gep %3, 1 : i64
+  store_ptr %3, %0 : i64
+  %5 = call see(%3) : i64
+  store_ptr %4, %5 : i64
+  %6 = load %4 : i64
+  return %6
+}
+function @stacked(x=%0:i64) -> i64 vars 7 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = addr_of %2 storage 2
+  %4 = gep %3, 1 : i64
+  store_ptr %4, %0 : i64
+  %5 = call nine(1, 2, 3, 4, 5, 6, 7, %4, 9) : i64
+  %6 = load %4 : i64
+  return %6
+}
+function @outside(x=%0:i64) -> i64 vars 7 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = addr_of %2 storage 2
+  %4 = gep %3, 3 : i64
+  store_ptr %3, %0 : i64
+  %5 = call see(%3) : i64
+  %6 = gep %4, -3 : i64
+  %5 = load %6 : i64
+  return %5
+}
+function @twice(x=%0:i64) -> i64 vars 6 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = addr_of %1
+  store_ptr %3, %0 : i64
+  %4 = call see(%3) : i64
+  %3 = addr_of %2
+  store_ptr %3, %4 : i64
+  %5 = load %3 : i64
+  return %5
+}
+function @param(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, p=%5:(Ptr i64)) -> i64 vars 10 cold {
+entry:
+  %6 = alloc i64
+  %7 = call nine(%0, %1, %2, %3, %4, 6, 7, %0, 9) : i64
+  %8 = load %5 : i64
+  %5 = addr_of %6
+  store_ptr %5, %8 : i64
+  %9 = load %5 : i64
+  return %9
+}
+function @offset(x=%0:i64) -> i64 vars 6 cold {
+entry:
+  %1 = alloc i64
+  %2 = addr_of %1
+  %3 = call see(%2) : i64
+  %4 = gep %0, %2 : i64
+  %5 = load %4 : i64
+  return %5
+}
+function @copies(p=%0:(Ptr i64)) -> i64 vars 12 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = alloc i64
+  %5 = alloc i64
+  %6 = alloc i64
+  %7 = alloc i64
+  %8 = alloc i64
+  %9 = addr_of %8 storage 8
+  %10 = call see(%9) : i64
+  copy_bytes %0, %9, 64
+  %11 = call see(%9) : i64
+  copy_bytes %9, %0, 64
+  return %11
+}"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            1
+            true)]
+        ;; The callee's home area, then its stack arguments, lie at %rsp.
+        [home : i64
+          (if (= k 0)
+            0
+            32)]
+        [args : i64
+          (if (= k 0)
+            24
+            40)]
+        [lea : i64 mir_obj.mir-op-lea-idx]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "inside" lea)
+          1
+          "only the call argument materializes an address")
+        (test.assert-true
+          (>= (lowest-frame-load (& u) "inside") home)
+          "the object lies above the callee's home area")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "stacked" lea)
+          1
+          "only the stack argument materializes an address")
+        (test.assert-true
+          (>= (lowest-frame-load (& u) "stacked") (+ home args))
+          "the object lies above the stack arguments")
+        (lowest-frame-load (& u) "outside")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "outside" lea)
+          4
+          "an offset outside the object is computed, not addressed off %rsp")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "twice" lea)
+          2
+          "a reassigned address keeps its slot")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "param" lea)
+          1
+          "a parameter holds its own value before it holds an address")
+        (lowest-frame-load (& u) "offset")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "copies" lea)
+          4
+          "a copy thunk, called at another %rsp, takes the object in a register")))))
+
+(test
+  mir-frame-object-addresses-run-like-legacy
+  ;; Addresses of frame objects that escape (stored, passed, in a Phi, in a
+  ;; recursive chain), that are live across calls, that index a frame array,
+  ;; and that feed a copy thunk, whose call moves %rsp.
+  (let
+    [src
+      "(define (die [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (die code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (die (+ 100 i))))
+(defstruct Pair (x i64) (y i64))
+(defstruct Link (val i64) (up (MutPtr i64)))
+(defstruct Big (a i64) (b i64) (c i64) (d i64) (e i64) (f i64) (g i64) (h i64) (i i64) (j i64))
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (bump [p : (&mut Pair)] [k : i64]) (:cold) : i64 (set! p.y (+ p.x k)) (note p.y))
+(define (total [b : (& Big)]) (:cold) : i64 (+ b.a (+ (* 3 b.c) (+ (* 5 b.h) (* 7 b.j)))))
+(define (mk [k : i64]) (:cold) : Big (Big k 2 (+ k 3) 4 5 6 7 (* k 8) 9 (- k 10)))
+(define (across [a : i64]) (:cold) : i64
+  (let [p : Pair (Pair a 2)] [q : Pair (Pair 3 a)]
+    (let [r : i64 (+ (bump (&mut p) 5) (bump (&mut q) 7))]
+      (set! p.x (+ p.x (bump (&mut q) r)))
+      (+ (* 3 p.x) (+ (* 5 p.y) (+ (* 7 q.x) q.y))))))
+(define (either [c : bool] [k : i64]) (:cold) : i64
+  (let [x : i64 (note k)] [y : i64 (note 13)] [i : i64 0] [sum : i64 0]
+    (while (< i 3)
+      (let [at : (MutPtr i64) (if (= c (= i 1)) (unsafe (ptr-addr-of x)) (unsafe (ptr-addr-of y)))]
+        (set! sum (+ (* sum 5) (+ (note i) (unsafe (ptr-read at)))))
+        (set! x (+ x sum))
+        (set! i (+ i 1))))
+    (+ sum (+ x y))))
+(define (many [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [p : (&mut Pair)] [g : i64] [q : (&mut Pair)]) (:cold) : i64
+  (set! p.x (+ a (+ b (+ c q.x)))) (set! q.y (+ d (+ e (+ f g)))) (note (+ p.y q.y)))
+(define (args [k : i64]) (:cold) : i64
+  (let [p : Pair (Pair k 2)] [q : Pair (Pair 3 k)]
+    (let [r : i64 (many 1 2 3 4 5 6 (&mut p) 7 (&mut q))]
+      (+ r (+ (* 3 p.x) (+ p.y (+ (* 5 q.x) q.y)))))))
+(define (chain [n : i64] [up : (MutPtr i64)]) (:cold) : i64
+  (let [here : i64 (note n)] [l : Link (Link n (unsafe (ptr-addr-of here)))]
+    (if (= n 0)
+      (unsafe (ptr-read up))
+      (+ (chain (- n 1) l.up) (+ here (* 3 l.val))))))
+(define (copies [k : i64]) (:cold) : i64
+  (let [a : Big (mk k)] [b : Big (mk (+ k 1))]
+    (let [c : Big a]
+      (set! a b) (set! b c) (set! c.j (note (total (& a))))
+      (set! a.c c.j)
+      (let [d : Big c] [e : Big a]
+        (set! c e) (set! e d)
+        (+ (total (& a)) (+ (* 3 (total (& b))) (+ (* 5 (total (& c))) (total (& e)))))))))
+(define (indexed [n : i64]) (:cold) : i64
+  (let [xs : (Array i64 9) (array 1 2 3 4 5 6 7 8 9)]
+    (let [i : i64 0]
+      (while (< i 9)
+        (set! (array-ref xs i) (+ (array-ref xs (% (* i n) 9)) (note i)))
+        (set! i (+ i 1))))
+    (+ (array-ref xs 0) (+ (* 3 (array-ref xs 4)) (array-ref xs (% n 9))))))
+(define (main) : i64
+  (let [r : i64 (across 5)]
+    (set! r (+ (* r 3) (either true 4)))
+    (set! r (+ (* r 3) (either false 4)))
+    (set! r (+ (* r 3) (args 9)))
+    (set! r (+ (* r 3) (chain 4 (unsafe (ptr-addr-of r)))))
+    (set! r (+ (* r 3) (copies 6)))
+    (set! r (+ (* r 3) (indexed 7)))
+    (% r 251)))
+"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [mir-out (checked-ops-build-run (& src) lvl true 11)]
+        [txt-out (checked-ops-build-run (& src) lvl false 0)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "frame object addresses must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) "125|")
+            "frame object program exit code"))))))

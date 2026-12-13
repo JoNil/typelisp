@@ -423,6 +423,7 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
           false
+          (&mut (opt.opt-use-cache-new))
           (& func))
           [(Result next _) next])]
       (test.assert-i64-eq
@@ -443,6 +444,7 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
           false
+          (&mut (opt.opt-use-cache-new))
           (& func))
           [(Result next _) next])]
       (test.assert-i64-eq
@@ -763,7 +765,10 @@
           "the bounds_narrow fixture is valid IR")]
       (test.assert-true
         (=
-          (match (opt.opt-bounds-narrow-function-pass 0 func)
+          (match (opt.opt-bounds-narrow-function-pass
+            0
+            (&mut (opt.opt-use-cache-new))
+            func)
             [(Result _ changed) changed])
           (= mutable 0))
         "bounds_narrow refuses a loop on a mutable bound"))))

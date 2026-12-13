@@ -120564,27 +120564,24 @@
         (reader.sp-node-pool-truncate! mark)
         (Err diag)])))
 
-(define (macro-parse-decls-from-exprs-at
+(define (macro-parse-decls-from-exprs
   [owner : (& owner MacroSexprOwner)]
   [dispatch : sym_i64_env.SymI64Env]
   [exprs : (& exprs ast.AstExprList)]
-  [index : i64]
   [origin : (& ast.AstExpr)]) : ResultMacroParsedDecls
-  (if (>= index exprs.len)
-    (Ok (ast.ast-decl-list-new))
-    (let
-      [head-id : i64 (ast.ast-expr-list-get exprs index 0)]
-      [head-decls
-        (try (macro-parse-decls-from-expr-id owner dispatch head-id origin))]
-      [rest-decls : ast.AstDeclList
-        (try
-          (macro-parse-decls-from-exprs-at
-            owner
-            dispatch
-            exprs
-            (+ index 1)
-            origin))]
-      (Ok (macro-decl-list-append head-decls rest-decls)))))
+  (let
+    [out : ast.AstDeclList (ast.ast-decl-list-with-capacity exprs.len)]
+    (for [index (iterator.range 0 exprs.len)]
+      (let
+        [decls : ast.AstDeclList
+          (try
+            (macro-parse-decls-from-expr-id
+              owner
+              dispatch
+              (ast.ast-expr-list-get exprs index 0)
+              origin))]
+        (macro-decl-list-append-from (&mut out) (& decls))))
+    (Ok out)))
 
 (define (macro-parse-decls-from-expr-id
   [owner : (& owner MacroSexprOwner)]
@@ -120596,7 +120593,7 @@
       (ast.ast-expr-segment-bases-get owner.expr-bases expr-id)]
     (match (ast.ast-expr-unspan-with-segment-bases owner.expr-bases (& expr))
       [(Begin exprs)
-        (macro-parse-decls-from-exprs-at owner dispatch (& exprs) 0 origin)]
+        (macro-parse-decls-from-exprs owner dispatch (& exprs) origin)]
       [(Call func-box args)
         (let
           [func : ast.AstExpr
@@ -120613,12 +120610,7 @@
                     name
                     "parse-call-head"))
                 (parser.compiler-parse-tag-expr-begin))
-                (macro-parse-decls-from-exprs-at
-                  owner
-                  dispatch
-                  (& args)
-                  0
-                  origin)
+                (macro-parse-decls-from-exprs owner dispatch (& args) origin)
                 (macro-parse-decls-from-one-expr-id
                   owner
                   dispatch
@@ -141470,8 +141462,8 @@
 ;; declarations it and its nested outputs generate -- never at the use site.
 ;; The expansion walk records one scope per output and module. `scopes` holds
 ;; (module, start, rest, end, pending imports, call key) words per scope, `keys`
-;; pairs each generated key with its scope, and `active` is a stack whose word 0 is its
-;; depth. Positions are logical positions of the walk's emitted rows.
+;; maps each generated key to its newest scope, and `active` is a stack whose
+;; word 0 is its depth. Positions are logical positions of the walk's emitted rows.
 (define (macro-decl-output-scope-word
   [scopes : (& scopes effect_words.Vec)]
   [scope : i64]
@@ -141491,22 +141483,17 @@
     [(No) -1]))
 
 ;; The newest scope recorded for a generated key, or -1.
-;; The word `keys` pairs with a generated key: its scope, or -2 - scope for a
+;; The word `keys` maps a generated key to: its scope, or -2 - scope for a
 ;; splice that its scope still had imports or nested outputs to publish after.
 (define (macro-decl-output-key-word
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [key-id : i64]) : i64
-  (let
-    [index : i64 (- (effect_words.len keys) 2)]
-    (while (and (>= key-id 0) (>= index 0))
-      (when
-        (= (effect_words.get keys index -1) key-id)
-        (return (effect_words.get keys (+ index 1) -1)))
-      (set! index (- index 2)))
-    -1))
+  (if (< key-id 0)
+    -1
+    (tc_i64_i64_map.get-value-or keys key-id -1)))
 
 (define (macro-decl-output-scope-of-key
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [key-id : i64]) : i64
   (let
     [word : i64 (macro-decl-output-key-word keys key-id)]
@@ -141515,7 +141502,7 @@
       word)))
 
 (define (macro-decl-output-key-pending?
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [key-id : i64]) : bool
   (< (macro-decl-output-key-word keys key-id) -1))
 
@@ -141537,7 +141524,7 @@
 (define (macro-decl-output-scope-enter!
   [state : TcMacroState]
   [scopes : (&mut scopes effect_words.Vec)]
-  [keys : (&mut keys effect_words.Vec)]
+  [keys : (&mut keys tc_i64_i64_map.Map)]
   [active : (&mut active effect_words.Vec)]
   [expanded : (& expanded ast.AstDeclList)]
   [call-key : i64]
@@ -141584,9 +141571,9 @@
           -1)]
       (when
         (>= key-id 0)
-        (effect_words.push-ref! keys key-id)
-        (effect_words.push-ref!
+        (tc_i64_i64_map.insert-ref!
           keys
+          key-id
           (if (> (macro-decl-output-scope-word scopes scope 4) 0)
             (- -2 scope)
             scope))))))
@@ -141594,10 +141581,10 @@
 ;; The walk reached one of a scope's own imports or nested outputs.
 (define (macro-decl-output-import-walked!
   [scopes : (&mut scopes effect_words.Vec)]
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [decl : (& ast.AstDecl)]) : unit
   (when
-    (and (> (effect_words.len keys) 0) (ast.ast-decl-unwrapped-import? decl))
+    (and (> (tc_i64_i64_map.len keys) 0) (ast.ast-decl-unwrapped-import? decl))
     (let
       [scope : i64
         (macro-decl-output-scope-of-key keys (macro-decl-generated-key-id decl))]
@@ -141697,7 +141684,7 @@
 ;; reports as unbound at the template: the use site's names never decide it.
 (define (macro-decl-output-settle-id
   [ctx : TcContext]
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [scope : i64]
   [call-key : i64]
   [module-id : i64]
@@ -141787,7 +141774,8 @@
 
 ;; The output scope a settlement walk resolves free names in.
 (defstruct MacroDeclOutputScope
-  (keys effect_words.Vec)
+  (:lifetimes k)
+  (keys (& k tc_i64_i64_map.Map))
   (imports effect_words.Vec)
   (scope i64)
   (call-key i64)
@@ -141795,19 +141783,15 @@
 
 (define (macro-decl-output-scope-new
   [scopes : (& scopes effect_words.Vec)]
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [imports : effect_words.Vec]
-  [scope : i64]) : MacroDeclOutputScope
-  (let
-    [copy : effect_words.Vec (effect_words.new)]
-    (for [index (iterator.range 0 (effect_words.len keys))]
-      (effect_words.push-ref! (&mut copy) (effect_words.get keys index -1)))
-    (MacroDeclOutputScope
-      copy
-      imports
-      scope
-      (macro-decl-output-scope-word scopes scope 5)
-      (macro-decl-output-scope-word scopes scope 0))))
+  [scope : i64]) : (MacroDeclOutputScope keys)
+  (MacroDeclOutputScope
+    keys
+    imports
+    scope
+    (macro-decl-output-scope-word scopes scope 5)
+    (macro-decl-output-scope-word scopes scope 0)))
 
 ;; A declaration kind whose names the settlement walk covers.
 (define (macro-decl-output-settled-kind? [decl : (& ast.AstDecl)]) : bool
@@ -141823,7 +141807,7 @@
 ;; `changed` when it rewrites a name.
 (define (macro-decl-output-settle-name
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [id : i64]) : i64
   (if (macro-decl-output-free-name? ctx id)
@@ -141831,7 +141815,7 @@
       [settled : i64
         (macro-decl-output-settle-id
           ctx
-          (& s.keys)
+          s.keys
           s.scope
           s.call-key
           s.module-id
@@ -141843,7 +141827,7 @@
 
 (define (macro-decl-output-settle-type
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [ty : ast.AstType]) : ast.AstType
   (let
@@ -141885,7 +141869,7 @@
 ;; A pooled type with a rewritten name settles into a new row.
 (define (macro-decl-output-settle-type-id
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [id : i64]) : i64
   (let
@@ -141905,7 +141889,7 @@
 ;; A pattern's constructor and binder names; a field name names a struct field.
 (define (macro-decl-output-settle-pattern
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [pattern : ast.AstPattern]) : ast.AstPattern
   (match pattern
@@ -141948,7 +141932,7 @@
 
 (define (macro-decl-output-settle-patterns
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [items : ast.AstPatternList]) : ast.AstPatternList
   (let
@@ -141987,7 +141971,7 @@
 ;; embeds, then its children.
 (define (macro-decl-output-settle-expr!
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [id : i64]) : unit
   (let
     [expr : ast.AstExpr (tc-context-expr-get ctx id)]
@@ -142046,7 +142030,7 @@
 ;; field and payload types into the result.
 (define (macro-decl-output-settle-decl
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [decl : ast.AstDecl]) : ast.AstDecl
   (let
     [changed : bool false]
@@ -142114,7 +142098,7 @@
 
 (define (macro-decl-output-settle-fields
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [fields : ast.AstFieldDefList]) : ast.AstFieldDefList
   (let
     [changed : bool false]
@@ -142137,7 +142121,7 @@
 
 (define (macro-decl-output-settle-variants
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [variants : ast.AstVariantDefList]) : ast.AstVariantDefList
   (let
     [changed : bool false]
@@ -142169,7 +142153,7 @@
 (define (macro-decl-output-settle-splice!
   [ctx : TcContext]
   [scopes : (& scopes effect_words.Vec)]
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [emitted : (& emitted ast.AstDeclList)]
   [decls : (&mut decls ast.AstDeclList)]
   [module-id : i64]) : unit
@@ -142185,7 +142169,7 @@
         (= (macro-decl-output-scope-word scopes scope 0) module-id)
         (not (macro-decl-output-key-pending? keys key-id)))
       (let
-        [output-scope : MacroDeclOutputScope
+        [output-scope : (MacroDeclOutputScope keys)
           (macro-decl-output-scope-new
             scopes
             keys
@@ -142210,7 +142194,7 @@
 (define (macro-decl-output-prepare!
   [ctx : TcContext]
   [scopes : (& scopes effect_words.Vec)]
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [deferred : (&mut deferred effect_words.Vec)]
   [emitted : (& emitted ast.AstDeclList)]
   [decl : (& ast.AstDecl)]
@@ -142230,7 +142214,7 @@
           [(DefMacro _ _ _ _ _) true]
           [_ false])
         (let
-          [output-scope : MacroDeclOutputScope
+          [output-scope : (MacroDeclOutputScope keys)
             (macro-decl-output-scope-new
               scopes
               keys
@@ -142288,13 +142272,13 @@
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [scopes : (& scopes effect_words.Vec)]
-  [keys : (& keys effect_words.Vec)]
+  [keys : (& keys tc_i64_i64_map.Map)]
   [deferred : (& deferred effect_words.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultMacroDeclsWithPaths
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
-    [output-scope : MacroDeclOutputScope
-      (MacroDeclOutputScope (effect_words.new) (effect_words.new) -1 -1 -1)]
+    [output-scope : (MacroDeclOutputScope keys)
+      (MacroDeclOutputScope keys (effect_words.new) -1 -1 -1)]
     (for [entry (iterator.range 0 (/ (effect_words.len deferred) 3))]
       (let
         [index : i64 (effect_words.get deferred (* entry 3) -1)]
@@ -142611,7 +142595,7 @@
     [out-paths-rev : ast.AstDeclPathList initial-out-paths-rev]
     ;; Declaration-output scopes (macro-decl-output-scope-enter!).
     [output-scopes : effect_words.Vec (effect_words.new)]
-    [output-keys : effect_words.Vec (effect_words.new)]
+    [output-keys : tc_i64_i64_map.Map (tc_i64_i64_map.new)]
     [output-active : effect_words.Vec
       (let
         [active : effect_words.Vec (effect_words.new)]
