@@ -78587,18 +78587,17 @@
           (tc-hygiene-name-text-id-for-session
             (tc-context-structural-session ctx)
             raw-name)]
-        [source-name-id : i64
-          (macro-hygiene-global-source-name-id-or
-            (tc-context-structural-session ctx)
-            raw-name
-            raw-name)]
         (cond
           [(tc-spmd-env-has-local-id? spmd-env raw-name) (Err "")]
-          [(tc-hygiene-global-name-id?
-              (tc-context-structural-session ctx)
-              raw-name)
-            (Ok raw-text source-name-id)]
-          [(tc-name-qualified-id? (tc-context-structural-session ctx) raw-name)
+          ;; A macro template's name keeps its identity: its declaration is the
+          ;; macro module's, never the caller's of the same spelling.
+          [(or
+              (tc-hygiene-global-name-id?
+                (tc-context-structural-session ctx)
+                raw-name)
+              (tc-name-qualified-id?
+                (tc-context-structural-session ctx)
+                raw-name))
             (Ok raw-text raw-name)]
           [else
             (tc-source-name-lookup-key-with-field-check-lookup

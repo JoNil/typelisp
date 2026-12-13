@@ -9510,7 +9510,8 @@
     (& func)))
 
 ;; The lookup id of a helper call's callee. Callers only test the name for
-;; emptiness, so a hygiene-global callee keeps its source spelling.
+;; emptiness, so a hygiene-global callee keeps its source spelling; its id keeps
+;; the macro module's declaration.
 (define (lower-spmd-inline-helper-name-id
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
@@ -9532,7 +9533,7 @@
             [(tc_core.macro-hygiene-global-id?
                 (tc_core.tc-context-structural-session ctx)
                 raw-name)
-              (Ok raw-text source-id)]
+              (Ok raw-text raw-name)]
             [(tc_core.tc-hygiene-global-name? raw-text)
               (Ok (tc_core.tc-hygiene-global-call-name raw-text) source-id)]
             [(tc_core.tc-source-slash-qualified-id?
@@ -10185,7 +10186,8 @@
                   lookup-id)))
               false
               (let
-                [handle : i64 (lower-top-level-value-handle-id ctx lookup-id)]
+                [handle : i64
+                  (tc_core.tc-selected-value-symbol-handle ctx lookup-id)]
                 (if (csym.compiler-symbols-handle-found? handle)
                   (match (csym.compiler-symbols-decl-at-index
                     (tc_core.tc-context-symbols ctx)
