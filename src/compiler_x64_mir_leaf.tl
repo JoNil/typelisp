@@ -1889,7 +1889,7 @@
                   [txt : String (ir.compiler-ir-payload-text id)]
                   (when
                     (= (str.string-length (& txt)) 0)
-                    (mov! b mo.mir-op-mov-ri 8 d 0 0 0)
+                    (mov! b mo.mir-op-mov-ri 8 d 0 kfl 0)
                     (return true))
                   (bo.compiler-backend-string-data-label (& txt)))]
               [_ (return false)])]
