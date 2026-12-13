@@ -91076,6 +91076,10 @@ exit:
       (match b
         [(SharedRef) true]
         [_ false])]
+    [(ReadOnlyCtx)
+      (match b
+        [(ReadOnlyCtx) true]
+        [_ false])]
     [(Derived ba)
       (match b
         [(Derived bb) (= ba bb)]
@@ -106297,3 +106301,397 @@ i0.cont:
       (opt-test-count-select-in-label (& vector-blocks) loop-label)
       1
       "LICM must keep vector (lanes > 0) Select inside loop")))
+
+(define (opt-test-count-loads-in-func
+  [func : (& ir.CompilerIrFunction)]
+  [only-label : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks func)]
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view (& blocks))]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (or (< only-label 0) (= label only-label))
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Load _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-count-muls-in-func
+  [func : (& ir.CompilerIrFunction)]
+  [only-label : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks func)]
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view (& blocks))]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (or (< only-label 0) (= label only-label))
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(BinOp _ (Mul) _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-find-opt-func [src : (& str)] [target : (& str)]) : ir.CompilerIrFunction
+  (let
+    [prog : ir.CompilerIrProgram (irt.program (string.copy src))]
+    (match (opt.optimize-program-with-spans-and-level
+      (& prog)
+      (ir.compiler-source-spans-empty)
+      2)
+      [(opt.CompilerOptimizedProgram.Program opt-prog _)
+        (match (& opt-prog)
+          [(Program _ fns _ _)
+            (let
+              [count : i64 (ir.compiler-ir-function-seq-count fns)]
+              (for [i (iterator.range 0 count)]
+                (match (& (array-ref fns.slots i))
+                  [(Function fname _ _ _ _ _ _)
+                    (when
+                      (string.eq (ir.compiler-ir-symbol-text fname) target)
+                      (let
+                        [f : ir.CompilerIrFunction
+                          (ir.compiler-ir-function-seq-ref fns i)]
+                        (test.assert-true
+                          (opt.opt-verify-ok?
+                            (& (opt.opt-verify-function (& f))))
+                          "optimized function must pass IR verification")
+                        (return f)))]))
+              (io.panic "opt-test-find-opt-func: target function not found"))])])))
+
+(test
+  opt-ipa-ctx-readonly-survives-stores-calls-and-hoists
+  ;; (a) $__ipa_ctx loads survive intervening mutable stores & mutating calls in
+  ;; load-CSE and hoist out of loops in LICM, while ordinary (& (Array u64 N))
+  ;; pointer params do not.
+  (let
+    [cse-ipa-src
+      "extern @ext_mutate symbol \"ext_mutate\" : (-> (MutPtr i64) i64) abi c
+       function @main($__ipa_ctx=%0:(& r (Array u64 4)), p=%1:(MutPtr i64)) -> i64 vars 12 {
+       entry:
+         %2 = gep %0, 0 : u64
+         %3 = load %2 : i64
+         store_ptr %1, %3 : i64
+         %4 = call ext_mutate(%1) : i64
+         %5 = gep %0, 0 : u64
+         %6 = load %5 : i64
+         %7 = add %3, %6 : i64
+         %8 = add %7, %4 : i64
+         return %8
+       }"]
+    [cse-ord-src
+      "extern @ext_mutate symbol \"ext_mutate\" : (-> (MutPtr i64) i64) abi c
+       function @main(ctx=%0:(& r (Array u64 4)), p=%1:(MutPtr i64)) -> i64 vars 12 {
+       entry:
+         %2 = gep %0, 0 : u64
+         %3 = load %2 : i64
+         store_ptr %1, %3 : i64
+         %4 = call ext_mutate(%1) : i64
+         %5 = gep %0, 0 : u64
+         %6 = load %5 : i64
+         %7 = add %3, %6 : i64
+         %8 = add %7, %4 : i64
+         return %8
+       }"]
+    [loop-ipa-src
+      "extern @ext_mutate symbol \"ext_mutate\" : (-> (MutPtr i64) i64) abi c
+       function @main($__ipa_ctx=%0:(& r (Array u64 4)), p=%1:(MutPtr i64), n=%2:i64) -> i64 vars 16 {
+       entry:
+         %3 = lt 0, %2 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%11, loop] : i64
+         %6 = gep %0, 1 : u64
+         %7 = load %6 : i64
+         store_ptr %1, %4 : i64
+         %8 = call ext_mutate(%1) : i64
+         %9 = add %4, 1 : i64
+         %10 = add %5, %7 : i64
+         %11 = add %10, %8 : i64
+         %12 = lt %9, %2 : i64
+         branch %12, loop, exit
+       exit:
+         %13 = phi [0, entry], [%11, loop] : i64
+         return %13
+       }"]
+    [loop-ord-src
+      "extern @ext_mutate symbol \"ext_mutate\" : (-> (MutPtr i64) i64) abi c
+       function @main(ctx=%0:(& r (Array u64 4)), p=%1:(MutPtr i64), n=%2:i64) -> i64 vars 16 {
+       entry:
+         %3 = lt 0, %2 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%11, loop] : i64
+         %6 = gep %0, 1 : u64
+         %7 = load %6 : i64
+         store_ptr %1, %4 : i64
+         %8 = call ext_mutate(%1) : i64
+         %9 = add %4, 1 : i64
+         %10 = add %5, %7 : i64
+         %11 = add %10, %8 : i64
+         %12 = lt %9, %2 : i64
+         branch %12, loop, exit
+       exit:
+         %13 = phi [0, entry], [%11, loop] : i64
+         return %13
+       }"]
+    [cse-ipa : ir.CompilerIrFunction
+      (opt-test-find-opt-func cse-ipa-src "main")]
+    [cse-ord : ir.CompilerIrFunction
+      (opt-test-find-opt-func cse-ord-src "main")]
+    [loop-ipa : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-ipa-src "main")]
+    [loop-ord : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-ord-src "main")]
+    [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+    [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& cse-ipa) -1)
+      1
+      "$__ipa_ctx load must CSE across mutable store and mutating call")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& cse-ord) -1)
+      2
+      "ordinary pointer param load must reload after mutating call")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& loop-ipa) pre-lbl)
+      1
+      "$__ipa_ctx load must hoist to preheader across mutable store and call")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& loop-ipa) loop-lbl)
+      0
+      "$__ipa_ctx load must leave the loop body")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& loop-ord) loop-lbl)
+      1
+      "ordinary pointer param load must remain inside loop across mutating call")))
+
+(test
+  opt-licm-bare-global-header-offset-zero-hoists-unless-addr-taken
+  ;; (b) Bare offset-0 `load @global : u64` on a header-typed global hoists out
+  ;; of loops when !addr-taken and is refused when the global is addr-taken.
+  (let
+    [clean-src
+      "global @hdr : String = unit
+       function @main(n=%0:i64) -> unit vars 12 {
+       entry:
+         %1 = lt 0, %0 : i64
+         branch %1, pre, exit
+       pre:
+         jump loop
+       loop:
+         %2 = phi [0, pre], [%7, loop] : i64
+         %3 = gep @hdr, 1 : i64
+         %4 = load %3 : i64
+         %5 = load @hdr : u64
+         bounds_check %2, %4 message \"oob\"
+         %6 = gep %5, %2 : u8
+         store_ptr %6, 65 : u8
+         %7 = add %2, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, loop, exit
+       exit:
+         return
+       }"]
+    [taken-src
+      "global @hdr : String = unit
+       extern @ext_take symbol \"ext_take\" : (-> (Ptr String) unit) abi c
+       function @main(n=%0:i64) -> unit vars 14 {
+       entry:
+         %1 = lt 0, %0 : i64
+         branch %1, pre, exit
+       pre:
+         jump loop
+       loop:
+         %2 = phi [0, pre], [%7, loop] : i64
+         %3 = gep @hdr, 1 : i64
+         %4 = load %3 : i64
+         %5 = load @hdr : u64
+         bounds_check %2, %4 message \"oob\"
+         %6 = gep %5, %2 : u8
+         store_ptr %6, 65 : u8
+         %7 = add %2, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, loop, exit
+       exit:
+         %9 = mov &@hdr : (Ptr String)
+         %10 = call ext_take(%9) : unit
+         return
+       }"]
+    [clean-fn : ir.CompilerIrFunction (opt-test-find-opt-func clean-src "main")]
+    [taken-fn : ir.CompilerIrFunction (opt-test-find-opt-func taken-src "main")]
+    [clean-ir : String (opt-test-render-func (& clean-fn))]
+    [taken-ir : String (opt-test-render-func (& taken-fn))]
+    [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+    [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-true
+      (>= (opt-test-count-loads-in-func (& clean-fn) pre-lbl) 2)
+      "bare offset-0 global header and length must hoist into preheader when !addr-taken")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& clean-fn) loop-lbl)
+      0
+      "no header loads may remain in loop when !addr-taken")
+    (test.assert-true
+      (string.contains (& clean-ir) "load @hdr : u64")
+      "clean function must preserve hoisted bare global header load")
+    (test.assert-true
+      (>= (opt-test-count-loads-in-func (& taken-fn) loop-lbl) 1)
+      "addr-taken bare offset-0 global header load must stay inside loop")
+    (test.assert-true
+      (string.contains (& taken-ir) "load @hdr : u64")
+      "addr-taken function must keep bare global header load")))
+
+(test
+  opt-immutable-global-hoists-and-cses-while-mutated-refused
+  ;; (c) Strictly immutable globals (never stored, !addr-taken, non-RuntimeGlobal)
+  ;; hoist out of loops across unknown calls and CSE across calls in global GVN,
+  ;; while mutated or addr-taken globals are refused.
+  (let
+    [loop-imm-src
+      "global @imm_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 14 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @imm_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         return %12
+       }"]
+    [loop-mut-src
+      "global @mut_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 14 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @mut_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         store @mut_g, %12 : i64
+         return %12
+       }"]
+    [loop-taken-src
+      "global @taken_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 16 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @taken_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         %13 = mov &@taken_g : (Ptr i64)
+         %14 = call ext_work(%13) : i64
+         %15 = add %12, %14 : i64
+         return %15
+       }"]
+    [gvn-imm-src
+      "global @imm_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 8 {
+       entry:
+         %2 = mul %0, @imm_g : i64
+         %3 = call ext_work(%1) : i64
+         %4 = mul %0, @imm_g : i64
+         %5 = add %2, %4 : i64
+         %6 = add %5, %3 : i64
+         return %6
+       }"]
+    [gvn-mut-src
+      "global @mut_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 8 {
+       entry:
+         %2 = mul %0, @mut_g : i64
+         %3 = call ext_work(%1) : i64
+         %4 = mul %0, @mut_g : i64
+         %5 = add %2, %4 : i64
+         %6 = add %5, %3 : i64
+         store @mut_g, %6 : i64
+         return %6
+       }"]
+    [loop-imm : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-imm-src "main")]
+    [loop-mut : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-mut-src "main")]
+    [loop-taken : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-taken-src "main")]
+    [gvn-imm : ir.CompilerIrFunction
+      (opt-test-find-opt-func gvn-imm-src "main")]
+    [gvn-mut : ir.CompilerIrFunction
+      (opt-test-find-opt-func gvn-mut-src "main")]
+    [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+    [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-imm) pre-lbl)
+      1
+      "immutable global multiply must hoist into preheader across extern call")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-imm) loop-lbl)
+      0
+      "immutable global multiply must leave loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-mut) loop-lbl)
+      1
+      "mutated global multiply must stay inside loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-taken) loop-lbl)
+      1
+      "addr-taken global multiply must stay inside loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& gvn-imm) -1)
+      1
+      "immutable global multiply must CSE across call in global GVN")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& gvn-mut) -1)
+      2
+      "mutated global multiply must not CSE across call in global GVN")))
