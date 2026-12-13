@@ -4002,6 +4002,12 @@
   (:lifetimes a)
   (tag u64)
   (r (& a u8)))
+(defstruct FnWrap
+  (f (-> i32))
+  (pad i64))
+(defenum FnOrInt
+  (Fn (-> i32))
+  (Num i64))
 (define (dyn-array-ref-pun-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
   (let
     [slot : Slot (Occupied 1 2 3)]
@@ -4030,6 +4036,97 @@
     (if (= v 0)
       0
       (use-slot slot dst))))
+(define (tuple-fn-addr-snapshots [f : (-> i32)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [t (tuple f 0)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of t) : (Ptr (MutPtr u8))) 1)))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (array-tuple-fn-snapshots [f : (-> i32)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read
+          (ptr-offset
+            (ptr-cast (__tl_array-data (array (tuple f 0))) : (Ptr (MutPtr u8)))
+            1)))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (struct-fn-addr-snapshots [f : (-> i32)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [w : FnWrap (FnWrap f 0)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of w) : (Ptr (MutPtr u8))) 1)))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (enum-fn-addr-snapshots [f : (-> i32)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [e : FnOrInt (FnOrInt.Fn f)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of e) : (Ptr (MutPtr u8))) 1)))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (write-ptrcast-tagref-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (__tl_array-data buf) : (MutPtr (TagRef x)))
+        (TagRef 0 (& x))))
+    (use-slot slot dst)))
+(define (write-inttoptr-tagref-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    [addr : u64
+      (unsafe
+        (ptr->int (__tl_array-data buf)))]
+    (unsafe
+      (ptr-write!
+        (int->ptr addr : (MutPtr (TagRef x)))
+        (TagRef 0 (& x))))
+    (use-slot slot dst)))
+(define (write-ptrcast-addr-of-tagref-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [buf : (Array u64 2) (array 0 0)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (ptr-addr-of buf) : (MutPtr (TagRef x)))
+        (TagRef 0 (& x))))
+    (use-slot slot dst)))
+(define (ref-free-tuple-ptr-cast-keeps-raw-address-free [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [t (tuple (cast 1 : i64) (cast 2 : i64))]
+    [v : u64
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of t) : (Ptr u64)) 1)))]
+    (if (= v 0)
+      0
+      (use-slot slot dst))))
+(define (ref-free-write-ptrcast-keeps-raw-address-free [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [buf : (__tl_dyn-array u8) (__tl_make-array u8 16)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (__tl_array-data buf) : (MutPtr u64))
+        (cast 7 : u64)))
+    (use-slot slot dst)))
 (define (array-set-raw-overlap) : i64
   (let
     [slots : (Array Slot 2) (array (Occupied 1 2 3) (Empty))]
@@ -13531,6 +13628,56 @@
           (lower-test-count
             functions
             "ref-free-struct-ptr-offset-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (= (lower-test-count functions "tuple-fn-addr-snapshots" (CopyBytes)) 1)
+        (=
+          (lower-test-count functions "array-tuple-fn-snapshots" (CopyBytes))
+          2)
+        (=
+          (lower-test-count functions "struct-fn-addr-snapshots" (CopyBytes))
+          1)
+        (= (lower-test-count functions "enum-fn-addr-snapshots" (CopyBytes)) 1)
+        (=
+          (lower-test-count
+            functions
+            "write-ptrcast-tagref-snapshots"
+            (CopyBytes))
+          2)
+        (=
+          (lower-test-count
+            functions
+            "write-inttoptr-tagref-snapshots"
+            (CopyBytes))
+          2)
+        (=
+          (lower-test-count
+            functions
+            "write-ptrcast-addr-of-tagref-snapshots"
+            (CopyBytes))
+          2)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-tuple-ptr-cast-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-tuple-ptr-cast-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-write-ptrcast-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-write-ptrcast-keeps-raw-address-free"
             (CopyBytes))
           0)
         (compiler-lower-checked-expr-type-fact-region-merge-ok?)
@@ -23830,6 +23977,12 @@
   (test.assert-true
     (compiler-lower-checked-expr-type-fact-region-merge-ok?)
     "checked expr type facts preserve outer Region and poison distinct Regions"))
+
+(test
+  compiler-lower-raw-pointer-aggregate-copy-shape
+  (test.assert-true
+    (compiler-lower-raw-pointer-aggregate-copy-shape-ok?)
+    "raw-pointer aggregate copy proof rejects nested closure/ref punning and keeps ref-free idioms"))
 
 (test
   compiler-lower-vector-loop-select-and-sse2-scalar-tail

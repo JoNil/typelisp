@@ -14923,15 +14923,177 @@
         (Some (tc_core.tc-type-strip-region (tc_core.tc-resolve-type c ty)))]
       [(Miss) (No)])))
 
-(define (lower-ref-free? [c : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
+(define (lower-type-free-walk-id?
+  [c : tc_core.TcContext]
+  [id : i64]
+  [rp? : bool]
+  [d : i64]
+  [seen : (&mut seen (__tl_dyn-array i64))]) : bool
   (let
+    [t (tc_core.tc-context-type-get c id)]
+    (lower-type-free-walk? c (& t) rp? d seen)))
+
+(define (lower-type-free-walk?
+  [c : tc_core.TcContext]
+  [ty : (& ast.AstType)]
+  [rp? : bool]
+  [depth : i64]
+  [seen : (&mut seen (__tl_dyn-array i64))]) : bool
+  (when (<= depth 0) (return false))
+  (when (> (lower-leaf-type-tag ty) 0) (return true))
+  (let
+    [d : i64 (- depth 1)]
     [r : ast.AstType
-      (tc_core.tc-type-strip-region (tc_core.tc-resolve-type-ref c ty))]
+      (match ty
+        [(or (Var _) (VarArgs _ _)) (tc_core.tc-resolve-type-ref c ty)]
+        [_ (deref ty)])]
+    (when (> (lower-leaf-type-tag (& r)) 0) (return true))
+    (match (& r)
+      [(or (Expr) (ExprList)) true]
+      [(or (Region _ e) (Invalidate _ e) (Array e _) (DynArray e) (Box e))
+        (lower-type-free-walk-id? c e rp? d seen)]
+      [(or (Ptr e) (MutPtr e))
+        (and (not rp?) (lower-type-free-walk-id? c e rp? d seen))]
+      [(Tuple es)
+        (for [i (iterator.range 0 (tc_core.tc-context-type-list-len c es))]
+          (let
+            [id (tc_core.tc-context-type-list-get c es i)]
+            (unless (lower-type-free-walk-id? c id rp? d seen) (return false))))
+        true]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (let
+          [ns
+            (tc_core.tc-job-state-nominal-cache
+              (tc_core.tc-context-job-state c))]
+          [syms (tc_core.tc-context-symbols-ref (& c))]
+          [yes : i64
+            (if rp?
+              1024
+              256)]
+          [mask : i64 (* yes 3)]
+          [hit (tc_core.tc-type-handle-cache-bits ns syms name mask)]
+          (when (= hit yes) (return true))
+          (when (= hit (* yes 2)) (return false))
+          (when
+            (lower-body-proof-borrow-vars-contains?
+              seen
+              0
+              (array-length seen)
+              name)
+            (return true))
+          (let
+            [root? (and (= (array-length seen) 0) (>= depth 32))]
+            [oc (tc_core.tc-context-with-nominal-owner-module-id c name)]
+            (__tl_array-push! seen name)
+            (let
+              [ok
+                (match (& r)
+                  [(or (Struct _) (StructArgs _ _))
+                    (match (tc_core.tc-struct-decl-id c name)
+                      [(Ok (TcStructDecl _ _ fields))
+                        (let
+                          [good true]
+                          (for [i (iterator.range 0 fields.len)]
+                            (match (& (array-ref fields.slots i))
+                              [(Def _ fty _ _)
+                                (unless
+                                  (lower-type-free-walk? oc (& fty) rp? d seen)
+                                  (set! good false)
+                                  (break))]))
+                          good)]
+                      [(Err _) false])]
+                  [_
+                    (match (tc_core.tc-context-enum-variants-id
+                      c
+                      name
+                      (& (tc_core.tc-nominal-name-id-display name)))
+                      [(Ok vs)
+                        (let
+                          [good true]
+                          (for [vi (iterator.range 0 vs.len)]
+                            (unless good (break))
+                            (match (& (array-ref vs.slots vi))
+                              [(Def _ fs _)
+                                (for [fi (iterator.range 0 fs.len)]
+                                  (let
+                                    [fid (array-ref fs.slots fi)]
+                                    (unless
+                                      (lower-type-free-walk-id?
+                                        oc
+                                        fid
+                                        rp?
+                                        d
+                                        seen)
+                                      (set! good false)
+                                      (break))))]))
+                          good)]
+                      [(Err _) false])])]
+              (when
+                root?
+                (let
+                  [_h
+                    (tc_core.tc-type-handle-lookup-id
+                      ns
+                      syms
+                      name
+                      tc_core.tc-type-handle-lookup-caller-aggregate-layout)]
+                  (tc_core.tc-type-handle-cache-bits-set!
+                    ns
+                    syms
+                    name
+                    (bit-not mask)
+                    (if ok
+                      yes
+                      (* yes 2)))))
+              ok)))]
+      [_ false])))
+
+(define (lower-type-free?
+  [c : tc_core.TcContext]
+  [ty : (& ast.AstType)]
+  [reject-ptr? : bool]
+  [depth : i64]) : bool
+  (when (> (lower-leaf-type-tag ty) 0) (return true))
+  (let
+    [seen : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (lower-type-free-walk? c ty reject-ptr? depth (&mut seen))))
+
+(define (lower-ref-free? [c : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
+  (lower-type-free? c ty false 32))
+
+(define (lower-ref-free-id? [c : tc_core.TcContext] [id : i64]) : bool
+  (lower-ref-free? c (& (tc_core.tc-context-type-get c id))))
+
+(define (lower-ptr-target-ref-free? [c : tc_core.TcContext] [tid : i64]) : bool
+  (when (< tid 0) (return false))
+  (let
+    [t (tc_core.tc-context-type-get c tid)]
+    (match (& t)
+      [(or (Ptr p) (MutPtr p)) (lower-ref-free-id? c p)]
+      [_
+        (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type c t))
+          [(or (Ptr p) (MutPtr p)) (lower-ref-free-id? c p)]
+          [_ false])])))
+
+(define (lower-ptr-write-ref-free?
+  [c : tc_core.TcContext]
+  [ptr : i64]
+  [val : i64]) : bool
+  (let
+    [vs (lower-context-semantic-id (& c) val)]
     (and
-      (not (tc_core.tc-type-contains-reference? (& r)))
-      (match (& r)
-        [(or (Var _) (VarArgs _ _) (Func _ _) (CFunc _ _) (Slice _)) false]
-        [_ true]))))
+      (match (lower-checked-ty c vs)
+        [(Some ty) (lower-ref-free? c (& ty))]
+        [(No)
+          (or
+            (< vs 0)
+            (match (tc_core.tc-context-expr-get c vs)
+              [(or (Borrow _ _ _) (Lambda _)) false]
+              [_ true]))])
+      (match (lower-checked-ty c (lower-context-semantic-id (& c) ptr))
+        [(Some (or (Ptr p) (MutPtr p))) (lower-ref-free-id? c p)]
+        [(Some _) false]
+        [(No) true]))))
 
 (define (lower-ref-view-elem [ctx : (& tc_core.TcContext)] [ptr : i64]) : i64
   (let
@@ -14939,11 +15101,9 @@
     [s (lower-context-semantic-id ctx ptr)]
     [tid : i64 -1]
     (when (< s 0) (return -1))
-    (set!
-      s
-      (match (tc_core.tc-context-expr-get c s)
-        [(PtrRead x) (lower-context-semantic-id ctx x)]
-        [_ -1]))
+    (match (tc_core.tc-context-expr-get c s)
+      [(PtrRead x) (set! s (lower-context-semantic-id ctx x))]
+      [_ (return -1)])
     (when (< s 0) (return -1))
     (match (tc_core.tc-context-expr-get c s)
       [(PtrCast d1 t)
@@ -14951,11 +15111,9 @@
         (set! s (lower-context-semantic-id ctx d1))]
       [_ (return -1)])
     (when (< s 0) (return -1))
-    (set!
-      s
-      (match (tc_core.tc-context-expr-get c s)
-        [(ArrayData x) (lower-context-semantic-id ctx x)]
-        [_ -1]))
+    (match (tc_core.tc-context-expr-get c s)
+      [(ArrayData x) (set! s (lower-context-semantic-id ctx x))]
+      [_ (return -1)])
     (when (< s 0) (return -1))
     (let
       [el
@@ -14979,17 +15137,16 @@
               [(Ptr id) id]
               [_ -1])]
           [_ -1])]
-      (if (or (< el 0) (< rid 0) (< target 0))
-        -1
-        (let
-          [r (lower-ty-erased c rid)]
-          (if (and
-            (match (& r)
-              [(or (Var _) (VarArgs _ _)) false]
-              [_ true])
-            (tc_core.tc-type-eq-ref (& r) (& (lower-ty-erased c target))))
-            el
-            -1))))))
+      (when (or (< el 0) (< rid 0) (< target 0)) (return -1))
+      (let
+        [r (lower-ty-erased c rid)]
+        (if (and
+          (match (& r)
+            [(or (Var _) (VarArgs _ _)) false]
+            [_ true])
+          (tc_core.tc-type-eq-ref (& r) (& (lower-ty-erased c target))))
+          el
+          -1)))))
 
 (define (lower-dyn-array-elem-ptr? [ctx : (& tc_core.TcContext)] [ptr : i64]) : bool
   (let
@@ -15022,14 +15179,21 @@
     [c (deref ctx)]
     [sem (lower-context-semantic-id ctx arr)]
     (match (lower-checked-ty c sem)
-      [(Some (DynArray eid))
-        (lower-ref-free? c (& (tc_core.tc-context-type-get c eid)))]
+      [(Some (DynArray eid)) (lower-ref-free-id? c eid)]
       [(Some (Array eid _))
         (match (tc_core.tc-context-expr-get c sem)
-          [(ast.AstExpr.Array _)
-            (lower-ref-free? c (& (tc_core.tc-context-type-get c eid)))]
+          [(ast.AstExpr.Array _) (lower-ref-free-id? c eid)]
           [_ false])]
       [_ false])))
+
+(define (lower-raw-ptr-op-exposes?
+  [c : tc_core.TcContext]
+  [e : (& ast.AstExpr)]) : bool
+  (match e
+    [(or (PtrCast _ tid) (IntToPtr _ tid))
+      (not (lower-ptr-target-ref-free? c tid))]
+    [(PtrWrite p v) (not (lower-ptr-write-ref-free? c p v))]
+    [_ false]))
 
 (define (lower-exposure-walk-structural!
   [scan : (&mut scan LowerExposureScan)]
@@ -15038,6 +15202,9 @@
   [expr : ast.AstExpr]) : unit
   (let
     [ctx : tc_core.TcContext (lower-clone-tc-context (& scan.ctx))]
+    (when
+      (and scan.loop? (lower-raw-ptr-op-exposes? ctx (& expr)))
+      (set! scan.facts.complete false))
     (match (& expr)
       [(PtrRead p)
         (lower-exposure-walk-id!
@@ -15046,26 +15213,18 @@
           type-env
           (lower-ptr-read-target (& ctx) p))
         (return unit)]
-      [(or (PtrAddrOf place) (ArrayData place))
+      [(or (PtrAddrOf place) (ArrayData place) (Borrow false _ place))
         (when
           (and
             scan.loop?
             (match (& expr)
               [(ArrayData _)
                 (not (lower-array-data-no-local-address? (& ctx) place))]
+              [(Borrow _ _ _)
+                (lower-shared-borrow-needs-home?
+                  ctx
+                  (lower-exposure-type scan env type-env place))]
               [_ true]))
-          (lower-exposure-place!
-            scan
-            env
-            type-env
-            (lower-context-expr-get ctx place)))]
-      [(Borrow false _ place)
-        (when
-          (and
-            scan.loop?
-            (lower-shared-borrow-needs-home?
-              ctx
-              (lower-exposure-type scan env type-env place)))
           (lower-exposure-place!
             scan
             env
@@ -15096,6 +15255,15 @@
   [budget : (&mut budget i64)]) : bool
   (when (<= (deref budget) 0) (return true))
   (set! (deref budget) (- (deref budget) 1))
+  (when
+    (and
+      loop?
+      (or
+        (lower-raw-ptr-op-exposes? ctx (& expr))
+        (match (& expr)
+          [(ArrayData p) (not (lower-array-data-no-local-address? (& ctx) p))]
+          [_ false])))
+    (return true))
   (match (& expr)
     [(PtrRead p)
       (lower-exposure-has-address?
@@ -15110,14 +15278,6 @@
           ctx
           (lower-context-expr-get ctx place)
           false
-          budget))]
-    [(ArrayData p)
-      (or
-        (and loop? (not (lower-array-data-no-local-address? (& ctx) p)))
-        (lower-exposure-has-address?
-          ctx
-          (lower-context-expr-get ctx p)
-          loop?
           budget))]
     [(or (Lambda _) (Quote _) (Quasiquote _) (Comptime _)) false]
     [_
@@ -26443,7 +26603,11 @@
       (match (ast.ast-expr-segment-bases-get scan.bases cur)
         [(ast.AstExpr.Ann inner _)
           (set! cur (lower-context-semantic-id (& ctx) inner))]
-        [(or (ast.AstExpr.PtrCast inner _) (ast.AstExpr.PtrOffset inner _))
+        [(ast.AstExpr.PtrCast inner tid)
+          (unless (lower-ptr-target-ref-free? ctx tid) (return unit))
+          (set! cast? true)
+          (set! cur (lower-context-semantic-id (& ctx) inner))]
+        [(ast.AstExpr.PtrOffset inner _)
           (set! cast? true)
           (set! cur (lower-context-semantic-id (& ctx) inner))]
         [(ast.AstExpr.PtrAddrOf place)
@@ -26616,49 +26780,35 @@
       (match write-mode
         [(ReadPointer) true]
         [_ false])]
-    [child-exposure : i64 exposure]
-    [child-loop? : bool inside-loop?]
-    [child-writes : LowerBodyWriteMode
+    [ce : i64 exposure]
+    [cl : bool inside-loop?]
+    [cw : LowerBodyWriteMode
       (if count-mentions?
         (CountMentions)
         (ScanWrites))]
     [write-place : i64 -1]
+    (when
+      (and
+        read-pointer?
+        (match expr
+          [(or (ast.AstExpr.PtrAddrOf _) (ast.AstExpr.Ann _ _)
+               (ast.AstExpr.PtrOffset _ _))
+            false]
+          [(ast.AstExpr.PtrCast _ _) (not scan.pointer-address)]
+          [_ true]))
+      (when (<= scan.write-budget 0) (return false))
+      (-= scan.write-budget 1))
     (match expr
-      [(ast.AstExpr.Literal _)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
-        (return true)]
+      [(ast.AstExpr.Literal _) (return true)]
       [(ast.AstExpr.Var name)
-        (when
-          count-mentions?
-          (lower-body-proof-note-name! ctx name scan)
-          (return true))
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
+        (when count-mentions? (lower-body-proof-note-name! ctx name scan))
         (return true)]
       [(ast.AstExpr.Set name value)
         (when
           inside-loop?
           (lower_i64_i64_map.insert-ref! (&mut scan.loop-set-values) value 1))
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (lower-body-proof-note-name! ctx name scan)
-        (return
-          (or
-            (< value 0)
-            (lower-body-proof-node-id!
-              ctx
-              value
-              child-exposure
-              child-loop?
-              child-writes
-              scan)))]
+        (return (lower-body-proof-node-id! ctx value ce cl cw scan))]
       [(ast.AstExpr.PtrAddrOf target)
         (if scan.pointer-address
           (set! scan.pointer-address false)
@@ -26671,16 +26821,7 @@
             (>= target 0)
             (not (lower-written-roots-note-mentions-id! ctx target scan)))
           (return false))
-        (return
-          (or
-            (< target 0)
-            (lower-body-proof-node-id!
-              ctx
-              target
-              child-exposure
-              child-loop?
-              child-writes
-              scan)))]
+        (return (lower-body-proof-node-id! ctx target ce cl cw scan))]
       [(ast.AstExpr.ArrayData target)
         (unless
           (lower-array-data-no-local-address? (& ctx) target)
@@ -26688,10 +26829,6 @@
           (when (= exposure 1) (set! scan.address-found true))
           (unless count-mentions? (set! write-place target)))]
       [(ast.AstExpr.Borrow mutable _ place)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (if mutable
           (when
             (and
@@ -26716,21 +26853,8 @@
                 (if (>= len 128)
                   (set! scan.address-found true)
                   (__tl_array-push! scan.loop-borrow-vars name))))))
-        (return
-          (or
-            (< place 0)
-            (lower-body-proof-node-id!
-              ctx
-              place
-              child-exposure
-              child-loop?
-              child-writes
-              scan)))]
+        (return (lower-body-proof-node-id! ctx place ce cl cw scan))]
       [(ast.AstExpr.PtrRead pointer)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (let
           [elem : i64 (lower-ref-view-elem (& ctx) pointer)]
           [next : i64
@@ -26741,202 +26865,94 @@
             (and (< elem 0) (not root?))
             (lower-body-proof-pointer-address! ctx scan pointer))
           (return
-            (or
-              (< next 0)
-              (lower-body-proof-node-id!
-                ctx
-                next
-                child-exposure
-                child-loop?
-                (cond
-                  [count-mentions? (CountMentions)]
-                  [(>= elem 0) child-writes]
-                  [else (ReadPointer)])
-                scan))))]
-      [(ast.AstExpr.Ann inner _)
-        (return
-          (or
-            (< inner 0)
             (lower-body-proof-node-id!
               ctx
-              inner
-              child-exposure
-              child-loop?
-              (if read-pointer?
-                (ReadPointer)
-                child-writes)
-              scan)))]
-      [(ast.AstExpr.PtrOffset base offset)
-        (return
-          (and
-            (or
-              (< base 0)
-              (lower-body-proof-node-id!
-                ctx
-                base
-                child-exposure
-                child-loop?
-                (if (and read-pointer? scan.pointer-address)
-                  (ReadPointer)
-                  child-writes)
-                scan))
-            (or
-              (< offset 0)
-              (lower-body-proof-node-id!
-                ctx
-                offset
-                child-exposure
-                child-loop?
-                child-writes
-                scan))))]
-      [(ast.AstExpr.PtrCast inner _)
-        (when
-          (and read-pointer? (not scan.pointer-address))
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
-        (return
-          (or
-            (< inner 0)
-            (lower-body-proof-node-id!
-              ctx
-              inner
-              child-exposure
-              child-loop?
-              (if (and read-pointer? scan.pointer-address)
-                (ReadPointer)
-                child-writes)
+              next
+              ce
+              cl
+              (cond
+                [count-mentions? (CountMentions)]
+                [(>= elem 0) cw]
+                [else (ReadPointer)])
               scan)))]
       [(or (ast.AstExpr.StructGet inner _) (ast.AstExpr.TupleRef inner _)
            (ast.AstExpr.Unary _ inner) (ast.AstExpr.Cast inner _))
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
+        (return (lower-body-proof-node-id! ctx inner ce cl cw scan))]
+      [(ast.AstExpr.Ann inner _)
         (return
-          (or
-            (< inner 0)
+          (lower-body-proof-node-id!
+            ctx
+            inner
+            ce
+            cl
+            (if read-pointer?
+              (ReadPointer)
+              cw)
+            scan))]
+      [(or (ast.AstExpr.PtrCast inner tid) (ast.AstExpr.IntToPtr inner tid))
+        (unless
+          (lower-ptr-target-ref-free? ctx tid)
+          (set! scan.raw-address true)
+          (when (= exposure 1) (set! scan.address-found true)))
+        (return
+          (lower-body-proof-node-id!
+            ctx
+            inner
+            ce
+            cl
+            (if (and read-pointer? scan.pointer-address)
+              (ReadPointer)
+              cw)
+            scan))]
+      [(ast.AstExpr.PtrOffset base offset)
+        (return
+          (and
             (lower-body-proof-node-id!
               ctx
-              inner
-              child-exposure
-              child-loop?
-              child-writes
-              scan)))]
+              base
+              ce
+              cl
+              (if (and read-pointer? scan.pointer-address)
+                (ReadPointer)
+                cw)
+              scan)
+            (lower-body-proof-node-id! ctx offset ce cl cw scan)))]
       [(ast.AstExpr.Binary _ left right)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (return
           (and
-            (or
-              (< left 0)
-              (lower-body-proof-node-id!
-                ctx
-                left
-                child-exposure
-                child-loop?
-                child-writes
-                scan))
-            (or
-              (< right 0)
-              (lower-body-proof-node-id!
-                ctx
-                right
-                child-exposure
-                child-loop?
-                child-writes
-                scan))))]
+            (lower-body-proof-node-id! ctx left ce cl cw scan)
+            (lower-body-proof-node-id! ctx right ce cl cw scan)))]
       [(ast.AstExpr.If cond left right)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (return
           (and
-            (or
-              (< cond 0)
-              (lower-body-proof-node-id!
-                ctx
-                cond
-                child-exposure
-                child-loop?
-                child-writes
-                scan))
-            (or
-              (< left 0)
-              (lower-body-proof-node-id!
-                ctx
-                left
-                child-exposure
-                child-loop?
-                child-writes
-                scan))
-            (or
-              (< right 0)
-              (lower-body-proof-node-id!
-                ctx
-                right
-                child-exposure
-                child-loop?
-                child-writes
-                scan))))]
+            (lower-body-proof-node-id! ctx cond ce cl cw scan)
+            (lower-body-proof-node-id! ctx left ce cl cw scan)
+            (lower-body-proof-node-id! ctx right ce cl cw scan)))]
       [(ast.AstExpr.Call callee args)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
-        (when
-          (and
-            (>= callee 0)
-            (not
-              (lower-body-proof-node-id!
-                ctx
-                callee
-                child-exposure
-                child-loop?
-                child-writes
-                scan)))
+        (unless
+          (lower-body-proof-node-id! ctx callee ce cl cw scan)
           (return false))
         (for [index (iterator.range 0 args.len)]
           (let
-            [id : i64 (ast.ast-expr-list-get args index -1)]
-            (when
-              (and
-                (>= id 0)
-                (not
-                  (lower-body-proof-node-id!
-                    ctx
-                    id
-                    child-exposure
-                    child-loop?
-                    child-writes
-                    scan)))
+            [id (ast.ast-expr-list-get args index -1)]
+            (unless
+              (lower-body-proof-node-id! ctx id ce cl cw scan)
               (return false))))
         (return true)]
       [(or (ast.AstExpr.Begin items) (ast.AstExpr.Unsafe items))
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (for [index (iterator.range 0 items.len)]
           (let
-            [id : i64 (ast.ast-expr-list-get items index -1)]
-            (when
-              (and
-                (>= id 0)
-                (not
-                  (lower-body-proof-node-id!
-                    ctx
-                    id
-                    child-exposure
-                    child-loop?
-                    child-writes
-                    scan)))
+            [id (ast.ast-expr-list-get items index -1)]
+            (unless
+              (lower-body-proof-node-id! ctx id ce cl cw scan)
               (return false))))
         (return true)]
-      [(ast.AstExpr.PtrWrite pointer _)
-        (unless root? (lower-body-proof-pointer-address! ctx scan pointer))]
+      [(ast.AstExpr.PtrWrite pointer value)
+        (unless root? (lower-body-proof-pointer-address! ctx scan pointer))
+        (unless
+          (lower-ptr-write-ref-free? ctx pointer value)
+          (set! scan.raw-address true)
+          (when (= exposure 1) (set! scan.address-found true)))]
       [(or (ast.AstExpr.StructSet target _ _) (ast.AstExpr.ArraySet target _ _)
            (ast.AstExpr.ArrayTake target _ _) (ast.AstExpr.ArrayPush target _)
            (ast.AstExpr.BoxSet target _) (ast.AstExpr.BoxTake target)
@@ -26944,44 +26960,34 @@
         (unless count-mentions? (set! write-place target))]
       [(or (ast.AstExpr.Lambda _) (ast.AstExpr.Quote _)
            (ast.AstExpr.Quasiquote _) (ast.AstExpr.Comptime _))
-        (set! child-exposure -1)]
+        (set! ce -1)]
       [(ast.AstExpr.While _ _)
-        (when (>= exposure 0) (set! child-exposure 1))
-        (set! child-loop? true)]
+        (when (>= exposure 0) (set! ce 1))
+        (set! cl true)]
       [(ast.AstExpr.Foreach _)
-        (when
-          (>= exposure 0)
-          (set! scan.has-spmd? true)
-          (set! child-exposure 1))
-        (set! child-loop? true)
-        (set! child-writes (CountMentions))]
+        (when (>= exposure 0) (set! scan.has-spmd? true) (set! ce 1))
+        (set! cl true)
+        (set! cw (CountMentions))]
       [(or (ast.AstExpr.ForeachActive _ _) (ast.AstExpr.ForOwnedState _)
            (ast.AstExpr.ForOwnedStep _))
-        (when (>= exposure 0) (set! child-exposure 1))
-        (set! child-loop? true)
-        (set! child-writes (CountMentions))]
+        (when (>= exposure 0) (set! ce 1))
+        (set! cl true)
+        (set! cw (CountMentions))]
       [(or (ast.AstExpr.SpmdReduce _) (ast.AstExpr.SpmdScan _)
            (ast.AstExpr.SpmdCompact _))
-        (when
-          (>= exposure 0)
-          (set! scan.has-spmd? true)
-          (set! child-exposure 1))
-        (set! child-writes (CountMentions))]
+        (when (>= exposure 0) (set! scan.has-spmd? true) (set! ce 1))
+        (set! cw (CountMentions))]
       [(or (ast.AstExpr.SpmdBroadcast _ _) (ast.AstExpr.SpmdShuffle _ _))
         (when (>= exposure 0) (set! scan.has-spmd? true))
-        (set! child-writes (CountMentions))]
+        (set! cw (CountMentions))]
       ;; These forms normally disappear before lowering. Count everything
       ;; they mention as written if they remain.
       [(or (ast.AstExpr.LaneValue _) (ast.AstExpr.Syscall _)
            (ast.AstExpr.CpuIdEax _ _) (ast.AstExpr.CpuIdEbx _ _)
            (ast.AstExpr.CpuIdEcx _ _) (ast.AstExpr.CpuIdEdx _ _)
            (ast.AstExpr.Xgetbv _) (ast.AstExpr.WithResource _))
-        (set! child-writes (CountMentions))]
+        (set! cw (CountMentions))]
       [_ unit])
-    (when
-      read-pointer?
-      (when (<= scan.write-budget 0) (return false))
-      (-= scan.write-budget 1))
     (when
       (and
         (>= write-place 0)
@@ -26992,18 +26998,9 @@
       (ast.ast-expr-ref-child-ids-into! expr (&mut scan.child-ids))
       (for [index (iterator.range start scan.child-ids.len)]
         (let
-          [id : i64 (ast.ast-expr-list-get (& scan.child-ids) index -1)]
-          (when
-            (and
-              (>= id 0)
-              (not
-                (lower-body-proof-node-id!
-                  ctx
-                  id
-                  child-exposure
-                  child-loop?
-                  child-writes
-                  scan)))
+          [id (ast.ast-expr-list-get (& scan.child-ids) index -1)]
+          (unless
+            (lower-body-proof-node-id! ctx id ce cl cw scan)
             (ast.ast-expr-list-truncate! (&mut scan.child-ids) start)
             (return false))))
       (ast.ast-expr-list-truncate! (&mut scan.child-ids) start))
@@ -43956,7 +43953,7 @@
           index-box
           origin
           source)]
-      [(BoxGet box-box)
+      [(or (BoxGet box-box) (BoxTake box-box))
         (match (lower-expr-result-type-or-check-id scope state box-box)
           [(Ok box-ty)
             (let
@@ -43983,33 +43980,6 @@
                     raw-ptr-read?)]
                 [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
           [(Err message) (Err (lower-err-at-id scope.ctx box-box message))])]
-      [(BoxTake receiver-box)
-        (match (lower-expr-result-type-or-check-id scope state receiver-box)
-          [(Ok receiver-ty)
-            (let
-              [resolved-receiver-ty : ast.AstType
-                (lower-resolve-strip-region-borrowed scope.ctx (& receiver-ty))]
-              [raw-ptr-read? : bool
-                (match (& resolved-receiver-ty)
-                  [(Ptr _) true]
-                  [_ false])]
-              (match (match (& resolved-receiver-ty)
-                ;; A field projection through a raw pointer addresses the field at
-                ;; its offset from the pointer (`tc-raw-deref-whole-message`).
-                [(or (MutPtr elem-ty) (Ptr elem-ty))
-                  (tc_core.ResultTcType.Ok
-                    (tc_core.tc-context-type-get scope.ctx elem-ty))]
-                [_ (tc_core.tc-box-set-inner-type scope.ctx receiver-ty)])
-                [(Ok inner-ty)
-                  (lower-box-storage-address
-                    scope
-                    state
-                    receiver-box
-                    origin
-                    (& (tc_core.tc-type-without-regions inner-ty))
-                    raw-ptr-read?)]
-                [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
-          [(Err message) (Err (lower-err-at-id scope.ctx receiver-box message))])]
       [_
         ;; An implicit-deref `&mut`-returning expression (such as a call under
         ;; `.field` or `tuple-ref`, #9051) evaluates directly to the referent's

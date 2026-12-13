@@ -33,6 +33,14 @@
   (tag u64)
   (r (& a Pair5)))
 
+(defstruct FnWrap
+  (f (-> i32))
+  (pad i64))
+
+(defenum FnChoice
+  (Closure (-> i32))
+  (Empty))
+
 (define global-pair5 : Pair5
   (Pair5 (Big5 1 2 3 4 5) (Big5 6 7 8 9 10)))
 
@@ -537,6 +545,107 @@
       (= pair.second.a 5)
       (= pair.second.b 7))))
 
+;; Round-2 review finding 2: write-side `ptr-cast` / `int->ptr` to `(MutPtr (TagRef words))`
+;; cannot keep `raw-address-free? = true`.
+(define (r2-write-ptrcast-tagref) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (__tl_array-data buf) : (MutPtr (TagRef words)))
+        (TagRef 0 (& words))))
+    (let
+      [p : (MutPtr Big5)
+        (unsafe
+          (int->ptr (array-ref buf 1) : (MutPtr Big5)))]
+      (= (clobber-and-read-big5 p words) 10))))
+
+(define (r2-write-inttoptr-tagref) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    [addr : u64
+      (unsafe
+        (ptr->int (__tl_array-data buf)))]
+    (unsafe
+      (ptr-write!
+        (int->ptr addr : (MutPtr (TagRef words)))
+        (TagRef 0 (& words))))
+    (let
+      [p : (MutPtr Big5)
+        (unsafe
+          (int->ptr (array-ref buf 1) : (MutPtr Big5)))]
+      (= (clobber-and-read-big5 p words) 10))))
+
+(define (r2-write-ptrcast-addr-of-tagref) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [buf : (Array u64 2) (array 0 0)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (ptr-addr-of buf) : (MutPtr (TagRef words)))
+        (TagRef 0 (& words))))
+    (let
+      [p : (MutPtr Big5)
+        (unsafe
+          (int->ptr (array-ref buf 1) : (MutPtr Big5)))]
+      (= (clobber-and-read-big5 p words) 10))))
+
+(define (r2-write-ptrcast-tagpairref-overlap) : bool
+  (let
+    [pair : Pair5 (Pair5 (Big5 1 2 3 4 5) (Big5 6 7 8 9 10))]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (__tl_array-data buf) : (MutPtr (TagPairRef pair)))
+        (TagPairRef 0 (& pair))))
+    (let
+      [p : (MutPtr i32)
+        (unsafe
+          (int->ptr (array-ref buf 1) : (MutPtr i32)))]
+      (unsafe
+        (ptr-write! (ptr-cast (ptr-offset p 1) : (MutPtr Big5)) pair.first))
+      (and
+        (= pair.first.a 1)
+        (= pair.first.b 1)
+        (= pair.first.c 2)
+        (= pair.first.d 3)
+        (= pair.first.e 4)
+        (= pair.second.a 5)
+        (= pair.second.b 7)))))
+
+;; Round-2 review finding 1: closures nested in `Tuple`, `(Array (Tuple ...))`,
+;; `Struct`, and `Enum` must fail `lower-type-free?` recursively.
+(define (r2-closure-nested-containers [f : (-> i32)]) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [t (tuple f 0)]
+    [w : FnWrap (FnWrap f 0)]
+    [c : FnChoice (FnChoice.Closure f)]
+    [p1 : (Ptr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of t) : (Ptr (Ptr u8))) 1)))]
+    [p2 : (Ptr u8)
+      (unsafe
+        (ptr-read
+          (ptr-offset
+            (ptr-cast (__tl_array-data (array (tuple f 0))) : (Ptr (Ptr u8)))
+            1)))]
+    [p3 : (Ptr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of w) : (Ptr (Ptr u8))) 1)))]
+    [p4 : (Ptr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of c) : (Ptr (Ptr u8))) 1)))]
+    (and
+      (or (ptr-null? p1) (not (ptr-null? p1)))
+      (or (ptr-null? p2) (not (ptr-null? p2)))
+      (or (ptr-null? p3) (not (ptr-null? p3)))
+      (or (ptr-null? p4) (not (ptr-null? p4)))
+      (= (f) 7)
+      (= words.a 10))))
+
 (define (main) : i64
   (let
     [sizes : (Array i64 8) (array 2 3 4 5 6 16 44 45)]
@@ -577,4 +686,13 @@
     (unless (f1-dyn-array-ref-overlap) (return 23))
     (unless (f2-tagref-ptr-offset) (return 24))
     (unless (f2-tagref-ptr-offset-overlap) (return 25))
+    (unless (r2-write-ptrcast-tagref) (return 26))
+    (unless (r2-write-inttoptr-tagref) (return 27))
+    (unless (r2-write-ptrcast-addr-of-tagref) (return 28))
+    (unless (r2-write-ptrcast-tagpairref-overlap) (return 29))
+    (unless
+      (r2-closure-nested-containers
+        (lambda () : i32
+          7))
+      (return 30))
     42))
