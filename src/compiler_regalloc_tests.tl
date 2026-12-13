@@ -23323,3 +23323,75 @@
       (test.assert-true
         (= le.slot-count 0)
         "in-place-folded float div/mul RHS must not emit wasteful XMM shadow"))))
+
+(cfg
+  test
+  (test
+    regalloc-int-select-does-not-spill-short-on-false-into-spilled-dst
+    ;; Integer Select uses copy-hints rather than pre-coloring hard ties:
+    ;; when the Select result (`%3`) is a long-lived value that spills under
+    ;; high loop register pressure, its short-lived `on-false` compare operand
+    ;; (`%1`) must remain register-homed so `cmp` + `cmov` fusion succeeds.
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @int_select_spilled_limit(a=%0:i64) -> i64 vars 42 {
+         entry:
+           %1 = load %0 : i64
+           %2 = le 254, %1 : i64
+           %3 = select %2, 254, %1 lanes 0 : i64
+           %4 = load %0 : i64
+           %5 = load %4 : i64
+           %6 = load %5 : i64
+           %7 = load %6 : i64
+           %8 = load %7 : i64
+           %9 = load %8 : i64
+           %10 = load %9 : i64
+           %11 = load %10 : i64
+           %12 = load %11 : i64
+           %13 = load %12 : i64
+           %14 = load %13 : i64
+           %15 = load %14 : i64
+           %16 = load %15 : i64
+           %17 = load %16 : i64
+           %18 = sub %3, 128 : i64
+           jump header
+         header:
+           %19 = phi [0, entry], [%20, body] : i64
+           %21 = phi [0, entry], [%39, body] : i64
+           %22 = lt %19, %18 : i64
+           branch %22, body, exit
+         body:
+           %23 = add %21, %4 : i64
+           %24 = add %23, %5 : i64
+           %25 = add %24, %6 : i64
+           %26 = add %25, %7 : i64
+           %27 = add %26, %8 : i64
+           %28 = add %27, %9 : i64
+           %29 = add %28, %10 : i64
+           %30 = add %29, %11 : i64
+           %31 = add %30, %12 : i64
+           %32 = add %31, %13 : i64
+           %33 = add %32, %14 : i64
+           %34 = add %33, %15 : i64
+           %35 = add %34, %16 : i64
+           %36 = add %35, %17 : i64
+           %37 = add %36, %4 : i64
+           %38 = add %37, %5 : i64
+           %39 = add %38, %19 : i64
+           %20 = add %19, 1 : i64
+           jump header
+         exit:
+           %40 = add %21, %3 : i64
+           return %40
+         }")]
+      [plan : reg.CompilerRegPlan
+        (compiler-reg-plan-function-scalar-for-abi Linux (& func))]
+      (match (& plan)
+        [(Plan asgn _ _ _ _ _)
+          (test.assert-true
+            (reg.compiler-reg-assignment-table-is-spill? asgn 3)
+            "long-lived integer Select dst spills under high loop pressure")
+          (test.assert-true
+            (>= (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 1) 0)
+            "short-lived integer Select on-false stays register-homed for cmp+cmov fusion")]))))

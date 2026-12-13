@@ -2095,18 +2095,6 @@
           (set! (array-ref anchors dst) 1)
           unit)))))
 
-;; Scalar Select preferred operand: `on-true` for float (`d` in `minss`/`maxss`
-;; and the loaded arm in blend), `on-false` for integer `cmov`.
-(define (compiler-reg-select-preferred-var
-  [p : (& p ir.CompilerIrInstrSelectPayload)]) : i64
-  (if (!= p.lanes 0)
-    -1
-    (match (if (compiler-reg-float-type? (& p.ty))
-      p.on-true
-      p.on-false)
-      [(Var v) v]
-      [_ -1])))
-
 (define (compiler-reg-destructive-shape-instr!
   [instr : (& ir.CompilerIrInstr)]
   [defs : (&mut defs (__tl_dyn-array i64))]
@@ -2156,15 +2144,20 @@
               (and (>= var 0) (< var (array-length uses)))
               (set! (array-ref uses var) 1))]
           [_ unit]))]
+    ;; Float scalar Select hard-ties `on-true` (`d` in `minss`/`maxss`). Integer
+    ;; `Select` stays copy-hint-only so spilled loop limits don't spill `cmp` operands.
     [(Select p)
-      (let
-        [v : i64 (compiler-reg-select-preferred-var p)]
+      (when
+        (and (= p.lanes 0) (compiler-reg-float-type? (& p.ty)))
         (when
-          (>= v 0)
-          (when
-            (and (>= p.dst 0) (< p.dst (array-length defs)))
-            (set! (array-ref defs p.dst) 1))
-          (when (< v (array-length uses)) (set! (array-ref uses v) 1))))]
+          (and (>= p.dst 0) (< p.dst (array-length defs)))
+          (set! (array-ref defs p.dst) 1))
+        (match p.on-true
+          [(Var v)
+            (when
+              (and (>= v 0) (< v (array-length uses)))
+              (set! (array-ref uses v) 1))]
+          [_ unit]))]
     [_ unit]))
 
 (define (compiler-reg-destructive-shape-seq!
@@ -2343,19 +2336,16 @@
               eligible)]
           [else unit]))]
     [(Select p)
-      (let
-        [v : i64 (compiler-reg-select-preferred-var p)]
-        (when
-          (and
-            (>= v 0)
-            (compiler-reg-destructive-candidate?
-              v
-              p.dst
-              anchors
-              defs
-              uses
-              eligible))
-          (compiler-reg-move-list-add! moves v p.dst false false)))]
+      (when
+        (and (= p.lanes 0) (compiler-reg-float-type? (& p.ty)))
+        (compiler-reg-destructive-add-value-tie!
+          (& p.on-true)
+          p.dst
+          moves
+          anchors
+          defs
+          uses
+          eligible))]
     [_ unit]))
 
 (define (compiler-reg-destructive-tie-lhs-first!
@@ -11299,11 +11289,13 @@
             (compiler-reg-copy-hints-add-move! hints parents c-var dst)]
           [_ unit]))]
     [(Select p)
-      (let
-        [v : i64 (compiler-reg-select-preferred-var p)]
-        (when
-          (>= v 0)
-          (compiler-reg-copy-hints-add-move! hints parents v p.dst)))]
+      (when
+        (= p.lanes 0)
+        (match (if (compiler-reg-float-type? (& p.ty))
+          p.on-true
+          p.on-false)
+          [(Var v) (compiler-reg-copy-hints-add-move! hints parents v p.dst)]
+          [_ unit]))]
     [_ unit]))
 
 (define (compiler-reg-copy-hints-from-binops-seq!
