@@ -108349,3 +108349,149 @@ i0.cont:
       (opt-test-count-muls-in-func (& gvn-mut) -1)
       2
       "mutated global multiply must not CSE across call in global GVN")))
+
+(test
+  opt-rotate-ssa-declines-multi-exit-with-exit-before-body
+  ;; Multi-exit search loops where exit-label precedes body-label (e.g. tailrec
+  ;; `(if done exit body)`) must stay top-tested for #block-placement exit
+  ;; sinking, while the same multi-exit loop with body-label before exit-label
+  ;; still rotates.
+  (let
+    [before-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       done:
+         return -1
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       }"]
+    [after-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       done:
+         return -1
+       }"]
+    [jump-before-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       done:
+         jump after_loop
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       after_loop:
+         return -1
+       }"]
+    [before-prog : ir.CompilerIrProgram (irt.program (string.copy before-src))]
+    [before-early-prog : ir.CompilerIrProgram
+      (irt.program (string.copy before-src))]
+    [after-prog : ir.CompilerIrProgram (irt.program (string.copy after-src))]
+    [jump-before-prog : ir.CompilerIrProgram
+      (irt.program (string.copy jump-before-src))]
+    [before-fn : ir.CompilerIrFunction
+      (match (& before-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [before-early-fn : ir.CompilerIrFunction
+      (match (& before-early-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [after-fn : ir.CompilerIrFunction
+      (match (& after-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [jump-before-fn : ir.CompilerIrFunction
+      (match (& jump-before-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [before-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-fn))]
+    [before-early-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-early-fn))]
+    [after-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-fn))]
+    [jump-before-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& jump-before-fn))]
+    [_a1 : unit (opt.opt-function-addr-taken-install! 8 (& before-blocks))]
+    [before-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& before-blocks))
+        false
+        true
+        before-fn)
+        [(Result next _) next])]
+    [_a2 : unit
+      (opt.opt-function-addr-taken-install! 8 (& before-early-blocks))]
+    [before-early-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-result
+        (opt.opt-cfg-context-build-borrowed (& before-early-blocks))
+        false
+        before-early-fn)
+        [(Result next _) next])]
+    [_a3 : unit (opt.opt-function-addr-taken-install! 8 (& after-blocks))]
+    [after-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& after-blocks))
+        false
+        true
+        after-fn)
+        [(Result next _) next])]
+    [_a4 : unit (opt.opt-function-addr-taken-install! 8 (& jump-before-blocks))]
+    [jump-before-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& jump-before-blocks))
+        false
+        true
+        jump-before-fn)
+        [(Result next _) next])]
+    [land-lbl : i64 (ir.compiler-ir-label "hdr__rotate_land")]
+    [before-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-late-out))]
+    [before-early-out-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-early-out))]
+    [after-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-late-out))]
+    [jump-before-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& jump-before-late-out))]
+    (test.assert-false
+      (opt.opt-cfg-block-exists? (& before-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa must decline Return exit-label before body-label")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& before-early-out-blocks) land-lbl)
+      "early multi-exit rotate_ssa still rotates for pre-LICM/BCE landing block")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& after-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa rotates when body-label precedes exit-label")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& jump-before-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa rotates when preceding exit-label is a Jump forwarder")))

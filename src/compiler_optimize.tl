@@ -23374,50 +23374,49 @@
   [ids : OptRotateSsaLoopIds]
   [body : OptLabelSet]) : OptRotateSsaMaybeShape
   (match (opt-cfg-find-block blocks ids.header)
+    [(No) (No)]
     [(Some (Block _ instrs))
       (let
         [count : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
-        (if (<= count 0)
-          (No)
-          (let
-            [last : i64 (- count 1)]
-            [phi-end : i64 (opt-rotate-ssa-leading-phi-end (& instrs) 0)]
-            (if (not
-              (opt-loop-rotation-header-prefix-ok? (& instrs) phi-end last))
-              (No)
-              (match (ir.compiler-ir-instr-seq-borrow instrs last)
-                [(Branch cond-value true-label false-label)
-                  (match (opt-loop-rotation-split-branch
-                    body
-                    ids.header
-                    true-label
-                    false-label)
-                    [(No) (No)]
-                    [(Split body-label exit-label)
-                      (let
-                        [phis : ir.CompilerIrInstrSeq
-                          (opt-rotate-ssa-instr-seq-range (& instrs) 0 phi-end)]
-                        (match (opt-rotate-ssa-phi-recs
-                          (& phis)
-                          ids.preheader
-                          ids.latch)
-                          [(No) (No)]
-                          [(Some recs)
-                            (Some
-                              (OptRotateSsaShape
-                                phis
-                                recs
-                                (opt-rotate-ssa-instr-seq-range
-                                  (& instrs)
-                                  phi-end
-                                  last)
-                                cond-value
-                                true-label
-                                false-label
-                                body-label
-                                exit-label))]))])]
-                [_ (No)])))))]
-    [(No) (No)]))
+        (when (<= count 0) (return (No)))
+        (let
+          [last : i64 (- count 1)]
+          [phi-end : i64 (opt-rotate-ssa-leading-phi-end (& instrs) 0)]
+          (unless
+            (opt-loop-rotation-header-prefix-ok? (& instrs) phi-end last)
+            (return (No)))
+          (match (ir.compiler-ir-instr-seq-borrow instrs last)
+            [(Branch cond-value true-label false-label)
+              (match (opt-loop-rotation-split-branch
+                body
+                ids.header
+                true-label
+                false-label)
+                [(No) (No)]
+                [(Split body-label exit-label)
+                  (let
+                    [phis : ir.CompilerIrInstrSeq
+                      (opt-rotate-ssa-instr-seq-range (& instrs) 0 phi-end)]
+                    (match (opt-rotate-ssa-phi-recs
+                      (& phis)
+                      ids.preheader
+                      ids.latch)
+                      [(No) (No)]
+                      [(Some recs)
+                        (Some
+                          (OptRotateSsaShape
+                            phis
+                            recs
+                            (opt-rotate-ssa-instr-seq-range
+                              (& instrs)
+                              phi-end
+                              last)
+                            cond-value
+                            true-label
+                            false-label
+                            body-label
+                            exit-label))]))])]
+            [_ (No)])))]))
 
 ;; The rewrite prepends phis to the body and exit blocks; a pre-existing phi
 ;; there would have a single input labeled with the deleted header, so such
@@ -23473,16 +23472,21 @@
               (return false)))))))
   true)
 
-(define (opt-rotate-ssa-uses-except-header-array
+(define (opt-rotate-ssa-uses-filtered-array
   [items : (&mut (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]
-  [header : i64]) : unit
+  [body : OptLabelSet]
+  [skip-label : i64]) : unit
   (match blocks
     [(Array seq)
       (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
         (match (ir.compiler-ir-block-seq-borrow seq i)
           [(Block label instrs)
-            (unless (= label header) (opt-count-instr-seq-uses! items instrs))]))]))
+            (unless
+              (if (>= skip-label 0)
+                (= label skip-label)
+                (opt-label-contains body label))
+              (opt-count-instr-seq-uses! items instrs))]))]))
 
 ;; LCSSA-style exit-value placement. Rotation deletes the header, so a
 ;; loop-carried value `p` that used to be defined there is defined in the body
@@ -23517,20 +23521,6 @@
             (opt-label-contains body label)
             (set! out (opt-collect-instr-seq-uses out (& instrs))))]))
     out))
-
-;; Dense twin of opt-rotate-ssa-uses-outside-body for rotation's own checks.
-(define (opt-rotate-ssa-uses-outside-body-array
-  [items : (&mut (__tl_dyn-array i64))]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [body : OptLabelSet]) : unit
-  (match blocks
-    [(Array seq)
-      (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
-        (match (ir.compiler-ir-block-seq-borrow seq i)
-          [(Block label instrs)
-            (unless
-              (opt-label-contains body label)
-              (opt-count-instr-seq-uses! items instrs))]))]))
 
 ;; Var ids read outside the loop. Collect the reads at a join of exits
 ;; and all non-phi reads in one walk.
@@ -23709,8 +23699,6 @@
     [count : i64 (opt-rotate-ssa-phi-rec-count recs)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr)
       (__tl_make-array ir.CompilerIrInstr count)]
-    [dsts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [fresh : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [write : i64 0]
     [out-var : i64 next-var]
     [env : OptCopyEnv (opt-copy-env-empty)]
@@ -23725,19 +23713,11 @@
                 out-var
                 (opt-phi-inputs2 init preheader back latch)
                 ty))
-            (set! (array-ref dsts write) dst)
-            (set! (array-ref fresh write) out-var)
+            (opt-copy-env-push!
+              (&mut env)
+              (OptCopyEntry.Copy dst (Var out-var)))
             (+= write 1)
             (+= out-var 1))]))
-    (let
-      [k : i64 (- write 1)]
-      (while (>= k 0)
-        (set!
-          env
-          (opt-copy-env-push
-            env
-            (OptCopyEntry.Copy (array-ref dsts k) (Var (array-ref fresh k)))))
-        (-= k 1)))
     (Result (ir.CompilerIrInstrSeq slots write) env out-var)))
 
 (defenum OptPhiInputRewrite
@@ -24193,7 +24173,8 @@
   [frame : i64]
   [ids : OptRotateSsaLoopIds]
   [body : OptLabelSet]
-  [shape : (& OptRotateSsaShape)]) : OptRotateSsaRewrite
+  [shape : (& OptRotateSsaShape)]
+  [late? : bool]) : OptRotateSsaRewrite
   (let
     [body-label : i64 shape.body-label]
     [exit-label : i64 shape.exit-label]
@@ -24201,23 +24182,50 @@
     [outside-uses : (__tl_dyn-array i64)
       (let
         [items : (__tl_dyn-array i64) (opt-used-array-new (+ frame 1))]
-        (opt-rotate-ssa-uses-outside-body-array (&mut items) blocks body)
+        (opt-rotate-ssa-uses-filtered-array (&mut items) blocks body -1)
         items)]
     [exit-phis-needed? : bool
       (opt-rotate-ssa-recs-used-outside-array? (& shape.recs) (& outside-uses))]
+    [single-exit? : bool (opt-rotate-ssa-single-exit? pred-map body ids.header)]
+    [exit-only-header? : bool
+      (opt-rotate-ssa-only-label?
+        (opt-pred-map-lookup pred-map exit-label)
+        ids.header)]
+    ;; Late rotation only drops the backedge jmp; a preceding Return exit keeps
+    ;; jcc + jmp at the latch and forces an entry jump past exit-label.
+    [multi-exit-ok? : bool
+      (or
+        (not late?)
+        single-exit?
+        (match (opt-cfg-index-id doms.index exit-label)
+          [(Some eid)
+            (match (opt-cfg-index-id doms.index body-label)
+              [(Some bid)
+                (or
+                  (> eid bid)
+                  (match blocks
+                    [(Array seq)
+                      (match (ir.compiler-ir-block-seq-borrow seq eid)
+                        [(Block _ einstrs)
+                          (let
+                            [en : i64 (ir.compiler-ir-instr-seq-count einstrs)]
+                            (or
+                              (<= en 0)
+                              (match (ir.compiler-ir-instr-seq-borrow
+                                einstrs
+                                (- en 1))
+                                [(Return _) false]
+                                [_ true])))])]))]
+              [(None) true])]
+          [(None) true]))]
+    [multi-max : i64 (opt-rotate-ssa-multi-exit-body-max)]
     [classify? : bool
       (and
         exit-phis-needed?
-        (opt-rotate-ssa-only-label?
-          (opt-pred-map-lookup pred-map exit-label)
-          ids.header)
-        (not (opt-rotate-ssa-single-exit? pred-map body ids.header))
-        (<
-          (opt-rotate-ssa-body-instr-count
-            blocks
-            body
-            (opt-rotate-ssa-multi-exit-body-max))
-          (opt-rotate-ssa-multi-exit-body-max)))]
+        exit-only-header?
+        (not single-exit?)
+        multi-exit-ok?
+        (< (opt-rotate-ssa-body-instr-count blocks body multi-max) multi-max))]
     [classified : OptRotateSsaUseRows
       (if classify?
         (opt-rotate-ssa-classified-uses
@@ -24227,6 +24235,7 @@
           (+ frame 1))
         (OptRotateSsaUseRows (opt-used-array-new 0) (opt-used-array-new 0)))]
     (if (and
+      multi-exit-ok?
       (not (= exit-label ids.preheader))
       (not (opt-cfg-block-exists? blocks land-label))
       (opt-rotate-ssa-only-label?
@@ -24234,11 +24243,7 @@
         ids.header)
       (or
         (not exit-phis-needed?)
-        (and
-          (opt-rotate-ssa-only-label?
-            (opt-pred-map-lookup pred-map exit-label)
-            ids.header)
-          (or classify? (opt-rotate-ssa-single-exit? pred-map body ids.header))))
+        (and exit-only-header? (or classify? single-exit?)))
       (not
         (opt-rotate-ssa-recs-used-outside-array?
           (& shape.recs)
@@ -24261,9 +24266,10 @@
           (let
             [items : (__tl_dyn-array i64) (opt-used-array-new (+ frame 1))]
             (opt-count-instr-seq-uses! (&mut items) (& shape.phis))
-            (opt-rotate-ssa-uses-except-header-array
+            (opt-rotate-ssa-uses-filtered-array
               (&mut items)
               blocks
+              (Nil)
               ids.header)
             items))))
       ;; The preheader clone's loop arm targets the landing block instead of
@@ -24324,7 +24330,8 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [context : (& context OptCfgContext)]
   [frame : i64]
-  [loop : (& loop OptNaturalLoop)]) : OptRotateSsaRewrite
+  [loop : (& loop OptNaturalLoop)]
+  [late? : bool]) : OptRotateSsaRewrite
   (match (opt-natural-loop-preheader loop)
     [(No) (No)]
     [(Some preheader)
@@ -24358,7 +24365,8 @@
                 frame
                 ids
                 body
-                (& shape))])
+                (& shape)
+                late?)])
           (No)))]))
 
 ;; Under `homed?` the rotation is made in the work arena of REGIONS, and its
@@ -24366,12 +24374,13 @@
 (define (opt-rotate-ssa-loop-verified
   [regions : (&mut regions OptRoundRegions)]
   [homed? : bool]
+  [late? : bool]
   [func : (& func ir.CompilerIrFunction)]
   [context : (& OptCfgContext)]
   [loop : (& OptNaturalLoop)]) : OptFunctionCtxMaybe
   (match func
     [(Function _ _ _ frame blocks _ _)
-      (match (opt-rotate-ssa-loop (& blocks) context frame loop)
+      (match (opt-rotate-ssa-loop (& blocks) context frame loop late?)
         [(No) (No)]
         [(Some next-blocks next-frame)
           (let
@@ -24404,6 +24413,7 @@
     (match (opt-rotate-ssa-loop-verified
       regions
       homed?
+      false
       func
       context
       (& (array-ref loops i)))
@@ -24415,6 +24425,7 @@
 (define (opt-rotate-ssa-round
   [regions : (&mut regions OptRoundRegions)]
   [homed? : bool]
+  [late? : bool]
   [func : (& func ir.CompilerIrFunction)]
   [context : (& OptCfgContext)]) : OptFunctionCtxMaybe
   (let
@@ -24422,92 +24433,84 @@
       (opt-cfg-natural-loops-with-context
         (& (opt-function-blocks func))
         context)]
-    (opt-rotate-ssa-loops
-      regions
-      homed?
-      func
-      context
-      (opt_natural_loop_vec.view natural-loops))))
+    [loops (opt_natural_loop_vec.view natural-loops)]
+    (for [i (iterator.range 0 (array-length loops))]
+      (match (opt-rotate-ssa-loop-verified
+        regions
+        homed?
+        late?
+        func
+        context
+        (& (array-ref loops i)))
+        [(Some next next-context) (return (Some next next-context))]
+        [(No) unit]))
+    (No)))
 
 ;; One rotation per round, each candidate verified on its own (in
 ;; `opt-rotate-ssa-loop-verified`, so a rejected one only costs its own round
 ;; position) and each accepted rotation followed by a fresh context: the rewrite
-;; adds the landing block and
-;; rewires the header's predecessors, so the loop set, the predecessor map and
-;; the dominance facts all have to be rebuilt before the next loop's shape test
-;; reads them, and a rejected rotation must leave the rotations already banked
-;; in place. Without the rounds a function would get at most ONE rotated loop
-;; per PIPELINE iteration -- two in total at `optimize-function-max-iterations`
-;; -- so sibling loops (a zero fill and an inner word loop, say) would race for
-;; the rotated shape and the passes below, `bce_version` above all, would lock
-;; the losers into their top-tested form. Fuel-bounded by the block count; an
-;; accepted rotation retires its header's top test, so no loop is rotated
-;; twice.
-;;
-;; The first round runs in the caller's arena, so a function that rotates once
-;; costs what it always did. Later rounds run in `OptRoundRegions`, which keeps
-;; two generations of the carried function and context instead of every round's
-;; until the function escapes.
+;; adds the landing block and rewires the header's predecessors, so the loop
+;; set, predecessor map and dominance facts must be rebuilt before the next
+;; loop's shape test reads them. Fuel-bounded by the block count. First round
+;; runs in the caller's arena; later rounds keep two generations in
+;; `OptRoundRegions`.
+(define (opt-rotate-ssa-rounds-mode
+  [func : ir.CompilerIrFunction]
+  [context : OptCfgContext]
+  [remaining : i64]
+  [late? : bool]) : OptFunctionCtxResult
+  (when (<= remaining 0) (return (Result func context)))
+  (let
+    [regions : OptRoundRegions (opt-round-regions-new)]
+    (match (opt-rotate-ssa-round (&mut regions) false late? func (& context))
+      [(No) (Result func context)]
+      [(Some next next-context)
+        (let
+          [current : ir.CompilerIrFunction next]
+          [current-context : OptCfgContext next-context]
+          [left : i64 (- remaining 1)]
+          (while (> left 0)
+            (opt-round-regions-enter-work! (& regions))
+            (match (opt-rotate-ssa-round
+              (&mut regions)
+              true
+              late?
+              current
+              (& current-context))
+              [(No) (set! left 0)]
+              [(Some next2 next-ctx2)
+                (set! current next2)
+                (set! current-context next-ctx2)
+                (-= left 1)]))
+          (opt-round-regions-enter-outer! (& regions))
+          (let
+            [out : OptFunctionCtxResult
+              (if (opt-round-regions-held? (& regions))
+                (let
+                  [blocks : ir.CompilerIrBlockList
+                    (opt-round-copy-blocks (& (opt-function-blocks current)))]
+                  [result-context : OptCfgContext
+                    (opt-cfg-context-build-tail-only (& blocks))]
+                  (Result
+                    (opt-function-with-frame-blocks
+                      current
+                      (opt-function-frame current)
+                      blocks)
+                    result-context))
+                (Result current current-context))]
+            (opt-round-regions-leave! (& regions))
+            out))])))
+
 (define (opt-rotate-ssa-rounds
   [func : ir.CompilerIrFunction]
   [context : OptCfgContext]
   [remaining : i64]) : OptFunctionCtxResult
-  (if (<= remaining 0)
-    (Result func context)
-    (let
-      [regions : OptRoundRegions (opt-round-regions-new)]
-      (match (opt-rotate-ssa-round (&mut regions) false func (& context))
-        [(No) (Result func context)]
-        [(Some next next-context)
-          (opt-rotate-ssa-later-rounds
-            (&mut regions)
-            next
-            next-context
-            (- remaining 1))]))))
+  (opt-rotate-ssa-rounds-mode func context remaining false))
 
-;; Rounds after the first, each in the reset work arena; a verified rotation is
-;; banked in the home that does not hold the carried function. The function that
-;; ends the fixpoint is copied back into the caller's arena with a context built
-;; there. Round order, candidate order, verification and fuel are those of a
-;; plain recursion over the same functions.
-(define (opt-rotate-ssa-later-rounds
-  [regions : (&mut regions OptRoundRegions)]
-  [func : ir.CompilerIrFunction]
-  [context : OptCfgContext]
-  [remaining : i64]) : OptFunctionCtxResult
-  (let
-    [current : ir.CompilerIrFunction func]
-    [current-context : OptCfgContext context]
-    [left : i64 remaining]
-    (while (> left 0)
-      (opt-round-regions-enter-work! regions)
-      (match (opt-rotate-ssa-round regions true current (& current-context))
-        [(No) (set! left 0)]
-        [(Some next next-context)
-          (set! current next)
-          (set! current-context next-context)
-          (-= left 1)]))
-    (opt-round-regions-enter-outer! regions)
-    (if (opt-round-regions-held? regions)
-      (let
-        [blocks : ir.CompilerIrBlockList
-          (opt-round-copy-blocks (& (opt-function-blocks current)))]
-        [result-context : OptCfgContext
-          (opt-cfg-context-build-tail-only (& blocks))]
-        [result : ir.CompilerIrFunction
-          (opt-function-with-frame-blocks
-            current
-            (opt-function-frame current)
-            blocks)]
-        (opt-round-regions-leave! regions)
-        (Result result result-context))
-      (begin
-        (opt-round-regions-leave! regions)
-        (Result current current-context)))))
-
-(define (opt-rotate-ssa-function-with-context-result
+(define (opt-rotate-ssa-function-with-context-mode
   [context : OptCfgContext]
   [verified? : bool]
+  [late? : bool]
   [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
   ;; `context` must be valid for `func`'s blocks (its entry verify reuses it).
   (match (compiler-opt-global-shared-view func)
@@ -24519,11 +24522,18 @@
           "entry.rotate_ssa"
           (opt-verify-gate verified? func context)))
         [(Ok)
-          (opt-rotate-ssa-rounds
+          (opt-rotate-ssa-rounds-mode
             func
             context
-            (+ 1 (ir.compiler-ir-block-list-count blocks)))]
+            (+ 1 (ir.compiler-ir-block-list-count blocks))
+            late?)]
         [(Err _) (Result func context)])]))
+
+(define (opt-rotate-ssa-function-with-context-result
+  [context : OptCfgContext]
+  [verified? : bool]
+  [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
+  (opt-rotate-ssa-function-with-context-mode context verified? false func))
 
 ;; --- conservative loop-invariant code motion --------------------------------
 ;;
@@ -98350,16 +98360,6 @@
         (ir.compiler-ir-block-list-instruction-count (& left-blocks))
         (ir.compiler-ir-block-list-instruction-count (& right-blocks))))))
 
-(define (opt-uniform-phi-rotate-original
-  [func : ir.CompilerIrFunction]
-  [context : OptCfgContext]
-  [verdict : OptSsaVerdict]) : OptFunctionCtxResult
-  (match verdict
-    [(Refused) (Result func context)]
-    [(Accepted) (opt-rotate-ssa-function-with-context-result context true func)]
-    [(Unchecked)
-      (opt-rotate-ssa-function-with-context-result context false func)]))
-
 (define (opt-uniform-phi-rotate-with-context
   [func : ir.CompilerIrFunction]
   [context : OptCfgContext]
@@ -98367,27 +98367,39 @@
   (match verdict
     [(Refused) (return (Result func context))]
     [_ unit])
-  (match (opt-uniform-phi-function-pass-verified
-    (compiler-opt-global-shared-view func)
-    (& context)
-    verdict)
-    [(Result substituted changed)
-      (if (not changed)
-        (opt-uniform-phi-rotate-original substituted context verdict)
-        (match (opt-rotate-ssa-function-with-context-result
-          (compiler-opt-global-shared-view context)
-          (match verdict
-            [(Accepted) true]
-            [_ false])
-          (compiler-opt-global-shared-view substituted))
-          [(Result rotated rotated-context)
-            (if (opt-uniform-phi-shape-eq? (& rotated) (& substituted))
-              (begin
-                (opt-cfg-index-refresh-blocks!
-                  (& context.index)
-                  (& (opt-function-blocks (& func))))
-                (opt-uniform-phi-rotate-original func context verdict))
-              (Result rotated rotated-context))]))]))
+  (let
+    [verified? : bool
+      (match verdict
+        [(Accepted) true]
+        [_ false])]
+    (match (opt-uniform-phi-function-pass-verified
+      (compiler-opt-global-shared-view func)
+      (& context)
+      verdict)
+      [(Result substituted changed)
+        (if (not changed)
+          (opt-rotate-ssa-function-with-context-mode
+            context
+            verified?
+            true
+            substituted)
+          (match (opt-rotate-ssa-function-with-context-mode
+            (compiler-opt-global-shared-view context)
+            verified?
+            true
+            (compiler-opt-global-shared-view substituted))
+            [(Result rotated rotated-context)
+              (if (opt-uniform-phi-shape-eq? (& rotated) (& substituted))
+                (begin
+                  (opt-cfg-index-refresh-blocks!
+                    (& context.index)
+                    (& (opt-function-blocks (& func))))
+                  (opt-rotate-ssa-function-with-context-mode
+                    context
+                    verified?
+                    true
+                    func))
+                (Result rotated rotated-context))]))])))
 
 (define (opt-instr-var-read-count
   [ids : (&mut ids ir.CompilerIrIdList)]

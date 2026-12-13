@@ -80,8 +80,14 @@ in fn _tl_c319_str_view_shapes_copy_fill_unknown_bang
 not-contains tl_str_view
 match ^[[:space:]]+shrq \$3, %r
 not-match ^[[:space:]]+sarq \$63, %r
-after ^[[:space:]]+leaq -3[(]%r[a-z0-9]+[)], %r
+match ^[[:space:]]+leaq -3[(]%r[a-z0-9]+[)], %r
+after __unroll_guard:$
 next-line ^[[:space:]]+testq %r[a-z0-9]+, %r
 not-match ^[[:space:]]+leaq -2\(%r[a-z0-9]+\), %r
 count = 1 __unroll_guard:$
 count = 1 ^[[:space:]]+movzbl[ ]
+in fn _tl_c319_str_view_shapes_copy_fill_unknown_bang
+narrow block-after:__unroll_guard:$
+count = 1 ^[[:space:]]+testq %r[a-z0-9]+, %r[a-z0-9]+$
+count = 1 ^[[:space:]]+jle [.]L.*__unroll_guard_branch_cold_false$
+count = 0 ^[[:space:]]+leaq -3
