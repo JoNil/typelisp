@@ -29977,14 +29977,13 @@ tl_shared_object_init:
       (mir_shrink.fold-identical-functions! sink export-hashes)
       (when
         (and
-          elf?
           (be_state.compiler-backend-state-closed-executable? backend-state)
           (be_state.compiler-backend-state-scalar-registers-enabled?
             backend-state)
           (not
             (be_state.compiler-backend-state-optimize-for-size? backend-state)))
         (mir_shrink.outline-runs! sink)
-        (mir_shrink.merge-tails! sink false)))))
+        (when elf? (mir_shrink.merge-tails! sink false))))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
