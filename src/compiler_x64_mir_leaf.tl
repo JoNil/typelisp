@@ -3424,12 +3424,24 @@
               (mem! b mo.mir-op-lea-idx 8 dr brg oreg sh 0 0)
               true)
             (let
-              [brg : i64 (load-ptr! b ctx pi rb dr)]
+              ;; A folded index may read `dr`: form it before the base lands there.
+              [first? : bool
+                (match off
+                  [(Var oid)
+                    (let
+                      [a : MirAddr (array-ref ctx.daddr oid)]
+                      (and a.ok (or (= a.base dr) (= a.idx dr))))]
+                  [_ false])]
               (when
-                (or (< brg 0) (< scr 0) (not (load! b ctx pi off 8 scr)))
+                (or (< scr 0) (and first? (not (load! b ctx pi off 8 scr))))
                 (return false))
-              (mem! b mo.mir-op-lea-idx 8 dr brg scr sh 0 0)
-              true)))]
+              (let
+                [brg : i64 (load-ptr! b ctx pi rb dr)]
+                (when
+                  (or (< brg 0) (not (or first? (load! b ctx pi off 8 scr))))
+                  (return false))
+                (mem! b mo.mir-op-lea-idx 8 dr brg scr sh 0 0)
+                true))))]
       [_ false])))
 
 (define (try-gep-addr

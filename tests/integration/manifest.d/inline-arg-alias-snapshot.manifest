@@ -1,0 +1,2 @@
+# Format: id|host|opt-levels|source|exit|stdout|stderr|source-imports|stdin
+inline_arg_alias_snapshot|all|0,1,2|tests/integration/inline_arg_alias_snapshot.tl|42|-|-|-|-

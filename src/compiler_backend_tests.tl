@@ -10746,6 +10746,37 @@ entry:
       (string.eq slot-clobbered-got slot-clobbered-input)
       (string.eq unsafe-label-got unsafe-label-input))))
 
+;; Across a call, a callee-saved register's mirror survives only when a load made
+;; it. The slot of a store may be an outgoing argument, which the callee owns and
+;; may overwrite, so the second identical argument store must stay.
+(test
+  backend-peephole-call-keeps-only-load-made-mirrors
+  (test.assert-string-eq
+    (compiler-backend-peephole-asm
+      "    movq %r14, (%rsp)
+    call _tl_side
+    movq %r14, (%rsp)
+    call _tl_side
+")
+    "    movq %r14, (%rsp)
+    call _tl_side
+    movq %r14, (%rsp)
+    call _tl_side
+"
+    "a call drops a store-made mirror")
+  (test.assert-string-eq
+    (compiler-backend-peephole-asm
+      "    movq 8(%rsp), %r14
+    call _tl_side
+    movq %r14, 8(%rsp)
+    call _tl_side
+")
+    "    movq 8(%rsp), %r14
+    call _tl_side
+    call _tl_side
+"
+    "a call keeps a load-made mirror"))
+
 ;; P22-A2: `movq SRC, %rX` immediately followed by a movq that rewrites the whole
 ;; of %rX without reading it drops the first line. The negatives pin the two
 ;; guards: a source that reads the register (bare or as a memory base/index) and
@@ -57644,6 +57675,74 @@ entry:
             [(Ok _) true]
             [(Err _) false])
           "Windows float minmax asm assembles cleanly")])))
+
+;; The only returning call in `fill` is the `foreach` body's `SpmdCall`. It is
+;; what allows a shared copy thunk: the pre-emission scan counts the two
+;; same-sized copies, and the emitter may turn each into a `call`, only in a
+;; function that already has a returning call.
+(define compiler-backend-spmd-call-copy-thunk-source : String
+  "(defstruct Wide
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (e i64)
+  (f i64)
+  (g i64)
+  (h i64)
+  (i i64)
+  (j i64))
+(define (store-flags
+  [out : (&mut out (__tl_dyn-array i64))]
+  [i : i64]
+  [small : bool]
+  [third : bool]) : unit
+  (if small
+    (set! (array-ref out i) (if third 1 2))
+    (set! (array-ref out i) 3)))
+(define (fill
+  [x : (&mut x Wide)]
+  [y : (& y Wide)]
+  [u : (&mut u Wide)]
+  [v : (& v Wide)]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (begin
+    (set! (deref x) (deref y))
+    (set! (deref u) (deref v))
+    (foreach ([i : i64 0 n]) (store-flags out i (< i 7) (= (% i 3) 0)))))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 13)]
+    [p : Wide (Wide 1 2 3 4 5 6 7 8 9 10)]
+    [q : Wide (Wide 0 0 0 0 0 0 0 0 0 0)]
+    [r : Wide (Wide 0 0 0 0 0 0 0 0 0 0)]
+    (begin
+      (fill (&mut q) (& p) (&mut r) (& p) (&mut out) 13)
+      (array-ref out 3))))")
+
+(define (compiler-backend-spmd-call-copy-thunk-calls
+  [target : be_state.CompilerBackendTarget]) : i64
+  (match (compiler-backend-emit-source-stack-only-for-target-and-level
+    (string.copy (& compiler-backend-spmd-call-copy-thunk-source))
+    target
+    1)
+    [(Ok asm)
+      (backend.compiler-backend-string-count asm "    call tl_copy_chunks_0\n")]
+    [(Err _) -1]))
+
+(test
+  compiler-backend-spmd-call-allows-copy-thunks
+  (cbi.compiler-builtin-reset!)
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-i64-eq
+    (compiler-backend-spmd-call-copy-thunk-calls (Linux))
+    2
+    "Linux: both copies beside an SpmdCall call the shared thunk")
+  (test.assert-i64-eq
+    (compiler-backend-spmd-call-copy-thunk-calls (Windows))
+    2
+    "Windows: both copies beside an SpmdCall call the shared thunk"))
 
 (test
   compiler-backend-preemit-fused-scan-invariants

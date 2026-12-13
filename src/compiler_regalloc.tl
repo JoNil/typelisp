@@ -11734,8 +11734,8 @@
 ;; list of the call family -- direct, indirect and C-ABI calls, a scalar-mode
 ;; SPMD helper call, both tail calls and a syscall -- plus the non-call
 ;; clobbers after it. compiler-reg-call-instr? below takes the call family from
-;; here, so the loop call-freedom scan and the returning-call census cannot miss
-;; a call-like variant this classification has (#8198).
+;; here, so the loop call-freedom scan cannot miss a call-like variant this
+;; classification has (#8198).
 (define (compiler-reg-backend-caller-clobber-instr?
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
