@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/c_abi_single_f64_struct.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The register a one-word float struct reaches C in at -Os is pinned through asm-shape.d/c326-single-f64-struct.cases.
+tests/integration/global_two_word_struct_init.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The registers startup stores into a two-word global are pinned through asm-shape.d/c326-single-f64-struct.cases.

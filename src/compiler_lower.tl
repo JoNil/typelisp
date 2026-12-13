@@ -17413,6 +17413,10 @@
         word-index)]
     [_ (lower-register-word-type-head ctx ty word-index)]))
 
+;; The IR type of a value of type `ty` that is one word. A struct of one SSE word
+;; is an f64, and every instruction that defines, loads or stores it says so: one
+;; that names the struct instead makes the backend keep the value in an integer
+;; register.
 (define (lower-one-word-register-storage-type
   [ctx : tc_core.TcContext]
   [ty : (& ty ast.AstType)]) : ast.AstType
@@ -22467,7 +22471,7 @@
                   (Mov
                     var-id
                     (Global (lower-resolve-name-symbol-id allocated name-id))
-                    (deref (& ty))))
+                    (lower-one-word-register-storage-type ctx (& ty))))
                 (Var var-id)
                 ty))])]
       [(and
@@ -22585,11 +22589,18 @@
       cursor)
     8))
 
-(define (lower-capture-slot-type [ty : (& ast.AstType)]) : ast.AstType
+;; A captured struct of one SSE word is an f64 value; any other captured
+;; aggregate is an integer word or an address.
+(define (lower-capture-slot-type
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : ast.AstType
   (match (tc_core.tc-type-strip-region (deref ty))
     [(or (Func _ _) (Tuple _) (Array _ _) (Enum _) (EnumArgs _ _) (Struct _)
          (StructArgs _ _) (DynArray _))
-      (U64)]
+      (if (lower-register-word-sse-type?
+        (& (lower-one-word-register-storage-type ctx ty)))
+        (F64)
+        (U64))]
     [_ (deref ty)]))
 
 (define (lower-fixed-array-storage-size
@@ -23315,7 +23326,7 @@
                 (if (lower-supported-capture-type? ctx (& capture-ty))
                   (let
                     [slot-ty : ast.AstType
-                      (lower-capture-slot-type (& capture-ty))]
+                      (lower-capture-slot-type ctx (& capture-ty))]
                     [offset : i64
                       (lower-align-up cursor (lower-type-align ctx slot-ty))]
                     ;; A register-group capture occupies 16 bytes inline (two
@@ -23394,7 +23405,7 @@
                     env-value
                     offset
                     snap-value
-                    (lower-capture-slot-type capture-ty))])
+                    (lower-capture-slot-type scope.ctx capture-ty))])
               env-value
               items
               (- index 1))])])))
@@ -23487,7 +23498,7 @@
               state
               env-value
               offset
-              (& (lower-capture-slot-type capture-ty)))])
+              (& (lower-capture-slot-type ctx capture-ty)))])
           [(Expr loaded-state loaded-value _)
             (match loaded-value
               [(Var loaded-var)
@@ -28341,7 +28352,7 @@
             (lower-state-emit-at-id
               ctx
               allocated
-              (Mov var-id value (deref ty))
+              (Mov var-id value (lower-one-word-register-storage-type ctx ty))
               origin-box)
             (Var var-id)
             -1)])
@@ -29154,8 +29165,9 @@
 ;; A register-group GLOBAL stores its two words inline at the symbol; a
 ;; read of it yields `CompilerIrValue.Global name` (the storage), which must be
 ;; materialized into a register-group VALUE by loading both words from the
-;; symbol's address. Local group vars (CompilerIrValue.Var) and non-group values pass
-;; through unchanged.
+;; symbol's address. A struct of one SSE word is read as the f64 it is stored as,
+;; since a struct-typed `Global` operand is an integer word. Local group vars
+;; (CompilerIrValue.Var) and other values pass through unchanged.
 (define (lower-materialize-group-global
   [ctx : tc_core.TcContext]
   [result : ResultLowerExpr]) : ResultLowerExpr
@@ -29163,10 +29175,26 @@
     [(Expr s v t)
       (match v
         [(Global name)
-          (if (lower-type-register-group? ctx (& t))
-            (match (lower-load-group-from-ptr ctx s (GlobalAddr name) (& t))
-              [(Expr ls lv _) (Ok (Expr ls lv t))])
-            (Ok (Expr s (Global name) t)))]
+          (let
+            [words : i64 (lower-type-register-words-borrowed ctx (& t))]
+            (cond
+              [(> words 1)
+                (match (lower-load-group-from-ptr ctx s (GlobalAddr name) (& t))
+                  [(Expr ls lv _) (Ok (Expr ls lv t))])]
+              [(and
+                  (= words 1)
+                  (lower-register-word-sse-type?
+                    (& (lower-register-word-type ctx (& t) 0))))
+                (match (lower-state-alloc-var s)
+                  [(Alloc allocated var-id)
+                    (Ok
+                      (Expr
+                        (lower-state-emit
+                          allocated
+                          (Mov var-id (Global name) (F64)))
+                        (Var var-id)
+                        t))])]
+              [else (Ok (Expr s (Global name) t))]))]
         [_ (Ok (Expr s v t))])]))
 
 (define (lower-var-or-nullary-variant-id
@@ -32403,7 +32431,12 @@
                                 (lower-state-emit-at-id
                                   scope.ctx
                                   value-state
-                                  (StorePtr (Var ptr-var) value-ir value-ty)
+                                  (StorePtr
+                                    (Var ptr-var)
+                                    value-ir
+                                    (lower-one-word-register-storage-type
+                                      scope.ctx
+                                      (& value-ty)))
                                   origin)))
                             Unit
                             expr-ty))])]
@@ -33310,7 +33343,12 @@
               result-ty))
           (ResultLowerExpr.Ok
             (LowerExpr.Expr
-              (lower-store-at-offset base-state base 0 inner-value inner-ty)
+              (lower-store-at-offset
+                base-state
+                base
+                0
+                inner-value
+                (lower-one-word-register-storage-type ctx inner-ty))
               base
               result-ty))))]))
 
@@ -41820,7 +41858,10 @@
         elem-ir-ty)
         [(Expr load-state load-value _)
           (Ok (Expr load-state load-value (deref elem-ir-ty)))])
-      (match (lower-emit-load addr-state (deref elem-ptr) elem-ir-ty)
+      (match (lower-emit-load
+        addr-state
+        (deref elem-ptr)
+        (& (lower-one-word-register-storage-type ctx elem-ir-ty)))
         [(Expr load-state load-value _)
           (Ok (Expr load-state load-value (deref elem-ir-ty)))]))))
 
@@ -42244,7 +42285,12 @@
       (lower-type-size ctx elem-ir-ty))
     (if (lower-type-register-group? ctx elem-ir-ty)
       (lower-store-group-at-ptr ctx addr-state (& elem-ptr) value-ir elem-ir-ty)
-      (lower-state-emit addr-state (StorePtr elem-ptr value-ir elem-ir-ty)))))
+      (lower-state-emit
+        addr-state
+        (StorePtr
+          elem-ptr
+          value-ir
+          (lower-one-word-register-storage-type ctx (& elem-ir-ty)))))))
 
 (define (lower-mutable-var-storage-address-id
   [ctx : tc_core.TcContext]
@@ -44502,7 +44548,12 @@
                           (lower-state-emit-at-id
                             ctx
                             rebuilt-state
-                            (Mov local-id rebuilt root-ty)
+                            (Mov
+                              local-id
+                              rebuilt
+                              (lower-one-word-register-storage-type
+                                ctx
+                                (& root-ty)))
                             origin)
                           Unit
                           (Unit)))])])]))])))
@@ -44557,7 +44608,12 @@
                             (lower-state-emit-at-id
                               scope.ctx
                               load-state
-                              (Mov local-id loaded resolved)
+                              (Mov
+                                local-id
+                                loaded
+                                (lower-one-word-register-storage-type
+                                  scope.ctx
+                                  (& resolved)))
                               origin))])])
                   (Ok state)))]
             [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
@@ -77256,7 +77312,13 @@
                                             (&mut cur-globals)
                                             (ir.CompilerIrGlobal.Global
                                               global-symbol
-                                              (deref (& global-ty))
+                                              (if (lower-type-register-resident?
+                                                decl-ctx
+                                                global-ty)
+                                                (lower-one-word-register-storage-type
+                                                  decl-ctx
+                                                  (& global-ty))
+                                                (deref (& global-ty)))
                                               (RuntimeGlobal init-symbol)
                                               (lower-runtime-global-storage
                                                 decl-ctx
