@@ -60704,7 +60704,8 @@
     [name-id : i64 (ci.intern-active-syntax-source-name-id-or name true name)]
     (if (parser.compiler-parse-form-head-tag?
       (parser.compiler-parse-default-dispatch-tag-id name-id))
-      (Err
+      (tc-err-unit
+        (TypeMismatch)
         (str_cat.str-cat
           "typecheck: "
           (parser.compiler-parse-form-head-message (ci.intern-str name-id))))
