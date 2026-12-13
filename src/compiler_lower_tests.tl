@@ -5203,8 +5203,8 @@
 
 (define (lower-test-instr-indirect-unit-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
-    [(TailCallIndirect _ _ ty)
-      (match ty
+    [(TailCallIndirect _ _ signature)
+      (match (ir.compiler-ir-signature-result signature)
         [(Unit) 1]
         [_ 0])]
     [(CallIndirect payload)

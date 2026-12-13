@@ -36267,6 +36267,17 @@
               (tc_core.tc-context-type-get ctx ret-id)))))]
     [_ ty]))
 
+;; The signature of the closure entry behind a value of type `func-ty`: the
+;; adapter is emitted from its target's physical parameters.
+(define (lower-internal-closure-signature
+  [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [func-ty : (& ast.AstType)]) : ast.AstType
+  (lower-internal-extern-type
+    ctx
+    mode
+    (lower-resolve-strip-region-borrowed ctx func-ty)))
+
 (define (lower-c-abi-register-resident-to-scalar
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -36673,7 +36684,8 @@
 (defenum LowerCallTarget
   ;; Spelling id, the typechecker's resolved key (or -1), and display.
   (Direct sym_i64_env.SymI64Env i64 i64 String)
-  (Indirect ir.CompilerIrValue))
+  ;; The function value and, under the internal ABI, its physical signature.
+  (Indirect ir.CompilerIrValue ast.AstType))
 
 ;; The call instruction for `target`: `Call` for a named callee and, for a
 ;; function value, `CallIndirectC` under the C ABI or `CallIndirect` under the
@@ -36697,10 +36709,10 @@
           name)
         args
         (deref ty))]
-    [(Indirect func-value)
+    [(Indirect func-value signature)
       (if c-abi?
         (ir.ir-instr-call-indirect-c dst func-value args (deref ty))
-        (ir.ir-instr-call-indirect dst func-value args (deref ty)))]))
+        (ir.ir-instr-call-indirect dst func-value args (deref ty) signature))]))
 
 (define (lower-call-target-store-result-instr
   [state : LowerState]
@@ -36720,7 +36732,7 @@
           name)
         args
         slots)]
-    [(Indirect func-value)
+    [(Indirect func-value _)
       (ir.ir-instr-call-indirect-cabi-store-result
         (deref base)
         func-value
@@ -36900,7 +36912,7 @@
                 (lower-c-abi-call-values
                   scope.ctx
                   args-state
-                  (Indirect (Var func-var))
+                  (Indirect (Var func-var) fn-ty)
                   values
                   result-ty
                   origin)]
@@ -37730,7 +37742,12 @@
               (lower-internal-call-values
                 scope.ctx
                 args-state
-                (LowerCallTarget.Indirect func-value)
+                (LowerCallTarget.Indirect
+                  func-value
+                  (lower-internal-closure-signature
+                    scope.ctx
+                    (lower-state-mode args-state)
+                    func-ty))
                 values
                 (tc_core.tc-resolve-type-list
                   scope.ctx
@@ -37744,7 +37761,7 @@
               (lower-call-values
                 scope.ctx
                 args-state
-                (LowerCallTarget.Indirect func-value)
+                (LowerCallTarget.Indirect func-value (deref func-ty))
                 values
                 result-ty
                 origin)]))
@@ -37797,7 +37814,7 @@
           (lower-c-abi-call-values
             scope.ctx
             args-state
-            (LowerCallTarget.Indirect func-value)
+            (LowerCallTarget.Indirect func-value func-ty)
             values
             (lower-call-declared-result-type
               scope.ctx
@@ -69819,10 +69836,10 @@
                           (TailCallIndirect
                             func-value
                             (ir.compiler-ir-call-args-from-seq (& tail-values))
-                            (lower-tail-call-physical-return-type
+                            (lower-internal-closure-signature
                               scope.ctx
-                              ret-ty
-                              sret-var))
+                              (lower-state-mode tail-state)
+                              (& lowered-func-ty)))
                           origin-id))]
                     [(Err message) (Err message)])]
                 [(Err message) (Err message)])]))
@@ -74908,7 +74925,12 @@
           ;; checked dispatch signature before the indirect call so ABI lowering
           ;; never has to infer the signature from an untyped cache word.
           (Cast base (Var cached-word-var) (I64) fn-ty)
-          (ir.ir-instr-call-indirect (+ base 1) (Var base) args (deref ret-ty))))]
+          (ir.ir-instr-call-indirect
+            (+ base 1)
+            (Var base)
+            args
+            (deref ret-ty)
+            fn-ty)))]
     [_
       (let
         [ret-instr : ir.CompilerIrInstr
@@ -74924,7 +74946,8 @@
               (+ base 1)
               (Var base)
               args
-              (deref ret-ty))
+              (deref ret-ty)
+              fn-ty)
             ret-instr)))]))
 
 (define (lower-dispatch-select-block
@@ -74982,7 +75005,8 @@
         (+ base 4)
         (Var (+ base 3))
         args
-        (deref ret-ty)))
+        (deref ret-ty)
+        (deref fn-ty)))
     (unless never? (ir.compiler-ir-instr-builder-push! (&mut instrs) ret-instr))
     (Block label (ir.compiler-ir-instr-builder-to-seq instrs))))
 
@@ -75228,6 +75252,8 @@
         [param-count : i64 (+ source-start source-count)]
         [physical-ret-ty : ast.AstType
           (lower-internal-return-physical-type ctx mode (deref (& ret-ty)))]
+        [signature : ast.AstType
+          (lower-internal-closure-signature ctx mode fn-ty)]
         [args : ir.CompilerIrCallArgs
           (ir.compiler-ir-call-args-from-seq
             (& (lower-dispatch-physical-param-values param-count 0)))]
@@ -75263,7 +75289,7 @@
                   (+ param-count 1)
                   (lower-dispatch-select-blocks
                     cache-name
-                    fn-ty
+                    (& signature)
                     (lower-global-shared-view args)
                     (& physical-ret-ty)
                     sret-var
@@ -75300,7 +75326,7 @@
                 (&mut blocks)
                 (lower-dispatch-cached-block
                   param-count
-                  (deref fn-ty)
+                  (deref (& signature))
                   args
                   (& physical-ret-ty)
                   sret-var
