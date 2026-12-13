@@ -30303,7 +30303,9 @@ entry:
         [(Err _) false])]
     [(Err _) false]))
 
-(define (compiler-backend-direct-int-to-float-cast-asm [to-ty : ast.AstType]) : be_state.ResultCompilerBackend
+(define (compiler-backend-direct-int-to-float-cast-asm
+  [from-ty : ast.AstType]
+  [to-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-cast
     (ast.ast-node-pool-reader-type-segment-bases)
     "test_cast"
@@ -30311,7 +30313,7 @@ entry:
     (reg-homes "%0=%r12 %1=%xmm2")
     1
     (Var 0)
-    (I64)
+    from-ty
     to-ty
     (compiler-backend-program-index-build
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -30321,9 +30323,9 @@ entry:
       (ci.intern-compat-state-capture-active))))
 
 (define (compiler-backend-direct-int-to-float-cast-home-ok?) : bool
-  (match (compiler-backend-direct-int-to-float-cast-asm (F64))
+  (match (compiler-backend-direct-int-to-float-cast-asm (I64) (F64))
     [(Ok f64-asm)
-      (match (compiler-backend-direct-int-to-float-cast-asm (F32))
+      (match (compiler-backend-direct-int-to-float-cast-asm (I64) (F32))
         [(Ok f32-asm)
           (and
             (asm-has? f64-asm "    cvtsi2sdq %r12, %xmm2\n")
@@ -30332,6 +30334,20 @@ entry:
             (asm-lacks? f32-asm "%rax")
             (asm-lacks? f64-asm "%xmm0")
             (asm-lacks? f32-asm "%xmm0"))]
+        [(Err _) false])]
+    [(Err _) false]))
+
+;; A narrow source converts at its own width and keeps its register intact.
+(define (compiler-backend-narrow-int-to-float-cast-home-ok?) : bool
+  (match (compiler-backend-direct-int-to-float-cast-asm (I32) (F64))
+    [(Ok i32-asm)
+      (match (compiler-backend-direct-int-to-float-cast-asm (U32) (F32))
+        [(Ok u32-asm)
+          (and
+            (string.eq i32-asm "    cvtsi2sdl %r12d, %xmm2\n")
+            (string.eq
+              u32-asm
+              "    movl %r12d, %r8d\n    cvtsi2ssq %r8, %xmm2\n"))]
         [(Err _) false])]
     [(Err _) false]))
 
@@ -44979,6 +44995,7 @@ entry:
         (compiler-backend-direct-float-precision-cast-home-ok?)
         (compiler-backend-spill-float-precision-cast-home-ok?)
         (compiler-backend-direct-int-to-float-cast-home-ok?)
+        (compiler-backend-narrow-int-to-float-cast-home-ok?)
         (compiler-backend-spill-int-to-float-cast-home-ok?)
         (compiler-backend-spill-u64-to-float-cast-home-ok?)
         (compiler-backend-direct-float-to-int-cast-home-ok?)
