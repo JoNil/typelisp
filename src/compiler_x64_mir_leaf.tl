@@ -2322,68 +2322,50 @@
 
 ;; A two-word call result that the next instructions take whole, or word by
 ;; word, stays in %rax, %rdx: no var lives in them across the call, and those
-;; instructions only move the words out. A second def of the result would
-;; write the two registers where another var may hold them.
+;; instructions only move the words out. The call is the result's only def:
+;; lowering gives every call a fresh id.
 (define (call-pair-homes!
-  [params : (& ir.CompilerIrParamSeq)]
   [seq : (& ir.CompilerIrBlockSeq)]
   [scan : (& ScanInfo)]
   [regs : (&mut (__tl_dyn-array i64))]
   [regs1 : (&mut (__tl_dyn-array i64))]) : unit
-  (let
-    [vars : i64 (array-length (deref regs))]
-    [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    (for [v (it.range 0 vars)]
-      (set! (array-ref defs v) 0))
-    (for [p (it.range 0 params.len)]
-      (match (& (array-ref params.slots p))
-        [(Param _ _ pid) (+= (array-ref defs pid) 1)]))
-    (for [bi (it.range 0 seq.len)]
-      (match (& (array-ref seq.slots bi))
-        [(Block _ ins)
-          (for [i (it.range 0 ins.len)]
-            (let
-              [d : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots i)))]
-              (when (var-ok? d vars) (+= (array-ref defs d) 1))))]))
-    (for [bi (it.range 0 seq.len)]
-      (match (& (array-ref seq.slots bi))
-        [(Block _ ins)
-          (for [i (it.range 0 (- ins.len 1))]
-            (match (& (array-ref ins.slots i))
-              [(Call d _ _ _)
-                (when
-                  (and
-                    (grp? (array-ref scan.var-tys d))
-                    (= (array-ref defs d) 1)
-                    (not (reg-skip? (array-ref regs d)))
-                    (not (array-ref scan.force-stack d)))
-                  (let
-                    [n : i64 (array-ref scan.use-counts d)]
-                    [k : i64
-                      (pair-use (& (array-ref ins.slots (+ i 1))) d regs no-reg)]
-                    (when
-                      (or
-                        (and (= n 1) (>= k 0))
-                        (and
-                          (= n 2)
-                          (=
-                            (pair-use
-                              (& (array-ref ins.slots (+ i 1)))
-                              d
-                              regs
-                              abi.compiler-reg-id-rdx)
-                            0)
-                          (< (+ i 2) ins.len)
-                          (=
-                            (pair-use
-                              (& (array-ref ins.slots (+ i 2)))
-                              d
-                              regs
-                              no-reg)
-                            1)))
-                      (set! (array-ref regs d) r-rax)
-                      (set! (array-ref regs1 d) abi.compiler-reg-id-rdx))))]
-              [_ unit]))]))))
+  (for [bi (it.range 0 seq.len)]
+    (match (& (array-ref seq.slots bi))
+      [(Block _ ins)
+        (for [i (it.range 0 (- ins.len 1))]
+          (match (& (array-ref ins.slots i))
+            [(Call d _ _ _)
+              (when
+                (and
+                  (grp? (array-ref scan.var-tys d))
+                  (not (array-ref scan.force-stack d)))
+                (let
+                  [n : i64 (array-ref scan.use-counts d)]
+                  [k : i64
+                    (pair-use (& (array-ref ins.slots (+ i 1))) d regs no-reg)]
+                  (when
+                    (or
+                      (and (= n 1) (>= k 0))
+                      (and
+                        (= n 2)
+                        (=
+                          (pair-use
+                            (& (array-ref ins.slots (+ i 1)))
+                            d
+                            regs
+                            abi.compiler-reg-id-rdx)
+                          0)
+                        (< (+ i 2) ins.len)
+                        (=
+                          (pair-use
+                            (& (array-ref ins.slots (+ i 2)))
+                            d
+                            regs
+                            no-reg)
+                          1)))
+                    (set! (array-ref regs d) r-rax)
+                    (set! (array-ref regs1 d) abi.compiler-reg-id-rdx))))]
+            [_ unit]))])))
 
 ;; Home kind of group var `id`: 0 register pair, 1 slot, -1 dead.
 (define (gdk [ctx : (& LeafCtx)] [id : i64]) : i64
@@ -7545,7 +7527,7 @@
             [_pairs : unit
               (when
                 framed?
-                (call-pair-homes! params seq (& scan) (&mut regs) (&mut regs1)))]
+                (call-pair-homes! seq (& scan) (&mut regs) (&mut regs1)))]
             [frame : (__tl_dyn-array MirAddr)
               (frame-addrs! bases params seq (& scan) framed? (&mut regs))]
             [in-stack-args : i64

@@ -5180,7 +5180,7 @@ entry:
   mir-call-result-pair-stays-only-until-its-next-use
   ;; %1 is each function's two-word call result. It keeps %rax, %rdx when the
   ;; next instructions take it whole or word 0 before word 1, and nothing else
-  ;; reads or writes it.
+  ;; reads it.
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [st
@@ -5201,8 +5201,7 @@ entry:
         "a third read"
         "used after another instruction"
         "used in the next block"
-        "also written by a pack"
-        "also a parameter")]
+        "its address taken")]
     [prog
       (irt.program
         "extern @mk symbol \"mk\" : (-> i64 String) abi typelisp
@@ -5277,16 +5276,13 @@ entry:
 out:
   return %1
 }
-function @packed(x=%0:i64) -> String vars 2 cold {
-entry:
-  %1 = pack [%0, 7] : String
-  %1 = call mk(%0) : String
-  return %1
-}
-function @param(x=%0:i64, s=%1:String) -> String vars 2 cold {
+function @taken(x=%0:i64) -> String vars 5 cold {
 entry:
   %1 = call mk(%0) : String
-  return %1
+  %2 = mov %1 : String
+  %3 = addr_of %1
+  %4 = load %3 : String
+  return %4
 }")]
     (be_state.compiler-backend-state-set-opt-level! st 1)
     (match (& prog)
@@ -5321,7 +5317,6 @@ entry:
                     (set! (array-ref regs v) mir_leaf.reg-spill))
                   (when (= f kept) (set! (array-ref regs 2) rdx))
                   (mir_leaf.call-pair-homes!
-                    (& params)
                     (& seq)
                     (& scan)
                     (&mut regs)
