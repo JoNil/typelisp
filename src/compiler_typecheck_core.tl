@@ -95079,8 +95079,8 @@
   [record-operand? : bool]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env "__tl_array-data"))]
-    [array-ty : ast.AstType
-      (try (tc-expr ctx env (tc-context-expr-get ctx array)))]
+    [array-expr : ast.AstExpr (tc-context-expr-get ctx array)]
+    [array-ty : ast.AstType (try (tc-expr ctx env array-expr))]
     [resolved : ast.AstType (tc-resolve-type-ref ctx (& array-ty))]
     (match (tc-type-strip-region resolved)
       [(or (Array elem-ty _) (DynArray elem-ty))
