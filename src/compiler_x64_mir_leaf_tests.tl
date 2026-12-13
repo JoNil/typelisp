@@ -5177,6 +5177,283 @@ entry:
       "an addressed stack pair is copied")))
 
 (test
+  mir-call-result-pair-stays-only-until-its-next-use
+  ;; %1 is each function's two-word call result. It keeps %rax, %rdx when the
+  ;; next instructions take it whole or word 0 before word 1, and nothing else
+  ;; reads it.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [rdx : i64 abi.compiler-reg-id-rdx]
+    [kept : i64 4]
+    [why
+      (array
+        "returned whole"
+        "moved whole"
+        "read word by word"
+        "one word read"
+        "word 0's home is %rdx"
+        "word 1 read first"
+        "a call between the words"
+        "a third read"
+        "used after another instruction"
+        "used in the next block"
+        "its address taken")]
+    [prog
+      (irt.program
+        "extern @mk symbol \"mk\" : (-> i64 String) abi typelisp
+function @whole(x=%0:i64) -> String vars 2 cold {
+entry:
+  %1 = call mk(%0) : String
+  return %1
+}
+function @moved(x=%0:i64) -> String vars 4 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = mov %1 : String
+  %3 = call mk(%0) : String
+  return %2
+}
+function @words(x=%0:i64) -> i64 vars 5 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = word %1, 0 : i64
+  %3 = word %1, 1 : i64
+  %4 = add %2, %3 : i64
+  return %4
+}
+function @second(x=%0:i64) -> i64 vars 3 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = word %1, 1 : i64
+  return %2
+}
+function @clobbered(x=%0:i64) -> i64 vars 5 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = word %1, 0 : i64
+  %3 = word %1, 1 : i64
+  %4 = add %2, %3 : i64
+  return %4
+}
+function @reversed(x=%0:i64) -> i64 vars 5 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = word %1, 1 : i64
+  %3 = word %1, 0 : i64
+  %4 = add %2, %3 : i64
+  return %4
+}
+function @apart(x=%0:i64) -> i64 vars 5 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = word %1, 0 : i64
+  %3 = call mk(%2) : String
+  %4 = word %1, 1 : i64
+  return %4
+}
+function @again(x=%0:i64) -> i64 vars 5 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = word %1, 0 : i64
+  %3 = word %1, 1 : i64
+  %4 = word %1, 0 : i64
+  return %4
+}
+function @later(x=%0:i64) -> String vars 3 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = mul %0, %0 : i64
+  return %1
+}
+function @next(x=%0:i64) -> String vars 2 cold {
+entry:
+  %1 = call mk(%0) : String
+  jump out
+out:
+  return %1
+}
+function @taken(x=%0:i64) -> String vars 5 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = mov %1 : String
+  %3 = addr_of %1
+  %4 = load %3 : String
+  return %4
+}")]
+    (be_state.compiler-backend-state-set-opt-level! st 1)
+    (match (& prog)
+      [(Program _ fns exts _)
+        (let
+          [pi
+            (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+              st
+              bases
+              (ir.clone-compiler-ir-function-seq fns)
+              (ir.clone-compiler-ir-extern-seq exts)
+              (profile_state.compiler-profile-state-new))]
+          (test.assert-i64-eq fns.len (array-length why) "one function a case")
+          (for [f (iterator.range 0 fns.len)]
+            (match (ir.compiler-ir-function-seq-ref fns f)
+              [(Function _ params ret vars (Array seq) _ _)
+                (let
+                  [scan
+                    (mir_leaf.scan-fn
+                      bases
+                      (be_state.compiler-backend-target-policy-new
+                        (be_state.CompilerBackendTarget.Linux))
+                      pi
+                      vars
+                      (& params)
+                      (mir_leaf.ty-of bases pi (& ret) true)
+                      (& seq))]
+                  [regs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+                  [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+                  (test.assert-true scan.ok (string.copy (& (array-ref why f))))
+                  (for [v (iterator.range 0 vars)]
+                    (set! (array-ref regs v) mir_leaf.reg-spill))
+                  (when (= f kept) (set! (array-ref regs 2) rdx))
+                  (mir_leaf.call-pair-homes!
+                    (& seq)
+                    (& scan)
+                    (&mut regs)
+                    (&mut regs1))
+                  (test.assert-i64-eq
+                    (array-ref regs 1)
+                    (if (< f kept)
+                      mir_leaf.r-rax
+                      mir_leaf.reg-spill)
+                    (string.copy (& (array-ref why f))))
+                  (when
+                    (< f kept)
+                    (test.assert-i64-eq
+                      (array-ref regs1 1)
+                      rdx
+                      (string.copy (& (array-ref why f))))))])))])))
+
+(test
+  mir-call-result-pair-code
+  ;; A returned call result never reaches the frame, on either ABI, and a
+  ;; swap of %rax, %rdx takes its scratch elsewhere.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [k (iterator.range 0 2)]
+    (let
+      [u
+        (ir-unit
+          "extern @mk symbol \"mk\" : (-> i64 String) abi typelisp
+function @whole(x=%0:i64) -> String vars 2 cold {
+entry:
+  %1 = call mk(%0) : String
+  return %1
+}
+function @words(x=%0:i64) -> i64 vars 6 cold {
+entry:
+  %1 = call mk(%0) : String
+  %2 = word %1, 0 : i64
+  %3 = word %1, 1 : i64
+  %4 = mul %2, %3 : i64
+  %5 = add %2, %4 : i64
+  return %5
+}"
+          (if (= k 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))
+          1
+          true)]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) "whole" mir_obj.mir-op-store-r)
+        0
+        "a returned call result is not stored")
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) "words" mir_obj.mir-op-store-r)
+        3
+        "the two words and the product are stored, the pair is not")))
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [rax : i64 mir_leaf.r-rax]
+    [rdx : i64 abi.compiler-reg-id-rdx]
+    [kind : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [from-kind : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [to : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [from : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [val : (Array i64 16) (array 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)]
+    (for [i (iterator.range 0 2)]
+      (set! (array-ref kind i) 0)
+      (set! (array-ref from-kind i) 0))
+    (set! (array-ref to 0) rdx)
+    (set! (array-ref from 0) rax)
+    (set! (array-ref to 1) rax)
+    (set! (array-ref from 1) rdx)
+    (test.assert-true
+      (mir_leaf.emit-par-loc-moves!
+        (&mut b)
+        2
+        (& kind)
+        (& to)
+        (&mut from-kind)
+        (& from)
+        mir_leaf.caller-gp-mask)
+      "a free scratch breaks the cycle")
+    (for [i (iterator.range 0 b.instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref b.instrs.slots i)]
+        (test.assert-i64-eq
+          (cast ins.op : i64)
+          mir_obj.mir-op-mov-rr
+          "moves only: the flags survive")
+        (set!
+          (array-ref val (cast ins.dst : i64))
+          (array-ref val (cast ins.src1 : i64)))))
+    (test.assert-i64-eq (array-ref val rax) rdx "%rax holds the old %rdx")
+    (test.assert-i64-eq (array-ref val rdx) rax "%rdx holds the old %rax")))
+
+(test
+  mir-call-result-pairs-run-like-legacy
+  (let
+    [src
+      "(defstruct Pair (x i64) (y i64))
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (mk [x : i64]) (:cold) : Pair (Pair (note x) (+ (* x 10) 1)))
+(define (whole [x : i64]) (:cold) : Pair (mk (+ x 1)))
+(define (flip [p : Pair]) (:cold) : Pair (Pair p.y p.x))
+(define (flipped [x : i64]) (:cold) : Pair (let [p : Pair (mk x)] (Pair p.y p.x)))
+(define (nested [x : i64]) (:cold) : Pair (flip (flip (flip (whole x)))))
+(define (words [x : i64]) (:cold) : i64 (let [p : Pair (mk x)] (- (* p.x 3) p.y)))
+(define (second [x : i64]) (:cold) : i64 (let [p : Pair (mk x)] p.y))
+(define (across [x : i64]) (:cold) : i64
+  (let [p : Pair (mk x)] [a : i64 p.x] [q : Pair (mk a)] [b : i64 p.y]
+    (+ (* 3 a) (+ (* 5 b) (+ (* 7 q.x) q.y)))))
+(define (mix [a : i64] [p : Pair] [b : i64] [q : Pair] [c : i64]) (:cold) : i64
+  (+ a (+ (* 3 p.x) (+ (* 5 p.y) (+ (* 7 b) (+ (* 11 q.x) (+ (* 13 q.y) (* 17 c))))))))
+(define (args [x : i64]) (:cold) : i64 (mix x (mk x) 4 (flipped (+ x 2)) 5))
+(define (again [n : i64]) (:cold) : Pair
+  (let [p : Pair (Pair 1 n)] [i : i64 0]
+    (while (< i n)
+      (set! p (if (> p.x p.y) (mk i) (flip p)))
+      (set! i (+ i 1)))
+    p))
+(define (main) : i64
+  (let [r : i64 (+ (words 5) (+ (second 6) (+ (across 7) (args 8))))] [p : Pair (nested 9)] [q : Pair (again 6)]
+    (% (+ (* 3 r) (+ p.x (+ (* 5 p.y) (+ (* 7 q.x) q.y)))) 251)))
+"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [mir-out (checked-ops-build-run (& src) lvl true 12)]
+        [txt-out (checked-ops-build-run (& src) lvl false 0)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "two-word call results must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) "221|")
+            "two-word call result program exit code"))))))
+
+(test
   mir-static-image-symbol-address-is-imm32
   ;; `movl $sym` needs the address below 4 GiB: only a symbol the object
   ;; defines, in a closed ELF link. Elsewhere, and for an import, the address
