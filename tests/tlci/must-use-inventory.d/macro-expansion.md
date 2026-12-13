@@ -60,9 +60,9 @@ Exclusions:
   `MacroHygienePattern` and `MacroHygienePatternList` thread the hygiene
   environment through one rewriter and have no error outcome.
 - `MacroSpliceEnvPlan`, `MacroPendingOperands`,
-  `MacroGeneratedCatalogClosure`, `MacroGeneratedModuleCatalogEntry`,
-  `MacroAliasReplay`, `TcMacroLazyExpected` and `MacroSurfacePrefixPlan` are
-  plans, state and catalog values.
+  `MacroGeneratedModuleCatalogEntry`, `MacroAliasReplay`,
+  `TcMacroLazyExpected` and `MacroSurfacePrefixPlan` are plans, state and
+  catalog values.
 - `MacroTlciResolvedCatalog` and `MacroTlciCatalogSelection` (both under
   `embedded-stdlib-tlci`) are catalog route selections with no error payload:
   `Shell`, `MetadataOnly`, `Missing` and `Unavailable` each select the bound
