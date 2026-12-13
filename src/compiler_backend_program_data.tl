@@ -2745,7 +2745,7 @@
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : i64
   (let
     [mask : i64 0]
-    [capacity : i64 (backend_i64_i64_map.capacity (& runtime-index.calls))]
+    [capacity : i64 (backend_i64_i64_map.iter-end (& runtime-index.calls))]
     (for [i (iterator.range 0 capacity)]
       (match (backend_i64_i64_map.entry-at (& runtime-index.calls) i)
         [(EntrySome name _)

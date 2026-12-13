@@ -64170,7 +64170,7 @@
     (let
       [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
       [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
-      [capacity : i64 (lower_i64_i64_map.capacity (& flags))]
+      [capacity : i64 (lower_i64_i64_map.iter-end (& flags))]
       [slot : i64 (lower_i64_i64_map.next-occupied (& flags) 0)]
       [views : LowerSpmdArrayViews (Views state env type-env)]
       [failed : ResultLowerSpmdArrayViews (Ok (Views state env type-env))]

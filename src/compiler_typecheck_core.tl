@@ -34516,15 +34516,7 @@
         (* capacity 3)))))
 
 (define (tc-cache-map-clear! [map : (&mut map tc_i64_i64_map.Map)]) : unit
-  (for [index (iterator.range 0 (array-length map.slots))]
-    (__tl-project-set-field
-      (array-ref map.slots index)
-      state
-      (tc_i64_i64_map.GeneratedHashmapSlotState.Empty)))
-  (set! map.len 0)
-  (set!
-    map.growth-limit
-    (tc_i64_i64_map.growth-limit-for (tc_i64_i64_map.capacity (& map)))))
+  (tc_i64_i64_map.clear-ref! map))
 
 (define (tc-cache-map-grow-in-owner!
   [map : (&mut map tc_i64_i64_map.Map)]
@@ -104160,7 +104152,7 @@
               (and (>= mapped-caller indirect) (= mapped-caller mapped-callee))
               (global_effects.add-call! out mapped-caller mapped-callee))
             (set! head edge.next)))))
-    (for [index (iterator.range 0 (tc_i64_i64_map.capacity (& source.writers)))]
+    (for [index (iterator.range 0 (tc_i64_i64_map.iter-end (& source.writers)))]
       (match (tc_i64_i64_map.entry-at (& source.writers) index)
         [(EntrySome key head)
           (while (!= head 0)
@@ -104451,7 +104443,7 @@
               (and (= mapped-caller indirect) (= mapped-callee indirect))
               (global_effects.add-call! out mapped-caller mapped-callee))
             (set! head edge.next)))))
-    (for [index (iterator.range 0 (tc_i64_i64_map.capacity (& source.writers)))]
+    (for [index (iterator.range 0 (tc_i64_i64_map.iter-end (& source.writers)))]
       (match (tc_i64_i64_map.entry-at (& source.writers) index)
         [(EntrySome global head)
           (while (!= head 0)
@@ -109449,7 +109441,7 @@
           (for [index
             (iterator.range
               0
-              (tc_i64_i64_map.capacity (& collector.temporary-callers)))]
+              (tc_i64_i64_map.iter-end (& collector.temporary-callers)))]
             (match (tc_i64_i64_map.entry-at
               (& collector.temporary-callers)
               index)

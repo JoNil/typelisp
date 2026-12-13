@@ -7,8 +7,6 @@ enum:stdlib.hashmap.generated.i64.i64/EntryOrInsertResult	aliasing	-	-
 enum:stdlib.hashmap.generated.i64.i64/EntryOrInsertResult	resource-state	-	-
 enum:stdlib.hashmap.generated.i64.i64/GeneratedHashmapProbe	resource-state	-	-
 enum:stdlib.hashmap.generated.i64.i64/GeneratedHashmapProbe	untrusted-input	-	-
-enum:stdlib.hashmap.generated.i64.i64/GeneratedHashmapSlotState	lifetime-ownership	-	-
-enum:stdlib.hashmap.generated.i64.i64/GeneratedHashmapSlotState	resource-state	-	-
 enum:stdlib.hashmap.generated.i64.i64/Lookup	resource-state	-	-
 enum:stdlib.hashmap.generated.i64.i64/RemoveResult	resource-state	-	-
 function:stdlib.hashmap.generated.i64.i64/borrowed-value-found	lifetime-ownership	-	-
@@ -87,7 +85,11 @@ function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	resource-state	-
 function:stdlib.hashmap.generated.i64.i64/insert-ref!	aliasing	-	-
 function:stdlib.hashmap.generated.i64.i64/insert-ref!	memory-validity	-	-
 function:stdlib.hashmap.generated.i64.i64/insert-ref!	resource-state	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.len (& map)) 2) (return 12))	-
+function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	aliasing	-	-
+function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	memory-validity	-	-
+function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	resource-state	-	-
 function:stdlib.hashmap.generated.i64.i64/is-empty?	resource-state	-	-
+function:stdlib.hashmap.generated.i64.i64/iter-end	resource-state	-	-
 function:stdlib.hashmap.generated.i64.i64/key-eq?	resource-state	-	-
 function:stdlib.hashmap.generated.i64.i64/len	resource-state	fixture|tests/integration/collection_storage_contract.tl|    (unless (= (counts.len (& map)) 2) (return 12))	-
 function:stdlib.hashmap.generated.i64.i64/lookup-value-or	resource-state	-	-
