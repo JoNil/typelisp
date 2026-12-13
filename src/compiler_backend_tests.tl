@@ -57517,3 +57517,98 @@ entry:
   (test.assert-true
     (compiler-backend-export-symbol-abort-string-ok?)
     "standalone abort-string export-symbol test stays valid"))
+
+(test
+  backend-select-minmax-coalesce-and-xmm-loop-shadow
+  ;; Coalesced float Select emits direct `minss`/`maxss` into the destination
+  ;; register without `%xmm0` scratch bounce while keeping AT&T `minss s, d`
+  ;; (s = on-false, d = on-true) NaN/-0.0 semantics intact, and XMM loop-region
+  ;; shadow programs assemble cleanly for both Linux and Windows targets.
+  (let
+    [prog : ir.CompilerIrProgram
+      (irt.program
+        "function @f32_minmax(a=%0:f32, b=%1:f32, c=%2:f32) -> f32 vars 10 {
+entry:
+  %3 = add %0, %1 : f32
+  %4 = sub %0, %2 : f32
+  %5 = lt %3, %4 : f32
+  %6 = select %5, %3, %4 lanes 0 : f32
+  %7 = lt %6, %2 : f32
+  %8 = select %7, %2, %6 lanes 0 : f32
+  %9 = add %8, %1 : f32
+  return %9
+}
+function @main(a=%0:f32, b=%1:f32, c=%2:f32) -> i64 vars 4 {
+entry:
+  %3 = call @f32_minmax(%0, %1, %2) : f32
+  return 0
+}")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [st-lin : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [st-win : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [_
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        st-lin
+        true)]
+    [_
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        st-win
+        true)]
+    [res-lin
+      (compiler-backend-test-emit-program-with-state
+        st-lin
+        (be_state.CompilerBackendTarget.Linux)
+        (& prog)
+        (& spans)
+        false)]
+    [res-win
+      (compiler-backend-test-emit-program-with-state
+        st-win
+        (be_state.CompilerBackendTarget.Windows)
+        (& prog)
+        (& spans)
+        false)]
+    (match res-lin
+      [(Err d)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (& (deref d))))]
+      [(Ok text)
+        (let
+          [body (compiler-backend-asm-function-body text "_tl_f32_minmax")]
+          (test.assert-true
+            (asm-has? body "minss %xmm")
+            "float min Select lowers to direct register-to-register minss")
+          (test.assert-true
+            (asm-has? body "maxss %xmm")
+            "float max Select lowers to direct register-to-register maxss")
+          (test.assert-true
+            (and
+              (asm-lacks? body "minss %xmm0,")
+              (asm-lacks? body "maxss %xmm0,")
+              (asm-lacks? body "movss %xmm0, %xmm"))
+            "coalesced float minss/maxss avoids %xmm0 scratch bounce")
+          (test.assert-true
+            (match (source_tests.assemble-for-target
+              (& text)
+              (be_state.CompilerBackendTarget.Linux))
+              [(Ok _) true]
+              [(Err _) false])
+            "Linux float minmax asm assembles cleanly"))])
+    (match res-win
+      [(Err d)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (& (deref d))))]
+      [(Ok text)
+        (test.assert-true
+          (match (source_tests.assemble-for-target
+            (& text)
+            (be_state.CompilerBackendTarget.Windows))
+            [(Ok _) true]
+            [(Err _) false])
+          "Windows float minmax asm assembles cleanly")])))

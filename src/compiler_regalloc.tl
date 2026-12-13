@@ -2144,6 +2144,20 @@
               (and (>= var 0) (< var (array-length uses)))
               (set! (array-ref uses var) 1))]
           [_ unit]))]
+    ;; Float scalar Select hard-ties `on-true` (`d` in `minss`/`maxss`). Integer
+    ;; `Select` stays copy-hint-only so spilled loop limits don't spill `cmp` operands.
+    [(Select p)
+      (when
+        (and (= p.lanes 0) (compiler-reg-float-type? (& p.ty)))
+        (when
+          (and (>= p.dst 0) (< p.dst (array-length defs)))
+          (set! (array-ref defs p.dst) 1))
+        (match p.on-true
+          [(Var v)
+            (when
+              (and (>= v 0) (< v (array-length uses)))
+              (set! (array-ref uses v) 1))]
+          [_ unit]))]
     [_ unit]))
 
 (define (compiler-reg-destructive-shape-seq!
@@ -2321,6 +2335,17 @@
               uses
               eligible)]
           [else unit]))]
+    [(Select p)
+      (when
+        (and (= p.lanes 0) (compiler-reg-float-type? (& p.ty)))
+        (compiler-reg-destructive-add-value-tie!
+          (& p.on-true)
+          p.dst
+          moves
+          anchors
+          defs
+          uses
+          eligible))]
     [_ unit]))
 
 (define (compiler-reg-destructive-tie-lhs-first!
@@ -11262,6 +11287,14 @@
         (match payload.c
           [(Var c-var)
             (compiler-reg-copy-hints-add-move! hints parents c-var dst)]
+          [_ unit]))]
+    [(Select p)
+      (when
+        (= p.lanes 0)
+        (match (if (compiler-reg-float-type? (& p.ty))
+          p.on-true
+          p.on-false)
+          [(Var v) (compiler-reg-copy-hints-add-move! hints parents v p.dst)]
           [_ unit]))]
     [_ unit]))
 
@@ -20249,6 +20282,8 @@
 ;; ===========================================================================
 (defstruct CompilerRegLoopOcc
   (occ-per-var? bool)
+  (is-xmm? bool)
+  (full-call-mask i64)
   (cs-n i64)
   (rcount i64)
   (vars i64)
@@ -20286,6 +20321,13 @@
   (b-freq (__tl_dyn-array i64))
   (tmp (__tl_dyn-array i64))
   (edit CompilerRegLoopEdit))
+
+(define (reg-lr-reg-bit [reg : i64]) : i64
+  (shl
+    1
+    (if (>= reg cabi.compiler-reg-id-xmm-base)
+      (- reg cabi.compiler-reg-id-xmm-base)
+      reg)))
 
 (define (reg-lr-edit-ensure! [st : (&mut st CompilerRegLoopOcc)]) : unit
   (when
@@ -20598,56 +20640,102 @@
       (reg-lr-merge-seg l-segs pre-lo pre-end))
     (clone-compiler-reg-interval-seq l-segs)))
 
+(define (reg-lr-gp-fixed-mask
+  [p : (& p CompilerRegPlanPrepared)]
+  [segs : (& segs CompilerRegIntervalSeq)]
+  [inc? : bool]) : i64
+  (bit-or
+    (if (compiler-reg-call-hole-segs-span? segs (& p.div-points) inc?)
+      (bit-or (shl 1 cabi.compiler-reg-id-rax) (shl 1 cabi.compiler-reg-id-rdx))
+      0)
+    (if (compiler-reg-call-hole-segs-span? segs (& p.shift-points) inc?)
+      (shl 1 cabi.compiler-reg-id-rcx)
+      0)))
+
 (define (reg-lr-loop-forbidden-mask
+  [st : (& st CompilerRegLoopOcc)]
   [prepared : (& prepared CompilerRegPlanPrepared)]
   [l-segs : (& l-segs CompilerRegIntervalSeq)]
   [has-call? : bool]) : i64
   (let
-    [mask : i64 0]
-    [fc : i64 (compiler-reg-abi-caller-saved-gp-mask)]
     [span-segs : CompilerRegIntervalSeq
       (reg-lr-build-shadow-segs l-segs false 0 0 0)]
+    [fc : i64 st.full-call-mask]
     (when
-      (compiler-reg-call-hole-segs-span?
-        (& span-segs)
-        (& prepared.div-points)
-        true)
-      (set!
-        mask
-        (bit-or
-          mask
-          (bit-or
-            (shl 1 cabi.compiler-reg-id-rax)
-            (shl 1 cabi.compiler-reg-id-rdx)))))
-    (when
-      (compiler-reg-call-hole-segs-span?
-        (& span-segs)
-        (& prepared.shift-points)
-        true)
-      (set! mask (bit-or mask (shl 1 cabi.compiler-reg-id-rcx))))
-    (when
-      (or
-        has-call?
-        (compiler-reg-call-hole-segs-span?
-          (& span-segs)
-          (& prepared.clobber-points)
-          true))
-      (if prepared.call-clobbers.has-exact?
-        (for [i (iterator.range 0 l-segs.len)]
-          (let
-            [seg : CompilerRegInterval (array-ref l-segs.slots i)]
-            (set!
-              mask
-              (bit-or
+      st.is-xmm?
+      (return
+        (if (or
+          has-call?
+          (compiler-reg-call-hole-segs-span?
+            (& span-segs)
+            (& prepared.xmm-call-points)
+            true))
+          fc
+          0)))
+    (let
+      [mask : i64 (reg-lr-gp-fixed-mask prepared (& span-segs) true)]
+      (when
+        (or
+          has-call?
+          (compiler-reg-call-hole-segs-span?
+            (& span-segs)
+            (& prepared.clobber-points)
+            true))
+        (if prepared.call-clobbers.has-exact?
+          (for [i (iterator.range 0 l-segs.len)]
+            (let
+              [seg : CompilerRegInterval (array-ref l-segs.slots i)]
+              (set!
                 mask
-                (compiler-reg-call-clobbers-mask-in-range
-                  (& prepared.call-clobbers)
-                  (- seg.start 1)
-                  seg.end
-                  false
-                  fc)))))
-        (set! mask (bit-or mask fc))))
-    mask))
+                (bit-or
+                  mask
+                  (compiler-reg-call-clobbers-mask-in-range
+                    (& prepared.call-clobbers)
+                    (- seg.start 1)
+                    seg.end
+                    false
+                    fc)))))
+          (set! mask (bit-or mask fc))))
+      mask)))
+
+(define (reg-lr-var-clobber-mask
+  [st : (& st CompilerRegLoopOcc)]
+  [prepared : (& prepared CompilerRegPlanPrepared)]
+  [interval-index : (& interval-index CompilerRegIntervalIndex)]
+  [v : i64]
+  [p? : bool]) : i64
+  (when (>= v (array-length interval-index.segments)) (return 0))
+  (let
+    [segs (& (array-ref interval-index.segments v))]
+    [fc : i64 st.full-call-mask]
+    (when
+      st.is-xmm?
+      (return
+        (if (or
+          (>= v (array-length st.a-pres))
+          (= (array-ref st.a-pres v) 0)
+          (compiler-reg-call-hole-segs-span?
+            segs
+            (& prepared.xmm-call-points)
+            p?))
+          fc
+          0)))
+    (bit-or
+      (reg-lr-gp-fixed-mask prepared segs p?)
+      (if (compiler-reg-call-hole-segs-span?
+        segs
+        (& prepared.clobber-points)
+        p?)
+        (if prepared.call-clobbers.has-exact?
+          (compiler-reg-var-spanned-clobber-mask
+            (& prepared.call-clobbers)
+            interval-index
+            v
+            p?
+            false
+            fc)
+          fc)
+        0))))
 
 (define (reg-lr-root-forbidden-mask
   [st : (& st CompilerRegLoopOcc)]
@@ -20656,49 +20744,18 @@
   [rr : i64]) : i64
   (let
     [p? : bool (array-ref st.is-param-root rr)]
-    [mask : i64 (array-ref st.pf-mask rr)]
-    [fc : i64 (compiler-reg-abi-caller-saved-gp-mask)]
-    [m : i64 (array-ref st.c-head rr)]
-    (while (>= m 0)
-      (when
-        (< m (array-length interval-index.segments))
-        (let
-          [segs (& (array-ref interval-index.segments m))]
-          (when
-            (compiler-reg-call-hole-segs-span? segs (& prepared.div-points) p?)
-            (set!
-              mask
-              (bit-or
-                mask
-                (bit-or
-                  (shl 1 cabi.compiler-reg-id-rax)
-                  (shl 1 cabi.compiler-reg-id-rdx)))))
-          (when
-            (compiler-reg-call-hole-segs-span?
-              segs
-              (& prepared.shift-points)
-              p?)
-            (set! mask (bit-or mask (shl 1 cabi.compiler-reg-id-rcx))))
-          (when
-            (compiler-reg-call-hole-segs-span?
-              segs
-              (& prepared.clobber-points)
-              p?)
-            (set!
-              mask
-              (bit-or
-                mask
-                (if prepared.call-clobbers.has-exact?
-                  (compiler-reg-var-spanned-clobber-mask
-                    (& prepared.call-clobbers)
-                    interval-index
-                    m
-                    p?
-                    false
-                    fc)
-                  fc))))))
-      (set! m (array-ref st.c-next m)))
-    mask))
+    (when (and st.is-xmm? p?) (return st.full-call-mask))
+    (let
+      [mask : i64 (array-ref st.pf-mask rr)]
+      [m : i64 (array-ref st.c-head rr)]
+      (while (>= m 0)
+        (set!
+          mask
+          (bit-or
+            mask
+            (reg-lr-var-clobber-mask st prepared interval-index m p?)))
+        (set! m (array-ref st.c-next m)))
+      mask)))
 
 (define (reg-lr-class-interferes?
   [st : (& st CompilerRegLoopOcc)]
@@ -21173,6 +21230,7 @@
                             r-sp?
                             (match (& op)
                               [(or (Add) (Sub)) true]
+                              [(or (Mul) (Div)) st.is-xmm?]
                               [_ false])
                             (match lhs
                               [(Var lv2)
@@ -21329,7 +21387,7 @@
       (!=
         (bit-and
           (reg-lr-root-forbidden-mask st prepared interval-index rr)
-          (shl 1 reg))
+          (reg-lr-reg-bit reg))
         0)
       (return false))
     (while (>= m 0)
@@ -21364,47 +21422,12 @@
   [v : i64]) : i64
   (let
     [p? : bool (live.compiler-live-set-contains? (& prepared.param-vars) v)]
-    [rr : i64 (array-ref st.c-root v)]
-    [mask : i64
+    (when (and st.is-xmm? p?) (return st.full-call-mask))
+    (bit-or
       (if p?
-        (array-ref st.pf-mask rr)
-        0)]
-    [fc : i64 (compiler-reg-abi-caller-saved-gp-mask)]
-    (when
-      (< v (array-length interval-index.segments))
-      (let
-        [segs (& (array-ref interval-index.segments v))]
-        (when
-          (compiler-reg-call-hole-segs-span? segs (& prepared.div-points) p?)
-          (set!
-            mask
-            (bit-or
-              mask
-              (bit-or
-                (shl 1 cabi.compiler-reg-id-rax)
-                (shl 1 cabi.compiler-reg-id-rdx)))))
-        (when
-          (compiler-reg-call-hole-segs-span? segs (& prepared.shift-points) p?)
-          (set! mask (bit-or mask (shl 1 cabi.compiler-reg-id-rcx))))
-        (when
-          (compiler-reg-call-hole-segs-span?
-            segs
-            (& prepared.clobber-points)
-            p?)
-          (set!
-            mask
-            (bit-or
-              mask
-              (if prepared.call-clobbers.has-exact?
-                (compiler-reg-var-spanned-clobber-mask
-                  (& prepared.call-clobbers)
-                  interval-index
-                  v
-                  p?
-                  false
-                  fc)
-                fc))))))
-    mask))
+        (array-ref st.pf-mask (array-ref st.c-root v))
+        0)
+      (reg-lr-var-clobber-mask st prepared interval-index v p?))))
 
 ;; Return the block index inside `L` strictly containing `[seg-start, seg-end)`,
 ;; or -1 if the segment spans multiple blocks or lies outside `L`.
@@ -21494,7 +21517,7 @@
       (!=
         (bit-and
           (reg-lr-var-forbidden-mask st prepared interval-index v)
-          (shl 1 reg))
+          (reg-lr-reg-bit reg))
         0)
       (return false))
     (when
@@ -22012,7 +22035,7 @@
     (return -1))
   (let
     [rt-reg : i64 (array-ref st.regs rt-idx)]
-    [rt-bit : i64 (shl 1 rt-reg)]
+    [rt-bit : i64 (reg-lr-reg-bit rt-reg)]
     [rv : i64 (array-ref st.c-root v)]
     [v-ok? : bool true]
     [vm : i64 (array-ref st.c-head rv)]
@@ -22046,7 +22069,7 @@
           (and
             (!= ru-idx rt-idx)
             (= (array-ref occ.live-union-coarse ru-idx) 0)
-            (= (bit-and rv-forb (shl 1 (array-ref st.regs ru-idx))) 0))
+            (= (bit-and rv-forb (reg-lr-reg-bit (array-ref st.regs ru-idx))) 0))
           (let
             [wbase : i64 (* ru-idx wc)]
             [move-count : i64 0]
@@ -22785,7 +22808,9 @@
           [has-call? : bool
             (compiler-reg-loop-split-has-call? seq nest header total)]
           [l-fmask : i64
-            (reg-lr-loop-forbidden-mask prepared (& l-segs) has-call?)]
+            (reg-lr-loop-forbidden-mask st prepared (& l-segs) has-call?)]
+          [_xmm-call-guard : unit
+            (when (and st.is-xmm? (!= l-fmask 0)) (return unit))]
           [pre-weight : i64 (array-ref weights pre)]
           [header-weight : i64 (array-ref weights header)]
           [pre-label : i64 (compiler-reg-loop-park-block-label seq pre)]
@@ -23002,7 +23027,8 @@
                                             (=
                                               (bit-and
                                                 l-fmask
-                                                (shl 1 (array-ref st.regs ridx)))
+                                                (reg-lr-reg-bit
+                                                  (array-ref st.regs ridx)))
                                               0)
                                             (or
                                               (not v-def?)
@@ -23267,6 +23293,7 @@
                                         victim-mask))]
                                   [rehomed-ru : i64
                                     (if (and
+                                      (not st.is-xmm?)
                                       (not s3?)
                                       (not shadow-only?)
                                       (not whole?))
@@ -23329,7 +23356,11 @@
                                           (<=
                                             (+ st.edit.slot-count 2)
                                             max-parked)
-                                          (= (bit-and l-fmask (shl 1 reg)) 0)
+                                          (=
+                                            (bit-and
+                                              l-fmask
+                                              (reg-lr-reg-bit reg))
+                                            0)
                                           (not
                                             (reg-lr-slot-overlaps-loop?
                                               st
@@ -23556,6 +23587,107 @@
                         (unless placed? (set! (array-ref st.chosen v) true)))))
                   (reg-lr-clear-chosen! st resident-count))))))))))
 
+;; Loop-region rescue class: 0 ineligible, 1 GP scalar, 2 scalar float.
+(define (reg-lr-var-class
+  [tsb : i64]
+  [ti : CompilerRegVarTypes]
+  [p : (& p CompilerRegPlanPrepared)]
+  [inelig : (& inelig live.CompilerLiveI64Set)]
+  [thr : i64]
+  [v : i64]) : i64
+  (if (or
+    (>= v thr)
+    (live.compiler-live-set-contains? inelig v)
+    (live.compiler-live-set-contains? (& p.group-vars) v)
+    (live.compiler-live-set-contains? (& p.vector-and-mask-vars) v))
+    0
+    (match (compiler-reg-var-types-lookup ti v)
+      [(Some ty)
+        (cond
+          [(compiler-reg-cold-call-protectable-type?
+              tsb
+              (& (compiler-reg-var-types-representations ti))
+              (& ty))
+            1]
+          [(and
+              (compiler-reg-float-type? (& ty))
+              (not
+                (live.compiler-live-set-contains? (& p.storage-identity-vars) v)))
+            2]
+          [else 0])]
+      [(No) 0])))
+
+;; Prepare per-bank state (`bank` 0 = GP, 1 = caller-saved XMM: xmm2..13 Linux,
+;; xmm2..5 Win64) and populate `reg-in-plan`, `homed`, and `spilled`.
+(define (reg-lr-setup-bank!
+  [st : (&mut st CompilerRegLoopOcc)]
+  [abi : cabi.CompilerRegTargetAbi]
+  [assignments : CompilerRegAssignmentTable]
+  [gp-occ : (& gp-occ CompilerRegGreedyOccupancy)]
+  [interval-index : (& interval-index CompilerRegIntervalIndex)]
+  [vcls : (& vcls (__tl_dyn-array i64))]
+  [bank : i64]) : CompilerRegGreedyOccupancy
+  (let
+    [xocc : CompilerRegGreedyOccupancy
+      (if (= bank 1)
+        (let
+          [xs (compiler-reg-xmm-caller-registers-for-abi-from abi 0 false)]
+          [xc : i64 (compiler-reg-id-seq-count (& xs))]
+          [xr (__tl_make-array i64 xc)]
+          (compiler-reg-greedy-id-seq-to-array xs (&mut xr) 0)
+          (set! st.occ-per-var? true)
+          (set! st.is-xmm? true)
+          (set! st.full-call-mask (compiler-reg-abi-caller-saved-xmm-mask abi))
+          (set! st.cs-n xc)
+          (set! st.rcount xc)
+          (set! st.regs xr)
+          (set! st.reg-in-plan (__tl_make-array bool xc))
+          (set! st.spilled (__tl_make-array bool st.vars))
+          (set! st.homed (__tl_make-array bool st.vars))
+          (compiler-reg-greedy-occupancy-make
+            assignments
+            (clone-compiler-reg-interval-index interval-index)
+            (& st.regs)
+            xc))
+        (compiler-reg-greedy-occupancy-empty))]
+    [cur-occ
+      (if (= bank 0)
+        gp-occ
+        (& xocc))]
+    [tcls : i64 (+ bank 1)]
+    [plen : i64 (array-length st.a-pres)]
+    [ilen : i64 (array-length interval-index.starts)]
+    (for [v (iterator.range 0 st.vars)]
+      (let
+        [c : i64 (array-ref vcls v)]
+        (if (and (< v plen) (!= (array-ref st.a-pres v) 0))
+          (match (& (array-ref st.a-locs v))
+            [(Register r)
+              (let
+                [pi : i64 (compiler-reg-greedy-pool-index cur-occ r)]
+                (when
+                  (>= pi 0)
+                  (set! (array-ref st.reg-in-plan pi) true)
+                  (when (= c tcls) (set! (array-ref st.homed v) true))))]
+            [(RegisterPair r0 r1)
+              (when
+                (= bank 0)
+                (let
+                  [p0 : i64 (compiler-reg-greedy-pool-index cur-occ r0)]
+                  [p1 : i64 (compiler-reg-greedy-pool-index cur-occ r1)]
+                  (when (>= p0 0) (set! (array-ref st.reg-in-plan p0) true))
+                  (when (>= p1 0) (set! (array-ref st.reg-in-plan p1) true))))]
+            [(Spill _) (when (= c tcls) (set! (array-ref st.spilled v) true))]
+            [_ unit])
+          (when
+            (and
+              (= bank 1)
+              (= c 2)
+              (< v ilen)
+              (>= (array-ref interval-index.starts v) 0))
+            (set! (array-ref st.spilled v) true)))))
+    xocc))
+
 (define (compiler-reg-loop-region-pass-occupancy!
   [tsb : i64]
   [abi : cabi.CompilerRegTargetAbi]
@@ -23578,13 +23710,35 @@
           (if (>= temp-start 0)
             temp-start
             vars)]
-        (when
-          (or
-            cold?
-            (< thr 1)
-            (not prepared.spill-raw.has-loop?)
-            (not (compiler-reg-assignment-table-has-spill? assignments)))
-          (return (compiler-reg-loop-edit-empty)))
+        [a-pres : (__tl_dyn-array i64)
+          (compiler-reg-assignment-table-present assignments)]
+        [a-locs : (__tl_dyn-array CompilerRegLocation)
+          (compiler-reg-assignment-table-items assignments)]
+        [banks : i64
+          (if (or cold? (< thr 1) (not prepared.spill-raw.has-loop?))
+            0
+            (let
+              [plen : i64 (array-length a-pres)]
+              [ilen : i64 (array-length interval-index.starts)]
+              [m : i64 0]
+              (for [v (iterator.range 0 thr)]
+                (if (and (< v plen) (!= (array-ref a-pres v) 0))
+                  (match (& (array-ref a-locs v))
+                    [(Spill _)
+                      (set!
+                        m
+                        (bit-or
+                          m
+                          (reg-lr-var-class tsb ti prepared ineligible thr v)))]
+                    [_ unit])
+                  (when
+                    (and
+                      (< v ilen)
+                      (>= (array-ref interval-index.starts v) 0)
+                      (= (reg-lr-var-class tsb ti prepared ineligible thr v) 2))
+                    (set! m (bit-or m 2)))))
+              m))]
+        (when (= banks 0) (return (compiler-reg-loop-edit-empty)))
         (let
           [seq : ir.CompilerIrBlockSeq
             (live.compiler-live-ir-block-list-to-seq blocks)]
@@ -23597,102 +23751,20 @@
               (= (compiler-reg-loop-nest-header-count (& nest)) 0)
               (return (compiler-reg-loop-edit-empty)))
             (let
-              [a-pres : (__tl_dyn-array i64)
-                (compiler-reg-assignment-table-present assignments)]
-              [a-locs : (__tl_dyn-array CompilerRegLocation)
-                (compiler-reg-assignment-table-items assignments)]
-              [plen : i64 (array-length a-pres)]
               [pseq : CompilerRegIdSeq
                 (compiler-reg-greedy-integer-pool-for-abi abi)]
               [rcount : i64 (compiler-reg-id-seq-count (& pseq))]
               [regs : (__tl_dyn-array i64) (__tl_make-array i64 rcount)]
-              [reg-in-plan : (__tl_dyn-array bool)
-                (__tl_make-array bool rcount)]
-              [spilled : (__tl_dyn-array bool) (__tl_make-array bool vars)]
-              [homed : (__tl_dyn-array bool) (__tl_make-array bool vars)]
               [taken : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+              [vcls : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
               [c-root : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
               [c-head : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
               [c-next : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-              [any-spilled? : bool false]
               [reps-val : ir.CompilerIrRepresentationIndex
                 (compiler-reg-var-types-representations ti)]
               (compiler-reg-greedy-id-seq-to-array pseq (&mut regs) 0)
               (compiler-reg-fill-i64-array (&mut c-head) -1)
               (compiler-reg-fill-i64-array (&mut c-next) -1)
-              (for [v (iterator.range 0 vars)]
-                (let
-                  [has? : bool (and (< v plen) (!= (array-ref a-pres v) 0))]
-                  [ne? : bool
-                    (and (< v (array-length no-ev)) (array-ref no-ev v))]
-                  (when ne? (set! (array-ref taken v) true))
-                  (when
-                    has?
-                    (match (& (array-ref a-locs v))
-                      [(Register r)
-                        (let
-                          [pi : i64 (compiler-reg-greedy-pool-index occ r)]
-                          (when
-                            (>= pi 0)
-                            (set! (array-ref reg-in-plan pi) true)
-                            (when
-                              (and
-                                (< v thr)
-                                (not
-                                  (live.compiler-live-set-contains?
-                                    ineligible
-                                    v))
-                                (not
-                                  (live.compiler-live-set-contains?
-                                    (& prepared.group-vars)
-                                    v))
-                                (not
-                                  (live.compiler-live-set-contains?
-                                    (& prepared.vector-and-mask-vars)
-                                    v))
-                                (match (compiler-reg-var-types-lookup ti v)
-                                  [(No) false]
-                                  [(Some ty)
-                                    (compiler-reg-cold-call-protectable-type?
-                                      tsb
-                                      (& reps-val)
-                                      (& ty))]))
-                              (set! (array-ref homed v) true))))]
-                      [(RegisterPair r0 r1)
-                        (let
-                          [p0 : i64 (compiler-reg-greedy-pool-index occ r0)]
-                          [p1 : i64 (compiler-reg-greedy-pool-index occ r1)]
-                          (when
-                            (>= p0 0)
-                            (set! (array-ref reg-in-plan p0) true))
-                          (when
-                            (>= p1 0)
-                            (set! (array-ref reg-in-plan p1) true)))]
-                      [(Spill _)
-                        (when
-                          (and
-                            (< v thr)
-                            (not
-                              (live.compiler-live-set-contains? ineligible v))
-                            (not
-                              (live.compiler-live-set-contains?
-                                (& prepared.group-vars)
-                                v))
-                            (not
-                              (live.compiler-live-set-contains?
-                                (& prepared.vector-and-mask-vars)
-                                v))
-                            (match (compiler-reg-var-types-lookup ti v)
-                              [(No) false]
-                              [(Some ty)
-                                (compiler-reg-cold-call-protectable-type?
-                                  tsb
-                                  (& reps-val)
-                                  (& ty))]))
-                          (set! (array-ref spilled v) true)
-                          (set! any-spilled? true))]
-                      [_ unit]))))
-              (unless any-spilled? (return (compiler-reg-loop-edit-empty)))
               (let
                 [depths : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
                 [order : (__tl_dyn-array i64)
@@ -23739,6 +23811,12 @@
                             p
                             v))
                         v)]
+                    (set!
+                      (array-ref vcls v)
+                      (reg-lr-var-class tsb ti prepared ineligible thr v))
+                    (when
+                      (and (< v (array-length no-ev)) (array-ref no-ev v))
+                      (set! (array-ref taken v) true))
                     (set! (array-ref c-root v) raw-r)
                     (set! (array-ref c-next v) (array-ref c-head raw-r))
                     (set! (array-ref c-head raw-r) v)
@@ -23757,8 +23835,8 @@
                         (let
                           [rid : i64 (array-ref pfs.slots k)]
                           (when
-                            (and (>= rid 0) (< rid 32))
-                            (set! m (bit-or m (shl 1 rid))))))
+                            (and (>= rid 0) (< rid 48))
+                            (set! m (bit-or m (reg-lr-reg-bit rid))))))
                       (set! (array-ref pf-mask r) m))))
                 (compiler-reg-loop-nest-depths! (& nest) (&mut depths))
                 (let
@@ -23773,6 +23851,8 @@
                   [st : CompilerRegLoopOcc
                     (CompilerRegLoopOcc
                       occ-per-var?
+                      false
+                      (compiler-reg-abi-caller-saved-gp-mask)
                       (compiler-reg-greedy-caller-saved-count-for-abi abi)
                       rcount
                       vars
@@ -23782,12 +23862,12 @@
                         (array-ref weights 0)
                         4)
                       regs
-                      reg-in-plan
+                      (__tl_make-array bool rcount)
                       c-root
                       c-head
                       c-next
-                      spilled
-                      homed
+                      (__tl_make-array bool vars)
+                      (__tl_make-array bool vars)
                       taken
                       (__tl_make-array bool vars)
                       (__tl_make-array bool vars)
@@ -23830,41 +23910,42 @@
                     (& weights))
                   (let
                     [gen : i64 (* 2 nest.header-count)]
-                    ;; Pass 1: (a) Free reg + (b) Through-park across all loops first
-                    ;; so inner loops park outer-only vars without outer S3 evictions.
-                    (for [oi (iterator.range 0 order-count)]
-                      (+= gen 1)
-                      (reg-lr-try-loop!
-                        (&mut st)
-                        occ
-                        (& seq)
-                        (& nest)
-                        lv
-                        prepared
-                        interval-index
-                        (& weights)
-                        (& blk-points)
-                        no-ev
-                        (array-ref order oi)
-                        gen
-                        0))
-                    ;; Pass 2: (c) S3 sprawling split only for remaining spills.
-                    (for [oi (iterator.range 0 order-count)]
-                      (+= gen 1)
-                      (reg-lr-try-loop!
-                        (&mut st)
-                        occ
-                        (& seq)
-                        (& nest)
-                        lv
-                        prepared
-                        interval-index
-                        (& weights)
-                        (& blk-points)
-                        no-ev
-                        (array-ref order oi)
-                        gen
-                        1)))
+                    ;; Bank 0: GP; Bank 1: caller-saved XMM in call-free loops
+                    ;; (xmm2..13 Linux, xmm2..5 Win64; xmm0/1 & Win64 xmm6..15 excluded).
+                    (for [bank (iterator.range 0 2)]
+                      (when
+                        (!= (bit-and banks (shl 1 bank)) 0)
+                        (let
+                          [xocc : CompilerRegGreedyOccupancy
+                            (reg-lr-setup-bank!
+                              (&mut st)
+                              abi
+                              assignments
+                              occ
+                              interval-index
+                              (& vcls)
+                              bank)]
+                          (when
+                            (> st.rcount 0)
+                            (for [mode (iterator.range 0 2)]
+                              (for [oi (iterator.range 0 order-count)]
+                                (+= gen 1)
+                                (reg-lr-try-loop!
+                                  (&mut st)
+                                  (if (= bank 0)
+                                    (&mut (deref occ))
+                                    (&mut xocc))
+                                  (& seq)
+                                  (& nest)
+                                  lv
+                                  prepared
+                                  interval-index
+                                  (& weights)
+                                  (& blk-points)
+                                  no-ev
+                                  (array-ref order oi)
+                                  gen
+                                  mode))))))))
                   st.edit))))))]))
 
 (define (compiler-reg-call-region-root
