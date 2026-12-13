@@ -8112,8 +8112,10 @@
           (&
             (csym.compiler-symbols-add-value-alias-key-id
               (& (csym.compiler-symbols-empty))
+              definition-target
               definition-key
               definition-handle))
+          use-target
           use-key
           use-handle)
         ;; The registry binds a declared variant's bare name.
