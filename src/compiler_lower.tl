@@ -69996,41 +69996,51 @@
                     args
                     call-param-types)
                     [(ResultLowerCallArgs.Ok args-state values writebacks)
-                      (match (lower-slot-dest-value args-state slot)
-                        [(LowerExpr.Expr slot-state slot-value _)
-                          (match (lower-state-alloc-var slot-state)
-                            [(LowerAlloc.Alloc allocated call-var)
-                              (let
-                                [sret-values : ir.CompilerIrValueSeq
-                                  (lower-value-seq-prepend-one
-                                    slot-value
-                                    values)]
-                                [call-name : i64
-                                  (lower-resolve-call-name-id-with-display
-                                    allocated
-                                    scope.env
-                                    name-id
-                                    -1
-                                    name)]
-                                [call-state : LowerState
-                                  (lower-state-emit-at-id
-                                    scope.ctx
-                                    allocated
-                                    (ir.CompilerIrInstr.Call
-                                      call-var
-                                      call-name
-                                      (ir.compiler-ir-call-args-from-seq
-                                        sret-values)
-                                      (ast.AstType.U64))
-                                    origin)]
-                                [writeback-state : LowerState
-                                  (lower-apply-arg-writebacks
-                                    scope.ctx
-                                    call-state
-                                    writebacks)]
-                                (LowerSlotStore.Stored
-                                  writeback-state
-                                  (ir.CompilerIrValue.Var call-var)))])])]
+                      (match (lower-internal-call-args
+                        scope.ctx
+                        (lower-state-mode args-state)
+                        args-state
+                        values
+                        call-param-types
+                        origin)
+                        [(ResultLowerArgs.Ok physical-state physical-values)
+                          (match (lower-slot-dest-value physical-state slot)
+                            [(LowerExpr.Expr slot-state slot-value _)
+                              (match (lower-state-alloc-var slot-state)
+                                [(LowerAlloc.Alloc allocated call-var)
+                                  (let
+                                    [sret-values : ir.CompilerIrValueSeq
+                                      (lower-value-seq-prepend-one
+                                        slot-value
+                                        physical-values)]
+                                    [call-name : i64
+                                      (lower-resolve-call-name-id-with-display
+                                        allocated
+                                        scope.env
+                                        name-id
+                                        -1
+                                        name)]
+                                    [call-state : LowerState
+                                      (lower-state-emit-at-id
+                                        scope.ctx
+                                        allocated
+                                        (ir.CompilerIrInstr.Call
+                                          call-var
+                                          call-name
+                                          (ir.compiler-ir-call-args-from-seq
+                                            sret-values)
+                                          (ast.AstType.U64))
+                                        origin)]
+                                    [writeback-state : LowerState
+                                      (lower-apply-arg-writebacks
+                                        scope.ctx
+                                        call-state
+                                        writebacks)]
+                                    (LowerSlotStore.Stored
+                                      writeback-state
+                                      (ir.CompilerIrValue.Var call-var)))])])]
+                        [(ResultLowerArgs.Err message)
+                          (LowerSlotStore.Err message)])]
                     [(ResultLowerCallArgs.Err message)
                       (LowerSlotStore.Err message)])]
                 [(tc_core.ResultTcTypeList.Err message)
