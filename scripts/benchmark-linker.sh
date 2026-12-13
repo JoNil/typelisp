@@ -41,6 +41,7 @@ Options:
                            typelisp-static-elf-v1 always uses a fresh path)
   --perf                   Require separate 6-counter un-multiplexed perf stat
   --no-perf                Skip perf stat counter pass
+  --cache-misses           Measure TypeLisp native-linker cache misses (opt-in)
   --perf-runs N            Runs per perf counter group (default: 3)
   --phase-profile          Collect typelisp-static-elf-v1 --phase-profile TSV
   --build-id-sensitivity   Measure host build-id style sensitivity (none/sha1/fast/sha256)
@@ -51,6 +52,7 @@ Options:
 Environment:
   TYPELISP_BIN             Default TypeLisp compiler (default: target/stage0/typelisp)
   LINKER_BENCH_TIME_BIN    GNU time binary (default: /usr/bin/time, ~/.local/bin/time)
+  LINKER_BENCH_CACHE_RUNS  Compiler cache-miss trials per TypeLisp link (default 3)
 EOF
 }
 
@@ -88,6 +90,8 @@ ALLOW_TMPFS=0
 REMOVE_OUTPUT=1
 PERF_MODE=auto
 PERF_RUNS=3
+CACHE_MISSES=0
+CACHE_RUNS=${LINKER_BENCH_CACHE_RUNS:-3}
 PHASE_PROFILE=0
 BUILD_ID_SENSITIVITY=0
 THREADS=
@@ -147,6 +151,10 @@ while [ "$#" -gt 0 ]; do
             PERF_RUNS=$2
             shift 2
             ;;
+        --cache-misses)
+            CACHE_MISSES=1
+            shift
+            ;;
         --phase-profile)
             PHASE_PROFILE=1
             shift
@@ -204,6 +212,7 @@ validate_pos_int() {
 validate_nonneg_int --warmup "$WARMUP"
 validate_pos_int --runs "$RUNS"
 validate_pos_int --perf-runs "$PERF_RUNS"
+validate_pos_int --cache-misses-runs "$CACHE_RUNS"
 if [ -n "$THREADS" ]; then
     validate_pos_int --threads "$THREADS"
 fi
@@ -838,6 +847,11 @@ benchmark_workload_variant() {
             measure_linker_perf "$_bwv_workload" "$_bwv_variant" "$_bwv_l" "$_bwv_rsp" "$_bwv_kind" "$_bwv_exp_out" "$_bwv_exp_exit"
         done
     fi
+    if [ "$CACHE_MISSES" -eq 1 ]; then
+        for _bwv_l in $_bwv_supported; do
+            measure_linker_cache "$_bwv_workload" "$_bwv_variant" "$_bwv_l" "$_bwv_rsp" "$_bwv_kind" "$_bwv_exp_out" "$_bwv_exp_exit"
+        done
+    fi
 
     # Optional --phase-profile pass for typelisp-static-elf-v1 (separate from timed runs)
     if [ "$PHASE_PROFILE" -eq 1 ]; then
@@ -851,6 +865,38 @@ benchmark_workload_variant() {
     # Optional --build-id-sensitivity pass
     if [ "$BUILD_ID_SENSITIVITY" -eq 1 ]; then
         measure_build_id_sensitivity "$_bwv_workload" "$_bwv_variant" "$_bwv_supported" "$_bwv_rsp" "$_bwv_kind" "$_bwv_exp_out" "$_bwv_exp_exit"
+    fi
+}
+
+measure_linker_cache() {
+    _mlc_workload=$1
+    _mlc_variant=$2
+    _mlc_linker=$3
+    _mlc_rsp=$4
+    _mlc_kind=$5
+    _mlc_exp_out=$6
+    _mlc_exp_exit=$7
+    [ "$CACHE_MISSES" -eq 1 ] || return 0
+    [ "$_mlc_linker" = typelisp-static-elf-v1 ] || return 0
+    _mlc_safe=$(bench_safe_name "${_mlc_workload}_${_mlc_variant}_${_mlc_linker}")
+    _mlc_out="$BIN_OUT_DIR/${_mlc_safe}.cache.bin"
+    rm -f "$_mlc_out"
+    set -- "$DRIVER_BIN" -static -e _tl_start --gc-sections -z start-stop-gc
+    if [ "$_mlc_variant" = strip-debug ]; then
+        set -- "$@" -S
+    fi
+    set -- "$@" "@$_mlc_rsp" -o "$_mlc_out"
+    BENCH_COMPILER_CACHE_CLEAN_PATH=$_mlc_out
+    _mlc_status=0
+    bench_compiler_cache_measure "$_mlc_workload" "$_mlc_variant" link native \
+        "$CACHE_RUNS" "$@" || _mlc_status=$?
+    BENCH_COMPILER_CACHE_CLEAN_PATH=
+    [ "$_mlc_status" -eq 0 ] ||
+        fail "compiler cache-miss link failed for $_mlc_workload/$_mlc_variant/$_mlc_linker"
+    if [ "${BENCH_COMPILER_CACHE_AVAILABLE:-0}" -eq 1 ]; then
+        verify_binary_parity "$_mlc_out" "$_mlc_kind" "$_mlc_exp_out" "$_mlc_exp_exit" \
+            "$LOG_DIR/${_mlc_safe}.cache.parity" ||
+            fail "cache-miss link parity failed for $_mlc_workload/$_mlc_variant/$_mlc_linker"
     fi
 }
 
@@ -1226,6 +1272,7 @@ init_perf_if_requested() {
 }
 
 run_self_test() {
+    CACHE_MISSES=0
     resolve_compiler
     resolve_time_bin
     detect_host_linkers
@@ -1351,6 +1398,32 @@ BADSH
         "$SUMMARY_TSV" || fail "missing typelisp-static-elf-v1 row in summary.tsv"
     [ -s "$SUMMARY_MD" ] || fail "summary.md was not written"
     [ -s "$BUILD_ID_TSV" ] || fail "build-id-sensitivity.tsv was not written"
+
+    # Exercise measure_linker_cache multi-run with split groups + LLC against real driver.tl (O_EXCL).
+    _st_fake_perf="$_st_dir/perf-fixtures/cycle-self-test/compiler-cache-self-test/fake-compiler-perf-3-llc"
+    [ -x "$_st_fake_perf" ] || fail "missing fake perf fixture from bench_cycles_self_test: $_st_fake_perf"
+    BENCH_COMPILER_CACHE_PERF_OVERRIDE="$_st_fake_perf"
+    BENCH_COMPILER_CACHE_TIME_BIN="$TIME_BIN"
+    bench_compiler_cache_init "$OUT_DIR" "$DRIVER_BIN" ||
+        fail "bench_compiler_cache_init failed in linker self-test"
+    CACHE_MISSES=1
+    CACHE_RUNS=2
+    measure_linker_cache synth_smoke default typelisp-static-elf-v1 \
+        "$STAGE_DIR/synth_smoke/inputs.rsp" synth \
+        "$STAGE_DIR/synth_smoke/expected.stdout" "$STAGE_DIR/synth_smoke/expected.exit"
+    unset BENCH_COMPILER_CACHE_PERF_OVERRIDE
+    [ -z "${BENCH_COMPILER_CACHE_CLEAN_PATH:-}" ] ||
+        fail "BENCH_COMPILER_CACHE_CLEAN_PATH was not cleared after measure_linker_cache"
+    awk -F '\t' '
+        NR > 1 && $1 == "synth_smoke" && $5 == NR - 1 && $6 == "ok" && $7 == 100 && $13 == 40 && $14 == 8 { ok++ }
+        END { exit (NR == 3 && ok == 2) ? 0 : 1 }
+    ' "$OUT_DIR/compiler-cache-runs.tsv" ||
+        fail "measure_linker_cache multi-run O_EXCL rows mismatch"
+    awk -F '\t' '
+        NR > 1 && $1 == "synth_smoke" && $5 == 2 && $6 == 100 && $35 == "ok" { ok = 1 }
+        END { exit ok ? 0 : 1 }
+    ' "$OUT_DIR/compiler-cache-summary.tsv" ||
+        fail "measure_linker_cache multi-run O_EXCL summary mismatch"
     echo "[benchmark-linker] self-test passed (linkers: $ACTIVE_LINKERS)"
 }
 
@@ -1400,6 +1473,9 @@ if [ "$BUILD_ID_SENSITIVITY" -eq 1 ]; then
 fi
 
 build_bench_tools "$TOOL_DIR"
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    bench_compiler_cache_init "$OUT_DIR" "$DRIVER_BIN"
+fi
 init_perf_if_requested
 write_metadata
 
@@ -1421,4 +1497,9 @@ done
 
 build_summary_tsv_and_md
 echo "[benchmark-linker] complete: $SUMMARY_MD"
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    echo "[benchmark-linker] compiler cache metadata: $OUT_DIR/compiler-cache-metadata.tsv"
+    echo "[benchmark-linker] compiler cache runs: $OUT_DIR/compiler-cache-runs.tsv"
+    echo "[benchmark-linker] compiler cache summary: $OUT_DIR/compiler-cache-summary.tsv"
+fi
 cat "$SUMMARY_TSV"
