@@ -5123,19 +5123,52 @@
                   offset)
                 ty
                 reg)]
-            ;; Rematerialise the value into `reg` (constants/addresses are i64-class,
-            ;; so the immediate/leaq materialisation is width-correct for any use).
+            ;; A recompute yields the home's whole word, but a folded narrowing
+            ;; cast reads that home at its own narrower `ty`: narrow a literal
+            ;; here and extend any other value in `reg`. The cell is not loaded
+            ;; at `ty`, because an extern global in a shared object only has a
+            ;; word-load form.
             [(RematLoad name)
-              (be_operand.compiler-backend-remat-load-asm
-                backend-state
-                name
-                reg)]
+              (str_cat.str-cat
+                (be_operand.compiler-backend-remat-load-asm
+                  backend-state
+                  name
+                  reg)
+                (compiler-backend-emit-load-register-to-reg
+                  type-segment-bases
+                  (string.copy reg)
+                  ty
+                  reg))]
             [(Remat value)
-              (be_operand.compiler-backend-load-value-asm
-                (compiler_regalloc.compiler-reg-assignment-table-empty)
-                value
-                reg
-                backend-state)])]
+              (match (be_operand.compiler-backend-value-as-i64 (& value))
+                [(Some n)
+                  (compiler-backend-emit-load-i64-immediate
+                    (if (be_facts.compiler-backend-type-signed?
+                      type-segment-bases
+                      ty)
+                      (compiler-backend-normalized-signed-immediate
+                        type-segment-bases
+                        n
+                        ty)
+                      (cast
+                        (compiler-backend-normalized-unsigned-immediate
+                          type-segment-bases
+                          n
+                          ty)
+                        : i64))
+                    reg)]
+                [(None)
+                  (str_cat.str-cat
+                    (be_operand.compiler-backend-load-value-asm
+                      (compiler_regalloc.compiler-reg-assignment-table-empty)
+                      value
+                      reg
+                      backend-state)
+                    (compiler-backend-emit-load-register-to-reg
+                      type-segment-bases
+                      (string.copy reg)
+                      ty
+                      reg))])])]
         [(No)
           (compiler-backend-emit-load-memory-to-reg
             type-segment-bases

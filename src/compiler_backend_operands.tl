@@ -3851,7 +3851,7 @@
 (define (compiler-backend-remat-load-asm
   [state : be_state.CompilerBackendState]
   [name : i64]
-  [reg : String]) : String
+  [reg : (& str)]) : String
   (str_cat.str-cat
     "    movq "
     (compiler-backend-remat-load-operand state name)

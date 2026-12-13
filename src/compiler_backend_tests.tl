@@ -30351,6 +30351,44 @@ entry:
         [(Err _) false])]
     [(Err _) false]))
 
+;; A re-read home holds its whole word, so a narrower read must cut it down.
+(define (compiler-backend-remat-narrow-load-asm
+  [home : regalloc.CompilerRegLocation]
+  [ty : ast.AstType]) : String
+  (be_scalar.compiler-backend-emit-load-typed-var-to-reg
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (regalloc.compiler-reg-assignments-prepend
+      (& (regalloc.CompilerRegAssignment 0 home))
+      (regalloc.compiler-reg-assignment-table-empty))
+    0
+    (& ty)
+    "%r8"
+    (be_state.compiler-backend-state-new
+      (ci.intern-compat-state-capture-active))))
+
+(define (compiler-backend-remat-narrow-load-ok?) : bool
+  (let
+    [name : i64 (ci.intern "tls_current_arena")]
+    (and
+      (string.eq
+        (compiler-backend-remat-narrow-load-asm (Remat (Global name)) (I64))
+        "    movq _tl_tls_current_arena(%rip), %r8\n")
+      (string.eq
+        (compiler-backend-remat-narrow-load-asm (Remat (Global name)) (I16))
+        "    movq _tl_tls_current_arena(%rip), %r8\n    movswq %r8w, %r8\n")
+      (string.eq
+        (compiler-backend-remat-narrow-load-asm (RematLoad name) (U32))
+        "    movq _tl_tls_current_arena(%rip), %r8\n    movl %r8d, %r8d\n")
+      (string.eq
+        (compiler-backend-remat-narrow-load-asm (Remat (GlobalAddr name)) (U8))
+        "    leaq _tl_tls_current_arena(%rip), %r8\n    movzbl %r8b, %r8d\n")
+      (string.eq
+        (compiler-backend-remat-narrow-load-asm (Remat (I64 65535)) (I16))
+        "    movq $-1, %r8\n")
+      (string.eq
+        (compiler-backend-remat-narrow-load-asm (Remat (I64 -1)) (U8))
+        "    movl $255, %r8d\n"))))
+
 (define (compiler-backend-spill-int-to-float-cast-asm [to-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-cast
     (ast.ast-node-pool-reader-type-segment-bases)
@@ -44996,6 +45034,7 @@ entry:
         (compiler-backend-spill-float-precision-cast-home-ok?)
         (compiler-backend-direct-int-to-float-cast-home-ok?)
         (compiler-backend-narrow-int-to-float-cast-home-ok?)
+        (compiler-backend-remat-narrow-load-ok?)
         (compiler-backend-spill-int-to-float-cast-home-ok?)
         (compiler-backend-spill-u64-to-float-cast-home-ok?)
         (compiler-backend-direct-float-to-int-cast-home-ok?)

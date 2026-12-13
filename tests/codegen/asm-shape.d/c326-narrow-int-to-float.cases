@@ -65,6 +65,44 @@ ret_u32:
 .section .note.GNU-stack,"",@progbits
 end-file
 
+# Under register pressure an extern word is re-read at its use. The narrowing cast
+# folded into that use still takes only the low bits, also when a shared object
+# reaches the word through the GOT.
+file reread_extern.tl
+(extern wide-word (:symbol "wide_word") : i64)
+(extern (same [x : i64]) : i64 (:symbol "same_word"))
+
+(define (reread [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [k : i64])
+  (:cold) : f64
+  (let
+    [word : i64 wide-word]
+    [r : i64 (same a)]
+    [rest : i64
+      (+
+        r
+        (bit-xor
+          (* k a)
+          (bit-xor
+            (* a b)
+            (bit-xor (* b c) (bit-xor (* c d) (bit-xor (* d e) (* e k)))))))]
+    (+ (cast (cast word : i16) : f64) (cast rest : f64))))
+
+(define (main) : i64 (if (= (reread 0 0 0 0 0 0) -12817.0) 42 1))
+end-file
+
+file reread_extern_word.s
+.data
+.globl wide_word
+wide_word:
+    .quad 1311768467294899695
+.text
+.globl same_word
+same_word:
+    movq %rdi, %rax
+    ret
+.section .note.GNU-stack,"",@progbits
+end-file
+
 case narrow-int-to-float-c-return
 source {{work}}/narrow_ret.tl
 target linux-x86_64 windows-x86_64
@@ -136,6 +174,28 @@ exec "{{compiler}}" build "{{work}}/narrow_ret.tl" --target linux-x86_64 --opt-l
 stderr empty
 exec "{{dir}}/main"
 exit 42
+
+case narrow-int-to-float-reread-extern-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run assemble "{{work}}/reread_extern_word.s" -o "{{dir}}/word.o"
+exec "{{compiler}}" build "{{work}}/reread_extern.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/word.o" -o "{{dir}}/main"
+stderr empty
+exec "{{dir}}/main"
+exit 42
+
+case narrow-int-to-float-reread-extern-shared-object
+hosts linux
+do none
+target -
+opt 2 s
+exec env TYPELISP_BACKEND_CODE_MODEL=shared-object "{{compiler}}" compile "{{work}}/reread_extern.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dso.s"
+stderr empty
+exec grep -A 3 'wide_word@GOTPCREL(%rip), %r8$' "{{dir}}/dso.s"
+stdout contains movq (%r8), %r8
+stdout contains movswq %r8w, %r8
 
 case narrow-int-to-float-wrap-run
 source tests/integration/narrow_int_to_float_casts.tl

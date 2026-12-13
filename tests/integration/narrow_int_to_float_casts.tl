@@ -77,6 +77,128 @@
     [float : f64 (cast narrow : f64)]
     (+ (* (cast narrow : i64) 1000) (cast float : i64))))
 
+;; Eight values stay live across a call, so the allocator re-reads the global at
+;; its use instead of keeping it. The narrowing cast folds into the next one,
+;; which must still take only the low bits of the re-read word.
+(define wide : i64
+  1311768467294899695)
+
+(define (same [x : i64])
+  (:cold) : i64
+  x)
+
+(define (reread-i16-f64
+  [f : (-> i64 i64)]
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [k : i64]
+  [g : i64]
+  [h : i64])
+  (:cold) : f64
+  (let
+    [word : i64 wide]
+    [r : i64 (f a)]
+    [rest : i64
+      (+
+        r
+        (bit-xor
+          (bit-xor
+            (bit-xor
+              (bit-xor
+                (bit-xor (bit-xor (bit-xor (* h a) (* a b)) (* b c)) (* c d))
+                (* d e))
+              (* e k))
+            (* k g))
+          (* g h)))]
+    (+ (cast (cast word : i16) : f64) (cast rest : f64))))
+
+(define (reread-u32-f32
+  [f : (-> i64 i64)]
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [k : i64]
+  [g : i64]
+  [h : i64])
+  (:cold) : f32
+  (let
+    [word : i64 wide]
+    [r : i64 (f a)]
+    [rest : i64
+      (+
+        r
+        (bit-xor
+          (bit-xor
+            (bit-xor
+              (bit-xor
+                (bit-xor (bit-xor (bit-xor (* h a) (* a b)) (* b c)) (* c d))
+                (* d e))
+              (* e k))
+            (* k g))
+          (* g h)))]
+    (+ (cast (cast word : u32) : f32) (cast rest : f32))))
+
+(define (reread-i32-i64
+  [f : (-> i64 i64)]
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [k : i64]
+  [g : i64]
+  [h : i64])
+  (:cold) : i64
+  (let
+    [word : i64 wide]
+    [r : i64 (f a)]
+    [rest : i64
+      (+
+        r
+        (bit-xor
+          (bit-xor
+            (bit-xor
+              (bit-xor
+                (bit-xor (bit-xor (bit-xor (* h a) (* a b)) (* b c)) (* c d))
+                (* d e))
+              (* e k))
+            (* k g))
+          (* g h)))]
+    (+ (cast (cast word : i32) : i64) rest)))
+
+(define (reread-u8-i64
+  [f : (-> i64 i64)]
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [k : i64]
+  [g : i64]
+  [h : i64])
+  (:cold) : i64
+  (let
+    [word : i64 wide]
+    [r : i64 (f a)]
+    [rest : i64
+      (+
+        r
+        (bit-xor
+          (bit-xor
+            (bit-xor
+              (bit-xor
+                (bit-xor (bit-xor (bit-xor (* h a) (* a b)) (* b c)) (* c d))
+                (* d e))
+              (* e k))
+            (* k g))
+          (* g h)))]
+    (+ (cast (cast word : u8) : i64) rest)))
+
 (define (main) : i64
   (cond
     [(!= (add-i8 100 100) -56.0) 1]
@@ -97,4 +219,8 @@
     [(!= (cut-u32-f64 -1) 4294967295.0) 16]
     [(!= (cut-u32-f32 -2147483648) 2147483648.0) 17]
     [(!= (live-u8 -1) 255255) 18]
+    [(!= (reread-i16-f64 same 0 0 0 0 0 0 0 0) -12817.0) 19]
+    [(!= (reread-u32-f32 same 0 0 0 0 0 0 0 0) 2427178496.0) 20]
+    [(!= (reread-i32-i64 same 0 0 0 0 0 0 0 0) -1867788817) 21]
+    [(!= (reread-u8-i64 same 0 0 0 0 0 0 0 0) 239) 22]
     [else 42]))
