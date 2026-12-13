@@ -3913,6 +3913,15 @@
       (unsafe
         (__tl_array-data out))]
     (use-slot slot dst)))
+(define (array-literal-data-keeps-raw-address-free [r : (& u8)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [addr : u64
+      (unsafe
+        (ptr-read (ptr-cast (__tl_array-data (array r)) : (Ptr u64))))]
+    (if (= addr 0)
+      0
+      (use-slot slot dst))))
 (define (fresh-slot [dst : (MutPtr Slot)]) : unit
   (unsafe
     (ptr-write! dst (Occupied 1 2 3))))
@@ -13308,6 +13317,18 @@
           (lower-test-count
             functions
             "dyn-array-data-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "array-literal-data-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "array-literal-data-keeps-raw-address-free"
             (CopyBytes))
           0)
         (=

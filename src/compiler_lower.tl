@@ -15008,29 +15008,35 @@
     (set! scan.loop? previous-loop?)))
 
 ;; `__tl_array-data` on a dynamic array loads its heap buffer pointer without
-;; taking the address of the local header. On a fixed array it returns the
-;; address of the inline storage itself, so fail closed unless typecheck proved
-;; the operand is a `DynArray`.
-(define (lower-array-data-targets-dyn-array?
+;; taking the address of the local header, and on an anonymous fixed-array
+;; literal (`AstExpr.Array`) it addresses fresh temporary storage rather than
+;; any existing local's home (any pointer derived from it has storage-root -1,
+;; so overlapping `ptr-write!` through it still uses `tl_memcpy`). On any other
+;; fixed-array place it returns the address of inline local storage, so fail
+;; closed unless typecheck proved the operand is a `DynArray`.
+(define (lower-array-data-no-local-address?
   [ctx : (& tc_core.TcContext)]
   [array-id : i64]) : bool
   (let
     [semantic : i64 (lower-context-semantic-id ctx array-id)]
     (if (< semantic 0)
       false
-      (let
-        [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
-        (match (tc_core.tc-checked-expr-type-fact-erased
-          (deref ctx)
-          semantic
-          (& no-expected)
-          false)
-          [(Hit ty)
-            (match (tc_core.tc-type-strip-region
-              (tc_core.tc-resolve-type (deref ctx) ty))
-              [(DynArray _) true]
-              [_ false])]
-          [(Miss) false])))))
+      (match (tc_core.tc-context-expr-get (deref ctx) semantic)
+        [(ast.AstExpr.Array _) true]
+        [_
+          (let
+            [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
+            (match (tc_core.tc-checked-expr-type-fact-erased
+              (deref ctx)
+              semantic
+              (& no-expected)
+              false)
+              [(Hit ty)
+                (match (tc_core.tc-type-strip-region
+                  (tc_core.tc-resolve-type (deref ctx) ty))
+                  [(DynArray _) true]
+                  [_ false])]
+              [(Miss) false]))]))))
 
 (define (lower-exposure-walk-structural!
   [scan : (&mut scan LowerExposureScan)]
@@ -15052,7 +15058,7 @@
         (when
           (and
             scan.loop?
-            (not (lower-array-data-targets-dyn-array? (& ctx) place)))
+            (not (lower-array-data-no-local-address? (& ctx) place)))
           (lower-exposure-place!
             scan
             env
@@ -15106,7 +15112,7 @@
           budget))]
     [(ArrayData place)
       (or
-        (and loop? (not (lower-array-data-targets-dyn-array? (& ctx) place)))
+        (and loop? (not (lower-array-data-no-local-address? (& ctx) place)))
         (lower-exposure-has-address?
           ctx
           (lower-context-expr-get ctx place)
@@ -26260,7 +26266,7 @@
             [(ast.AstExpr.ArrayData place-box)
               (or
                 (and
-                  (not (lower-array-data-targets-dyn-array? (& ctx) place-box))
+                  (not (lower-array-data-no-local-address? (& ctx) place-box))
                   (lower-snapshot-place-roots-at? ctx type-env place-box root))
                 (lower-snapshot-writes-root? ctx type-env place-box root budget))]
             [(ast.AstExpr.Borrow mutable? _ place-box)
@@ -26904,7 +26910,7 @@
           (when (<= scan.write-budget 0) (return false))
           (-= scan.write-budget 1))
         (unless
-          (lower-array-data-targets-dyn-array? (& ctx) target)
+          (lower-array-data-no-local-address? (& ctx) target)
           (set! scan.raw-address true)
           (when (= exposure 1) (set! scan.address-found true))
           (when
@@ -28423,7 +28429,7 @@
                    (ArrayTake place-box _ _) (PtrAddrOf place-box))
                 (lower-call-arg-place-write-code ctx name place-box)]
               [(ArrayData place-box)
-                (if (lower-array-data-targets-dyn-array? (& ctx) place-box)
+                (if (lower-array-data-no-local-address? (& ctx) place-box)
                   0
                   (lower-call-arg-place-write-code ctx name place-box))]
               [(Borrow mutable _ place-box)
@@ -46200,9 +46206,7 @@
                       (set! writes? true)]
                     [(ast.AstExpr.ArrayData place)
                       (unless
-                        (lower-array-data-targets-dyn-array?
-                          (& proof.ctx)
-                          place)
+                        (lower-array-data-no-local-address? (& proof.ctx) place)
                         (when
                           (lower-alias-place-roots-at? proof place)
                           (return -1))

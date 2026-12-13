@@ -63916,7 +63916,7 @@
 
 ;; Record the operand type of `__tl_array-data` when the semantic node is an
 ;; expression kind skipped by `tc-checked-expr-type-fact-kind?` (such as `Var`
-;; or `Ann`), so lowering's `lower-array-data-targets-dyn-array?` can prove a
+;; or `Ann`), so lowering's `lower-array-data-no-local-address?` can prove a
 ;; `DynArray` operand while conflicting observations poison to `-1`.
 (define (tc-checked-expr-type-fact-record-array-data-operand!
   [ctx : TcContext]
