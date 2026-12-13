@@ -8433,16 +8433,7 @@
     [call-symbol : String
       (be_operand.compiler-backend-call-symbol-index name plan program-index)]
     [inline-memory-name : String
-      (if (and
-        (be_state.compiler-backend-state-emission-target-policy
-          program-index.backend-state).windows
-        (be_operand.compiler-backend-index-c-export? program-index name))
-        (be_operand.compiler-backend-index-extern-link-symbol
-          program-index
-          name)
-        (be_calls.compiler-backend-inline-memory-call-target
-          (be_state.compiler-backend-symbol-text-index program-index name)
-          call-symbol))]
+      (be_facts.compiler-backend-inline-memory-helper program-index name)]
     [extern-call-info : i64
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
@@ -8513,8 +8504,7 @@
                     blocks)))]
             [(Err message)
               (be_state.compiler-backend-instr-error-from instr-diag message)])
-          (if (be_facts.compiler-backend-inline-memory-call-name?
-            inline-memory-name)
+          (if (not (string.eq inline-memory-name ""))
             (begin
               (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
                 program-index.backend-state
@@ -24367,20 +24357,9 @@
         [symbol : String
           (be_operand.compiler-backend-function-symbol-index program-index name)]
         [inline-memory-name : String
-          (if (and
-            target-policy.windows
-            (be_operand.compiler-backend-index-c-export? program-index name))
-            (be_operand.compiler-backend-index-extern-link-symbol
-              program-index
-              name)
-            "")]
-        [inline-memory-helper? : bool
-          (if (> (string.string-length inline-memory-name) 0)
-            (be_facts.compiler-backend-inline-memory-call-name?
-              (& inline-memory-name))
-            (be_facts.compiler-backend-inline-memory-call-name? (& symbol)))]
+          (be_facts.compiler-backend-inline-memory-helper program-index name)]
         [c-entry : String
-          (if (and target-policy.windows (not inline-memory-helper?))
+          (if (and target-policy.windows (string.eq inline-memory-name ""))
             (be_scalar.compiler-backend-emit-c-export-entry
               type-segment-bases
               target-policy
@@ -24792,12 +24771,8 @@
             ;; const-hoist pseudo-vars appended above sit past the end of this
             ;; array and fall back to their single-range hulls.
             scavenge-segments)]
-        (if inline-memory-helper?
+        (if (not (string.eq inline-memory-name ""))
           (let
-            [helper-name : String
-              (if (> (string.string-length inline-memory-name) 0)
-                inline-memory-name
-                (string.copy (& symbol)))]
             [line-table : String
               (be_scalar.compiler-backend-debug-cv-line-table
                 target
@@ -24819,7 +24794,7 @@
                 (be_calls.compiler-backend-emit-inline-memory-helper-function
                   target
                   symbol
-                  helper-name)
+                  inline-memory-name)
                 (compiler-backend-debug-function-end-label
                   target
                   program-index
@@ -27144,7 +27119,9 @@
         (not (string.eq (& sym) "tl_alloc"))
         (not (string.eq (& sym) "tl_alloc_global"))
         (not (string.eq (& sym) "tl_zero_bytes"))
-        (not (be_facts.compiler-backend-inline-memory-call-name? (& sym)))))))
+        (string.eq
+          (be_facts.compiler-backend-inline-memory-helper program-index name)
+          "")))))
 
 ;; Compute caller-side callsite arg-marshalling + return + staging scratch
 ;; clobber mask packed as `(gp | (xmm << 16))` for an Internal callee.

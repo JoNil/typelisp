@@ -26144,28 +26144,60 @@ entry:
     Ordinary
     false))
 
+(define (compiler-backend-test-runtime-helper? [prefix : String]) : bool
+  (string.eq
+    (be_operand.compiler-backend-runtime-prelude-string-helper-symbol
+      (str_cat.str-cat prefix "atomic-i64-load-ptr"))
+    "tl_atomic_i64_load_ptr"))
+
+;; The runtime is the module `stdlib.runtime`, however its file is spelled.
+(test
+  backend-runtime-function-name-is-exact-module
+  (test.assert-true
+    (and
+      (compiler-backend-test-runtime-helper? "stdlib.runtime/")
+      (compiler-backend-test-runtime-helper?
+        "stdlib/runtime.tl::stdlib.runtime/")
+      (compiler-backend-test-runtime-helper? "runtime.tl::stdlib.runtime/")
+      (compiler-backend-test-runtime-helper?
+        "C:\\sdk\\stdlib\\runtime.tl::stdlib.runtime/"))
+    "a spelling of stdlib.runtime is not recognized")
+  (test.assert-true
+    (not
+      (or
+        (compiler-backend-test-runtime-helper? "")
+        (compiler-backend-test-runtime-helper? "mystdlib.runtime/")
+        (compiler-backend-test-runtime-helper?
+          "mystdlib/runtime.tl::mystdlib.runtime/")
+        (compiler-backend-test-runtime-helper?
+          "a/stdlib/runtime.tl::a.stdlib.runtime/")
+        (compiler-backend-test-runtime-helper?
+          "C:\\a\\stdlib\\runtime.tl::a.stdlib.runtime/")
+        (compiler-backend-test-runtime-helper? "stdlib/runtime.tl::app/")))
+    "another module is taken for stdlib.runtime"))
+
 (define (compiler-backend-runtime-prelude-validation-plan-ok?) : bool
   (let
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
         (&
           (compiler-backend-runtime-prelude-test-function
-            "stdlib/runtime.tl::substring"))
+            "stdlib/runtime.tl::stdlib.runtime/substring"))
         (&
           (ir.compiler-ir-function-seq-prepend
             (&
               (compiler-backend-runtime-prelude-test-function
-                "stdlib/runtime.tl::str-view"))
+                "stdlib/runtime.tl::stdlib.runtime/str-view"))
             (&
               (ir.compiler-ir-function-seq-prepend
                 (&
                   (compiler-backend-runtime-prelude-test-function
-                    "stdlib/runtime.tl::string-concat"))
+                    "stdlib/runtime.tl::stdlib.runtime/string-concat"))
                 (&
                   (ir.compiler-ir-function-seq-prepend
                     (&
                       (compiler-backend-runtime-prelude-test-function
-                        "stdlib/runtime.tl::int-to-string"))
+                        "stdlib/runtime.tl::stdlib.runtime/int-to-string"))
                     (& (ir.compiler-ir-function-seq-empty)))))))))]
     (match (compiler-backend-runtime-plan-for
       functions
@@ -46479,7 +46511,7 @@ entry:
     (ir.compiler-ir-function-seq-prepend
       (&
         (irt.func
-          "function @stdlib/runtime.tl::str-view() -> i64 vars 0 {
+          "function @stdlib/runtime.tl::stdlib.runtime/str-view() -> i64 vars 0 {
          entry:
            return 7
          }"))
