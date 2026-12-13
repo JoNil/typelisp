@@ -1219,24 +1219,20 @@
         [index : i64 0]
         (while (< index 128)
           (let
-            [from : own.OwnershipPlaceId
-              (core_fixture.ownership-test-place-id
-                (if (= (% index 2) 0)
-                  1
-                  3))]
-            [to : own.OwnershipPlaceId
-              (core_fixture.ownership-test-place-id
-                (if (= (% index 5) 0)
-                  6
-                  5))]
+            [from : i64
+              (if (= (% index 2) 0)
+                1
+                3)]
+            [to : i64
+              (if (= (% index 5) 0)
+                6
+                5)]
             (set!
               (array-ref instructions index)
-              (own.OwnershipInstruction
-                (match (% index 3)
-                  [0 (own.OwnershipOperation.Copy from to)]
-                  [1 (own.OwnershipOperation.Move from to)]
-                  [_ (own.OwnershipOperation.Read from)])
-                (core_fixture.ownership-test-source index))))
+              (match (% index 3)
+                [0 (own.OwnershipInstruction.Copy from to)]
+                [1 (own.OwnershipInstruction.Move from to)]
+                [_ (own.OwnershipInstruction.Read from)])))
           (set! index (+ index 1)))
         (set!
           (array-ref blocks block)
@@ -1267,17 +1263,13 @@
                     (match (&
                       (array-ref
                         (array-ref body.blocks block).instructions
-                        index).operation)
-                      [(or (own.OwnershipOperation.Copy from to)
-                           (own.OwnershipOperation.Move from to))
+                        index))
+                      [(or (own.OwnershipInstruction.Copy from to)
+                           (own.OwnershipInstruction.Move from to))
                         (when
                           (and
-                            (=
-                              source
-                              (own.ownership-place-root (& body) from.index))
-                            (=
-                              target
-                              (own.ownership-place-root (& body) to.index)))
+                            (= source (own.ownership-place-root (& body) from))
+                            (= target (own.ownership-place-root (& body) to)))
                           (unless
                             (and
                               (> read 0)
@@ -1306,11 +1298,7 @@
     (while (< index 1024)
       (set!
         (array-ref instructions index)
-        (own.OwnershipInstruction
-          (own.OwnershipOperation.Copy
-            (core_fixture.ownership-test-place-id (+ index 1))
-            (core_fixture.ownership-test-place-id 3))
-          (core_fixture.ownership-test-source index)))
+        (own.OwnershipInstruction.Copy (+ index 1) 3))
       (set! index (+ index 1)))
     (set! (array-ref counts 0) 1024)
     (set!
@@ -1345,12 +1333,12 @@
             [index : i64 0]
             (while (< index 1024)
               (match (&
-                (array-ref (array-ref body.blocks 0).instructions index).operation)
-                [(own.OwnershipOperation.Copy from to)
+                (array-ref (array-ref body.blocks 0).instructions index))
+                [(own.OwnershipInstruction.Copy from to)
                   (when
                     (and
-                      (= source (own.ownership-place-root (& body) from.index))
-                      (= 3 (own.ownership-place-root (& body) to.index)))
+                      (= source (own.ownership-place-root (& body) from))
+                      (= 3 (own.ownership-place-root (& body) to)))
                     (unless
                       (and
                         (> read 0)

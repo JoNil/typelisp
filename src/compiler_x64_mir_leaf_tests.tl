@@ -4183,6 +4183,30 @@
                 (lower.compiler-lower-state-arenas owner))))])]
     [(Err diag) (io.panic (deref diag).message)]))
 
+;; IR text symbols never carry a builtin id, so `@guard` stands in for the
+;; runtime entry that lowering and devirtualization call by its fixed id.
+(define (bind-runtime-guard-callees! [fns : (& ir.CompilerIrFunctionSeq)]) : unit
+  (match (ir.compiler-ir-function-seq-ref fns 0)
+    [(Function _ _ _ _ (Array blocks) _ _)
+      (for [b (iterator.range 0 blocks.len)]
+        (match (ir.compiler-ir-block-seq-ref (& blocks) b)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (ir.compiler-ir-instr-seq-ref (& instrs) i)
+                [(Call dst name args ty)
+                  (when
+                    (string.eq (ir.compiler-ir-symbol-text name) "guard")
+                    (set!
+                      (array-ref instrs.slots i)
+                      (Call dst cbi.compiler-builtin-id-tl-oob-abort args ty)))]
+                [(TailCall name args ty)
+                  (when
+                    (string.eq (ir.compiler-ir-symbol-text name) "guard")
+                    (set!
+                      (array-ref instrs.slots i)
+                      (TailCall cbi.compiler-builtin-id-tl-oob-abort args ty)))]
+                [_ unit]))]))]))
+
 ;; Small COFF programs admit plain guards in function sections. Located
 ;; ones use MIR above the section limit. Pass the count directly to the
 ;; production policy so both cases need only one fixture function.
@@ -4202,7 +4226,9 @@ entry:
             "%2 = call tl_oob_abort(%0, %1, 3, 4, 5, 6) : u64\n  "
             "")
           (string.copy check)
-          "\n  return %0\n}"))]
+          (if (string.contains check "guard()")
+            "\n}"
+            "\n  return %0\n}")))]
     [spans (ir.compiler-source-spans-empty)]
     [st
       (be_state.compiler-backend-state-new
@@ -4266,6 +4292,7 @@ entry:
                   data?
                   global
                   cold?))]))
+        (bind-runtime-guard-callees! (& fns))
         (let
           [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
           [plan
@@ -4545,6 +4572,51 @@ entry:
                 8
                 40)
               "only the plain external call also needs caller home space")))))))
+
+;; An implicit guard call is often the function's only outgoing call, and no
+;; extern declares its callee. It still owes the provider 32 bytes of home
+;; space, and no call form may continue past it. The unit form is the total
+;; switch's trap block.
+(test
+  mir-win64-runtime-guard-calls
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [forms
+      (array
+        "%2 = call guard() : never"
+        "tailcall guard() : u64"
+        "%2 = call guard() : unit\n  jump entry"
+        "%2 = call guard() : u64\n  return %2")]
+    (for [f (iterator.range 0 (length forms))]
+      (let
+        [u (win64-abort-unit (array-ref forms f) false false)]
+        [depth : i64 0]
+        [i : i64 0]
+        (while (!=
+          (cast (array-ref u.fn-instrs.slots i).op : i64)
+          mir_obj.mir-op-call-sym)
+          (let
+            [ins (array-ref u.fn-instrs.slots i)]
+            (cond
+              [(= (cast ins.op : i64) mir_obj.mir-op-push-r) (+= depth 8)]
+              [(= (mir_obj.mir-instr-written-reg ins) mir_leaf.r-rsp)
+                (+= depth ins.imm)]
+              [else unit]))
+          (+= i 1))
+        (test.assert-i64-eq depth 40 "home space and alignment at the guard")
+        (test.assert-i64-eq
+          (cast (array-ref u.fn-instrs.slots (+ i 1)).op : i64)
+          mir_obj.mir-op-ud2
+          "a returning provider must trap")
+        ;; The unwind reader expects the trap to end the function.
+        (when
+          (< f 2)
+          (let
+            [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+            (test.assert-i64-eq
+              (abort-unwind-depth (& obj.bytes) false "tl_oob_abort")
+              depth
+              "SEH at the guard's return PC")))))))
 
 (define (linux-abort-span-index-unit
   [spans : (& ir.CompilerSourceSpans)]

@@ -17996,17 +17996,17 @@
         (while (and (not once?) (< at (array-length instructions)))
           (let
             [target : i64
-              (match (& (array-ref instructions at).operation)
-                [(ownership.OwnershipOperation.Move source _) source.index]
-                [(ownership.OwnershipOperation.Consume place) place.index]
+              (match (& (array-ref instructions at))
+                [(ownership.OwnershipInstruction.Move source _) source]
+                [(ownership.OwnershipInstruction.Consume place) place]
                 ;; A capture's storage ending at a return is the call's own
                 ;; copy ending, not the body ending the capture (#9297).
-                [(ownership.OwnershipOperation.Invalidate place)
+                [(ownership.OwnershipInstruction.Invalidate place)
                   (if (ownership_normalize.normalize-i64-member?
                     (& output.storage-ends)
                     (+ (* index 4294967296) at))
                     -1
-                    place.index)]
+                    place)]
                 [_ -1])]
             [place : i64 0]
             (when
