@@ -1,0 +1,25 @@
+# No module binds a bare string helper. A foreach outside the entry module
+# still finds its declaration; the prebuilt stdlib route is #11590.
+args --no-prebuilt-stdlib --stdlib-root {{root}}/stdlib
+target -
+opt 0
+
+file texts.tl
+(import stdlib.string)
+(define (run [text : String]) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8])
+      (set! (array-ref out i) (+ i (string-length text) (cast (string-ref text 0) : i64))))
+    (array-ref out 1)))
+end-file
+file implicit_string_helper.tl
+(import texts)
+(define (main) : i64
+  (texts.run "&ab"))
+end-file
+
+case spmd-implicit-string-helper-in-module
+source {{work}}/implicit_string_helper.tl
+mode scalar sse2 avx2 avx512
+do build-run
+exit 42

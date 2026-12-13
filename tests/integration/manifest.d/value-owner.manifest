@@ -1,0 +1,5 @@
+# #11529: a bare name is its own module's declaration, whichever same-named one loads first.
+value_owner_issue|all|0,1,2|tests/integration/value_owner/issue.tl|42|-|-|decoy.tl funs.tl|-
+value_owner_field|all|0,1,2|tests/integration/value_owner/field.tl|42|-|-|decoy.tl funs.tl|-
+value_owner_transitive|all|0,1,2|tests/integration/value_owner/transitive.tl|42|-|-|transit.tl decoy.tl|-
+value_owner_foreach|all|0,1,2|tests/integration/value_owner/foreach.tl|42|-|-|decoy.tl loop.tl sibling.tl|-
