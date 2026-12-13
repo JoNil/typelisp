@@ -93,6 +93,7 @@
   [initial : i64]
   [prefix? : bool]) : (__tl_dyn-array core.OwnershipInstruction)
   (let
+    [body-id : core.OwnershipBodyId (loan-cross-id)]
     [prefix : i64
       (if prefix?
         2
@@ -107,20 +108,40 @@
         (begin
           (set!
             (array-ref out i)
-            (core.OwnershipInstruction
-              (if (!= (bit-and initial (shl 1 i)) 0)
-                (core.OwnershipOperation.Assign (loan-cross-place (+ i 1)))
-                (core.OwnershipOperation.Invalidate (loan-cross-place (+ i 1))))
-              (loan-cross-source (+ i 1))))
+            (if (!= (bit-and initial (shl 1 i)) 0)
+              (core.OwnershipInstruction.Assign (+ i 1))
+              (core.OwnershipInstruction.Invalidate (+ i 1))))
           (+= i 1)))
       (set! i 0)
       (while (< i (array-length trace))
         (begin
           (set!
             (array-ref out (+ prefix i))
-            (core.OwnershipInstruction
-              (loan-cross-event (array-ref trace i))
-              (loan-cross-source (+ i 10))))
+            (core.ownership-instruction-encode
+              (& body-id)
+              (loan-cross-event (array-ref trace i))))
+          (+= i 1)))
+      out)))
+
+(define (loan-cross-sources [trace-len : i64] [prefix? : bool]) : (__tl_dyn-array
+    core.OwnershipSource)
+  (let
+    [prefix : i64
+      (if prefix?
+        2
+        0)]
+    [out : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource (+ prefix trace-len))]
+    [i : i64 0]
+    (begin
+      (while (< i prefix)
+        (begin
+          (set! (array-ref out i) (loan-cross-source (+ i 1)))
+          (+= i 1)))
+      (set! i 0)
+      (while (< i trace-len)
+        (begin
+          (set! (array-ref out (+ prefix i)) (loan-cross-source (+ i 10)))
           (+= i 1)))
       out)))
 
@@ -344,6 +365,7 @@
         (__tl_make-array
           (core.OwnershipBlock
             (loan-cross-instructions trace initial true)
+            (loan-cross-sources (array-length trace) true)
             (loan-cross-return)
             (loan-cross-source 1))))]
     [expected : model.Outcome
@@ -620,41 +642,35 @@
     [_ (io.panic "loan adapter cannot model this place")]))
 
 (define (loan-cross-model-event
-  [operation : (& operation core.OwnershipOperation)]) : model.Event
+  [operation : (& operation core.OwnershipInstruction)]) : model.Event
   (match operation
-    [(core.OwnershipOperation.Read place)
-      (if (>= place.index 4)
-        (model.Event.ReadRef (- place.index 4))
-        (model.Event.Read (loan-cross-model-cell place.index)))]
-    [(core.OwnershipOperation.Assign place)
-      (if (>= place.index 4)
-        (model.Event.StoreRef (- place.index 4))
-        (model.Event.Write (loan-cross-model-cell place.index)))]
-    [(core.OwnershipOperation.Move from to)
-      (model.Event.MoveRef (- from.index 4) (- to.index 4))]
-    [(core.OwnershipOperation.Consume place)
-      (model.Event.Consume (loan-cross-model-cell place.index))]
-    [(core.OwnershipOperation.Invalidate place)
-      (model.Event.Invalidate (loan-cross-model-cell place.index))]
-    [(core.OwnershipOperation.Borrow loan) (model.Event.Borrow loan.index)]
-    [(core.OwnershipOperation.Reborrow loan) (model.Event.Reborrow loan.index)]
-    [(core.OwnershipOperation.UseLoan loan) (model.Event.Keep loan.index)]
-    [(core.OwnershipOperation.MayUseLoan loan holder)
-      (if (>= holder.index 4)
-        (model.Event.KeepVia loan.index (- holder.index 4))
-        (model.Event.MayKeep loan.index))]
-    [(core.OwnershipOperation.EndLoan loan) (model.Event.End loan.index)]
-    [(core.OwnershipOperation.KillLoans _) model.Event.Kill]
-    [(core.OwnershipOperation.AccessThrough loan place access)
-      (match access
-        [(core.OwnershipAccess.Read)
-          (model.Event.ReadThrough
-            loan.index
-            (loan-cross-model-cell place.index))]
-        [(core.OwnershipAccess.Write)
-          (model.Event.WriteThrough
-            loan.index
-            (loan-cross-model-cell place.index))])]
+    [(core.OwnershipInstruction.Read place)
+      (if (>= place 4)
+        (model.Event.ReadRef (- place 4))
+        (model.Event.Read (loan-cross-model-cell place)))]
+    [(core.OwnershipInstruction.Assign place)
+      (if (>= place 4)
+        (model.Event.StoreRef (- place 4))
+        (model.Event.Write (loan-cross-model-cell place)))]
+    [(core.OwnershipInstruction.Move from to)
+      (model.Event.MoveRef (- from 4) (- to 4))]
+    [(core.OwnershipInstruction.Consume place)
+      (model.Event.Consume (loan-cross-model-cell place))]
+    [(core.OwnershipInstruction.Invalidate place)
+      (model.Event.Invalidate (loan-cross-model-cell place))]
+    [(core.OwnershipInstruction.Borrow loan) (model.Event.Borrow loan)]
+    [(core.OwnershipInstruction.Reborrow loan) (model.Event.Reborrow loan)]
+    [(core.OwnershipInstruction.UseLoan loan) (model.Event.Keep loan)]
+    [(core.OwnershipInstruction.MayUseLoan loan holder)
+      (if (>= holder 4)
+        (model.Event.KeepVia loan (- holder 4))
+        (model.Event.MayKeep loan))]
+    [(core.OwnershipInstruction.EndLoan loan) (model.Event.End loan)]
+    [(core.OwnershipInstruction.KillLoans _) model.Event.Kill]
+    [(core.OwnershipInstruction.ReadThrough loan place)
+      (model.Event.ReadThrough loan (loan-cross-model-cell place))]
+    [(core.OwnershipInstruction.WriteThrough loan place)
+      (model.Event.WriteThrough loan (loan-cross-model-cell place))]
     [_ (io.panic "loan adapter fixture contains an unsupported event")]))
 
 (defstruct LoanPathOutcome
@@ -790,11 +806,11 @@
               (unless
                 (and
                   (>= (array-length block.instructions) 2)
-                  (match (array-ref block.instructions 0).operation
-                    [(core.OwnershipOperation.Assign place) (= place.index 1)]
+                  (match (& (array-ref block.instructions 0))
+                    [(core.OwnershipInstruction.Assign place) (= place 1)]
                     [_ false])
-                  (match (array-ref block.instructions 1).operation
-                    [(core.OwnershipOperation.Assign place) (= place.index 2)]
+                  (match (& (array-ref block.instructions 1))
+                    [(core.OwnershipInstruction.Assign place) (= place 2)]
                     [_ false]))
                 (return (LoanPathOutcome false false false -1 -1))))
             (unless
@@ -858,7 +874,7 @@
                     (set!
                       (array-ref trace cursor)
                       (loan-cross-model-event
-                        (& (array-ref block.instructions index).operation)))
+                        (& (array-ref block.instructions index))))
                     (set! (array-ref blocks cursor) id)
                     (set! (array-ref instructions cursor) index)
                     (+= cursor 1)
@@ -892,6 +908,7 @@
   [terminator : core.OwnershipTerminator]) : core.OwnershipBlock
   (core.OwnershipBlock
     (loan-cross-instructions (& events) 3 entry?)
+    (loan-cross-sources (array-length events) entry?)
     terminator
     (loan-cross-source 1)))
 

@@ -4,49 +4,51 @@
 ;; Validate the complete mapping and every remapped reference before mutation.
 (import compiler_ownership_core as core)
 
-(define (has-owner? [operation : (& operation core.OwnershipOperation)]) : bool
+(define (has-owner? [operation : (& operation core.OwnershipInstruction)]) : bool
   ;; Exhaustive so a new operation requires an explicit identity-map decision.
   (match operation
-    [(core.OwnershipOperation.BindFresh _) true]
-    [(core.OwnershipOperation.BeginConstruction _) true]
-    [(core.OwnershipOperation.BindComplete _) true]
-    [(core.OwnershipOperation.BindMove _ _) true]
-    [(core.OwnershipOperation.Leave _) true]
-    [(core.OwnershipOperation.Cleanup _ _) true]
-    [(core.OwnershipOperation.Read _) false]
-    [(core.OwnershipOperation.Initialize _) false]
-    [(core.OwnershipOperation.Assign _) false]
-    [(core.OwnershipOperation.RequireEmpty _) false]
-    [(core.OwnershipOperation.CleanupFailure _) false]
-    [(core.OwnershipOperation.CleanupPlace _ _) false]
-    [(core.OwnershipOperation.Consume _) false]
-    [(core.OwnershipOperation.Copy _ _) false]
-    [(core.OwnershipOperation.Move _ _) false]
-    [(core.OwnershipOperation.Invalidate _) false]
-    [(core.OwnershipOperation.Borrow _) false]
-    [(core.OwnershipOperation.Reborrow _) false]
-    [(core.OwnershipOperation.UseLoan _) false]
-    [(core.OwnershipOperation.MayUseLoan _ _) false]
-    [(core.OwnershipOperation.AccessThrough _ _ _) false]
-    [(core.OwnershipOperation.EndLoan _) false]
-    [(core.OwnershipOperation.KillLoans _) false]
-    [(core.OwnershipOperation.Unsupported _) false]))
+    [(core.OwnershipInstruction.BindFresh _) true]
+    [(core.OwnershipInstruction.BeginConstruction _) true]
+    [(core.OwnershipInstruction.BindComplete _) true]
+    [(core.OwnershipInstruction.BindMove _ _) true]
+    [(core.OwnershipInstruction.Leave _) true]
+    [(core.OwnershipInstruction.Cleanup _ _) true]
+    [(core.OwnershipInstruction.Read _) false]
+    [(core.OwnershipInstruction.Initialize _) false]
+    [(core.OwnershipInstruction.Assign _) false]
+    [(core.OwnershipInstruction.RequireEmpty _) false]
+    [(core.OwnershipInstruction.CleanupFailure _) false]
+    [(core.OwnershipInstruction.CleanupPlace _ _) false]
+    [(core.OwnershipInstruction.Consume _) false]
+    [(core.OwnershipInstruction.Copy _ _) false]
+    [(core.OwnershipInstruction.Move _ _) false]
+    [(core.OwnershipInstruction.Invalidate _) false]
+    [(core.OwnershipInstruction.Borrow _) false]
+    [(core.OwnershipInstruction.Reborrow _) false]
+    [(core.OwnershipInstruction.UseLoan _) false]
+    [(core.OwnershipInstruction.MayUseLoan _ _) false]
+    [(core.OwnershipInstruction.ReadThrough _ _) false]
+    [(core.OwnershipInstruction.WriteThrough _ _) false]
+    [(core.OwnershipInstruction.EndLoan _) false]
+    [(core.OwnershipInstruction.KillLoans _) false]
+    [(core.OwnershipInstruction.Unsupported _) false]))
 
 (define (owner-valid?
   [body : (& body core.OwnershipBody)]
-  [operation : (& operation core.OwnershipOperation)]) : bool
+  [operation : (& operation core.OwnershipInstruction)]) : bool
   (match operation
-    [(core.OwnershipOperation.BindFresh id)
-      (core.ownership-obligation-id? body id)]
-    [(core.OwnershipOperation.BeginConstruction id)
-      (core.ownership-obligation-id? body id)]
-    [(core.OwnershipOperation.BindComplete id)
-      (core.ownership-obligation-id? body id)]
-    [(core.OwnershipOperation.BindMove _ id)
-      (core.ownership-obligation-id? body id)]
-    [(core.OwnershipOperation.Leave id) (core.ownership-obligation-id? body id)]
-    [(core.OwnershipOperation.Cleanup id _)
-      (core.ownership-obligation-id? body id)]
+    [(core.OwnershipInstruction.BindFresh id)
+      (core.ownership-index? id (array-length body.obligations))]
+    [(core.OwnershipInstruction.BeginConstruction id)
+      (core.ownership-index? id (array-length body.obligations))]
+    [(core.OwnershipInstruction.BindComplete id)
+      (core.ownership-index? id (array-length body.obligations))]
+    [(core.OwnershipInstruction.BindMove _ id)
+      (core.ownership-index? id (array-length body.obligations))]
+    [(core.OwnershipInstruction.Leave id)
+      (core.ownership-index? id (array-length body.obligations))]
+    [(core.OwnershipInstruction.Cleanup id _)
+      (core.ownership-index? id (array-length body.obligations))]
     [_ false]))
 
 (define (renamed-id
@@ -57,27 +59,23 @@
     (array-ref mapping id.index)))
 
 (define (renamed-operation
-  [operation : (& operation core.OwnershipOperation)]
-  [mapping : (& mapping (__tl_dyn-array i64))]) : core.OwnershipOperation
+  [operation : (& operation core.OwnershipInstruction)]
+  [mapping : (& mapping (__tl_dyn-array i64))]) : core.OwnershipInstruction
   (match operation
-    [(core.OwnershipOperation.BindFresh id)
-      (core.OwnershipOperation.BindFresh (renamed-id id mapping))]
-    [(core.OwnershipOperation.BeginConstruction id)
-      (core.OwnershipOperation.BeginConstruction (renamed-id id mapping))]
-    [(core.OwnershipOperation.BindComplete id)
-      (core.OwnershipOperation.BindComplete (renamed-id id mapping))]
-    [(core.OwnershipOperation.BindMove place id)
-      (core.OwnershipOperation.BindMove
-        (core.ownership-place-id-copy place)
-        (renamed-id id mapping))]
-    [(core.OwnershipOperation.Leave id)
-      (core.OwnershipOperation.Leave (renamed-id id mapping))]
-    [(core.OwnershipOperation.Cleanup id cleanup)
-      (core.OwnershipOperation.Cleanup
-        (renamed-id id mapping)
-        (core.ownership-cleanup-id-copy cleanup))]
+    [(core.OwnershipInstruction.BindFresh id)
+      (core.OwnershipInstruction.BindFresh (array-ref mapping id))]
+    [(core.OwnershipInstruction.BeginConstruction id)
+      (core.OwnershipInstruction.BeginConstruction (array-ref mapping id))]
+    [(core.OwnershipInstruction.BindComplete id)
+      (core.OwnershipInstruction.BindComplete (array-ref mapping id))]
+    [(core.OwnershipInstruction.BindMove place id)
+      (core.OwnershipInstruction.BindMove place (array-ref mapping id))]
+    [(core.OwnershipInstruction.Leave id)
+      (core.OwnershipInstruction.Leave (array-ref mapping id))]
+    [(core.OwnershipInstruction.Cleanup id cleanup)
+      (core.OwnershipInstruction.Cleanup (array-ref mapping id) cleanup)]
     ;; Called only after has-owner? and owner-valid? succeeded.
-    [_ (core.OwnershipOperation.CleanupFailure 0)]))
+    [_ (core.OwnershipInstruction.CleanupFailure 0)]))
 
 (define (renamed-obligation
   [owner : (& owner core.OwnershipObligation)]
@@ -186,8 +184,8 @@
               (return false))
             (while (< instruction (array-length instructions))
               (let
-                [operation : (& body core.OwnershipOperation)
-                  (& (array-ref instructions instruction).operation)]
+                [operation : (& body core.OwnershipInstruction)
+                  (& (array-ref instructions instruction))]
                 (begin
                   (when
                     (and
@@ -234,19 +232,19 @@
                     (&
                       (array-ref
                         (array-ref body.blocks index).instructions
-                        instruction).operation))
+                        instruction)))
                   (let
-                    [operation : core.OwnershipOperation
+                    [operation : core.OwnershipInstruction
                       (renamed-operation
                         (&
                           (array-ref
                             (array-ref body.blocks index).instructions
-                            instruction).operation)
+                            instruction))
                         mapping)]
                     (set!
                       (array-ref
                         (array-ref body.blocks index).instructions
-                        instruction).operation
+                        instruction)
                       operation)))
                 (+= instruction 1)))
             (+= index 1))))
