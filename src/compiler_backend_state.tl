@@ -3419,8 +3419,10 @@
 ;; making packed float Add/Mul strictly bit-exact commutative even on NaNs.
 (define compiler-backend-function-i64-array-non-nan-floats : i64
   14)
-(define compiler-backend-function-i64-array-count : i64
+(define compiler-backend-function-i64-array-normalized-ext : i64
   15)
+(define compiler-backend-function-i64-array-count : i64
+  16)
 (define compiler-backend-function-live-set-group-vars : i64
   0)
 (define compiler-backend-function-live-set-addressable-group-vars : i64
@@ -4176,7 +4178,8 @@
           compiler-backend-function-i64-array-gep-fold-scale-table
           compiler-backend-function-i64-array-jump-forward
           compiler-backend-function-i64-array-shift-count-bounds
-          compiler-backend-function-i64-array-non-nan-floats)]
+          compiler-backend-function-i64-array-non-nan-floats
+          compiler-backend-function-i64-array-normalized-ext)]
       (for [i (iterator.range 0 (array-length empty-slots))]
         (set!
           (array-ref data.i64-arrays (array-ref empty-slots i))

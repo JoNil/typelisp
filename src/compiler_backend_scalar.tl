@@ -5110,11 +5110,23 @@
             ;; A whole register-group is loaded word-wise by the group
             ;; ABI paths; reaching the generic scalar load means word0's home.
             [(or (Register home) (RegisterPair home _))
-              (compiler-backend-emit-load-register-to-reg
-                type-segment-bases
-                (compiler_abi.compiler-abi-register-spelling home)
-                ty
-                reg)]
+              (let
+                [i64-ty : compiler_ast_types.AstType (I64)]
+                [e
+                  (be_state.compiler-backend-function-state-i64-array
+                    (be_state.compiler-backend-state-function-state
+                      backend-state)
+                    be_state.compiler-backend-function-i64-array-normalized-ext)]
+                (compiler-backend-emit-load-register-to-reg
+                  type-segment-bases
+                  (compiler_abi.compiler-abi-register-spelling home)
+                  (if (match location
+                    [(Register _)
+                      (compiler_regalloc.compiler-reg-ext-ok? (& e) id ty)]
+                    [_ false])
+                    (& i64-ty)
+                    ty)
+                  reg))]
             [(or (Spill offset) (SpillPair offset _))
               (compiler-backend-emit-load-memory-to-reg
                 type-segment-bases
@@ -20723,84 +20735,46 @@
           (let
             [dst-home : String
               (compiler-backend-var-register-home backend-state assignments dst)]
-            [from-size : i64
-              (be_operand.compiler-backend-type-size type-segment-bases from-ty)]
-            [to-size : i64
-              (be_operand.compiler-backend-type-size type-segment-bases to-ty)]
-            (if (if (string.eq dst-home "")
-              false
-              (and
-                (be_operand.compiler-backend-intlike-scalar-type? from-ty)
-                (be_operand.compiler-backend-intlike-scalar-type? to-ty)
-                (< from-size to-size)
-                (< from-size 8)))
-              (match (& src)
-                [(Var src-id)
-                  ;; Widening int/char/bool casts can extend straight
-                  ;; into the destination register home. This preserves the
-                  ;; typed sign/zero-extension load while skipping the
-                  ;; %rax store round-trip.
-                  (Ok
-                    (compiler-backend-emit-load-typed-var-to-reg
+            (if (and
+              (not (string.eq dst-home ""))
+              (=
+                (be_operand.compiler-backend-type-size
+                  type-segment-bases
+                  from-ty)
+                (be_operand.compiler-backend-type-size type-segment-bases to-ty)))
+              (be_operand.compiler-backend-emit-load-value
+                assignments
+                src
+                dst-home
+                backend-state)
+              (let
+                [cast-reg : String
+                  (if (string.eq dst-home "")
+                    (be_operand.compiler-backend-scavenge-reg
+                      dst
+                      (compiler-backend-binop-scavenge-exclude-build)
+                      5
+                      "%r8"
+                      backend-state)
+                    dst-home)]
+                [load
+                  (try
+                    (compiler-backend-emit-load-typed-value-to-reg
                       type-segment-bases
                       assignments
-                      src-id
+                      src
                       from-ty
-                      dst-home
-                      backend-state))]
-                [_
-                  (Ok
-                    (try
-                      (compiler-backend-emit-load-typed-value-to-reg
-                        type-segment-bases
-                        assignments
-                        src
-                        from-ty
-                        dst-home
-                        program-index)))])
-              (if (if (string.eq dst-home "")
-                false
-                (= from-size to-size))
-                ;; A same-width int/char cast only reinterprets
-                ;; signedness; it needs neither extension nor narrowing, so
-                ;; copy the source straight into the destination register
-                ;; home (which holds the full normalized 64-bit value),
-                ;; skipping the %rax round-trip. Width-changing casts keep
-                ;; the typed load+store below so sign/zero extension is
-                ;; applied.
-                (be_operand.compiler-backend-emit-load-value
-                  assignments
-                  src
-                  dst-home
-                  backend-state)
-                (let
-                  [cast-reg : String
-                    (if (string.eq dst-home "")
-                      (be_operand.compiler-backend-scavenge-reg
-                        dst
-                        (compiler-backend-binop-scavenge-exclude-build)
-                        5
-                        "%r8"
-                        backend-state)
-                      dst-home)]
-                  [load
-                    (try
-                      (compiler-backend-emit-load-typed-value-to-reg
-                        type-segment-bases
-                        assignments
-                        src
-                        from-ty
-                        cast-reg
-                        program-index))]
-                  (Ok
-                    (str_cat.str-cat
-                      load
-                      (be_operand.compiler-backend-emit-store-typed-var
-                        assignments
-                        dst
-                        cast-reg
-                        to-ty
-                        backend-state)))))))]))))
+                      cast-reg
+                      program-index))]
+                (Ok
+                  (str_cat.str-cat
+                    load
+                    (be_operand.compiler-backend-emit-store-typed-var
+                      assignments
+                      dst
+                      cast-reg
+                      to-ty
+                      backend-state))))))]))))
 
 (define (compiler-backend-bitcast-width
   [ty : (& ty compiler_ast_types.AstType)]) : i64

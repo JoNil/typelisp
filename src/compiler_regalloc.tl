@@ -1758,15 +1758,127 @@
 ;; same-width casts (i32<->u32 ...) are excluded: their register homes hold the
 ;; sign/zero-NORMALIZED 64-bit value, which differs between the signednesses,
 ;; so those pairs are not same-valued at the 64-bit register level.
-(define (compiler-reg-int-width-64? [ty : (& ast.AstType)]) : bool
+;; Pack bit(0..5), mask(6..11), width(12..14), signed(15); ext stores mask<<1, bit 0 = bad.
+(define (compiler-reg-ext-info [ty : (& ast.AstType)]) : i64
   (match ty
-    [(or (I64) (U64)) true]
-    [_ false]))
+    [(or (U8) (Bool) (Char)) 7617]
+    [(U16) 10626]
+    [(U32) 12548]
+    [(I8) 40456]
+    [(I16) 44048]
+    [(I32) 47136]
+    [(U64) 16384]
+    [(I64) 49152]
+    [_ 0]))
 
-(define (compiler-reg-cast-copy-64?
-  [from-ty : (& ast.AstType)]
-  [to-ty : (& ast.AstType)]) : bool
-  (and (compiler-reg-int-width-64? from-ty) (compiler-reg-int-width-64? to-ty)))
+(define (compiler-reg-int-width-64? [ty : (& ast.AstType)]) : bool
+  (= (bit-and (shr (compiler-reg-ext-info ty) 12) 7) 4))
+
+(define (compiler-reg-ext-widens? [f : (& ast.AstType)] [t : (& ast.AstType)]) : bool
+  (let
+    [fw : i64 (bit-and (shr (compiler-reg-ext-info f) 12) 7)]
+    (and (> fw 0) (< fw (bit-and (shr (compiler-reg-ext-info t) 12) 7)))))
+
+(define (compiler-reg-ext-ok?
+  [e : (& (__tl_dyn-array i64))]
+  [v : i64]
+  [t : (& ast.AstType)]) : bool
+  (let
+    [b : i64 (shl (bit-and (compiler-reg-ext-info t) 63) 1)]
+    (and
+      (> b 0)
+      (>= v 0)
+      (< v (array-length e))
+      (= (bit-and (array-ref e v) (+ b 1)) b))))
+
+(define (compiler-reg-ext-instr
+  [types : CompilerRegVarTypes]
+  [ins : (& ir.CompilerIrInstr)]) : i64
+  (match ins
+    [(Load _ _ t) (bit-and (shr (compiler-reg-ext-info (& t)) 6) 63)]
+    [(Cast _ _ f t)
+      (if (compiler-reg-ext-widens? (& f) (& t))
+        (bit-and (shr (compiler-reg-ext-info (& f)) 6) 63)
+        0)]
+    [(Bitcast _ _ (F32) (or (I32) (U32) (I64) (U64))) 4]
+    [(BinOp _ op l r ty)
+      (when (ir.compiler-ir-binop-compare? (& op)) (return 55))
+      (let
+        [oi : i64
+          (match (& op)
+            [(or (BitAnd) (BitOr) (BitXor))
+              (match (& l)
+                [(Var lv)
+                  (match (compiler-reg-var-types-lookup types lv)
+                    [(Some lt) (compiler-reg-ext-info (& lt))]
+                    [(No) (compiler-reg-ext-info (& ty))])]
+                [(I64 _) 49152]
+                [_ 0])]
+            [_ (compiler-reg-ext-info (& ty))])]
+        [w : i64 (bit-and (shr oi 12) 7)]
+        [k : i64
+          (match (& r)
+            [(I64 v) v]
+            [(or (Bool false) (Unit)) 0]
+            [_ -1])]
+        (when (or (< w 3) (compiler-reg-clobber-binop-div? (& op))) (return 0))
+        (match (& op)
+          [(BitAnd)
+            (cond
+              [(and (>= k 0) (<= k 255)) 55]
+              [(and (>= k 0) (<= k 65535)) 38]
+              [(and (>= k 0) (<= k 2147483647)) 36]
+              [(= w 3) 4]
+              [else 0])]
+          [(or (Add) (Sub)) (cond [(and (= w 3) (!= k 0)) 4] [else 0])]
+          [_
+            (let
+              [shr? : bool (ir.compiler-ir-binop-shr? (& op))]
+              [rem : i64 (- (* 32 (- w 2)) k)]
+              [u-shr? : bool (and shr? (< oi 32768) (> k 0) (> rem 0))]
+              (cond
+                [(and shr? (= oi 49152) (>= k 32) (< k 64)) 32]
+                [(and u-shr? (<= rem 8)) 55]
+                [(and u-shr? (<= rem 16)) 38]
+                [(and u-shr? (<= rem 31)) 36]
+                [(or (= w 3) (and u-shr? (= rem 32))) 4]
+                [else 0]))]))]
+    [_ 0]))
+
+(define (compiler-reg-norm-ext
+  [vars : i64]
+  [params : (& params ir.CompilerIrParamSeq)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [types : CompilerRegVarTypes]) : (__tl_dyn-array i64)
+  (when (<= vars 0) (return (__tl_make-array i64 0)))
+  (let
+    [e : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    (compiler-reg-param-count-defs! params (&mut e))
+    (match blocks
+      [(Array seq)
+        (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block _ is)
+              (for [i (iterator.range 0 is.len)]
+                (let
+                  [ins (ir.compiler-ir-instr-seq-borrow is i)]
+                  [d : i64 (ir.compiler-ir-instr-dst ins)]
+                  [m : i64 (compiler-reg-ext-instr types ins)]
+                  (match ins
+                    [(AddrOf _ s _)
+                      (when (and (>= s 0) (< s vars)) (set! (array-ref e s) 1))]
+                    [_ unit])
+                  (when
+                    (and (>= d 0) (< d vars))
+                    (set!
+                      (array-ref e d)
+                      (cond
+                        [(and (= (array-ref e d) 0) (> m 0)) (shl m 1)]
+                        [else 1])))))]))])
+    e))
+
+(define (compiler-reg-cast-copy-64? [f : (& ast.AstType)] [t : (& ast.AstType)]) : bool
+  (and (compiler-reg-int-width-64? f) (compiler-reg-int-width-64? t)))
 
 ;; Scalar operations whose backend lowering can destructively reuse an operand
 ;; home for the result. Comparisons produce a fresh boolean through cmp/setcc;
@@ -2021,46 +2133,6 @@
   [flags : (& flags (__tl_dyn-array i64))]
   [var : i64]) : bool
   (and (>= var 0) (< var (array-length flags)) (= (array-ref flags var) 1)))
-
-;; Harvest width-64 int casts as coalescable moves (M-C part 1). Kept SEPARATE
-;; from compiler-reg-function-moves so the SIMD/AVX plan path keeps the plain
-;; move list; only the scalar-opt2 plan-from seeds its move list with these
-;; (appended BEHIND the real moves so the real moves keep first-wins copy-hint
-;; priority).
-(define (compiler-reg-cast-move-instr!
-  [instr : (& ir.CompilerIrInstr)]
-  [moves : (&mut moves CompilerRegMoveBuilder)]) : unit
-  (match instr
-    [(Cast dst src from-ty to-ty)
-      (match src
-        [(Var var)
-          (when
-            (compiler-reg-cast-copy-64? (& from-ty) (& to-ty))
-            (compiler-reg-move-list-add! moves var dst false false))]
-        [_ unit])]
-    [_ unit]))
-
-(define (compiler-reg-cast-moves-seq!
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [moves : (&mut moves CompilerRegMoveBuilder)]) : unit
-  (let
-    [index : i64 (- instrs.len 1)]
-    (while (>= index 0)
-      (compiler-reg-cast-move-instr!
-        (ir.compiler-ir-instr-seq-borrow instrs index)
-        moves)
-      (-= index 1))))
-
-(define (compiler-reg-cast-moves-blocks!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [moves : (&mut moves CompilerRegMoveBuilder)]) : unit
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block _ instrs) (compiler-reg-cast-moves-seq! (& instrs) moves)])))]))
 
 ;; Destructive ties are useful for chains, but feeding every scalar binop into
 ;; the general class coalescer makes arithmetic-heavy self-host functions
@@ -2480,19 +2552,41 @@
   [func : (& ir.CompilerIrFunction)]
   [strict-pairs : bool]
   [eligible : (& (__tl_dyn-array i64))]
-  [prefer-rhs : (& (__tl_dyn-array i64))]) : CompilerRegMoveSeq
+  [prefer-rhs : (& (__tl_dyn-array i64))]
+  [types : CompilerRegVarTypes]) : CompilerRegMoveSeq
   (match func
-    [(Function _ _ _ _ blocks _ _)
+    [(Function _ params _ vars blocks _ _)
       (let
-        [builder : CompilerRegMoveBuilder (compiler-reg-move-builder-empty)]
-        (compiler-reg-cast-moves-blocks! (& blocks) (&mut builder))
+        [ext : (__tl_dyn-array i64)
+          (compiler-reg-norm-ext vars params blocks types)]
+        [b : CompilerRegMoveBuilder (compiler-reg-move-builder-empty)]
+        (match blocks
+          [(Array seq)
+            (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+              (match (ir.compiler-ir-block-seq-borrow seq i)
+                [(Block _ is)
+                  (for [k (iterator.range 0 is.len)]
+                    (match (ir.compiler-ir-instr-seq-borrow
+                      is
+                      (- (- is.len 1) k))
+                      [(Cast d (Var v) f t)
+                        (when
+                          (or
+                            (compiler-reg-cast-copy-64? (& f) (& t))
+                            (and
+                              (compiler-reg-alu-prefer-rhs? eligible v)
+                              (compiler-reg-alu-prefer-rhs? eligible d)
+                              (compiler-reg-ext-widens? (& f) (& t))
+                              (compiler-reg-ext-ok? (& ext) v (& f))))
+                          (compiler-reg-move-list-add! (&mut b) v d false false))]
+                      [_ unit]))]))])
         (compiler-reg-function-destructive-tie-moves!
           func
-          (&mut builder)
+          (&mut b)
           eligible
           prefer-rhs)
-        (compiler-reg-block-list-moves! (& blocks) (&mut builder) strict-pairs)
-        (compiler-reg-move-builder-finish builder))]))
+        (compiler-reg-block-list-moves! (& blocks) (&mut b) strict-pairs)
+        (compiler-reg-move-builder-finish b))]))
 
 (define (compiler-reg-move-list-filter-storage-identity
   [moves : (& moves CompilerRegMoveSeq)]
@@ -9462,63 +9556,39 @@
           unit))
       unit)))
 
-(define (compiler-reg-sv-mark-copy!
-  [copy-vars : (&mut copy-vars (__tl_dyn-array i64))]
-  [v : i64]) : unit
-  (when
-    (and (>= v 0) (< v (array-length copy-vars)))
-    (set! (array-ref copy-vars v) 1)))
-
-(define (compiler-reg-sv-multi-add-instr!
-  [instr : (& ir.CompilerIrInstr)]
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
-  [copy-vars : (&mut copy-vars (__tl_dyn-array i64))]) : unit
-  (match instr
-    [(Mov dst src _)
-      (match src
-        [(Var svar)
-          (compiler-reg-sv-mark-copy! copy-vars svar)
-          (compiler-reg-sv-mark-copy! copy-vars dst)
-          (compiler-reg-sv-multi-pair! ctx svar dst)]
-        [_ unit])]
-    [(Cast dst src from-ty to-ty)
-      (match src
-        [(Var svar)
-          (if (compiler-reg-cast-copy-64? (& from-ty) (& to-ty))
-            (begin
-              (compiler-reg-sv-mark-copy! copy-vars svar)
-              (compiler-reg-sv-mark-copy! copy-vars dst)
-              (compiler-reg-sv-multi-pair! ctx svar dst))
-            unit)]
-        [_ unit])]
-    [_ unit]))
-
-(define (compiler-reg-sv-multi-seq!
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
-  [copy-vars : (&mut copy-vars (__tl_dyn-array i64))]) : unit
-  (let
-    [slots (& instrs.slots)]
-    [count : i64 instrs.len]
-    (for [index (iterator.range 0 count)]
-      (compiler-reg-sv-multi-add-instr!
-        (& (array-ref slots index))
-        ctx
-        copy-vars))
-    unit))
-
 (define (compiler-reg-sv-multi-blocks!
   [blocks : (& ir.CompilerIrBlockList)]
   [ctx : (& CompilerRegSvMultiCtx)]
-  [copy-vars : (&mut copy-vars (__tl_dyn-array i64))]) : unit
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        (for [i (iterator.range 0 count)]
+  [ext : (& (__tl_dyn-array i64))]
+  [cv : (&mut cv (__tl_dyn-array i64))]) : unit
+  (let
+    [n : i64 (array-length (& cv))]
+    (match blocks
+      [(Array seq)
+        (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
           (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block _ instrs)
-              (compiler-reg-sv-multi-seq! (& instrs) ctx copy-vars)])))]))
+            [(Block _ is)
+              (for [j (iterator.range 0 is.len)]
+                (let
+                  [ins (ir.compiler-ir-instr-seq-borrow is j)]
+                  [d : i64 (ir.compiler-ir-instr-dst ins)]
+                  [s : i64
+                    (match ins
+                      [(Mov _ (Var v) _) v]
+                      [(Cast _ (Var v) f t)
+                        (if (or
+                          (compiler-reg-cast-copy-64? (& f) (& t))
+                          (and
+                            (compiler-reg-ext-widens? (& f) (& t))
+                            (compiler-reg-ext-ok? ext v (& f))))
+                          v
+                          -1)]
+                      [_ -1])]
+                  (when
+                    (>= s 0)
+                    (when (< s n) (set! (array-ref cv s) 1))
+                    (when (and (>= d 0) (< d n)) (set! (array-ref cv d) 1))
+                    (compiler-reg-sv-multi-pair! ctx s d))))]))])))
 
 (defstruct CompilerRegSvParentsResult
   (parents (__tl_dyn-array i64))
@@ -9598,6 +9668,8 @@
                 0
                 cursor
                 (&mut def-pts))]
+            [ext : (__tl_dyn-array i64)
+              (compiler-reg-norm-ext vars params blocks type-info)]
             [ctx : CompilerRegSvMultiCtx
               (CompilerRegSvMultiCtx
                 parents
@@ -9612,7 +9684,11 @@
                 interval-index.ends
                 interval-index.segments
                 int-ok)]
-            (compiler-reg-sv-multi-blocks! blocks (& ctx) (&mut copy-vars))
+            (compiler-reg-sv-multi-blocks!
+              blocks
+              (& ctx)
+              (& ext)
+              (&mut copy-vars))
             (CompilerRegSvParentsResult ctx.parents copy-vars))))]))
 
 (define (compiler-reg-same-value-class?
@@ -32898,6 +32974,7 @@
 
 (define (compiler-reg-plan-build-moves
   [func : (& ir.CompilerIrFunction)]
+  [type-info : CompilerRegVarTypes]
   [interval-index : (& CompilerRegIntervalIndex)]
   [clobber-points : (& live.CompilerLiveI64Set)]
   [destructive-fixed-points : (& live.CompilerLiveI64Set)]
@@ -32923,7 +33000,8 @@
         func
         false
         (& destructive-eligible)
-        (& alu-prefer-rhs))]
+        (& alu-prefer-rhs)
+        type-info)]
     [moves : CompilerRegMoveSeq
       (compiler-reg-move-list-filter-storage-identity
         (& raw-moves)
@@ -33076,6 +33154,7 @@
     [plan-moves : CompilerRegPlanMoves
       (compiler-reg-plan-build-moves
         func
+        type-info
         interval-index
         (& clobber-points)
         (& destructive-fixed-points)
