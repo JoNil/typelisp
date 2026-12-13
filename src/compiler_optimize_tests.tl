@@ -108500,6 +108500,226 @@ i0.cont:
         1
         "negative: loop-header back-edge into join refuses phi-arm copy elision"))))
 
+(test
+  c319-copy-bytes-soundness-regressions
+  (let
+    [params (irt.params "src=%0:u64, other=%1:u64, idx=%2:i64, cond=%3:bool")]
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    [s-mut : i64 (ir.compiler-ir-symbol "c319_mut_unknown")]
+    [s-miss : i64 (ir.compiler-ir-symbol "c319_missing_mem_ro0")]
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id s-mut)
+      (opt.opt-call-memory-summary-add-unknown 0))
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-miss)
+      (opt.opt-direct-call-param-deref-only-bit 0))
+    ;; (F1a) RO + dead-arg-call on same %src must not batch both edits.
+    (let
+      [out
+        (opt-c319-run-copy-fwd
+          -1
+          true
+          (ir.clone-compiler-ir-param-seq (& params))
+          (& clean)
+          (& mem)
+          (str_cat.str-cat
+            "entry:\n"
+            (opt-c319-s2)
+            (opt-c319-a2)
+            "%14 = alloc i64\n%15 = alloc i64\n%16 = addr_of %15 storage 2\ncopy_bytes %6, %12, 16\ncopy_bytes %16, %12, 16\n%17 = call c319_mut_unknown(%16) : i64\n%18 = load %6 : i64\n%19 = add %17, %18 : i64\nreturn %19"))]
+      (test.assert-i64-eq
+        (opt-c319-copy-count (& out))
+        1
+        "F1a: RO + dead-arg-call on same %src must keep mutating copy_bytes"))
+    ;; (F1b) Reverse order: dead-arg-call copy first, RO copy second on same %src.
+    (let
+      [out
+        (opt-c319-run-copy-fwd
+          -1
+          true
+          (ir.clone-compiler-ir-param-seq (& params))
+          (& clean)
+          (& mem)
+          (str_cat.str-cat
+            "entry:\n"
+            (opt-c319-s2)
+            (opt-c319-a2)
+            "%14 = alloc i64\n%15 = alloc i64\n%16 = addr_of %15 storage 2\ncopy_bytes %16, %12, 16\ncopy_bytes %6, %12, 16\n%17 = call c319_mut_unknown(%16) : i64\n%18 = load %6 : i64\n%19 = add %17, %18 : i64\nreturn %19"))]
+      (test.assert-i64-eq
+        (opt-c319-copy-count (& out))
+        1
+        "F1b: dead-arg-call + RO on same %src must keep mutating copy_bytes"))
+    ;; (F1c) dead-arg-call + dead-arg-call on same %src must keep one snapshot copy.
+    (let
+      [out
+        (opt-c319-run-copy-fwd
+          -1
+          true
+          (ir.clone-compiler-ir-param-seq (& params))
+          (& clean)
+          (& mem)
+          (str_cat.str-cat
+            "entry:\n"
+            (opt-c319-s2)
+            (opt-c319-a2)
+            "%14 = alloc i64\n%15 = alloc i64\n%16 = addr_of %15 storage 2\ncopy_bytes %6, %12, 16\ncopy_bytes %16, %12, 16\n%17 = call c319_mut_unknown(%6) : i64\n%18 = call c319_mut_unknown(%16) : i64\n%19 = add %17, %18 : i64\nreturn %19"))]
+      (test.assert-i64-eq
+        (opt-c319-copy-count (& out))
+        1
+        "F1c: dead-arg + dead-arg on same %src must keep second copy_bytes"))
+    ;; (F1d) Chained RO forwarding through a derived GEP must not batch across a clobber.
+    (let
+      [out
+        (opt-c319-run-copy-fwd
+          -1
+          true
+          (ir.clone-compiler-ir-param-seq (& params))
+          (& clean)
+          (& mem)
+          (str_cat.str-cat
+            "entry:\n"
+            (opt-c319-s2)
+            (opt-c319-a2)
+            "copy_bytes %6, %12, 16\n%14 = gep %6, 8 : u8\n%15 = alloc i64\n%16 = addr_of %15 storage 1\ncopy_bytes %16, %14, 8\nstore_ptr %12, 99 : i64\n%17 = load %16 : i64\nreturn %17"))]
+      (test.assert-i64-eq
+        (opt-c319-copy-count (& out))
+        1
+        "F1d: chained RO copy through derived GEP must not batch across %src store"))
+    ;; (F2) Param-write-only callee storing p into *p escapes p into memory.
+    (let
+      [s-init : i64 (ir.compiler-ir-symbol "c319_init_self")]
+      [fb (ir.compiler-ir-function-builder-with-capacity 1)]
+      (ir.compiler-ir-function-builder-push!
+        (&mut fb)
+        (ir.CompilerIrFunction.Function
+          s-init
+          (irt.params "p=%0:u64")
+          (ast.AstType.I64)
+          4
+          (irt.blocks "entry:\nstore_ptr %0, %0 : u64\nreturn 0")
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false))
+      (let
+        [fns (ir.compiler-ir-function-builder-to-seq fb)]
+        [cm
+          (opt-call-memory-build
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& fns)
+            8)]
+        [cl (opt.opt-direct-call-clean-map (& fns) (& cm) 8)]
+        [out
+          (opt-c319-run-copy-fwd
+            -1
+            true
+            (ir.clone-compiler-ir-param-seq (& params))
+            (& cl)
+            (& cm)
+            (str_cat.str-cat
+              "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n%13 = call c319_init_self(%12) : i64\n%14 = load %12 : u64\n"
+              (opt-c319-a2)
+              "copy_bytes %6, %12, 16\nstore_ptr %14, 99 : i64\n%15 = load %6 : i64\nreturn %15"))]
+        (test.assert-i64-eq
+          (opt-c319-copy-count (& out))
+          1
+          "F2: init_self(p) storing p into *p must break escape confinement")))
+    ;; (F3) opt-ctor-adopt-root? must refuse ext == 0 over a (w + 1)-word Alloc run.
+    (let
+      [ap (irt.params "source=%0:u64")]
+      [src-over
+        (irt.blocks
+          "entry:\n%1 = alloc i64\n%2 = alloc i64\n%3 = alloc i64\n%4 = addr_of %3\nstore_ptr %4, 11 : i64\n%5 = gep %4, 8 : u8\nstore_ptr %5, 31 : i64\n%6 = alloc i64\n%7 = alloc i64\n%8 = addr_of %7\ncopy_bytes %8, %4, 16\n%9 = call observe(%8) : i64\nreturn %9")]
+      [dst-over
+        (irt.blocks
+          "entry:\n%1 = alloc i64\n%2 = alloc i64\n%3 = addr_of %2\nstore_ptr %3, 11 : i64\n%4 = gep %3, 8 : u8\nstore_ptr %4, 31 : i64\n%5 = alloc i64\n%6 = alloc i64\n%7 = alloc i64\n%8 = addr_of %7\ncopy_bytes %8, %3, 16\n%9 = call observe(%8) : i64\nreturn %9")]
+      [out-src
+        (opt.opt-ctor-adopt-function-blocks
+          (ast.ast-node-pool-reader-type-segment-bases)
+          12
+          (ir.clone-compiler-ir-param-seq (& ap))
+          (&mut (opt.opt-use-cache-new))
+          (& (opt.opt-cfg-context-empty))
+          false
+          src-over)]
+      [out-dst
+        (opt.opt-ctor-adopt-function-blocks
+          (ast.ast-node-pool-reader-type-segment-bases)
+          12
+          ap
+          (&mut (opt.opt-use-cache-new))
+          (& (opt.opt-cfg-context-empty))
+          false
+          dst-over)]
+      (test.assert-i64-eq
+        (opt-c319-copy-count
+          (&
+            (ir.CompilerIrFunction.Function
+              (opt-test-symbol "c319_adopt_src_over")
+              (ir.compiler-ir-param-seq-empty)
+              (ast.AstType.I64)
+              12
+              out-src
+              (ir.CompilerIrFunctionAbi.Ordinary)
+              false)))
+        1
+        "F3a: ctor-adopt must refuse ext == 0 src over (w + 1)-word Alloc run")
+      (test.assert-i64-eq
+        (opt-c319-copy-count
+          (&
+            (ir.CompilerIrFunction.Function
+              (opt-test-symbol "c319_adopt_dst_over")
+              (ir.compiler-ir-param-seq-empty)
+              (ast.AstType.I64)
+              12
+              out-dst
+              (ir.CompilerIrFunctionAbi.Ordinary)
+              false)))
+        1
+        "F3b: ctor-adopt must refuse ext == 0 dst over (w + 1)-word Alloc run"))
+    ;; (F4) Missing call-memory rows must fail closed in both clean-map and copy-fwd.
+    (let
+      [s-nomem : i64 (ir.compiler-ir-symbol "c319_no_mem_row")]
+      [fb (ir.compiler-ir-function-builder-with-capacity 1)]
+      (ir.compiler-ir-function-builder-push!
+        (&mut fb)
+        (ir.CompilerIrFunction.Function
+          s-nomem
+          (irt.params "p=%0:u64")
+          (ast.AstType.I64)
+          4
+          (irt.blocks "entry:\n%1 = load %0 : i64\nreturn %1")
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false))
+      (let
+        [fns (ir.compiler-ir-function-builder-to-seq fb)]
+        [empty-mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+        [cl (opt.opt-direct-call-clean-map (& fns) (& empty-mem) 8)]
+        (test.assert-false
+          (opt.opt-direct-call-clean-has-bit?
+            (& cl)
+            s-nomem
+            (opt.opt-direct-call-param-deref-only-bit 0))
+          "F4a: missing call-memory row must not earn deref-only bit")))
+    (let
+      [out
+        (opt-c319-run-copy-fwd
+          -1
+          true
+          (ir.clone-compiler-ir-param-seq (& params))
+          (& clean)
+          (& mem)
+          (str_cat.str-cat
+            "entry:\n"
+            (opt-c319-s2)
+            (opt-c319-a2)
+            "copy_bytes %6, %12, 16\n%15 = call c319_missing_mem_ro0(%6) : i64\n%16 = load %12 : i64\n%17 = add %15, %16 : i64\nreturn %17"))]
+      (test.assert-i64-eq
+        (opt-c319-copy-count (& out))
+        1
+        "F4b: missing call-memory row must fail closed in opt-fwd-call-ro-hits"))))
+
 ;; End-to-end runtime verification of large aggregate read-only call-arg
 ;; elision, dead-after-call elision, conditional miss/hit copy sinking, and
 ;; mutation isolation.

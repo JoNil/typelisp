@@ -98359,6 +98359,15 @@
                         (and (= d s) (opt-type-eq tsb ty ty0))]
                       [_ false]))
                   (return false))))
+            (when
+              (and
+                (= ext 0)
+                (> idx w)
+                (match (ir.compiler-ir-instr-seq-borrow ins (- (- idx 1) w))
+                  [(ir.CompilerIrInstr.Alloc d ty)
+                    (and (= d (- storage w)) (opt-type-eq tsb ty ty0))]
+                  [_ false]))
+              (return false))
             true]
           [_ false]))]
     [_ false]))
@@ -99506,6 +99515,7 @@
     (or
       clean?
       (and
+        (>= sum 0)
         (< k (opt-call-memory-param-limit))
         (not (opt-call-memory-summary-param-write? sum k))))))
 
@@ -99528,7 +99538,7 @@
         (if use-mem?
           (match (opt_i64_i64_map.get mem (ir.compiler-ir-symbol-id name))
             [(LookupFound s) s]
-            [(LookupMissing) 0])
+            [(LookupMissing) -1])
           -1))]
     [h : i64 0]
     (when (< sum 0) (return 0))
@@ -99632,27 +99642,6 @@
             (set! (deref prop) true)
             (return 1))]
         [_ unit])
-      (when
-        (and (not ro?) ctx.use-mem?)
-        (let
-          [sum : i64 (opt-fwd-mem-param-only-sum ctx.mem name)]
-          (when
-            (and (>= sum 0) (opt-call-memory-summary-has-param-writes? sum))
-            (let
-              [argc : i64 (opt-fwd-argc args)]
-              [ok? : bool true]
-              [mh : i64 0]
-              (for [k (iterator.range 0 argc)]
-                (when (opt-mark-has? ms (opt-fwd-arg args k)) (+= mh 1)))
-              (for [k (iterator.range 0 (opt-call-memory-param-limit))]
-                (when
-                  (and
-                    (opt-call-memory-summary-param-write? sum k)
-                    (or
-                      (>= k argc)
-                      (not (opt-mark-has? ms (opt-fwd-arg args k)))))
-                  (set! ok? false)))
-              (when (and ok? (> mh 0)) (set! (deref prop) true) (return mh))))))
       (opt-fwd-call-ro-hits ctx.clean ctx.mem ctx.use-mem? name args ms)]
     [_ 0]))
 
@@ -101251,15 +101240,21 @@
                 (set! up p)))])))
     (when (< ub 0) (return false))
     (opt-fwd-ensure-doms! sc ctx.blocks false)
-    (unless
-      (and
-        (opt-fwd-doms-ok? sc)
-        (opt-fwd-reach? sc cb)
-        (opt-fwd-reach? sc ub)
-        (if (= ub cb)
-          (> up cp.ci)
-          (opt-fwd-dom-id? sc cb ub)))
-      (return false))
+    (let
+      [db : i64 (array-ref sc.def-b cp.dst)]
+      [dp : i64 (array-ref sc.def-p cp.dst)]
+      (unless
+        (and
+          (opt-fwd-doms-ok? sc)
+          (opt-fwd-reach? sc cb)
+          (opt-fwd-reach? sc ub)
+          (if (= db cb)
+            (< dp cp.ci)
+            (opt-fwd-dom-id? sc db cb))
+          (if (= ub cb)
+            (> up cp.ci)
+            (opt-fwd-dom-id? sc cb ub)))
+        (return false)))
     (match (& (array-ref view ub))
       [(Block _ uins)
         (let
@@ -101397,18 +101392,15 @@
                   t)
                   -1
                   t))])]
-        [dead-arg? : bool
-          (and (< tier 0) (opt-copy-fwd-dead-arg-call? ctx sc b cp words))]
-        (when dead-arg? (set! tier 2))
         (when
           (or
             (< tier 0)
             (and
-              (not dead-arg?)
               (= sc.dst-flags 2)
               (opt-copy-fwd-defer-sroa? ctx (& sc) tier cp words)))
           (return false))
-        (set! (array-ref sc.fwd-dst cp.dst) true)
+        (for [k (iterator.range 0 sc.dst-ms.len)]
+          (set! (array-ref sc.fwd-dst (array-ref sc.dst-ms.list k)) true))
         (set! (array-ref sc.locked-src cp.src) true)
         (when
           (= tier 2)
@@ -102049,6 +102041,53 @@
                       use-var)))
                 (opt-fwd-set-block! seq b lbl bldr))]))))))
 
+(define (opt-copy-fwd-commit-edits!
+  [seq : (&mut ir.CompilerIrBlockSeq)]
+  [edits : (& (__tl_dyn-array OptCopyEdit))]
+  [ed-n : i64]) : unit
+  (let
+    [bc : i64 (ir.compiler-ir-block-seq-count (& seq))]
+    (for [b (iterator.range 0 bc)]
+      (let
+        [hit? : bool false]
+        (for [e (iterator.range 0 ed-n)]
+          (let
+            [ed (array-ref edits e)]
+            (when (or (= ed.cb b) (= ed.db b)) (set! hit? true))))
+        (when
+          hit?
+          (let
+            [blk (ir.compiler-ir-block-seq-ref (& seq) b)]
+            (match (& blk)
+              [(Block label instrs)
+                (let
+                  [bldr (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
+                  (for [i (iterator.range 0 instrs.len)]
+                    (let
+                      [mi : i64 -1]
+                      (for [e (iterator.range 0 ed-n)]
+                        (let
+                          [ed (array-ref edits e)]
+                          (cond
+                            [(and (= ed.db b) (>= i ed.lo) (<= i ed.hi))
+                              (set! mi -2)]
+                            [(and (= ed.cb b) (= ed.ci i) (!= mi -2))
+                              (set! mi e)]
+                            [else unit])))
+                      (cond
+                        [(= mi -2) unit]
+                        [(>= mi 0)
+                          (let
+                            [ed (array-ref edits mi)]
+                            (ir.compiler-ir-instr-builder-push!
+                              (&mut bldr)
+                              (ir.CompilerIrInstr.Mov
+                                ed.dst
+                                (ir.CompilerIrValue.Var ed.src)
+                                (ast.AstType.U64))))]
+                        [else (opt-fwd-push! (&mut bldr) instrs i)])))
+                  (opt-fwd-set-block! seq b label bldr))])))))))
+
 (define (opt-copy-fwd-core
   [frame : (&mut i64)]
   [sret : i64]
@@ -102063,6 +102102,7 @@
     [bc : i64 (array-length (ir.compiler-ir-block-list-view (& blocks)))]
     [inited? : bool false]
     [missed? : bool false]
+    [dead-cand? : bool false]
     [sc : OptFwdScratch (opt-fwd-scratch-empty f0 sret)]
     [edits (__tl_make-array OptCopyEdit 0)]
     [ed-n : i64 0]
@@ -102116,7 +102156,11 @@
                             (begin
                               (set! (array-ref edits ed-n) edit)
                               (+= ed-n 1))
-                            (set! missed? true)))))]
+                            (begin
+                              (set! missed? true)
+                              (when
+                                (= (opt-ctor-fwd-use-count uses dst) 2)
+                                (set! dead-cand? true)))))))]
                   [_ unit])))])))
     (let
       [cur : ir.CompilerIrBlockList
@@ -102126,61 +102170,14 @@
             (opt-use-cache-bump! cache)
             (match blocks
               [(ir.CompilerIrBlockList.Array seq)
-                (for [b (iterator.range 0 bc)]
-                  (let
-                    [hit? : bool false]
-                    (for [e (iterator.range 0 ed-n)]
-                      (let
-                        [ed (array-ref edits e)]
-                        (when (or (= ed.cb b) (= ed.db b)) (set! hit? true))))
-                    (when
-                      hit?
-                      (let
-                        [blk (ir.compiler-ir-block-seq-ref (& seq) b)]
-                        (match (& blk)
-                          [(Block label instrs)
-                            (let
-                              [bldr
-                                (ir.compiler-ir-instr-builder-with-capacity
-                                  instrs.len)]
-                              (for [i (iterator.range 0 instrs.len)]
-                                (let
-                                  [mi : i64 -1]
-                                  (for [e (iterator.range 0 ed-n)]
-                                    (let
-                                      [ed (array-ref edits e)]
-                                      (cond
-                                        [(and
-                                            (= ed.db b)
-                                            (>= i ed.lo)
-                                            (<= i ed.hi))
-                                          (set! mi -2)]
-                                        [(and
-                                            (= ed.cb b)
-                                            (= ed.ci i)
-                                            (!= mi -2))
-                                          (set! mi e)]
-                                        [else unit])))
-                                  (cond
-                                    [(= mi -2) unit]
-                                    [(>= mi 0)
-                                      (let
-                                        [ed (array-ref edits mi)]
-                                        (ir.compiler-ir-instr-builder-push!
-                                          (&mut bldr)
-                                          (ir.CompilerIrInstr.Mov
-                                            ed.dst
-                                            (ir.CompilerIrValue.Var ed.src)
-                                            (ast.AstType.U64))))]
-                                    [else (opt-fwd-push! (&mut bldr) instrs i)])))
-                              (opt-fwd-set-block! (&mut seq) b label bldr))])))))
+                (opt-copy-fwd-commit-edits! (&mut seq) (& edits) ed-n)
                 (ir.CompilerIrBlockList.Array seq)])))]
       (when
-        (and missed? (>= bc 2))
+        (and missed? (or (>= bc 2) dead-cand?))
         (let
           [round : i64 0]
           [keep-going? : bool true]
-          (while (and keep-going? (< round 8))
+          (while (and keep-going? (< round 16))
             (set! keep-going? false)
             (+= round 1)
             (let
@@ -102219,55 +102216,85 @@
                                     (opt-copy-fwd-cand-words ctx (& psc) cp)]
                                   (when
                                     (> w 0)
-                                    (let
-                                      [sb : i64
-                                        (opt-copy-fwd-try-sink
-                                          ctx
-                                          (&mut psc)
-                                          b
-                                          cp
-                                          w)]
-                                      [mid-b : i64 -1]
-                                      [jb : i64
-                                        (if (and (< sb 0) allow-phi?)
-                                          (opt-copy-fwd-try-phi-arm
-                                            ctx
-                                            (&mut psc)
-                                            b
-                                            cp
-                                            w
-                                            (&mut mid-b))
-                                          -1)]
-                                      (when
-                                        (or (>= sb 0) (>= jb 0))
-                                        (set!
-                                          hit-kind
-                                          (if (>= sb 0)
-                                            1
-                                            2))
+                                    (if (opt-copy-fwd-dead-arg-call?
+                                      ctx
+                                      (&mut psc)
+                                      b
+                                      cp
+                                      w)
+                                      (begin
+                                        (set! hit-kind 3)
                                         (set! hit-cb b)
                                         (set! hit-cp cp)
-                                        (set! hit-w w)
-                                        (set! hit-mid mid-b)
-                                        (set!
-                                          hit-t
-                                          (if (>= sb 0)
-                                            sb
-                                            jb))))))]
+                                        (set! hit-w w))
+                                      (when
+                                        (>= bc 2)
+                                        (let
+                                          [sb : i64
+                                            (opt-copy-fwd-try-sink
+                                              ctx
+                                              (&mut psc)
+                                              b
+                                              cp
+                                              w)]
+                                          [mid-b : i64 -1]
+                                          [jb : i64
+                                            (if (and (< sb 0) allow-phi?)
+                                              (opt-copy-fwd-try-phi-arm
+                                                ctx
+                                                (&mut psc)
+                                                b
+                                                cp
+                                                w
+                                                (&mut mid-b))
+                                              -1)]
+                                          (when
+                                            (or (>= sb 0) (>= jb 0))
+                                            (set!
+                                              hit-kind
+                                              (if (>= sb 0)
+                                                1
+                                                2))
+                                            (set! hit-cb b)
+                                            (set! hit-cp cp)
+                                            (set! hit-w w)
+                                            (set! hit-mid mid-b)
+                                            (set!
+                                              hit-t
+                                              (if (>= sb 0)
+                                                sb
+                                                jb))))))))]
                               [_ unit])))]))))
               (when
                 (> hit-kind 0)
                 (match (replace! cur (ir.compiler-ir-block-list-empty))
                   [(ir.CompilerIrBlockList.Array seq)
-                    (if (= hit-kind 1)
-                      (opt-copy-fwd-commit-sink!
-                        (&mut seq)
-                        (& psc)
-                        hit-cb
-                        hit-cp
-                        hit-w
-                        hit-t)
-                      (begin
+                    (cond
+                      [(= hit-kind 3)
+                        (let
+                          [db : i64 (array-ref psc.def-b hit-cp.dst)]
+                          [dp : i64 (array-ref psc.def-p hit-cp.dst)]
+                          [one (__tl_make-array OptCopyEdit 1)]
+                          (set!
+                            (array-ref one 0)
+                            (OptCopyEdit
+                              hit-cb
+                              hit-cp.ci
+                              hit-cp.dst
+                              hit-cp.src
+                              db
+                              (- dp hit-w)
+                              dp))
+                          (opt-copy-fwd-commit-edits! (&mut seq) (& one) 1))]
+                      [(= hit-kind 1)
+                        (opt-copy-fwd-commit-sink!
+                          (&mut seq)
+                          (& psc)
+                          hit-cb
+                          hit-cp
+                          hit-w
+                          hit-t)]
+                      [else
                         (opt-copy-fwd-commit-phi-arm!
                           (&mut seq)
                           (& psc)
@@ -102282,7 +102309,7 @@
                             fr
                             (if (>= hit-mid 0)
                               2
-                              1)))))
+                              1)))])
                     (set! cur (ir.CompilerIrBlockList.Array seq))])
                 (opt-use-cache-bump! cache)
                 (set! keep-going? true))))))
@@ -126007,10 +126034,10 @@
             [(Sret _ x) x]
             [_ -1])]
         [nid : i64 (ir.compiler-ir-symbol-id name)]
-        [m? : bool (opt_i64_i64_map.contains? ctx.mem nid)]
+        [cb : i64 (opt_i64_i64_map.get-value-or ctx.clean nid 0)]
         [bits : i64
           (bit-or
-            (opt_i64_i64_map.get-value-or ctx.clean nid 0)
+            cb
             (cond
               [(opt-sv-sym? name) 16]
               [(= name cbi.compiler-builtin-id-tl-memcpy) 32]
@@ -126020,14 +126047,16 @@
             [a : i64 (opt-fwd-arg args k)]
             (when
               (opt-mark-has? (& sc.marks) a)
-              (when
-                (or
-                  (= k sr)
-                  (>= k 16)
-                  (not (opt-sv-h? sc b i a))
-                  (= (bit-and bits (shl 1 (+ 4 k))) 0))
-                (return false))
-              (when m? (set! sc.sret-conf? true)))))
+              (let
+                [bit : i64 (shl 1 (+ 4 k))]
+                (when
+                  (or
+                    (= k sr)
+                    (>= k 16)
+                    (not (opt-sv-h? sc b i a))
+                    (= (bit-and bits bit) 0))
+                  (return false))
+                (when (!= (bit-and cb bit) 0) (set! sc.sret-conf? true))))))
         true)]
     [_ false]))
 
@@ -126168,7 +126197,7 @@
             [sum : i64
               (if cl?
                 0
-                (opt_i64_i64_map.get-value-or mem nid 0))]
+                (opt_i64_i64_map.get-value-or mem nid -1))]
             [seed : i64 old-b]
             (set! (array-ref base idx) old-b)
             (for [pi (iterator.range 0 params.len)]
