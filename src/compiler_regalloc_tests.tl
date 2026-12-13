@@ -23259,3 +23259,339 @@
             (test.assert-true
               (and (!= reg0 reg1) (!= reg0 reg2) (!= reg1 reg2))
               "all three live float inputs receive distinct xmm registers"))]))))
+
+(cfg
+  test
+  (test
+    regalloc-select-coalesce-float-minmax-and-int-cmov
+    ;; Float Select prefers `on-true` (operand `d` in x86 `minss`/`maxss s, d`,
+    ;; preserving IEEE-754 NaN and -0.0/+0.0 semantics where `s` = `on-false` is
+    ;; returned when unordered/equal). Integer Select prefers `on-false` (`cmov`).
+    (let
+      [f-float : ir.CompilerIrFunction
+        (irt.func
+          "function @f32_minmax_chain(a=%0:f32, b=%1:f32, c=%2:f32, d=%3:f32) -> f32 vars 10 {
+         entry:
+           %4 = add %0, %1 : f32
+           %5 = add %2, %3 : f32
+           %6 = lt %4, %5 : f32
+           %7 = select %6, %4, %5 lanes 0 : f32
+           %8 = gt %7, %2 : f32
+           %9 = select %8, %7, %2 lanes 0 : f32
+           return %9
+         }")]
+      [p-float : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi Linux (& f-float))]
+      [f-int : ir.CompilerIrFunction
+        (irt.func
+          "function @i64_select_false(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+         entry:
+           %2 = add %0, 1 : i64
+           %3 = add %1, 2 : i64
+           %4 = lt %2, %3 : i64
+           %5 = select %4, %2, %3 lanes 0 : i64
+           return %5
+         }")]
+      [p-int : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-for-abi Linux (& f-int))]
+      (match (& p-float)
+        [(Plan asgn _ _ _ _ _)
+          (let
+            [r2 (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 2)]
+            [r4 (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 4)]
+            [r5 (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 5)]
+            [r7 (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 7)]
+            [r9 (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 9)]
+            (test.assert-true
+              (and (cabi.compiler-abi-xmm-register-id? r4) (= r7 r4) (= r9 r7))
+              "float min/max select chain coalesces dst onto on-true (operand d)")
+            (test.assert-true
+              (and (!= r7 r5) (!= r9 r2))
+              "float min/max dst stays distinct from on-false (operand s)"))])
+      (match (& p-int)
+        [(Plan asgn _ _ _ _ _)
+          (let
+            [r2 (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 2)]
+            [r3 (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 3)]
+            [r5 (reg.compiler-reg-assignment-table-reg-or-neg1 asgn 5)]
+            (test.assert-true
+              (and (>= r3 0) (= r5 r3) (!= r5 r2))
+              "integer cmov select coalesces dst onto on-false"))]))))
+
+(cfg
+  test
+  (test
+    regalloc-loop-region-xmm-call-free-shadow-and-origins
+    ;; Call-spanning spilled f32 is rescued into a caller-saved XMM register
+    ;; inside a call-free loop (strictly avoiding xmm0/xmm1/xmm14/xmm15) and
+    ;; preserves #11604 origin mapping and rewrite non-interference.
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @xmm_loop_free(n=%0:i64, x=%1:f32) -> f32 vars 10 {
+         entry:
+           %2 = call @ext_prep(%1) : f32
+           jump pre
+         pre:
+           jump header
+         header:
+           %3 = phi [0, pre], [%7, body] : i64
+           %4 = phi [%2, pre], [%6, body] : f32
+           %5 = lt %3, %0 : i64
+           branch %5, body, exit
+         body:
+           %8 = mul %1, %4 : f32
+           %9 = add %1, %8 : f32
+           %6 = mul %1, %9 : f32
+           %7 = add %3, 1 : i64
+           jump header
+         exit:
+           return %4
+         }")]
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [ti : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& func))]
+      [sp : reg.CompilerRegCallHoleSplit
+        (reg.compiler-reg-plan-and-split-scalar
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          ti
+          (cdiag.compiler-advisory-sink-new))]
+      [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
+      [le : reg.CompilerRegLoopEdit
+        (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
+      [found-x : bool false]
+      [bad-reg : bool false]
+      (for [s (iterator.range 0 le.slot-count)]
+        (when
+          (and
+            (= (array-ref le.slot-var s) 1)
+            (= (array-ref le.slot-kind s) (reg.compiler-reg-loop-slot-shadow)))
+          (let
+            [r : i64 (array-ref le.slot-reg s)]
+            [fam : i64 (cabi.compiler-abi-register-vector-family-index r)]
+            (set! found-x true)
+            (when (or (< fam 2) (> fam 13)) (set! bad-reg true)))))
+      (test.assert-true
+        found-x
+        "call-spanning spilled f32 gets loop-scoped XMM shadow in call-free loop")
+      (test.assert-true
+        (not bad-reg)
+        "XMM loop shadow stays strictly inside xmm2..xmm13 (never xmm0/1/14/15)")
+      (test.assert-true
+        (test-rewritten-ir-no-interference? (& func) (& plan))
+        "rewritten XMM loop shadow has zero register interference")
+      (match func
+        [(Function _ _ _ vars blocks _ _)
+          (let
+            [rw : reg.CompilerRegCallSaveRewrite
+              (reg.compiler-reg-caller-save-rewrite-blocks
+                blocks
+                vars
+                ti
+                (& plan))]
+            (match (& rw)
+              [(Rewrite _ origins out-vars _ _)
+                (test.assert-true
+                  (> out-vars vars)
+                  "XMM loop shadow mints fresh carrier var")
+                (let
+                  [origin-ok : bool false]
+                  (for [i (iterator.range 0 (- out-vars vars))]
+                    (when
+                      (= (array-ref origins.sources i) 2)
+                      (set! origin-ok true)))
+                  (test.assert-true
+                    origin-ok
+                    "XMM loop shadow preserves #11604 origins.sources mapping"))]))]))))
+
+(cfg
+  test
+  (test
+    regalloc-loop-region-xmm-call-containing-and-addrof-refused
+    ;; Loops containing a call refuse caller-saved XMM shadows, and AddrOf'd
+    ;; call-spanning floats are excluded by storage-identity/ineligible invariants.
+    (let
+      [f-call : ir.CompilerIrFunction
+        (irt.func
+          "function @xmm_loop_call(n=%0:i64, x=%1:f32) -> f32 vars 11 {
+         entry:
+           %2 = call @ext_prep(%1) : f32
+           jump pre
+         pre:
+           jump header
+         header:
+           %3 = phi [0, pre], [%7, body] : i64
+           %4 = phi [%2, pre], [%6, body] : f32
+           %5 = lt %3, %0 : i64
+           branch %5, body, exit
+         body:
+           %10 = call @ext_side(%3) : i64
+           %8 = mul %1, %4 : f32
+           %9 = add %1, %8 : f32
+           %6 = mul %1, %9 : f32
+           %7 = add %3, 1 : i64
+           jump header
+         exit:
+           return %4
+         }")]
+      [f-addr : ir.CompilerIrFunction
+        (irt.func
+          "function @xmm_loop_addrof(n=%0:i64, x=%1:f32) -> f32 vars 11 {
+         entry:
+           %10 = addr_of %1 storage 1
+           %2 = call @ext_ptr(%10) : f32
+           jump pre
+         pre:
+           jump header
+         header:
+           %3 = phi [0, pre], [%7, body] : i64
+           %4 = phi [%2, pre], [%6, body] : f32
+           %5 = lt %3, %0 : i64
+           branch %5, body, exit
+         body:
+           %8 = mul %1, %4 : f32
+           %9 = add %1, %8 : f32
+           %6 = mul %1, %9 : f32
+           %7 = add %3, 1 : i64
+           jump header
+         exit:
+           return %4
+         }")]
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [sp-c : reg.CompilerRegCallHoleSplit
+        (reg.compiler-reg-plan-and-split-scalar
+          tsb
+          Linux
+          (& f-call)
+          (- 0 1)
+          (reg.compiler-reg-function-var-types (& f-call))
+          (cdiag.compiler-advisory-sink-new))]
+      [le-c : reg.CompilerRegLoopEdit
+        (reg.compiler-reg-plan-caller-save-loop-edit
+          (& (reg.compiler-reg-call-hole-split-plan sp-c)))]
+      [sp-a : reg.CompilerRegCallHoleSplit
+        (reg.compiler-reg-plan-and-split-scalar
+          tsb
+          Linux
+          (& f-addr)
+          (- 0 1)
+          (reg.compiler-reg-function-var-types (& f-addr))
+          (cdiag.compiler-advisory-sink-new))]
+      [le-a : reg.CompilerRegLoopEdit
+        (reg.compiler-reg-plan-caller-save-loop-edit
+          (& (reg.compiler-reg-call-hole-split-plan sp-a)))]
+      [c-has-xmm : bool false]
+      [a-has-x : bool false]
+      (for [s (iterator.range 0 le-c.slot-count)]
+        (when
+          (and
+            (= (array-ref le-c.slot-kind s) (reg.compiler-reg-loop-slot-shadow))
+            (cabi.compiler-abi-xmm-register-id? (array-ref le-c.slot-reg s)))
+          (set! c-has-xmm true)))
+      (for [s (iterator.range 0 le-a.slot-count)]
+        (when (= (array-ref le-a.slot-var s) 1) (set! a-has-x true)))
+      (test.assert-true
+        (not c-has-xmm)
+        "call-containing loop must refuse caller-saved XMM shadow")
+      (test.assert-true
+        (not a-has-x)
+        "AddrOf float must be excluded from XMM loop-region rescue"))))
+
+(cfg
+  test
+  (test
+    regalloc-loop-region-xmm-win64-callee-saved-abi
+    ;; On Win64, xmm6..xmm15 are callee-saved (xmm6..xmm13 allocatable by greedy).
+    ;; With 9 call-spanning floats, the 9th spills; inside a call-free loop the
+    ;; rescue must use ONLY Win64 caller-saved xmm2..xmm5 (never xmm0/1, never
+    ;; Win64 callee-saved xmm6..xmm15).
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @win64_xmm_loop(n=%0:i64) -> f32 vars 37 {
+         entry:
+           %1 = call @mk1() : f32
+           %2 = call @mk2() : f32
+           %3 = call @mk3() : f32
+           %4 = call @mk4() : f32
+           %5 = call @mk5() : f32
+           %6 = call @mk6() : f32
+           %7 = call @mk7() : f32
+           %8 = call @mk8() : f32
+           %9 = call @mk9() : f32
+           %10 = call @barrier() : i64
+           jump pre
+         pre:
+           jump header
+         header:
+           %11 = phi [0, pre], [%16, body] : i64
+           %12 = phi [%1, pre], [%28, body] : f32
+           %13 = lt %11, %0 : i64
+           branch %13, body, exit
+         body:
+           %35 = mul %12, %1 : f32
+           %14 = mul %35, %2 : f32
+           %15 = mul %14, %3 : f32
+           %17 = mul %15, %4 : f32
+           %18 = mul %17, %5 : f32
+           %19 = mul %18, %6 : f32
+           %20 = mul %19, %7 : f32
+           %21 = mul %20, %8 : f32
+           %22 = mul %21, %9 : f32
+           %36 = mul %22, %1 : f32
+           %23 = mul %36, %2 : f32
+           %24 = mul %23, %3 : f32
+           %25 = mul %24, %4 : f32
+           %26 = mul %25, %5 : f32
+           %27 = mul %26, %6 : f32
+           %29 = mul %27, %7 : f32
+           %30 = mul %29, %8 : f32
+           %28 = mul %30, %9 : f32
+           %16 = add %11, 1 : i64
+           jump header
+         exit:
+           %31 = add %12, %2 : f32
+           %32 = add %31, %8 : f32
+           %33 = add %32, %9 : f32
+           %34 = add %33, %1 : f32
+           return %34
+         }")]
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [ti : reg.CompilerRegVarTypes
+        (reg.compiler-reg-function-var-types (& func))]
+      [sp : reg.CompilerRegCallHoleSplit
+        (reg.compiler-reg-plan-and-split-scalar
+          tsb
+          Windows
+          (& func)
+          (- 0 1)
+          ti
+          (cdiag.compiler-advisory-sink-new))]
+      [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
+      [le : reg.CompilerRegLoopEdit
+        (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
+      [found-xmm : bool false]
+      [bad-win64-reg : bool false]
+      (for [s (iterator.range 0 le.slot-count)]
+        (when
+          (and
+            (= (array-ref le.slot-kind s) (reg.compiler-reg-loop-slot-shadow))
+            (cabi.compiler-abi-xmm-register-id? (array-ref le.slot-reg s)))
+          (let
+            [fam : i64
+              (cabi.compiler-abi-register-vector-family-index
+                (array-ref le.slot-reg s))]
+            (set! found-xmm true)
+            (when (or (< fam 2) (> fam 5)) (set! bad-win64-reg true)))))
+      (test.assert-true
+        found-xmm
+        "Win64 call-free loop rescues spilled 9th float into caller-saved XMM")
+      (test.assert-true
+        (not bad-win64-reg)
+        "Win64 XMM loop shadow strictly uses xmm2..xmm5, never xmm0/1 or callee-saved xmm6..15")
+      (test.assert-true
+        (test-rewritten-ir-no-interference? (& func) (& plan))
+        "Win64 XMM loop shadow rewrite has zero interference"))))
