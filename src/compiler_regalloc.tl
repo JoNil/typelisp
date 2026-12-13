@@ -17814,7 +17814,7 @@
   (vf (__tl_dyn-array i64))
   (sel-of (__tl_dyn-array i64))
   (acc (__tl_dyn-array bool))
-  (any-acc? bool)
+  (homes-changed? bool)
   (pf-mask (__tl_dyn-array i64))
   (m-head (__tl_dyn-array i64))
   (m-next (__tl_dyn-array i64))
@@ -18392,6 +18392,9 @@
   [ch : (&mut ch CompilerRegCallHoleOcc)]
   [mk : i64]
   [deff : (&mut deff CompilerRegIntervalIndex)]) : unit
+  ;; A class can move without any of its values needing a save, so the commit,
+  ;; not the save, makes the occupancy carried in from the greedy stale.
+  (when (< mk ch.u-len) (set! ch.homes-changed? true))
   (for [i (iterator.range mk ch.u-len)]
     (let
       [v : i64 (array-ref ch.u-var i)]
@@ -18458,10 +18461,7 @@
       (set! (array-ref no-ev m) true)
       (let
         [sj : i64 (array-ref ch.sel-of m)]
-        (when
-          (>= sj 0)
-          (set! (array-ref ch.acc sj) true)
-          (set! ch.any-acc? true)))
+        (when (>= sj 0) (set! (array-ref ch.acc sj) true)))
       (set! m (array-ref ch.c-next m)))))
 
 (define (reg-ch-prep!
@@ -19330,7 +19330,7 @@
           (for [ci (iterator.range ch.cs-n ch.rcount)]
             (reg-ch-evict-one! (&mut ch) abi b ci spill-cs? deff no-ev)))
         (when
-          (and ch.any-acc? (> ch.m-len 0))
+          (and ch.homes-changed? (> ch.m-len 0))
           (let
             [moved-n : i64 ch.u-len]
             (for [ui (iterator.range 0 moved-n)]
@@ -19355,7 +19355,7 @@
                           vpi
                           (array-ref ch.m-peer e)))
                       (set! e (array-ref ch.m-next e)))))))))
-        (if ch.any-acc?
+        (if ch.homes-changed?
           (CompilerRegCallHoleOccResult
             (compiler-reg-call-hole-plan-append-evicts
               (& ch.hp)
