@@ -476,18 +476,19 @@
             (return (insert-sentinel-ref! map key value))
             unit)
           (let
-            [raw-cap : i64 (- (__tl_array-length map.slots) 2)]
-            [cap : i64 (bit-and raw-cap (bit-not (shr raw-cap 63)))]
+            [cap : i64 (- (__tl_array-length map.slots) 2)]
             ;; Preserve the pre-probe len + deleted condition through the
             ;; cached limit: below the threshold at least one Empty slot
             ;; remains in the table.
             ;; Perform this exactly once before deriving data or probing, so a
             ;; grow cannot invalidate the raw pointer used by the loop.
-            ;; `cap` is clamped non-negative branchlessly so a ZII or forged
-            ;; <= 2 array always grows before its mask (-1) is derived (#10946)
-            ;; without adding basic blocks that would inhibit inlining.
+            ;; ORing `(shr cap 63)` turns negative `cap` (`raw-len < 2`) into
+            ;; all-ones (`u64::MAX`), which is never `< (cast cap : u64)`, so
+            ;; ZII and forged `<= 2` arrays always grow without extra blocks.
             (if (<
-              (cast (- (- map.growth-limit map.len) 1) : u64)
+              (cast
+                (bit-or (- (- map.growth-limit map.len) 1) (shr cap 63))
+                : u64)
               (cast cap : u64))
               unit
               (begin
@@ -506,7 +507,8 @@
               [mask : i64 (- cap 1)]
               [cursor : i64 (slot-index hash mask)]
               [start : i64 cursor]
-              [first : i64 -1]
+              ;; 0 means no tombstone seen yet; > 0 encodes `first_index + 1`.
+              [first : i64 0]
               (while true
                 (let
                   [slot-ptr : (MutPtr GeneratedHashmapSlot)
@@ -516,7 +518,7 @@
                     (unsafe
                       (__tl-project-field-name (deref slot-ptr) "key"))]
                   (if (= slot-key 0)
-                    (if (< first 0)
+                    (if (= first 0)
                       (begin
                         (unsafe
                           (ptr-write! slot-ptr (GeneratedHashmapSlot key value)))
@@ -525,7 +527,7 @@
                       (begin
                         (unsafe
                           (ptr-write!
-                            (ptr-offset data first)
+                            (ptr-offset data (- first 1))
                             (GeneratedHashmapSlot key value)))
                         (set! map.len (+ map.len 1))
                         (set! map.growth-limit (+ map.growth-limit 1))
@@ -538,22 +540,20 @@
                             value))
                         (return unit))
                       (begin
-                        (if (=
-                          (bit-or (shl slot-key 1) (bit-not (shr first 63)))
-                          0)
-                          (set! first cursor)
+                        (if (= (bit-or (shl slot-key 1) first) 0)
+                          (set! first (+ cursor 1))
                           unit)
                         (set! cursor (bit-and (+ cursor 1) mask))))))
                 ;; Map values may be shallow-copied while sharing their
                 ;; slot descriptor. Preserve the prior Full-table behavior
                 ;; for a stale copied len without a per-probe counter.
                 (if (= cursor start)
-                  (if (< first 0)
+                  (if (= first 0)
                     (return unit)
                     (begin
                       (unsafe
                         (ptr-write!
-                          (ptr-offset data first)
+                          (ptr-offset data (- first 1))
                           (GeneratedHashmapSlot key value)))
                       (set! map.len (+ map.len 1))
                       (set! map.growth-limit (+ map.growth-limit 1))

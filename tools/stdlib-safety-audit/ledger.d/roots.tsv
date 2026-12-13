@@ -511,7 +511,6 @@ operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_arr
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_box-take
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-and
-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-not
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-or
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:cast
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:if
@@ -3148,7 +3147,6 @@ operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_arr
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_box-take
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-and
-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-not
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-or
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:cast
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:if
