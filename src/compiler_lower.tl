@@ -4226,7 +4226,8 @@
 
 (define (lower-bytes-view-from-parts-name? [name : (& str)]) : bool
   (if (tc_core.tc-name-qualified? name)
-    (lower-bytes-view-from-parts-base? (tc_core.tc-qualified-name-base name))
+    (lower-bytes-view-from-parts-base?
+      (& (tc_core.tc-qualified-name-base name)))
     (lower-bytes-view-from-parts-base? name)))
 
 (define (lower-atomic-buffer-extern-base? [base : (& str)]) : bool
@@ -4242,7 +4243,7 @@
 
 (define (lower-atomic-buffer-extern-name? [name : (& str)]) : bool
   (if (tc_core.tc-name-qualified? name)
-    (lower-atomic-buffer-extern-base? (tc_core.tc-qualified-name-base name))
+    (lower-atomic-buffer-extern-base? (& (tc_core.tc-qualified-name-base name)))
     (lower-atomic-buffer-extern-base? name)))
 
 (define (lower-integer-literal-expr?
@@ -20144,7 +20145,7 @@
   (let
     [source : String
       (if (tc_core.tc-name-qualified? name)
-        (string.copy (tc_core.tc-qualified-name-base name))
+        (tc_core.tc-qualified-name-base name)
         name)]
     [last-dot : i64 -1]
     [n : i64 (string.string-length source)]
@@ -22047,7 +22048,7 @@
     (lower-atomic-public-symbol? name)
     (and
       (tc_core.tc-name-qualified? name)
-      (lower-atomic-public-name? (tc_core.tc-qualified-name-base name)))))
+      (lower-atomic-public-name? (& (tc_core.tc-qualified-name-base name))))))
 
 (define (lower-atomic-symbol-for-name [name : String]) : String
   (cond
@@ -38685,7 +38686,7 @@
       (string.eq
         (tc_core.tc-qualified-name-module nominal-name)
         (tc_core.tc-context-module ctx))
-      (string.eq name (tc_core.tc-qualified-name-base nominal-name)))))
+      (tc_core.tc-qualified-name-base-eq? nominal-name name))))
 
 (define (lower-variant-constructor-lookup-name
   [ctx : tc_core.TcContext]

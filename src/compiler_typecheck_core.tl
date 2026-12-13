@@ -15459,14 +15459,18 @@
 
 (define (tc-thread-spawn-err-variant-name? [name : String]) : bool
   (let
-    [base (tc-thread-source-name-base (tc-thread-name-base name))]
+    [base : String
+      (if (tc-name-qualified? name)
+        (tc-qualified-name-base name)
+        name)]
+    [start : i64 (tc-thread-source-name-base-start base)]
     (or
-      (string.eq base "I64SpawnErr")
-      (string.eq base "BoolSpawnErr")
-      (string.eq base "UnitSpawnErr")
-      (string.eq base "ThreadStringSpawnErr")
-      (string.eq base "ThreadI64VecSpawnErr")
-      (string.eq base "ThreadBoxI64SpawnErr"))))
+      (tc-name-from-eq? base start "I64SpawnErr")
+      (tc-name-from-eq? base start "BoolSpawnErr")
+      (tc-name-from-eq? base start "UnitSpawnErr")
+      (tc-name-from-eq? base start "ThreadStringSpawnErr")
+      (tc-name-from-eq? base start "ThreadI64VecSpawnErr")
+      (tc-name-from-eq? base start "ThreadBoxI64SpawnErr"))))
 
 ;; Whether `pattern` matching a thread handle (`spawn-result?` false) or a
 ;; `SpawnResult` (`spawn-result?` true) drops the handle without binding it to
@@ -48256,7 +48260,7 @@
   (if (tc-name-qualified? name)
     (let
       [module : String (tc-qualified-name-module (string.copy (& name)))]
-      [base (tc-qualified-name-base name)]
+      [base : String (tc-qualified-name-base name)]
       (and
         (string.eq module "core")
         (or
@@ -66535,8 +66539,8 @@
           module-id
           (ci.intern-slice wanted 0 wanted-separator))
         -1)]
-    [wanted-text
-      (string.slice-view
+    [wanted-text : String
+      (string.substring
         wanted
         (+ wanted-separator 1)
         (- (string.string-length wanted) (+ wanted-separator 1)))]
@@ -71084,29 +71088,34 @@
             unit))
         last))))
 
-;; The part of `name` after byte `separator`, all of it at -1.
-(define (tc-name-after [name : (& str)] [separator : i64]) : (& str)
-  (string.slice-view
+;; Whether `name` from byte `start` on is `text`. Name bases are compared in
+;; place: a `slice-view` header is never freed (#8080), and these run per name.
+(define (tc-name-from-eq? [name : (& str)] [start : i64] [text : (& str)]) : bool
+  (ci.intern-string-slice-eq?
+    text
     name
-    (+ separator 1)
-    (- (string.string-length name) (+ separator 1))))
+    start
+    (- (string.string-length name) start)))
 
-(define (tc-thread-name-base [name : (& str)]) : (& str)
+(define (tc-thread-name-base-start [name : (& str)]) : i64
   (if (tc-name-qualified? name)
-    (tc-qualified-name-base name)
-    name))
+    (+ (tc-qualified-name-last-slash name) 1)
+    0))
 
-(define (tc-thread-source-name-base [name : (& str)]) : (& str)
+(define (tc-thread-source-name-base-start [name : (& str)]) : i64
   (if (tc-name-qualified? name)
-    (tc-qualified-name-base name)
+    (+ (tc-qualified-name-last-slash name) 1)
     (let
       [dot : i64 (tc-thread-name-last-dot name)]
       (if (< dot (- (string.string-length name) 1))
-        (tc-name-after name dot)
-        name))))
+        (+ dot 1)
+        0))))
 
 (define (tc-thread-name-base-eq? [name : (& str)] [base : (& str)]) : bool
-  (or (string.eq name base) (string.eq (tc-thread-name-base name) base)))
+  (tc-name-from-eq? name (tc-thread-name-base-start name) base))
+
+(define (tc-thread-source-name-base-eq? [name : (& str)] [base : (& str)]) : bool
+  (tc-name-from-eq? name (tc-thread-source-name-base-start name) base))
 
 (define (tc-thread-generated-module-prefix) : String
   "stdlib.thread.generated.")
@@ -71120,7 +71129,7 @@
       [module : String (tc-qualified-name-module name)]
       (if (and
         (tc-thread-generated-module? module)
-        (string.eq (tc-qualified-name-base name) base))
+        (tc-qualified-name-base-eq? name base))
         (Some module)
         (No)))
     (No)))
@@ -71131,35 +71140,37 @@
     [(No) false]))
 
 (define (tc-spawn-string-name? [name : (& str)]) : bool
-  (string.eq (tc-thread-source-name-base name) "spawn-string"))
+  (tc-thread-source-name-base-eq? name "spawn-string"))
 
 (define (tc-spawn-i64-vec-name? [name : (& str)]) : bool
-  (string.eq (tc-thread-source-name-base name) "spawn-i64-vec"))
+  (tc-thread-source-name-base-eq? name "spawn-i64-vec"))
 
 (define (tc-spawn-box-i64-name? [name : (& str)]) : bool
-  (string.eq (tc-thread-source-name-base name) "spawn-box-i64"))
+  (tc-thread-source-name-base-eq? name "spawn-box-i64"))
 
-(define (tc-thread-legacy-safe-spawn-base? [base : (& str)]) : bool
+(define (tc-thread-legacy-safe-spawn-base? [name : (& str)] [start : i64]) : bool
   (or
-    (string.eq base "spawn-string")
-    (string.eq base "spawn-i64-vec")
-    (string.eq base "spawn-box-i64")))
+    (tc-name-from-eq? name start "spawn-string")
+    (tc-name-from-eq? name start "spawn-i64-vec")
+    (tc-name-from-eq? name start "spawn-box-i64")))
 
 (define (tc-thread-legacy-safe-spawn-name? [name : (& str)]) : bool
-  (tc-thread-legacy-safe-spawn-base? (tc-thread-source-name-base name)))
+  (tc-thread-legacy-safe-spawn-base?
+    name
+    (tc-thread-source-name-base-start name)))
 
 (define (tc-thread-safe-handle-type-name? [name : (& str)]) : bool
   (let
-    [base (tc-thread-name-base name)]
+    [start : i64 (tc-thread-name-base-start name)]
     (or
       (tc-thread-generated-name? name "Handle")
       (and
         (not (tc-name-qualified? name))
         (>= (tc-thread-name-last-dot name) 0)
-        (string.eq (tc-thread-source-name-base name) "Handle"))
-      (string.eq base "ThreadString")
-      (string.eq base "ThreadI64Vec")
-      (string.eq base "ThreadBoxI64"))))
+        (tc-thread-source-name-base-eq? name "Handle"))
+      (tc-name-from-eq? name start "ThreadString")
+      (tc-name-from-eq? name start "ThreadI64Vec")
+      (tc-name-from-eq? name start "ThreadBoxI64"))))
 
 (define (tc-thread-spawn-lookup-name
   [ctx : TcContext]
@@ -71176,8 +71187,10 @@
 
 (define (tc-thread-potential-safe-spawn-source-name? [source-name : (& str)]) : bool
   (let
-    [base (tc-thread-source-name-base source-name)]
-    (or (string.eq base "spawn") (tc-thread-legacy-safe-spawn-base? base))))
+    [start : i64 (tc-thread-source-name-base-start source-name)]
+    (or
+      (tc-name-from-eq? source-name start "spawn")
+      (tc-thread-legacy-safe-spawn-base? source-name start))))
 
 (define (tc-thread-name-kind-compute [name : (& str)]) : i64
   (if (tc-thread-potential-safe-spawn-source-name? name)
@@ -71278,8 +71291,8 @@
               (tc-thread-legacy-safe-spawn-name? (& name))
               (tc-thread-legacy-safe-spawn-name? (& lookup-name))
               (tc-thread-generated-name? (& lookup-name) "spawn")
-              (string.eq (tc-thread-source-name-base (& name)) "spawn")
-              (string.eq (tc-thread-name-base (& lookup-name)) "spawn")))
+              (tc-thread-source-name-base-eq? (& name) "spawn")
+              (tc-thread-name-base-eq? (& lookup-name) "spawn")))
             (Some name)
             (No))
           (No)))
@@ -71300,18 +71313,17 @@
     [(or (Enum name) (EnumArgs name _))
       (let
         [name : String (tc-nominal-name-id-display name)]
-        [base : String "SpawnResult"]
-        (string.eq (tc-thread-name-base name) base))]
+        (tc-thread-name-base-eq? name "SpawnResult"))]
     [_ false]))
 
 (define (tc-thread-safe-spawn-result-type-name? [name : (& str)]) : bool
   (let
-    [base (tc-thread-name-base name)]
+    [start : i64 (tc-thread-name-base-start name)]
     (or
-      (string.eq base "SpawnResult")
-      (string.eq base "ThreadStringSpawnResult")
-      (string.eq base "ThreadI64VecSpawnResult")
-      (string.eq base "ThreadBoxI64SpawnResult"))))
+      (tc-name-from-eq? name start "SpawnResult")
+      (tc-name-from-eq? name start "ThreadStringSpawnResult")
+      (tc-name-from-eq? name start "ThreadI64VecSpawnResult")
+      (tc-name-from-eq? name start "ThreadBoxI64SpawnResult"))))
 
 (define (tc-thread-safe-user-type? [ctx : TcContext] [ty : (& ty ast.AstType)]) : bool
   (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
@@ -71347,8 +71359,8 @@
           [(Some module) (Some module)]
           [(No)
             (if (or
-              (string.eq (tc-thread-source-name-base source-name) "spawn")
-              (string.eq (tc-thread-name-base lookup-name) "spawn"))
+              (tc-thread-source-name-base-eq? source-name "spawn")
+              (tc-thread-name-base-eq? lookup-name "spawn"))
               (match (tc-thread-generated-spawn-result-module ctx (& ret))
                 [(Some module) (Some module)]
                 [(No)
@@ -71449,9 +71461,7 @@
                                       (string.eq
                                         (tc-qualified-name-module display)
                                         "stdlib.vector.generated.i64")
-                                      (string.eq
-                                        (tc-qualified-name-base display)
-                                        "Vec")))]
+                                      (tc-qualified-name-base-eq? display "Vec")))]
                                 [_ false])]
                             [(or
                                 (tc-spawn-box-i64-name? source-name)
@@ -79268,7 +79278,7 @@
     (tc-spmd-atomic-public-symbol? name)
     (and
       (tc-name-qualified? name)
-      (tc-spmd-atomic-public-name? (tc-qualified-name-base name)))))
+      (tc-spmd-atomic-public-name? (& (tc-qualified-name-base name))))))
 
 (define (tc-spmd-program-imports-atomic? [decls : ast.AstDeclList]) : bool
   (match (ast.ast-decl-list-step decls)
@@ -91485,8 +91495,13 @@
       ""
       (string.substring name 0 slash))))
 
-(define (tc-qualified-name-base [name : (& str)]) : (& str)
-  (tc-name-after name (tc-qualified-name-last-slash name)))
+(define (tc-qualified-name-base [name : (& str)]) : String
+  (let
+    [start : i64 (+ (tc-qualified-name-last-slash name) 1)]
+    (string.substring name start (- (string.string-length name) start))))
+
+(define (tc-qualified-name-base-eq? [name : (& str)] [base : (& str)]) : bool
+  (tc-name-from-eq? name (+ (tc-qualified-name-last-slash name) 1) base))
 
 (define (tc-qualified-variant-name [enum-name : String] [variant-name : String]) : String
   (let
@@ -111342,10 +111357,10 @@
         (or
           (and
             (tc-string-prefix? (& display) "stdlib.sync.mutex.generated.")
-            (string.eq (tc-qualified-name-base (& display)) "Mutex"))
+            (tc-qualified-name-base-eq? (& display) "Mutex"))
           (and
             (tc-string-prefix? (& display) "stdlib.sync.channel.generated.")
-            (string.eq (tc-qualified-name-base (& display)) "Channel")))
+            (tc-qualified-name-base-eq? (& display) "Channel")))
         (when
           (or
             (tc-sync-stdlib-declaration? ctx decl-index)
