@@ -20,6 +20,9 @@ set -eu
 # 3. Direct builds. Check the linked ordinary and bounds-failure return PCs
 #    with RtlVirtualUnwind, without taking a failing branch. At -O2 the checked
 #    functions must be the framed MIR bodies mir_route_fixture.tl emits.
+# 4. Outlined runs. At -O2 sum1..sum3 of outlined.tl share one helper, which
+#    lies outside every linked .pdata range. A fault inside it must unwind
+#    through the caller's rows.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -335,3 +338,67 @@ for level in 1 2; do
         done < "$image.pcs"
     done
 done
+
+# The helper that sum1..sum3 of $1 share: the call after `add`, whose argument
+# tells the three apart. Windows unwinds a PC in no .pdata range as a leaf's.
+outlined_helper() {
+    llvm-readobj --unwind "$1" > "$1.unwind"
+    llvm-objdump -d --no-show-raw-insn --no-print-imm-hex "$1" > "$1.dis"
+    # Addresses compare as text: lower case, one length.
+    awk '
+        function key(pc) {
+            sub(/^0x/, "", pc); pc=tolower(pc)
+            while (length(pc) < 16) pc="0" pc
+            return "x" pc
+        }
+        function covered(pc,    i) {
+            for (i=1; i<=n; i++) if (lo[i] <= pc && pc < hi[i]) return 1
+            return 0
+        }
+        function die(why) { print "outlined PE: " why > "/dev/stderr"; bad=1; exit 1 }
+        { sub(/\r$/, "") }
+        NR == FNR {
+            gsub(/[()]/, "")
+            if ($1 == "StartAddress:") lo[++n]=key($NF)
+            if ($1 == "EndAddress:") hi[n]=key($NF)
+            next
+        }
+        $1 ~ /^[0-9a-f]+:$/ {
+            pc=key(substr($1, 1, length($1)-1))
+            op[pc]=$2; follows[last]=pc; last=pc
+            if (sum == 3) {
+                if (!covered(pc)) die("no unwind row covers the return to a sum")
+                sums++; sum=0
+            }
+            if ($2 == "movl" && $3 ~ /^\$100[123],$/ && $4 == "%ecx") sum=1
+            else if (sum && $2 == "callq") {
+                if (sum == 2 && !helper) helper=$3
+                if (sum == 2 && $3 != helper) die("the sums share no helper")
+                sum++
+            } else if (sum && $2 ~ /^ret/) die("a sum calls no helper")
+        }
+        END {
+            if (bad) exit 1
+            if (sums != 3) die("expected three sums")
+            for (pc=key(helper); pc in op; pc=follows[pc]) {
+                if (covered(pc)) die("a .pdata range covers the helper")
+                if (op[pc] ~ /^(call|push|pop|j)/) die("the helper is no leaf")
+                if (op[pc] ~ /^ret/) { print helper; exit 0 }
+            }
+            die("the helper does not return")
+        }
+    ' "$1.unwind" "$1.dis"
+}
+
+image="$WORK/outlined.exe"
+"$COMPILER" build "$FIXTURES/outlined.tl" --target windows-x86_64 \
+    --opt-level 2 --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib \
+    -o "$image" || fail "outlined build failed"
+helper=$(outlined_helper "$image") || fail "$image shares no leaf helper"
+status=0
+"$image" || status=$?
+[ "$status" = 116 ] || fail "$image returned $status"
+status=0
+"$image" fault || status=$?
+[ "$status" = 42 ] || fail "$image did not unwind out of the helper at $helper (exit $status)"
+echo "win64 unwind left the shared helper at $helper"
