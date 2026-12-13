@@ -2213,7 +2213,7 @@
 (define (commented [a : i64] [b : i64]) : bool
   (not ; keep this comment
     (= a b)))
-(define (local-head [not : (-> bool bool)] [a : i64]) : bool
+(define (local-head [not : bool] [a : i64]) : bool
   (not (= a 1)))
 (define (negatives [ops : Ops] [a : i64] [b : i64] [c : bool]) : bool
   (and

@@ -6406,6 +6406,20 @@
       module-name
       "'; only one selected item is supported")))
 
+;; A selected item is called by its bare local name, which the parser claims
+;; when it is a built-in form's (#11718).
+(define (compiler-load-form-name-import-message
+  [import-path : (& str)]
+  [name : i64])
+  (:cold) : String
+  (str_cat.str-cat
+    "compiler-load: import '"
+    import-path
+    (str_cat.str-cat
+      "' cannot bind built-in form `"
+      (ci.intern-str name)
+      "`; import the module and use the qualified name")))
+
 ;; The directory whose `stdlib/` is the local stdlib tree of a load rooted at
 ;; IMPORT-ROOT (#2623): the root itself or, for a root inside a `stdlib` tree,
 ;; the directory holding the innermost such tree, so an entry there reaches its
@@ -7060,11 +7074,22 @@
           resolver.tli-catalog-addr
           (& resolved))
           (if (= remaining-segments 1)
-            (compiler-load-resolved-import
-              resolved
-              (ModuleItem selected-item)
-              candidate
-              alias)
+            (let
+              [form : i64
+                (parser.compiler-parse-form-name-id
+                  (match alias
+                    [(Some name) name]
+                    [(No) selected-item]))]
+              (if (< form 0)
+                (compiler-load-resolved-import
+                  resolved
+                  (ModuleItem selected-item)
+                  candidate
+                  alias)
+                (Err
+                  (compiler-load-form-name-import-message
+                    original-import-path
+                    form))))
             (Err
               (compiler-load-invalid-selected-import-message
                 original-import-path

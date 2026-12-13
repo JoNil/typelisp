@@ -60712,6 +60712,20 @@
       (tc-bind-unsafe-id env key ty)
       (tc-bind-id env key ty))))
 
+;; The parser rejects declared functions and parameters a bare call cannot
+;; reach. Any other value may take its function type from its initializer.
+(define (tc-callable-name-check [name : i64] [ty : (& ast.AstType)]) : ResultTcUnit
+  (unless (parser.compiler-parse-callable-type? ty) (return Ok))
+  (let
+    [form : i64 (parser.compiler-parse-form-name-id name)]
+    (if (< form 0)
+      Ok
+      (tc-err-unit
+        (TypeMismatch)
+        (str_cat.str-cat
+          "typecheck: "
+          (parser.compiler-parse-form-head-message (ci.intern-str form)))))))
+
 (define (tc-build-top-env-bind-decl-in-module
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -60744,7 +60758,7 @@
                     inner))]
               (Ok (tc-bind-top-signature ctx env module-id name ty true)))]
           [_ (Ok env)]))]
-    [(Def decl-meta name _ _)
+    [(Def decl-meta name _ expr-box)
       (let
         [ty : ast.AstType
           (try
@@ -60752,7 +60766,12 @@
               (tc-context-with-module-id ctx module module-id)
               env
               decl))]
-        (Ok (tc-bind-top-signature ctx env module-id name ty false)))]
+        (match (tc-callable-name-check name (& ty))
+          [(Ok) (Ok (tc-bind-top-signature ctx env module-id name ty false))]
+          [(Err message)
+            (let
+              [init : ast.AstExpr (tc-context-expr-get ctx expr-box)]
+              (Err (tc-ctx-locate-error ctx init message)))]))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _))
       (let
         [dispatch? : bool (tc-decl-dispatch? (& decl))]
@@ -76269,6 +76288,10 @@
               init-ty
               resolved-want))]
         [(ast.AstMaybeType.No) init-ty])]
+    (match (tc-callable-name-check name (& binding-ty))
+      [(ResultTcUnit.Err message)
+        (return (ResultTcLetBinding.Err (tc-ctx-locate-error ctx init message)))]
+      [(ResultTcUnit.Ok) unit])
     (match (tc-ensure-cleanup-resource-not-let-bound ctx env (& init))
       [(ResultTcUnit.Err message) (return (ResultTcLetBinding.Err message))]
       [(ResultTcUnit.Ok) unit])
@@ -89530,7 +89553,9 @@
   [pattern : (& ast.AstPattern)]) : ResultTcEnv
   (match pattern
     [(Wildcard) (Ok env)]
-    [(Binding name) (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
+    [(Binding name)
+      (try (tc-callable-name-check name (& scrut-ty)))
+      (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
     [(Literal lit) (tc-bind-literal-pattern env lit scrut-ty)]
     [(Variant name _)
       (if (tc-box-pattern-name? name)
@@ -91162,6 +91187,7 @@
     [(Var name maybe-ty)
       (let
         [actual : ast.AstType (tc-resolve-type ctx scrut-ty)]
+        (try (tc-callable-name-check name (& actual)))
         (match maybe-ty
           [(No) (Ok (tc-bind-pattern-var-id ctx env name actual))]
           [(Some annotation)
@@ -92188,6 +92214,7 @@
   [ctx : TcContext]
   [name-id : i64]
   [payload-ty : (& payload-ty ast.AstType)]) : ResultTcUnit
+  (try (tc-callable-name-check name-id payload-ty))
   (let
     [enum-id : i64
       (if (or

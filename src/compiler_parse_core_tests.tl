@@ -1967,6 +1967,86 @@
     "(define (init [n : i64]) : i64 n)
 (define (main) : i64 (init 7))"))
 
+;; A callable may not take the name of an operator or expression form, however
+;; it is declared (#11718). Types, prelude macros and atoms are not forms, and
+;; plain values may take any name.
+(define (compiler-parse-form-name-callable-tests-ok?) : bool
+  (let
+    [rejected : (__tl_dyn-array String)
+      (__tl_make-array
+        "(define (neg [a : i64]) : i64 (neg a 1))"
+        "(define (neg) : i64 1)"
+        "(unsafe (define (neg [a : i64]) : i64 a))"
+        "(module m (define (neg [a : i64]) : i64 a))"
+        "(extern (neg [a : i64]) : i64)"
+        "(extern neg : (CFunc non-null (-> i64 i64)))"
+        "(defmacro (neg [a : Expr]) : i64 a)"
+        "(defdispatch neg (scalar f))"
+        "(defstruct neg (x i64))"
+        "(defenum E (Other) (neg i64))"
+        "(define (f [neg : (-> i64 i64)]) : i64 0)"
+        "(define (f) : i64 (g (lambda ([neg : (-> i64 i64)]) : i64 0)))")]
+    ;; Only a `define` function or a `defmacro` can be called qualified.
+    [unqualified : (__tl_dyn-array String)
+      (__tl_make-array
+        "(extern (replace! [a : i64]) : i64)"
+        "(extern replace! : (CFunc non-null (-> i64 i64)))"
+        "(defdispatch replace! (scalar f))"
+        "(defstruct replace! (x i64))"
+        "(defenum E (Other) (replace! i64))"
+        "(define (f [replace! : (-> i64 i64 i64)]) : i64 0)")]
+    [names : (__tl_dyn-array String)
+      (__tl_make-array
+        "+"
+        ">="
+        "shr"
+        "not"
+        "bit-not"
+        "&"
+        "&mut"
+        "if"
+        "begin"
+        "unsafe"
+        "cast"
+        "return"
+        "unquote-splicing"
+        "lane-value"
+        "struct-get"
+        "cfg"
+        "__tl_array-ref")]
+    (for [index (iterator.range 0 (array-length rejected))]
+      (unless
+        (compiler-parse-error-ok?
+          (string.copy (& (array-ref rejected index)))
+          "parse: `neg` is a built-in form and cannot be declared as a function")
+        (return false)))
+    (for [index (iterator.range 0 (array-length unqualified))]
+      (unless
+        (compiler-parse-error-ok?
+          (string.copy (& (array-ref unqualified index)))
+          "parse: `replace!` is a built-in form and cannot be declared as a function")
+        (return false)))
+    (for [index (iterator.range 0 (array-length names))]
+      (let
+        [name (& (array-ref names index))]
+        (unless
+          (compiler-parse-error-ok?
+            (string.concat3-borrowed "(define (" name " [a : i64]) : i64 a)")
+            (string.concat3-borrowed
+              "parse: `"
+              name
+              "` is a built-in form and cannot be declared as a function"))
+          (return false))))
+    (compiler-parse-ok?
+      "(define neg : bool true)
+(defstruct Ops (not (-> bool bool)))
+(define (when [a : i64]) : i64 a)
+(define (bytes [begin : i64] [_ : (-> i64 i64)]) : i64 begin)
+(define (set! [a : i64] [b : i64]) : unit unit)
+(defmacro (replace! [a : Expr] [b : Expr]) : i64 a)
+(define cfg : bool true)
+(define (main) : i64 (let [return : i64 1] return))")))
+
 (define (compiler-parse-box-ok?) : bool
   (and
     (compiler-parse-ok? "(define (main) : (Box i64) (box 7))")
@@ -5087,6 +5167,7 @@
         (compiler-parse-extern-function-head-varargs-ok?)
         (compiler-parse-raw-pointer-ops-ok?)
         (compiler-parse-removed-init-error-ok?)
+        (compiler-parse-form-name-callable-tests-ok?)
         (compiler-parse-init-call-name-ok?)
         (reader_tests.symbol-id-preservation-ok?)
         (compiler-parse-source-symbol-ids-preserved-ok?)
