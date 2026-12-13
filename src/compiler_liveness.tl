@@ -2661,14 +2661,6 @@
         (when (< i (array-length starts)) (set! (array-ref starts i) transfer))))
     out))
 
-(define (compiler-live-build-block-array
-  [blocks : (& ir.CompilerIrBlockSeq)]
-  [vars : i64]) : (__tl_dyn-array CompilerLiveBlock)
-  (let
-    [starts : (__tl_dyn-array CompilerLiveTransferStarts)
-      (__tl_make-array CompilerLiveTransferStarts 0)]
-    (compiler-live-build-block-array-with blocks vars false (&mut starts))))
-
 (define (compiler-live-build-block-array-nophi
   [blocks : (& ir.CompilerIrBlockSeq)]
   [vars : i64]) : (__tl_dyn-array CompilerLiveBlock)

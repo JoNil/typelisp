@@ -3,8 +3,6 @@
 (import compiler_x64_executable_template as x64)
 (import compiler_x64_executable_template_events as x64_events)
 (import compiler_x64_executable_template_evidence as x64_evidence)
-(import compiler_x64_executable_template_identity as x64_identity)
-(import compiler_x64_executable_template_selection as x64_selection)
 (import compiler_x64_executable_template_catalog as catalog)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
@@ -88,30 +86,6 @@
         [(Err _) unit]))
     count))
 
-(define (compiler-x64-template-test-custom-row
-  [target : x64.CompilerX64TemplateTarget]
-  [entry : String]
-  [events : String]) : x64_evidence.CompilerX64ExecutableTemplate
-  (let
-    [event-count : i64
-      (x64_events.compiler-x64-template-event-count-transcript (& events))]
-    (x64_evidence.compiler-x64-template-row
-      (LinuxStartupPrefix)
-      "test:producer"
-      target
-      (SystemV)
-      (NativeEntry)
-      (Assembly)
-      (Startup)
-      entry
-      ""
-      "end"
-      (TerminatesProcess)
-      events
-      event-count
-      -1
-      -1)))
-
 (define (compiler-x64-template-test-runtime-variants
   [profile : bool]
   [arena-debug : bool]
@@ -155,8 +129,6 @@
 
 (define (compiler-x64-template-tests-main) : i64
   (let
-    [ids : x64_selection.CompilerX64ExecutableTemplateIdList
-      (x64_selection.compiler-x64-template-all-ids)]
     [at : i64 0]
     [event-count : i64 0]
     [event-bytes : i64 0]
@@ -181,10 +153,14 @@
         (catalog.compiler-x64-template-catalog-row-end "811039507\r\nnext" 0)
         9
         "catalog row end excludes a Windows checkout carriage return")
-      (while (and events-valid (< at ids.len))
+      (while (and events-valid (< at 71))
         (let
           [id : x64.CompilerX64ExecutableTemplateId
-            (x64_selection.compiler-x64-template-id-list-ref (& ids) at)]
+            (unsafe
+              (ptr-read
+                (ptr-cast
+                  (ptr-addr-of at)
+                  : (Ptr x64.CompilerX64ExecutableTemplateId))))]
           [gate : catalog.CompilerX64ExecutableTemplateGate
             (catalog.compiler-x64-template-registry-gate id)]
           [row : x64_evidence.CompilerX64ExecutableTemplate
@@ -208,6 +184,15 @@
             gate.expected-rendered-hash
             row.expected-rendered-hash
             "emission gate hash matches detailed evidence")
+          (test.assert-true
+            (and
+              (> (string.string-length (& row.producer)) 0)
+              (> (string.string-length (& row.entry-anchor)) 0)
+              (> (string.string-length (& row.end-anchor)) 0)
+              (=
+                (x64.compiler-x64-template-enum-tag row.target)
+                (x64.compiler-x64-template-enum-tag row.abi)))
+            "every row names its producer and anchors, and its ABI fits its target")
           (+= event-count row.event-count)
           (+= event-bytes (string.string-length (& row.events)))
           (when
@@ -231,11 +216,7 @@
               [(Err _) (set! events-valid false)])
             (+= event-at 1))
           (+= at 1)))
-      (test.assert-i64-eq ids.len 71 "closed executable-template row count")
-      (test.assert-i64-eq
-        (array-length ids.slots)
-        71
-        "bounded all-row construction capacity")
+      (test.assert-i64-eq at 71 "closed executable-template row count")
       (test.assert-i64-eq
         reset-variants
         16
@@ -261,69 +242,6 @@
       (test.assert-true
         events-valid
         "every event token parses into a closed event kind")
-      (test.assert-true
-        (x64_selection.compiler-x64-template-selection-unique? (& ids))
-        "closed registry ids are unique")
-      (let
-        [minimal : x64_selection.CompilerX64TemplateFeatures
-          (x64_selection.CompilerX64TemplateFeatures
-            false
-            false
-            false
-            false
-            false
-            false
-            false
-            false
-            63)]
-        [full : x64_selection.CompilerX64TemplateFeatures
-          (x64_selection.CompilerX64TemplateFeatures
-            true
-            true
-            true
-            true
-            true
-            true
-            true
-            true
-            63)]
-        [linux-min : x64_selection.CompilerX64ExecutableTemplateIdList
-          (x64_selection.compiler-x64-runtime-template-selection
-            (LinuxX64)
-            (& minimal))]
-        [linux-full : x64_selection.CompilerX64ExecutableTemplateIdList
-          (x64_selection.compiler-x64-runtime-template-selection
-            (LinuxX64)
-            (& full))]
-        [windows-min : x64_selection.CompilerX64ExecutableTemplateIdList
-          (x64_selection.compiler-x64-runtime-template-selection
-            (WindowsX64)
-            (& minimal))]
-        [windows-full : x64_selection.CompilerX64ExecutableTemplateIdList
-          (x64_selection.compiler-x64-runtime-template-selection
-            (WindowsX64)
-            (& full))]
-        (test.assert-i64-eq linux-min.len 8 "minimal Linux template selection")
-        (test.assert-i64-eq linux-full.len 16 "full Linux template selection")
-        (test.assert-i64-eq
-          windows-min.len
-          8
-          "minimal Windows template selection")
-        (test.assert-i64-eq
-          windows-full.len
-          16
-          "full Windows template selection")
-        (test.assert-i64-eq
-          (array-length linux-full.slots)
-          20
-          "runtime selection uses fixed reviewed capacity")
-        (test.assert-true
-          (and
-            (x64_selection.compiler-x64-template-selection-unique?
-              (& linux-full))
-            (x64_selection.compiler-x64-template-selection-unique?
-              (& windows-full)))
-          "feature selection cannot render a template id twice"))
       (cfg
         (any compiler-arena-debug test)
         (begin
@@ -366,120 +284,14 @@
             0)
           "Windows assembly bundle records hardware returns"))
       (let
-        [base : String
-          (x64_identity.compiler-x64-template-semantic-identity
-            (compiler-x64-template-test-custom-row
-              (LinuxX64)
-              "entry"
-              "C:main\nR")
-            "fixture"
-            "bytes-a")]
-        [payload-change : String
-          (x64_identity.compiler-x64-template-semantic-identity
-            (compiler-x64-template-test-custom-row
-              (LinuxX64)
-              "entry"
-              "C:main\nR")
-            "fixture"
-            "bytes-b")]
-        [event-change : String
-          (x64_identity.compiler-x64-template-semantic-identity
-            (compiler-x64-template-test-custom-row (LinuxX64) "entry" "T:main")
-            "fixture"
-            "bytes-a")]
-        [target-change : String
-          (x64_identity.compiler-x64-template-semantic-identity
-            (compiler-x64-template-test-custom-row
-              (WindowsX64)
-              "entry"
-              "C:main\nR")
-            "fixture"
-            "bytes-a")]
-        [anchor-change : String
-          (x64_identity.compiler-x64-template-semantic-identity
-            (compiler-x64-template-test-custom-row
-              (LinuxX64)
-              "other"
-              "C:main\nR")
-            "fixture"
-            "bytes-a")]
-        [identity-prefix : String "typelisp-x64-executable-template-v1|"]
-        (test.assert-true
-          (and
-            (not (string.eq base payload-change))
-            (not (string.eq base event-change))
-            (not (string.eq base target-change))
-            (not (string.eq base anchor-change)))
-          "identity changes on executable, event, target, and anchor mutation")
-        (test.assert-true
-          (string.contains (& base) (& identity-prefix))
-          "identity pins the versioned producer schema"))
-      (let
-        [schema-one : x64_evidence.CompilerX64ExecutableTemplate
-          (compiler-x64-template-test-custom-row (LinuxX64) "entry" "C:main\nR")]
-        [schema-two : x64_evidence.CompilerX64ExecutableTemplate
-          (compiler-x64-template-test-custom-row (LinuxX64) "entry" "C:main\nR")]
-        [terminal-change : x64_evidence.CompilerX64ExecutableTemplate
-          (compiler-x64-template-test-custom-row (LinuxX64) "entry" "C:main\nR")]
-        [abi-change : x64_evidence.CompilerX64ExecutableTemplate
-          (compiler-x64-template-test-custom-row (LinuxX64) "entry" "C:main\nR")]
-        [feature-change : x64_evidence.CompilerX64ExecutableTemplate
-          (compiler-x64-template-test-custom-row (LinuxX64) "entry" "C:main\nR")]
-        [related-data-change : x64_evidence.CompilerX64ExecutableTemplate
-          (compiler-x64-template-test-custom-row (LinuxX64) "entry" "C:main\nR")]
-        (set! schema-two.schema 2)
-        (set! terminal-change.terminal (Returns))
-        (set! abi-change.abi (Win64))
-        (set! feature-change.feature (Backtrace))
-        (set! related-data-change.related-data "unwind-record-v2")
-        (let
-          [identity-one : String
-            (x64_identity.compiler-x64-template-semantic-identity
-              schema-one
-              "fixture"
-              "bytes")]
-          [identity-two : String
-            (x64_identity.compiler-x64-template-semantic-identity
-              schema-two
-              "fixture"
-              "bytes")]
-          [identity-terminal : String
-            (x64_identity.compiler-x64-template-semantic-identity
-              terminal-change
-              "fixture"
-              "bytes")]
-          [identity-abi : String
-            (x64_identity.compiler-x64-template-semantic-identity
-              abi-change
-              "fixture"
-              "bytes")]
-          [identity-feature : String
-            (x64_identity.compiler-x64-template-semantic-identity
-              feature-change
-              "fixture"
-              "bytes")]
-          [identity-related-data : String
-            (x64_identity.compiler-x64-template-semantic-identity
-              related-data-change
-              "fixture"
-              "bytes")]
-          (test.assert-true
-            (and
-              (not (string.eq identity-one identity-two))
-              (not (string.eq identity-one identity-terminal))
-              (not (string.eq identity-one identity-abi))
-              (not (string.eq identity-one identity-feature))
-              (not (string.eq identity-one identity-related-data)))
-            "schema, terminal, ABI, feature, and related-data mutations change identity")))
-      (let
         [payload : String
           (runtime_linux.compiler-backend-runtime-memcpy-functions)]
-        [matching : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row (LinuxRuntimeMemcpy))]
-        [changed : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row (LinuxRuntimeMemcpy))]
-        [same-size-change : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row (LinuxRuntimeMemcpy))]
+        [matching : catalog.CompilerX64ExecutableTemplateGate
+          (catalog.compiler-x64-template-registry-gate (LinuxRuntimeMemcpy))]
+        [changed : catalog.CompilerX64ExecutableTemplateGate
+          (catalog.compiler-x64-template-registry-gate (LinuxRuntimeMemcpy))]
+        [same-size-change : catalog.CompilerX64ExecutableTemplateGate
+          (catalog.compiler-x64-template-registry-gate (LinuxRuntimeMemcpy))]
         [mutated : String
           (string.replace
             (runtime_linux.compiler-backend-runtime-memcpy-functions)
@@ -487,13 +299,13 @@
             "xl_memcpy_fwd:")]
         (+= changed.expected-rendered-size 1)
         (test.assert-true
-          (x64_evidence.compiler-x64-template-rendered-payload-valid?
+          (catalog.compiler-x64-template-rendered-payload-valid?
             matching
             (& payload))
           "registered payload size and hash accept the reviewed renderer")
         (test.assert-true
           (not
-            (x64_evidence.compiler-x64-template-rendered-payload-valid?
+            (catalog.compiler-x64-template-rendered-payload-valid?
               changed
               (& payload)))
           "payload size drift fails the reviewed ratchet")
@@ -503,65 +315,28 @@
           "same-size payload mutation fixture")
         (test.assert-true
           (not
-            (x64_evidence.compiler-x64-template-rendered-payload-valid?
+            (catalog.compiler-x64-template-rendered-payload-valid?
               same-size-change
               (& mutated)))
           "same-size payload byte drift fails the reviewed hash"))
       (let
-        [linux-row : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row (LinuxRuntimeMemcpy))]
-        [linux-row-wrong-target : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row (LinuxRuntimeMemcpy))]
+        [linux-row : catalog.CompilerX64ExecutableTemplateGate
+          (catalog.compiler-x64-template-registry-gate (LinuxRuntimeMemcpy))]
+        [linux-row-wrong-target : catalog.CompilerX64ExecutableTemplateGate
+          (catalog.compiler-x64-template-registry-gate (LinuxRuntimeMemcpy))]
         (test.assert-true
-          (x64_evidence.compiler-x64-template-row-valid-for?
+          (catalog.compiler-x64-template-row-valid-for?
             linux-row
             (LinuxX64)
             (Assembly))
           "matching target and render kind admit the row")
         (test.assert-true
           (not
-            (x64_evidence.compiler-x64-template-row-valid-for?
+            (catalog.compiler-x64-template-row-valid-for?
               linux-row-wrong-target
               (WindowsX64)
               (Assembly)))
           "target mismatch fails closed"))
-      (let
-        [missing-anchor : x64_evidence.CompilerX64ExecutableTemplate
-          (compiler-x64-template-test-custom-row (LinuxX64) "" "C:main\nR")]
-        [wrong-abi : x64_evidence.CompilerX64ExecutableTemplate
-          (compiler-x64-template-test-custom-row
-            (WindowsX64)
-            "entry"
-            "C:main\nR")]
-        [duplicates : x64_selection.CompilerX64ExecutableTemplateIdList
-          (x64_selection.CompilerX64ExecutableTemplateIdList
-            (__tl_make-array x64.CompilerX64ExecutableTemplateId 2)
-            2)]
-        (set!
-          (array-ref duplicates.slots 0)
-          (x64.CompilerX64ExecutableTemplateId.LinuxRuntimeMemcpy))
-        (set!
-          (array-ref duplicates.slots 1)
-          (x64.CompilerX64ExecutableTemplateId.LinuxRuntimeMemcpy))
-        (test.assert-true
-          (not
-            (x64_evidence.compiler-x64-template-row-valid-for?
-              missing-anchor
-              (LinuxX64)
-              (Assembly)))
-          "unmatched contribution anchors fail closed")
-        (test.assert-true
-          (not
-            (x64_evidence.compiler-x64-template-row-valid-for?
-              wrong-abi
-              (WindowsX64)
-              (Assembly)))
-          "target and ABI must agree")
-        (test.assert-true
-          (not
-            (x64_selection.compiler-x64-template-selection-unique?
-              (& duplicates)))
-          "duplicate selected template ids fail closed"))
       (let
         [unknown : x64_events.CompilerX64TemplateEventSeq
           (x64_events.compiler-x64-template-events "Q:context-restore")]

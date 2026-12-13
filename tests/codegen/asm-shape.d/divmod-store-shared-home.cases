@@ -1,0 +1,12 @@
+# A quotient stored straight after its division stays out of the dividend's
+# register while a copy of the dividend is still needed there (#11720). The
+# integration manifest has no -Os rows.
+
+args --stdlib-root {{root}}/stdlib
+
+case divmod-store-shared-home-size
+source tests/integration/divmod_store_shared_home.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42

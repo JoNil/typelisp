@@ -1,7 +1,6 @@
 ;; Rich reviewed evidence rows for compiler-owned x86-64 templates.
 (import compiler_x64_executable_template as x64)
 (import compiler_x64_executable_template_catalog as catalog)
-(import stdlib.hash)
 (import stdlib.io)
 (import stdlib.string)
 
@@ -59,7 +58,6 @@
 
 (defstruct CompilerX64ExecutableTemplate
   (id x64.CompilerX64ExecutableTemplateId)
-  (schema i64)
   (producer String)
   (target x64.CompilerX64TemplateTarget)
   (abi CompilerX64TemplateAbi)
@@ -70,13 +68,10 @@
   ;; Ordered newline-delimited interior anchors; empty means none.
   (interior-anchors String)
   (end-anchor String)
-  ;; Data-only unwind/metadata rows that describe this executable contribution.
-  (related-data String)
   (terminal CompilerX64TemplateTerminalBehavior)
   (events String)
   (event-count i64)
-  ;; -1 marks a dynamic contribution whose exact payload is supplied
-  ;; to the semantic-identity encoder by its owning producer.
+  ;; -1 marks a dynamic contribution, whose payload is not pinned.
   (expected-rendered-size i64)
   (expected-rendered-hash i64))
 
@@ -149,41 +144,6 @@
             (ptr-addr-of tag)
             : (Ptr CompilerX64TemplateTerminalBehavior)))))))
 
-(define (compiler-x64-template-row
-  [id : x64.CompilerX64ExecutableTemplateId]
-  [producer : String]
-  [target : x64.CompilerX64TemplateTarget]
-  [abi : CompilerX64TemplateAbi]
-  [feature : CompilerX64TemplateFeature]
-  [render-kind : x64.CompilerX64TemplateRenderKind]
-  [contribution-kind : CompilerX64TemplateContributionKind]
-  [entry-anchor : String]
-  [interior-anchors : String]
-  [end-anchor : String]
-  [terminal : CompilerX64TemplateTerminalBehavior]
-  [events : String]
-  [event-count : i64]
-  [expected-rendered-size : i64]
-  [expected-rendered-hash : i64]) : CompilerX64ExecutableTemplate
-  (CompilerX64ExecutableTemplate
-    id
-    1
-    producer
-    target
-    abi
-    feature
-    render-kind
-    contribution-kind
-    entry-anchor
-    interior-anchors
-    end-anchor
-    ""
-    terminal
-    events
-    event-count
-    expected-rendered-size
-    expected-rendered-hash))
-
 (define (compiler-x64-template-registry-row
   [id : x64.CompilerX64ExecutableTemplateId]) : CompilerX64ExecutableTemplate
   (let
@@ -252,7 +212,7 @@
         row-start
         row-end
         15)]
-    (compiler-x64-template-row
+    (CompilerX64ExecutableTemplate
       id
       producer
       (catalog.compiler-x64-template-target-from-catalog (& target))
@@ -278,35 +238,3 @@
         (& expected-rendered-hash)
         0
         (string.string-length (& expected-rendered-hash))))))
-
-(define (compiler-x64-template-rendered-payload-valid?
-  [row : CompilerX64ExecutableTemplate]
-  [rendered : (& rendered str)]) : bool
-  (or
-    (< row.expected-rendered-size 0)
-    (and
-      (= (string.string-length rendered) row.expected-rendered-size)
-      (= (stdlib.hash.string-key rendered) row.expected-rendered-hash))))
-
-(define (compiler-x64-template-row-valid-for?
-  [row : CompilerX64ExecutableTemplate]
-  [target : x64.CompilerX64TemplateTarget]
-  [render-kind : x64.CompilerX64TemplateRenderKind]) : bool
-  (and
-    (= row.schema 1)
-    (> (string.string-length (& row.producer)) 0)
-    (=
-      (x64.compiler-x64-template-enum-tag row.target)
-      (x64.compiler-x64-template-enum-tag row.abi))
-    (if (= (x64.compiler-x64-template-enum-tag row.render-kind) 1)
-      (and
-        (= (string.string-length (& row.entry-anchor)) 0)
-        (= (string.string-length (& row.interior-anchors)) 0)
-        (= (string.string-length (& row.end-anchor)) 0))
-      (and
-        (> (string.string-length (& row.entry-anchor)) 0)
-        (> (string.string-length (& row.end-anchor)) 0)))
-    (x64.compiler-x64-template-target-matches? row.target target)
-    (=
-      (x64.compiler-x64-template-enum-tag row.render-kind)
-      (x64.compiler-x64-template-enum-tag render-kind))))

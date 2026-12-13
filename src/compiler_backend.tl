@@ -4952,7 +4952,6 @@
                     magic
                     hoist-reg
                     false
-                    (be_scalar.compiler-backend-binop-wants-remainder? div-op)
                     alu-dst)]
                 [div-dst-home : String
                   (be_scalar.compiler-backend-var-register-home
@@ -9793,7 +9792,9 @@
 ;; Select the same SRC class as the ordinary divmod emitter.  At a divmod site
 ;; a dead non-fixed dividend home wins; otherwise a suitable result home wins.
 ;; The producer fold calls with allow-own=false because
-;; its dividend is still being defined at the current point.  The final
+;; its dividend is still being defined at the current point.  A dividend home
+;; must carry nothing past the divmod whatever the operator: the fused store
+;; reads the result from SRC, so here a quotient writes SRC too.  The final
 ;; scavenger fallback queries a forward occupancy window, so an emergency pick
 ;; is preserved around the complete fused bundle below.
 (define (compiler-backend-divmod-polish-src
@@ -9803,7 +9804,6 @@
   [magic : (& str)]
   [hoist-reg : String]
   [allow-own : bool]
-  [want-remainder? : bool]
   [scavenge-dst : i64]) : String
   (match ctx
     [(fields assignments backend-state)
@@ -9830,7 +9830,7 @@
                 lhs))
             (be_scalar.compiler-backend-divmod-src-home-safe?
               backend-state
-              want-remainder?
+              true
               lhs-home
               dst-home))]
         [dst-src? : bool
@@ -10516,8 +10516,6 @@
                                   magic
                                   hoist-reg
                                   true
-                                  (be_scalar.compiler-backend-binop-wants-remainder?
-                                    div-op)
                                   div-dst)]
                               (if (compiler-backend-divmod-direct-gep-store-clobber-safe?
                                 backend-state
@@ -10605,7 +10603,6 @@
                       magic
                       hoist-reg
                       false
-                      (be_scalar.compiler-backend-binop-wants-remainder? div-op)
                       producer-dst)]
                   (return
                     (Some
@@ -14135,14 +14132,6 @@
               function-state
               instrs))
           result))]))
-
-(define (compiler-backend-emit-instrs
-  [ctx : be_state.CompilerBackendEmissionContext]
-  [fallthrough : be_state.CompilerBackendMaybeLabel]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
-  [index : i64]
-  [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-instrs-loop ctx fallthrough instrs index out))
 
 (define (compiler-backend-emit-block
   [ctx : be_state.CompilerBackendEmissionContext]
