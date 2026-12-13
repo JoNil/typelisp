@@ -90819,7 +90819,9 @@
         (str_cat.str-cat
           (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
           "typecheck: struct pattern head "
-          (tc-env-key-name-text pattern-name-id)
+          (tc-env-key-name-text-for-session
+            (tc-context-structural-session ctx)
+            pattern-name-id)
           " does not match struct "
           struct-name)))))
 
@@ -118064,6 +118066,15 @@
                     (bit-and (+ cursor 1) (- (deref memo).capacity 1)))
                   (set! steps (+ steps 1)))))))))))
 
+;; R3-P2b: move one memoized declaration list out of the live declaration
+;; generation and into the pool's base arena, in place, with the caller's id
+;; maps. Sharing the maps with the survivor's copy-out is what keeps a node that
+;; appears in both from being persisted (and re-allocated) twice.
+;;
+;; Sequencing mirrors the survivor's copy-out in
+;; `macro-expand-decl-with-path-in-generation`: resume from the pool's stable
+;; root, allocate the program shell there, and then call the copy, which
+;; restores the caller's arena itself.
 (define (macro-decl-generation-persist-decls
   [pools : ast.AstNodePoolContext]
   [decls : ast.AstDeclList]
@@ -129819,7 +129830,7 @@
           (tc-context-macro-state ctx)
           macro-expand-stdlib-tlci-route-active)
           (let
-            [identity-id : i64 (ci.intern (string.copy identity))]
+            [identity-id : i64 (ci.intern-borrowed identity)]
             (if (tc-tli-hydrated-macro-present? ctx identity-id)
               (match (cfg
                 compile-profile
@@ -129853,7 +129864,7 @@
           None)]
       [(Resolved capability)
         (let
-          [identity-id : i64 (ci.intern (string.copy identity))]
+          [identity-id : i64 (ci.intern-borrowed identity)]
           (if (and
             (tc-tli-hydrated-macro-present? ctx identity-id)
             (not
@@ -130916,7 +130927,7 @@
                       macro-name-id)
                     (tc-tli-hydrated-macro-uses-expr-type?
                       ctx
-                      (ci.intern (string.copy (& identity)))))
+                      (ci.intern-borrowed (& identity))))
                   call-expr)]
               (cfg
                 compile-profile
@@ -131336,7 +131347,7 @@
                     (>= body-id 0)
                     (let
                       [identity : String (macro-decl-name-display name current)]
-                      [identity-id : i64 (ci.intern (string.copy (& identity)))]
+                      [identity-id : i64 (ci.intern-borrowed (& identity))]
                       (unsafe
                         (let
                           [facts : tli_hydrate.TliHydratedFacts
@@ -131629,7 +131640,7 @@
     (return target-module))
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-    [path-id : i64 (ci.intern (string.copy path))]
+    [path-id : i64 (ci.intern-borrowed path)]
     (for [index (iterator.range 0 (csym.compiler-symbols-decl-count symbols))]
       (let
         [provenance : i64
@@ -131670,7 +131681,7 @@
     (let
       [identity : String
         (macro-decl-name-display macro-name-id fallback-module-id)]
-      [identity-id : i64 (ci.intern (string.copy (& identity)))]
+      [identity-id : i64 (ci.intern-borrowed (& identity))]
       [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
       [pool-bases : i64
         (ast.ast-node-pool-context-expr-segment-bases (& pools))]
@@ -138572,12 +138583,11 @@
                                       (when
                                         comptime_diagnostics.compiler-comptime-route-journal?
                                         (comptime_diagnostics.compiler-comptime-route-renote!
-                                          (ci.intern
-                                            (string.copy (& macro-display)))
+                                          (ci.intern-borrowed (& macro-display))
                                           (macro-invocation-path-id call-ctx)
                                           (tc-context-pools-ref (& call-ctx))
                                           call-id
-                                          (ci.intern (string.copy decl-path))
+                                          (ci.intern-borrowed decl-path)
                                           span))]
                                     [parse-dispatch : sym_i64_env.SymI64Env
                                       (parser.compiler-parse-dispatch-env-from-cfg
@@ -143116,6 +143126,8 @@
         (Cold)))
     (Cold)))
 
+;; Target module of a plain import at `index`, or -1. Generator calls parse as
+;; imports too (`macro-import-placeholder-kind?`) and are not plain imports.
 (define (macro-cycle-import-target-at
   [decls : (& decls ast.AstDeclList)]
   [index : i64]) : i64
