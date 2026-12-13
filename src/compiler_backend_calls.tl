@@ -5099,8 +5099,7 @@
     (be_state.compiler-backend-asm-append out moves))
   ;; Step 3: emit all memory-, immediate-, and const-pack-sourced stack words,
   ;; including memory-homed SysV private-memory copies (after Step 2 has
-  ;; finished reading all live register sources; %xmm15 is never a SysV arg reg
-  ;; and is caller-saved on Linux SysV).
+  ;; finished reading all live register sources).
   (for [i (iterator.range 0 plan.word-count)]
     (let
       [cls : i64 (array-ref plan.classes i)]
@@ -5115,7 +5114,7 @@
           (let
             [head
               (try
-                (be_scalar.compiler-backend-emit-c-memory-stack-arg-with-regs
+                (be_scalar.compiler-backend-emit-c-memory-stack-arg
                   type-segment-bases
                   target
                   convention
@@ -5123,9 +5122,6 @@
                   (be_facts.compiler-backend-call-arg-at args arg-idx)
                   slot
                   (array-ref plan.mem-sizes i)
-                  (be_scalar.compiler-backend-stack-call-arg-stage
-                    backend-state)
-                  "%xmm15"
                   backend-state))]
             (be_state.compiler-backend-asm-append out head))]
         [(>= sub 0)

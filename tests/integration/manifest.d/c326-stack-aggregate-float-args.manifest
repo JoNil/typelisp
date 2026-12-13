@@ -1,0 +1,4 @@
+# A by-value aggregate copied to the stack keeps the loaded float arguments (#11716).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_stack_aggregate_float_args|all|0,1,2|tests/integration/c_abi_stack_aggregate_float_args.tl|42|-|-|benchmarks/c_abi_stack_aggregate_float_args/baseline.c|-

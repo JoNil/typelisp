@@ -19188,6 +19188,11 @@
           0
           size)))))
 
+;; The copy of one by-value aggregate to the outgoing stack area, emitted while
+;; other arguments of the call may already sit in their registers. Both scratch
+;; registers must therefore be outside the argument banks: the stage register
+;; excludes every GP argument register, and only System V copies an aggregate
+;; here, where %xmm15 carries no argument and survives no call.
 (define (compiler-backend-emit-c-memory-stack-arg
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -19197,28 +19202,17 @@
   [stack-idx : i64]
   [size : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (let
-    [src-reg : String (compiler-backend-stack-call-arg-stage backend-state)]
-    [copy-xmm : String
-      (let
-        [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
-        (be_operand.compiler-backend-scavenge-xmm-reg
-          -1
-          no-exclude
-          0
-          "%xmm2"
-          backend-state))]
-    (compiler-backend-emit-c-memory-stack-arg-with-regs
-      type-segment-bases
-      target
-      convention
-      assignments
-      value
-      stack-idx
-      size
-      src-reg
-      copy-xmm
-      backend-state)))
+  (compiler-backend-emit-c-memory-stack-arg-with-regs
+    type-segment-bases
+    target
+    convention
+    assignments
+    value
+    stack-idx
+    size
+    (compiler-backend-stack-call-arg-stage backend-state)
+    "%xmm15"
+    backend-state))
 
 (define (compiler-backend-emit-load-from-gep
   [type-segment-bases : i64]
