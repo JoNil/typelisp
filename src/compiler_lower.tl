@@ -22215,24 +22215,74 @@
         [(Err _) false])
       false)))
 
-(define (lower-function-value-or-var-id
-  [ctx : tc_core.TcContext]
+;; A C extern as a function value. Closure calls use the internal convention, so
+;; the value is an internal function `(lambda (params) (extern params))`, whose
+;; body is an ordinary direct C call.
+(define (lower-c-extern-function-value
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
+  [name-id : i64]
+  [param-types : i64]
+  [ret-id : i64]
+  [fn-ty : ast.AstType]) : ResultLowerExpr
+  (let
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools scope.ctx)]
+    [count : i64 (tc_core.tc-context-type-list-len scope.ctx param-types)]
+    [params : (__tl_dyn-array ast.AstParam)
+      (__tl_make-array ast.AstParam count)]
+    [args : ast.AstExprList (ast.ast-expr-list-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [param-id : i64
+          (compiler-lower-function-state-fresh-local-id!
+            (lower-state-function-state state)
+            name-id)]
+        (set!
+          (array-ref params index)
+          (Param
+            param-id
+            (tc_core.tc-context-type-get
+              scope.ctx
+              (tc_core.tc-context-type-list-get scope.ctx param-types index))
+            false))
+        (ast.ast-expr-list-push
+          (&mut args)
+          (lower-context-expr-push scope.ctx (Var param-id)))))
+    (let
+      [body-id : i64
+        (ast.ast-expr-call-with-pools
+          pools
+          (lower-context-expr-push scope.ctx (Var name-id))
+          args)]
+      (lower-lambda-noncapturing
+        scope.ctx
+        state
+        scope.type-env
+        (ast.AstParamList params count)
+        (Some (tc_core.tc-context-type-get scope.ctx ret-id))
+        (lower-context-expr-get scope.ctx body-id)
+        body-id
+        -1
+        fn-ty))))
+
+(define (lower-function-value-or-var-id
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [raw-name-id : i64]
   [name-id : i64]
   [ty : ast.AstType]) : ResultLowerExpr
   (let
+    [ctx : tc_core.TcContext scope.ctx]
+    [root-id : i64 (lower-hygiene-root-source-id ctx name-id)]
     [local-id : i64
       (sym_i64_env.sym-i64-lookup-id-or
-        env
+        scope.env
         name-id
         (csym.compiler-symbols-missing-handle))]
     (cond
       [(csym.compiler-symbols-handle-found? local-id)
         (Ok (Expr state (Var local-id) ty))]
-      [(lower-extern-value-decl-id?
-          ctx
-          (lower-hygiene-root-source-id ctx name-id))
+      [(lower-extern-value-decl-id? ctx root-id)
         (match (lower-state-alloc-var state)
           [(Alloc allocated var-id)
             (Ok
@@ -22245,11 +22295,22 @@
                     (deref (& ty))))
                 (Var var-id)
                 ty))])]
+      [(lower-c-abi-extern-call? ctx state scope.env root-id)
+        (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))
+          [(Func param-types ret)
+            (lower-c-extern-function-value
+              scope
+              state
+              raw-name-id
+              param-types
+              ret
+              ty)]
+          [_
+            (Err
+              (lower-err "lower: extern function value needs a function type"))])]
       [(and
           (lower-function-type? ty)
-          (lower-symbol-function-value-id?
-            ctx
-            (lower-hygiene-root-source-id ctx name-id)))
+          (lower-symbol-function-value-id? ctx root-id))
         (Ok
           (Expr
             state
@@ -29027,28 +29088,28 @@
                 (ast.ast-expr-list-new)
                 expr-ty)
               (lower-function-value-or-var-id
-                scope.ctx
+                scope
                 state
-                scope.env
+                raw-name-id
                 lookup-name-id
                 expr-ty))]
           [(Err _)
             (lower-function-value-or-var-id
-              scope.ctx
+              scope
               state
-              scope.env
+              raw-name-id
               lookup-name-id
               expr-ty)])
         (lower-function-value-or-var-id
-          scope.ctx
+          scope
           state
-          scope.env
+          raw-name-id
           lookup-name-id
           expr-ty)))
     (lower-function-value-or-var-id
-      scope.ctx
+      scope
       state
-      scope.env
+      raw-name-id
       lookup-name-id
       expr-ty)))
 
@@ -34304,30 +34365,32 @@
       (lower-direct-call-id scope state source-id name args result-ty origin)
       (lower-string-concat-exprs scope state exprs))))
 
+(define (lower-c-extern-function-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-value-id-or
+        (tc_core.tc-context-symbols ctx)
+        name-id
+        (csym.compiler-symbols-missing-handle))]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-extern))
+      (lower-symbol-function-value-id? ctx name-id)
+      (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
+        [(Some abi) (ast.ast-extern-abi-c? (& abi))]
+        [(No) false]))))
+
 (define (lower-c-abi-extern-call?
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [name-id : i64]) : bool
-  (cond
-    [(not (lower-mode-c-abi? (lower-state-mode state))) false]
-    [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [else
-      (let
-        [handle : i64
-          (csym.compiler-symbols-lookup-value-id-or
-            (tc_core.tc-context-symbols ctx)
-            name-id
-            (csym.compiler-symbols-missing-handle))]
-        (and
-          (csym.compiler-symbols-handle-found? handle)
-          (=
-            (csym.compiler-symbol-handle-kind handle)
-            (csym.compiler-symbol-kind-extern))
-          (lower-symbol-function-value-id? ctx name-id)
-          (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
-            [(Some abi) (ast.ast-extern-abi-c? (& abi))]
-            [(No) false])))]))
+  (and
+    (lower-mode-c-abi? (lower-state-mode state))
+    (not (sym_i64_env.sym-i64-contains-id env name-id))
+    (lower-c-extern-function-id? ctx name-id)))
 
 (define (lower-c-abi-extern-value-call?
   [ctx : tc_core.TcContext]
@@ -72957,7 +73020,14 @@
     [(Var name)
       (let
         [logical-id : i64 (lower-name-cache-resolve-logical-id names name name)]
-        (if (lower-symbol-function-value-id? ctx logical-id)
+        (if (and
+          (lower-symbol-function-value-id? ctx logical-id)
+          ;; A C extern's function value is a lowered wrapper, which the
+          ;; runtime initializer builds.
+          (not
+            (and
+              (lower-function-type? ty)
+              (lower-c-extern-function-id? ctx logical-id))))
           (let
             [display-name : String
               (match (lower-name-cache-resolve-id-display-ref names name)

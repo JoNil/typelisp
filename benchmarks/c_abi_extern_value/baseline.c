@@ -1,0 +1,86 @@
+#include <stdint.h>
+
+#ifdef _WIN32
+/* clang's float-use marker for the CRT-free Windows link. */
+int _fltused = 0;
+#endif
+
+typedef struct {
+  uint64_t a;
+  uint64_t b;
+} Pair;
+
+typedef struct {
+  double a;
+  double b;
+} Doubles;
+
+typedef struct {
+  float a;
+  float b;
+} Floats;
+
+typedef struct {
+  int64_t a;
+  double b;
+} Mixed;
+
+typedef struct {
+  int64_t a;
+  int64_t b;
+  int64_t c;
+} Triple;
+
+typedef struct {
+  int32_t a;
+  int32_t b;
+  int32_t c;
+} Words;
+
+typedef struct {
+  uint8_t a;
+  uint8_t b;
+  uint8_t c;
+} Bytes;
+
+#define SHAPE(type, name, ...)                                  \
+  type cabi_value_##name##_make(int64_t n) {                    \
+    type out = {__VA_ARGS__};                                   \
+    return out;                                                 \
+  }
+
+SHAPE(Pair, pair, (uint64_t)(n + 1), (uint64_t)(n * 2))
+SHAPE(Doubles, doubles, (double)n + 0.5, (double)n * 2.0)
+SHAPE(Floats, floats, (float)n + 0.5f, (float)n * 2.0f)
+SHAPE(Mixed, mixed, n + 3, (double)n / 2.0)
+SHAPE(Triple, triple, n, n + 1, n + 2)
+SHAPE(Words, words, (int32_t)n, (int32_t)-n, (int32_t)(n + 2))
+SHAPE(Bytes, bytes, (uint8_t)n, (uint8_t)(n + 1), (uint8_t)(n + 2))
+
+int64_t cabi_value_pair_score(int64_t k, Pair p, int64_t m) {
+  return k * 1000 + (int64_t)(p.a * 10 + p.b) + m;
+}
+
+int64_t cabi_value_doubles_score(int64_t k, Doubles p, int64_t m) {
+  return k * 1000 + (int64_t)(p.a * 10.0 + p.b) + m;
+}
+
+int64_t cabi_value_floats_score(int64_t k, Floats p, int64_t m) {
+  return k * 1000 + (int64_t)(p.a * 10.0f + p.b) + m;
+}
+
+int64_t cabi_value_mixed_score(int64_t k, Mixed p, int64_t m) {
+  return k * 1000 + p.a * 10 + (int64_t)(p.b * 2.0) + m;
+}
+
+int64_t cabi_value_triple_score(int64_t k, Triple p, int64_t m) {
+  return k * 1000 + p.a * 100 + p.b * 10 + p.c + m;
+}
+
+int64_t cabi_value_words_score(int64_t k, Words p, int64_t m) {
+  return k * 1000 + p.a * 100 + p.b * 10 + p.c + m;
+}
+
+int64_t cabi_value_bytes_score(int64_t k, Bytes p, int64_t m) {
+  return k * 1000 + p.a * 100 + p.b * 10 + p.c + m;
+}

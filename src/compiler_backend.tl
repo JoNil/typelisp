@@ -8620,23 +8620,27 @@
       [(Err message)
         (be_state.compiler-backend-instr-error-from instr-diag message)])))
 
-(define (compiler-backend-top-level-structural-source-type?
+;; A closure type spells source types, but an aggregate's lowered argument has
+;; its own physical type: a one-word float struct is an f64 in an SSE register.
+(define (compiler-backend-top-level-aggregate-source-type?
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]) : bool
   (match ty
     [(Region _ inner)
-      (compiler-backend-top-level-structural-source-type?
+      (compiler-backend-top-level-aggregate-source-type?
         type-segment-bases
         (compiler_ast_types.ast-type-segment-bases-get type-segment-bases inner))]
-    [(or (Tuple _) (Array _ _)) true]
+    [(or (Tuple _) (Array _ _) (Struct _) (StructArgs _ _) (Enum _)
+         (EnumArgs _ _))
+      true]
     [_ false]))
 
-(define (compiler-backend-type-list-has-top-level-structural-source-at?
+(define (compiler-backend-type-list-has-top-level-aggregate-source-at?
   [type-segment-bases : i64]
   [types : (& types compiler_ast_types.AstTypeList)]) : bool
   (for [index (iterator.range 0 (compiler_ast_types.ast-type-list-len types))]
     (when
-      (compiler-backend-top-level-structural-source-type?
+      (compiler-backend-top-level-aggregate-source-type?
         type-segment-bases
         (compiler_ast_types.ast-type-segment-bases-get
           type-segment-bases
@@ -8674,7 +8678,7 @@
             (=
               (compiler_ir_types.compiler-ir-call-args-count args)
               (be_facts.compiler-backend-type-list-count declared)))
-          (compiler-backend-type-list-has-top-level-structural-source-at?
+          (compiler-backend-type-list-has-top-level-aggregate-source-at?
             type-segment-bases
             (& declared)))
           (be_calls.compiler-backend-call-actual-param-types
@@ -28069,7 +28073,6 @@
 (define (compiler-backend-closure-adapter-outgoing-frame-space
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [convention : compiler_abi.CompilerCallConvention]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [param-types : (& compiler_ast_types.AstTypeList)]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
@@ -28079,11 +28082,11 @@
     [(be_state.CompilerBackendTarget.Linux)
       (be_operand.compiler-backend-round-up-16
         (+
-          (be_facts.compiler-backend-outgoing-shadow-space target convention)
+          (be_facts.compiler-backend-outgoing-shadow-space target (Internal))
           (be_calls.compiler-backend-linux-stack-arg-space
             type-segment-bases
             target
-            convention
+            (Internal)
             args
             param-types
             program-index)))]
@@ -28092,10 +28095,13 @@
       ;; per forwarded argument so a register-group never overruns the area.
       (be_operand.compiler-backend-round-up-16
         (+
-          (be_facts.compiler-backend-outgoing-shadow-space target convention)
+          (be_facts.compiler-backend-outgoing-shadow-space target (Internal))
           (be_calls.compiler-backend-windows-words-stack-space
             (* 2 (compiler_ir_types.compiler-ir-call-args-count args)))))]))
 
+;; Forward a closure call to `name` without its environment argument. The target
+;; is always TypeLisp code: lowering gives a C extern's function value an
+;; internal wrapper function (`lower-c-extern-function-value`).
 (define (compiler-backend-emit-closure-entry-adapter
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -28116,12 +28122,6 @@
           (compiler-backend-var-value-seq
             (be_facts.compiler-backend-type-list-count param-types)
             0)))]
-    [extern-call-info : i64
-      (be_operand.compiler-backend-index-extern-call-info program-index name)]
-    ;; The adapter is entered as an Internal closure, then forwards with its
-    ;; target's own convention: a C extern target receives a Platform call.
-    [convention : compiler_abi.CompilerCallConvention
-      (compiler_regalloc.compiler-reg-direct-call-convention name)]
     ;; Group params spill word1 at -(8*(vars+rank+1))(%rbp) in the compact map
     ;; (no exposed group here), so the frame must cover one word per group
     ;; param (no red zone on Windows -- the outgoing stack-arg area would
@@ -28152,7 +28152,6 @@
         (compiler-backend-closure-adapter-outgoing-frame-space
           type-segment-bases
           target
-          convention
           args
           param-types
           program-index))]
@@ -28185,7 +28184,7 @@
         (be_calls.compiler-backend-emit-call-args
           type-segment-bases
           target
-          convention
+          (Internal)
           (compiler_regalloc.compiler-reg-assignment-table-empty)
           args
           param-types
@@ -28225,11 +28224,6 @@
             spills
             (be_operand.compiler-backend-emit-call-space-sub call-space)
             args-asm
-            (be_calls.compiler-backend-varargs-pre-call
-              type-segment-bases
-              target
-              extern-call-info
-              param-types)
             "    call "
             (be_operand.compiler-backend-call-symbol-index
               name

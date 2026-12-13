@@ -40067,6 +40067,56 @@ entry:
     (+ (cast p.a : i64) (cast q.b : i64))))
 (define (main) : i64 (sum (Large 1 2 3)))"))
 
+;; A C extern used as a function value follows the Win64 C ABI (#11657): a
+;; 16-, 12- or 24-byte struct result comes back through a writable pointer in
+;; RCX and such an argument goes by reference, while an 8-byte struct travels in
+;; a general-purpose register both ways.
+(test
+  backend-extern-function-value-win64
+  (for [row (iterator.range 0 4)]
+    (let
+      [fields : String
+        (cond
+          [(= row 0) "(a u64) (b u64)"]
+          [(= row 1) "(a i32) (b i32) (c i32)"]
+          [(= row 2) "(a i64) (b i64) (c i64)"]
+          [else "(a f32) (b f32)"])]
+      [source : String
+        (str_cat.str-cat
+          "(defstruct S (:repr c) "
+          fields
+          ")
+(extern (make [n : u64]) : S (:symbol \"c_make\"))
+(extern (score [k : i64] [s : S]) : i64 (:symbol \"c_score\"))
+(define (apply-make [f : (-> u64 S)]) (:cold) : S (f (cast 17 : u64)))
+(define (apply-score [f : (-> i64 S i64)] [s : S]) (:cold) : i64 (f 5 s))
+(define (main) : i64 (apply-score score (apply-make make)))")]
+      [asm : String
+        (match (compiler-backend-emit-source-opt2-for-target source (Windows))
+          [(Ok text) text]
+          [(Err _) ""])]
+      ;; Each provider has one call, in the wrapper. The caller reads a 12- or
+      ;; 16-byte result through RAX. A 24-byte result already has an internal
+      ;; result pointer, which must reach RCX; `n`, spilled or in RDX, must not.
+      (test.assert-true
+        (cond
+          [(< row 2)
+            (asm-has? asm ", %rcx\n    call c_make\n    movq (%rax), ")]
+          [(= row 2)
+            (and
+              (asm-has? asm ", %rcx\n    call c_make\n")
+              (asm-lacks?
+                asm
+                "movq %rdx, %rcx\n    call c_make\n"
+                "(%rsp), %rcx\n    call c_make\n"))]
+          [else (asm-has? asm "    call c_make\n    movq %rax, %xmm")])
+        (str_cat.str-cat "extern value result ABI: " fields))
+      (test.assert-true
+        (if (< row 3)
+          (asm-has? asm "    movq %rax, %rdx\n    call c_score\n")
+          (asm-has? asm "    movq %xmm" ", %rdx\n    call c_score\n"))
+        (str_cat.str-cat "extern value argument ABI: " fields)))))
+
 ;; (1) The `table_invalidate_var` shape: the early exit is guarded by a GLOBAL
 ;; load, so form (a) -- which admits only compares on parameters and constants --
 ;; cannot fire.  The general placement must: the entry block returns bare and
@@ -49779,8 +49829,7 @@ entry:
         (ir.compiler-ir-function-seq-prepend
           (& (irt.func (string.copy text)))
           (& functions))))
-    ;; Both function values get closure entry adapters: one forwards to C and
-    ;; one to TypeLisp.
+    ;; The function value gets a closure entry adapter.
     (Program
       (ir.compiler-ir-global-seq-empty)
       (ir.compiler-ir-function-seq-prepend
@@ -49792,7 +49841,7 @@ entry:
             1
             (irt.blocks
               "entry:
-               %0 = call conv_sink(fn@conv_c_six, fn@conv_tl_six) : i64
+               %0 = call conv_sink(7, fn@conv_tl_six) : i64
                return %0")
             Ordinary
             false))
@@ -49820,7 +49869,7 @@ entry:
 
 ;; With Windows Internal registers, a Platform call passes its
 ;; fifth and sixth arguments at 32/40(%rsp) and an Internal call passes them in
-;; RSI/RDI. Adapters forward register values; the other rows pass 14 and 15.
+;; RSI/RDI. The adapter forwards register values; the other rows pass 14 and 15.
 (define (compiler-backend-convention-site-ok?
   [asm : (& asm str)]
   [label : (& label str)]
@@ -49831,11 +49880,10 @@ entry:
     (and
       (> (string.string-length body) 0)
       (if adapter?
-        (if platform?
-          (asm-has? body ", 32(%rsp)\n" ", 40(%rsp)\n")
-          (and
-            (asm-has? body ", %rsi\n" ", %rdi\n")
-            (asm-lacks? body ", 32(%rsp)\n" ", 40(%rsp)\n")))
+        (and
+          (not platform?)
+          (asm-has? body ", %rsi\n" ", %rdi\n")
+          (asm-lacks? body ", 32(%rsp)\n" ", 40(%rsp)\n"))
         (if platform?
           (and
             (asm-has? body "$14, 32(%rsp)\n" "$15, 40(%rsp)\n")
@@ -49877,21 +49925,20 @@ entry:
         (be_state.CompilerBackendTarget.Windows))]
     (match emitted
       [(Ok asm)
-        (for [kind (iterator.range 0 8)]
+        (for [kind (iterator.range 0 7)]
           (let
             [label : String
               (cond
                 [(= kind 0) "_tl_conv_tl"]
                 [(= kind 1) "_tl_conv_c"]
                 [(= kind 2) "_tl_conv_cfp"]
-                [(= kind 3) ".L_tl_fn_entry_conv_c_six"]
-                [(= kind 4) ".L_tl_fn_entry_conv_tl_six"]
-                [(= kind 5) "_tl_conv_rt"]
-                [(= kind 6) "_tl_conv_tls"]
+                [(= kind 3) ".L_tl_fn_entry_conv_tl_six"]
+                [(= kind 4) "_tl_conv_rt"]
+                [(= kind 5) "_tl_conv_tls"]
                 [else "_tl_conv_va"])]
             ;; The TLS intrinsic follows the allocator's classification of its
             ;; `Call`, which names no C callee.
-            [platform? : bool (not (or (= kind 0) (= kind 4) (= kind 6)))]
+            [platform? : bool (not (or (= kind 0) (= kind 3) (= kind 5)))]
             (test.assert-true
               (compiler-backend-convention-site-ok? (& asm) (& label) platform?)
               (str_cat.str-cat
