@@ -341,7 +341,7 @@
         be_state.compiler-backend-asm-seq-capacity)]
     [_
       (try
-        (backend.compiler-backend-emit-instrs
+        (backend.compiler-backend-emit-instrs-loop
           ctx
           fallthrough
           instrs
@@ -3128,10 +3128,10 @@
           (asm-has? asm "    call tl_cabi_wide_mem_make\n")
           (be_state.backend-and8
             (asm-has? asm "    call tl_cabi_nested_mem_score\n")
-            (asm-has? body "    movups (%r10), %xmm2\n")
-            (asm-has? body "    movups %xmm2, 0(%rsp)\n")
-            (asm-has? body "    movq 16(%r10), %xmm2\n")
-            (asm-has? body "    movq %xmm2, 16(%rsp)\n")
+            (asm-has? body "    movups (%r10), %xmm15\n")
+            (asm-has? body "    movups %xmm15, 0(%rsp)\n")
+            (asm-has? body "    movq 16(%r10), %xmm15\n")
+            (asm-has? body "    movq %xmm15, 16(%rsp)\n")
             (asm-lacks?
               body
               "    leaq 0(%rsp), %r10\n"
@@ -8401,22 +8401,22 @@ entry:
       (asm-has?
         asm-text
         "    movq %r12, %r10\n"
-        "    movups (%r10), %xmm2\n"
-        "    movups %xmm2, 0(%rsp)\n"
-        "    movq 16(%r10), %xmm2\n"
-        "    movq %xmm2, 16(%rsp)\n")
+        "    movups (%r10), %xmm15\n"
+        "    movups %xmm15, 0(%rsp)\n"
+        "    movq 16(%r10), %xmm15\n"
+        "    movq %xmm15, 16(%rsp)\n")
       (asm-has?
         asm9-text
         "    movb 8(%r10), %r10b\n"
         "    movb %r10b, 8(%rsp)\n")
-      (asm-lacks? asm9-text "    movd 8(%r10)," "    movd %xmm2, 8(%rsp)")
+      (asm-lacks? asm9-text "    movd 8(%r10)," "    movd %xmm15, 8(%rsp)")
       (asm-has?
         asm11-text
         "    movq %r12, %r10\n"
         "    movw 8(%r10), %r10w\n"
         "    movw %r10w, 8(%rsp)\n"
-        "    movq %r10, %xmm2\n"
-        "    movq %xmm2, %r10\n"
+        "    movq %r10, %xmm15\n"
+        "    movq %xmm15, %r10\n"
         "    movb 10(%r10), %r10b\n"
         "    movb %r10b, 10(%rsp)\n")
       (asm-lacks? asm11-text "    movd 8(%r10)," "    movd 10(%r10),")
@@ -9958,7 +9958,7 @@ entry:
         (& worded.strings.items)
         "word-string")
       (compiler-backend-test-float-seq-contains?
-        (& (be_data.compiler-backend-program-collections-floats worded))
+        (& worded.floats.items)
         (F64)
         (compiler-backend-test-f64-bits "2.5")))))
 
@@ -10054,7 +10054,7 @@ entry:
           (& collections.bytes.items)
           "arg-bytes")
         (compiler-backend-string-list-contains?
-          (& (be_data.compiler-backend-program-collections-bytes collections))
+          (& collections.bytes.items)
           "return-bytes")))))
 
 (define (compiler-backend-ir-walker-group-metadata-array-ok?) : bool
@@ -22909,15 +22909,10 @@ entry:
           (compiler-backend-program-collections-new)
           (irt.instr "%0 = tail_mask %1, %2 lanes 8"))]
       (and
-        (be_data.compiler-backend-program-collections-uses-avx2-i64-lane-id?
-          qword)
-        (not
-          (be_data.compiler-backend-program-collections-uses-avx2-i64-lane-id?
-            dword))
-        (be_data.compiler-backend-program-collections-uses-tail-mask-table?
-          qword)
-        (be_data.compiler-backend-program-collections-uses-tail-mask-table?
-          dword)))))
+        qword.uses-avx2-i64-lane-id
+        (not dword.uses-avx2-i64-lane-id)
+        qword.uses-tail-mask-table
+        dword.uses-tail-mask-table))))
 
 (define (compiler-backend-avx512-mask-not-assignments) : regalloc.CompilerRegAssignmentTable
   (reg-homes "%0=%k1 %1=%k2"))
@@ -30672,8 +30667,7 @@ entry:
       (be_facts.compiler-backend-collect-instr-collections
         f64
         (irt.instr "%2 = cast %0 : f32 to u64"))]
-    [floats : be_state.BackendFloatSeq
-      (be_data.compiler-backend-program-collections-floats both)]
+    [floats : be_state.BackendFloatSeq both.floats.items]
     (and
       (= floats.len 2)
       (match (__tl-project-field
@@ -33809,11 +33803,9 @@ entry:
             (irt.instr "store_ptr %6, %3 : i64")
             after-store))))))
 
-(define (compiler-backend-divmod-polish-asm
-  [multi-use-result : bool]
-  [multi-use-producer : bool]
-  [immediate : bool]
-  [rbp-lhs : bool]) : be_state.ResultCompilerBackend
+(define (compiler-backend-divmod-polish-emit
+  [instrs : ir.CompilerIrInstrSeq]
+  [assignments : regalloc.CompilerRegAssignmentTable]) : be_state.ResultCompilerBackend
   (let
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
@@ -33832,13 +33824,6 @@ entry:
     [prev0-reg : i64 (state-emit-home-override0-reg backend-state)]
     [prev1-var : i64 (state-emit-home-override1-var backend-state)]
     [prev1-reg : i64 (state-emit-home-override1-reg backend-state)]
-    [assignments : regalloc.CompilerRegAssignmentTable
-      (compiler-backend-divmod-polish-assignments rbp-lhs)]
-    [instrs : ir.CompilerIrInstrSeq
-      (compiler-backend-divmod-polish-instrs
-        multi-use-result
-        multi-use-producer
-        immediate)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -33884,6 +33869,60 @@ entry:
           prev1-var
           prev1-reg))]
     result))
+
+(define (compiler-backend-divmod-polish-asm
+  [multi-use-result : bool]
+  [multi-use-producer : bool]
+  [immediate : bool]
+  [rbp-lhs : bool]) : be_state.ResultCompilerBackend
+  (compiler-backend-divmod-polish-emit
+    (compiler-backend-divmod-polish-instrs
+      multi-use-result
+      multi-use-producer
+      immediate)
+    (compiler-backend-divmod-polish-assignments rbp-lhs)))
+
+(define (compiler-backend-divmod-store-asm
+  [op : (& op str)]
+  [divisor : (& divisor str)]
+  [copy-read-after? : bool]) : be_state.ResultCompilerBackend
+  (compiler-backend-divmod-polish-emit
+    (irt.instrs
+      (str_cat.str-cat
+        "%1 = mov %0 : i64
+         %2 = "
+        op
+        " %0, "
+        divisor
+        " : i64
+         %3 = gep %4, 40 : u8
+         store_ptr %3, %2 : i64"
+        (if copy-read-after?
+          "\n%5 = mov %1 : i64"
+          "")))
+    (reg-homes "%0=%r12 %1=%r12 %2=%rax %3=%rdi %4=%rsi %5=%r13")))
+
+;; #11720: the fused divmod+store takes the result from SRC, so a quotient must
+;; not elect the dividend's home while a copy of the dividend is still read from
+;; that register. Without that read the home stays the one-copy choice.
+(test
+  backend-divmod-store-keeps-shared-dividend-home
+  (let
+    [ops : (Array String 2) (array "safe_div" "safe_mod")]
+    [divisors : (Array String 4) (array "4" "-4" "7" "10")]
+    (for [op (& ops)]
+      (for [divisor (& divisors)]
+        (test.assert-true
+          (asm-ok?
+            (compiler-backend-divmod-store-asm op divisor true)
+            (has ", 40(%rsi)\n" "    movq %r12, %r13\n")
+            (lacks ", %r12\n"))
+          (str_cat.str-cat op " by " divisor " overwrites a copy still read"))
+        (test.assert-true
+          (asm-ok?
+            (compiler-backend-divmod-store-asm op divisor false)
+            (has "    movq %r12, 40(%rsi)\n"))
+          (str_cat.str-cat op " by " divisor " leaves a dead dividend home"))))))
 
 (define (compiler-backend-divmod-producer-result-forwarding-ok?) : bool
   (match (compiler-backend-divmod-polish-asm false false false false)
@@ -45870,12 +45909,6 @@ entry:
       (be_peephole.compiler-backend-peephole-owner-key-eq? marked plain)
       (not (be_peephole.compiler-backend-peephole-owner-key-from-store? plain))
       (be_peephole.compiler-backend-peephole-owner-key-from-store? marked)
-      (not
-        (be_peephole.compiler-backend-peephole-owner-key-known?
-          (be_peephole.compiler-backend-peephole-call-preserved-owner marked)))
-      (be_peephole.compiler-backend-peephole-owner-key-eq?
-        (be_peephole.compiler-backend-peephole-call-preserved-owner plain)
-        plain)
       (=
         (be_peephole.compiler-backend-peephole-owner-key-mark-store
           (be_peephole.compiler-backend-peephole-owner-key-unknown))

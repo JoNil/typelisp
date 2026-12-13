@@ -13462,16 +13462,16 @@
     (not (string.eq reg "%rax"))
     (not (string.eq reg "%rdx"))))
 
-;; May the SRC-shaped expansion DESTROY `home` from this instruction onward?
+;; May the SRC-shaped expansion use `home` as SRC from this instruction onward?
 ;;
-;; Only the REMAINDER shape writes SRC: it ends `subq product, SRC`
-;; (compiler-backend-signed-remainder-from-src, and the power-of-two twin), so
-;; SRC is written, not merely read. Every quotient shape reads SRC and leaves the
-;; result in %rax/%rdx, so a quotient may keep electing the dividend's own home
-;; on the value fact alone -- `want-remainder?` false short-circuits to true and
-;; that codegen is untouched.
+;; `writes-src?` says whether SRC is written, not merely read. Two things write
+;; it: the remainder shape, which ends `subq product, SRC`
+;; (compiler-backend-signed-remainder-from-src, and the power-of-two twin), and
+;; the fused divmod+store bundle, which commits its result to SRC whatever the
+;; operator. A bare quotient reads SRC and leaves the result in %rax/%rdx, so it
+;; may keep electing the dividend's own home on the value fact alone.
 ;;
-;; For a remainder, electing the dividend's own home as SRC needs a stronger
+;; To write SRC, electing the dividend's own home as SRC needs a stronger
 ;; fact than "this VALUE is dead after here": it needs "this REGISTER carries
 ;; nothing after here".
 ;;
@@ -13539,11 +13539,11 @@
 
 (define (compiler-backend-divmod-src-home-safe?
   [backend-state : be_state.CompilerBackendState]
-  [want-remainder? : bool]
+  [writes-src? : bool]
   [home : (& str)]
   [dst-home : (& dst-home str)]) : bool
   (or
-    (not want-remainder?)
+    (not writes-src?)
     (string.eq home dst-home)
     (not
       (compiler-backend-divmod-home-carried-after?
@@ -19188,6 +19188,11 @@
           0
           size)))))
 
+;; The copy of one by-value aggregate to the outgoing stack area, emitted while
+;; other arguments of the call may already sit in their registers. Both scratch
+;; registers must therefore be outside the argument banks: the stage register
+;; excludes every GP argument register, and only System V copies an aggregate
+;; here, where %xmm15 carries no argument and survives no call.
 (define (compiler-backend-emit-c-memory-stack-arg
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -19197,28 +19202,17 @@
   [stack-idx : i64]
   [size : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (let
-    [src-reg : String (compiler-backend-stack-call-arg-stage backend-state)]
-    [copy-xmm : String
-      (let
-        [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
-        (be_operand.compiler-backend-scavenge-xmm-reg
-          -1
-          no-exclude
-          0
-          "%xmm2"
-          backend-state))]
-    (compiler-backend-emit-c-memory-stack-arg-with-regs
-      type-segment-bases
-      target
-      convention
-      assignments
-      value
-      stack-idx
-      size
-      src-reg
-      copy-xmm
-      backend-state)))
+  (compiler-backend-emit-c-memory-stack-arg-with-regs
+    type-segment-bases
+    target
+    convention
+    assignments
+    value
+    stack-idx
+    size
+    (compiler-backend-stack-call-arg-stage backend-state)
+    "%xmm15"
+    backend-state))
 
 (define (compiler-backend-emit-load-from-gep
   [type-segment-bases : i64]

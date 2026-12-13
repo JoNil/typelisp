@@ -1,0 +1,2 @@
+# Format: id|host|opt-levels|source|exit|stdout|stderr|source-imports|stdin
+divmod_store_shared_home|all|0,1,2|tests/integration/divmod_store_shared_home.tl|42|-|-|-|-

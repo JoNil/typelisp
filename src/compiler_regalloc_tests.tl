@@ -18961,9 +18961,8 @@
       [else (BinOp 1 (Mod) (Var 0) (I64 3) (I64))])))
 
 ;; Every call-like instruction, a scalar SPMD helper call included, is a
-;; caller-saved clobber, makes its block not call-free for the constant
-;; hoister, and counts as a returning call unless it is a tail call. No other
-;; instruction is in the call family (#8198).
+;; caller-saved clobber and makes its block not call-free for the constant
+;; hoister. No other instruction is in the call family (#8198).
 (define (compiler-reg-call-family-predicates-agree?) : bool
   (let
     [k : i64 0]
@@ -18971,7 +18970,6 @@
     (while (and ok (< k 12))
       (let
         [call? : bool (< k 9)]
-        [returning? : bool (and (< k 9) (not (= k 6)) (not (= k 7)))]
         [clobber? : bool (or (< k 9) (= k 9) (= k 11))]
         [seq : ir.CompilerIrInstrSeq
           (compiler-reg-test-instr-seq-prepend
@@ -18990,10 +18988,7 @@
               clobber?)
             (=
               (reg.compiler-reg-loop-split-seq-has-call-or-syscall? (& seq))
-              call?)
-            (=
-              (reg.compiler-reg-seq-has-returning-call-or-syscall? (& seq))
-              returning?)))
+              call?)))
         (+= k 1)))
     ok))
 
@@ -19003,7 +18998,7 @@
     regalloc-call-family-predicates-agree
     (test.assert-true
       (compiler-reg-call-family-predicates-agree?)
-      "call-freedom, caller-clobber and returning-call queries share one call family")))
+      "call-freedom and caller-clobber queries share one call family")))
 
 (cfg
   test

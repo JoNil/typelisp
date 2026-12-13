@@ -3629,13 +3629,6 @@
           (set! m (bit-xor m lsb))))
       (set! owners.mask keep))))
 
-(define (compiler-backend-peephole-call-preserved-owner [owner : i64]) : i64
-  (if (and
-    (compiler-backend-peephole-owner-key-stack? owner)
-    (not (compiler-backend-peephole-owner-key-from-store? owner)))
-    owner
-    (compiler-backend-peephole-owner-key-unknown)))
-
 ;; Owner map after a normal call returns. Preserve only stack-slot owners in the
 ;; tracked registers whose values are guaranteed across both SysV and Win64
 ;; Internal calls; RSI/RDI are volatile under both, and RBP is intentionally

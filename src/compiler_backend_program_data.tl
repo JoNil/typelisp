@@ -46,22 +46,6 @@
 (import (stdlib.vector.vector CompilerBackendLiteralKey) as literal_vec)
 (import (stdlib.sort.vec CompilerBackendLiteralKey) as literal_sort)
 
-(define (compiler-backend-program-collections-floats
-  [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendFloatSeq
-  collections.floats.items)
-
-(define (compiler-backend-program-collections-bytes
-  [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendStringSeq
-  collections.bytes.items)
-
-(define (compiler-backend-program-collections-uses-avx2-i64-lane-id?
-  [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
-  collections.uses-avx2-i64-lane-id)
-
-(define (compiler-backend-program-collections-uses-tail-mask-table?
-  [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
-  collections.uses-tail-mask-table)
-
 (define (compiler-backend-collect-global-collections!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]) : unit
