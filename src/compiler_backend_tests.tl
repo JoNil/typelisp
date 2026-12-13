@@ -57766,25 +57766,24 @@ entry:
     (set! (array-ref out i) (if third 1 2))
     (set! (array-ref out i) 3)))
 (define (fill
-  [x : (MutPtr Wide)]
-  [y : (MutPtr Wide)]
+  [x : (&mut x Wide)]
+  [y : (& y Wide)]
+  [u : (&mut u Wide)]
+  [v : (& v Wide)]
   [out : (&mut out (__tl_dyn-array i64))]
   [n : i64]) : unit
   (begin
-    (unsafe
-      (ptr-write! x (ptr-read y))
-      (ptr-write! (ptr-offset x 1) (ptr-read (ptr-offset y 3))))
+    (set! (deref x) (deref y))
+    (set! (deref u) (deref v))
     (foreach ([i : i64 0 n]) (store-flags out i (< i 7) (= (% i 3) 0)))))
 (define (main) : i64
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 13)]
+    [p : Wide (Wide 1 2 3 4 5 6 7 8 9 10)]
+    [q : Wide (Wide 0 0 0 0 0 0 0 0 0 0)]
+    [r : Wide (Wide 0 0 0 0 0 0 0 0 0 0)]
     (begin
-      (unsafe
-        (fill
-          (int->ptr 4096 : (MutPtr Wide))
-          (int->ptr 8192 : (MutPtr Wide))
-          (&mut out)
-          13))
+      (fill (&mut q) (& p) (&mut r) (& p) (&mut out) 13)
       (array-ref out 3))))")
 
 (define (compiler-backend-spmd-call-copy-thunk-calls
