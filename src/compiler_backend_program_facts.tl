@@ -3601,19 +3601,18 @@
     (be_state.compiler-backend-target-abi target)
     convention))
 
-;; A direct call that still names a runtime abort entry. It never returns, so
-;; every emitter ends it with `compiler-backend-plain-abort-call`. An extern
-;; that redirects the id elsewhere is an ordinary call.
+;; A direct call that links to a runtime abort entry. It never returns, so
+;; every emitter ends it with `compiler-backend-plain-abort-call`. A module's own
+;; declaration of the entry has its own callee id, so the link decides: an
+;; extern that redirects the runtime's name elsewhere is an ordinary call.
 (define (compiler-backend-runtime-abort-call?
   [program-index : be_state.CompilerBackendProgramIndex]
   [name : i64]) : bool
   (and
-    (compiler_ir_types.compiler-ir-runtime-control-flow-id? name)
-    (=
+    (compiler_ir_types.compiler-ir-runtime-control-flow-id?
       (be_operand.compiler-backend-index-extern-link-symbol-id
         program-index
-        name)
-      name)
+        name))
     (not
       (be_operand.compiler-backend-index-function-defines? program-index name))))
 

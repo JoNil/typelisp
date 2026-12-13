@@ -53,6 +53,22 @@ file forms.tl
 (define (main) : i64 (if (= (returned) 1) (tail) (begin (unit-typed) 0)))
 end-file
 
+file qualified.tl
+(import stdlib.byte_buf)
+(import stdlib.vector)
+(import (vector.vector i64 core) as ints)
+(define (checked [n : i64]) (:cold) : i64
+  (begin
+    (byte_buf.check-range n 0 4)
+    n))
+(define (pushed [v : (&mut ints.Vec)] [n : i64]) (:cold) : i64
+  (begin
+    (ints.push-ref! v n)
+    v.len))
+(define (main) : i64
+  (let [v (ints.new)] (+ (checked 41) (pushed (&mut v) 7))))
+end-file
+
 case runtime-call-identity-executed
 hosts linux
 file template.tl
@@ -222,3 +238,51 @@ in fn _tl_forms_unit_typed
 after ^[[:space:]]+call tl_shift_abort$
 next-line ^[[:space:]]+ud2$
 match ^[[:space:]]+subq [$](40|56), %rsp$
+
+# A module's own declaration of a runtime entry has its own callee identity, but
+# still links to the entry. The stdlib guards that name it must not return into
+# the code they guard: push-ref! would store through an unchecked index.
+case runtime-guard-qualified-vector
+do compile
+source {{work}}/qualified.tl
+args --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+in fn _tl_qualified_stdlib_vector_generated_core_i64_push_ref_bang
+count = 1 ^[[:space:]]+call tl_oob_abort$
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+
+case runtime-guard-qualified-byte-buf
+do compile
+source {{work}}/qualified.tl
+args --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 0 1
+in fn _tl_stdlib_byte_buf_stdlib_byte_buf_check_range
+count = 4 ^[[:space:]]+call tl_oob_abort$
+count = 4 ^[[:space:]]+ud2$
+
+# Inlined, the four guards share one call, the only one in this function.
+case runtime-guard-qualified-inlined-linux
+do compile
+source {{work}}/qualified.tl
+args --no-prebuilt-stdlib
+target linux-x86_64
+opt 2 s
+in fn _tl_qualified_checked
+count = 1 ^[[:space:]]+call 
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+
+case runtime-guard-qualified-inlined-windows
+do compile
+source {{work}}/qualified.tl
+args --no-prebuilt-stdlib
+target windows-x86_64
+opt 2 s
+in fn _tl_qualified_checked
+count = 1 ^[[:space:]]+call 
+after ^[[:space:]]+call tl_oob_abort$
+next-line ^[[:space:]]+ud2$
+match ^[[:space:]]+subq [$](40|56|72), %rsp$
