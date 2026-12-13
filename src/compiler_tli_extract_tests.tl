@@ -34,9 +34,9 @@
 (define g : String \"\")
 (define (stash) : unit (set! g (string.append \"a\" \"b\")))
 (define (relay) : unit (stash))
-(define (arena-handle [a : arena.Arena]) : arena.Arena a)
-(define (stash-in-arena [a : arena.Arena]) : unit
-  (in-arena (arena-handle a) (set! g (string.copy \"kept\"))))
+(define (arena-handle) : arena.Arena (arena.current))
+(define (stash-in-arena) : unit
+  (in-arena (arena-handle) (set! g (string.copy \"kept\"))))
 (define (put [out : (&mut String)]) : unit
   (set! (deref out) (string.append \"a\" \"b\")))
 (define (scoped [f : (-> unit)]) : unit (with-arena phase (f)))

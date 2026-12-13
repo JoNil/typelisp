@@ -24661,7 +24661,7 @@
             (if (or
               (string.contains
                 (& message)
-                "it holds an arena of unknown origin")
+                "of type stdlib.arena/Arena; it holds an arena of unknown origin")
               (string.contains
                 (& message)
                 "scoped-region and lifetime-parameterized values cannot cross thread boundaries"))
