@@ -50080,12 +50080,6 @@
 
 (define tc-source-key-cache-capacity : i64
   8192)
-(define tc-source-dotted-alias-key-cache-capacity : i64
-  8192)
-(define tc-source-dotted-full-path-key-cache-capacity : i64
-  8192)
-(define tc-source-qualified-variant-key-cache-capacity : i64
-  8192)
 
 (define (tc-source-key-cache-bucket
   [module-id : i64]
@@ -83524,20 +83518,6 @@
               (set! index (+ index 1))))]))
     found))
 
-(define (tc-let-binding-list-uses-free-var?
-  [expr-bases : i64]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [query : (& query TcFreeVarQuery)]
-  [bound : (&mut bound TcFreeVarBound)]) : bool
-  (let
-    [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
-    (tc-let-binding-list-uses-free-var-with?
-      expr-bases
-      bindings
-      query
-      bound
-      (&mut child-ids))))
-
 ;; The unified free-var walker for both string-set queries (`names`, `bound`,
 ;; `sets-only?`) and two-target source-name-id prescan queries (`session`,
 ;; `target-1`, `target-2`, `bound`).
@@ -83977,11 +83957,13 @@
   (let
     [query : TcFreeVarQuery (Names names sets-only?)]
     [cur-bound : TcFreeVarBound (Names bound)]
-    (tc-let-binding-list-uses-free-var?
+    [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
+    (tc-let-binding-list-uses-free-var-with?
       expr-bases
       (& bindings)
       (& query)
-      (&mut cur-bound))))
+      (&mut cur-bound)
+      (&mut child-ids))))
 
 ;; The free-name walkers: whether an expression names one of `names` where
 ;; `bound` does not shadow it, as a read or a `set!` target. With `sets-only?`
@@ -151962,21 +151944,6 @@
     (not (tc-name-qualified-id? (tc-context-structural-session ctx) name)))
     (tc-module-name-id-by-id (tc-context-module-id ctx) name)
     name))
-
-(define (tc-check-decls
-  [ctx : TcContext]
-  [top-env : TcTypeEnv]
-  [decls : ast.AstDeclList]
-  [summary : CompilerTypecheckSummary]) : ResultCompilerTypecheck
-  (tc-check-decls-with-paths-in-module
-    ctx
-    top-env
-    decls
-    (ast.ast-decl-path-list-new)
-    summary
-    ""
-    cbi.compiler-builtin-id-fix-empty
-    (tc-empty-module-local-env-cache)))
 
 (define (tc-decl-path-list-last
   [paths : (& ast.AstDeclPathList)]

@@ -134,9 +134,18 @@
   ;; param-entry scheduling (#8276, WIN1 lifted), this leaf function relocates
   ;; b to a caller-saved register that survives the div clobber (neither %rax
   ;; nor %rdx) instead of forcing a callee-saved save or stack spill.
-  (match (regalloc.compiler-reg-plan-function-scalar-for-abi
+  (match (regalloc.compiler-reg-plan-scalar-core-with-defer
+    (ast.ast-node-pool-reader-type-segment-bases)
     Windows
-    (& (win-param-preassign-safe-div-function)))
+    (& (win-param-preassign-safe-div-function))
+    (- 0 1)
+    (- 0 1)
+    false
+    (regalloc.compiler-reg-function-var-types
+      (& (win-param-preassign-safe-div-function)))
+    (regalloc.compiler-reg-assignment-table-empty)
+    false
+    false).plan
     [(Plan assignments ineligible _ _ _ _)
       (and
         (not (liveness.compiler-live-set-contains? ineligible 1))

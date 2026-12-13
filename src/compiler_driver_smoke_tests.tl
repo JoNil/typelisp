@@ -927,6 +927,92 @@
                     type-segment-bases
                     base-arena)))]))])))
 
+;; Whether `next`, an independently owned intern table, mirrors `old`: the same
+;; source and generated ids name the same spellings in both.
+(define (compiler-driver-smoke-interns-mirror?
+  [old : (& old ci.InternCompatState)]
+  [next : (& next ci.InternCompatState)]) : bool
+  (let
+    [source-count : i64 (ci.intern-compat-state-pool-len old)]
+    [generated-count : i64 (ci.intern-compat-state-generated-count old)]
+    [ok : bool
+      (and
+        (= source-count (ci.intern-compat-state-pool-len next))
+        (= generated-count (ci.intern-compat-state-generated-count next)))]
+    [index : i64 0]
+    (while (and ok (< index source-count))
+      (set!
+        ok
+        (string.eq
+          (ci.intern-compat-state-str old index)
+          (ci.intern-compat-state-str next index)))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (and ok (< index generated-count))
+      (let
+        [id : i64 (- (- (ci.intern-capacity) 1) index)]
+        (set!
+          ok
+          (string.eq
+            (ci.intern-compat-state-str old id)
+            (ci.intern-compat-state-str next id)))
+        (set! index (+ index 1))))
+    ok))
+
+;; Move return-storage authority captured against `old` to `next`, an
+;; independently owned intern table. The handoff is checked: the authority must
+;; belong to `old`, and `next` must mirror it id for id; anything else
+;; invalidates the authority instead of carrying evidence across tables.
+(define (compiler-driver-smoke-program-after-intern-mirror
+  [pools : ast.AstNodePoolContext]
+  [old : (& old ci.InternCompatState)]
+  [next : (& next ci.InternCompatState)]
+  [program : compiler_ir_types.CompilerIrProgram]) : compiler_ir_types.CompilerIrProgram
+  (match program
+    [(compiler_ir_types.CompilerIrProgram.Program
+        globals
+        functions
+        externs
+        authority)
+      (compiler_ir_types.CompilerIrProgram.Program
+        globals
+        functions
+        externs
+        (match authority
+          [(compiler_ir_types.CompilerIrReturnStorageAuthority.Captured boxed)
+            (let
+              [data : compiler_ir_types.CompilerIrReturnStorageAuthorityData
+                (compiler_ir_types.compiler-ir-box-shared-view boxed)]
+              (cond
+                [(not
+                    (and
+                      (=
+                        data.intern-table
+                        (ci.intern-compat-state-table-id old))
+                      (=
+                        data.intern-generation
+                        (ci.intern-compat-state-generation old))))
+                  (compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid
+                    "stale return-storage source-name authority")]
+                [(not (compiler-driver-smoke-interns-mirror? old next))
+                  (compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid
+                    "return-storage intern handoff to a non-mirroring table")]
+                [else
+                  (compiler_ir_types.CompilerIrReturnStorageAuthority.Captured
+                    (box
+                      (compiler_ir_types.CompilerIrReturnStorageAuthorityData
+                        data.stamp
+                        (ci.intern-compat-state-table-id next)
+                        (ci.intern-compat-state-generation next)
+                        data.target
+                        (compiler_ir_types.compiler-ir-clone-return-storage-index
+                          pools
+                          data.catalog))))]))]
+          [(compiler_ir_types.CompilerIrReturnStorageAuthority.None)
+            (compiler_ir_types.CompilerIrReturnStorageAuthority.None)]
+          [(compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid problem)
+            (compiler_ir_types.CompilerIrReturnStorageAuthority.Invalid problem)]))]))
+
 (define (compiler-driver-reader-context-smoke-lowered-ok?
   [lowered-a : driver.ResultCompilerDriverLowered]
   [lowered-b : driver.ResultCompilerDriverLowered]
@@ -987,7 +1073,7 @@
                     ;; B's backend owns an independent intern table; its
                     ;; return-storage evidence moves there only through the
                     ;; checked mirror handoff.
-                    (compiler_ir_types.compiler-ir-program-after-intern-mirror
+                    (compiler-driver-smoke-program-after-intern-mirror
                       pools-b
                       (& intern-a)
                       (& intern-b)
