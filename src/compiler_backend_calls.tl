@@ -7721,7 +7721,8 @@
 ;;     inline return tail rather than a jump;
 ;;   * the M-phi copies for THIS predecessor all coalesce away, i.e. the copy
 ;;     list `compiler-backend-leading-phi-copies-seq` builds -- the very list
-;;     the emitter renders -- comes out empty.
+;;     the emitter renders -- comes out empty. That list depends on the address
+;;     forwarding facts, so they must be installed before this table is built.
 ;;
 ;; Traversing such a block does nothing but arrive at M, so a jump aimed at it
 ;; may name M instead. The block itself is still emitted unchanged; only jump
