@@ -3720,6 +3720,62 @@
         [(Some tag) tag]
         [(None) (compiler-parse-tag-unknown)]))))
 
+;; Whether a bare call whose head has `tag` is syntax: every operator and
+;; expression row of the dispatch tables is, whatever the name is bound to, so
+;; a callable of that name could not be reached (#11718). `true`, `false` and
+;; `_` are atoms, and `(init arg ...)` is a call. `set!` and `replace!` stay
+;; declarable: modules export qualified setters such as `vec.set!`.
+(define (compiler-parse-form-head-tag? [tag : i64]) : bool
+  (or
+    (= tag (compiler-parse-tag-ty-ref))
+    (= tag (compiler-parse-tag-ty-mut-ref))
+    (and
+      (>= tag (compiler-parse-tag-bin-add))
+      (<= tag (compiler-parse-tag-un-bit-not)))
+    (and
+      (>= tag (compiler-parse-tag-expr-if))
+      (< tag (compiler-parse-tag-decl-define))
+      (!= tag (compiler-parse-tag-expr-set))
+      (!= tag (compiler-parse-tag-expr-replace))
+      (!= tag (compiler-parse-tag-expr-retired-init))
+      (or
+        (< tag (compiler-parse-tag-lit-true))
+        (> tag (compiler-parse-tag-pattern-wildcard))))))
+
+(define (compiler-parse-callable-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Func _ _) (CFunc _ _) (Invalidate _ _)) true]
+    [_ false]))
+
+(define (compiler-parse-form-head-message [name : (& str)])
+  (:cold) : String
+  (str_cat.str-cat
+    "`"
+    name
+    "` is a built-in form and cannot be declared as a function"))
+
+;; Reject, at `span`, a callable whose name the parser claims as a call head.
+(define (parse-ast-check-callable-name
+  [dispatch : sym_i64_env.SymI64Env]
+  [name : ci.InternSyntaxId]
+  [span : token.SourceSpan]) : ResultParseAstDeclVec
+  (let
+    ;; A name in macro output carries its hygiene identity.
+    [raw : i64 (ci.intern-syntax-id-value name)]
+    [name-id : i64 (ci.intern-active-syntax-source-name-id-or raw true raw)]
+    (unless
+      (compiler-parse-form-head-tag?
+        (compiler-parse-dispatch-tag dispatch name-id))
+      (return (Ok)))
+    (parse-ast-error-span-note! dispatch span)
+    (Err
+      (parse-kind-message
+        (MalformedForm)
+        (str_cat.str-cat
+          "parse: "
+          (compiler-parse-form-head-message
+            (compiler-parse-dispatch-name-text dispatch name-id)))))))
+
 (define (ast-binop-tag? [tag : i64]) : bool
   (or
     (= tag (compiler-parse-tag-bin-add))
@@ -4973,6 +5029,15 @@
     [(slice head & tail)
       (let
         [parsed-head (try (parse-ast-param dispatch pools head))]
+        (match (& parsed-head)
+          [(Param name ty _)
+            (when
+              (compiler-parse-callable-type? ty)
+              (try
+                (parse-ast-check-callable-name
+                  dispatch
+                  (ci.intern-syntax-id-from-raw name)
+                  (reader.spanned-sexpr-span head))))])
         (ast.ast-param-list-push out parsed-head)
         (parse-ast-param-list-into-items dispatch pools tail out))]))
 
@@ -5843,7 +5908,8 @@
   [s : reader.SpannedSexpr]
   [allow-cleanup : bool]) : ResultAstVariantDef
   (match (reader.sexpr-view s)
-    [(List (slice (Sym name _) & _))
+    [(List (slice (Sym name span) & _))
+      (try (parse-ast-check-callable-name dispatch name span))
       (let
         [fields (reader.spanned-sexpr-drop s 1)]
         (if (compiler-parse-metadata-key? dispatch name)
@@ -9684,7 +9750,8 @@
             (let
               [params (reader.spanned-sexpr-drop head 1)]
               (match (reader.spanned-sexpr-view name-node)
-                [(Sym name _)
+                [(Sym name span)
+                  (try (parse-ast-check-callable-name dispatch name span))
                   (compiler-parse-semantic-token-origin!
                     dispatch
                     name-node
@@ -9711,7 +9778,8 @@
   (match (reader.spanned-sexpr-view rest)
     [(List (slice header colon ret & _) _)
       (match (reader.spanned-sexpr-view header)
-        [(List (slice (Sym name _) & params) _)
+        [(List (slice (Sym name span) & params) _)
+          (try (parse-ast-check-callable-name dispatch name span))
           (if (sexpr-colon? colon)
             (let
               [parsed-params
@@ -9917,7 +9985,8 @@
   [pools : ast.AstNodePoolContext]
   [head : reader.SpannedSexpr]) : ResultAstExternHeader
   (match (reader.spanned-sexpr-view head)
-    [(List (slice (Sym name _) & _) _)
+    [(List (slice (Sym name span) & _) _)
+      (try (parse-ast-check-callable-name dispatch name span))
       (let
         [params (reader.spanned-sexpr-drop head 1)]
         (match (parse-ast-extern-head-items dispatch pools params)
@@ -10196,7 +10265,7 @@
   (match (reader.spanned-sexpr-view rest)
     [(List (slice name-node & after-name) _)
       (match (reader.spanned-sexpr-view name-node)
-        [(Sym name _)
+        [(Sym name span)
           (let
             [name-id : i64 (ci.intern-syntax-id-value name)]
             [source-symbol : ci.InternId (ci.intern-syntax-id-renderable name)]
@@ -10211,6 +10280,9 @@
               false
               (ast.ast-type-list-new))
               [(Ok parsed-abi parsed-symbol-id explicit-abi parsed-ty)
+                (when
+                  (compiler-parse-callable-type? (& parsed-ty))
+                  (try (parse-ast-check-callable-name dispatch name span)))
                 (Ok
                   (ast.ast-decl-extern-id
                     name-id
@@ -10294,6 +10366,7 @@
   [rest : reader.SpannedSexpr]) : ResultAstDecl
   (match (reader.spanned-sexpr-view rest)
     [(List (slice (Sym name name-span) & fields) _)
+      (try (parse-ast-check-callable-name dispatch name name-span))
       (let
         [name-id : i64 (ci.intern-syntax-id-value name)]
         [member-marker : i64
@@ -10367,7 +10440,8 @@
   [dispatch : sym_i64_env.SymI64Env]
   [rest : reader.SpannedSexpr]) : ResultAstDecl
   (match (reader.spanned-sexpr-view rest)
-    [(List (slice (Sym name _) & variants) _)
+    [(List (slice (Sym name span) & variants) _)
+      (try (parse-ast-check-callable-name dispatch name span))
       (let
         [parsed-variants
           (try (parse-ast-dispatch-variant-list dispatch variants))]

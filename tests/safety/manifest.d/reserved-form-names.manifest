@@ -1,0 +1,13 @@
+# A callable cannot take the name of a built-in form: the parser claims that
+# call head before name resolution (#11718). Plain values may.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+reserved_form_name_function_reject|check-fail|tests/safety/reserved_form_name_function_reject.tl|tests/safety/reserved_form_name_function_reject.tl:2:10|error[E0103]: parse: `neg` is a built-in form and cannot be declared as a function
+reserved_form_name_extern_reject|check-fail|tests/safety/reserved_form_name_extern_reject.tl|tests/safety/reserved_form_name_extern_reject.tl:2:10|error[E0103]: parse: `neg` is a built-in form and cannot be declared as a function
+reserved_form_name_generated_reject|check-fail|tests/safety/reserved_form_name_generated_reject.tl|tests/safety/reserved_form_name_generated_reject.tl:6:1|error[E0103]: parse: `neg` is a built-in form and cannot be declared as a function
+reserved_form_name_parameter_reject|check-fail|tests/safety/reserved_form_name_parameter_reject.tl|tests/safety/reserved_form_name_parameter_reject.tl:5:16|error[E0103]: parse: `neg` is a built-in form and cannot be declared as a function
+reserved_form_name_let_reject|check-fail|tests/safety/reserved_form_name_let_reject.tl|tests/safety/reserved_form_name_let_reject.tl:7:10|error[E0200]: typecheck: `neg` is a built-in form and cannot be declared as a function
+reserved_form_name_global_reject|check-fail|tests/safety/reserved_form_name_global_reject.tl|tests/safety/reserved_form_name_global_reject.tl:6:3|error[E0200]: typecheck: `neg` is a built-in form and cannot be declared as a function
+reserved_form_name_payload_reject|check-fail|tests/safety/reserved_form_name_payload_reject.tl|tests/safety/reserved_form_name_payload_reject.tl:10:6|error[E0200]: typecheck: `neg` is a built-in form and cannot be declared as a function
+reserved_form_name_match_reject|check-fail|tests/safety/reserved_form_name_match_reject.tl|tests/safety/reserved_form_name_match_reject.tl:7:6|error[E0200]: typecheck: `neg` is a built-in form and cannot be declared as a function
+reserved_form_name_values_ok|run-exit|tests/safety/reserved_form_name_values_ok.tl|99|-

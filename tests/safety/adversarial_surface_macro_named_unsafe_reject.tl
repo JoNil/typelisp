@@ -1,4 +1,4 @@
-;; A user macro named unsafe does not create an unsafe context.
+;; A user macro cannot be named unsafe, so it cannot pose as an unsafe context.
 (defmacro (unsafe
   [e : Expr]) : Expr
   e)

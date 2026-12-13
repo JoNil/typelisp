@@ -1,0 +1,21 @@
+# A function or extern named like a built-in form is rejected at its name by
+# every command at every optimization level (#11718).
+do none
+opt 0 1 2
+each check compile build
+
+case reserved-form-name-function
+run {{each}} "{{root}}/tests/safety/reserved_form_name_function_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0103]: parse: `neg` is a built-in form and cannot be declared as a function
+stderr after ^error\[E0103\]:
+next-line .*reserved_form_name_function_reject.tl:2:10$
+
+case reserved-form-name-extern
+run {{each}} "{{root}}/tests/safety/reserved_form_name_extern_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0103]: parse: `neg` is a built-in form and cannot be declared as a function
+stderr after ^error\[E0103\]:
+next-line .*reserved_form_name_extern_reject.tl:2:10$

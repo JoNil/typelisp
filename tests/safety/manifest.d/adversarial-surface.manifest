@@ -71,7 +71,7 @@ adversarial_surface_spmd_defined_ok|run-exit|tests/safety/adversarial_surface_sp
 adversarial_surface_macro_unsafe_splice_reject|check-fail|tests/safety/adversarial_surface_macro_unsafe_splice_reject.tl|-|ptr-addr-of requires unsafe context
 adversarial_surface_macro_nested_unsafe_splice_reject|check-fail|tests/safety/adversarial_surface_macro_nested_unsafe_splice_reject.tl|-|ptr-addr-of requires unsafe context
 adversarial_surface_macro_unsafe_spliced_offset_reject|check-fail|tests/safety/adversarial_surface_macro_unsafe_spliced_offset_reject.tl|-|ptr-offset requires unsafe context
-adversarial_surface_macro_named_unsafe_reject|check-fail|tests/safety/adversarial_surface_macro_named_unsafe_reject.tl|-|ptr-read requires unsafe context
+adversarial_surface_macro_named_unsafe_reject|check-fail|tests/safety/adversarial_surface_macro_named_unsafe_reject.tl|-|`unsafe` is a built-in form and cannot be declared as a function
 adversarial_surface_macro_built_unsafe_call_reject|check-fail|tests/safety/adversarial_surface_macro_built_unsafe_call_reject.tl|-|unbound name unsafe
 adversarial_surface_ctfe_infinite_loop_reject|check-fail|tests/safety/adversarial_surface_ctfe_infinite_loop_reject.tl|-|error[E0507]
 adversarial_surface_ctfe_io_reject|check-fail|tests/safety/adversarial_surface_ctfe_io_reject.tl|-|error[E0506]
