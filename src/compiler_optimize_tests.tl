@@ -2156,10 +2156,14 @@
         (& (opt.opt-program-summaries-empty)))
         [(Result next _) next])]
     [converted : ir.CompilerIrFunction
-      (match (opt.opt-join-select-final-pass type-segment-bases fixed)
+      (match (opt.opt-join-select-final-pass
+        type-segment-bases
+        (&mut (opt.opt-use-cache-new))
+        fixed)
         [(Result next _) next])]
     (match (opt.opt-thread-const-branch-final-pass
       type-segment-bases
+      (&mut (opt.opt-use-cache-new))
       (& converted))
       [(Result next _) next])))
 
@@ -2504,7 +2508,11 @@
       (if (opt.opt-sccp-env-any-const? env 0)
         (let
           [rewritten : ir.CompilerIrBlockList
-            (opt.opt-sccp-rewrite-blocks (& env) (& context) (& blocks))]
+            (opt.opt-sccp-rewrite-blocks
+              type-segment-bases
+              (& env)
+              (& context)
+              (& blocks))]
           (opt.opt-cfg-simplify-blocks-with-context-result
             (Result
               rewritten
@@ -6050,6 +6058,7 @@
 (define (opt-agsplit-split [blocks : ir.CompilerIrBlockList] [frame : i64]) : ir.CompilerIrFunction
   (opt.opt-aggregate-split-function
     (ast.ast-node-pool-reader-type-segment-bases)
+    (&mut (opt.opt-use-cache-new))
     (opt-agsplit-function blocks frame)))
 
 ;; The whole level-2 pipeline over the same fixture, which is where the packet's
@@ -8370,7 +8379,10 @@
 ;; 1 when the pass turned the loop into its closed form (a bit_length of the
 ;; probe and a jump to the exit), 0 when it left the loop alone, -1 otherwise.
 (define (opt-bitlen-test-outcome [blocks : ir.CompilerIrBlockList]) : i64
-  (match (opt.opt-bit-length-idiom-blocks 10 blocks)
+  (match (opt.opt-bit-length-idiom-blocks
+    10
+    blocks
+    (&mut (opt.opt-use-cache-new)))
     [(Result blocks-2 changed?)
       (match (opt.opt-cfg-find-block blocks-2 (ir.compiler-ir-label "loop"))
         [(Some (Block _ instrs))
@@ -8445,7 +8457,8 @@
       [rewritten : ir.CompilerIrBlockList
         (match (opt.opt-bit-length-idiom-blocks
           10
-          (ir.clone-compiler-ir-block-list (& blocks)))
+          (ir.clone-compiler-ir-block-list (& blocks))
+          (&mut (opt.opt-use-cache-new)))
           [(Result rewritten _) rewritten])]
       (and
         (opt.opt-verify-ok?
@@ -35800,6 +35813,7 @@
 (define (opt-cfg-straighten-run [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
   (opt.opt-cfg-straighten-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (&mut (opt.opt-use-cache-new))
     (& (opt-cfg-straighten-test-function blocks))))
 
 ;; A switch index is an integer, so this variant declares an i64 parameter
@@ -35810,6 +35824,7 @@
 (define (opt-cfg-straighten-run-switch [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
   (opt.opt-cfg-straighten-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (&mut (opt.opt-use-cache-new))
     (&
       (Function
         (opt-test-symbol "straighten-switch")
@@ -36548,7 +36563,11 @@
       (opt-ssa-representation-index-for-function (& func))]
     [input : ir.CompilerIrFunction
       (if split?
-        (opt.opt-group-split-function bases (& representations) func)
+        (opt.opt-group-split-function
+          bases
+          (& representations)
+          (&mut (opt.opt-use-cache-new))
+          func)
         func)]
     (opt.opt-ssa-construct-function-with-representations
       bases
@@ -36575,6 +36594,7 @@
       (opt.opt-group-split-function
         bases
         (& representations)
+        (&mut (opt.opt-use-cache-new))
         (ir.clone-compiler-ir-function (& func)))]
     (opt.opt-function-eq bases func split)))
 
@@ -36586,7 +36606,11 @@
     [representations : ir.CompilerIrRepresentationIndex
       (opt-ssa-representation-index-for-function (& func))]
     [split : ir.CompilerIrFunction
-      (opt.opt-group-split-function bases (& representations) func)]
+      (opt.opt-group-split-function
+        bases
+        (& representations)
+        (&mut (opt.opt-use-cache-new))
+        func)]
     [flat : opt.OptSplitFlat
       (opt.opt-aggregate-split-flatten (& (opt.opt-function-blocks split)))]
     [count : i64 0]
@@ -37303,6 +37327,7 @@
       (& (opt_i64_i64_map.with-capacity 1))
       (& (opt.opt-global-cell-summary-empty))
       true
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) next])))
 
@@ -37338,6 +37363,7 @@
       (& (opt_i64_i64_map.with-capacity 1))
       (& (opt.opt-global-cell-summary-empty))
       true
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) next])))
 
@@ -37354,6 +37380,7 @@
       (& (opt_i64_i64_map.with-capacity 1))
       (& (opt.opt-global-cell-summary-empty))
       false
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) next])))
 
@@ -37375,6 +37402,7 @@
       (& (opt_i64_i64_map.with-capacity 1))
       (& (opt.opt-global-cell-summary-empty))
       true
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) next])))
 
@@ -37515,6 +37543,8 @@
                   (opt.opt-natural-loop-body outer)
                   blocks
                   64
+                  (&mut (opt.opt-use-cache-new))
+                  false
                   (&mut (opt.opt-licm-pressure-scratch-empty)))]
               (cond
                 [(opt.opt-used-array-contains hot 10) 3]
@@ -37605,6 +37635,7 @@
           (& (opt_i64_i64_map.with-capacity 1))
           (& (opt.opt-global-cell-summary-empty))
           true
+          (&mut (opt.opt-use-cache-new))
           (& func))
           [(Result next _) next]))]
     [cold-wg-late : ir.CompilerIrBlockList
@@ -38799,6 +38830,7 @@
         (& (opt_i64_i64_map.with-capacity 1))
         (& cells)
         true
+        (&mut (opt.opt-use-cache-new))
         (& func))
         [(Result next _) next]))))
 
@@ -38989,6 +39021,7 @@
             (& (opt_i64_i64_map.with-capacity 1))
             (& (opt.opt-global-cell-summary-empty))
             false
+            (&mut (opt.opt-use-cache-new))
             (& func))
             [(Result next _) next]))]
       [clean-call : ir.CompilerIrBlockList
@@ -39009,6 +39042,7 @@
             (& (opt_i64_i64_map.with-capacity 1))
             (& (opt.opt-global-cell-summary-empty))
             false
+            (&mut (opt.opt-use-cache-new))
             (& func))
             [(Result next _) next]))]
       [clean-indirect : ir.CompilerIrBlockList
@@ -40350,6 +40384,7 @@
       return-alias
       (& (opt.opt-global-cell-summary-empty))
       true
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) next])))
 
@@ -42379,10 +42414,12 @@
 (define (opt-lftr-optimized-function [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (let
     [func : ir.CompilerIrFunction (opt-induction-test-function blocks)]
+    [uses : opt.OptUseCache (opt.opt-use-cache-new)]
     (match (opt.opt-lftr-function-with-context-result
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
       false
+      (&mut uses)
       (& func))
       [(Result next _) next])))
 
@@ -48788,10 +48825,13 @@ exit:
 
 ;; Test entry: the merge alone over `func`, with a freshly built context.
 (define (opt-bce-guard-min-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (opt.opt-bce-guard-min-function-result
-    (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
-    func)
-    [(Result next _) next]))
+  (let
+    [uses : opt.OptUseCache (opt.opt-use-cache-new)]
+    (match (opt.opt-bce-guard-min-function-result
+      (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
+      (&mut uses)
+      func)
+      [(Result next _) next])))
 
 ;; Test-only driver: `opt.opt-bce-version-function` with ONE loop's application
 ;; forced to fail verification (see `opt-bce-version-apply-verdict`). `probe`
@@ -55752,6 +55792,7 @@ exit:
         (& (opt_i64_i64_map.with-capacity 1))
         (& (opt.opt-global-cell-summary-empty))
         late?
+        (&mut (opt.opt-use-cache-new))
         (& func))
         [(Result next _) next])]
     [out : ir.CompilerIrBlockList (opt.opt-function-blocks result)]
@@ -55856,6 +55897,7 @@ exit:
             (& (opt_i64_i64_map.with-capacity 1))
             (& (opt.opt-global-cell-summary-empty))
             (= visit 1)
+            (&mut (opt.opt-use-cache-new))
             (& func))
             [(Result next _) next]))))
     (let
@@ -56412,6 +56454,7 @@ exit:
       (& (opt_i64_i64_map.with-capacity 1))
       (& (opt.opt-global-cell-summary-empty))
       true
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) next])))
 
@@ -56924,6 +56967,7 @@ exit:
           (& (opt_i64_i64_map.with-capacity 1))
           (& (opt.opt-global-cell-summary-empty))
           true
+          (&mut (opt.opt-use-cache-new))
           (& loop-fn))
           [(Result next _) next])]
       [opt-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& opt-fn))]
@@ -57094,6 +57138,7 @@ exit:
       (& (opt_i64_i64_map.with-capacity 1))
       (& (opt.opt-global-cell-summary-empty))
       false
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) (opt.opt-function-blocks next)])))
 
@@ -66802,48 +66847,59 @@ done:
     [m0 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 0)))]
     [m0-again : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks
           400
           (ir.clone-compiler-ir-block-list (& m0))))]
     [m1 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 1)))]
     [m2 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 2)))]
     [m3 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 3)))]
     [m4 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 4)))]
     [m5 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 5)))]
     [m6 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 6)))]
     [m7 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 7)))]
     [m8 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 8)))]
     [m9 : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         400
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 400 (opt-lc-compose-test-blocks 9)))]
     [word-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
@@ -66852,6 +66908,7 @@ done:
     [word-combined : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         (opt.opt-function-frame word-func)
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks
           (opt.opt-function-frame word-func)
           (opt.opt-function-blocks word-func)))]
@@ -67117,6 +67174,7 @@ done:
 (define (opt-sc-test-run [mode : i64]) : ir.CompilerIrBlockList
   (opt.opt-load-combine-blocks
     700
+    (&mut (opt.opt-use-cache-new))
     (opt-test-addr-taken-blocks 700 (opt-sc-test-blocks mode))))
 
 (define (opt-sc-test-verifies? [blocks : ir.CompilerIrBlockList]) : bool
@@ -67514,6 +67572,7 @@ done:
     [plain : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         64
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks
           64
           (irt.blocks
@@ -67561,6 +67620,7 @@ done:
     [mutated-base : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         64
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks
           64
           (irt.blocks
@@ -67610,6 +67670,7 @@ done:
     [mutated-mov-chain : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         64
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks
           64
           (irt.blocks
@@ -67661,6 +67722,7 @@ done:
     [mutated-offset : ir.CompilerIrBlockList
       (opt.opt-load-combine-blocks
         80
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks
           80
           (irt.blocks
@@ -72144,6 +72206,7 @@ done:
       (& (opt_i64_i64_map.with-capacity 1))
       (& (opt-lp-test-cells symbols))
       false
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) next])))
 
@@ -72258,6 +72321,7 @@ done:
       (& (opt_i64_i64_map.with-capacity 1))
       (& (opt-lp-test-cells symbols))
       false
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) (opt.opt-function-blocks next)])))
 
@@ -72287,6 +72351,7 @@ done:
       (& (opt_i64_i64_map.with-capacity 1))
       cells
       false
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) (opt.opt-function-blocks next)])))
 
@@ -74837,6 +74902,7 @@ done:
       (& (opt_i64_i64_map.with-capacity 1))
       cells
       true
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) (opt.opt-function-blocks next)])))
 
@@ -75868,6 +75934,7 @@ return 0" true)
       (& (opt_i64_i64_map.with-capacity 1))
       cells
       false
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) (opt.opt-function-blocks next)])))
 
@@ -76444,6 +76511,7 @@ return 0" true)
 (define (opt-st2-run-below [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
   (opt.opt-cfg-straighten-below-threader-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (&mut (opt.opt-use-cache-new))
     (opt-cfg-straighten-test-function blocks)))
 
 (define (opt-st2-changed? [result : opt.OptFunctionPassResult]) : bool
@@ -77655,6 +77723,7 @@ return 0" true)
                 (& (opt-lp-test-globals symbols))
                 (& call-functions)))
             false
+            (&mut (opt.opt-use-cache-new))
             (& call-fixture))
             [(Result next _) next])]
         (opt.opt-function-blocks func))]
@@ -78155,6 +78224,7 @@ return 0" true)
       (& (opt_i64_i64_map.with-capacity 1))
       cells
       false
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) (opt.opt-function-blocks next)])))
 
@@ -78320,6 +78390,7 @@ return 0" true)
       (& (opt_i64_i64_map.with-capacity 1))
       cells
       true
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) (opt.opt-function-blocks next)])))
 
@@ -78443,6 +78514,7 @@ return 0" true)
         (& (opt_i64_i64_map.with-capacity 1))
         (& cells)
         true
+        (&mut (opt.opt-use-cache-new))
         (& func))
         [(Result next _) (opt.opt-function-blocks next)])]
     (cond
@@ -81932,7 +82004,10 @@ done:
     false))
 
 (define (opt-bn-run [name : String] [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
-  (opt.opt-bounds-narrow-function-pass 0 (opt-bn-function name blocks)))
+  (opt.opt-bounds-narrow-function-pass
+    0
+    (&mut (opt.opt-use-cache-new))
+    (opt-bn-function name blocks)))
 
 (define (opt-bn-changed? [name : String] [blocks : ir.CompilerIrBlockList]) : bool
   (match (opt-bn-run name blocks)
@@ -82058,7 +82133,10 @@ done:
     ;; literal, so a second round finds nothing.
     (unless
       (not
-        (match (opt.opt-bounds-narrow-function-pass 0 result)
+        (match (opt.opt-bounds-narrow-function-pass
+          0
+          (&mut (opt.opt-use-cache-new))
+          result)
           [(Result _ changed) changed]))
       (return 14))
     42))
@@ -82219,7 +82297,10 @@ done:
       (unless
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& before))))
         (return 1))
-      (match (opt.opt-bounds-narrow-function-pass 0 before)
+      (match (opt.opt-bounds-narrow-function-pass
+        0
+        (&mut (opt.opt-use-cache-new))
+        before)
         [(Result result changed)
           (unless changed (return 2))
           (unless (= (opt.opt-function-frame result) 16) (return 3))
@@ -82288,7 +82369,10 @@ done:
                 (not (opt-bn-phi-has-label? blocks (opt-bn-label "exit") head)))
               (return 8))
             (when
-              (match (opt.opt-bounds-narrow-function-pass 0 result)
+              (match (opt.opt-bounds-narrow-function-pass
+                0
+                (&mut (opt.opt-use-cache-new))
+                result)
                 [(Result _ again) again])
               (return 9)))])))
   42)
@@ -82308,7 +82392,10 @@ done:
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& function))))
         (return (+ 10 case-id)))
       (when
-        (match (opt.opt-bounds-narrow-function-pass 0 function)
+        (match (opt.opt-bounds-narrow-function-pass
+          0
+          (&mut (opt.opt-use-cache-new))
+          function)
           [(Result _ changed) changed])
         (return (+ 1 case-id)))))
   42)
@@ -90962,17 +91049,23 @@ exit:
 (define (opt-gep-offset-function
   [type-segment-bases : i64]
   [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
-  (match (opt.opt-gep-offset-function-with-context-result
-    type-segment-bases
-    (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
-    false
-    func)
-    [(Result next _) next]))
+  (let
+    [uses : opt.OptUseCache (opt.opt-use-cache-new)]
+    (match (opt.opt-gep-offset-function-with-context-result
+      type-segment-bases
+      (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
+      false
+      (&mut uses)
+      func)
+      [(Result next _) next])))
 
 (define (opt-join-select-function
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (opt.opt-join-select-final-pass type-segment-bases func)
+  (match (opt.opt-join-select-final-pass
+    type-segment-bases
+    (&mut (opt.opt-use-cache-new))
+    func)
     [(Result next _) next]))
 
 (define (optimize-function-with-level
@@ -95626,6 +95719,7 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [func : ir.CompilerIrFunction (ir.compiler-ir-function-seq-ref fns 0)]
+          [uses : opt.OptUseCache (opt.opt-use-cache-new)]
           (match (opt.opt-bce-version-function-with-context-result
             (ast.ast-node-pool-reader-type-segment-bases)
             (& (opt_i64_i64_map.with-capacity 1))
@@ -95633,6 +95727,7 @@ i0.cont:
             (& cells.len-eq-clean)
             (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
             false
+            (&mut uses)
             func)
             [(Result next _)
               (if (match (opt.opt-verify-function (& next))
@@ -98995,7 +99090,9 @@ i0.cont:
       (let
         [before : ir.CompilerIrFunction (opt-promote-fixture shape)]
         [after : ir.CompilerIrFunction
-          (opt.opt-loop-promote-function (opt-promote-fixture shape))]
+          (opt.opt-loop-promote-function
+            (&mut (opt.opt-use-cache-new))
+            (opt-promote-fixture shape))]
         [loads : i64 (opt-promote-count (& after) (opt-agsplit-kind-load))]
         [stores : i64
           (opt-promote-count (& after) (opt-agsplit-kind-store-ptr))]
@@ -99462,6 +99559,7 @@ i0.cont:
           (opt.opt-group-split-function
             bases
             (& empty-repr)
+            (&mut (opt.opt-use-cache-new))
             (opt.opt-tailrec-function bases tailrec-fat))))]
     [bad-fat-phi : ir.CompilerIrFunction
       (irt.func
@@ -100593,7 +100691,9 @@ i0.cont:
     (test.assert-true
       (string.contains (& loaded-ir) "cast %1 : i32 to i64")
       "fixpoint switch pass always emits widening cast for narrow loads")
-    (match (opt.opt-switch-strip-redundant-casts-final-pass loaded-fn)
+    (match (opt.opt-switch-strip-redundant-casts-final-pass
+      (&mut (opt.opt-use-cache-new))
+      loaded-fn)
       [(Result stripped changed?)
         (let
           [stripped-ir : String (opt-test-render-func (& stripped))]
@@ -100778,7 +100878,9 @@ i0.cont:
            def:
              return 0
            }"))]
-    (match (opt.opt-switch-strip-redundant-casts-final-pass s2u-fn)
+    (match (opt.opt-switch-strip-redundant-casts-final-pass
+      (&mut (opt.opt-use-cache-new))
+      s2u-fn)
       [(Result after-strip changed?)
         (let
           [s2u-ir : String (opt-test-render-func (& after-strip))]
@@ -100817,7 +100919,9 @@ i0.cont:
            def:
              return 0
            }"))]
-    (match (opt.opt-switch-strip-redundant-casts-final-pass sel-sw-fn)
+    (match (opt.opt-switch-strip-redundant-casts-final-pass
+      (&mut (opt.opt-use-cache-new))
+      sel-sw-fn)
       [(Result after-strip changed?)
         (let
           [sel-sw-ir : String (opt-test-render-func (& after-strip))]
@@ -101135,7 +101239,8 @@ i0.cont:
   (opt.opt-identical-block-merge-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
     func
-    false))
+    false
+    (&mut (opt.opt-use-cache-new))))
 
 (test
   opt-identical-block-merge-jmp-blocks
@@ -101388,7 +101493,8 @@ i0.cont:
         (match (opt.opt-identical-block-merge-final-pass
           (ast.ast-node-pool-reader-type-segment-bases)
           o2-after
-          true)
+          true
+          (&mut (opt.opt-use-cache-new)))
           [(Result os-after os-changed?)
             (test.assert-true
               os-changed?
@@ -103983,6 +104089,7 @@ i0.cont:
       [(Program _ fns _ _)
         (match (opt.opt-bounds-narrow-function-pass
           bases
+          (&mut (opt.opt-use-cache-new))
           (ir.compiler-ir-function-seq-ref (& fns) 0))
           [(Result res changed?)
             (let
@@ -104006,6 +104113,7 @@ i0.cont:
       [(Program _ fns _ _)
         (match (opt.opt-bounds-narrow-function-pass
           bases
+          (&mut (opt.opt-use-cache-new))
           (ir.compiler-ir-function-seq-ref (& fns) 0))
           [(Result res changed?)
             (let
@@ -104663,17 +104771,21 @@ i0.cont:
         (& (opt_i64_i64_map.with-capacity 1))
         (& (opt.opt-global-cell-summary-empty))
         false
+        (&mut (opt.opt-use-cache-new))
         func)
         [(Result next _) next])]))
 
 ;; Standalone driver for tests and ad-hoc runs: builds its own CFG context and
 ;; keeps the defensive entry verify.
 (define (opt-flag-exit-function [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
-  (match (opt.opt-flag-exit-function-with-context-result
-    (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
-    false
-    func)
-    [(Result next _) next]))
+  (let
+    [uses : opt.OptUseCache (opt.opt-use-cache-new)]
+    (match (opt.opt-flag-exit-function-with-context-result
+      (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
+      false
+      (&mut uses)
+      func)
+      [(Result next _) next])))
 
 (define (opt-bool-branch-fuse-blocks
   [type-segment-bases : i64]
@@ -104963,11 +105075,13 @@ i0.cont:
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (let
     [ret-ty : ast.AstType (I64)]
+    [changed? : bool false]
     (opt.opt-const-divisor-rewrite-instr-with-size
       const-divisors
       false
       (& ret-ty)
-      instr)))
+      instr
+      (&mut changed?))))
 
 (define (opt-const-divisor-rewrite-blocks
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
@@ -105056,7 +105170,9 @@ i0.cont:
   (let
     [load
       (opt.OptLoadFacts type-segment-bases hs sources call-memory cells gated?)]
-    (opt.opt-load-cse-dispatch-with-facts! rw (& load) canon state instr)))
+    [_ : bool
+      (opt.opt-load-cse-dispatch-with-facts! rw (& load) canon state instr)]
+    unit))
 
 (define (opt-pure-call-inline-memory-install!
   [pools : ast.AstNodePoolContext]
@@ -106188,6 +106304,568 @@ i0.cont:
     (test.assert-true
       (not (opt-og-writes? (& obj-esc) fn-b g1))
       "escaping g2 must not mark unescaped g1 writable in fn-b")))
+
+(define (opt-assert-use-counts-match
+  [frame : i64]
+  [cached : (& (__tl_dyn-array i64))]
+  [fresh : (& (__tl_dyn-array i64))]
+  [label : String]) : unit
+  (let
+    [ok? : bool true]
+    (for [i (iterator.range 0 frame)]
+      (when (!= (array-ref cached i) (array-ref fresh i)) (set! ok? false)))
+    (test.assert-true ok? label)))
+
+(test
+  noop-passes-preserve-body-gen-and-storage
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @noop_probe(a=%0:i64, b=%1:i64) -> i64 vars 8 {
+           entry:
+             %2 = lt %0, %1 : i64
+             branch %2, left, right
+           left:
+             %3 = add %0, 1 : i64
+             jump merge
+           right:
+             %4 = add %1, 2 : i64
+             jump merge
+           merge:
+             %5 = phi [%3, left], [%4, right] : i64
+             %6 = add %5, 3 : i64
+             return %6
+         }")]
+    [round1 : opt.OptPassState
+      (opt.optimize-function-round-with-summaries
+        pools
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)
+        (& summaries))]
+    [gen-before : i64 round1.body-gen]
+    [storage-before : u64 (opt.opt-pass-body-storage (& round1.func))]
+    [round2 : opt.OptPassState
+      (opt.optimize-function-round-with-summaries pools round1 (& summaries))]
+    (test.assert-i64-eq
+      round2.body-gen
+      gen-before
+      "already-canonical round must not bump body-gen")
+    (test.assert-true
+      (= (opt.opt-pass-body-storage (& round2.func)) storage-before)
+      "already-canonical round must keep block storage identical")
+    ;; Verify individual passes stay storage-preserving on no-op inputs.
+    (match (& round2.func)
+      [(Function name params _ frame blocks _ _)
+        (let
+          [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
+          [bstorage : u64 (opt.opt-pass-block-storage blocks)]
+          [cl-out : ir.CompilerIrBlockList
+            (opt.opt-const-length-rewrite-summary-blocks
+              tsb
+              name
+              (& summaries)
+              params
+              frame
+              (opt.opt-function-blocks (& round2.func)))]
+          (test.assert-true
+            (= (opt.opt-pass-block-storage (& cl-out)) bstorage)
+            "const_rewrite no-op must preserve block storage")
+          (match (opt.opt-dom-load-cse-blocks
+            (profile_state.compiler-profile-state-metrics
+              (profile_state.compiler-profile-state-new))
+            tsb
+            (& ctx)
+            params
+            (& summaries.call-memory)
+            (& summaries.global-cell)
+            true
+            frame
+            (opt.opt-function-blocks (& round2.func)))
+            [(Result gvn-out _ gvn-changed?)
+              (test.assert-true
+                (not gvn-changed?)
+                "gvn no-op must report changed? = false")
+              (test.assert-true
+                (= (opt.opt-pass-block-storage (& gvn-out)) bstorage)
+                "gvn no-op must preserve block storage")])
+          (let
+            [cache : opt.OptUseCache (opt.opt-use-cache-new)]
+            (match (opt.opt-bounds-dom-blocks-with-borrowed-context
+              tsb
+              (& ctx)
+              params
+              frame
+              (& summaries.global-cell.nonneg)
+              (& (opt.opt-len-eq-use-empty))
+              (&mut cache)
+              blocks)
+              [(No) unit]
+              [(Some _ _)
+                (test.assert-true false "bounds_dom no-op must return No")])
+            (let
+              [fresh (opt.opt-collect-blocks-uses-array frame blocks)]
+              [cached (opt.opt-use-cache-counts (&mut cache) frame blocks)]
+              (opt-assert-use-counts-match
+                frame
+                cached
+                (& fresh)
+                "bounds_dom warms OptUseCache identically to fresh scan")))
+          (match (opt.opt-cfg-simplify-blocks-with-context-result
+            (opt.OptBlockCtxResult.Result
+              (opt.opt-function-blocks (& round2.func))
+              ctx
+              true))
+            [(Result cfg-out _ cfg-valid?)
+              (test.assert-true cfg-valid? "cfg no-op keeps context valid")
+              (test.assert-true
+                (= (opt.opt-pass-block-storage (& cfg-out)) bstorage)
+                "cfg no-op must preserve block storage")])
+          ;; SCCP must never install an empty sentinel context as valid.
+          (match (opt.opt-sccp-blocks-with-context-result-raw
+            tsb
+            (opt.opt-cfg-context-empty)
+            params
+            (opt.opt-function-blocks (& round2.func))
+            frame)
+            [(Result sccp-out _ sccp-valid?)
+              (test.assert-true
+                (not sccp-valid?)
+                "sccp must never mark an empty sentinel context valid")
+              (test.assert-true
+                (= (opt.opt-pass-block-storage (& sccp-out)) bstorage)
+                "sccp on empty sentinel context must preserve block storage")]))])))
+
+(test
+  use-cache-matches-fresh-scan-before-and-after-mutations
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @cache_probe(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+           entry:
+             %2 = add %0, %1 : i64
+             %3 = mov %2 : i64
+             %4 = add %3, %0 : i64
+             return %4
+         }")]
+    [state : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false))]
+    [frame0 : i64 (opt.opt-function-frame (& state.func))]
+    [blocks0 : ir.CompilerIrBlockList (opt.opt-function-blocks (& state.func))]
+    [fresh0 : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array frame0 (& blocks0))]
+    (opt-assert-use-counts-match
+      frame0
+      (opt.opt-use-cache-counts (&mut state.uses) frame0 (& blocks0))
+      (& fresh0)
+      "initial OptUseCache matches fresh scan")
+    ;; Mutate body via opt-pass-with-blocks: body-gen and uses generation bump.
+    (let
+      [gen0 : i64 state.body-gen]
+      [mutated : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %2, %2 : i64
+             return %3")]
+      (set! state (opt.opt-pass-with-blocks mutated state))
+      (test.assert-i64-eq state.body-gen (+ gen0 1) "mutation bumps body-gen")
+      (let
+        [blocks1 : ir.CompilerIrBlockList
+          (opt.opt-function-blocks (& state.func))]
+        [fresh1 : (__tl_dyn-array i64)
+          (opt.opt-collect-blocks-uses-array frame0 (& blocks1))]
+        (opt-assert-use-counts-match
+          frame0
+          (opt.opt-use-cache-counts (&mut state.uses) frame0 (& blocks1))
+          (& fresh1)
+          "post-mutation OptUseCache refills and matches fresh scan")))
+    ;; Verify affine no-op keeps storage and use cache consistent.
+    (let
+      [blocks-aff : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %2 = add %0, 1 : i64
+             %3 = add %1, 2 : i64
+             %4 = add %2, %3 : i64
+             return %4")]
+      [aff-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+      [aff-storage : u64 (opt.opt-pass-block-storage (& blocks-aff))]
+      [aff-out : ir.CompilerIrBlockList
+        (opt.opt-affine-fold-blocks 8 (&mut aff-cache) blocks-aff)]
+      [aff-fresh : (__tl_dyn-array i64)
+        (opt.opt-collect-blocks-uses-array 8 (& aff-out))]
+      (test.assert-true
+        (= (opt.opt-pass-block-storage (& aff-out)) aff-storage)
+        "affine fold no-op preserves block storage")
+      (opt-assert-use-counts-match
+        8
+        (opt.opt-use-cache-counts (&mut aff-cache) 8 (& aff-out))
+        (& aff-fresh)
+        "affine no-op leaves OptUseCache matching fresh scan"))
+    ;; Verify global_gvn warms and invalidates OptUseCache accurately.
+    (let
+      [gvn-func : ir.CompilerIrFunction
+        (irt.func
+          "function @gvn_cache_probe(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+             entry:
+               %2 = add %0, %1 : i64
+               %3 = add %0, %1 : i64
+               %4 = add %2, %3 : i64
+               return %4
+           }")]
+      [gvn-state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            gvn-func
+            false))]
+      [gvn-after : opt.OptPassState
+        (opt.opt-pass-global-gvn tsb true gvn-state)]
+      [gvn-frame : i64 (opt.opt-function-frame (& gvn-after.func))]
+      [gvn-blocks : ir.CompilerIrBlockList
+        (opt.opt-function-blocks (& gvn-after.func))]
+      [gvn-fresh : (__tl_dyn-array i64)
+        (opt.opt-collect-blocks-uses-array gvn-frame (& gvn-blocks))]
+      (opt-assert-use-counts-match
+        gvn-frame
+        (opt.opt-use-cache-counts
+          (&mut gvn-after.uses)
+          gvn-frame
+          (& gvn-blocks))
+        (& gvn-fresh)
+        "global_gvn OptUseCache matches fresh scan after CSE"))))
+
+(test
+  gep-offset-declined-after-preheader-preserves-use-cache
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @gep_declined_cache(a=%0:i64, b=%1:i64, n=%2:i64, start=%3:i64, seed=%4:i64) -> i64 vars 24 {
+           entry:
+             %5 = gt %2, 0 : bool
+             branch %5, left, right
+           left:
+             jump loop
+           right:
+             jump loop
+           loop:
+             %10 = phi [%4, left], [%4, right], [%15, body] : i64
+             %11 = lt %10, %2 : bool
+             branch %11, body, exit
+           body:
+             %18 = mul %0, %10 : i64
+             %12 = add %3, %10 : i64
+             %13 = gep %18, %12 : i64
+             %14 = load %13 : i64
+             %15 = add %10, 1 : i64
+             jump loop
+           exit:
+             return 0
+         }")]
+    [frame0 : i64 (opt.opt-function-frame (& func))]
+    [blocks0 : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+    [storage0 : u64 (opt.opt-pass-body-storage (& func))]
+    [fresh0 : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array frame0 (& blocks0))]
+    ;; Confirm the input actually triggers preheader synthesis before declining.
+    (let
+      [probe-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+      [probe-ctx : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& blocks0))]
+      (match (opt.opt-gep-offset-prepare-preheaders
+        tsb
+        (opt.opt-function-blocks (& func))
+        probe-ctx
+        frame0
+        (+ 1 (ir.compiler-ir-block-list-count (& blocks0)))
+        (&mut probe-cache))
+        [(Result staged-blocks _ staged-frame preheader-changed?)
+          (test.assert-true
+            preheader-changed?
+            "gep_offset regression fixture must synthesize a preheader")
+          (let
+            [staged-fresh : (__tl_dyn-array i64)
+              (opt.opt-collect-blocks-uses-array staged-frame (& staged-blocks))]
+            (test.assert-true
+              (or
+                (!= (array-length staged-fresh) (array-length fresh0))
+                (!= (array-ref staged-fresh 4) (array-ref fresh0 4)))
+              "synthesized preheader must alter use counts vs original"))]))
+    (let
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [gen0 : i64 state.body-gen]
+      [_warm : unit
+        (let
+          [warm-blocks : ir.CompilerIrBlockList
+            (opt.opt-function-blocks (& state.func))]
+          [warm
+            (opt.opt-use-cache-counts (&mut state.uses) frame0 (& warm-blocks))]
+          (opt-assert-use-counts-match
+            frame0
+            warm
+            (& fresh0)
+            "pre-warmed OptUseCache matches fresh scan"))]
+      (match (opt.opt-gep-offset-function-with-context-result
+        tsb
+        (& (opt.opt-pass-ctx (& state)))
+        true
+        (&mut state.uses)
+        (& state.func))
+        [(Result out-func _)
+          (test.assert-true
+            (opt.opt-pass-same-body? (& out-func) storage0 frame0)
+            "declined gep_offset must return unchanged function body")
+          (test.assert-i64-eq
+            state.body-gen
+            gen0
+            "declined gep_offset must not bump body-gen")
+          (let
+            [out-blocks : ir.CompilerIrBlockList
+              (opt.opt-function-blocks (& out-func))]
+            [cached
+              (opt.opt-use-cache-counts (&mut state.uses) frame0 (& out-blocks))]
+            (test.assert-i64-eq
+              (array-length cached)
+              (array-length fresh0)
+              "declined gep_offset must keep cached use array length matching original")
+            (opt-assert-use-counts-match
+              frame0
+              cached
+              (& fresh0)
+              "declined gep_offset must keep state.uses matching original function"))]))))
+
+(test
+  block-merge-rejected-commit-preserves-use-cache
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; Non-SSA entry (%5 defined twice) forces opt-function-pass-commit to
+    ;; reject after multi-round speculative block merging (c1->c2, then b1->b2).
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @bm_reject_cache(a=%0:i64, cond=%1:bool) -> i64 vars 16 {
+           entry:
+             %5 = add %0, 1 : i64
+             %5 = add %0, 2 : i64
+             branch %1, b1, b2
+           b1:
+             %6 = add %0, 10 : i64
+             %11 = lt %6, %0 : bool
+             branch %11, c1, c3
+           b2:
+             %7 = add %0, 10 : i64
+             %12 = lt %7, %0 : bool
+             branch %12, c2, c3
+           c1:
+             %8 = add %0, 3 : i64
+             return %8
+           c2:
+             %9 = add %0, 3 : i64
+             return %9
+           c3:
+             %10 = add %0, 9 : i64
+             return %10
+         }")]
+    [frame0 : i64 (opt.opt-function-frame (& func))]
+    [blocks0 : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+    [orig-block-count : i64 (ir.compiler-ir-block-list-count (& blocks0))]
+    [fresh0 : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array frame0 (& blocks0))]
+    ;; Confirm speculative multi-round merge actually fires and alters use counts.
+    (let
+      [probe-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+      (match (opt.opt-identical-block-merge-blocks
+        tsb
+        (& blocks0)
+        frame0
+        true
+        (&mut probe-cache))
+        [(Result merged-blocks merged?)
+          (test.assert-true
+            merged?
+            "block_merge regression fixture must find speculative merges")
+          (test.assert-true
+            (<
+              (ir.compiler-ir-block-list-count (& merged-blocks))
+              (- orig-block-count 1))
+            "block_merge regression fixture must perform multi-round merge")
+          (let
+            [merged-fresh : (__tl_dyn-array i64)
+              (opt.opt-collect-blocks-uses-array frame0 (& merged-blocks))]
+            (test.assert-true
+              (!= (array-ref merged-fresh 0) (array-ref fresh0 0))
+              "speculative merged blocks must have fewer uses of %0 than original"))]))
+    (let
+      [s : opt.OptPassState
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)]
+      [gen0 : i64 s.body-gen]
+      [after : opt.OptPassState
+        (opt.opt-pass-with-result
+          (opt.opt-identical-block-merge-final-pass
+            tsb
+            (opt.opt-pass-func s)
+            true
+            (&mut s.uses))
+          s)]
+      [after-blocks : ir.CompilerIrBlockList
+        (opt.opt-function-blocks (& after.func))]
+      (test.assert-i64-eq
+        after.body-gen
+        gen0
+        "rejected block_merge must not bump body-gen")
+      (test.assert-i64-eq
+        (ir.compiler-ir-block-list-count (& after-blocks))
+        orig-block-count
+        "rejected block_merge must keep original unmerged blocks")
+      (opt-assert-use-counts-match
+        frame0
+        (opt.opt-use-cache-counts (&mut after.uses) frame0 (& after-blocks))
+        (& fresh0)
+        "rejected multi-round block_merge must keep s.uses matching unmerged function"))))
+
+(test
+  copy-subst-instr-reports-narrow-literal-and-word-mutations
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
+    [env : opt.OptCopyEnv (opt.opt-copy-env-empty)]
+    (opt.opt-copy-env-push!
+      (&mut env)
+      (opt.OptCopyEntry.Copy 9 (ir.CompilerIrValue.I64 1)))
+    (opt.opt-copy-env-push!
+      (&mut env)
+      (opt.OptCopyEntry.PackWord 4 0 (ir.CompilerIrValue.Var 0)))
+    ;; Unnormalized narrow literal with no Var operands substituted must set rw.changed?.
+    (let
+      [instr : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Mov 2 (ir.CompilerIrValue.I64 256) (ast.AstType.U8))]
+      (opt.opt-copy-subst-instr! (&mut rw) (& env) (&mut instr))
+      (test.assert-true
+        rw.changed?
+        "opt-copy-subst-instr! must set rw.changed? on narrow literal normalization")
+      (match (& instr)
+        [(Mov dst (I64 n) (U8))
+          (test.assert-i64-eq dst 2 "normalized Mov keeps dst")
+          (test.assert-i64-eq n 0 "Mov %2 (I64 256) (U8) must normalize to 0")]
+        [_ (test.assert-true false "expected normalized Mov u8")]))
+    ;; Already-normalized narrow literal must leave rw.changed? false.
+    (let
+      [instr : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Mov 2 (ir.CompilerIrValue.I64 5) (ast.AstType.U8))]
+      (opt.opt-copy-subst-instr! (&mut rw) (& env) (&mut instr))
+      (test.assert-true
+        (not rw.changed?)
+        "opt-copy-subst-instr! must not report change for already-normalized narrow literal"))
+    ;; PackWord substitution without operand substitution must also set rw.changed?.
+    (let
+      [instr : ir.CompilerIrInstr
+        (ir.CompilerIrInstr.Word
+          2
+          (ir.CompilerIrValue.Var 4)
+          0
+          (ast.AstType.I64))]
+      (opt.opt-copy-subst-instr! (&mut rw) (& env) (&mut instr))
+      (test.assert-true
+        rw.changed?
+        "opt-copy-subst-instr! must set rw.changed? on PackWord substitution")
+      (match (& instr)
+        [(Mov dst (Var src) (I64))
+          (test.assert-i64-eq dst 2 "substituted Word keeps dst")
+          (test.assert-i64-eq src 0 "substituted Word resolves packed var")]
+        [_ (test.assert-true false "expected Mov from PackWord substitution")]))
+    ;; End-to-end gvn / opt-dom-load-block with non-empty forward env must
+    ;; commit the normalized narrow literal and bump body-gen.
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @gvn_narrow_lit(a=%0:i64) -> i64 vars 6 {
+             entry:
+               store @gvn_narrow_cell, %0 : i64
+               %2 = mov 256 : u8
+               %3 = cast %2 : u8 to i64
+               return %3
+           }")]
+      [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [gen0 : i64 state.body-gen]
+      (match (opt.opt-dom-load-cse-blocks
+        (profile_state.compiler-profile-state-metrics
+          (profile_state.compiler-profile-state-new))
+        tsb
+        (& (opt.opt-pass-ctx (& state)))
+        (& (opt.opt-pass-params state))
+        (& summaries.call-memory)
+        (& summaries.global-cell)
+        true
+        (opt.opt-pass-frame state)
+        (opt.opt-pass-blocks state))
+        [(Result next-blocks next-frame changed?)
+          (test.assert-true
+            changed?
+            "gvn / opt-dom-load-block must report changed? on narrow literal normalization")
+          (set!
+            state
+            (opt.opt-pass-with-frame-blocks next-frame next-blocks state))
+          (test.assert-i64-eq
+            state.body-gen
+            (+ gen0 1)
+            "gvn narrow literal normalization must bump body-gen")
+          (let
+            [committed-blocks : ir.CompilerIrBlockList
+              (opt.opt-function-blocks (& state.func))]
+            (match (& committed-blocks)
+              [(Array seq)
+                (match (ir.compiler-ir-block-seq-borrow seq 0)
+                  [(Block _ instrs)
+                    (match (ir.compiler-ir-instr-seq-borrow instrs 1)
+                      [(Mov dst (I64 n) (U8))
+                        (test.assert-i64-eq
+                          dst
+                          2
+                          "gvn normalized Mov keeps dst")
+                        (test.assert-i64-eq
+                          n
+                          0
+                          "gvn must commit Mov %2 (I64 0) (U8)")]
+                      [_
+                        (test.assert-true
+                          false
+                          "expected normalized Mov u8 in committed block")])])]))]))))
 
 (define (opt-test-count-select-in-label
   [blocks : (& blocks ir.CompilerIrBlockList)]
