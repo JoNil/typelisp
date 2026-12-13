@@ -886,11 +886,16 @@ measure_linker_cache() {
         set -- "$@" -S
     fi
     set -- "$@" "@$_mlc_rsp" -o "$_mlc_out"
+    BENCH_COMPILER_CACHE_CLEAN_PATH=$_mlc_out
+    _mlc_status=0
     bench_compiler_cache_measure "$_mlc_workload" "$_mlc_variant" link native \
-        "$CACHE_RUNS" "$@" ||
+        "$CACHE_RUNS" "$@" || _mlc_status=$?
+    BENCH_COMPILER_CACHE_CLEAN_PATH=
+    [ "$_mlc_status" -eq 0 ] ||
         fail "compiler cache-miss link failed for $_mlc_workload/$_mlc_variant/$_mlc_linker"
     if [ "${BENCH_COMPILER_CACHE_AVAILABLE:-0}" -eq 1 ]; then
-        verify_binary_parity "$_mlc_out" "$_mlc_kind" "$_mlc_exp_out" "$_mlc_exp_exit"         "$LOG_DIR/${_mlc_safe}.cache.parity" ||
+        verify_binary_parity "$_mlc_out" "$_mlc_kind" "$_mlc_exp_out" "$_mlc_exp_exit" \
+            "$LOG_DIR/${_mlc_safe}.cache.parity" ||
             fail "cache-miss link parity failed for $_mlc_workload/$_mlc_variant/$_mlc_linker"
     fi
 }
@@ -1393,6 +1398,32 @@ BADSH
         "$SUMMARY_TSV" || fail "missing typelisp-static-elf-v1 row in summary.tsv"
     [ -s "$SUMMARY_MD" ] || fail "summary.md was not written"
     [ -s "$BUILD_ID_TSV" ] || fail "build-id-sensitivity.tsv was not written"
+
+    # Exercise measure_linker_cache multi-run with split groups + LLC against real driver.tl (O_EXCL).
+    _st_fake_perf="$_st_dir/perf-fixtures/cycle-self-test/compiler-cache-self-test/fake-compiler-perf-3-llc"
+    [ -x "$_st_fake_perf" ] || fail "missing fake perf fixture from bench_cycles_self_test: $_st_fake_perf"
+    BENCH_COMPILER_CACHE_PERF_OVERRIDE="$_st_fake_perf"
+    BENCH_COMPILER_CACHE_TIME_BIN="$TIME_BIN"
+    bench_compiler_cache_init "$OUT_DIR" "$DRIVER_BIN" ||
+        fail "bench_compiler_cache_init failed in linker self-test"
+    CACHE_MISSES=1
+    CACHE_RUNS=2
+    measure_linker_cache synth_smoke default typelisp-static-elf-v1 \
+        "$STAGE_DIR/synth_smoke/inputs.rsp" synth \
+        "$STAGE_DIR/synth_smoke/expected.stdout" "$STAGE_DIR/synth_smoke/expected.exit"
+    unset BENCH_COMPILER_CACHE_PERF_OVERRIDE
+    [ -z "${BENCH_COMPILER_CACHE_CLEAN_PATH:-}" ] ||
+        fail "BENCH_COMPILER_CACHE_CLEAN_PATH was not cleared after measure_linker_cache"
+    awk -F '\t' '
+        NR > 1 && $1 == "synth_smoke" && $5 == NR - 1 && $6 == "ok" && $7 == 100 && $13 == 40 && $14 == 8 { ok++ }
+        END { exit (NR == 3 && ok == 2) ? 0 : 1 }
+    ' "$OUT_DIR/compiler-cache-runs.tsv" ||
+        fail "measure_linker_cache multi-run O_EXCL rows mismatch"
+    awk -F '\t' '
+        NR > 1 && $1 == "synth_smoke" && $5 == 2 && $6 == 100 && $35 == "ok" { ok = 1 }
+        END { exit ok ? 0 : 1 }
+    ' "$OUT_DIR/compiler-cache-summary.tsv" ||
+        fail "measure_linker_cache multi-run O_EXCL summary mismatch"
     echo "[benchmark-linker] self-test passed (linkers: $ACTIVE_LINKERS)"
 }
 

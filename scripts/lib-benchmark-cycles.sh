@@ -19,6 +19,7 @@ BENCH_COMPILER_CACHE_PERF=
 BENCH_COMPILER_CACHE_TIME_BIN=
 BENCH_COMPILER_CACHE_RSS_METHOD=
 BENCH_COMPILER_CACHE_SEQ=0
+BENCH_COMPILER_CACHE_CLEAN_PATH=
 
 # bench_cycles_parse EXPECTED_CSV STAT_FILE...
 #   Validate one or more `perf stat --no-big-num -x ';'` files against
@@ -584,6 +585,8 @@ PY
 
 # bench_compiler_cache_exec STAT STDOUT STDERR RSS GROUP CMD...
 #   Run CMD... beneath the outer wall-clock/RSS wrapper and the inner perf stat.
+#   When BENCH_COMPILER_CACHE_CLEAN_PATH is non-empty, remove that path before
+#   launching perf (outside perf and wall-clock timing) for O_EXCL outputs.
 #   Sets BENCH_COMPILER_CACHE_LAST_MS.
 bench_compiler_cache_exec() {
     _bcce_stat=$1
@@ -593,6 +596,9 @@ bench_compiler_cache_exec() {
     _bcce_group=$5
     shift 5
     : > "$_bcce_rss"
+    if [ -n "${BENCH_COMPILER_CACHE_CLEAN_PATH:-}" ]; then
+        rm -f "$BENCH_COMPILER_CACHE_CLEAN_PATH"
+    fi
     _bcce_start=$(bench_compiler_cache_now_ms)
     _bcce_status=0
     bench_compiler_cache_launch "$_bcce_rss" "$_bcce_stat" "$_bcce_group" "$@" \
@@ -978,6 +984,14 @@ bench_compiler_cache_compare() {
     _bccmp_base=$1
     _bccmp_cand=$2
     _bccmp_out=$3
+    if [ ! -s "$_bccmp_base" ]; then
+        printf 'compiler-cache-compare: %s: empty or missing summary\n' "$_bccmp_base" >&2
+        return 1
+    fi
+    if [ ! -s "$_bccmp_cand" ]; then
+        printf 'compiler-cache-compare: %s: empty or missing summary\n' "$_bccmp_cand" >&2
+        return 1
+    fi
     LC_ALL=C awk -F '\t' -v OFS='\t' '
         function fail(message) {
             print "compiler-cache-compare: " message > "/dev/stderr"
@@ -1011,6 +1025,10 @@ bench_compiler_cache_compare() {
         }
         END {
             if (invalid) exit 1
+            if (file_index != 2) {
+                print "compiler-cache-compare: expected two non-empty summary files" > "/dev/stderr"
+                exit 1
+            }
             print "workload", "mode", "opt_level", "stdlib_route", \
                 "base_cache_misses_u", "candidate_cache_misses_u", \
                 "cand_over_base", "target_10x", "regression", "status"
@@ -1023,11 +1041,13 @@ bench_compiler_cache_compare() {
                 cs = (key in cand_status) ? cand_status[key] : ""
                 ratio = "n/a"; target = "no"; regression = "no"; status = "ok"
                 if (bs == "") status = "missing-base"
-                else if (bs == "unavailable" || b !~ /^[0-9]+$/) status = "unavailable-base"
+                else if (bs == "unavailable") status = "unavailable-base"
                 else if (bs != "ok") status = "not-ok-base"
+                else if (b !~ /^[0-9]+$/) status = "unavailable-base"
                 else if (cs == "") status = "missing-candidate"
-                else if (cs == "unavailable" || c !~ /^[0-9]+$/) status = "unavailable-candidate"
+                else if (cs == "unavailable") status = "unavailable-candidate"
                 else if (cs != "ok") status = "not-ok-candidate"
+                else if (c !~ /^[0-9]+$/) status = "unavailable-candidate"
                 else if (b + 0 <= 0) status = "zero-baseline"
                 else {
                     r = (c + 0.0) / (b + 0.0)
@@ -1217,6 +1237,43 @@ EOF2
     ' "$_bccst_dir/available-llc/compiler-cache-summary.tsv" ||
         fail "LLC-capable compiler-cache summary did not record LLC medians"
 
+    cat <<'EOF2' > "$_bccst_dir/fake-excl-bin"
+#!/bin/sh
+if [ -e "$1" ]; then
+    printf 'EEXIST: %s\n' "$1" >&2
+    exit 1
+fi
+printf 'linked\n' > "$1"
+EOF2
+    chmod +x "$_bccst_dir/fake-excl-bin"
+    _bccst_excl_out="$_bccst_dir/excl-out.bin"
+    printf 'stale\n' > "$_bccst_excl_out"
+    BENCH_COMPILER_CACHE_PERF_OVERRIDE="$_bccst_dir/fake-compiler-perf-3-llc"
+    bench_compiler_cache_init "$_bccst_dir/available-clean" "$_bccst_dir/fake-excl-bin" ||
+        fail "compiler-cache init failed for O_EXCL clean-path test"
+    BENCH_COMPILER_CACHE_CLEAN_PATH="$_bccst_excl_out"
+    _bccst_excl_status=0
+    bench_compiler_cache_measure cache-excl link link native 2 \
+        "$_bccst_dir/fake-excl-bin" "$_bccst_excl_out" || _bccst_excl_status=$?
+    BENCH_COMPILER_CACHE_CLEAN_PATH=
+    [ "$_bccst_excl_status" -eq 0 ] ||
+        fail "compiler-cache measure failed with BENCH_COMPILER_CACHE_CLEAN_PATH on multi-run O_EXCL output"
+    [ -s "$_bccst_excl_out" ] || fail "O_EXCL clean-path test did not leave final output file"
+    awk -F '\t' '
+        NR > 1 && $1 == "cache-excl" && $5 == NR - 1 && $6 == "ok" && $7 == 100 && $13 == 40 && $14 == 8 { ok++ }
+        END { exit (NR == 3 && ok == 2) ? 0 : 1 }
+    ' "$_bccst_dir/available-clean/compiler-cache-runs.tsv" ||
+        fail "O_EXCL clean-path two-run rows mismatch"
+    awk -F '\t' '
+        NR > 1 && $1 == "cache-excl" && $5 == 2 && $6 == 100 && $24 == 40 && $27 == 8 && $35 == "ok" { ok = 1 }
+        END { exit ok ? 0 : 1 }
+    ' "$_bccst_dir/available-clean/compiler-cache-summary.tsv" ||
+        fail "O_EXCL clean-path summary row mismatch"
+    if bench_compiler_cache_measure cache-excl-uncleaned link link native 2 \
+        "$_bccst_dir/fake-excl-bin" "$_bccst_excl_out" 2>/dev/null; then
+        fail "O_EXCL simulator unexpectedly succeeded without BENCH_COMPILER_CACHE_CLEAN_PATH"
+    fi
+
     BENCH_COMPILER_CACHE_PERF_OVERRIDE="$_bccst_dir/fake-compiler-perf-6"
     bench_compiler_cache_init "$_bccst_dir/available6" "$_bccst_dir/fake-compiler-bin" ||
         fail "compiler-cache init failed with a 6-PMC fake perf"
@@ -1251,6 +1308,8 @@ EOF2
     printf 'w6\tdefault\t1\tstdlib\t0\tok\n' >> "$_bccst_base"
     printf 'w7\tdefault\t1\tstdlib\t1000\tfailed\n' >> "$_bccst_base"
     printf 'w8\tdefault\t1\tstdlib\t1000\tok\n' >> "$_bccst_base"
+    printf 'w9\tdefault\t1\tstdlib\tn/a\tfailed\n' >> "$_bccst_base"
+    printf 'w10\tdefault\t1\tstdlib\t1000\tok\n' >> "$_bccst_base"
     printf 'workload\tmode\topt_level\tstdlib_route\tmedian_cache_misses_u\tstatus\n' > "$_bccst_cand"
     printf 'w1\tdefault\t1\tstdlib\t100\tok\n' >> "$_bccst_cand"
     printf 'w2\tdefault\t1\tstdlib\t2000\tok\n' >> "$_bccst_cand"
@@ -1259,6 +1318,8 @@ EOF2
     printf 'w6\tdefault\t1\tstdlib\t10\tok\n' >> "$_bccst_cand"
     printf 'w7\tdefault\t1\tstdlib\t10\tok\n' >> "$_bccst_cand"
     printf 'w8\tdefault\t1\tstdlib\t10\tfailed\n' >> "$_bccst_cand"
+    printf 'w9\tdefault\t1\tstdlib\t10\tok\n' >> "$_bccst_cand"
+    printf 'w10\tdefault\t1\tstdlib\tn/a\tfailed\n' >> "$_bccst_cand"
     bench_compiler_cache_compare "$_bccst_base" "$_bccst_cand" "$_bccst_dir/compare.tsv" ||
         fail "compiler-cache compare failed"
     awk -F '\t' '
@@ -1271,13 +1332,24 @@ EOF2
         $1 == "w6" && $10 == "zero-baseline" { w6 = 1 }
         $1 == "w7" && $7 == "n/a" && $8 == "no" && $9 == "no" && $10 == "not-ok-base" { w7 = 1 }
         $1 == "w8" && $7 == "n/a" && $8 == "no" && $9 == "no" && $10 == "not-ok-candidate" { w8 = 1 }
-        END { exit (hdr && w1 && w2 && w3 && w4 && w5 && w6 && w7 && w8) ? 0 : 1 }
+        $1 == "w9" && $7 == "n/a" && $8 == "no" && $9 == "no" && $10 == "not-ok-base" { w9 = 1 }
+        $1 == "w10" && $7 == "n/a" && $8 == "no" && $9 == "no" && $10 == "not-ok-candidate" { w10 = 1 }
+        END { exit (hdr && w1 && w2 && w3 && w4 && w5 && w6 && w7 && w8 && w9 && w10) ? 0 : 1 }
     ' "$_bccst_dir/compare.tsv" || fail "compiler-cache compare rows mismatch"
     printf 'workload\tmode\topt_level\tstdlib_route\tcache_misses_u\tstate\n' \
         > "$_bccst_dir/bad-candidate-summary.tsv"
     if bench_compiler_cache_compare "$_bccst_base" "$_bccst_dir/bad-candidate-summary.tsv" \
         "$_bccst_dir/compare-bad.tsv" 2>/dev/null; then
         fail "compiler-cache compare accepted a candidate summary without a status header"
+    fi
+    : > "$_bccst_dir/empty-summary.tsv"
+    if bench_compiler_cache_compare "$_bccst_dir/empty-summary.tsv" "$_bccst_cand" \
+        "$_bccst_dir/compare-empty-base.tsv" 2>/dev/null; then
+        fail "compiler-cache compare accepted a 0-byte base summary"
+    fi
+    if bench_compiler_cache_compare "$_bccst_base" "$_bccst_dir/empty-summary.tsv" \
+        "$_bccst_dir/compare-empty-cand.tsv" 2>/dev/null; then
+        fail "compiler-cache compare accepted a 0-byte candidate summary"
     fi
 
     _bccst_check="$_bccst_root/scripts/check-compiler-cache-coverage.sh"
