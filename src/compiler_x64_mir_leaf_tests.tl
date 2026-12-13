@@ -5079,6 +5079,93 @@ entry:
             -1
             "a self-recursive function keeps legacy text"))))))
 
+;; A plain abort handler is the program's own to replace, and one that returns
+;; must not fall into the unchecked operation. On Win64 it also owns 32 bytes
+;; of home space below its return address.
+(test
+  mir-cold-o2-plain-abort-calls
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [k (iterator.range 0 2)]
+    (let
+      [u
+        (ir-unit
+          "extern @next symbol \"next\" : (-> i64 i64) abi typelisp
+function @leaf_oob(x=%0:i64, n=%1:i64) -> i64 vars 2 cold {
+entry:
+  bounds_check %0, %1 message \"ok\"
+  return %0
+}
+function @leaf_div(x=%0:i64, n=%1:i64) -> i64 vars 3 cold {
+entry:
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @call_oob(x=%0:i64, n=%1:i64) -> i64 vars 4 cold {
+entry:
+  %2 = call next(%0) : i64
+  bounds_check %2, %1 message \"ok\"
+  %3 = add %0, %2 : i64
+  return %3
+}"
+          (if (= k 0)
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendTarget.Windows))
+          2
+          true)]
+      (for [name (array "leaf_oob" "leaf_div" "call_oob")]
+        (let
+          [aborts : i64 0]
+          [depth : i64 0]
+          [entry? : bool true]
+          (for [fi (iterator.range 0 u.fn-units.len)]
+            (when
+              (string.contains (& (array-ref u.fn-units.slots fi).symbol) name)
+              (let
+                [start : i64 (array-ref u.fn-units.slots fi).instr-start]
+                [end : i64 (+ start (array-ref u.fn-units.slots fi).instr-len)]
+                (for [i (iterator.range start end)]
+                  (let
+                    [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                    [op : i64 (cast ins.op : i64)]
+                    (cond
+                      ;; The prologue ends at the guard or the first call.
+                      [(or
+                          (= op mir_obj.mir-op-jcc)
+                          (= op mir_obj.mir-op-call-sym))
+                        (set! entry? false)]
+                      [(and entry? (= op mir_obj.mir-op-push-r)) (+= depth 8)]
+                      [(and
+                          entry?
+                          (= op mir_obj.mir-op-alu-ri)
+                          (= (cast ins.dst : i64) mir_leaf.r-rsp))
+                        (+= depth ins.imm)]
+                      [else unit])
+                    (when
+                      (and
+                        (= op mir_obj.mir-op-call-sym)
+                        (string.contains
+                          (& (array-ref u.fn-syms.slots ins.imm))
+                          "_abort"))
+                      (+= aborts 1)
+                      (test.assert-true
+                        (and
+                          (< (+ i 1) end)
+                          (=
+                            (cast
+                              (array-ref u.fn-instrs.slots (+ i 1)).op
+                              : i64)
+                            mir_obj.mir-op-ud2))
+                        "a plain abort call must trap on return")))))))
+          (test.assert-true
+            (> aborts 0)
+            (str_cat.str-cat "no -O2 MIR abort call in " (string.copy name)))
+          (when
+            (= k 1)
+            (test.assert-i64-eq (% depth 16) 8 "aligned Win64 abort call")
+            (test.assert-true
+              (>= (unit-fn-frame (& u) name) 32)
+              "Win64 home space below the abort call")))))))
+
 (test
   mir-unread-alloc-takes-no-slot
   (cbi.compiler-builtin-initialize-for-parse!)
