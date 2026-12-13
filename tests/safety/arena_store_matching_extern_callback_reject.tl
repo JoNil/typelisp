@@ -4,12 +4,6 @@
 ;; arena.
 (import stdlib.process)
 
-(define (ok-append
-  [_env : (&mut env process.ProcessEnvVec)]
-  [_k : String]
-  [_v : String]) : unit
-  unit)
-
 (define (call-append
   [cb : (-> (&mut env process.ProcessEnvVec) String String unit)]
   [env : (&mut env process.ProcessEnvVec)]) : unit
@@ -17,8 +11,8 @@
 
 (define (main) : i64
   (let
-    [_keep : (-> (&mut env process.ProcessEnvVec) String String unit)
+    [kept : (-> (&mut env process.ProcessEnvVec) String String unit)
       process.env-vec-append!]
     [env : process.ProcessEnvVec (process.env-vec-new)]
-    (with-arena scratch (call-append ok-append (&mut env)))
+    (with-arena scratch (call-append kept (&mut env)))
     0))
