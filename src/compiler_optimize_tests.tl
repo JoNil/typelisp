@@ -106188,3 +106188,368 @@ i0.cont:
     (test.assert-true
       (not (opt-og-writes? (& obj-esc) fn-b g1))
       "escaping g2 must not mark unescaped g1 writable in fn-b")))
+
+(define (opt-test-sv-bind-builtins [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [vw (ir.compiler-ir-block-list-view (& blocks))]
+    [out (__tl_make-array ir.CompilerIrBlock (array-length vw))]
+    (for [bi (iterator.range 0 (array-length vw))]
+      (match (& (array-ref vw bi))
+        [(Block lbl is)
+          (let
+            [b (ir.compiler-ir-instr-builder-with-capacity is.len)]
+            (for [ii (iterator.range 0 is.len)]
+              (let
+                [ins : ir.CompilerIrInstr (ir.compiler-ir-instr-seq-ref is ii)]
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut b)
+                  (match ins
+                    [(ir.CompilerIrInstr.Call dst name args ty)
+                      (let
+                        [txt : String (ir.compiler-ir-symbol-text name)]
+                        (cond
+                          [(string.eq (& txt) "tl_str_view")
+                            (ir.CompilerIrInstr.Call
+                              dst
+                              cbi.compiler-builtin-id-tl-str-view
+                              args
+                              ty)]
+                          [(string.eq (& txt) "tl_oob_abort")
+                            (ir.CompilerIrInstr.Call
+                              dst
+                              cbi.compiler-builtin-id-tl-oob-abort
+                              args
+                              ty)]
+                          [else (ir.CompilerIrInstr.Call dst name args ty)]))]
+                    [_ (ir.compiler-ir-instr-seq-ref is ii)]))))
+            (set!
+              (array-ref out bi)
+              (ir.CompilerIrBlock.Block
+                lbl
+                (ir.compiler-ir-instr-builder-to-seq b))))]))
+    (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq out (array-length vw)))))
+
+(define (opt-test-sv-count-calls [func : (& ir.CompilerIrFunction)] [sym : i64]) : i64
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (let
+        [vw (ir.compiler-ir-block-list-view blocks)]
+        [n : i64 0]
+        (for [bi (iterator.range 0 (array-length vw))]
+          (match (& (array-ref vw bi))
+            [(Block _ is)
+              (for [ii (iterator.range 0 is.len)]
+                (match (ir.compiler-ir-instr-seq-borrow is ii)
+                  [(Call _ c _ _) (when (= c sym) (+= n 1))]
+                  [_ unit]))]))
+        n)]))
+
+(define (opt-test-sv-has-select-zero? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (let
+        [vw (ir.compiler-ir-block-list-view blocks)]
+        (for [bi (iterator.range 0 (array-length vw))]
+          (match (& (array-ref vw bi))
+            [(Block _ is)
+              (for [ii (iterator.range 0 is.len)]
+                (match (ir.compiler-ir-instr-seq-borrow is ii)
+                  [(Select payload)
+                    (when
+                      (and
+                        (= payload.lanes 0)
+                        (match (& payload.on-false)
+                          [(I64 0) true]
+                          [_ false]))
+                      (return true))]
+                  [_ unit]))]))
+        false)]))
+
+(define (opt-test-sv-entry-allocs [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (let
+        [vw (ir.compiler-ir-block-list-view blocks)]
+        [n : i64 0]
+        (when
+          (> (array-length vw) 0)
+          (match (& (array-ref vw 0))
+            [(Block _ is)
+              (for [ii (iterator.range 0 is.len)]
+                (match (ir.compiler-ir-instr-seq-borrow is ii)
+                  [(Alloc _ _) (+= n 1)]
+                  [_ unit]))]))
+        n)]))
+
+(define (opt-test-sv-run
+  [clean : (& opt_i64_i64_map.Map)]
+  [mem : (& opt_i64_i64_map.Map)]
+  [name : String]
+  [params-text : String]
+  [ret-ty : ast.AstType]
+  [frame : i64]
+  [blocks-text : String]
+  [verify? : bool]) : ir.CompilerIrFunction
+  (let
+    [in-fn : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        (ir.compiler-ir-symbol name)
+        (irt.params params-text)
+        ret-ty
+        frame
+        (opt-test-sv-bind-builtins (irt.blocks blocks-text))
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false)]
+    [out-fn : ir.CompilerIrFunction
+      (opt.opt-str-view-scalarize-function clean mem in-fn)]
+    (when
+      verify?
+      (match (opt.opt-verify-function (& out-fn))
+        [(Ok) unit]
+        [(Err msg)
+          (test.assert-true
+            false
+            (str_cat.str-cat "str-view verify failed: " (& msg)))]))
+    out-fn))
+
+(define (opt-test-sv-mut-acc! [acc : (&mut i64)] [view : (& v str)]) : i64
+  (let
+    [n : i64 (string-length view)]
+    (set! (deref acc) (+ (deref acc) n))
+    (if (> n 0)
+      (cast (string-ref view 0) : i64)
+      0)))
+
+(test
+  str-view-scalarize-non-escaping-and-len-zero-null-ptr
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [s-mut : i64 (ir.compiler-ir-symbol "sv_mut_read")]
+    [s-cap : i64 (ir.compiler-ir-symbol "sv_cap_store")]
+    [bldr (ir.compiler-ir-function-builder-with-capacity 2)]
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-mut
+        (irt.params "buf=%0:(&mut a i64), v=%1:(& b str)")
+        (ast.AstType.I64)
+        6
+        (irt.blocks
+          "entry:\nstore @sv_mut_glob, 1 : i64\nstore_ptr %0, 1 : i64\n%2 = gep %1, 8 : u8\n%3 = load %2 : i64\nreturn %3")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-cap
+        (irt.params "out=%0:(&mut a u64), v=%1:(& b str)")
+        (ast.AstType.I64)
+        4
+        (irt.blocks "entry:\nstore_ptr %0, %1 : u64\nreturn 0")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (let
+      [fns (ir.compiler-ir-function-builder-to-seq bldr)]
+      [cm
+        (opt-call-memory-build
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& fns)
+          8)]
+      [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 8)]
+      [sv : i64 cbi.compiler-builtin-id-tl-str-view]
+      (test.assert-true
+        (opt.opt-direct-call-clean-has-bit?
+          (& clean)
+          s-mut
+          (opt.opt-direct-call-param-deref-only-bit 1))
+        "mutating callee read-only view param must earn deref-only bit")
+      (test.assert-true
+        (not
+          (opt.opt-direct-call-clean-has-bit?
+            (& clean)
+            s-mut
+            (opt.opt-direct-call-param-deref-only-bit 0)))
+        "mutating callee written param must not earn deref-only bit")
+      (test.assert-true
+        (not
+          (opt.opt-direct-call-clean-has-bit?
+            (& clean)
+            s-cap
+            (opt.opt-direct-call-param-deref-only-bit 1)))
+        "capturing callee view param must not earn deref-only bit")
+      (let
+        [out-ok
+          (opt-test-sv-run
+            (& clean)
+            (& cm)
+            "sv_ok"
+            "buf=%0:(&mut a i64), txt=%1:(& t str), st=%2:i64, ln=%3:i64"
+            (ast.AstType.I64)
+            10
+            "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = call sv_mut_read(%0, %4) : i64\n%6 = call tl_str_view(%4, 0, 0) : (Ptr u8)\n%7 = gep %6, 8 : u8\n%8 = load %7 : i64\n%9 = add %5, %8 : i64\nreturn %9"
+            true)]
+        [out-loop
+          (opt-test-sv-run
+            (& clean)
+            (& cm)
+            "sv_loop_dead"
+            "buf=%0:(&mut a i64), txt=%1:(& t str), n=%2:i64"
+            (ast.AstType.I64)
+            10
+            "entry:\njump hdr\nhdr:\n%3 = phi [0, entry], [%7, hdr] : i64\n%4 = call tl_str_view(%1, %3, 1) : (Ptr u8)\n%5 = call sv_mut_read(%0, %4) : i64\n%7 = add %3, 1 : i64\n%8 = lt %7, %2 : bool\nbranch %8, hdr, done\ndone:\nreturn %5"
+            true)]
+        (test.assert-true
+          (= (opt-test-sv-count-calls (& out-ok) sv) 0)
+          "non-escaping and chained tl_str_view calls must both scalarize")
+        (test.assert-true
+          (= (opt-test-sv-entry-allocs (& out-ok)) 4)
+          "two scalarized views must reserve 4 entry-block Alloc slots")
+        (test.assert-true
+          (opt-test-sv-has-select-zero? (& out-ok))
+          "scalarized view must preserve len == 0 null-ptr Select")
+        (test.assert-true
+          (= (opt-test-sv-count-calls (& out-loop) sv) 0)
+          "non-loop-carried view dead before backedge must scalarize")
+        (test.assert-true
+          (= (opt-test-sv-entry-allocs (& out-loop)) 2)
+          "loop view must hoist its 2 Alloc slots to entry block")))))
+
+(test
+  str-view-scalarize-refuses-escaping-views
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [s-cap : i64 (ir.compiler-ir-symbol "sv_esc_cap")]
+    [bldr (ir.compiler-ir-function-builder-with-capacity 1)]
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-cap
+        (irt.params "out=%0:(&mut a u64), v=%1:(& b str)")
+        (ast.AstType.I64)
+        4
+        (irt.blocks "entry:\nstore_ptr %0, %1 : u64\nreturn 0")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (let
+      [fns (ir.compiler-ir-function-builder-to-seq bldr)]
+      [cm
+        (opt-call-memory-build
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& fns)
+          8)]
+      [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 8)]
+      [sv : i64 cbi.compiler-builtin-id-tl-str-view]
+      [cases
+        (__tl_make-array
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\nreturn %4"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\nstore_ptr %0, %4 : u64\nreturn 0"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\nstore @g_view, %4 : u64\nreturn 0"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = cast %4 : (Ptr u8) to u64\nreturn %5"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = cast %4 : (Ptr u8) to (Ptr i64)\n%6 = load %5 : i64\nreturn %6"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = call sv_esc_cap(%0, %4) : i64\nreturn %5"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = call sv_unknown_ext(%4) : i64\nreturn %5"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = call tl_str_view(%1, %4, %3) : (Ptr u8)\nreturn %5")]
+      [ptr-u8-p (irt.params "r=%0:(Ptr u8)")]
+      [ptr-u8-ty : ast.AstType
+        (match (ir.compiler-ir-param-seq-borrow (& ptr-u8-p) 0)
+          [(Param _ ty _) ty])]
+      (for [ci (iterator.range 0 (array-length cases))]
+        (let
+          [out
+            (opt-test-sv-run
+              (& clean)
+              (& cm)
+              "sv_esc"
+              "out=%0:(&mut a u64), txt=%1:(& t str), st=%2:i64, ln=%3:i64"
+              (if (or (= ci 0) (= ci 7))
+                ptr-u8-ty
+                (ast.AstType.I64))
+              10
+              (string.copy (& (array-ref cases ci)))
+              true)]
+          (test.assert-true
+            (>= (opt-test-sv-count-calls (& out) sv) 1)
+            "escaping tl_str_view must be refused"))))))
+
+(test
+  str-view-scalarize-refuses-loop-carried-views
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [clean (opt_i64_i64_map.with-capacity 4)]
+    [cm (opt_i64_i64_map.with-capacity 4)]
+    [sv : i64 cbi.compiler-builtin-id-tl-str-view]
+    [cases
+      (__tl_make-array
+        "entry:\njump hdr\nhdr:\n%4 = phi [%0, entry], [%6, hdr] : (Ptr u8)\n%5 = load %4 : i64\n%6 = call tl_str_view(%0, %1, %2) : (Ptr u8)\nbranch %3, hdr, done\ndone:\nreturn %5"
+        "entry:\n%4 = mov %0 : (Ptr u8)\njump hdr\nhdr:\n%5 = load %4 : i64\n%6 = call tl_str_view(%0, %1, %2) : (Ptr u8)\n%4 = mov %6 : (Ptr u8)\nbranch %3, hdr, done\ndone:\nreturn %5"
+        "entry:\n%4 = call tl_str_view(%0, %1, %2) : (Ptr u8)\njump hdr\nhdr:\n%5 = load %6 : i64\n%6 = call tl_str_view(%0, %1, %2) : (Ptr u8)\nbranch %3, hdr, done\ndone:\nreturn %5"
+        "entry:\njump hdr\nhdr:\n%4 = call tl_str_view(%0, %1, %2) : (Ptr u8)\nbranch %3, save, use\nsave:\n%5 = mov %4 : (Ptr u8)\njump use\nuse:\n%6 = load %5 : i64\nbranch %3, hdr, done\ndone:\nreturn %6")]
+    (for [ci (iterator.range 0 (array-length cases))]
+      (let
+        [out
+          (opt-test-sv-run
+            (& clean)
+            (& cm)
+            "sv_loop_carried"
+            "txt=%0:(& t str), st=%1:i64, ln=%2:i64, c=%3:bool"
+            (ast.AstType.I64)
+            10
+            (string.copy (& (array-ref cases ci)))
+            (= ci 0))]
+        (test.assert-true
+          (>= (opt-test-sv-count-calls (& out) sv) 1)
+          "loop-carried tl_str_view must be refused")))))
+
+(test
+  str-view-scalarize-runtime-and-oob-trap-preserved
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [clean (opt_i64_i64_map.with-capacity 4)]
+    [cm (opt_i64_i64_map.with-capacity 4)]
+    [sv : i64 cbi.compiler-builtin-id-tl-str-view]
+    [oob : i64 cbi.compiler-builtin-id-tl-oob-abort]
+    [out-oob
+      (opt-test-sv-run
+        (& clean)
+        (& cm)
+        "sv_oob_keep"
+        "txt=%0:(& t str), st=%1:i64, ln=%2:i64"
+        (ast.AstType.I64)
+        10
+        "entry:\n%3 = lt %1, 0 : bool\nbranch %3, trap, ok\ntrap:\n%4 = call tl_oob_abort() : never\nok:\n%5 = call tl_str_view(%0, %1, %2) : (Ptr u8)\n%6 = gep %5, 8 : u8\n%7 = load %6 : i64\nreturn %7"
+        true)]
+    (test.assert-true
+      (= (opt-test-sv-count-calls (& out-oob) sv) 0)
+      "non-escaping tl_str_view after bounds check must scalarize")
+    (test.assert-true
+      (= (opt-test-sv-count-calls (& out-oob) oob) 1)
+      "substring-bounds-check tl_oob_abort trap must stay untouched"))
+  (let
+    [src : String "abcdef"]
+    [zero : i64 0]
+    [empty-lit : (& src str) (string.substring-view (& src) 2 0)]
+    [empty-dyn : (& src str) (string.substring-view (& src) 3 zero)]
+    [acc : i64 0]
+    [bytes : i64 0]
+    (test.assert-true (= (string-length empty-lit) 0) "empty view len is 0")
+    (test.assert-true
+      (=
+        (unsafe
+          (ptr->int (string-data empty-lit)))
+        (cast 0 : u64))
+      "empty literal view must have null data pointer")
+    (test.assert-true (= (string-length empty-dyn) 0) "dyn empty view len is 0")
+    (test.assert-true
+      (=
+        (unsafe
+          (ptr->int (string-data empty-dyn)))
+        (cast 0 : u64))
+      "empty dynamic view must have null data pointer")
+    (for [i (iterator.range 0 4)]
+      (let
+        [v : (& src str) (string.substring-view (& src) i 2)]
+        (+= bytes (opt-test-sv-mut-acc! (&mut acc) v))))
+    (test.assert-true (= acc 8) "loop non-escaping views sum lengths to 8")
+    (test.assert-true
+      (= bytes (+ (+ 97 98) (+ 99 100)))
+      "loop non-escaping views read exact bytes a+b+c+d")))
