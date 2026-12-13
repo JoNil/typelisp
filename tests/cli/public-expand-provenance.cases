@@ -37,6 +37,28 @@ run expand agg.tl --generated-declarations --at 8:3
 stderr empty
 stdout contains generated declarations: none
 
+# Grouped, nested and empty forms keep the template's declaration order.
+case expand-grouped-declarations
+file grouped.tl
+(defmacro (grouped) : Decls
+  `(begin
+     (define (a) : i64 1)
+     (begin
+       (define (b) : i64 2)
+       (defstruct C (x i64))
+       (begin)
+       (begin (define (d) : i64 4) (define (e) : i64 5)))
+     (begin)
+     (define (f) : i64 6)
+     (begin (define (g) : i64 7) (define (h) : i64 8))))
+(grouped)
+(define (main) : i64 (h))
+end-file
+cwd {{dir}}
+run expand grouped.tl --generated-declarations --message-format json
+stderr empty
+sh jq -e -s '(.[0].declarations | map(.name)) == ["a","b","C","d","e","f","g","h"]' "{{stdout}}" >/dev/null
+
 # A declaration macro that another declaration macro generated keeps every
 # outer invocation as a frame, outermost first.
 case expand-nested-declaration-macros
