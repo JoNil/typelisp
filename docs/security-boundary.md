@@ -4893,6 +4893,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "nrvo") (Effect)]
       [(string.eq pass "group_addrof") (Effect)]
       [(string.eq pass "aggregate_split") (Effect)]
+      [(string.eq pass "str_view_scalarize") (Effect)]
       [(string.eq pass "loop_promote")
         (NotObservable "moves array lanes to vars, never an addr_of")]
       [(string.eq pass "counter_sink") (Shared)]

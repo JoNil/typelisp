@@ -3893,17 +3893,21 @@
 
 ;; Structural equality of two descriptors, field by field. Types compare
 ;; structurally, not by spelling.
-(define (compiler-ir-spmd-private-abi-eq?
+(define (compiler-ir-spmd-private-abi-eq-ref?
   [bases : i64]
-  [left : CompilerIrSpmdPrivateAbi]
-  [right : CompilerIrSpmdPrivateAbi]) : bool
+  [left : (& CompilerIrSpmdPrivateAbi)]
+  [right : (& CompilerIrSpmdPrivateAbi)]) : bool
   (and
-    (match left.schema
+    (match (& left.schema)
       [(V1)
-        (match right.schema
+        (match (& right.schema)
           [(V1) true])])
     (compiler-ir-symbol-eq? left.callee right.callee)
-    (compiler-ir-spmd-backend-eq? left.backend right.backend)
+    (compiler-ir-spmd-backend-eq?
+      (match left
+        [(fields backend) backend])
+      (match right
+        [(fields backend) backend]))
     (= left.lanes right.lanes)
     (= left.params.len right.params.len)
     (let
@@ -3914,12 +3918,22 @@
           same
           (compiler-ir-spmd-private-param-eq?
             bases
-            (compiler-ir-spmd-private-param-seq-borrow left.params index)
-            (compiler-ir-spmd-private-param-seq-borrow right.params index)))
+            (compiler-ir-spmd-private-param-seq-borrow (& left.params) index)
+            (compiler-ir-spmd-private-param-seq-borrow (& right.params) index)))
         (+= index 1))
       same)
-    (compiler-ir-spmd-private-index-eq? left.index right.index)
+    (compiler-ir-spmd-private-index-eq?
+      (match left
+        [(fields index) index])
+      (match right
+        [(fields index) index]))
     (compiler-ir-spmd-private-result-eq? bases (& left.result) (& right.result))))
+
+(define (compiler-ir-spmd-private-abi-eq?
+  [bases : i64]
+  [left : CompilerIrSpmdPrivateAbi]
+  [right : CompilerIrSpmdPrivateAbi]) : bool
+  (compiler-ir-spmd-private-abi-eq-ref? bases (& left) (& right)))
 
 ;; --- rendering ---
 (define (compiler-ir-spmd-private-param-render
@@ -4210,14 +4224,14 @@
 
 ;; The helper side: the descriptor must be well formed, name this function, and
 ;; agree with the actual signature parameter by parameter and on the return type.
-(define (compiler-ir-spmd-private-abi-signature-error
+(define (compiler-ir-spmd-private-abi-signature-error-ref
   [name : i64]
-  [params : CompilerIrParamSeq]
-  [ret : ast.AstType]
-  [abi : CompilerIrSpmdPrivateAbi]) : String
+  [params : (& CompilerIrParamSeq)]
+  [ret : (& ast.AstType)]
+  [abi : (& CompilerIrSpmdPrivateAbi)]) : String
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [shape-error : String (compiler-ir-spmd-private-abi-shape-error (& abi))]
+    [shape-error : String (compiler-ir-spmd-private-abi-shape-error abi)]
     [problem : String ""]
     [index : i64 0]
     (cond
@@ -4228,7 +4242,7 @@
           (str_cat.str-cat
             "descriptor names callee @"
             (compiler-ir-symbol-text abi.callee)))]
-      [(not (= params.len abi.params.len))
+      [(!= params.len abi.params.len)
         (set!
           problem
           (str_cat.str-cat
@@ -4238,9 +4252,11 @@
             (string.int->string params.len)))]
       [else
         (while (and (= (string.string-length problem) 0) (< index params.len))
-          (match (compiler-ir-param-seq-ref params index)
+          (match (compiler-ir-param-seq-borrow params index)
             [(Param _ param-ty _)
-              (match (compiler-ir-spmd-private-param-seq-ref abi.params index)
+              (match (compiler-ir-spmd-private-param-seq-borrow
+                (& abi.params)
+                index)
                 [(Param _ _ abi-ty)
                   (if (ast.ast-type-eq-with-seg-bases? bases param-ty abi-ty)
                     unit
@@ -4253,13 +4269,13 @@
           (+= index 1))
         (if (> (string.string-length problem) 0)
           unit
-          (match abi.result
+          (match (& abi.result)
             [(Unit)
-              (if (compiler-ir-spmd-type-unit? (& ret))
+              (if (compiler-ir-spmd-type-unit? ret)
                 unit
                 (set! problem "unit result but the signature returns a value"))]
             [(Value _ ty)
-              (if (ast.ast-type-eq-with-seg-bases? bases ret ty)
+              (if (ast.ast-type-eq-with-seg-bases? bases (deref ret) ty)
                 unit
                 (set! problem "result type differs from the signature"))]))])
     (if (= (string.string-length problem) 0)
@@ -4270,14 +4286,27 @@
         ": "
         problem))))
 
+(define (compiler-ir-spmd-private-abi-signature-error
+  [name : i64]
+  [params : CompilerIrParamSeq]
+  [ret : ast.AstType]
+  [abi : CompilerIrSpmdPrivateAbi]) : String
+  (compiler-ir-spmd-private-abi-signature-error-ref
+    name
+    (& params)
+    (& ret)
+    (& abi)))
+
 (define (compiler-ir-spmd-private-call-arg-error
   [bases : i64]
-  [abi : CompilerIrSpmdPrivateAbi]
-  [args : CompilerIrSpmdCallArgSeq]
+  [abi : (& CompilerIrSpmdPrivateAbi)]
+  [args : (& CompilerIrSpmdCallArgSeq)]
   [index : i64]) : String
-  (match (owned_view.compiler-owned-element-view args.slots index)
+  (match (& (array-ref args.slots index))
     [(Arg arg-class _ arg-ty)
-      (match (compiler-ir-spmd-private-param-seq-ref abi.params (+ index 1))
+      (match (compiler-ir-spmd-private-param-seq-borrow
+        (& abi.params)
+        (+ index 1))
         [(Param _ role _)
           (match role
             [(Source _ class source-ty)
@@ -4314,12 +4343,12 @@
 ;; The call side: a same-program call's payload against the descriptor it
 ;; carries. Arguments follow the physical parameters after the active mask, in
 ;; order; the active mask travels separately in the payload.
-(define (compiler-ir-spmd-private-call-error
-  [payload : CompilerIrInstrSpmdCallPayload]
-  [abi : CompilerIrSpmdPrivateAbi]) : String
+(define (compiler-ir-spmd-private-call-error-ref
+  [payload : (& CompilerIrInstrSpmdCallPayload)]
+  [abi : (& CompilerIrSpmdPrivateAbi)]) : String
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [shape-error : String (compiler-ir-spmd-private-abi-shape-error (& abi))]
+    [shape-error : String (compiler-ir-spmd-private-abi-shape-error abi)]
     [problem : String ""]
     [index : i64 0]
     (cond
@@ -4330,15 +4359,22 @@
           (str_cat.str-cat
             "the descriptor names callee @"
             (compiler-ir-symbol-text abi.callee)))]
-      [(not (compiler-ir-spmd-backend-eq? payload.backend abi.backend))
+      [(not
+          (compiler-ir-spmd-backend-eq?
+            (match payload
+              [(fields backend) backend])
+            (match abi
+              [(fields backend) backend])))
         (set!
           problem
           (str_cat.str-cat
             "call backend "
-            (compiler-ir-spmd-backend-render payload.backend)
+            (match payload
+              [(fields backend) (compiler-ir-spmd-backend-render backend)])
             ", the descriptor says "
-            (compiler-ir-spmd-backend-render abi.backend)))]
-      [(not (= payload.lanes abi.lanes))
+            (match abi
+              [(fields backend) (compiler-ir-spmd-backend-render backend)])))]
+      [(!= payload.lanes abi.lanes)
         (set!
           problem
           (str_cat.str-cat
@@ -4347,11 +4383,11 @@
             " lanes, the descriptor "
             (string.int->string abi.lanes)))]
       [(not
-          (match payload.active-mask
+          (match (& payload.active-mask)
             [(or (Var _) (Bool _)) true]
             [_ false]))
         (set! problem "active mask is not a bool value")]
-      [(not (= payload.args.len (- abi.params.len 1)))
+      [(!= payload.args.len (- abi.params.len 1))
         (set!
           problem
           (str_cat.str-cat
@@ -4367,19 +4403,19 @@
             problem
             (compiler-ir-spmd-private-call-arg-error
               bases
-              (compiler-ir-global-shared-view abi)
-              (compiler-ir-global-shared-view payload.args)
+              abi
+              (& payload.args)
               index))
           (+= index 1))
         (if (> (string.string-length problem) 0)
           unit
-          (match payload.result
+          (match (& payload.result)
             [(Unit)
-              (match abi.result
+              (match (& abi.result)
                 [(Unit) unit]
                 [_ (set! problem "unit call of a valued helper")])]
             [(Value _ class ty)
-              (match abi.result
+              (match (& abi.result)
                 [(Unit) (set! problem "valued call of a unit helper")]
                 [(Value abi-class abi-ty)
                   (cond
@@ -4402,6 +4438,11 @@
         ": "
         problem))))
 
+(define (compiler-ir-spmd-private-call-error
+  [payload : CompilerIrInstrSpmdCallPayload]
+  [abi : CompilerIrSpmdPrivateAbi]) : String
+  (compiler-ir-spmd-private-call-error-ref (& payload) (& abi)))
+
 ;; --- whole program ---
 ;; Whether any function in `functions` has symbol `name`. Only failed private
 ;; call lookups ask, so a valid program never pays for the scan.
@@ -4422,7 +4463,7 @@
   [functions : (& CompilerIrFunctionSeq)]
   [private-index : (& private-index ir_i64_i64_map.Map)]
   [caller : i64]
-  [payload : CompilerIrInstrSpmdCallPayload]) : String
+  [payload : (& CompilerIrInstrSpmdCallPayload)]) : String
   (let
     [slot : i64
       (match (ir_i64_i64_map.get
@@ -4431,7 +4472,7 @@
         [(LookupFound found) found]
         [(LookupMissing) -1])]
     [problem : String
-      (match payload.origin
+      (match (& payload.origin)
         [(Imported _)
           (if (>= slot 0)
             "imported call targets a same-program private helper"
@@ -4439,9 +4480,9 @@
         [(Private private-box)
           (let
             [call-error : String
-              (compiler-ir-spmd-private-call-error
-                (compiler-ir-global-shared-view payload)
-                (compiler-ir-box-shared-view private-box))]
+              (compiler-ir-spmd-private-call-error-ref
+                payload
+                (deref private-box))]
             (cond
               [(> (string.string-length call-error) 0) call-error]
               [(< slot 0)
@@ -4452,11 +4493,11 @@
                     ": the callee has the ordinary ABI"
                     ": no same-program private helper has that name"))]
               [else
-                (match (compiler-ir-array-shared-view functions.slots slot)
+                (match (& (array-ref functions.slots slot))
                   [(Function _ _ _ _ _ function-abi _)
                     (match function-abi
                       [(SpmdPrivate helper-box)
-                        (if (compiler-ir-spmd-private-abi-eq?
+                        (if (compiler-ir-spmd-private-abi-eq-ref?
                           (ast.ast-node-pool-reader-type-segment-bases)
                           (deref private-box)
                           (deref helper-box))
@@ -4479,22 +4520,19 @@
   [private-index : (& private-index ir_i64_i64_map.Map)]
   [caller : i64]
   [instrs : (& CompilerIrInstrSeq)]) : String
-  (let
-    [problem : String ""]
-    [index : i64 0]
-    (while (and (= (string.string-length problem) 0) (< index instrs.len))
-      (match (compiler-ir-array-shared-view instrs.slots index)
-        [(SpmdCall payload-box)
-          (set!
-            problem
+  (for [index (iterator.range 0 instrs.len)]
+    (match (& (array-ref instrs.slots index))
+      [(SpmdCall payload-box)
+        (let
+          [problem : String
             (compiler-ir-spmd-private-call-callee-error
               functions
               private-index
               caller
-              (deref payload-box)))]
-        [_ unit])
-      (+= index 1))
-    problem))
+              (deref payload-box))]
+          (when (> (string.string-length problem) 0) (return problem)))]
+      [_ unit]))
+  "")
 
 (define (compiler-ir-spmd-private-block-list-error
   [functions : (& CompilerIrFunctionSeq)]
@@ -4503,21 +4541,18 @@
   [blocks : (& CompilerIrBlockList)]) : String
   (match blocks
     [(Array seq)
-      (let
-        [problem : String ""]
-        [index : i64 0]
-        (while (and (= (string.string-length problem) 0) (< index seq.len))
-          (match (& (array-ref seq.slots index))
-            [(Block _ instrs)
-              (set!
-                problem
+      (for [index (iterator.range 0 seq.len)]
+        (match (& (array-ref seq.slots index))
+          [(Block _ instrs)
+            (let
+              [problem : String
                 (compiler-ir-spmd-private-instr-seq-error
                   functions
                   private-index
                   caller
-                  (& instrs)))])
-          (+= index 1))
-        problem)]))
+                  instrs)]
+              (when (> (string.string-length problem) 0) (return problem)))]))
+      ""]))
 
 ;; Whole-program private SPMD ABI admission. Every private helper's descriptor
 ;; must match its own signature; every same-program call must pass its payload
@@ -4528,40 +4563,37 @@
   [functions : (& CompilerIrFunctionSeq)]) : String
   (let
     [private-index : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity 8)]
-    [problem : String ""]
-    [index : i64 0]
-    (while (and (= (string.string-length problem) 0) (< index functions.len))
-      (match (compiler-ir-array-shared-view functions.slots index)
+    (for [index (iterator.range 0 functions.len)]
+      (match (& (array-ref functions.slots index))
         [(Function name params ret _ _ function-abi _)
           (match function-abi
             [(Ordinary) unit]
             [(ReturnStorage _) unit]
             [(SpmdPrivate private-box)
-              (set!
-                problem
-                (compiler-ir-spmd-private-abi-signature-error
-                  name
-                  params
-                  ret
-                  (deref private-box)))
+              (let
+                [problem : String
+                  (compiler-ir-spmd-private-abi-signature-error-ref
+                    name
+                    params
+                    ret
+                    (deref private-box))]
+                (when (> (string.string-length problem) 0) (return problem)))
               (ir_i64_i64_map.insert-ref!
                 (&mut private-index)
                 (compiler-ir-symbol-id name)
-                index)])])
-      (+= index 1))
-    (set! index 0)
-    (while (and (= (string.string-length problem) 0) (< index functions.len))
+                index)])]))
+    (for [index (iterator.range 0 functions.len)]
       (match (& (array-ref functions.slots index))
         [(Function name _ _ _ blocks _ _)
-          (set!
-            problem
-            (compiler-ir-spmd-private-block-list-error
-              functions
-              private-index
-              name
-              (& blocks)))])
-      (+= index 1))
-    problem))
+          (let
+            [problem : String
+              (compiler-ir-spmd-private-block-list-error
+                functions
+                (& private-index)
+                name
+                blocks)]
+            (when (> (string.string-length problem) 0) (return problem)))]))
+    ""))
 
 ;; Compare segments without assembling temporary strings on every optimizer
 ;; integrity pass. The imported catalog is immutable; successful verification

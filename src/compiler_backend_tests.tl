@@ -28159,8 +28159,7 @@ entry:
         (let
           [data : (MutPtr be_state.CompilerBackendStateData)
             (be_state.compiler-backend-state-ptr backend-state)]
-          [bucket : i64
-            (be_scalar.compiler-backend-copy-thunk-size-bucket size)]
+          [bucket : i64 (be_state.compiler-backend-copy-thunk-size-bucket size)]
           (unsafe
             (let
               [counts : (__tl_dyn-array i64)
@@ -57612,3 +57611,130 @@ entry:
             [(Ok _) true]
             [(Err _) false])
           "Windows float minmax asm assembles cleanly")])))
+
+(test
+  compiler-backend-preemit-fused-scan-invariants
+  (cbi.compiler-builtin-reset!)
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "function @tail_copy(a=%0:i64, b=%1:i64) -> i64 vars 2 {
+entry:
+  copy_bytes %0, %1, 64
+  tailcall leaf() : i64
+}
+function @copy_before_call(a=%0:i64, b=%1:i64) -> i64 vars 3 {
+entry:
+  copy_bytes %0, %1, 64
+  copy_bytes %0, %1, 96
+  %2 = call leaf() : i64
+  return %2
+}
+function @with_switch(x=%0:i64) -> i64 vars 1 {
+entry:
+  switch %0 base 0 [0:c0, 1:c1] default c1
+c0:
+  return 10
+c1:
+  return 20
+}
+function @leaf() -> i64 vars 0 {
+entry:
+  return 7
+}")]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (backend.compiler-backend-copy-thunks-reset! state)
+    (match (& program)
+      [(Program globals functions externs _)
+        (let
+          [preemit : be_data.CompilerBackendPreemitPlan
+            (be_data.compiler-backend-preemit-plan-and-collections
+              state
+              globals
+              functions
+              externs)]
+          (test.assert-i64-eq
+            (be_scalar.compiler-backend-copy-thunk-size-count state 64)
+            1
+            "fused scan counts CopyBytes before a returning call and skips tail-call-only functions")
+          (test.assert-i64-eq
+            (be_scalar.compiler-backend-copy-thunk-size-count state 96)
+            1
+            "fused scan flushes multiple pending CopyBytes buckets when a returning call follows")
+          (test.assert-i64-eq
+            (array-length preemit.collections.switch-functions)
+            1
+            "fused scan records only functions containing Switch/TotalEnumSwitch")
+          (test.assert-i64-eq
+            (array-ref preemit.collections.switch-functions 0)
+            2
+            "fused scan records the exact index of the switch-bearing function")
+          (test.assert-true
+            (and
+              (not preemit.collections.has-spmd-private)
+              (not preemit.collections.has-spmd-call))
+            "ordinary program reports neither SpmdPrivate nor SpmdCall"))]))
+  ;; Malformed SpmdCall in a program with 0 SpmdPrivate functions must still
+  ;; be detected by the fused scan and diagnosed by backend validation.
+  (let
+    [callee : i64 (ci.intern "missing_spmd_helper")]
+    [params : ir.CompilerIrSpmdPrivateParamSeq
+      (ir.compiler-ir-spmd-private-param-seq-with-capacity 1)]
+    (ir.compiler-ir-spmd-private-param-seq-push!
+      (&mut params)
+      (ir.CompilerIrSpmdPrivateParam.Param
+        0
+        (ir.CompilerIrSpmdPrivateParamRole.ActiveMask)
+        (Bool)))
+    (let
+      [abi : ir.CompilerIrSpmdPrivateAbi
+        (ir.CompilerIrSpmdPrivateAbi
+          (ir.CompilerIrSpmdPrivateSchema.V1)
+          callee
+          (ir.CompilerIrSpmdBackend.Scalar)
+          1
+          params
+          (ir.CompilerIrSpmdPrivateIndex.None)
+          (ir.CompilerIrSpmdPrivateResult.Unit))]
+      [payload : ir.CompilerIrInstrSpmdCallPayload
+        (ir.CompilerIrInstrSpmdCallPayload
+          callee
+          (ir.CompilerIrSpmdBackend.Scalar)
+          1
+          (Bool true)
+          (ir.compiler-ir-spmd-call-arg-seq-empty)
+          (ir.CompilerIrSpmdCallResult.Unit)
+          (ir.compiler-ir-spmd-call-origin-private abi))]
+      [main-fn : ir.CompilerIrFunction
+        (Function
+          cbi.compiler-builtin-id-fix-main
+          (ir.compiler-ir-param-seq-empty)
+          (I64)
+          2
+          (ir.compiler-ir-blocks
+            (ir.CompilerIrBlock.Block
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-instr-seq2
+                (SpmdCall (box payload))
+                (Return (Some (I64 0))))))
+          Ordinary
+          false)]
+      [bad-program : ir.CompilerIrProgram
+        (Program
+          (ir.compiler-ir-global-seq-empty)
+          (ir.compiler-ir-function-seq1 main-fn)
+          (ir.compiler-ir-extern-seq-empty)
+          (ir.CompilerIrReturnStorageAuthority.None))]
+      (test.assert-true
+        (match (backend.compiler-backend-emit-program-for-target
+          bad-program
+          (be_state.CompilerBackendTarget.Linux))
+          [(Err diag)
+            (string.contains
+              (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+              "no same-program private helper has that name")]
+          [(Ok _) false])
+        "fused pre-emission scan still diagnoses malformed SpmdCall when there are 0 SpmdPrivate functions"))))

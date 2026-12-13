@@ -1,0 +1,87 @@
+# C319: stack-scalarizing non-escaping tl_str_view allocations and preserving
+# the UNR-1 unknown-length word-then-tail copy asm-shape pin.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+file c319_str_view_shapes.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(define copy-buf : (__tl_dyn-array u8)
+  (__tl_make-array u8 1))
+
+(define (copy-part! [dst : (MutPtr u8)] [off : i64] [src : (& s str)]) : i64
+  (let
+    [n : i64 (string.string-length src)]
+    [words : i64 (/ n 8)]
+    [source : (Ptr u8)
+      (unsafe
+        (string-data src))]
+    [src64 : (Ptr i64)
+      (unsafe
+        (ptr-cast source : (Ptr i64)))]
+    [dst64 : (MutPtr i64)
+      (unsafe
+        (ptr-cast (ptr-offset dst off) : (MutPtr i64)))]
+    [w : i64 0]
+    [b : i64 (* words 8)]
+    (begin
+      (while (< w words)
+        (begin
+          (unsafe
+            (ptr-write! (ptr-offset dst64 w) (ptr-read (ptr-offset src64 w))))
+          (set! w (+ w 1))))
+      (while (< b n)
+        (begin
+          (unsafe
+            (ptr-write!
+              (ptr-offset dst (+ off b))
+              (ptr-read (ptr-offset source b))))
+          (set! b (+ b 1))))
+      n)))
+
+;; UNR-1 on a runtime-unknown string length through a scalarized substring-view:
+;; str_view_scalarize removes the tl_str_view call while preserving the full
+;; unknown-length string-length non-negativity, `lea -3; test` unroll guard,
+;; and un-unrolled byte tail shape.
+(define (copy-fill-unknown!
+  [src : (& s str)]
+  [count : i64]
+  [i : i64]
+  [off : i64]) : i64
+  (if (>= i count)
+    off
+    (copy-fill-unknown!
+      src
+      count
+      (+ i 1)
+      (+
+        off
+        (copy-part!
+          (unsafe
+            (ptr-cast (__tl_array-data copy-buf) : (MutPtr u8)))
+          off
+          (string.substring-view src 0 (string.string-length src)))))))
+
+(define (main) : i64
+  (let
+    [arg : String (io.arg 1)]
+    [count : i64 (string.>int (io.arg 2))]
+    (begin
+      (set!
+        copy-buf
+        (__tl_make-array u8 (* count (string.string-length (& arg)))))
+      (copy-fill-unknown! (& arg) count 0 0))))
+end-file
+
+case c319-unr1-unknown-str-copy
+source {{work}}/c319_str_view_shapes.tl
+in fn _tl_c319_str_view_shapes_copy_fill_unknown_bang
+not-contains tl_str_view
+match ^[[:space:]]+shrq \$3, %r
+not-match ^[[:space:]]+sarq \$63, %r
+after ^[[:space:]]+leaq -3[(]%r[a-z0-9]+[)], %r
+next-line ^[[:space:]]+testq %r[a-z0-9]+, %r
+not-match ^[[:space:]]+leaq -2\(%r[a-z0-9]+\), %r
+count = 1 __unroll_guard:$
+count = 1 ^[[:space:]]+movzbl[ ]

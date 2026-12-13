@@ -985,10 +985,6 @@
   (tlci-macro-entry-call-id i64)
   (startup-profile bool))
 
-(defstruct CompilerBackendRuntimePlanWithIndex
-  (plan CompilerBackendRuntimePlan)
-  (index CompilerBackendRuntimeIndex))
-
 ;; Immutable target/ABI decisions for one prepared backend emission.  The
 ;; backend owner itself remains reusable: each prepared text/object boundary
 ;; installs a fresh value before any prefix, function, block, or runtime work.
@@ -2935,10 +2931,6 @@
   (Ok CompilerBackendRuntimePlan)
   (Err String))
 
-(defenum ResultBackendRuntimePlanWithIndex
-  (Ok CompilerBackendRuntimePlanWithIndex)
-  (Err String))
-
 (defstruct BackendStringSeq
   (slots (__tl_dyn-array String))
   (len i64))
@@ -3310,11 +3302,11 @@
 ;; the emitted block list before `compiler-backend-emit-blocks` runs, and read
 ;; only by `compiler-backend-copy-thunk-applies?`: a copy may become a `call`
 ;; to a shared thunk only where a returning call already exists. That is
-;; exactly the condition `compiler-backend-blocks-have-returning-call?` gives
-;; `fpo-bare-frame` and the final-text call census (`call-align-needed`), so a
-;; thunk call site can neither lose a red-zone frame (a red-zone frame is only
-;; chosen without a returning call) nor sit in a bare frameless leaf (a bare
-;; frame needs no returning call either, and frame > 0 pays the alignment pad).
+;; exactly the returning-call condition given to `fpo-bare-frame` and the
+;; final-text call census (`call-align-needed`), so a thunk call site can
+;; neither lose a red-zone frame (a red-zone frame is only chosen without a
+;; returning call) nor sit in a bare frameless leaf (a bare frame needs no
+;; returning call either, and frame > 0 pays the alignment pad).
 (define compiler-backend-function-bool-has-returning-call : i64
   17)
 
@@ -4753,6 +4745,21 @@
   (seen backend_string_i64_map.Map)
   (items BackendFloatSeq))
 
+(define compiler-backend-copy-thunk-size-opt-min-bytes : i64
+  32)
+
+;; Buckets `0..127` count `CopyBytes` sizes `4*i` (`0..508 B`); bucket `128`
+;; counts `>= 512 B`. Allocated inside `copy-thunk-arena` per program emission.
+(define compiler-backend-copy-thunk-size-bucket-max : i64
+  128)
+
+(define (compiler-backend-copy-thunk-size-bucket [bytes : i64]) : i64
+  (let
+    [idx : i64 (/ bytes 4)]
+    (if (> idx compiler-backend-copy-thunk-size-bucket-max)
+      compiler-backend-copy-thunk-size-bucket-max
+      idx)))
+
 (defstruct CompilerBackendProgramCollections
   (functions BackendSymbolSet)
   (references BackendSymbolSet)
@@ -4764,7 +4771,10 @@
   (uses-avx512-i64-lane-id bool)
   (uses-tail-mask-table bool)
   (uses-f64-neg bool)
-  (uses-f32-neg bool))
+  (uses-f32-neg bool)
+  (has-spmd-private bool)
+  (has-spmd-call bool)
+  (switch-functions (__tl_dyn-array i64)))
 
 (define (compiler-backend-string-set-new [capacity : i64]) : BackendStringSet
   (BackendStringSet
@@ -4872,7 +4882,10 @@
     false
     false
     false
-    false))
+    false
+    false
+    false
+    (__tl_make-array i64 0)))
 
 ;; The program walk records into one collections owner in place.
 (define (compiler-backend-program-collections-add-function!
