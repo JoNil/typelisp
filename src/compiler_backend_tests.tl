@@ -3240,7 +3240,6 @@
               target
               (ir.clone-compiler-ir-instr (& (array-ref calls position)))
               types
-              (& (be_state.CompilerBackendGlobalTypeTable.Empty))
               index)
             (+
               (match target
@@ -8230,7 +8229,6 @@ entry:
         be_state.CompilerBackendTarget.Linux
         dynamic-instr
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         index)]
     [stack-count : i64
       (be_calls.compiler-backend-call-stack-arg-count
@@ -10331,7 +10329,6 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (regalloc.compiler-reg-var-types-empty)
-      (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       assignments
       2
       (Add)
@@ -10344,7 +10341,6 @@ entry:
         (match (be_scalar.compiler-backend-emit-binop
           (ast.ast-node-pool-reader-type-segment-bases)
           (regalloc.compiler-reg-var-types-empty)
-          (& (be_state.CompilerBackendGlobalTypeTable.Empty))
           assignments
           2
           (Mul)
@@ -10357,7 +10353,6 @@ entry:
             (match (be_scalar.compiler-backend-emit-binop
               (ast.ast-node-pool-reader-type-segment-bases)
               (regalloc.compiler-reg-var-types-empty)
-              (& (be_state.CompilerBackendGlobalTypeTable.Empty))
               assignments
               2
               (ShlI64)
@@ -10370,7 +10365,6 @@ entry:
                 (match (be_scalar.compiler-backend-emit-binop
                   (ast.ast-node-pool-reader-type-segment-bases)
                   (regalloc.compiler-reg-var-types-empty)
-                  (& (be_state.CompilerBackendGlobalTypeTable.Empty))
                   assignments
                   2
                   (Lt)
@@ -12896,7 +12890,6 @@ g:
         (regalloc.compiler-reg-assignment-table-empty)
         vars
         (regalloc.compiler-reg-var-types-empty)
-        (Empty)
         (I64)
         runtime-plan
         (ir.compiler-ir-function-seq-empty)
@@ -13032,7 +13025,6 @@ g:
           (regalloc.compiler-reg-assignment-table-empty)
           compiler-backend-long-block-instr-count
           (regalloc.compiler-reg-var-types-empty)
-          (Empty)
           (I64)
           (compiler-backend-runtime-helper-full-plan)
           (ir.compiler-ir-function-seq-empty)
@@ -13064,7 +13056,6 @@ g:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (regalloc.compiler-reg-var-types-empty)
-      (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       rhs-spill
       2
       (Add)
@@ -13077,7 +13068,6 @@ g:
         (match (be_scalar.compiler-backend-emit-binop
           (ast.ast-node-pool-reader-type-segment-bases)
           cmp-types
-          (& (be_state.CompilerBackendGlobalTypeTable.Empty))
           rhs-spill
           2
           (Lt)
@@ -14987,7 +14977,6 @@ f:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         (compiler-backend-peephole-assignments)
         2
         (Eq)
@@ -15002,7 +14991,6 @@ f:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         (compiler-backend-peephole-assignments)
         2
         (Gt)
@@ -15017,7 +15005,6 @@ f:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         (compiler-backend-peephole-assignments)
         2
         (BitTestNe)
@@ -15988,7 +15975,6 @@ f:
         assignments
         vars
         (regalloc.compiler-reg-var-types-empty)
-        (Empty)
         (I64)
         (compiler-backend-runtime-helper-full-plan)
         (ir.compiler-ir-function-seq-empty)
@@ -16136,7 +16122,6 @@ f:
           (compiler-backend-mov-phi-copy-assignments)
           3
           (regalloc.compiler-reg-var-types-empty)
-          (Empty)
           (I64)
           (compiler-backend-runtime-helper-full-plan)
           (ir.compiler-ir-function-seq-empty)
@@ -25167,7 +25152,6 @@ entry:
         (regalloc.compiler-reg-assignment-table-empty)
         vars
         (regalloc.compiler-reg-var-types-empty)
-        (Empty)
         (I64)
         (compiler-backend-test-runtime-plan-for-instr instr vars)
         (ir.compiler-ir-function-seq-empty)
@@ -25268,6 +25252,7 @@ entry:
       (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
         backend-state
         (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty)
         (profile_state.compiler-profile-state-new))]
@@ -25389,7 +25374,6 @@ entry:
         assignments
         vars
         (regalloc.compiler-reg-var-types-empty)
-        (Empty)
         (I64)
         runtime-plan
         (ir.compiler-ir-function-seq-empty)
@@ -28212,6 +28196,7 @@ entry:
               (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
                 backend-state
                 (ast.ast-node-pool-reader-type-segment-bases)
+                (& (ir.compiler-ir-global-seq-empty))
                 (ir.compiler-ir-function-seq-empty)
                 (ir.compiler-ir-extern-seq-empty)
                 (profile_state.compiler-profile-state-new))]
@@ -32045,7 +32030,6 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%xmm2 %1=%xmm3 %2=%xmm4")
     2
     op
@@ -32095,7 +32079,6 @@ entry:
           (deref (& ty)))
         0
         (deref (& ty)))
-      (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       (reg-homes "%0=%xmm3 %1=%xmm4 %2=spill:-16")
       2
       (Add)
@@ -32201,7 +32184,6 @@ entry:
         (deref (& ty)))
       0
       ty)
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%xmm2 %1=%xmm3 %2=%r12")
     2
     (Lt)
@@ -32248,7 +32230,6 @@ entry:
         (deref (& ty)))
       0
       ty)
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%xmm3 %1=%xmm4 %2=spill:-16")
     2
     (Lt)
@@ -32294,7 +32275,6 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%xmm2 %2=%xmm4")
     2
     (Add)
@@ -32317,7 +32297,6 @@ entry:
         (deref (& ty)))
       0
       ty)
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=spill:-24 %1=%xmm3 %2=%r12")
     2
     (Lt)
@@ -32369,7 +32348,6 @@ entry:
           (F64))
         0
         (F64))
-      (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       (regalloc.compiler-reg-assignments-prepend
         (& (regalloc.CompilerRegAssignment 0 (Register lhs-home)))
         (regalloc.compiler-reg-assignments-prepend
@@ -32422,7 +32400,6 @@ entry:
           (F64))
         0
         (F64))
-      (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       (reg-homes "%0=%xmm2 %1=%xmm3")
       2
       (Lt)
@@ -32448,7 +32425,6 @@ entry:
           (F64))
         0
         (F64))
-      (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       (reg-homes "%0=spill:-24 %1=%xmm3")
       2
       (Lt)
@@ -32513,7 +32489,6 @@ entry:
         name-id
         (ir.compiler-ir-block-list-empty)
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         2
         (Add)
@@ -32543,7 +32518,6 @@ entry:
         (ci.intern "ret_int_compare")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         2
         (Eq)
@@ -32567,7 +32541,6 @@ entry:
         (ci.intern "ret_int_compare_memory")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         2
         (Ge)
@@ -32596,7 +32569,6 @@ entry:
         (ci.intern "ret_int_compare_remat")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         2
         (Ge)
@@ -32627,7 +32599,6 @@ entry:
         function-name
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         2
         (Eq)
@@ -32650,7 +32621,6 @@ entry:
         (ci.intern "ret_int_compare_reuse_lhs")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 1)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         1
         (Ne)
@@ -32674,7 +32644,6 @@ entry:
         (ci.intern "ret_int_compare_rax_frame")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         2
         (Ne)
@@ -32706,7 +32675,6 @@ entry:
         (ci.intern "ret_int_compare_swapped_memory")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         2
         (Lt)
@@ -32738,7 +32706,6 @@ entry:
         (ci.intern "ret_int_compare_remat_frame")
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         assignments
         2
         (Lt)
@@ -33113,7 +33080,6 @@ entry:
       (regalloc.compiler-reg-var-types-empty)
       0
       (I64))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r15 %1=%r12")
     1
     (BitAnd)
@@ -33162,7 +33128,6 @@ entry:
         (Bool))
       0
       (I64))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r15 %1=%r12 %2=%r13")
     1
     (Lt)
@@ -33207,7 +33172,6 @@ entry:
         (deref (& ty)))
       0
       (deref (& ty)))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r15 %1=%r12")
     1
     op
@@ -33255,7 +33219,6 @@ entry:
         (I64))
       0
       (I64))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r15 %1=%rcx %2=%r12")
     2
     op
@@ -33302,7 +33265,6 @@ entry:
         (deref (& result-ty)))
       0
       (I64))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r12 %1=spill:-16")
     1
     op
@@ -33381,7 +33343,6 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       vars
-      (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       assignments
       1
       (Add)
@@ -33454,7 +33415,6 @@ entry:
         (I64))
       0
       (I64))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r12 %1=%r13")
     1
     op
@@ -33502,7 +33462,6 @@ entry:
         (I64))
       0
       (I64))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r12 %1=%r13 %2=spill:-16")
     2
     op
@@ -34153,7 +34112,6 @@ entry:
   (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
     (compiler-backend-divrem-binop-types (deref (& ty)))
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (regalloc.compiler-reg-assignment-table-empty)
     2
     op
@@ -34235,7 +34193,6 @@ entry:
     (match (be_scalar.compiler-backend-emit-binop
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-divrem-binop-types (I64))
-      (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       assignments
       2
       (Div)
@@ -34602,7 +34559,6 @@ entry:
   (match (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
     (compiler-backend-narrow-binop-types lhs-ty rhs-ty)
-    (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (regalloc.compiler-reg-assignment-table-empty)
     2
     op
@@ -34731,15 +34687,21 @@ entry:
           "    cmpb -16(%rbp), %r8b\n    setb %r8b\n"
           "%rax")))))
 
-(define (compiler-backend-global-compare-types) : be_state.CompilerBackendGlobalTypeTable
-  (be_facts.compiler-backend-global-types
-    (& (compiler-backend-test-two-i64-globals "g_next" 0 "g_cap" 0))))
+(define (compiler-backend-global-compare-types) : regalloc.CompilerRegVarTypes
+  (let
+    [index : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    (set!
+      index.global-types
+      (ir.compiler-ir-global-types-build
+        (& (compiler-backend-test-two-i64-globals "g_next" 0 "g_cap" 0))
+        (& (ir.compiler-ir-extern-seq-empty))))
+    (regalloc.compiler-reg-var-types-empty-with-representations (& index))))
 
 (define (compiler-backend-global-compare-binop-ok?) : bool
   (match (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
-    (regalloc.compiler-reg-var-types-empty)
-    (& (compiler-backend-global-compare-types))
+    (compiler-backend-global-compare-types)
     (regalloc.compiler-reg-assignment-table-empty)
     0
     (Ge)
@@ -34824,7 +34786,6 @@ entry:
       (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         rhs-spill
         2
         (Lt)
@@ -36505,7 +36466,6 @@ entry:
           ret
           (regalloc.compiler-reg-assignment-table-empty)
           (regalloc.compiler-reg-var-types-empty)
-          (& (be_state.CompilerBackendGlobalTypeTable.Empty))
           0
           plan
           (ir.compiler-ir-function-seq-empty)
@@ -44870,6 +44830,7 @@ entry:
           (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
             state
             bases
+            (& (ir.compiler-ir-global-seq-empty))
             (ir.compiler-ir-function-seq-empty)
             (if (= mode 2)
               (ir.compiler-ir-extern-seq-empty)
@@ -45594,41 +45555,19 @@ entry:
 
 (define (compiler-backend-global-type-table-ok?) : bool
   (let
-    [left : i64 (ir.compiler-ir-test-symbol "left")]
-    [right : i64 (ir.compiler-ir-test-symbol "right")]
-    [ids : backend_i64_i64_map.Map (backend_i64_i64_map.with-capacity 16)]
-    [values : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 3)]
-    (set! (array-ref values 0) (ast.AstType.I64))
-    (backend_i64_i64_map.insert-ref!
-      (&mut ids)
-      (ir.compiler-ir-symbol-id left)
-      0)
-    (set! (array-ref values 1) (ast.AstType.Bool))
-    (backend_i64_i64_map.insert-ref!
-      (&mut ids)
-      (ir.compiler-ir-symbol-id right)
-      1)
-    ;; Dense production fill preserves the cache's historical last-insert
-    ;; shadow behavior for duplicate global identities.
-    (set! (array-ref values 2) (ast.AstType.U8))
-    (backend_i64_i64_map.insert-ref!
-      (&mut ids)
-      (ir.compiler-ir-symbol-id left)
-      2)
-    (let
-      [types : be_state.CompilerBackendGlobalTypeTable (Dense ids values)]
-      (and
-        (match (be_facts.compiler-backend-global-type-lookup types left)
-          [(Some (U8)) true]
-          [_ false])
-        (match (be_facts.compiler-backend-global-type-lookup types right)
-          [(Some (Bool)) true]
-          [_ false])
-        (match (be_facts.compiler-backend-global-type-lookup
-          types
-          (ir.compiler-ir-test-symbol "missing"))
-          [(No) true]
-          [_ false])))))
+    [types : regalloc.CompilerRegVarTypes
+      (compiler-backend-global-compare-types)]
+    (and
+      (match (regalloc.compiler-reg-value-type
+        types
+        (& (Global (ci.intern "g_cap"))))
+        [(Some (I64)) true]
+        [_ false])
+      (match (regalloc.compiler-reg-value-type
+        types
+        (& (Global (ir.compiler-ir-test-symbol "missing"))))
+        [(No) true]
+        [_ false]))))
 
 (define (compiler-backend-program-index-build-with-profile-state
   [type-segment-bases : i64]
@@ -45639,6 +45578,7 @@ entry:
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active))
     type-segment-bases
+    (& (ir.compiler-ir-global-seq-empty))
     functions
     externs
     profile-state))
@@ -50892,7 +50832,6 @@ entry:
               assignments
               1
               (regalloc.compiler-reg-var-types-empty)
-              (Empty)
               (I64)
               (compiler-backend-runtime-helper-full-plan)
               (ir.compiler-ir-function-seq-empty)
@@ -53187,6 +53126,7 @@ entry:
       (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
         state-o2
         bases
+        (& (ir.compiler-ir-global-seq-empty))
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty)
         (profile_state.compiler-profile-state-new))]
@@ -53194,6 +53134,7 @@ entry:
       (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
         state-o1
         bases
+        (& (ir.compiler-ir-global-seq-empty))
         (ir.compiler-ir-function-seq-empty)
         (ir.compiler-ir-extern-seq-empty)
         (profile_state.compiler-profile-state-new))]
@@ -53403,6 +53344,7 @@ entry:
       (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
         state
         bases
+        (& (ir.compiler-ir-global-seq-empty))
         functions
         (ir.compiler-ir-extern-seq-empty)
         (profile_state.compiler-profile-state-new))]
@@ -54855,7 +54797,6 @@ entry:
             (F64))
           0
           (F64))
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         (reg-homes "%0=%xmm2 %1=%xmm2")
         1
         (Mul)
@@ -54874,7 +54815,6 @@ entry:
             (F64))
           0
           (F64))
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         (reg-homes "%0=%xmm3 %1=%xmm2")
         1
         (Mul)
@@ -56184,7 +56124,6 @@ entry:
       (match (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         comm-assign
         2
         (BitXor)
@@ -56220,7 +56159,6 @@ entry:
       (match (be_scalar.compiler-backend-emit-binop
         (ast.ast-node-pool-reader-type-segment-bases)
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         rmw-assign
         2
         (BitAnd)
@@ -56298,7 +56236,6 @@ entry:
               (I64)
               (regalloc.compiler-reg-assignment-table-empty)
               (regalloc.compiler-reg-var-types-empty)
-              (& (be_state.CompilerBackendGlobalTypeTable.Empty))
               0
               plan
               (ir.clone-compiler-ir-function-seq (& functions))
@@ -56325,7 +56262,6 @@ entry:
               (Unit)
               (regalloc.compiler-reg-assignment-table-empty)
               (regalloc.compiler-reg-var-types-empty)
-              (& (be_state.CompilerBackendGlobalTypeTable.Empty))
               0
               plan
               functions
@@ -56523,7 +56459,6 @@ entry:
         fn-id
         (ir.compiler-ir-block-list-empty)
         (regalloc.compiler-reg-var-types-empty)
-        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         (regalloc.compiler-reg-assignment-table-empty)
         0
         (Add)

@@ -1,0 +1,48 @@
+# A global f32 or f64 argument takes a floating-point register, so the integer
+# arguments of the same call are read before any of their registers is written
+# (#11767). The integration rows run both fixtures in scalar mode at -O0, -O1
+# and -O2; these cases add -Os and the AVX2 register plan, which that manifest
+# cannot select.
+
+args --stdlib-root {{root}}/stdlib
+
+case global-float-args-size-run
+source tests/integration/global_float_args.tl
+target linux-x86_64
+opt s
+mode scalar
+do build-run
+exit 0
+
+case global-float-args-avx2-run
+source tests/integration/global_float_args.tl
+target linux-x86_64
+opt 0 1 2 s
+mode avx2
+do build-run
+exit 0
+
+# The two integers trade registers, so the call writes both.
+case c-abi-global-float-args-linux
+source tests/integration/c_abi_global_float_args.tl
+target linux-x86_64
+opt 0 1 2 s
+mode scalar avx2
+in fn _tl_c_abi_global_float_args_swap_f64
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]di$
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]si$
+in fn _tl_c_abi_global_float_args_swap_f32
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]di$
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]si$
+# System V passes the struct in memory, then the double in the first register.
+in fn _tl_c_abi_global_float_args_pointer_f64
+count = 1 ^[[:space:]]+v?movsd _tl_c_abi_global_float_args_global_f64\(%rip\), (%xmm0, )?%xmm0$
+
+case c-abi-global-float-args-win64
+source tests/integration/c_abi_global_float_args.tl
+target windows-x86_64
+opt 0 1 2 s
+mode scalar avx2
+in fn _tl_c_abi_global_float_args_swap_f64
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]cx$
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]dx$
