@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/return_call_aggregate_args/*	stage2-regalloc-backend-asm-shape-gates	@corpus	The c325-return-call-aggregate-args assembly-shape case builds one of these fixtures.
