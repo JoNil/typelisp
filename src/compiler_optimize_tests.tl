@@ -106994,6 +106994,59 @@ i0.cont:
                 [_ unit])))]))
     count))
 
+(define (opt-test-pass-ctx-storage [state : (& opt.OptPassState)]) : u64
+  (match (& state.analysis)
+    [(Cfg ctx)
+      (unsafe
+        (ptr->int (ptr-cast (__tl_array-data ctx.doms.idom) : (Ptr u8))))]
+    [(Empty) 0]))
+
+(define (opt-test-count-mov-global-in-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (= label want-label)
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Mov _ (Global _) _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-ctx-blocks-match-func?
+  [type-segment-bases : i64]
+  [state : (& opt.OptPassState)]) : bool
+  (match (& state.analysis)
+    [(Empty) false]
+    [(Cfg ctx)
+      (let
+        [blocks : ir.CompilerIrBlockList
+          (opt.opt-function-blocks (& state.func))]
+        [view (ir.compiler-ir-block-list-view (& blocks))]
+        [count : i64 (array-length view)]
+        (when
+          (!= (opt.opt-cfg-index-block-count (& ctx.index)) count)
+          (return false))
+        (for [id (iterator.range 0 count)]
+          (match (opt.opt-cfg-index-block (& ctx.index) id)
+            [(No) (return false)]
+            [(Some idx-blk)
+              (let
+                [lhs : ir.CompilerIrBlockList (ir.compiler-ir-blocks idx-blk)]
+                [rhs : ir.CompilerIrBlockList
+                  (ir.compiler-ir-blocks
+                    (ir.clone-compiler-ir-block (& (array-ref view id))))]
+                (unless
+                  (opt.opt-block-list-eq type-segment-bases (& lhs) (& rhs))
+                  (return false)))]))
+        true)]))
+
 (define (opt-test-has-bool-branch? [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
   (let
     [seq : (& blocks (Slice ir.CompilerIrBlock))
@@ -107150,7 +107203,7 @@ i0.cont:
           false
           (ir.clone-compiler-ir-function (& func))
           false))]
-    [run-ctx-storage : u64 (opt.opt-pass-ctx-storage (& run-state))]
+    [run-ctx-storage : u64 (opt-test-pass-ctx-storage (& run-state))]
     (test.assert-true
       (= (opt.opt-pass-body-storage (& after-skip.func)) skip-storage)
       "final CVP sweep must skip when cvp-final-needed? is false and no cell-read-sink candidate")
@@ -107171,7 +107224,7 @@ i0.cont:
           (& (opt.opt-function-blocks (& after-run.func))))
         "final CVP sweep must fire and decide dominated branch when cvp-final-needed? is true")
       (test.assert-true
-        (= (opt.opt-pass-ctx-storage (& after-run)) run-ctx-storage)
+        (= (opt-test-pass-ctx-storage (& after-run)) run-ctx-storage)
         "final CVP sweep must reuse existing OptCfgContext without rebuilding")))
   ;; Post-cvp_range CFG change sets cvp-final-needed?; clean no-op keeps it false.
   (let
@@ -107424,3 +107477,354 @@ i0.cont:
     (test.assert-true
       (>= (opt-test-count-vector-add (& r2-blocks)) 34)
       "round 2 rotation must expose the 16x unrolled vector_add reduction sequence")))
+
+(test
+  opt-fwd-passes-clone-blocks-on-edit-and-sync-ctx
+  ;; copy_fwd, nrvo, and slot_fwd join edits must clone seq.slots so
+  ;; opt-pass-with-immutable-blocks bumps body-gen, refreshes ctx.index.blocks,
+  ;; invalidates prior LICM no-op memos, and leaves input blocks unmutated.
+  (let
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; 1. copy_fwd
+    (let
+      [params : ir.CompilerIrParamSeq
+        (irt.params "src=%0:u64, other=%1:u64, cond=%2:bool")]
+      [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [in-blocks : ir.CompilerIrBlockList (opt-copy-fwd-test-blocks 0 false)]
+      [func : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (opt-test-symbol "copy_fwd_clone_test")
+          (ir.clone-compiler-ir-param-seq (& params))
+          (ast.AstType.I64)
+          16
+          in-blocks
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false)]
+      [orig-view : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            type-segment-bases
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [before-gen : i64 state.body-gen]
+      [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
+      [before-frame : i64 (opt.opt-pass-frame state)]
+      (set! state.licm-noop-storage before-storage)
+      (set! state.licm-noop-frame before-frame)
+      (let
+        [after : opt.OptPassState
+          (opt.opt-pass-with-immutable-blocks
+            (opt.opt-copy-fwd-function-blocks
+              before-frame
+              (& params)
+              (& clean)
+              (& mem)
+              (&mut state.uses)
+              (opt.opt-function-blocks (& state.func)))
+            state)]
+        (test.assert-i64-eq
+          after.body-gen
+          (+ before-gen 1)
+          "copy_fwd edit must bump body-gen via opt-pass-with-immutable-blocks")
+        (test.assert-true
+          (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
+          "copy_fwd edit must allocate fresh block storage")
+        (test.assert-true
+          (not
+            (opt.opt-pass-same-body?
+              (& after.func)
+              after.licm-noop-storage
+              after.licm-noop-frame))
+          "copy_fwd edit must invalidate prior LICM no-op memo")
+        (test.assert-true
+          (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
+          "copy_fwd edit must keep ctx.index.blocks in sync with updated func")
+        (let
+          [expected-orig : ir.CompilerIrBlockList
+            (opt-copy-fwd-test-blocks 0 false)]
+          (test.assert-true
+            (opt.opt-block-list-eq
+              type-segment-bases
+              (& orig-view)
+              (& expected-orig))
+            "copy_fwd edit must not mutate input blocks in place"))))
+    ;; 2. nrvo
+    (let
+      [params : ir.CompilerIrParamSeq
+        (ir.compiler-ir-param-seq-prepend
+          (ir.CompilerIrParam.Param
+            (ir.compiler-ir-hidden-sret-param-name)
+            (ast.AstType.U64)
+            0)
+          (irt.params "x=%1:u64, cond=%2:bool"))]
+      [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [in-blocks : ir.CompilerIrBlockList (opt-nrvo-test-blocks 0 false)]
+      [func : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (opt-test-symbol "nrvo_clone_test")
+          (ir.clone-compiler-ir-param-seq (& params))
+          (ast.AstType.U64)
+          16
+          in-blocks
+          (opt-test-sret-abi (& params) 0)
+          false)]
+      [orig-view : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+      [sret-var : i64 (opt.opt-exclusive-sret-var (& func))]
+      [sret-bytes : i64 (opt.opt-exclusive-sret-bytes (& func))]
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            type-segment-bases
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [before-gen : i64 state.body-gen]
+      [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
+      [before-frame : i64 (opt.opt-pass-frame state)]
+      (set! state.licm-noop-storage before-storage)
+      (set! state.licm-noop-frame before-frame)
+      (let
+        [after : opt.OptPassState
+          (opt.opt-pass-with-immutable-blocks
+            (opt.opt-nrvo-function-blocks
+              before-frame
+              sret-var
+              sret-bytes
+              (& params)
+              (& clean)
+              (& mem)
+              (&mut state.uses)
+              (opt.opt-function-blocks (& state.func)))
+            state)]
+        (test.assert-i64-eq
+          after.body-gen
+          (+ before-gen 1)
+          "nrvo edit must bump body-gen via opt-pass-with-immutable-blocks")
+        (test.assert-true
+          (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
+          "nrvo edit must allocate fresh block storage")
+        (test.assert-true
+          (not
+            (opt.opt-pass-same-body?
+              (& after.func)
+              after.licm-noop-storage
+              after.licm-noop-frame))
+          "nrvo edit must invalidate prior LICM no-op memo")
+        (test.assert-true
+          (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
+          "nrvo edit must keep ctx.index.blocks in sync with updated func")
+        (let
+          [expected-orig : ir.CompilerIrBlockList
+            (opt-nrvo-test-blocks 0 false)]
+          (test.assert-true
+            (opt.opt-block-list-eq
+              type-segment-bases
+              (& orig-view)
+              (& expected-orig))
+            "nrvo edit must not mutate input blocks in place"))))
+    ;; 3. slot_fwd local join
+    (let
+      [params : ir.CompilerIrParamSeq (irt.params "x=%0:u64, c=%2:bool")]
+      [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [in-blocks : ir.CompilerIrBlockList
+        (opt-slot-fwd-local-join-blocks 0 false)]
+      [func : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (opt-test-symbol "slot_fwd_join_clone_test")
+          (ir.clone-compiler-ir-param-seq (& params))
+          (ast.AstType.I64)
+          48
+          in-blocks
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false)]
+      [orig-view : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+      [sret-var : i64 (opt.opt-exclusive-sret-var (& func))]
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            type-segment-bases
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [before-gen : i64 state.body-gen]
+      [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
+      [before-frame : i64 (opt.opt-pass-frame state)]
+      (set! state.licm-noop-storage before-storage)
+      (set! state.licm-noop-frame before-frame)
+      (let
+        [after : opt.OptPassState
+          (opt.opt-pass-with-immutable-blocks
+            (opt.opt-slot-fwd-function-blocks-with-clean
+              before-frame
+              sret-var
+              (& params)
+              (& clean)
+              (&mut state.uses)
+              (opt.opt-function-blocks (& state.func)))
+            state)]
+        (test.assert-i64-eq
+          after.body-gen
+          (+ before-gen 1)
+          "slot_fwd join edit must bump body-gen via opt-pass-with-immutable-blocks")
+        (test.assert-true
+          (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
+          "slot_fwd join edit must allocate fresh block storage")
+        (test.assert-true
+          (not
+            (opt.opt-pass-same-body?
+              (& after.func)
+              after.licm-noop-storage
+              after.licm-noop-frame))
+          "slot_fwd join edit must invalidate prior LICM no-op memo")
+        (test.assert-true
+          (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
+          "slot_fwd join edit must keep ctx.index.blocks in sync with updated func")
+        (let
+          [expected-orig : ir.CompilerIrBlockList
+            (opt-slot-fwd-local-join-blocks 0 false)]
+          (test.assert-true
+            (opt.opt-block-list-eq
+              type-segment-bases
+              (& orig-view)
+              (& expected-orig))
+            "slot_fwd join edit must not mutate input blocks in place"))))
+    ;; 4. Defensive ctx.index refresh in opt-cvp-range-final-sweep-state when
+    ;;    run-cvp? is false and opt-cell-read-sink-blocks runs on Mov Global.
+    (let
+      [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+      [stale-blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %1 = mov 42 : i64
+             branch %0, left, right
+           left:
+             return %1
+           right:
+             return 0")]
+      [live-blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %1 = mov @sink_cell : i64
+             branch %0, left, right
+           left:
+             return %1
+           right:
+             return 0")]
+      [func : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "cell_sink_refresh_test")
+          (irt.params "c=%0:bool")
+          (I64)
+          8
+          live-blocks
+          Ordinary
+          false)]
+      [stale-ctx : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& stale-blocks))]
+      [state : opt.OptPassState
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)]
+      (set! summaries.global-cell.mod-ref.built? true)
+      (set! state.analysis (opt.OptAnalysisCache.Cfg stale-ctx))
+      (set! state.cvp-final-needed? false)
+      (let
+        [after : opt.OptPassState
+          (opt.opt-cvp-range-final-sweep-state
+            type-segment-bases
+            (& summaries)
+            state)]
+        [after-blocks : ir.CompilerIrBlockList
+          (opt.opt-function-blocks (& after.func))]
+        [entry-label : i64 (ir.compiler-ir-label "entry")]
+        [left-label : i64 (ir.compiler-ir-label "left")]
+        (test.assert-i64-eq
+          (opt-test-count-mov-global-in-label (& after-blocks) entry-label)
+          0
+          "cell-read-sink with run-cvp?=false must refresh context.index and sink Mov Global out of entry")
+        (test.assert-i64-eq
+          (opt-test-count-mov-global-in-label (& after-blocks) left-label)
+          1
+          "cell-read-sink with run-cvp?=false must place sunk Mov Global into left")))))
+
+(test
+  opt-cfg-phi-only-cleanup-marks-cvp-final-needed
+  ;; A uniform Phi cleaned to Mov by `cfg` preserves the OptCfgContext (same
+  ;; idom buffer) while bumping body-gen. Round tracking must still set
+  ;; cvp-final-needed? true.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, left, right
+         left:
+           %3 = call ext(%1) : i64
+           jump merge
+         right:
+           %4 = call ext(%1) : i64
+           jump merge
+         merge:
+           %2 = phi [%1, left], [%1, right] : i64
+           return %2")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cfg_phi_only_cvp_trigger")
+        (irt.params "c=%0:bool, x=%1:i64")
+        (I64)
+        8
+        blocks
+        Ordinary
+        false)]
+    ;; Confirm directly that `cfg` takes the same-context phi-only cleanup path.
+    [direct-state : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& func))
+          false))]
+    [before-ctx-storage : u64 (opt-test-pass-ctx-storage (& direct-state))]
+    [before-gen : i64 direct-state.body-gen]
+    [after-cfg : opt.OptPassState
+      (opt.opt-pass-with-block-ctx
+        (opt.opt-cfg-simplify-blocks-with-context-result
+          (opt.OptBlockCtxResult.Result
+            (opt.opt-function-blocks (& direct-state.func))
+            (opt.opt-pass-ctx (& direct-state))
+            true))
+        direct-state)]
+    [after-round : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)
+        (& summaries)
+        0)]
+    (test.assert-true
+      (= (opt-test-pass-ctx-storage (& after-cfg)) before-ctx-storage)
+      "cfg phi-only cleanup must keep the same OptCfgContext")
+    (test.assert-i64-eq
+      after-cfg.body-gen
+      (+ before-gen 1)
+      "cfg phi-only cleanup must bump body-gen")
+    (test.assert-true
+      after-round.cvp-final-needed?
+      "cfg phi-only cleanup must mark cvp-final-needed? true")))

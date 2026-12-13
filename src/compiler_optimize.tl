@@ -86626,7 +86626,7 @@
             (opt-bce-mb-blocks-have-check? rest))])]))
 
 (define (opt-bce-mb-loops-have-check?
-  [blocks : (& ir.CompilerIrBlockList)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [context : (& OptCfgContext)]) : bool
   (if (= (opt-cfg-index-block-count (& context.index)) 0)
     (opt-bce-mb-blocks-have-check? (ir.compiler-ir-block-list-view blocks))
@@ -86640,17 +86640,19 @@
           (for [id (iterator.range 0 (array-length members))]
             (when
               (array-ref members id)
-              (match (opt-cfg-index-block index id)
-                [(Some (Block _ instrs))
-                  (when
-                    (>=
-                      (opt-bce-version-check-count
-                        (& instrs)
-                        0
-                        (ir.compiler-ir-instr-seq-count (& instrs))
-                        0)
-                      1)
-                    (return true))]
+              (match (opt-cfg-index-block-in blocks index id)
+                [(Some block)
+                  (match block
+                    [(Block _ instrs)
+                      (when
+                        (>=
+                          (opt-bce-version-check-count
+                            instrs
+                            0
+                            (ir.compiler-ir-instr-seq-count instrs)
+                            0)
+                          1)
+                        (return true))])]
                 [(No) unit])))))
       false)))
 
@@ -100440,6 +100442,13 @@
     bldr
     (opt-slot-fwd-retarget-call (ir.compiler-ir-instr-seq-ref ins i) slot)))
 
+(define (opt-fwd-clone-block-seq [seq : (& ir.CompilerIrBlockSeq)]) : ir.CompilerIrBlockSeq
+  (let
+    [slots (__tl_make-array ir.CompilerIrBlock seq.len)]
+    (for [i (iterator.range 0 seq.len)]
+      (set! (array-ref slots i) (ir.compiler-ir-block-seq-ref seq i)))
+    (ir.CompilerIrBlockSeq slots seq.len)))
+
 (define (opt-fwd-set-block!
   [seq : (&mut ir.CompilerIrBlockSeq)]
   [idx : i64]
@@ -101577,9 +101586,14 @@
               (set! (array-ref touched (array-ref sc.arm-b k)) true))
             (match (replace! cur (ir.compiler-ir-block-list-empty))
               [(ir.CompilerIrBlockList.Array seq)
-                (opt-slot-fwd-commit-join! (&mut seq) jid (& sc) (& hit))
-                (set! (deref changed?) true)
-                (set! cur (ir.CompilerIrBlockList.Array seq))])))))
+                (let
+                  [next : ir.CompilerIrBlockSeq
+                    (if (deref changed?)
+                      seq
+                      (opt-fwd-clone-block-seq (& seq)))]
+                  (opt-slot-fwd-commit-join! (&mut next) jid sc (& hit))
+                  (set! (deref changed?) true)
+                  (set! cur (ir.CompilerIrBlockList.Array next)))])))))
     cur))
 
 (define (opt-slot-fwd-try-block
@@ -102446,48 +102460,51 @@
     (opt-use-cache-bump! cache)
     (match blocks
       [(ir.CompilerIrBlockList.Array seq)
-        (for [b (iterator.range 0 bc)]
-          (let
-            [hit? : bool false]
-            (for [e (iterator.range 0 ed-n)]
-              (let
-                [ed (array-ref edits e)]
-                (when (or (= ed.cb b) (= ed.db b)) (set! hit? true))))
-            (when
-              hit?
-              (let
-                [blk (ir.compiler-ir-block-seq-ref (& seq) b)]
-                (match (& blk)
-                  [(Block label instrs)
-                    (let
-                      [bldr
-                        (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
-                      (for [i (iterator.range 0 instrs.len)]
-                        (let
-                          [mi : i64 -1]
-                          (for [e (iterator.range 0 ed-n)]
-                            (let
-                              [ed (array-ref edits e)]
-                              (cond
-                                [(and (= ed.db b) (>= i ed.lo) (<= i ed.hi))
-                                  (set! mi -2)]
-                                [(and (= ed.cb b) (= ed.ci i) (!= mi -2))
-                                  (set! mi e)]
-                                [else unit])))
-                          (cond
-                            [(= mi -2) unit]
-                            [(>= mi 0)
+        (let
+          [next : ir.CompilerIrBlockSeq (opt-fwd-clone-block-seq (& seq))]
+          (for [b (iterator.range 0 bc)]
+            (let
+              [hit? : bool false]
+              (for [e (iterator.range 0 ed-n)]
+                (let
+                  [ed (array-ref edits e)]
+                  (when (or (= ed.cb b) (= ed.db b)) (set! hit? true))))
+              (when
+                hit?
+                (let
+                  [blk (ir.compiler-ir-block-seq-ref (& next) b)]
+                  (match (& blk)
+                    [(Block label instrs)
+                      (let
+                        [bldr
+                          (ir.compiler-ir-instr-builder-with-capacity
+                            instrs.len)]
+                        (for [i (iterator.range 0 instrs.len)]
+                          (let
+                            [mi : i64 -1]
+                            (for [e (iterator.range 0 ed-n)]
                               (let
-                                [ed (array-ref edits mi)]
-                                (ir.compiler-ir-instr-builder-push!
-                                  (&mut bldr)
-                                  (ir.CompilerIrInstr.Mov
-                                    ed.dst
-                                    (ir.CompilerIrValue.Var ed.src)
-                                    (ast.AstType.U64))))]
-                            [else (opt-fwd-push! (&mut bldr) instrs i)])))
-                      (opt-fwd-set-block! (&mut seq) b label bldr))])))))
-        (ir.CompilerIrBlockList.Array seq)])))
+                                [ed (array-ref edits e)]
+                                (cond
+                                  [(and (= ed.db b) (>= i ed.lo) (<= i ed.hi))
+                                    (set! mi -2)]
+                                  [(and (= ed.cb b) (= ed.ci i) (!= mi -2))
+                                    (set! mi e)]
+                                  [else unit])))
+                            (cond
+                              [(= mi -2) unit]
+                              [(>= mi 0)
+                                (let
+                                  [ed (array-ref edits mi)]
+                                  (ir.compiler-ir-instr-builder-push!
+                                    (&mut bldr)
+                                    (ir.CompilerIrInstr.Mov
+                                      ed.dst
+                                      (ir.CompilerIrValue.Var ed.src)
+                                      (ast.AstType.U64))))]
+                              [else (opt-fwd-push! (&mut bldr) instrs i)])))
+                        (opt-fwd-set-block! (&mut next) b label bldr))])))))
+          (ir.CompilerIrBlockList.Array next))])))
 
 ;; --- Cross-block NRVO (`nrvo`) -----------------------------------------------
 ;; Eliminate `CopyBytes($__sret, L, sz)` / `tl_memcpy($__sret, L, sz)` when
@@ -102888,6 +102905,7 @@
       [bf (__tl_make-array i64 bc)]
       [words : i64 (/ sret-bytes 8)]
       [dirty? : bool true]
+      [cloned? : bool false]
       (for [round (iterator.range 0 cands.len)]
         (when
           dirty?
@@ -102922,51 +102940,57 @@
                 [dp : i64 (array-ref sc.def-p cand)]
                 (match (replace! cur (ir.compiler-ir-block-list-empty))
                   [(ir.CompilerIrBlockList.Array seq)
-                    (for [b (iterator.range 0 bc)]
-                      (when
-                        (!= (bit-and (array-ref bf b) 16) 0)
-                        (let
-                          [blk (ir.compiler-ir-block-seq-ref (& seq) b)]
-                          (match (& blk)
-                            [(Block label ins)
-                              (let
-                                [bldr
-                                  (ir.compiler-ir-instr-builder-with-capacity
-                                    ins.len)]
-                                (for [p (iterator.range 0 ins.len)]
-                                  (let
-                                    [ins-p
-                                      (ir.compiler-ir-instr-seq-borrow ins p)]
-                                    [dm : i64
-                                      (opt-nrvo-demote (& sc.dst-ms) ins-p)]
-                                    [csv : i64
-                                      (opt-nrvo-copy-src uses sp ins-p)]
-                                    (cond
-                                      [(and
-                                          (= b db)
-                                          (>= p (- dp words))
-                                          (< p dp))
-                                        unit]
-                                      [(and (= b db) (= p dp))
-                                        (ir.compiler-ir-instr-builder-push!
-                                          (&mut bldr)
-                                          (ir.CompilerIrInstr.Mov
-                                            cand
-                                            (ir.CompilerIrValue.Var sret)
-                                            (ast.AstType.U64)))]
-                                      [(and
-                                          (>= csv 0)
-                                          (opt-mark-has? (& sc.dst-ms) csv))
-                                        unit]
-                                      [(>= dm 0)
-                                        (opt-slot-fwd-push-retarget!
-                                          (&mut bldr)
-                                          ins
-                                          p
-                                          dm)]
-                                      [else (opt-fwd-push! (&mut bldr) ins p)])))
-                                (opt-fwd-set-block! (&mut seq) b label bldr))]))))
-                    (set! cur (ir.CompilerIrBlockList.Array seq))]))
+                    (let
+                      [next : ir.CompilerIrBlockSeq
+                        (if cloned?
+                          seq
+                          (opt-fwd-clone-block-seq (& seq)))]
+                      (set! cloned? true)
+                      (for [b (iterator.range 0 bc)]
+                        (when
+                          (!= (bit-and (array-ref bf b) 16) 0)
+                          (let
+                            [blk (ir.compiler-ir-block-seq-ref (& next) b)]
+                            (match (& blk)
+                              [(Block label ins)
+                                (let
+                                  [bldr
+                                    (ir.compiler-ir-instr-builder-with-capacity
+                                      ins.len)]
+                                  (for [p (iterator.range 0 ins.len)]
+                                    (let
+                                      [ins-p
+                                        (ir.compiler-ir-instr-seq-borrow ins p)]
+                                      [dm : i64
+                                        (opt-nrvo-demote (& sc.dst-ms) ins-p)]
+                                      [csv : i64
+                                        (opt-nrvo-copy-src uses sp ins-p)]
+                                      (cond
+                                        [(and
+                                            (= b db)
+                                            (>= p (- dp words))
+                                            (< p dp))
+                                          unit]
+                                        [(and (= b db) (= p dp))
+                                          (ir.compiler-ir-instr-builder-push!
+                                            (&mut bldr)
+                                            (ir.CompilerIrInstr.Mov
+                                              cand
+                                              (ir.CompilerIrValue.Var sret)
+                                              (ast.AstType.U64)))]
+                                        [(and
+                                            (>= csv 0)
+                                            (opt-mark-has? (& sc.dst-ms) csv))
+                                          unit]
+                                        [(>= dm 0)
+                                          (opt-slot-fwd-push-retarget!
+                                            (&mut bldr)
+                                            ins
+                                            p
+                                            dm)]
+                                        [else (opt-fwd-push! (&mut bldr) ins p)])))
+                                  (opt-fwd-set-block! (&mut next) b label bldr))]))))
+                      (set! cur (ir.CompilerIrBlockList.Array next)))]))
               (set! rewrote? true)))
           (when rewrote? (opt-use-cache-bump! cache) (set! dirty? true))))
       cur)))
@@ -106102,13 +106126,6 @@
   (match func
     [(Function _ _ _ _ blocks _ _) (opt-pass-block-storage (& blocks))]))
 
-(define (opt-pass-ctx-storage [state : (& OptPassState)]) : u64
-  (match (& state.analysis)
-    [(Cfg ctx)
-      (unsafe
-        (ptr->int (ptr-cast (__tl_array-data ctx.doms.idom) : (Ptr u8))))]
-    [(Empty) 0]))
-
 (define (opt-pass-same-body?
   [func : (& ir.CompilerIrFunction)]
   [storage : u64]
@@ -107065,7 +107082,7 @@
                     ssa-verdict
                     (opt-pass-with-frame-blocks frame rewritten s)))])
             s)))]
-    [sccp-branch-gen : i64 s.body-gen]
+    [sccp-sw-gen : i64 s.body-gen]
     [s
       (opt-stage
         "sccp"
@@ -107144,9 +107161,6 @@
     ;; `load ; cast ; compare ; branch` fold needs, and doing it here -- rather
     ;; than after `switch` and the loop cluster -- means every one of those
     ;; passes admits and shapes the merged blocks.
-    [_sccp-branch-cvp : unit
-      (when (!= s.body-gen sccp-branch-gen) (set! s.cvp-final-needed? true))]
-    [cfg-before-ctx : u64 (opt-pass-ctx-storage (& s))]
     [s
       (opt-stage
         "cfg"
@@ -107162,13 +107176,6 @@
                   (opt-pass-ctx (& s))
                   (opt-pass-context-valid? (& s)))))
             s)))]
-    [_cfg-cvp : unit
-      (when
-        (or
-          (= cfg-before-ctx 0)
-          (!= (opt-pass-ctx-storage (& s)) cfg-before-ctx))
-        (set! s.cvp-final-needed? true))]
-    [bit-sw-gen : i64 s.body-gen]
     ;; Ahead of switch formation on purpose: a classifier chain reaches here
     ;; canonicalized (SCCP folded its constant conditions, value numbering
     ;; unified repeated tests, cfg dropped the dead arms) and still spelled as
@@ -107237,8 +107244,8 @@
     ;; store_owned_erase, bounds_dom_le, load_combine, the affine fold) must
     ;; preserve verification: a break there surfaces as the next gated pass's
     ;; internal error.
-    [_bit-sw-cvp : unit
-      (when (!= s.body-gen bit-sw-gen) (set! s.cvp-final-needed? true))]
+    [_sccp-sw-cvp : unit
+      (when (!= s.body-gen sccp-sw-gen) (set! s.cvp-final-needed? true))]
     [verified? : bool (opt-pass-verify-entry! "loop_cluster" (&mut s))]
     [s
       (if (= round-idx 0)
@@ -108031,12 +108038,10 @@
                         out)
                         [(Result cvp-out cvp-frame)
                           (set! out cvp-out)
-                          (set! out-frame cvp-frame)
-                          (opt-cfg-index-refresh-blocks!
-                            (& context.index)
-                            (& out))]))
+                          (set! out-frame cvp-frame)]))
                     (when
                       run-sink?
+                      (opt-cfg-index-refresh-blocks! (& context.index) (& out))
                       (match (opt-cell-read-sink-blocks
                         (& summaries.global-cell.mod-ref)
                         (& context)
