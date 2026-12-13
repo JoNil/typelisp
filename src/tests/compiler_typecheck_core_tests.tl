@@ -1313,7 +1313,7 @@
         (tc_core.tc-job-state-new)
         "(defstruct Pair (first i64) (second i64))")]
     [top-env
-      (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+      (match (tc_core.tc-build-top-env ctx (& (tc_core.tc-context-program ctx)))
         [(Ok env) env]
         [(Err message) (io.panic message)])]
     [outer (ci.intern "outer")]
@@ -1366,7 +1366,7 @@
         (tc_core.tc-job-state-new)
         "(defstruct Small (value i64))\n(define (identity [x : Small]) : Small x)")]
     [top-env
-      (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+      (match (tc_core.tc-build-top-env ctx (& (tc_core.tc-context-program ctx)))
         [(Ok env) env]
         [(Err message) (io.panic message)])]
     [region (ci.intern (tc_core.tc-scratch-region-name-prefix))]
@@ -1407,7 +1407,7 @@
         (tc_core.tc-job-state-new)
         "(defstruct Triple (a i64) (b i64) (c i64))\n(define (make) : Triple (Triple 1 2 3))")]
     [top-env
-      (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+      (match (tc_core.tc-build-top-env ctx (& (tc_core.tc-context-program ctx)))
         [(Ok env) env]
         [(Err message) (io.panic message)])]
     [env (tc_core.tc-push-region-id top-env (ci.intern "phase"))]
@@ -1451,7 +1451,7 @@
         job
         "(defenum A (Empty))\n(defenum B (Empty))\n(defstruct Holder (state A))")]
     [top-env
-      (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+      (match (tc_core.tc-build-top-env ctx (& (tc_core.tc-context-program ctx)))
         [(Ok env) env]
         [(Err message) (io.panic message)])]
     [macro-state (tc_core.tc-context-macro-state ctx)]
@@ -1911,7 +1911,7 @@
             [_ false])
           "the variant handle fallback preserves the source-name boundary")))
     (test.assert-true
-      (match (tc_core.tc-expr ctx (tc_core.tc-empty-env) (Var pair))
+      (match (tc_core.tc-expr ctx (tc_core.tc-empty-env) (& (Var pair)))
         [(Err message)
           (let
             [diag : cdiag.CompilerDiagnostic (tc_core.tc-diag-at-start message)]
@@ -2484,7 +2484,7 @@
       (match (tc_core.tc-spanned-escape-error
         pools
         session
-        (ast.ast-expr-clone-node (& root))
+        (& (ast.ast-expr-clone-node (& root)))
         outer
         "typecheck: reference value would escape lexical scope")
         [(Some rich) rich]
@@ -3568,53 +3568,60 @@
 
 (define (tc-type-env-scoped-carrier-enter-unsafe
   [carrier : tc_core.TcTypeEnvScopedCarrier]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.tc-type-env-scoped-carrier-with-sidecar
-    (tc_core.tc-global-shared-view carrier)
-    (tc-type-env-scoped-sidecar-enter-unsafe carrier.sidecar)))
+  (tc_core.TcTypeEnvScopedCarrier
+    carrier.env
+    (tc-type-env-scoped-sidecar-enter-unsafe carrier.sidecar)
+    true))
 
 (define (tc-type-env-scoped-carrier-bind-default-boundary
   [carrier : tc_core.TcTypeEnvScopedCarrier]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.tc-type-env-scoped-carrier-with-sidecar
-    (tc_core.tc-global-shared-view carrier)
-    (tc-type-env-scoped-sidecar-bind-default-boundary carrier.sidecar)))
+  (tc_core.TcTypeEnvScopedCarrier
+    carrier.env
+    (tc-type-env-scoped-sidecar-bind-default-boundary carrier.sidecar)
+    true))
 
 (define (tc-type-env-scoped-carrier-push-region
   [carrier : tc_core.TcTypeEnvScopedCarrier]
   [region : i64]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.tc-type-env-scoped-carrier-with-sidecar
-    (tc_core.tc-global-shared-view carrier)
-    (tc-type-env-scoped-sidecar-push-region carrier.sidecar region)))
+  (tc_core.TcTypeEnvScopedCarrier
+    carrier.env
+    (tc-type-env-scoped-sidecar-push-region carrier.sidecar region)
+    true))
 
 (define (tc-type-env-scoped-carrier-bind-cleanup-owner
   [carrier : tc_core.TcTypeEnvScopedCarrier]
   [name-id : i64]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.tc-type-env-scoped-carrier-with-sidecar
-    (tc_core.tc-global-shared-view carrier)
-    (tc-type-env-scoped-sidecar-bind-cleanup-owner carrier.sidecar name-id)))
+  (tc_core.TcTypeEnvScopedCarrier
+    carrier.env
+    (tc-type-env-scoped-sidecar-bind-cleanup-owner carrier.sidecar name-id)
+    true))
 
 (define (tc-type-env-scoped-carrier-bind-ordinary-arena-owner
   [carrier : tc_core.TcTypeEnvScopedCarrier]
   [name-id : i64]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.tc-type-env-scoped-carrier-with-sidecar
-    (tc_core.tc-global-shared-view carrier)
+  (tc_core.TcTypeEnvScopedCarrier
+    carrier.env
     (tc-type-env-scoped-sidecar-bind-ordinary-arena-owner
       carrier.sidecar
-      name-id)))
+      name-id)
+    true))
 
 (define (tc-type-env-scoped-carrier-bind-atomic-arena-owner
   [carrier : tc_core.TcTypeEnvScopedCarrier]
   [name-id : i64]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.tc-type-env-scoped-carrier-with-sidecar
-    (tc_core.tc-global-shared-view carrier)
-    (tc-type-env-scoped-sidecar-bind-atomic-arena-owner carrier.sidecar name-id)))
+  (tc_core.TcTypeEnvScopedCarrier
+    carrier.env
+    (tc-type-env-scoped-sidecar-bind-atomic-arena-owner carrier.sidecar name-id)
+    true))
 
 (define (tc-type-env-scoped-carrier-bind-unsafe-id
   [carrier : tc_core.TcTypeEnvScopedCarrier]
   [name-id : i64]
   [ty : ast.AstType]) : tc_core.TcTypeEnvScopedCarrier
-  (tc_core.tc-type-env-scoped-carrier-with-sidecar
-    (tc_core.tc-global-shared-view carrier)
-    (tc-type-env-scoped-sidecar-bind-unsafe-id carrier.sidecar name-id ty)))
+  (tc_core.TcTypeEnvScopedCarrier
+    carrier.env
+    (tc-type-env-scoped-sidecar-bind-unsafe-id carrier.sidecar name-id ty)
+    true))
 
 (define (tc-type-env-scoped-carrier-lookup-id
   [carrier : (& carrier tc_core.TcTypeEnvScopedCarrier)]
@@ -6050,7 +6057,7 @@
       (match (tc_core.tc-check-lambda-region-captures
         expr-bases
         deep
-        (ast.ast-param-list-new)
+        (& (ast.ast-param-list-new))
         (ast.ast-expr-clone-node (& body)))
         [(Err message)
           (string.eq
@@ -6062,7 +6069,7 @@
       (match (tc_core.tc-check-lambda-region-captures-allow-refs
         expr-bases
         deep
-        (ast.ast-param-list-new)
+        (& (ast.ast-param-list-new))
         body)
         [(Ok) true]
         [_ false]))))
@@ -6378,7 +6385,7 @@
               [(Ok (I64)) true]
               [_ false])
             (tc_core.tc-type-env-scoped-carrier-cleanup-owner-active?
-              (tc_core.tc-global-shared-view snapshot)
+              (& snapshot)
               _resource-id)
             (tc-type-env-scoped-carrier-ordinary-arena-owner-active?
               (tc_core.tc-global-shared-view snapshot)
@@ -9240,7 +9247,7 @@
       (tc_core.tc-expr-result-uses-active-cleanup-owner?
         ctx-a
         env
-        (ast.ast-expr-clone-node (& root)))]
+        (& (ast.ast-expr-clone-node (& root))))]
     [decoy-differs? : bool
       (not
         (tc_core.tc-expr-result-uses-cleanup-owner?
@@ -14455,7 +14462,7 @@
       (match (tc_core.tc-infer-selected
         ctx
         (tc_core.tc-empty-env)
-        (ast.AstExpr.Literal (ast.ast-lit-int 9))
+        (& (ast.AstExpr.Literal (ast.ast-lit-int 9)))
         typed.TypedSyntax.Generated
         (ast.AstMaybeType.Some ast.AstType.U16)
         (ownership.OwnershipSource
@@ -15313,7 +15320,7 @@
       (match (tc_core.tc-expr-with-expected-or-actual
         ctx
         (tc_core.tc-empty-env)
-        (ast.AstExpr.If condition value value)
+        (& (ast.AstExpr.If condition value value))
         ast.AstType.I64)
         [(tc_core.ResultTcType.Ok ty) (tc_core.tc-type-eq ty ast.AstType.I64)]
         [_ false])]
@@ -15379,7 +15386,7 @@
       (match (tc_core.tc-expr-with-expected-or-actual
         ctx
         (tc_core.tc-empty-env)
-        (ast.AstExpr.If condition value value)
+        (& (ast.AstExpr.If condition value value))
         ast.AstType.I64)
         [(tc_core.ResultTcType.Ok ty) (tc_core.tc-type-eq ty ast.AstType.I64)]
         [_ false])]
@@ -15796,7 +15803,7 @@
       [save : tc_core.TcTypeEnvScopedRuntimeSave
         (tc_core.tc-type-env-scoped-runtime-enter! carrier)]
       [last-valid : bool
-        (match (tc_core.tc-expr ctx env (ast.ast-expr-clone-node (& expr)))
+        (match (tc_core.tc-expr ctx env (& (ast.ast-expr-clone-node (& expr))))
           [(tc_core.ResultTcType.Ok (ast.AstType.I32)) true]
           [_ false])]
       [terminal : bool
@@ -19403,7 +19410,9 @@
             (ci.intern-source-name-session-capture-active-handle)
             job)]
         [top-env : tc_core.TcTypeEnv
-          (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+          (match (tc_core.tc-build-top-env
+            ctx
+            (& (tc_core.tc-context-program ctx)))
             [(Ok env) env]
             [(Err message) (io.panic message)])]
         [env : tc_core.TcTypeEnv
