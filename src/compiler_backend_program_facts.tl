@@ -27,6 +27,9 @@
 (define (compiler-backend-avx512-i64-lane-id-label) : String
   ".L_tl_lane_id_i64x8")
 
+(define (compiler-backend-tail-mask-table-label) : String
+  ".L_tl_tail_mask_bytes")
+
 (define (compiler-backend-lane-id-avx512-i64-shape-ok?
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
   [lanes : i64]) : bool
@@ -78,6 +81,17 @@
     .quad 7
 ")
 
+(define (compiler-backend-tail-mask-table-data) : String
+  "    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+    .quad 0xffffffffffffffff
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 0
+")
+
 (define (compiler-backend-emit-avx2-i64-lane-id-rodata-into
   [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
@@ -108,9 +122,25 @@
       ":\n")
     (compiler-backend-avx512-i64-lane-id-data)))
 
+(define (compiler-backend-emit-tail-mask-table-rodata-into
+  [target : be_state.CompilerBackendTarget]
+  [buf : text_buf.TextBuf]) : text_buf.TextBuf
+  (text_buf.append
+    (text_buf.append
+      (text_buf.append
+        (text_buf.append
+          (text_buf.append
+            buf
+            (be_operand.compiler-backend-rodata-section target))
+          "    .balign 32\n")
+        (compiler-backend-tail-mask-table-label))
+      ":\n")
+    (compiler-backend-tail-mask-table-data)))
+
 (define (compiler-backend-emit-lane-id-rodata-into
   [uses-avx2-i64-lane-id : bool]
   [uses-avx512-i64-lane-id : bool]
+  [uses-tail-mask-table : bool]
   [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (let
@@ -118,9 +148,13 @@
       (if uses-avx2-i64-lane-id
         (compiler-backend-emit-avx2-i64-lane-id-rodata-into target buf)
         buf)]
-    (if uses-avx512-i64-lane-id
-      (compiler-backend-emit-avx512-i64-lane-id-rodata-into target avx2-buf)
-      avx2-buf)))
+    [avx512-buf : text_buf.TextBuf
+      (if uses-avx512-i64-lane-id
+        (compiler-backend-emit-avx512-i64-lane-id-rodata-into target avx2-buf)
+        avx2-buf)]
+    (if uses-tail-mask-table
+      (compiler-backend-emit-tail-mask-table-rodata-into target avx512-buf)
+      avx512-buf)))
 
 (define (compiler-backend-frame-size [vars : i64]) : i64
   (be_operand.compiler-backend-round-up-16 (* vars 8)))
@@ -3454,6 +3488,8 @@
         (& payload.active-lanes))]
     [(TailMask _ index length lanes)
       (compiler-backend-collect-2-values! collections index length)
+      (be_state.compiler-backend-program-collections-mark-tail-mask-table!
+        collections)
       (when
         (= lanes 4)
         (be_state.compiler-backend-program-collections-mark-avx2-i64-lane-id!

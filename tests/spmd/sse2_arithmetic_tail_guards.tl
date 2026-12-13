@@ -1,4 +1,6 @@
-;; Each of these maps must retain a predicated SSE2 remainder.
+;; Direct-map shapes covering single-input reuse, multi-op expressions, sqrt,
+;; identity shuffle, multi-store, and 2D proven rows: SSE2 takes the scalar
+;; remainder while AVX2/AVX-512 retain predicated vector remainders.
 (import stdlib.math)
 
 (define (guarded
