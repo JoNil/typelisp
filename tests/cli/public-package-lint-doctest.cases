@@ -1,0 +1,114 @@
+# A cold package build runs its doctest preflight between two intern resets.
+# The configured lint must survive both, so the build neither crashes nor
+# loses a denial (gate stage2-public-tool-cli-transcripts-2).
+do none
+target -
+opt -
+
+case package-lint-doctest-library
+file typelisp.pkg
+(package
+  (name "lib")
+  (version "0.1.0")
+  (kind lib)
+  (entry "src/main.tl")
+  (lint (rule redundant-begin deny))
+  (profile release (lint (group style warn)))
+  (target-settings linux-x86_64 (lint (rule unused-variable warn)))
+  (target-settings windows-x86_64 (lint (rule unused-variable warn))))
+end-file
+file src/main.tl
+;: ```tl
+;: (define (main) : i64 0)
+;: ```
+(define (f) : i64 1)
+end-file
+step cold
+run build --manifest-path "{{dir}}/typelisp.pkg"
+stderr empty
+test -s "{{dir}}/target/dev/{{lib-prefix}}lib{{lib-suffix}}"
+step cold-inline-test
+file src/main.tl
+(cfg test (import stdlib.test))
+;: ```tl
+;: (define (main) : i64 0)
+;: ```
+(define (f) : i64 1)
+(test f-is-one
+  (test.assert-i64-eq (f) 1 "f"))
+end-file
+sh rm -rf "{{dir}}/target"
+run build --manifest-path "{{dir}}/typelisp.pkg"
+stderr empty
+step failing-doctest
+file src/main.tl
+;: ```tl
+;: (define (main) : i64 (missing-doctest-name))
+;: ```
+(define (f) : i64 1)
+end-file
+sh rm -rf "{{dir}}/target"
+run build --manifest-path "{{dir}}/typelisp.pkg"
+exit 1
+stderr contains missing-doctest-name
+test ! -e "{{dir}}/target/dev/{{lib-prefix}}lib{{lib-suffix}}"
+step denied-finding
+file src/main.tl
+;: ```tl
+;: (define (main) : i64 0)
+;: ```
+(define (f) : i64
+  (let [x : i64 1]
+    (begin
+      (set! x 2)
+      x)))
+end-file
+sh rm -rf "{{dir}}/target"
+run build --manifest-path "{{dir}}/typelisp.pkg"
+exit 1
+stderr contains error[redundant-begin]
+test ! -e "{{dir}}/target/dev/{{lib-prefix}}lib{{lib-suffix}}"
+
+# The doctest sees the test-only dependency; the production build that
+# resumes after it does not.
+case package-lint-doctest-test-only-dependency
+file typelisp.pkg
+(package
+  (name "app")
+  (version "0.1.0")
+  (kind bin)
+  (lint (rule redundant-begin deny))
+  (dependencies (kit "vendor/kit" (context test))))
+end-file
+file src/main.tl
+;: ```tl
+;: (import kit.src.lib as kit)
+;: (define (main) : i64 (kit.seven))
+;: ```
+(define (value) : i64 42)
+(define (main) : i64 (value))
+end-file
+file vendor/kit/typelisp.pkg
+(package (name "kit") (version "0.1.0") (kind lib))
+end-file
+file vendor/kit/src/lib.tl
+(define (seven) : i64 7)
+end-file
+step cold
+exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/events"
+exit 0
+sh jq -e -s --arg kit "{{lib-prefix}}kit{{lib-suffix}}" '[.[] | select(.kind == "link-plan")] as $plans | ($plans | length) == 1 and all($plans[].inputs[].value; contains($kit) | not)' "{{dir}}/events" >/dev/null
+step production-import-rejected
+file src/main.tl
+(import kit.src.lib as kit)
+;: ```tl
+;: (import kit.src.lib as kit)
+;: (define (main) : i64 (kit.seven))
+;: ```
+(define (value) : i64 (kit.seven))
+(define (main) : i64 (value))
+end-file
+sh rm -rf "{{dir}}/target"
+run build --manifest-path "{{dir}}/typelisp.pkg"
+exit 1
+stderr contains test-only
