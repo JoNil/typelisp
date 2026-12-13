@@ -282,7 +282,7 @@
   (unless condition (io.panic message)))
 
 (define (transaction-stage [parent : (& rooted.Directory)] [path : (& str)]) : tx.Stage
-  (match (tx.begin parent path tx.never-cancelled)
+  (match (tx.begin-stage parent path tx.never-cancelled)
     [(Ok attempt) attempt]
     [(Err reason) (io.panic (& reason))]))
 

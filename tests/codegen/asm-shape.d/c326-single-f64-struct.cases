@@ -1,0 +1,234 @@
+# A struct of one SSE word whose field changed is still an f64 when it is passed
+# to C (#11756). The integration row of the same fixture runs it at -O0, -O1 and
+# -O2; these cases pin -Os, which that manifest cannot select.
+
+args --stdlib-root {{root}}/stdlib
+source tests/integration/c_abi_single_f64_struct.tl
+opt s
+
+file global_float_struct.tl
+(defstruct F1
+  (:repr c)
+  (d f64))
+(defstruct P2
+  (:repr c)
+  (a f32)
+  (b f32))
+(extern (f1-int [x : F1]) : i64 (:symbol "gfs_f1_int"))
+(extern f1-int-ptr (:symbol "gfs_f1_int_ptr") : (CFunc non-null (-> F1 i64)))
+(extern (p2-int [x : P2]) : i64 (:symbol "gfs_p2_int"))
+(extern extern-f1 (:symbol "gfs_f1") : F1)
+(extern extern-p2 (:symbol "gfs_p2") : P2)
+(define first : F1 (F1 1.0))
+(define second : F1 (F1 42.0))
+(define pair : P2 (P2 (cast 3.0 : f32) (cast 4.0 : f32)))
+(define (direct) (:cold) : i64 (f1-int (F1 7.0)) (f1-int second))
+(define (pointer) (:cold) : i64 (f1-int (F1 7.0)) (f1-int-ptr second))
+(define (bound) (:cold) : i64 (f1-int (F1 7.0)) (match second [x (f1-int x)]))
+(define (scratch) (:cold) : i64 (f1-int (F1 7.0)) (f1-int (with-scratch second)))
+(define (two32) (:cold) : i64 (f1-int (F1 7.0)) (p2-int pair))
+(define (extern-direct) (:cold) : i64 (f1-int (F1 7.0)) (f1-int extern-f1))
+(define (extern-two32) (:cold) : i64 (f1-int (F1 7.0)) (p2-int extern-p2))
+(define (main) : i64
+  (cond
+    [(!= (cast first.d : i64) 1) 1]
+    [(!= (cast second.d : i64) 42) 2]
+    [(!= (direct) 42) 3]
+    [(!= (pointer) 42) 4]
+    [(!= (bound) 42) 5]
+    [(!= (scratch) 42) 6]
+    [(!= (two32) 4) 7]
+    [(!= (extern-direct) 5) 8]
+    [(!= (extern-two32) 6) 9]
+    [else 42]))
+end-file
+
+# gfs_p2_int returns its second field.
+file global_float_struct_callees.s
+.data
+.globl gfs_f1
+gfs_f1:
+    .quad 0x4014000000000000
+.globl gfs_p2
+gfs_p2:
+    .long 0x3f800000
+    .long 0x40c00000
+.globl gfs_f1_int_ptr
+gfs_f1_int_ptr:
+    .quad gfs_f1_int
+.text
+.globl gfs_f1_int
+gfs_f1_int:
+    cvttsd2siq %xmm0, %rax
+    ret
+.globl gfs_p2_int
+gfs_p2_int:
+    movq %xmm0, %rax
+    shrq $32, %rax
+    movd %eax, %xmm1
+    cvttss2siq %xmm1, %rax
+    ret
+.section .note.GNU-stack,"",@progbits
+end-file
+
+file captured_constant.tl
+(defstruct F1
+  (d f64))
+(define (make [x : F1]) : (-> i64 i64)
+  (lambda ([k : i64]) : i64
+    (+ k (cast x.d : i64))))
+(define (main) : i64
+  (let
+    [g : (-> i64 i64) (make (F1 2.0))]
+    (g 40)))
+end-file
+
+# System V passes the word in an SSE register.
+case single-f64-struct-linux
+target linux-x86_64
+in fn _tl_c_abi_single_f64_struct_param
+match ^[[:space:]]+movsd .*, %xmm0$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_looped
+match ^[[:space:]]+movsd .*, %xmm0$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_local
+match ^[[:space:]]+movsd .*, %xmm0$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_returned
+match ^[[:space:]]+movsd .*, %xmm0$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_items
+match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_global_direct
+match ^[[:space:]]+movsd _tl_c_abi_single_f64_struct_global\(%rip\), %xmm[0-9]+$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_global_pointer
+match ^[[:space:]]+movsd _tl_c_abi_single_f64_struct_global\(%rip\), %xmm[0-9]+$
+not-match , %rdi$
+in fn _tl_c_abi_single_f64_struct_extern_direct
+match ^[[:space:]]+movsd tl_cabi_f1_extern\(%rip\), %xmm[0-9]+$
+not-match , %rdi$
+
+# Win64 passes it in an integer register.
+case single-f64-struct-win64
+target windows-x86_64
+in fn _tl_c_abi_single_f64_struct_param
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_looped
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_local
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_returned
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+in fn _tl_c_abi_single_f64_struct_items
+match ^[[:space:]]+movq %xmm[0-9]+, %rcx$
+not-match ^[[:space:]]+movsd .*, %xmm0$
+
+# An initializer returns the word in %xmm0 on both targets, so startup must
+# store that register.
+case single-f64-struct-global-init
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+match ^[[:space:]]+movsd %xmm0, _tl_c_abi_single_f64_struct_first_global\(%rip\)$
+match ^[[:space:]]+movsd %xmm0, _tl_c_abi_single_f64_struct_global\(%rip\)$
+match ^[[:space:]]+movsd %xmm0, _tl_c_abi_single_f64_struct_global_pair32\(%rip\)$
+not-match ^[[:space:]]+movq %rax, _tl_c_abi_single_f64_struct_(first_)?global
+
+# A two-word struct returns in the registers its words' classes name (#11768).
+case two-word-struct-global-init
+source tests/integration/global_two_word_struct_init.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+match ^[[:space:]]+movsd %xmm0, _tl_global_two_word_struct_init_two_floats\(%rip\)$
+match ^[[:space:]]+movsd %xmm1, _tl_global_two_word_struct_init_two_floats\+8\(%rip\)$
+match ^[[:space:]]+movsd %xmm0, _tl_global_two_word_struct_init_float_int\(%rip\)$
+match ^[[:space:]]+movq %rax, _tl_global_two_word_struct_init_float_int\+8\(%rip\)$
+match ^[[:space:]]+movq %rax, _tl_global_two_word_struct_init_int_float\(%rip\)$
+match ^[[:space:]]+movsd %xmm0, _tl_global_two_word_struct_init_int_float\+8\(%rip\)$
+match ^[[:space:]]+movq %rax, _tl_global_two_word_struct_init_two_ints\(%rip\)$
+match ^[[:space:]]+movq %rdx, _tl_global_two_word_struct_init_two_ints\+8\(%rip\)$
+
+case two-word-struct-global-init-run
+source tests/integration/global_two_word_struct_init.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+# The integration rows cannot select -Os, so globals also run here at every level.
+case single-f64-struct-global-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run assemble "{{work}}/global_float_struct_callees.s" -o "{{dir}}/callees.o"
+exec "{{compiler}}" build "{{work}}/global_float_struct.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/callees.o" -o "{{dir}}/main"
+stderr empty
+exec "{{dir}}/main"
+exit 42
+
+# A dependency's globals are initialized by its module-init wrapper instead of
+# the program's startup code.
+case single-f64-struct-package-global-run
+do none
+target -
+opt 0 1 2 s
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "lib"))
+end-file
+file provider/src/lib.tl
+(defstruct F1
+  (d f64))
+(defstruct P2
+  (a f32)
+  (b f32))
+(defstruct FF
+  (a f64)
+  (b f64))
+(defstruct FI
+  (a f64)
+  (b i64))
+(define first : F1 (F1 1.0))
+(define second : F1 (F1 42.0))
+(define pair : P2 (P2 (cast 3.0 : f32) (cast 4.0 : f32)))
+(define two-floats : FF (FF 5.0 6.0))
+(define float-int : FI (FI 7.0 8))
+(define (second-int) (:cold) : i64 (cast second.d : i64))
+(define (two-words) (:cold) : i64
+  (+
+    (cast (+ (* two-floats.a 1000.0) (* two-floats.b 100.0)) : i64)
+    (+ (* 10 (cast float-int.a : i64)) float-int.b)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as provider)
+(define (f1-int [x : provider.F1]) (:cold) : i64 (cast x.d : i64))
+(define (main) : i64
+  (cond
+    [(!= (cast provider.first.d : i64) 1) 1]
+    [(!= (provider.second-int) 42) 2]
+    [(!= (cast provider.pair.b : i64) 4) 3]
+    [(!= (provider.two-words) 5678) 4]
+    [else (f1-int provider.second)]))
+end-file
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 0
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+
+# A captured struct that inlining made constant is stored as the same f64
+# (#11760).
+case single-f64-struct-captured-constant-run
+source {{work}}/captured_constant.tl
+target -
+opt 0 1 2 s
+do build-run
+exit 42

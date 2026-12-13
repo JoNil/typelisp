@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/safety/reserved_form_name_extern_reject.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@corpus	Primary source of the reserved form name transcript.
+tests/safety/reserved_form_name_function_reject.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@corpus	Primary source of the reserved form name transcript.

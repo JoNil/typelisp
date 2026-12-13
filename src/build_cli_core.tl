@@ -2871,7 +2871,7 @@
   [destination : (& rooted.Directory)]
   [staging-path : (& str)]
   [staging : (& rooted.Directory)]) : ResultBuildPackageString
-  (match (cache_tx.begin staging staging-path fetch.cancel)
+  (match (cache_tx.begin-stage staging staging-path fetch.cancel)
     [(Err message)
       (Err (build-package-cache-problem alias staging-path message))]
     [(Ok attempt)
