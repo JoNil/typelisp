@@ -91169,10 +91169,6 @@ exit:
       (match b
         [(SharedRef) true]
         [_ false])]
-    [(ReadOnlyCtx)
-      (match b
-        [(ReadOnlyCtx) true]
-        [_ false])]
     [(Derived ba)
       (match b
         [(Derived bb) (= ba bb)]
@@ -108022,117 +108018,223 @@ i0.cont:
               (io.panic "opt-test-find-opt-func: target function not found"))])])))
 
 (test
-  opt-ipa-ctx-readonly-survives-stores-calls-and-hoists
-  ;; (a) $__ipa_ctx loads survive intervening mutable stores & mutating calls in
-  ;; load-CSE and hoist out of loops in LICM, while ordinary (& (Array u64 N))
-  ;; pointer params do not.
+  opt-ipa-pack-call-free-reuse-and-scc-loop-hoist
+  ;; Live `compiler_opt_ipa_pack.tl` behaviors:
+  ;; (a) Call-free dominated-block unpack reuse and fat-ref lane-cache reuse
+  ;;     eliminate reloads in `cf_join` (both `word` and whole-ref `Pack`),
+  ;;     while a call on one diamond arm invalidates reuse in `post_call`.
+  ;; (b) Spare-register SCC loop-param hoisting lifts up to 3 heavily-used
+  ;;     loop params into `pre` while respecting the <=3 word cap and >=3 use
+  ;;     threshold.
   (let
-    [cse-ipa-src
-      "extern @ext_mutate symbol \"ext_mutate\" : (-> (MutPtr i64) i64) abi c
-       function @main($__ipa_ctx=%0:(& r (Array u64 4)), p=%1:(MutPtr i64)) -> i64 vars 12 {
-       entry:
-         %2 = gep %0, 0 : u64
-         %3 = load %2 : i64
-         store_ptr %1, %3 : i64
-         %4 = call ext_mutate(%1) : i64
-         %5 = gep %0, 0 : u64
-         %6 = load %5 : i64
-         %7 = add %3, %6 : i64
-         %8 = add %7, %4 : i64
-         return %8
-       }"]
-    [cse-ord-src
-      "extern @ext_mutate symbol \"ext_mutate\" : (-> (MutPtr i64) i64) abi c
-       function @main(ctx=%0:(& r (Array u64 4)), p=%1:(MutPtr i64)) -> i64 vars 12 {
-       entry:
-         %2 = gep %0, 0 : u64
-         %3 = load %2 : i64
-         store_ptr %1, %3 : i64
-         %4 = call ext_mutate(%1) : i64
-         %5 = gep %0, 0 : u64
-         %6 = load %5 : i64
-         %7 = add %3, %6 : i64
-         %8 = add %7, %4 : i64
-         return %8
-       }"]
-    [loop-ipa-src
-      "extern @ext_mutate symbol \"ext_mutate\" : (-> (MutPtr i64) i64) abi c
-       function @main($__ipa_ctx=%0:(& r (Array u64 4)), p=%1:(MutPtr i64), n=%2:i64) -> i64 vars 16 {
-       entry:
-         %3 = lt 0, %2 : i64
-         branch %3, pre, exit
-       pre:
-         jump loop
-       loop:
-         %4 = phi [0, pre], [%9, loop] : i64
-         %5 = phi [0, pre], [%11, loop] : i64
-         %6 = gep %0, 1 : u64
-         %7 = load %6 : i64
-         store_ptr %1, %4 : i64
-         %8 = call ext_mutate(%1) : i64
-         %9 = add %4, 1 : i64
-         %10 = add %5, %7 : i64
-         %11 = add %10, %8 : i64
-         %12 = lt %9, %2 : i64
-         branch %12, loop, exit
-       exit:
-         %13 = phi [0, entry], [%11, loop] : i64
-         return %13
-       }"]
-    [loop-ord-src
-      "extern @ext_mutate symbol \"ext_mutate\" : (-> (MutPtr i64) i64) abi c
-       function @main(ctx=%0:(& r (Array u64 4)), p=%1:(MutPtr i64), n=%2:i64) -> i64 vars 16 {
-       entry:
-         %3 = lt 0, %2 : i64
-         branch %3, pre, exit
-       pre:
-         jump loop
-       loop:
-         %4 = phi [0, pre], [%9, loop] : i64
-         %5 = phi [0, pre], [%11, loop] : i64
-         %6 = gep %0, 1 : u64
-         %7 = load %6 : i64
-         store_ptr %1, %4 : i64
-         %8 = call ext_mutate(%1) : i64
-         %9 = add %4, 1 : i64
-         %10 = add %5, %7 : i64
-         %11 = add %10, %8 : i64
-         %12 = lt %9, %2 : i64
-         branch %12, loop, exit
-       exit:
-         %13 = phi [0, entry], [%11, loop] : i64
-         return %13
-       }"]
-    [cse-ipa : ir.CompilerIrFunction
-      (opt-test-find-opt-func cse-ipa-src "main")]
-    [cse-ord : ir.CompilerIrFunction
-      (opt-test-find-opt-func cse-ord-src "main")]
-    [loop-ipa : ir.CompilerIrFunction
-      (opt-test-find-opt-func loop-ipa-src "main")]
-    [loop-ord : ir.CompilerIrFunction
-      (opt-test-find-opt-func loop-ord-src "main")]
-    [pre-lbl : i64 (ir.compiler-ir-label "pre")]
-    [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [fat-ty : ast.AstType
+      (ast.ast-ty-ref-with-pools pools 0 (& (ast.AstType.Bytes)))]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [cf-name : i64 (opt-test-symbol "pack_cf_reuse")]
+    [cf-pb : ir.CompilerIrParamBuilder
+      (ir.compiler-ir-param-builder-with-capacity 7)]
+    [_cp0 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "buf" fat-ty 0))]
+    [_cp1 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a1" (I64) 1))]
+    [_cp2 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a2" (I64) 2))]
+    [_cp3 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a3" (I64) 3))]
+    [_cp4 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a4" (I64) 4))]
+    [_cp5 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a5" (I64) 5))]
+    [_cp6 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "n" (I64) 6))]
+    [cf-fn : ir.CompilerIrFunction
+      (Function
+        cf-name
+        (ir.compiler-ir-param-builder-to-seq cf-pb)
+        (I64)
+        32
+        (irt.blocks
+          "entry:
+             %7 = eq %6, 0 : i64
+             branch %7, done, step
+           done:
+             return %5
+           step:
+             %8 = word %0, 0 : u64
+             %9 = word %0, 1 : i64
+             %10 = add %1, %2 : i64
+             %11 = lt %6, 5 : i64
+             branch %11, cf_left, cf_right
+           cf_left:
+             %12 = add %10, 1 : i64
+             jump cf_join
+           cf_right:
+             %13 = add %10, 2 : i64
+             jump cf_join
+           cf_join:
+             %14 = phi [%12, cf_left], [%13, cf_right] : i64
+             %15 = word %0, 1 : i64
+             %16 = add %1, %15 : i64
+             %17 = call ext_use_buf(%0) : i64
+             %18 = add %16, %17 : i64
+             %19 = add %18, %14 : i64
+             jump split
+           split:
+             %20 = add %3, %4 : i64
+             %21 = lt %6, 3 : i64
+             branch %21, call_arm, nocall_arm
+           call_arm:
+             %22 = sub %6, 1 : i64
+             %23 = call pack_cf_reuse(%0, %1, %2, %3, %4, %5, %22) : i64
+             jump post_call
+           nocall_arm:
+             jump post_call
+           post_call:
+             %24 = phi [%23, call_arm], [0, nocall_arm] : i64
+             %25 = add %3, %24 : i64
+             %26 = add %19, %20 : i64
+             %27 = add %26, %25 : i64
+             %28 = sub %6, 2 : i64
+             %29 = call pack_cf_reuse(%0, %1, %2, %3, %4, %5, %28) : i64
+             %30 = add %27, %29 : i64
+             return %30")
+        Ordinary
+        false)]
+    [cf-fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_cf-push : unit (ir.compiler-ir-function-builder-push! (&mut cf-fb) cf-fn)]
+    [cf-packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        (ir.compiler-ir-function-builder-to-seq cf-fb)
+        false
+        false)]
+    [loop-name : i64 (opt-test-symbol "pack_scc_loop_hoist")]
+    [loop-fn : ir.CompilerIrFunction
+      (Function
+        loop-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, a6=%6:i64, n=%7:i64")
+        (I64)
+        32
+        (irt.blocks
+          "entry:
+             %8 = eq %7, 0 : i64
+             branch %8, done, pre
+           done:
+             return %6
+           pre:
+             jump loop
+           loop:
+             %9 = phi [0, pre], [%24, loop] : i64
+             %10 = phi [0, pre], [%27, loop] : i64
+             %11 = add %0, %0 : i64
+             %12 = add %11, %0 : i64
+             %13 = add %1, %1 : i64
+             %14 = add %13, %1 : i64
+             %15 = add %2, %2 : i64
+             %16 = add %15, %2 : i64
+             %17 = add %3, %3 : i64
+             %18 = add %17, %3 : i64
+             %19 = add %12, %14 : i64
+             %20 = add %16, %18 : i64
+             %21 = add %19, %20 : i64
+             %22 = add %21, %4 : i64
+             %25 = sub %7, 1 : i64
+             %26 = call pack_scc_loop_hoist(%0, %1, %2, %3, %4, %5, %6, %25) : i64
+             %23 = add %10, %22 : i64
+             %27 = add %23, %26 : i64
+             %24 = add %9, 1 : i64
+             %28 = lt %24, %7 : i64
+             branch %28, loop, exit
+           exit:
+             %29 = add %27, %5 : i64
+             return %29")
+        Ordinary
+        false)]
+    [loop-fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_loop-push : unit
+      (ir.compiler-ir-function-builder-push! (&mut loop-fb) loop-fn)]
+    [loop-packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        (ir.compiler-ir-function-builder-to-seq loop-fb)
+        false
+        false)]
+    [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
     (test.assert-i64-eq
-      (opt-test-count-loads-in-func (& cse-ipa) -1)
-      1
-      "$__ipa_ctx load must CSE across mutable store and mutating call")
-    (test.assert-i64-eq
-      (opt-test-count-loads-in-func (& cse-ord) -1)
+      cf-packed.len
       2
-      "ordinary pointer param load must reload after mutating call")
+      "pack_cf_reuse must produce wrapper and packed clone")
     (test.assert-i64-eq
-      (opt-test-count-loads-in-func (& loop-ipa) pre-lbl)
-      1
-      "$__ipa_ctx load must hoist to preheader across mutable store and call")
-    (test.assert-i64-eq
-      (opt-test-count-loads-in-func (& loop-ipa) loop-lbl)
-      0
-      "$__ipa_ctx load must leave the loop body")
-    (test.assert-i64-eq
-      (opt-test-count-loads-in-func (& loop-ord) loop-lbl)
-      1
-      "ordinary pointer param load must remain inside loop across mutating call")))
+      loop-packed.len
+      2
+      "pack_scc_loop_hoist must produce wrapper and packed clone")
+    (let
+      [cf-clone (ir.compiler-ir-function-seq-borrow (& cf-packed) 1)]
+      [loop-clone (ir.compiler-ir-function-seq-borrow (& loop-packed) 1)]
+      [step-lbl : i64 (ir.compiler-ir-label "step")]
+      [cf-join-lbl : i64 (ir.compiler-ir-label "cf_join")]
+      [split-lbl : i64 (ir.compiler-ir-label "split")]
+      [post-call-lbl : i64 (ir.compiler-ir-label "post_call")]
+      [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+      [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+      (test.assert-true
+        (opt.opt-verify-ok?
+          (& (opt.opt-verify-final-function-with-bases new-bases cf-clone)))
+        "pack_cf_reuse packed clone must pass IR verification")
+      (test.assert-true
+        (opt.opt-verify-ok?
+          (& (opt.opt-verify-final-function-with-bases new-bases loop-clone)))
+        "pack_scc_loop_hoist packed clone must pass IR verification")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone step-lbl)
+        4
+        "step must load buf.0, buf.1, a1, a2 once each")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone cf-join-lbl)
+        0
+        "cf_join must reuse call-free dominated unpack and cached fat-ref lanes")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone split-lbl)
+        2
+        "split must load a3 and a4")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone post-call-lbl)
+        1
+        "post_call must reload a3 across intervening call_arm")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func loop-clone pre-lbl)
+        3
+        "spare-register SCC loop hoisting must lift 3 loop-used params to pre")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func loop-clone loop-lbl)
+        2
+        "register-pressure cap and use-count threshold must leave 2 loads in loop"))))
 
 (test
   opt-licm-bare-global-header-offset-zero-hoists-unless-addr-taken

@@ -24666,8 +24666,7 @@
   (NoRoot)
   (Fresh i64)
   (Exclusive i64)
-  (Shared i64)
-  (ReadOnly i64))
+  (Shared i64))
 
 (defenum OptMaybeLicmRoot
   (No)
@@ -24771,22 +24770,20 @@
 (define (opt-licm-root-encode [root : OptLicmRoot]) : i64
   (match root
     [(NoRoot) -1]
-    [(Fresh id) (+ (* id 4) 0)]
-    [(Exclusive id) (+ (* id 4) 1)]
-    [(Shared id) (+ (* id 4) 2)]
-    [(ReadOnly id) (+ (* id 4) 3)]))
+    [(Fresh id) (+ (* id 3) 0)]
+    [(Exclusive id) (+ (* id 3) 1)]
+    [(Shared id) (+ (* id 3) 2)]))
 
 (define (opt-licm-root-decode [value : i64]) : OptLicmRoot
   (if (< value 0)
     (NoRoot)
     (let
-      [id : i64 (/ value 4)]
-      [tag : i64 (% value 4)]
+      [id : i64 (/ value 3)]
+      [tag : i64 (% value 3)]
       (cond
         [(= tag 0) (Fresh id)]
         [(= tag 1) (Exclusive id)]
-        [(= tag 2) (Shared id)]
-        [else (ReadOnly id)]))))
+        [else (Shared id)]))))
 
 (define (opt-licm-root-eq? [a : OptLicmRoot] [b : OptLicmRoot]) : bool
   (= (opt-licm-root-encode a) (opt-licm-root-encode b)))
@@ -24895,24 +24892,18 @@
   ;; is the typed-word rule at opt-licm-store-summary-element-class-safe?, which
   ;; separates a load from a store by their static types and never asks which
   ;; object either one names.
-  (match load-root
-    [(ReadOnly load-id)
-      (match store-root
-        [(ReadOnly store-id) (!= store-id load-id)]
-        [_ true])]
-    [_
-      (match store-root
-        [(Fresh store-id)
-          (match load-root
-            [(Fresh load-id) (not (= store-id load-id))]
-            [(Exclusive load-id) (not (= store-id load-id))]
-            [(Shared load-id) (not (= store-id load-id))]
-            [(or (ReadOnly _) (NoRoot)) false])]
-        [(Exclusive store-id)
-          (match load-root
-            [(Fresh load-id) (not (= store-id load-id))]
-            [(or (Exclusive _) (Shared _) (ReadOnly _) (NoRoot)) false])]
-        [(or (Shared _) (ReadOnly _) (NoRoot)) false])]))
+  (match store-root
+    [(Fresh store-id)
+      (match load-root
+        [(Fresh load-id) (not (= store-id load-id))]
+        [(Exclusive load-id) (not (= store-id load-id))]
+        [(Shared load-id) (not (= store-id load-id))]
+        [(NoRoot) false])]
+    [(Exclusive store-id)
+      (match load-root
+        [(Fresh load-id) (not (= store-id load-id))]
+        [(or (Exclusive _) (Shared _) (NoRoot)) false])]
+    [(or (Shared _) (NoRoot)) false]))
 
 (define (opt-licm-store-roots-new) : OptLicmStoreRootList
   (OptLicmStoreRootList (opt_licm_store_root_vec.with-capacity 4)))
@@ -26355,11 +26346,9 @@
 
 (define (opt-licm-param-root
   [type-segment-bases : i64]
-  [name : (& str)]
   [ty : (& ast.AstType)]
   [var : i64]) : OptLicmRoot
-  (match (opt-alias-param-root-kind type-segment-bases name ty)
-    [(ReadOnlyContext) (ReadOnly var)]
+  (match (opt-alias-param-root-kind type-segment-bases ty)
     [(SharedCheckedRef) (Shared var)]
     [(ExclusiveCheckedRef) (Exclusive var)]
     [(NotCheckedRef) (NoRoot)]))
@@ -26414,12 +26403,12 @@
   [sret? : bool]
   [param : (& ir.CompilerIrParam)]) : unit
   (match param
-    [(Param name ty var)
+    [(Param _ ty var)
       (let
         [root : OptLicmRoot
           (if sret?
             (Exclusive var)
-            (opt-licm-param-root type-segment-bases name (& ty) var))]
+            (opt-licm-param-root type-segment-bases (& ty) var))]
         ;; #8941: a rooted parameter is its root's own var, at offset 0.
         (match root
           [(NoRoot) unit]
@@ -27861,7 +27850,7 @@
         ptr)]
     [root : OptLicmRoot (opt-licm-root-of-value roots ptr)]
     (match root
-      [(or (Fresh _) (Exclusive _) (ReadOnly _))
+      [(or (Fresh _) (Exclusive _))
         (match (if exact-range?
           (opt-licm-root-env-offset roots ptr)
           (opt_i64_i64_map.LookupMissing))
@@ -28148,8 +28137,6 @@
         (opt-licm-store-summary-clean? legacy-summary)
         legacy-special-safe?
         class-safe?)]
-    [(ReadOnly _)
-      (opt-licm-store-roots-safe? store-roots load-root load-offset load-width)]
     [_
       (and
         ;; A call whose effects are unknown closes this path outright, but a
@@ -30329,23 +30316,17 @@
         ;; Keep an address calculation out of a call-spanning live range,
         ;; except for the fixed-word class whose in-place read is not one
         ;; instruction. See opt-licm-gep-call-boundary-ok?.
-        (or
-          (match (opt-licm-root-of-value
-            (& cfg.analysis.provenance.roots)
-            (& base))
-            [(ReadOnly _) true]
-            [_ false])
-          (opt-licm-gep-call-boundary-ok?
-            cfg.type-segment-bases
-            (& cfg.analysis.types)
-            (& cfg.loop.globals)
-            (& cfg.analysis.provenance.ptrs)
-            cfg.store-summary
-            cfg.legacy-store-summary
-            cfg.any-call?
-            (& base)
-            (& offset)
-            (& ty)))
+        (opt-licm-gep-call-boundary-ok?
+          cfg.type-segment-bases
+          (& cfg.analysis.types)
+          (& cfg.loop.globals)
+          (& cfg.analysis.provenance.ptrs)
+          cfg.store-summary
+          cfg.legacy-store-summary
+          cfg.any-call?
+          (& base)
+          (& offset)
+          (& ty))
         ;; Gep computes an address from SSA values; it does not read through
         ;; that address. A hidden mutable-global read among the operands is
         ;; admitted only when opt-licm-globals-clean? proves the body cannot
@@ -54192,9 +54173,7 @@
                             name
                             args
                             instr)
-                          (opt-load-table-compact-dom-call!
-                            (&mut state.table)
-                            (& state.facts))
+                          (opt-load-table-compact-dom-call! (&mut state.table))
                           (set! replayed? true)])]
                     [(StorePtr ptr value ty)
                       (opt-load-cse-state-store!
@@ -61846,16 +61825,13 @@
             (set! load-state.epoch 0)
             (opt-load-table-clear! (&mut load-state.table))
             (opt-load-global-bases-clear! (&mut load-state.bases))
-            (cond
-              [seed-facts.has-readonly?
-                (set! load-state.facts (opt-alias-clone (& (deref seed-facts))))]
-              [(and (>= entry-label 0) (= label entry-label))
-                (set!
-                  load-state.facts
-                  (replace! (deref seed-facts) (opt-alias-empty)))]
-              [(> (opt_i64_i64_map.len (& load-state.facts.map)) 0)
-                (set! load-state.facts (opt-alias-empty))]
-              [else unit])
+            (if (and (>= entry-label 0) (= label entry-label))
+              (set!
+                load-state.facts
+                (replace! (deref seed-facts) (opt-alias-empty)))
+              (when
+                (> (opt_i64_i64_map.len (& load-state.facts.map)) 0)
+                (set! load-state.facts (opt-alias-empty))))
             (opt-load-copy-rewrite!
               options.type-segment-bases
               hs
@@ -123103,7 +123079,7 @@
   [root : OptLicmRoot]) : i64
   (match root
     [(Fresh _) summary]
-    [(or (Exclusive root-var) (Shared root-var) (ReadOnly root-var))
+    [(or (Exclusive root-var) (Shared root-var))
       (let
         [index : i64 (opt-call-memory-param-index-from params root-var)]
         (if (and (>= index 0) (< index (opt-call-memory-param-limit)))
@@ -123637,7 +123613,7 @@
         [(Some value)
           (match (opt-licm-root-of-value roots (& value))
             [(Fresh _) unit]
-            [(or (Exclusive root-var) (Shared root-var) (ReadOnly root-var))
+            [(or (Exclusive root-var) (Shared root-var))
               (let
                 [p-idx : i64 (opt-call-memory-param-index-from params root-var)]
                 (if (and (>= p-idx 0) (< p-idx (opt-call-memory-param-limit)))
@@ -133882,24 +133858,22 @@
   (Unique i64)
   (ExclusiveRef)
   (SharedRef)
-  (ReadOnlyCtx)
   (Derived i64)
   (MayAlias)
   (Invalidated))
 
 ;; Alias facts live in a mutable i64->i64 hashmap keyed by var id.
 ;; Kinds pack into the value: a Derived root is its non-negative root var id,
-;; the kind-only variants take negative codes (-2..-6), and Unique(epoch) takes
-;; the open-ended range at or below -7 (epoch >= 0). State is threaded linearly
+;; the kind-only variants take negative codes, and Unique(epoch) takes the
+;; open-ended range at or below -6 (epoch >= 0). State is threaded linearly
 ;; through a block (helpers mutate and return the same table); control-flow
 ;; joins and clears build a fresh table, so retained per-block exit states
 ;; are never aliased by a successor's mutations.
 (defstruct OptAliasFacts
-  (map opt_i64_i64_map.Map)
-  (has-readonly? bool))
+  (map opt_i64_i64_map.Map))
 
 (define (opt-alias-empty) : OptAliasFacts
-  (OptAliasFacts (opt_i64_i64_map.with-capacity 17) false))
+  (OptAliasFacts (opt_i64_i64_map.with-capacity 17)))
 
 ;; Unique(epoch) encodes as -(6 + epoch), so -1 is not produced by any kind; a
 ;; stale -1 (or the unused -5) decodes to the conservative Invalidated.
@@ -133932,16 +133906,15 @@
       (opt_i64_i64_map.with-capacity
         (+ (* (opt_i64_i64_map.len (& facts.map)) 2) 17))]
     (opt-alias-copy-entries! (&mut out) (& facts.map))
-    (OptAliasFacts out facts.has-readonly?)))
+    (OptAliasFacts out)))
 
 (define (opt-alias-kind-encode [kind : OptAliasKind]) : i64
   (match kind
-    [(Unique epoch) (- 0 (+ 7 epoch))]
+    [(Unique epoch) (- 0 (+ 6 epoch))]
     [(ExclusiveRef) -2]
     [(SharedRef) -3]
     [(MayAlias) -4]
     [(Invalidated) -5]
-    [(ReadOnlyCtx) -6]
     [(Derived root) root]))
 
 (define (opt-alias-kind-decode [value : i64]) : OptAliasKind
@@ -133950,8 +133923,7 @@
     [(= value -2) (ExclusiveRef)]
     [(= value -3) (SharedRef)]
     [(= value -4) (MayAlias)]
-    [(= value -6) (ReadOnlyCtx)]
-    [(<= value -7) (Unique (- (- 0 value) 7))]
+    [(<= value -6) (Unique (- (- 0 value) 6))]
     [else (Invalidated)]))
 
 (defenum OptMaybeAliasKind
@@ -133976,9 +133948,6 @@
   [facts : (&mut OptAliasFacts)]
   [var : i64]
   [kind : OptAliasKind]) : unit
-  (match kind
-    [(ReadOnlyCtx) (set! facts.has-readonly? true)]
-    [_ unit])
   (opt_i64_i64_map.insert-ref!
     (&mut facts.map)
     var
@@ -134000,7 +133969,7 @@
   (match (opt-alias-lookup (& (deref facts)) base)
     [(Some kind)
       (match kind
-        [(or (Unique _) (ExclusiveRef) (SharedRef) (ReadOnlyCtx))
+        [(or (Unique _) (ExclusiveRef) (SharedRef))
           (opt-alias-bind! facts dst (Derived base))]
         [(Derived root) (opt-alias-bind! facts dst (Derived root))]
         [(or (MayAlias) (Invalidated)) unit])]
@@ -134012,8 +133981,7 @@
   (NoRoot)
   (Fresh i64 i64)
   (Exclusive i64)
-  (Shared i64)
-  (ReadOnly i64))
+  (Shared i64))
 
 (define (opt-alias-root-from-kind
   [facts : (& OptAliasFacts)]
@@ -134023,7 +133991,6 @@
     [(Unique epoch) (Fresh var epoch)]
     [(ExclusiveRef) (Exclusive var)]
     [(SharedRef) (Shared var)]
-    [(ReadOnlyCtx) (ReadOnly var)]
     [(Derived root)
       (match (opt-alias-lookup facts root)
         [(Some root-kind)
@@ -134031,7 +133998,6 @@
             [(Unique epoch) (Fresh root epoch)]
             [(ExclusiveRef) (Exclusive root)]
             [(SharedRef) (Shared root)]
-            [(ReadOnlyCtx) (ReadOnly root)]
             [_ (NoRoot)])]
         [(No) (NoRoot)])]
     [(or (MayAlias) (Invalidated)) (NoRoot)]))
@@ -134067,29 +134033,22 @@
     [(NoRoot) (NoRoot)]
     [(Fresh id _) (Fresh id)]
     [(Exclusive id) (Exclusive id)]
-    [(Shared id) (Shared id)]
-    [(ReadOnly id) (ReadOnly id)]))
+    [(Shared id) (Shared id)]))
 
 (defenum OptAliasParamRootKind
   (NotCheckedRef)
   (SharedCheckedRef)
-  (ExclusiveCheckedRef)
-  (ReadOnlyContext))
+  (ExclusiveCheckedRef))
 
 (define (opt-alias-param-root-kind
   [type-segment-bases : i64]
-  [name : (& str)]
   [ty : (& ast.AstType)]) : OptAliasParamRootKind
   (match ty
-    [(Ref _ _)
-      (if (string.eq name "$__ipa_ctx")
-        (ReadOnlyContext)
-        (SharedCheckedRef))]
+    [(Ref _ _) (SharedCheckedRef)]
     [(MutRef _ _) (ExclusiveCheckedRef)]
     [(Region _ inner)
       (opt-alias-param-root-kind
         type-segment-bases
-        name
         (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
     [_ (NotCheckedRef)]))
 
@@ -134100,9 +134059,8 @@
     [facts : OptAliasFacts (opt-alias-empty)]
     (for [position (iterator.range 0 params.len)]
       (match (ir.compiler-ir-param-seq-borrow params position)
-        [(Param name ty var)
-          (match (opt-alias-param-root-kind type-segment-bases name ty)
-            [(ReadOnlyContext) (opt-alias-bind! (&mut facts) var (ReadOnlyCtx))]
+        [(Param _ ty var)
+          (match (opt-alias-param-root-kind type-segment-bases ty)
             [(SharedCheckedRef) (opt-alias-bind! (&mut facts) var (SharedRef))]
             [(ExclusiveCheckedRef)
               (opt-alias-bind! (&mut facts) var (ExclusiveRef))]
@@ -137898,7 +137856,7 @@
   [entry : (& entry OptLoadEntry)]) : bool
   (match store-root
     [(Fresh _ alloc-epoch) (< entry.epoch alloc-epoch)]
-    [(or (Exclusive _) (Shared _) (ReadOnly _) (NoRoot)) false]))
+    [(or (Exclusive _) (Shared _) (NoRoot)) false]))
 
 (define (opt-load-entry-survives-store?
   [type-segment-bases : i64]
@@ -137923,71 +137881,36 @@
   (Single i64)
   (Row (& index opt_i64_i64_map.Map) i64))
 
-(define (opt-load-key-readonly?
-  [facts : (& OptAliasFacts)]
-  [key : (& OptLoadKey)]) : bool
-  (and
-    facts.has-readonly?
-    (match (opt-load-key-alias-root facts key)
-      [(ReadOnly _) true]
-      [_ false])))
-
-(define (opt-load-table-clear-mutable!
-  [table : (&mut OptLoadTable)]
-  [facts : (& OptAliasFacts)]) : unit
-  (if (not facts.has-readonly?)
-    (opt-load-table-clear! table)
-    (let
-      [row : i64 table.oldest]
-      (while (>= row 0)
-        (let
-          [next : i64 (opt-load-table-newer (& (deref table)) row)]
-          (unless
-            (opt-load-key-readonly?
-              facts
-              (& (array-ref table.rows.slots row).key))
-            (opt-load-table-remove! table row))
-          (set! row next))))))
-
 (define (opt-load-entry-survives-cell-writes?
-  [facts : (& OptAliasFacts)]
   [writes : (OptLoadCellWrites index)]
   [entry : (& entry OptLoadEntry)]) : bool
-  (or
-    (opt-load-key-readonly? facts (& entry.key))
-    (match (& entry.key)
-      [(GlobalField global _ _ _)
-        (match writes
-          [(Single written) (!= written global)]
-          [(Row index row)
-            (not (opt-global-mod-ref-mask-may-write? index row global))])]
-      [(ScaledField _ _ _ _ _ _) false]
-      [(or (Field _ _ _ element?) (Raw _ _ element?))
-        (match writes
-          [(Single _) element?]
-          [(Row _ _) false])])))
+  (match (& entry.key)
+    [(GlobalField global _ _ _)
+      (match writes
+        [(Single written) (!= written global)]
+        [(Row index row)
+          (not (opt-global-mod-ref-mask-may-write? index row global))])]
+    [(ScaledField _ _ _ _ _ _) false]
+    [(or (Field _ _ _ element?) (Raw _ _ element?))
+      (match writes
+        [(Single _) element?]
+        [(Row _ _) false])]))
 
-(define (opt-load-table-compact-dom-call!
-  [table : (&mut OptLoadTable)]
-  [facts : (& OptAliasFacts)]) : unit
+(define (opt-load-table-compact-dom-call! [table : (&mut OptLoadTable)]) : unit
   (let
     [row : i64 table.oldest]
     (while (>= row 0)
       (let
         [next : i64 (opt-load-table-newer (& (deref table)) row)]
-        [key (& (array-ref table.rows.slots row).key)]
         (unless
-          (or
-            (match key
-              [(or (GlobalField _ _ _ _) (ScaledField _ _ _ _ _ _)) true]
-              [(or (Field _ _ _ header?) (Raw _ _ header?)) header?])
-            (opt-load-key-readonly? facts key))
+          (match (& (array-ref table.rows.slots row).key)
+            [(or (GlobalField _ _ _ _) (ScaledField _ _ _ _ _ _)) true]
+            [(or (Field _ _ _ header?) (Raw _ _ header?)) header?])
           (opt-load-table-remove! table row))
         (set! row next)))))
 
 (define (opt-load-table-compact-cell-writes!
   [table : (&mut OptLoadTable)]
-  [facts : (& OptAliasFacts)]
   [writes : (OptLoadCellWrites index)]) : unit
   (let
     [row : i64 table.oldest]
@@ -137996,7 +137919,6 @@
         [next : i64 (opt-load-table-newer (& (deref table)) row)]
         (unless
           (opt-load-entry-survives-cell-writes?
-            facts
             writes
             (& (array-ref table.rows.slots row)))
           (opt-load-table-remove! table row))
@@ -138577,8 +138499,7 @@
           (match (opt-instr-def-var instr)
             [(Some dst) (opt-load-table-invalidate-var! (&mut state.table) dst)]
             [(None) unit]))]
-      [(Clear)
-        (opt-load-table-clear-mutable! (&mut state.table) (& state.facts))]
+      [(Clear) (opt-load-table-clear! (&mut state.table))]
       [(Keep) unit])
     (opt-load-kinds-step!
       (& state.profile-state)
@@ -138613,10 +138534,7 @@
   [global : i64]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (opt-load-cse-advance! load canon state instr (Keep))
-  (opt-load-table-compact-cell-writes!
-    (&mut state.table)
-    (& state.facts)
-    (Single global))
+  (opt-load-table-compact-cell-writes! (&mut state.table) (Single global))
   (opt-load-global-bases-clear! (&mut state.bases))
   (match instr
     [(Store _ value _)
@@ -138664,7 +138582,7 @@
         (and skip-globals? (opt-load-call-arg-global? args index)))
       (match (opt-call-memory-arg-at args index)
         [(No)
-          (opt-load-table-clear-mutable! table facts)
+          (opt-load-table-clear! table)
           (return unit)]
         [(Some value)
           (opt-load-table-filter-store!
@@ -138722,10 +138640,10 @@
           true))))
   (cond
     [global-args?
-      (opt-load-table-compact-cell-writes! table facts cell-writes)
-      (opt-load-table-compact-cell-writes! table facts object-writes)]
+      (opt-load-table-compact-cell-writes! table cell-writes)
+      (opt-load-table-compact-cell-writes! table object-writes)]
     [(opt-call-memory-summary-global? summary)
-      (opt-load-table-compact-cell-writes! table facts cell-writes)]
+      (opt-load-table-compact-cell-writes! table cell-writes)]
     [else unit]))
 
 (define (opt-load-call-effect-row
@@ -138776,7 +138694,7 @@
         (if (or
           (opt-call-memory-summary-unknown? summary)
           (and (opt-call-memory-summary-global? summary) (not cells-known?)))
-          (opt-load-table-clear-mutable! (&mut state.table) (& state.facts))
+          (opt-load-table-clear! (&mut state.table))
           (begin
             (opt-load-table-filter-call-rows!
               load.type-segment-bases
@@ -138798,7 +138716,7 @@
       [(LookupMissing)
         (match (opt-direct-call-effect name)
           [(or (MemoryRead) (ControlFlow)) unit]
-          [_ (opt-load-table-clear-mutable! (&mut state.table) (& state.facts))])])
+          [_ (opt-load-table-clear! (&mut state.table))])])
     (opt-load-cse-advance! load canon state instr (Keep))
     (opt-load-table-invalidate-var! (&mut state.table) dst)
     (if cells-known?
