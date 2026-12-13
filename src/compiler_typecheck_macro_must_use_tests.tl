@@ -167,7 +167,6 @@
         ;; Plans, state and catalog values
         (TypecheckMacroMustUseDecision "MacroSpliceEnvPlan" false)
         (TypecheckMacroMustUseDecision "MacroPendingOperands" false)
-        (TypecheckMacroMustUseDecision "MacroGeneratedCatalogClosure" false)
         (TypecheckMacroMustUseDecision "MacroGeneratedModuleCatalogEntry" false)
         (TypecheckMacroMustUseDecision "MacroAliasReplay" false)
         (TypecheckMacroMustUseDecision "TcMacroLazyExpected" false)

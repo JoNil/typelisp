@@ -92024,9 +92024,10 @@ exit:
 ;; passed the entry's own check. Every index is below `n` or below `len`, so the
 ;; guard states `n <= len`, `seed < n` and the shift's wrap fence
 ;; `n <= MAX >> 1`: three conjuncts against four removed checks, admitted
-;; although the loop exits early. Variant 1 reads `2*i + 2`, whose add has no
-;; shift headroom and no fence on a non-invariant upper bound; 2 tests `left`
-;; against the loop-variant `i`. Neither proves anything, and nothing versions.
+;; although the loop exits early. Variant 1 reads `2*i + 2`, which now versions
+;; cleanly under the wrap fence `n <=u I64_MAX/2` (`4611686018427387903`).
+;; Variant 2 tests `left` against the loop-variant `i`, and variant 3 adds a
+;; non-constant `%0` to `2*i`; neither proves wrap safety, and neither versions.
 (define (opt-dominated-bound-test-blocks [variant : i64]) : ir.CompilerIrBlockList
   (let
     [text : String
@@ -92062,11 +92063,12 @@ exit:
       (cond
         [(= variant 1) (string.replace text "add %4, 1" "add %4, 2")]
         [(= variant 2) (string.replace text "ge %5, %0" "ge %5, %3")]
+        [(= variant 3) (string.replace text "add %4, 1" "add %4, %0")]
         [else text]))))
 
 (test
   bce-version-dominated-bound
-  (for [variant (iterator.range 0 3)]
+  (for [variant (iterator.range 0 4)]
     (let
       [original : ir.CompilerIrFunction
         (Function
@@ -92086,6 +92088,15 @@ exit:
       (test.assert-true
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))
         "dominated-bound clone satisfies SSA")
+      (when
+        (= variant 1)
+        (test.assert-true
+          (opt-bce-version-test-block-binop-op-lit?
+            blocks
+            (ir.compiler-ir-label "header__bce_guard")
+            (Lt)
+            40)
+          "2*i+2 dominated-bound guard keeps seed < 40 bound that folds wrap fence"))
       (test.assert-i64-eq
         (+
           (+
@@ -92102,7 +92113,7 @@ exit:
             (opt-bce-version-test-block-checks
               blocks
               (ir.compiler-ir-label "swap__bce_fast"))))
-        (if (= variant 0)
+        (if (or (= variant 0) (= variant 1))
           0
           -4)
         "only the dominated indices lose their fast checks")
@@ -104293,6 +104304,606 @@ i0.cont:
             (not (string.contains (& txt) "__bce_fast"))
             "unguarded secondary cursor j must not version"))])))
 
+(test
+  c319-nested-counter-free-bce
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; Nested counter-free binary-heap sift-down: 2*i+1 and 2*i+2 derive >=2 checks
+    ;; with wrap-safe fence `heap_size <=u I64_MAX/2`.
+    [heap-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_nested_heap(arr=%0:(__tl_dyn-array i64), rounds=%1:i64, hsz=%2:i64) -> i64 vars 40 {
+         entry:
+           %3 = gep %0, 1 : i64
+           %4 = load %3 : i64
+           %5 = gep %0, 0 : i64
+           %6 = load %5 : u64
+           %7 = lt 0, %1 : i64
+           branch %7, outer_pre, exit
+         outer_pre:
+           jump outer
+         outer:
+           %8 = phi [0, outer_pre], [%25, outer_latch] : i64
+           %9 = phi [0, outer_pre], [%24, outer_latch] : i64
+           %10 = lt 0, %2 : i64
+           branch %10, inner_pre, outer_latch
+         inner_pre:
+           jump inner
+         inner:
+           %11 = phi [0, inner_pre], [%22, inner_step] : i64
+           %12 = phi [%9, inner_pre], [%23, inner_step] : i64
+           %13 = mul %11, 2 : i64
+           %14 = add %13, 1 : i64
+           %15 = add %13, 2 : i64
+           %16 = lt %14, %2 : i64
+           branch %16, inner_chk_r, outer_latch
+         inner_chk_r:
+           bounds_check %14, %4 message \"heap_l\"
+           %17 = gep %6, %14 : i64
+           %18 = load %17 : i64
+           %28 = lt %15, %2 : i64
+           branch %28, inner_step, outer_latch
+         inner_step:
+           bounds_check %15, %4 message \"heap_r\"
+           %19 = gep %6, %15 : i64
+           %20 = load %19 : i64
+           %21 = add %18, %20 : i64
+           %22 = mov %15 : i64
+           %23 = add %12, %21 : i64
+           jump inner
+         outer_latch:
+           %24 = phi [%9, outer], [%12, inner], [%12, inner_chk_r] : i64
+           %25 = add %8, 1 : i64
+           %26 = lt %25, %1 : i64
+           branch %26, outer, exit
+         exit:
+           %27 = phi [0, entry], [%24, outer_latch] : i64
+           return %27
+         }")]
+    ;; Nested counter-free probe with derived == 1 and guard >= 1 must be rejected.
+    [probe-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_nested_probe(arr=%0:(__tl_dyn-array i64), rounds=%1:i64, n=%2:i64) -> i64 vars 32 {
+         entry:
+           %3 = gep %0, 1 : i64
+           %4 = load %3 : i64
+           %5 = gep %0, 0 : i64
+           %6 = load %5 : u64
+           %7 = lt 0, %1 : i64
+           branch %7, outer_pre, exit
+         outer_pre:
+           jump outer
+         outer:
+           %8 = phi [0, outer_pre], [%18, outer_latch] : i64
+           %9 = phi [0, outer_pre], [%17, outer_latch] : i64
+           %10 = lt %8, %2 : i64
+           branch %10, inner_pre, outer_latch
+         inner_pre:
+           jump inner
+         inner:
+           %11 = phi [%8, inner_pre], [%15, inner_step] : i64
+           %12 = lt %11, %2 : i64
+           branch %12, inner_step, outer_latch
+         inner_step:
+           bounds_check %11, %4 message \"probe_chk\"
+           %13 = gep %6, %11 : i64
+           %14 = load %13 : i64
+           %15 = bit_and %14, %2 : i64
+           %16 = ne %15, 0 : i64
+           branch %16, inner, outer_latch
+         outer_latch:
+           %17 = phi [%9, outer], [%11, inner], [%14, inner_step] : i64
+           %18 = add %8, 1 : i64
+           %19 = lt %18, %1 : i64
+           branch %19, outer, exit
+         exit:
+           %20 = phi [0, entry], [%17, outer_latch] : i64
+           return %20
+         }")]
+    (match (& heap-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "nested counter-free heap BCE verifies")
+          (test.assert-true
+            (string.contains (& txt) "__bce_fast")
+            "nested counter-free heap loop versions cleanly")
+          (test.assert-true
+            (string.contains (& txt) "4611686018427387903")
+            "nested heap 2*i+2 guard includes wrap-safe I64_MAX/2 fence"))])
+    (match (& probe-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (not (string.contains (& txt) "__bce_fast"))
+            "nested counter-free 1-check probe must not version"))])))
+
+(test
+  c319-scaled-add-dom-nonneg-soundness
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; Case A: x = mul y, 3 under dominating x >= 0; z = x + 1 can wrap
+    ;; (y = -3074457345618258603 => x = I64_MAX >= 0, z = I64_MIN < n).
+    ;; Non-power-of-two k = 3 must NOT use the zero-fence shortcut.
+    [case-a-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_neg_case_a(arr=%0:(__tl_dyn-array i64), ys=%1:u64, rounds=%2:i64, n=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt 0, %2 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [0, pre], [%22, latch] : i64
+           %10 = phi [0, pre], [%21, latch] : i64
+           %11 = gep %1, %9 : i64
+           %12 = load %11 : i64
+           %13 = mul %12, 3 : i64
+           %14 = ge %13, 0 : i64
+           branch %14, nonneg, latch
+         nonneg:
+           %15 = add %13, 1 : i64
+           %16 = lt %15, %3 : i64
+           branch %16, access, latch
+         access:
+           bounds_check %15, %5 message \"case_a_chk\"
+           %17 = gep %7, %15 : i64
+           %18 = load %17 : i64
+           %19 = add %10, %18 : i64
+           jump latch
+         latch:
+           %21 = phi [%10, loop], [%10, nonneg], [%19, access] : i64
+           %22 = add %9, 1 : i64
+           %23 = lt %22, %2 : i64
+           branch %23, loop, exit
+         exit:
+           %24 = phi [0, entry], [%21, latch] : i64
+           return %24
+         }")]
+    ;; Positive control for Case A: k = 2 (power of two) clears bit 0 so
+    ;; x = 2*y >= 0 implies x <= I64_MAX - 1 and x + 1 cannot wrap.
+    [case-a-pow2-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_pos_pow2(arr=%0:(__tl_dyn-array i64), ys=%1:u64, rounds=%2:i64, n=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt 0, %2 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [0, pre], [%22, latch] : i64
+           %10 = phi [0, pre], [%21, latch] : i64
+           %11 = gep %1, %9 : i64
+           %12 = load %11 : i64
+           %13 = mul %12, 2 : i64
+           %14 = ge %13, 0 : i64
+           branch %14, nonneg, latch
+         nonneg:
+           %15 = add %13, 1 : i64
+           %16 = lt %15, %3 : i64
+           branch %16, access, latch
+         access:
+           bounds_check %15, %5 message \"pow2_chk\"
+           %17 = gep %7, %15 : i64
+           %18 = load %17 : i64
+           %19 = add %10, %18 : i64
+           jump latch
+         latch:
+           %21 = phi [%10, loop], [%10, nonneg], [%19, access] : i64
+           %22 = add %9, 1 : i64
+           %23 = lt %22, %2 : i64
+           branch %23, loop, exit
+         exit:
+           %24 = phi [0, entry], [%21, latch] : i64
+           return %24
+         }")]
+    ;; Case B: x = mul y, 2 under dominating y < n and x >= 0; z = x + 2 wraps
+    ;; when y = -4611686018427387905 < n <= I64_MAX/2 (x = I64_MAX - 1 >= 0,
+    ;; z = I64_MIN < n). Without proving y >= 0, fence on y must NOT elide check.
+    [case-b-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_neg_case_b(arr=%0:(__tl_dyn-array i64), ys=%1:u64, rounds=%2:i64, n=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt 0, %2 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [0, pre], [%24, latch] : i64
+           %10 = phi [0, pre], [%23, latch] : i64
+           %11 = gep %1, %9 : i64
+           %12 = load %11 : i64
+           %13 = lt %12, %3 : i64
+           branch %13, y_ok, latch
+         y_ok:
+           %14 = mul %12, 2 : i64
+           %15 = ge %14, 0 : i64
+           branch %15, nonneg, latch
+         nonneg:
+           %16 = add %14, 2 : i64
+           %17 = lt %16, %3 : i64
+           branch %17, access, latch
+         access:
+           bounds_check %16, %5 message \"case_b_chk\"
+           %18 = gep %7, %16 : i64
+           %19 = load %18 : i64
+           %20 = add %10, %19 : i64
+           jump latch
+         latch:
+           %23 = phi [%10, loop], [%10, y_ok], [%10, nonneg], [%20, access] : i64
+           %24 = add %9, 1 : i64
+           %25 = lt %24, %2 : i64
+           branch %25, loop, exit
+         exit:
+           %26 = phi [0, entry], [%23, latch] : i64
+           return %26
+         }")]
+    ;; Positive control for Case B: adding dominating y >= 0 makes 2*y + 2
+    ;; sound under the wrap fence n <=u I64_MAX/2.
+    [case-b-pos-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_pos_case_b(arr=%0:(__tl_dyn-array i64), ys=%1:u64, rounds=%2:i64, n=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt 0, %2 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [0, pre], [%24, latch] : i64
+           %10 = phi [0, pre], [%23, latch] : i64
+           %11 = gep %1, %9 : i64
+           %12 = load %11 : i64
+           %27 = ge %12, 0 : i64
+           branch %27, y_nonneg, latch
+         y_nonneg:
+           %13 = lt %12, %3 : i64
+           branch %13, y_ok, latch
+         y_ok:
+           %14 = mul %12, 2 : i64
+           %15 = ge %14, 0 : i64
+           branch %15, nonneg, latch
+         nonneg:
+           %16 = add %14, 2 : i64
+           %17 = lt %16, %3 : i64
+           branch %17, access, latch
+         access:
+           bounds_check %16, %5 message \"case_b_pos_chk\"
+           %18 = gep %7, %16 : i64
+           %19 = load %18 : i64
+           %20 = add %10, %19 : i64
+           jump latch
+         latch:
+           %23 = phi [%10, loop], [%10, y_nonneg], [%10, y_ok], [%10, nonneg], [%20, access] : i64
+           %24 = add %9, 1 : i64
+           %25 = lt %24, %2 : i64
+           branch %25, loop, exit
+         exit:
+           %26 = phi [0, entry], [%23, latch] : i64
+           return %26
+         }")]
+    (match (& case-a-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "case A non-pow2 3*y+1 verifies")
+          (test.assert-true
+            (and
+              (not (string.contains (& txt) "__bce_fast"))
+              (string.contains (& txt) "case_a_chk"))
+            "3*y+1 under dominating x >= 0 must not elide bounds_check"))])
+    (match (& case-a-pow2-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "pow2 2*y+1 positive control verifies")
+          (test.assert-true
+            (string.contains (& txt) "__bce_fast")
+            "pow2 2*y+1 under dominating x >= 0 still versions cleanly"))])
+    (match (& case-b-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "case B negative-y 2*y+2 verifies")
+          (test.assert-true
+            (and
+              (not (string.contains (& txt) "__bce_fast"))
+              (string.contains (& txt) "case_b_chk"))
+            "2*y+2 under dominating x >= 0 without y >= 0 must not elide bounds_check"))])
+    (match (& case-b-pos-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "case B positive control verifies")
+          (test.assert-true
+            (and
+              (string.contains (& txt) "__bce_fast")
+              (string.contains (& txt) "4611686018427387903"))
+            "2*y+2 with dominating y >= 0 and y < n versions with I64_MAX/2 fence"))])))
+
+(test
+  c319-const-mask-shift-bce
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [mask-shift-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_mask_shift(a=%0:(__tl_dyn-array i64), b=%1:(__tl_dyn-array i64), n=%2:i64, seed=%3:u32) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = gep %1, 1 : i64
+           %9 = load %8 : i64
+           %10 = gep %1, 0 : i64
+           %11 = load %10 : u64
+           %12 = lt 0, %2 : i64
+           branch %12, pre, exit
+         pre:
+           jump loop
+         loop:
+           %13 = phi [0, pre], [%24, loop] : i64
+           %14 = phi [0, pre], [%23, loop] : i64
+           %15 = phi [%3, pre], [%25, loop] : u32
+           %16 = cast %15 : u32 to i64
+           %17 = bit_and %16, 32767 : i64
+           bounds_check %17, %5 message \"mask_chk\"
+           %18 = gep %7, %17 : i64
+           %19 = load %18 : i64
+           %20 = shr %15, 20 : u32
+           %21 = cast %20 : u32 to i64
+           bounds_check %21, %9 message \"shift_chk\"
+           %22 = gep %11, %21 : i64
+           %26 = load %22 : i64
+           %23 = add %14, %19 : i64
+           %24 = add %13, 1 : i64
+           %25 = add %15, 17 : u32
+           %27 = lt %24, %2 : i64
+           branch %27, loop, exit
+         exit:
+           %28 = phi [0, entry], [%23, loop] : i64
+           return %28
+         }")]
+    ;; Bare cast u16 -> i64 has no BitAnd/Shr and must NOT synthesize a 65535 guard.
+    [bare-u16-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_bare_u16(a=%0:(__tl_dyn-array i64), n=%1:i64, seed=%2:u16) -> i64 vars 24 {
+         entry:
+           %3 = gep %0, 1 : i64
+           %4 = load %3 : i64
+           %5 = gep %0, 0 : i64
+           %6 = load %5 : u64
+           %7 = lt 0, %1 : i64
+           branch %7, pre, exit
+         pre:
+           jump loop
+         loop:
+           %8 = phi [0, pre], [%15, loop] : i64
+           %9 = phi [0, pre], [%14, loop] : i64
+           %10 = phi [%2, pre], [%16, loop] : u16
+           %11 = cast %10 : u16 to i64
+           bounds_check %11, %4 message \"u16_chk\"
+           %12 = gep %6, %11 : i64
+           %13 = load %12 : i64
+           %14 = add %9, %13 : i64
+           %15 = add %8, 1 : i64
+           %16 = add %10, 1 : u16
+           %17 = lt %15, %1 : i64
+           branch %17, loop, exit
+         exit:
+           %18 = phi [0, entry], [%14, loop] : i64
+           return %18
+         }")]
+    (match (& mask-shift-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "const mask/shift BCE verifies")
+          (test.assert-true
+            (string.contains (& txt) "__bce_fast")
+            "const BitAnd and unsigned Shr loop versions cleanly")
+          (test.assert-true
+            (string.contains (& txt) "lt 32767,")
+            "BitAnd(x, 32767) emits unsigned upper-bound guard 32767 <u len")
+          (test.assert-true
+            (string.contains (& txt) "lt 4095,")
+            "unsigned Shr(u32, 20) emits unsigned upper-bound guard 4095 <u len"))])
+    (match (& bare-u16-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (not (string.contains (& txt) "65535"))
+            "bare u16 widen without BitAnd/Shr must not synthesize 65535 guard"))])))
+
+(test
+  c319-parallel-slice-min-len-coalesce
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [prog : ir.CompilerIrProgram
+      (irt.program
+        "function @c319_minlen(a=%0:(__tl_dyn-array i64), b=%1:(__tl_dyn-array i64), nxt=%2:(__tl_dyn-array i64), start=%3:i64) -> i64 vars 32 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = gep %1, 1 : i64
+           %9 = load %8 : i64
+           %10 = gep %1, 0 : i64
+           %11 = load %10 : u64
+           %12 = gep %2, 1 : i64
+           %13 = load %12 : i64
+           %14 = gep %2, 0 : i64
+           %15 = load %14 : u64
+           %16 = ge %3, 0 : i64
+           branch %16, pre, exit
+         pre:
+           jump outer
+         outer:
+           %17 = phi [%3, pre], [%26, outer_latch] : i64
+           %18 = phi [0, pre], [%24, outer_latch] : i64
+           bounds_check %17, %5 message \"first_chk\"
+           %19 = gep %7, %17 : i64
+           %20 = load %19 : i64
+           bounds_check %17, %9 message \"second_chk\"
+           %21 = gep %11, %17 : i64
+           %22 = load %21 : i64
+           jump inner
+         inner:
+           %23 = phi [0, outer], [%25, inner] : i64
+           %24 = phi [%18, outer], [%27, inner] : i64
+           %27 = add %24, %20 : i64
+           %25 = add %23, 1 : i64
+           %28 = lt %25, 4 : i64
+           branch %28, inner, outer_latch
+         outer_latch:
+           bounds_check %17, %13 message \"nxt_chk\"
+           %29 = gep %15, %17 : i64
+           %26 = load %29 : i64
+           %30 = ge %26, 0 : i64
+           branch %30, outer, exit
+         exit:
+           %31 = phi [0, entry], [%24, outer_latch] : i64
+           return %31
+         }")]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bg-function bases (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "parallel-slice min-len coalescing verifies")
+          (test.assert-true
+            (and
+              (string.contains (& txt) "__bg_ok")
+              (string.contains (& txt) "__bg_slow")
+              (string.contains (& txt) "select "))
+            "non-innermost parallel-slice checks coalesce into hoisted min-len + __bg_slow")
+          (test.assert-true
+            (and
+              (string.contains (& txt) "first_chk")
+              (string.contains (& txt) "second_chk"))
+            "__bg_slow preserves both original bounds_checks and messages"))])))
+
+(test
+  c319-opt-range-sift-up-decreasing-phi
+  (let
+    [txt : String
+      (opt-cvp-range-test-render
+        "function @c319_sift_up(arr=%0:(__tl_dyn-array i64), seed=%1:i64) -> i64 vars 24 {
+         entry:
+           %2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = gep %0, 0 : i64
+           %5 = load %4 : u64
+           bounds_check %1, %3 message \"seed_chk\"
+           %6 = gt %1, 0 : i64
+           branch %6, land, exit
+         land:
+           jump loop
+         loop:
+           %7 = phi [%1, land], [%9, step] : i64
+           %8 = sub %7, 1 : i64
+           %9 = div %8, 2 : i64
+           bounds_check %9, %3 message \"parent_chk\"
+           %10 = gep %5, %9 : i64
+           %11 = load %10 : i64
+           %12 = gt %11, 0 : i64
+           branch %12, step, exit
+         step:
+           %13 = gt %9, 0 : i64
+           branch %13, loop, exit
+         exit:
+           %14 = phi [0, entry], [%11, loop], [%11, step] : i64
+           return %14
+         }")]
+    (test.assert-true
+      (not (string.contains (& txt) "parent_chk"))
+      "opt-range proves decreasing sift-up parent (child - 1) / 2 <u len")))
+
 ;; A call writing a fresh `tl_alloc` heap object is no frame store (aliases
 ;; may read its headers): the frame-call reading refuses it.
 (define (c290-frame-call-summary [heap? : bool]) : opt.OptLicmStoreSummary
@@ -106304,6 +106915,371 @@ i0.cont:
     (test.assert-true
       (not (opt-og-writes? (& obj-esc) fn-b g1))
       "escaping g2 must not mark unescaped g1 writable in fn-b")))
+
+(define (opt-test-sv-bind-builtins [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [vw (ir.compiler-ir-block-list-view (& blocks))]
+    [out (__tl_make-array ir.CompilerIrBlock (array-length vw))]
+    (for [bi (iterator.range 0 (array-length vw))]
+      (match (& (array-ref vw bi))
+        [(Block lbl is)
+          (let
+            [b (ir.compiler-ir-instr-builder-with-capacity is.len)]
+            (for [ii (iterator.range 0 is.len)]
+              (let
+                [ins : ir.CompilerIrInstr (ir.compiler-ir-instr-seq-ref is ii)]
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut b)
+                  (match ins
+                    [(ir.CompilerIrInstr.Call dst name args ty)
+                      (let
+                        [txt : String (ir.compiler-ir-symbol-text name)]
+                        (cond
+                          [(string.eq (& txt) "tl_str_view")
+                            (ir.CompilerIrInstr.Call
+                              dst
+                              cbi.compiler-builtin-id-tl-str-view
+                              args
+                              ty)]
+                          [(string.eq (& txt) "tl_oob_abort")
+                            (ir.CompilerIrInstr.Call
+                              dst
+                              cbi.compiler-builtin-id-tl-oob-abort
+                              args
+                              ty)]
+                          [else (ir.CompilerIrInstr.Call dst name args ty)]))]
+                    [_ (ir.compiler-ir-instr-seq-ref is ii)]))))
+            (set!
+              (array-ref out bi)
+              (ir.CompilerIrBlock.Block
+                lbl
+                (ir.compiler-ir-instr-builder-to-seq b))))]))
+    (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq out (array-length vw)))))
+
+(define (opt-test-sv-count-calls [func : (& ir.CompilerIrFunction)] [sym : i64]) : i64
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (let
+        [vw (ir.compiler-ir-block-list-view blocks)]
+        [n : i64 0]
+        (for [bi (iterator.range 0 (array-length vw))]
+          (match (& (array-ref vw bi))
+            [(Block _ is)
+              (for [ii (iterator.range 0 is.len)]
+                (match (ir.compiler-ir-instr-seq-borrow is ii)
+                  [(Call _ c _ _) (when (= c sym) (+= n 1))]
+                  [_ unit]))]))
+        n)]))
+
+(define (opt-test-sv-has-select-zero? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (let
+        [vw (ir.compiler-ir-block-list-view blocks)]
+        (for [bi (iterator.range 0 (array-length vw))]
+          (match (& (array-ref vw bi))
+            [(Block _ is)
+              (for [ii (iterator.range 0 is.len)]
+                (match (ir.compiler-ir-instr-seq-borrow is ii)
+                  [(Select payload)
+                    (when
+                      (and
+                        (= payload.lanes 0)
+                        (match (& payload.on-false)
+                          [(I64 0) true]
+                          [_ false]))
+                      (return true))]
+                  [_ unit]))]))
+        false)]))
+
+(define (opt-test-sv-entry-allocs [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (let
+        [vw (ir.compiler-ir-block-list-view blocks)]
+        [n : i64 0]
+        (when
+          (> (array-length vw) 0)
+          (match (& (array-ref vw 0))
+            [(Block _ is)
+              (for [ii (iterator.range 0 is.len)]
+                (match (ir.compiler-ir-instr-seq-borrow is ii)
+                  [(Alloc _ _) (+= n 1)]
+                  [_ unit]))]))
+        n)]))
+
+(define (opt-test-sv-run
+  [clean : (& opt_i64_i64_map.Map)]
+  [mem : (& opt_i64_i64_map.Map)]
+  [name : String]
+  [params-text : String]
+  [ret-ty : ast.AstType]
+  [frame : i64]
+  [blocks-text : String]
+  [verify? : bool]) : ir.CompilerIrFunction
+  (let
+    [in-fn : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        (ir.compiler-ir-symbol name)
+        (irt.params params-text)
+        ret-ty
+        frame
+        (opt-test-sv-bind-builtins (irt.blocks blocks-text))
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false)]
+    [out-fn : ir.CompilerIrFunction
+      (opt.opt-str-view-scalarize-function clean mem in-fn)]
+    (when
+      verify?
+      (match (opt.opt-verify-function (& out-fn))
+        [(Ok) unit]
+        [(Err msg)
+          (test.assert-true
+            false
+            (str_cat.str-cat "str-view verify failed: " (& msg)))]))
+    out-fn))
+
+(define (opt-test-sv-mut-acc! [acc : (&mut i64)] [view : (& v str)]) : i64
+  (let
+    [n : i64 (string-length view)]
+    (set! (deref acc) (+ (deref acc) n))
+    (if (> n 0)
+      (cast (string-ref view 0) : i64)
+      0)))
+
+(test
+  str-view-scalarize-non-escaping-and-len-zero-null-ptr
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [s-mut : i64 (ir.compiler-ir-symbol "sv_mut_read")]
+    [s-cap : i64 (ir.compiler-ir-symbol "sv_cap_store")]
+    [bldr (ir.compiler-ir-function-builder-with-capacity 2)]
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-mut
+        (irt.params "buf=%0:(&mut a i64), v=%1:(& b str)")
+        (ast.AstType.I64)
+        6
+        (irt.blocks
+          "entry:\nstore @sv_mut_glob, 1 : i64\nstore_ptr %0, 1 : i64\n%2 = gep %1, 8 : u8\n%3 = load %2 : i64\nreturn %3")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-cap
+        (irt.params "out=%0:(&mut a u64), v=%1:(& b str)")
+        (ast.AstType.I64)
+        4
+        (irt.blocks "entry:\nstore_ptr %0, %1 : u64\nreturn 0")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (let
+      [fns (ir.compiler-ir-function-builder-to-seq bldr)]
+      [cm
+        (opt-call-memory-build
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& fns)
+          8)]
+      [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 8)]
+      [sv : i64 cbi.compiler-builtin-id-tl-str-view]
+      (test.assert-true
+        (opt.opt-direct-call-clean-has-bit?
+          (& clean)
+          s-mut
+          (opt.opt-direct-call-param-deref-only-bit 1))
+        "mutating callee read-only view param must earn deref-only bit")
+      (test.assert-true
+        (not
+          (opt.opt-direct-call-clean-has-bit?
+            (& clean)
+            s-mut
+            (opt.opt-direct-call-param-deref-only-bit 0)))
+        "mutating callee written param must not earn deref-only bit")
+      (test.assert-true
+        (not
+          (opt.opt-direct-call-clean-has-bit?
+            (& clean)
+            s-cap
+            (opt.opt-direct-call-param-deref-only-bit 1)))
+        "capturing callee view param must not earn deref-only bit")
+      (let
+        [out-ok
+          (opt-test-sv-run
+            (& clean)
+            (& cm)
+            "sv_ok"
+            "buf=%0:(&mut a i64), txt=%1:(& t str), st=%2:i64, ln=%3:i64"
+            (ast.AstType.I64)
+            10
+            "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = call sv_mut_read(%0, %4) : i64\n%6 = call tl_str_view(%4, 0, 0) : (Ptr u8)\n%7 = gep %6, 8 : u8\n%8 = load %7 : i64\n%9 = add %5, %8 : i64\nreturn %9"
+            true)]
+        [out-loop
+          (opt-test-sv-run
+            (& clean)
+            (& cm)
+            "sv_loop_dead"
+            "buf=%0:(&mut a i64), txt=%1:(& t str), n=%2:i64"
+            (ast.AstType.I64)
+            10
+            "entry:\njump hdr\nhdr:\n%3 = phi [0, entry], [%7, hdr] : i64\n%4 = call tl_str_view(%1, %3, 1) : (Ptr u8)\n%5 = call sv_mut_read(%0, %4) : i64\n%7 = add %3, 1 : i64\n%8 = lt %7, %2 : bool\nbranch %8, hdr, done\ndone:\nreturn %5"
+            true)]
+        (test.assert-true
+          (= (opt-test-sv-count-calls (& out-ok) sv) 0)
+          "non-escaping and chained tl_str_view calls must both scalarize")
+        (test.assert-true
+          (= (opt-test-sv-entry-allocs (& out-ok)) 4)
+          "two scalarized views must reserve 4 entry-block Alloc slots")
+        (test.assert-true
+          (opt-test-sv-has-select-zero? (& out-ok))
+          "scalarized view must preserve len == 0 null-ptr Select")
+        (test.assert-true
+          (= (opt-test-sv-count-calls (& out-loop) sv) 0)
+          "non-loop-carried view dead before backedge must scalarize")
+        (test.assert-true
+          (= (opt-test-sv-entry-allocs (& out-loop)) 2)
+          "loop view must hoist its 2 Alloc slots to entry block")))))
+
+(test
+  str-view-scalarize-refuses-escaping-views
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [s-cap : i64 (ir.compiler-ir-symbol "sv_esc_cap")]
+    [bldr (ir.compiler-ir-function-builder-with-capacity 1)]
+    (ir.compiler-ir-function-builder-push!
+      (&mut bldr)
+      (ir.CompilerIrFunction.Function
+        s-cap
+        (irt.params "out=%0:(&mut a u64), v=%1:(& b str)")
+        (ast.AstType.I64)
+        4
+        (irt.blocks "entry:\nstore_ptr %0, %1 : u64\nreturn 0")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (let
+      [fns (ir.compiler-ir-function-builder-to-seq bldr)]
+      [cm
+        (opt-call-memory-build
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& fns)
+          8)]
+      [clean (opt.opt-direct-call-clean-map (& fns) (& cm) 8)]
+      [sv : i64 cbi.compiler-builtin-id-tl-str-view]
+      [cases
+        (__tl_make-array
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\nreturn %4"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\nstore_ptr %0, %4 : u64\nreturn 0"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\nstore @g_view, %4 : u64\nreturn 0"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = cast %4 : (Ptr u8) to u64\nreturn %5"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = cast %4 : (Ptr u8) to (Ptr i64)\n%6 = load %5 : i64\nreturn %6"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = call sv_esc_cap(%0, %4) : i64\nreturn %5"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = call sv_unknown_ext(%4) : i64\nreturn %5"
+          "entry:\n%4 = call tl_str_view(%1, %2, %3) : (Ptr u8)\n%5 = call tl_str_view(%1, %4, %3) : (Ptr u8)\nreturn %5")]
+      [ptr-u8-p (irt.params "r=%0:(Ptr u8)")]
+      [ptr-u8-ty : ast.AstType
+        (match (ir.compiler-ir-param-seq-borrow (& ptr-u8-p) 0)
+          [(Param _ ty _) ty])]
+      (for [ci (iterator.range 0 (array-length cases))]
+        (let
+          [out
+            (opt-test-sv-run
+              (& clean)
+              (& cm)
+              "sv_esc"
+              "out=%0:(&mut a u64), txt=%1:(& t str), st=%2:i64, ln=%3:i64"
+              (if (or (= ci 0) (= ci 7))
+                ptr-u8-ty
+                (ast.AstType.I64))
+              10
+              (string.copy (& (array-ref cases ci)))
+              true)]
+          (test.assert-true
+            (>= (opt-test-sv-count-calls (& out) sv) 1)
+            "escaping tl_str_view must be refused"))))))
+
+(test
+  str-view-scalarize-refuses-loop-carried-views
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [clean (opt_i64_i64_map.with-capacity 4)]
+    [cm (opt_i64_i64_map.with-capacity 4)]
+    [sv : i64 cbi.compiler-builtin-id-tl-str-view]
+    [cases
+      (__tl_make-array
+        "entry:\njump hdr\nhdr:\n%4 = phi [%0, entry], [%6, hdr] : (Ptr u8)\n%5 = load %4 : i64\n%6 = call tl_str_view(%0, %1, %2) : (Ptr u8)\nbranch %3, hdr, done\ndone:\nreturn %5"
+        "entry:\n%4 = mov %0 : (Ptr u8)\njump hdr\nhdr:\n%5 = load %4 : i64\n%6 = call tl_str_view(%0, %1, %2) : (Ptr u8)\n%4 = mov %6 : (Ptr u8)\nbranch %3, hdr, done\ndone:\nreturn %5"
+        "entry:\n%4 = call tl_str_view(%0, %1, %2) : (Ptr u8)\njump hdr\nhdr:\n%5 = load %6 : i64\n%6 = call tl_str_view(%0, %1, %2) : (Ptr u8)\nbranch %3, hdr, done\ndone:\nreturn %5"
+        "entry:\njump hdr\nhdr:\n%4 = call tl_str_view(%0, %1, %2) : (Ptr u8)\nbranch %3, save, use\nsave:\n%5 = mov %4 : (Ptr u8)\njump use\nuse:\n%6 = load %5 : i64\nbranch %3, hdr, done\ndone:\nreturn %6")]
+    (for [ci (iterator.range 0 (array-length cases))]
+      (let
+        [out
+          (opt-test-sv-run
+            (& clean)
+            (& cm)
+            "sv_loop_carried"
+            "txt=%0:(& t str), st=%1:i64, ln=%2:i64, c=%3:bool"
+            (ast.AstType.I64)
+            10
+            (string.copy (& (array-ref cases ci)))
+            (= ci 0))]
+        (test.assert-true
+          (>= (opt-test-sv-count-calls (& out) sv) 1)
+          "loop-carried tl_str_view must be refused")))))
+
+(test
+  str-view-scalarize-runtime-and-oob-trap-preserved
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [clean (opt_i64_i64_map.with-capacity 4)]
+    [cm (opt_i64_i64_map.with-capacity 4)]
+    [sv : i64 cbi.compiler-builtin-id-tl-str-view]
+    [oob : i64 cbi.compiler-builtin-id-tl-oob-abort]
+    [out-oob
+      (opt-test-sv-run
+        (& clean)
+        (& cm)
+        "sv_oob_keep"
+        "txt=%0:(& t str), st=%1:i64, ln=%2:i64"
+        (ast.AstType.I64)
+        10
+        "entry:\n%3 = lt %1, 0 : bool\nbranch %3, trap, ok\ntrap:\n%4 = call tl_oob_abort() : never\nok:\n%5 = call tl_str_view(%0, %1, %2) : (Ptr u8)\n%6 = gep %5, 8 : u8\n%7 = load %6 : i64\nreturn %7"
+        true)]
+    (test.assert-true
+      (= (opt-test-sv-count-calls (& out-oob) sv) 0)
+      "non-escaping tl_str_view after bounds check must scalarize")
+    (test.assert-true
+      (= (opt-test-sv-count-calls (& out-oob) oob) 1)
+      "substring-bounds-check tl_oob_abort trap must stay untouched"))
+  (let
+    [src : String "abcdef"]
+    [zero : i64 0]
+    [empty-lit : (& src str) (string.substring-view (& src) 2 0)]
+    [empty-dyn : (& src str) (string.substring-view (& src) 3 zero)]
+    [acc : i64 0]
+    [bytes : i64 0]
+    (test.assert-true (= (string-length empty-lit) 0) "empty view len is 0")
+    (test.assert-true
+      (=
+        (unsafe
+          (ptr->int (string-data empty-lit)))
+        (cast 0 : u64))
+      "empty literal view must have null data pointer")
+    (test.assert-true (= (string-length empty-dyn) 0) "dyn empty view len is 0")
+    (test.assert-true
+      (=
+        (unsafe
+          (ptr->int (string-data empty-dyn)))
+        (cast 0 : u64))
+      "empty dynamic view must have null data pointer")
+    (for [i (iterator.range 0 4)]
+      (let
+        [v : (& src str) (string.substring-view (& src) i 2)]
+        (+= bytes (opt-test-sv-mut-acc! (&mut acc) v))))
+    (test.assert-true (= acc 8) "loop non-escaping views sum lengths to 8")
+    (test.assert-true
+      (= bytes (+ (+ 97 98) (+ 99 100)))
+      "loop non-escaping views read exact bytes a+b+c+d")))
 
 (define (opt-assert-use-counts-match
   [frame : i64]

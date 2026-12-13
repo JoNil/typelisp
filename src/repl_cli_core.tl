@@ -864,7 +864,7 @@
                   [(Program decls)
                     (match (tc.macro-call-decl
                       (repl-session-module-context ctx (& paths))
-                      (ast.ast-node-get head)
+                      (& (ast.ast-node-get head))
                       (deref decls)
                       call)
                       [(Ok (Some _ _ _ _ ret _))

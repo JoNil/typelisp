@@ -896,29 +896,6 @@
   [ty : compiler_ast_types.AstType]) : i64
   (compiler-backend-abi-memory-size-ref type-segment-bases (& ty)))
 
-;; One in-place walk over every function's blocks; each instruction sequence
-;; leaf stays direct, avoiding a callback or tagged dispatch per instruction.
-(define (compiler-backend-collect-functions!
-  [collections : (&mut be_state.CompilerBackendProgramCollections)]
-  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]) : unit
-  (for [f
-    (iterator.range
-      0
-      (compiler_ir_types.compiler-ir-function-seq-count functions))]
-    (match (compiler_ir_types.compiler-ir-function-seq-borrow functions f)
-      [(Function _ _ _ _ blocks _ _)
-        (match blocks
-          [(Array seq)
-            (for [b
-              (iterator.range
-                0
-                (compiler_ir_types.compiler-ir-block-seq-count seq))]
-              (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-                [(Block _ instrs)
-                  (compiler-backend-collect-instr-seq-collections!
-                    collections
-                    instrs)]))])])))
-
 (define (compiler-backend-param-seq-has-private-memory-from?
   [type-segment-bases : i64]
   [params : compiler_ir_types.CompilerIrParamSeq]) : bool
@@ -2134,7 +2111,7 @@
   [plan : be_state.CompilerBackendRuntimePlan]
   [index : be_state.CompilerBackendProgramIndex]
   [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
-  [referenced : (& backend_i64_i64_map.Map)]
+  [collections : (& be_state.CompilerBackendProgramCollections)]
   [emit-entry : bool]) : be_state.ResultCompilerBackendSymbolValidation
   (for [position (iterator.range 0 externs.len)]
     (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs position)
@@ -2145,7 +2122,7 @@
               (and
                 (compiler-backend-extern-symbol-referenced?
                   runtime-index
-                  referenced
+                  (& collections.references.seen)
                   id
                   source
                   link)
@@ -2161,7 +2138,9 @@
           [_ unit])]))
   (let
     [spmd-abi-error : String
-      (compiler_ir_types.compiler-ir-spmd-private-abi-program-error functions)]
+      (if (or collections.has-spmd-private collections.has-spmd-call)
+        (compiler_ir_types.compiler-ir-spmd-private-abi-program-error functions)
+        "")]
     (cond
       [(> (string.string-length spmd-abi-error) 0)
         (Err
@@ -2171,8 +2150,8 @@
       [(and
           emit-entry
           (not
-            (compiler-backend-function-seq-defines-from?
-              (& functions)
+            (backend_i64_i64_map.contains?
+              (& runtime-index.defines)
               cbi.compiler-builtin-id-fix-main)))
         (Err
           (box
@@ -2270,34 +2249,21 @@
       [(Phi _ _ _) true]
       [_ false])))
 
-(define (compiler-backend-phi-target-labels-add
-  [out : be_state.BackendSymbolSeq]
-  [label : i64]) : be_state.BackendSymbolSeq
-  (let
-    [acc : be_state.BackendSymbolSeq out]
-    (be_state.compiler-backend-symbol-push! (&mut acc) label)
-    acc))
-
 (define (compiler-backend-phi-target-labels
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [out : be_state.BackendSymbolSeq]) : be_state.BackendSymbolSeq
-  (match blocks
-    [(Array seq) (compiler-backend-phi-target-labels-seq seq 0 out)]))
-
-(define (compiler-backend-phi-target-labels-seq
-  [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]
-  [index : i64]
-  [out : be_state.BackendSymbolSeq]) : be_state.BackendSymbolSeq
-  (if (>= index (compiler_ir_types.compiler-ir-block-seq-count blocks))
-    out
-    (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
-      [(Block label instrs)
-        (compiler-backend-phi-target-labels-seq
-          blocks
-          (+ index 1)
-          (if (compiler-backend-instr-seq-starts-with-phi? instrs)
-            (compiler-backend-phi-target-labels-add out label)
-            out))])))
+  (let
+    [acc : be_state.BackendSymbolSeq out]
+    (match blocks
+      [(Array seq)
+        (for [index
+          (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq index)
+            [(Block label instrs)
+              (when
+                (compiler-backend-instr-seq-starts-with-phi? instrs)
+                (be_state.compiler-backend-symbol-push! (&mut acc) label))]))])
+    acc))
 
 (define (compiler-backend-phi-target-labels-for-blocks
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : be_state.BackendSymbolSeq
@@ -2961,6 +2927,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [switch-functions : (& (__tl_dyn-array i64))]
   [program-index : be_state.CompilerBackendProgramIndex]
   [absolute : bool]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
@@ -2978,86 +2945,91 @@
           (if absolute
             "    .section .rodata\n"
             "    .text\n")))]
-    [n : i64 (compiler_ir_types.compiler-ir-function-seq-count (& functions))]
-    (for [index (iterator.range 0 n)]
-      (match (owned_view.compiler-owned-element-view functions.slots index)
-        [(Function name _ _ _ blocks _ cold?)
-          (let
-            [function-state : be_state.CompilerBackendFunctionState
-              (be_state.compiler-backend-state-function-state
-                program-index.backend-state)]
-            (compiler-backend-function-state-install-phi-targets!
-              function-state
-              (compiler-backend-phi-target-labels
-                (& blocks)
-                (be_state.compiler-backend-empty-label-seq)))
-            (match (& blocks)
-              [(Array seq)
-                (let
-                  [scope
-                    (compiler-backend-function-label-scope program-index name)]
-                  [targets
-                    (be_state.compiler-backend-function-state-phi-targets
-                      function-state)]
-                  [compact? : bool
-                    (compiler-backend-compact-switch-blocks?
-                      type-segment-bases
-                      program-index
-                      name
-                      (& seq)
-                      cold?)]
-                  [want-rodata? : bool (or absolute compact?)]
-                  (if (and (not sectioned?) (= want-rodata? current-rodata?))
-                    (set!
-                      out
-                      (compiler-backend-emit-switch-tables-seq-into
-                        (& scope)
-                        (& targets)
-                        absolute
-                        compact?
-                        (& seq)
-                        out))
-                    (let
-                      [tables
+    [n : i64 (array-length switch-functions)]
+    (for [si (iterator.range 0 n)]
+      (let
+        [index : i64 (array-ref switch-functions si)]
+        (match (compiler_ir_types.compiler-ir-function-seq-borrow
+          functions
+          index)
+          [(Function name _ _ _ blocks _ cold?)
+            (let
+              [function-state : be_state.CompilerBackendFunctionState
+                (be_state.compiler-backend-state-function-state
+                  program-index.backend-state)]
+              (compiler-backend-function-state-install-phi-targets!
+                function-state
+                (compiler-backend-phi-target-labels
+                  blocks
+                  (be_state.compiler-backend-empty-label-seq)))
+              (match blocks
+                [(Array seq)
+                  (let
+                    [scope
+                      (compiler-backend-function-label-scope program-index name)]
+                    [targets
+                      (be_state.compiler-backend-function-state-phi-targets
+                        function-state)]
+                    [compact? : bool
+                      (compiler-backend-compact-switch-blocks?
+                        type-segment-bases
+                        program-index
+                        name
+                        seq
+                        cold?)]
+                    [want-rodata? : bool (or absolute compact?)]
+                    (if (and (not sectioned?) (= want-rodata? current-rodata?))
+                      (set!
+                        out
                         (compiler-backend-emit-switch-tables-seq-into
                           (& scope)
                           (& targets)
                           absolute
                           compact?
-                          (& seq)
-                          (text_buf.empty))]
-                      (unless
-                        (text_buf.empty? (& tables))
-                        (let
-                          [section : String
-                            (if sectioned?
-                              (let
-                                [symbol
-                                  (be_operand.compiler-backend-function-symbol-index
-                                    program-index
-                                    name)]
-                                (if (and
-                                  want-rodata?
-                                  (be_state.compiler-backend-target-elf? target))
-                                  (be_operand.compiler-backend-elf-symbol-section
-                                    ".rodata"
-                                    (& symbol)
-                                    "\"a\",@progbits")
-                                  ;; COFF case-minus-base / table expressions stay
-                                  ;; inside the same COMDAT as the function body.
-                                  (be_operand.compiler-backend-function-section
-                                    target
-                                    (& symbol))))
-                              (begin
-                                (set! current-rodata? want-rodata?)
-                                (if want-rodata?
-                                  "    .section .rodata\n"
-                                  "    .text\n")))]
-                          (set!
-                            out
-                            (text_buf.append
-                              (text_buf.append out section)
-                              (text_buf.render tables))))))))]))]))
+                          seq
+                          out))
+                      (let
+                        [tables
+                          (compiler-backend-emit-switch-tables-seq-into
+                            (& scope)
+                            (& targets)
+                            absolute
+                            compact?
+                            seq
+                            (text_buf.empty))]
+                        (unless
+                          (text_buf.empty? (& tables))
+                          (let
+                            [section : String
+                              (if sectioned?
+                                (let
+                                  [symbol
+                                    (be_operand.compiler-backend-function-symbol-index
+                                      program-index
+                                      name)]
+                                  (if (and
+                                    want-rodata?
+                                    (be_state.compiler-backend-target-elf?
+                                      target))
+                                    (be_operand.compiler-backend-elf-symbol-section
+                                      ".rodata"
+                                      (& symbol)
+                                      "\"a\",@progbits")
+                                    ;; COFF case-minus-base / table expressions stay
+                                    ;; inside the same COMDAT as the function body.
+                                    (be_operand.compiler-backend-function-section
+                                      target
+                                      (& symbol))))
+                                (begin
+                                  (set! current-rodata? want-rodata?)
+                                  (if want-rodata?
+                                    "    .section .rodata\n"
+                                    "    .text\n")))]
+                            (set!
+                              out
+                              (text_buf.append
+                                (text_buf.append out section)
+                                (text_buf.render tables))))))))]))])))
     out))
 
 (define (compiler-backend-clear-function-owned-state!
@@ -3308,12 +3280,48 @@
       collections
       (& (array-ref inputs.slots (+ inputs.start i)).value))))
 
-(define (compiler-backend-collect-instr-collections!
+;; Single fused per-instruction pre-emission classifier.
+;; In one 80-byte-stride walk over the IR, every instruction contributes to:
+;;   1. `collections`: literals, symbol references, SIMD/float flags, non-frozen
+;;      globals, and `has-spmd-call`
+;;   2. `calls`: direct call targets for the runtime index
+;;   3. `has-returning-call` + `copy-counts` / `pending-copy-buckets`: eligible
+;;      `CopyBytes` size multiplicity in functions with a returning call
+;;   4. `has-switch`: functions containing `Switch` or `TotalEnumSwitch`
+(define (compiler-backend-preemit-scan-instr!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
-  [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
+  [calls : (&mut backend_i64_i64_map.Map)]
+  [instr : (& compiler_ir_types.CompilerIrInstr)]
+  [has-returning-call : (&mut bool)]
+  [has-switch : (&mut bool)]
+  [collect-copy-counts? : bool]
+  [copy-counts : (&mut (__tl_dyn-array i64))]
+  [pending-copy-buckets : (&mut (__tl_dyn-array i64))]
+  [pending-copy-len : (&mut i64)]) : unit
   (match instr
+    [(CopyBytes lhs rhs size)
+      (compiler-backend-collect-2-values! collections lhs rhs)
+      (when
+        (and
+          collect-copy-counts?
+          (>= size be_state.compiler-backend-copy-thunk-size-opt-min-bytes)
+          (= (% size 4) 0))
+        (let
+          [bucket : i64 (be_state.compiler-backend-copy-thunk-size-bucket size)]
+          (when
+            (and (>= bucket 0) (< bucket (array-length copy-counts)))
+            (if (deref has-returning-call)
+              (set!
+                (array-ref copy-counts bucket)
+                (+ (array-ref copy-counts bucket) 1))
+              (let
+                [len : i64 (deref pending-copy-len)]
+                (if (< len (array-length pending-copy-buckets))
+                  (set! (array-ref pending-copy-buckets len) bucket)
+                  (__tl_array-push! pending-copy-buckets bucket))
+                (set! (deref pending-copy-len) (+ len 1)))))))]
     [(or (BinOp _ _ lhs rhs _) (Gep _ lhs rhs _) (StorePtr lhs rhs _)
-         (StoreOwned lhs rhs _) (CopyBytes lhs rhs _) (BoundsCheck lhs rhs _)
+         (StoreOwned lhs rhs _) (BoundsCheck lhs rhs _)
          (MaskBinOp _ _ lhs rhs _) (VectorLoad _ lhs rhs _ _)
          (CpuId _ lhs rhs _))
       (compiler-backend-collect-2-values! collections lhs rhs)]
@@ -3329,12 +3337,21 @@
               (be_state.compiler-backend-program-collections-mark-f32-neg!
                 collections)))]
         [_ unit])]
-    [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
+    [(Call _ call-name args _)
+      (backend_i64_i64_map.insert-ref! calls call-name 1)
+      (set! (deref has-returning-call) true)
+      (compiler-backend-collect-call-args-collections! collections args)]
+    [(TailCall call-name args _)
+      (backend_i64_i64_map.insert-ref! calls call-name 1)
+      (compiler-backend-collect-call-args-collections! collections args)]
+    [(Syscall _ args)
+      (set! (deref has-returning-call) true)
       (compiler-backend-collect-call-args-collections! collections args)]
     [(TailCallIndirect func args _)
       (compiler-backend-collect-value-collections! collections func)
       (compiler-backend-collect-call-args-collections! collections args)]
     [(CallIndirect payload)
+      (set! (deref has-returning-call) true)
       (compiler-backend-collect-value-collections!
         collections
         (& payload.callee))
@@ -3342,6 +3359,7 @@
         collections
         (& payload.args))]
     [(CallIndirectC payload)
+      (set! (deref has-returning-call) true)
       (compiler-backend-collect-value-collections!
         collections
         (& payload.callee))
@@ -3349,11 +3367,14 @@
         collections
         (& payload.args))]
     [(CallCAbiStoreResult payload)
+      (backend_i64_i64_map.insert-ref! calls payload.name 1)
+      (set! (deref has-returning-call) true)
       (compiler-backend-collect-value-collections! collections (& payload.base))
       (compiler-backend-collect-call-args-collections!
         collections
         (& payload.args))]
     [(CallIndirectCAbiStoreResult payload)
+      (set! (deref has-returning-call) true)
       (compiler-backend-collect-2-values!
         collections
         (& payload.base)
@@ -3362,6 +3383,9 @@
         collections
         (& payload.args))]
     [(SpmdCall payload)
+      (backend_i64_i64_map.insert-ref! calls payload.callee 1)
+      (set! (deref has-returning-call) true)
+      (set! collections.has-spmd-call true)
       (compiler-backend-collect-value-collections!
         collections
         (& payload.active-mask))
@@ -3480,11 +3504,13 @@
       unit]
     [(LaneId _ lanes elem-ty)
       (compiler-backend-collect-lane-id-collections! collections lanes elem-ty)]
+    [(or (Switch index _ _ _) (TotalEnumSwitch index _ _ _ _))
+      (set! (deref has-switch) true)
+      (compiler-backend-collect-value-collections! collections index)]
     [(or (Mov _ index _) (Branch index _ _) (TotalEnumBranch index _ _)
          (Load _ index _) (Bitcast _ index _ _) (Splat _ index _ _)
          (VectorReduce _ _ index _ _) (MaskNot _ index _)
-         (MaskReduce _ _ index _) (Xgetbv _ index) (Word _ index _ _)
-         (Switch index _ _ _) (TotalEnumSwitch index _ _ _ _))
+         (MaskReduce _ _ index _) (Xgetbv _ index) (Word _ index _ _))
       (compiler-backend-collect-value-collections! collections index)]))
 
 ;; By-value adapter for unit tests that inspect one instruction's facts.
@@ -3493,30 +3519,81 @@
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.CompilerBackendProgramCollections
   (let
     [out : be_state.CompilerBackendProgramCollections collections]
-    (compiler-backend-collect-instr-collections! (&mut out) (& instr))
+    [calls : backend_i64_i64_map.Map (backend_i64_i64_map.with-capacity 1)]
+    [has-returning-call : bool false]
+    [has-switch : bool false]
+    [copy-counts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [pending-copy-buckets : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [pending-copy-len : i64 0]
+    (compiler-backend-preemit-scan-instr!
+      (&mut out)
+      (&mut calls)
+      (& instr)
+      (&mut has-returning-call)
+      (&mut has-switch)
+      false
+      (&mut copy-counts)
+      (&mut pending-copy-buckets)
+      (&mut pending-copy-len))
     out))
 
-(define (compiler-backend-collect-instr-seq-collections!
+;; The single pre-emission whole-program IR sweep over `functions -> blocks ->
+;; instrs`. Populates `collections`, `runtime-index.defines`/`calls`,
+;; `copy-counts` (for functions containing a returning call), SPMD presence
+;; flags, and `collections.switch-functions` in one pass.
+(define (compiler-backend-preemit-scan-functions!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
-  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]) : unit
-  (for [index (iterator.range 0 instrs.len)]
-    (compiler-backend-collect-instr-collections!
-      collections
-      (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index))))
-
-(define (compiler-backend-function-seq-defines-from?
+  [runtime-index : (&mut be_state.CompilerBackendRuntimeIndex)]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
-  [name : i64]) : bool
-  (for [index
-    (iterator.range
-      0
-      (compiler_ir_types.compiler-ir-function-seq-count functions))]
-    (match (owned_view.compiler-owned-element-view functions.slots index)
-      [(Function func-name _ _ _ _ _ _)
-        (when
-          (compiler_ir_types.compiler-ir-symbol-eq? func-name name)
-          (return true))]))
-  false)
+  [copy-counts : (&mut (__tl_dyn-array i64))]) : unit
+  (let
+    [collect-copy-counts? : bool (> (array-length copy-counts) 0)]
+    [pending-copy-buckets : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [pending-copy-len : i64 0]
+    (for [f
+      (iterator.range
+        0
+        (compiler_ir_types.compiler-ir-function-seq-count functions))]
+      (match (compiler_ir_types.compiler-ir-function-seq-borrow functions f)
+        [(Function name _ _ _ blocks function-abi _)
+          (backend_i64_i64_map.insert-ref! (&mut runtime-index.defines) name 1)
+          (match function-abi
+            [(SpmdPrivate _) (set! collections.has-spmd-private true)]
+            [_ unit])
+          (let
+            [has-returning-call : bool false]
+            [has-switch : bool false]
+            (set! pending-copy-len 0)
+            (match blocks
+              [(Array seq)
+                (for [b
+                  (iterator.range
+                    0
+                    (compiler_ir_types.compiler-ir-block-seq-count seq))]
+                  (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+                    [(Block _ instrs)
+                      (for [i (iterator.range 0 instrs.len)]
+                        (compiler-backend-preemit-scan-instr!
+                          collections
+                          (&mut runtime-index.calls)
+                          (compiler_ir_types.compiler-ir-instr-seq-borrow
+                            instrs
+                            i)
+                          (&mut has-returning-call)
+                          (&mut has-switch)
+                          collect-copy-counts?
+                          copy-counts
+                          (&mut pending-copy-buckets)
+                          (&mut pending-copy-len)))]))])
+            (when
+              (and has-returning-call (> pending-copy-len 0))
+              (for [k (iterator.range 0 pending-copy-len)]
+                (let
+                  [bucket : i64 (array-ref pending-copy-buckets k)]
+                  (set!
+                    (array-ref copy-counts bucket)
+                    (+ (array-ref copy-counts bucket) 1)))))
+            (when has-switch (__tl_array-push! collections.switch-functions f)))]))))
 
 (define (compiler-backend-runtime-helper-core-id? [name-id : i64]) : bool
   ;; The allocator/arena/TLS substrate is irreducible backend core runtime.

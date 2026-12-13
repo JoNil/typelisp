@@ -695,68 +695,13 @@
           [counts : (__tl_dyn-array i64)
             (__tl_make-array
               i64
-              (+ be_scalar.compiler-backend-copy-thunk-size-bucket-max 1))]
+              (+ be_state.compiler-backend-copy-thunk-size-bucket-max 1))]
           (set! (deref data).copy-thunks fresh)
           (set! (deref data).copy-thunk-bodies bodies)
           (set! (deref data).copy-thunk-xmm-masks xmm-masks)
           (set! (deref data).copy-thunk-size-counts counts)
           unit))
       (set! (deref data).copy-thunk-count 0))))
-
-(define (compiler-backend-copy-thunk-size-counts-scan-blocks!
-  [blocks : (& blocks (Slice compiler_ir_types.CompilerIrBlock))]
-  [counts : (&mut counts (__tl_dyn-array i64))]) : unit
-  (match blocks
-    [(slice) unit]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (let
-            [n : i64 instrs.len]
-            (for [i (iterator.range 0 n)]
-              (match (& (array-ref instrs.slots i))
-                [(CopyBytes _ _ size)
-                  (when
-                    (and
-                      (>=
-                        size
-                        be_scalar.compiler-backend-copy-thunk-size-opt-min-bytes)
-                      (= (% size 4) 0))
-                    (let
-                      [bucket : i64
-                        (be_scalar.compiler-backend-copy-thunk-size-bucket size)]
-                      (when
-                        (and (>= bucket 0) (< bucket (array-length counts)))
-                        (set!
-                          (array-ref counts bucket)
-                          (+ (array-ref counts bucket) 1)))))]
-                [_ unit])))])
-      (compiler-backend-copy-thunk-size-counts-scan-blocks! rest counts)]))
-
-;; Count eligible `CopyBytes` sizes across all functions with a returning call
-;; before function emission starts, so single-use sizes in small binaries stay
-;; inline instead of paying for a thunk definition + call overhead.
-(define (compiler-backend-copy-thunk-size-counts-collect!
-  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
-  [backend-state : be_state.CompilerBackendState]) : unit
-  (let
-    [data : (MutPtr be_state.CompilerBackendStateData)
-      (be_state.compiler-backend-state-ptr backend-state)]
-    [counts : (__tl_dyn-array i64)
-      (unsafe
-        (deref data).copy-thunk-size-counts)]
-    (when
-      (> (array-length counts) 0)
-      (for [i (iterator.range 0 functions.len)]
-        (match (& (array-ref functions.slots i))
-          [(Function _ _ _ _ blocks _ _)
-            (let
-              [view (compiler_ir_types.compiler-ir-block-list-view blocks)]
-              (when
-                (compiler-backend-blocks-have-returning-call? view)
-                (compiler-backend-copy-thunk-size-counts-scan-blocks!
-                  view
-                  (&mut counts))))])))))
 
 (define (compiler-backend-copy-thunk-key
   [bytes : i64]
@@ -1367,7 +1312,7 @@
                           (and
                             (>=
                               size
-                              be_scalar.compiler-backend-copy-thunk-size-opt-min-bytes)
+                              be_state.compiler-backend-copy-thunk-size-opt-min-bytes)
                             (let
                               [probe-key : String
                                 (compiler-backend-copy-thunk-key
@@ -17596,23 +17541,6 @@
         (+= count 1)))
     count))
 
-;; The same census restricted to calls that RETURN here: a function whose only
-;; call-shaped instructions are tail transfers needs no slot region for them.
-;; The tail target inherits our caller's %rsp (the epilogue restores it before
-;; the `jmp`), and whatever stack argument space the tail call itself wants is
-;; sized separately by compiler-backend-outgoing-frame-space.
-(define (compiler-backend-blocks-have-returning-call?
-  [blocks : (& blocks (Slice compiler_ir_types.CompilerIrBlock))]) : bool
-  (match blocks
-    [(slice) false]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (if (compiler_regalloc.compiler-reg-seq-has-returning-call-or-syscall?
-            (& instrs))
-            true
-            (compiler-backend-blocks-have-returning-call? rest))])]))
-
 ;; Sets the AVX2 upper-state duty (compiler-backend-function-bool-vzeroupper-
 ;; calls / -ret) of the function about to be emitted. 256-bit registers are
 ;; written only by SIMD instructions, by the SPMD calling convention (varying
@@ -28632,6 +28560,7 @@ tl_shared_object_init:
             type-segment-bases
             target
             functions
+            (& collections.switch-functions)
             (& externs)
             plan
             runtime-features
@@ -28716,9 +28645,6 @@ tl_shared_object_init:
             compile-profile
             (be_state.compiler-backend-profile-start
               program-index.profile-state))
-          (compiler-backend-copy-thunk-size-counts-collect!
-            (& functions)
-            backend-state)
           (unsafe
             (in-arena
               (arena.from-raw-handle
@@ -29009,129 +28935,121 @@ tl_shared_object_init:
     (cfg
       compile-profile
       (be_state.compiler-backend-profile-start profile-state))
-    (match (be_data.compiler-backend-runtime-plan-with-index-with-backend-state
-      backend-state
-      program)
-      [(Ok planned)
+    ;; Seed builtin/runtime ids before the index build and fused pre-emission
+    ;; sweep so all runtime-plan id predicates are lookup-only in scratch arenas.
+    (cbi.compiler-builtin-refresh!)
+    (match (be_state.compiler-backend-global-shared-view program)
+      [(Program globals functions externs _authority)
+        ;; Build the program index ONCE over the function list and share
+        ;; it with globals and function emission. This also resets the
+        ;; frozen-globals table before the fused pre-emission sweep populates
+        ;; and publishes it.
         (let
-          [plan : be_state.CompilerBackendRuntimePlan planned.plan]
-          [runtime-index : be_state.CompilerBackendRuntimeIndex planned.index]
+          [program-index : be_state.CompilerBackendProgramIndex
+            (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+              backend-state
+              type-segment-bases
+              (be_state.compiler-backend-global-shared-view functions)
+              (be_state.compiler-backend-global-shared-view externs)
+              profile-state)]
           (begin
+            (be_state.compiler-backend-state-set-function-sections!
+              backend-state
+              (compiler_ir_types.compiler-ir-function-seq-count (& functions)))
+            (when
+              (and
+                (not pic-emit?)
+                (be_state.compiler-backend-state-closed-link? backend-state))
+              (set!
+                (deref export-hashes)
+                (in-arena
+                  (be_state.compiler-backend-state-ensure-emission-arena!
+                    backend-state)
+                  (compiler-backend-fold-export-hashes
+                    program-index
+                    (& externs)))))
             (cfg
               compile-profile
-              (be_state.compiler-backend-profile-finish
-                profile-state
-                "runtime_plan"))
+              (be_state.compiler-backend-profile-finish profile-state "index"))
             (cfg
               compile-profile
               (be_state.compiler-backend-profile-start profile-state))
-            (match (be_state.compiler-backend-global-shared-view program)
-              [(Program globals functions externs _authority)
-                ;; Build the program index ONCE over the function list and share
-                ;; it with the globals emission: each build walks every
-                ;; function body for the register-group counts, so a second
-                ;; build would double both that walk and its transient
-                ;; allocation.
-                (let
-                  [program-index : be_state.CompilerBackendProgramIndex
-                    (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
-                      backend-state
-                      type-segment-bases
-                      (be_state.compiler-backend-global-shared-view functions)
-                      (be_state.compiler-backend-global-shared-view externs)
-                      profile-state)]
-                  (begin
-                    (be_state.compiler-backend-state-set-function-sections!
-                      backend-state
-                      (compiler_ir_types.compiler-ir-function-seq-count
-                        (& functions)))
-                    (when
-                      (and
-                        (not pic-emit?)
-                        (be_state.compiler-backend-state-closed-link?
-                          backend-state))
-                      (set!
-                        (deref export-hashes)
-                        (in-arena
-                          (be_state.compiler-backend-state-ensure-emission-arena!
-                            backend-state)
-                          (compiler-backend-fold-export-hashes
+            (let
+              [preemit : be_data.CompilerBackendPreemitPlan
+                (be_data.compiler-backend-preemit-plan-and-collections
+                  backend-state
+                  (& globals)
+                  (& functions)
+                  (& externs))]
+              [plan : be_state.CompilerBackendRuntimePlan preemit.plan]
+              [runtime-index : be_state.CompilerBackendRuntimeIndex
+                preemit.index]
+              [collections : be_state.CompilerBackendProgramCollections
+                preemit.collections]
+              (begin
+                (cfg
+                  compile-profile
+                  (be_state.compiler-backend-profile-finish
+                    profile-state
+                    "runtime_plan"))
+                (cfg
+                  compile-profile
+                  (be_state.compiler-backend-profile-start profile-state))
+                (match (be_data.compiler-backend-emit-globals
+                  type-segment-bases
+                  target
+                  (& globals)
+                  (& externs)
+                  program-index)
+                  [(Ok globals-buf)
+                    (begin
+                      (cfg
+                        compile-profile
+                        (be_state.compiler-backend-profile-finish
+                          profile-state
+                          "globals"))
+                      (cfg
+                        compile-profile
+                        (be_state.compiler-backend-profile-start profile-state))
+                      (let
+                        [_
+                          (try
+                            (be_facts.compiler-backend-validate-program
+                              globals
+                              functions
+                              externs
+                              plan
+                              program-index
+                              (& runtime-index)
+                              (& collections)
+                              emit-entry))]
+                        (be_data.compiler-backend-shared-object-unstreamed
+                          backend-state
+                          (compiler-backend-emit-program-buffer-after-index
+                            type-segment-bases
+                            program
+                            (be_state.compiler-backend-state-emission-target-policy
+                              backend-state)
+                            mode
+                            functions
+                            globals
+                            externs
+                            plan
+                            runtime-index
                             program-index
-                            (& externs)))))
-                    (cfg
-                      compile-profile
-                      (be_state.compiler-backend-profile-finish
-                        profile-state
-                        "index"))
-                    (cfg
-                      compile-profile
-                      (be_state.compiler-backend-profile-start profile-state))
-                    (match (be_data.compiler-backend-emit-globals-and-collections
-                      type-segment-bases
-                      target
-                      (& globals)
-                      functions
-                      (& externs)
-                      program-index)
-                      [(Ok globals-buf collections)
-                        (begin
-                          (cfg
-                            compile-profile
-                            (be_state.compiler-backend-profile-finish
-                              profile-state
-                              "globals"))
-                          (cfg
-                            compile-profile
-                            (be_state.compiler-backend-profile-start
-                              profile-state))
-                          (let
-                            [_
-                              (try
-                                (be_facts.compiler-backend-validate-program
-                                  globals
-                                  functions
-                                  externs
-                                  plan
-                                  program-index
-                                  (& runtime-index)
-                                  (& collections.references.seen)
-                                  emit-entry))]
-                            (be_data.compiler-backend-shared-object-unstreamed
-                              backend-state
-                              (compiler-backend-emit-program-buffer-after-index
-                                type-segment-bases
-                                program
-                                (be_state.compiler-backend-state-emission-target-policy
-                                  backend-state)
-                                mode
-                                functions
-                                globals
-                                externs
-                                plan
-                                runtime-index
-                                program-index
-                                spans
-                                globals-buf
-                                collections
-                                emit-entry
-                                crt-entry))))]
-                      [(Err message)
-                        (begin
-                          (cfg
-                            compile-profile
-                            (be_state.compiler-backend-profile-finish
-                              profile-state
-                              "globals"))
-                          (Err message))])))])))]
-      [(Err message)
-        (begin
-          (cfg
-            compile-profile
-            (be_state.compiler-backend-profile-finish
-              profile-state
-              "runtime_plan"))
-          (Err
-            (box (compiler_diagnostic.compiler-diagnostic-at-start "" message))))])))
+                            spans
+                            globals-buf
+                            collections
+                            emit-entry
+                            crt-entry))))]
+                  [(Err message)
+                    (begin
+                      (cfg
+                        compile-profile
+                        (be_state.compiler-backend-profile-finish
+                          profile-state
+                          "globals"))
+                      (Err message))])))))])))
 
 (define (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
