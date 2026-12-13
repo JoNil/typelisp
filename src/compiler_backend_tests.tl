@@ -34013,6 +34013,13 @@ entry:
      %18 = mov %16 : i64"))
 
 (define (compiler-backend-c22-divmod-store-collision-asm) : be_state.ResultCompilerBackend
+  (compiler-backend-divmod-store-asm
+    (compiler-backend-c22-divmod-store-collision-instrs)
+    (compiler-backend-c22-divmod-store-collision-assignments)))
+
+(define (compiler-backend-divmod-store-asm
+  [instrs : ir.CompilerIrInstrSeq]
+  [assignments : regalloc.CompilerRegAssignmentTable]) : be_state.ResultCompilerBackend
   (let
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
@@ -34034,10 +34041,6 @@ entry:
     [prev-emergency-slot-offset : i64
       (scratch-emergency-slot-offset
         (be_state.compiler-backend-state-function-state backend-state))]
-    [assignments : regalloc.CompilerRegAssignmentTable
-      (compiler-backend-c22-divmod-store-collision-assignments)]
-    [instrs : ir.CompilerIrInstrSeq
-      (compiler-backend-c22-divmod-store-collision-instrs)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -58151,3 +58154,21 @@ entry:
             [(Ok _) true]
             [(Err _) false])
           "Windows normalized narrow-ext asm assembles cleanly")])))
+
+;; %0 and its copy %2 share %r9. The copy dies at the division, %0 does not, so
+;; the stored quotient must not stay in %r9.
+(test
+  backend-divmod-stored-quotient-keeps-a-shared-dividend-home
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-divmod-store-asm
+        (irt.instrs
+          "%2 = mov %0 : i64
+           %3 = safe_div %2, 72 : i64
+           %4 = gep %1, 8 : i64
+           store_ptr %4, %3 : i64
+           %5 = mov %0 : i64")
+        (reg-homes "%0=%r9 %1=%r11 %2=%r9 %3=%rax %5=%r10"))
+      (has "64(%r11)\n")
+      (lacks ", %r9\n"))
+    "the quotient does not overwrite a live value"))

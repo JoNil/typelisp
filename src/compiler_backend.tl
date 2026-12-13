@@ -10507,8 +10507,9 @@
                                   magic
                                   hoist-reg
                                   true
-                                  (be_scalar.compiler-backend-binop-wants-remainder?
-                                    div-op)
+                                  ;; The result stays in SRC for the store, so
+                                  ;; a quotient writes SRC too.
+                                  true
                                   div-dst)]
                               (if (compiler-backend-divmod-direct-gep-store-clobber-safe?
                                 backend-state
