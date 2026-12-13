@@ -7607,8 +7607,7 @@
     [state : load.CompilerLoadSessionState
       (owned_view.compiler-owned-reference-shared-view state)]
     [ids : sym_i64_env.SymI64Env
-      (load.compiler-load-session-state-embedded-module-ids-shared-view
-        (owned_view.compiler-owned-shared-view state))]
+      (load.compiler-load-session-state-embedded-module-ids-shared-view state)]
     (if (array-ref state.intern-state-ready 0)
       (match (ci.intern-compat-state-lookup
         (& (array-ref state.intern-state 0))

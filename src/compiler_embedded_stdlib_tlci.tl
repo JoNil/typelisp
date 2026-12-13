@@ -609,14 +609,14 @@
           (set! (array-ref compiler-embedded-stdlib-tlci-frame-memo slot) found))
         found))))
 
-(define (compiler-embedded-stdlib-tlci-catalog-lookup [name : String]) : CompilerEmbeddedStdlibTlciLookup
+(define (compiler-embedded-stdlib-tlci-catalog-lookup [name : (& str)]) : CompilerEmbeddedStdlibTlciLookup
   (if (not (compiler-embedded-stdlib-tlci-frames-ensure!))
     (Unavailable "embedded stdlib tlci is unavailable in the seed/test build")
     (let
       [index : i64
         (compiler-embedded-stdlib-tlci-frame-find
           (& (array-ref compiler-embedded-stdlib-tlci-frames 0))
-          (& name))]
+          name)]
       (cond
         [(< index 0) Missing]
         [(not (compiler-embedded-stdlib-tlci-session-open! index))
@@ -627,7 +627,7 @@
           (set! compiler-embedded-stdlib-tlci-last-image index)
           (match (loader.tlci-loader-resolve-macro-entry
             (& (array-ref compiler-embedded-stdlib-tlci-session-image index))
-            (& name))
+            name)
             [(Resolved entry) (Resolved entry)]
             [(Shell entry) (Shell entry)]
             [(Missing)
@@ -661,7 +661,7 @@
   -1)
 
 (define (compiler-embedded-stdlib-tlci-session-dispatch
-  [resolved : loader.TlciResolvedMacroEntry]
+  [resolved : (& loader.TlciResolvedMacroEntry)]
   [session-cookie : i64]) : loader.ResultTlciMacroDispatch
   (let
     [index : i64
@@ -676,7 +676,7 @@
         0))))
 
 (define (compiler-embedded-stdlib-tlci-session-mark-shell!
-  [resolved : loader.TlciResolvedMacroEntry]) : loader.ResultTlciLoaderUnit
+  [resolved : (& loader.TlciResolvedMacroEntry)]) : loader.ResultTlciLoaderUnit
   (let
     [index : i64
       (compiler-embedded-stdlib-tlci-session-index resolved.catalog-generation)]
