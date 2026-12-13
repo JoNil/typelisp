@@ -2426,14 +2426,19 @@
     [load-id : i64 (ast.ast-node-pool-context-expr-push pools (PtrRead ptr-id))]
     [spmd-set : i64
       (ast.ast-node-pool-context-expr-push pools (Set target spmd-rhs))]
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
     [ctx : tc_core.TcContext
-      (tc_core.tc-context-new
+      (tc_core.tc-context-new-with-source-names-and-job-state
         (ast.ast-program (ast.ast-decl-list-new))
         (csym.compiler-symbols-empty)
         (csym.compiler-registries-empty)
         ""
         0
-        pools)]
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    [facts : tc_core.TcCheckedLetBindingFactState
+      (tc_core.tc-job-state-checked-let-binding-facts job)]
     [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [state : lower.CompilerLowerFunctionState
       (lower.compiler-lower-function-state-new owner)]
@@ -2469,7 +2474,27 @@
                 plain
                 plain
                 spmd-set)))))
-      (lower.lower-function-facts-scan! ctx state (& (Begin body))))
+      (let
+        [body-expr : ast.AstExpr (Begin body)]
+        [read-ty : ast.AstType (I64)]
+        ;; Without a checked type fact on `read-id`, the offset read fails closed.
+        (lower.lower-function-facts-scan! ctx state (& body-expr))
+        (test.assert-false
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "offset reads without a checked root type fact fail closed")
+        ;; Record a ref-free checked type fact for `read-id` and re-scan.
+        (tc_core.tc-checked-let-binding-facts-begin! facts false)
+        (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 0)
+        (tc_core.tc-checked-expr-type-fact-store!
+          ctx
+          read-id
+          false
+          (& read-ty)
+          -1
+          true)
+        (tc_core.tc-checked-let-binding-facts-freeze! facts)
+        (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 0)
+        (lower.lower-function-facts-scan! ctx state (& body-expr))))
     (test.assert-true
       (and
         (lower.compiler-lower-function-state-set-in-loop? state inside)
@@ -2498,6 +2523,7 @@
     (test.assert-false
       (lower.compiler-lower-function-state-raw-address-free? state)
       "a root read keeps the standalone proof's root rule")
+    (tc_core.tc-checked-let-binding-facts-finish! facts)
     (unsafe
       (ast.ast-node-pool-context-install! active))))
 
