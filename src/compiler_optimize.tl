@@ -88168,7 +88168,6 @@
   (iphi i64)
   (seed ir.CompilerIrValue)
   (inext i64)
-  (cond-var i64)
   (bound ir.CompilerIrValue))
 
 (defenum OptUnrollMbMaybeShape
@@ -88388,8 +88387,9 @@
 
 ;; Copy 1 eliminates its counter phi: each indexed Gep gets a same-block
 ;; `i + 1` address-only offset (the backend's displacement fold deletes it),
-;; and the sole carried counter update becomes `i + 2`. Reject any other
-;; direct use instead of materializing `i + 1` in the steady-state loop.
+;; and the sole carried counter update becomes `i + 2`. Only a phi may read the
+;; counter itself, which keeps copy 0's `i + 1` live in the steady-state loop;
+;; reject any other direct use.
 (define (opt-unroll-mb-counter-uses-ok-instrs?
   [instrs : (& ir.CompilerIrInstrSeq)]
   [iphi : i64]
@@ -88406,8 +88406,6 @@
         (if (not (opt-used-contains uses iphi))
           true
           (match instr
-            ;; Header phis define the carried value; their incoming edges do
-            ;; not execute as body uses.
             [(Phi _ _ _) true]
             [(Gep _ _ offset _) (opt-unroll-mb-direct-var? (& offset) iphi)]
             [(BinOp dst op lhs rhs _)
@@ -88446,7 +88444,6 @@
   [body-labels : OptLabelSet]
   [body-blocks : ir.CompilerIrBlockList]
   [counter : OptBceMbMaybeCounter]
-  [cond-var : i64]
   [exit-label : i64]) : OptUnrollMbMaybeShape
   (match counter
     [(No) (No)]
@@ -88516,7 +88513,6 @@
                       iphi
                       seed
                       inext
-                      cond-var
                       bound))
                   (No)))])])]))
 
@@ -88569,7 +88565,6 @@
                           (owned_view.compiler-owned-reference-shared-view
                             body-blocks)
                           counter
-                          cond-var
                           exit-label))])])))])]))
 
 (define (opt-unroll-mb-clone-header-phi
@@ -88613,17 +88608,19 @@
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [instr : (& ir.CompilerIrInstr)]
   [remap : (& (__tl_dyn-array ir.CompilerIrValue))]
+  [remap0 : (& (__tl_dyn-array ir.CompilerIrValue))]
   [body-labels : OptLabelSet]
   [shape : (& shape OptUnrollMbShape)]
   [copy : i64]) : ir.CompilerIrInstr
   (match instr
-    ;; The second copy's counter increment steps over both copies.
-    [(BinOp dst op lhs _ ty)
+    ;; The second copy's counter increment steps over both copies, straight
+    ;; from the pair's counter so copy 0's own increment can stay dead.
+    [(BinOp dst op _ _ ty)
       (if (and (= copy 1) (= dst shape.inext))
         (BinOp
           (opt-bce-mb-remap-dst remap dst)
           op
-          (opt-unroll-subst-value remap lhs)
+          (opt-unroll-subst-value remap0 (Var shape.iphi))
           (I64 2)
           ty)
         (opt-region-clone-instr-remapped
@@ -88637,17 +88634,6 @@
         remap
         (& (Body body-labels (opt-unroll-mb-copy-suffix copy)))
         instr)]))
-
-(define (opt-unroll-mb-copy0-counter-tail?
-  [instr : (& ir.CompilerIrInstr)]
-  [shape : (& shape OptUnrollMbShape)]) : bool
-  (let
-    [dst : i64 (ir.compiler-ir-instr-loop-dst-or instr (- 0 1))]
-    (and
-      (>= dst 0)
-      (or
-        (= dst shape.cond-var)
-        (= (opt-bce-mb-resolve shape.body-blocks dst 16) shape.inext)))))
 
 ;; Copy-1 GEP shift temporaries are allocated from the end of the block toward
 ;; the front. Reserve those ids in that order before the forward dense emission
@@ -88696,18 +88682,12 @@
       (let
         [instr (ir.compiler-ir-instr-seq-ref instrs next)]
         [skip? : bool
-          (or
-            (and
-              (= copy 1)
-              (= label shape.header)
-              (match (& instr)
-                [(Phi dst _ _) (= dst shape.iphi)]
-                [_ false]))
-            ;; Copy 0 never tests or carries its intermediate counter.
-            (and
-              (= copy 0)
-              (= label shape.latch)
-              (opt-unroll-mb-copy0-counter-tail? (& instr) shape)))]
+          (and
+            (= copy 1)
+            (= label shape.header)
+            (match (& instr)
+              [(Phi dst _ _) (= dst shape.iphi)]
+              [_ false]))]
         (if skip?
           unit
           (let
@@ -88739,6 +88719,7 @@
                     (&mut rw)
                     (& instr)
                     remap
+                    remap0
                     body-labels
                     shape
                     copy)))]
@@ -88921,11 +88902,13 @@
             (ir.compiler-ir-block-list-view body-blocks)
             (&mut remap1)
             (&mut cell))]
+        ;; Every read of copy 1's counter outside a Gep (merge phis, carried
+        ;; values, exit phis) is copy 0's increment. DCE drops an unread one.
         [_counter1 : unit
           (opt-unroll-remap-set
             (&mut remap1)
             shape.iphi
-            (opt-unroll-subst-value (& remap0) (Var shape.iphi)))]
+            (opt-unroll-subst-value (& remap0) (Var shape.inext)))]
         [span : i64 (opt-bce-version-alloc-var (&mut cell))]
         [odd : i64 (opt-bce-version-alloc-var (&mut cell))]
         [is-odd : i64 (opt-bce-version-alloc-var (&mut cell))]
