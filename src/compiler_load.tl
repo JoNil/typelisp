@@ -2721,7 +2721,7 @@
 
 (define (compiler-load-dependency-catalog-capability-error
   [capability : (& CompilerLoadDependencyCatalogCapability)]
-  [identity : String]
+  [identity : (& str)]
   [message : String])
   (:cold) : String
   (str_cat.str-cat
@@ -2759,14 +2759,13 @@
 ;; Revalidate the complete registry capability immediately before entering
 ;; mapped code. No loaded-image value crosses this API boundary.
 (define (compiler-load-dependency-catalog-capability-dispatch
-  [capability : CompilerLoadDependencyCatalogCapability]
-  [identity : String]
+  [capability : (& CompilerLoadDependencyCatalogCapability)]
+  [identity : (& str)]
   [session-cookie : i64]) : tlci_loader_support.ResultTlciMacroDispatch
-  (if (not
-    (compiler-load-dependency-catalog-capability-current? (& capability)))
+  (if (not (compiler-load-dependency-catalog-capability-current? capability))
     (Err
       (compiler-load-dependency-catalog-capability-error
-        (& capability)
+        capability
         identity
         "selected catalog capability is stale"))
     (let
@@ -2786,24 +2785,23 @@
             [(Err message)
               (Err
                 (compiler-load-dependency-catalog-capability-error
-                  (& capability)
+                  capability
                   identity
                   message))])]
         [_
           (Err
             (compiler-load-dependency-catalog-capability-error
-              (& capability)
+              capability
               identity
               "selected catalog is no longer executable"))]))))
 
 (define (compiler-load-dependency-catalog-capability-mark-shell!
-  [capability : CompilerLoadDependencyCatalogCapability]
-  [identity : String]) : tlci_loader_support.ResultTlciLoaderUnit
-  (if (not
-    (compiler-load-dependency-catalog-capability-current? (& capability)))
+  [capability : (& CompilerLoadDependencyCatalogCapability)]
+  [identity : (& str)]) : tlci_loader_support.ResultTlciLoaderUnit
+  (if (not (compiler-load-dependency-catalog-capability-current? capability))
     (Err
       (compiler-load-dependency-catalog-capability-error
-        (& capability)
+        capability
         identity
         "selected catalog capability is stale"))
     (let
@@ -2820,13 +2818,13 @@
             [(Err message)
               (Err
                 (compiler-load-dependency-catalog-capability-error
-                  (& capability)
+                  capability
                   identity
                   message))])]
         [_
           (Err
             (compiler-load-dependency-catalog-capability-error
-              (& capability)
+              capability
               identity
               "selected catalog is no longer executable"))]))))
 
@@ -4480,7 +4478,7 @@
       (array-ref state.embedded-provenance-owner-arena 0))))
 
 (define (compiler-load-session-state-embedded-module-ids-shared-view
-  [state : CompilerLoadSessionState]) : sym_i64_env.SymI64Env
+  [state : (& CompilerLoadSessionState)]) : sym_i64_env.SymI64Env
   (array-ref state.embedded-stdlib-provenance.module-ids 0))
 
 (define (compiler-load-session-state-embedded-provenance-noted?
@@ -7209,7 +7207,7 @@
   [importer-path : (& str)]
   [import-root : (& str)]
   [kind : ast.AstImportKind]
-  [import-path : String]
+  [import-path : (& str)]
   [expected-module : ast.AstMaybeModuleName]
   [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
   (if (compiler-load-macro-import-kind? kind)
@@ -7222,7 +7220,7 @@
           stdlib-roots
           (Ordinary import-root)
           (array-ref compiler-load-active-session-state.tli-catalog-ptr 0)))
-      (& import-path)
+      import-path
       expected-module)))
 
 (define (compiler-load-resolve-package-import-spec
@@ -13890,7 +13888,7 @@
                             (& (string.copy import-root))
                             cfgs
                             pools
-                            (string.copy importer-source-module)
+                            importer-source-module
                             importer-source-module-id))))
                       [(Ok
                           imported-decls
@@ -15479,7 +15477,7 @@
   [import-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
-  [context-module : String]
+  [context-module : (& str)]
   [context-module-id : i64]) : ResultCompilerLoadWithPaths
   (let
     [fallback : String
