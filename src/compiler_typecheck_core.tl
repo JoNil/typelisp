@@ -20681,9 +20681,9 @@
     regions
     (tc-type-strip-invalidate (tc-resolve-type ctx ty))))
 
-;; Whether a macro's hygienic name spells an enum variant in the module that
-;; defines the macro.
-(define (tc-selected-hygienic-variant? [ctx : TcContext] [raw-name : i64]) : bool
+;; Whether a dotted name spells an enum variant, a macro's hygienic name in the
+;; module that defines the macro.
+(define (tc-selected-dotted-variant? [ctx : TcContext] [raw-name : i64]) : bool
   (match (tc-dotted-alias-variant-handle ctx raw-name)
     [(option_i64.Some _) true]
     [(option_i64.None) false]))
@@ -20750,12 +20750,18 @@
           (not (tc-name-local-bound-before-module-scan-id? env raw-name))))
       (or
         (and (not hygienic?) (tc-call-variant-name-id? ctx info.name-id))
-        (and (not hygienic?) (tc-call-variant-name-id? ctx raw-name))
-        (and hygienic? (tc-selected-hygienic-variant? ctx raw-name))
+        (tc-selected-dotted-variant? ctx raw-name)
         ;; Struct constructors, and variants also through an import alias or
         ;; a hygienic name.
         (let
-          [handle : i64 (tc-move-value-symbol-handle-id ctx raw-name)]
+          [direct : i64 (tc-move-value-symbol-handle-id ctx raw-name)]
+          [handle : i64
+            (if (csym.compiler-symbols-handle-found? direct)
+              direct
+              (csym.compiler-symbols-lookup-value-id-or
+                (tc-context-symbols ctx)
+                info.lookup-id
+                (csym.compiler-symbols-missing-handle)))]
           (and
             (csym.compiler-symbols-handle-found? handle)
             (or
@@ -20764,7 +20770,9 @@
                 (csym.compiler-symbol-kind-defstruct))
               (=
                 (csym.compiler-symbol-handle-kind handle)
-                (csym.compiler-symbol-kind-enum-variant)))))))))
+                (csym.compiler-symbol-kind-enum-variant))))))
+      ;; A field of a value named like the import or enum (SPEC 4.4.3).
+      (not (tc-dotted-place-name-id? ctx env raw-name)))))
 
 ;; A bare variant name of an imported module's enum, which legacy typing
 ;; resolves to its constructor function in the whole program although it names
@@ -20999,7 +21007,7 @@
                   (macro-hygiene-global-id?
                     (tc-context-structural-session ctx)
                     name)
-                  (tc-selected-hygienic-variant? ctx name)))
+                  (tc-selected-dotted-variant? ctx name)))
               (tc-selected-call-type-ok? ctx (& ty)))
             (tc-selected-publish-nullary-variant ty syntax source sink)]
           ;; Any other resolved Copy name (a module value, a function) is read
@@ -24185,21 +24193,11 @@
                   [(Err message) (return (TcSelectedResult.Err message sink))]))]
             [_ unit])
           (let
-            [nominal-constructor? : bool
-              (and
-                constructor?
-                (or
-                  (tc-lifetime-constructor-ret? (deref (& ret)))
-                  (tc-constructor-name-id?
-                    ctx
-                    (tc-expr-var-name-id
-                      (tc-context-expr-segment-bases ctx)
-                      (& (tc-context-expr-get ctx func-id))))))]
             [shadow : i64 -1]
             [lifetimes : ast.AstLifetimeList
               (cond
                 [region-function? (ast.ast-lifetime-list-new)]
-                [nominal-constructor?
+                [constructor?
                   (match (& ret)
                     [(or (ast.AstType.StructArgs _ names)
                          (ast.AstType.EnumArgs _ names))
@@ -24276,7 +24274,7 @@
             [scoped? : bool
               (and
                 lifetime?
-                (not nominal-constructor?)
+                (not constructor?)
                 (tc-call-lifetimes-call-scoped?
                   ctx
                   (& params)
@@ -24296,7 +24294,7 @@
                     (if (tc-default-builtin-unshadowed-id? env name-id)
                       true
                       (match (tc-active-region env)
-                        [(Some _) (tc-constructor-name-id? ctx name-id)]
+                        [(Some _) constructor?]
                         [(No) false]))
                     false)))]
             [spawn? : bool
@@ -24345,7 +24343,7 @@
                 func-id
                 key
                 direct?
-                nominal-constructor?
+                constructor?
                 owner-kind
                 args
                 (& params)
@@ -24382,7 +24380,7 @@
                             func-id
                             key
                             direct?
-                            nominal-constructor?
+                            constructor?
                             owner-kind
                             args
                             (& params)
@@ -25340,7 +25338,7 @@
                                     (macro-hygiene-global-id?
                                       (tc-context-structural-session ctx)
                                       name)
-                                    (tc-selected-hygienic-variant? ctx name)))
+                                    (tc-selected-dotted-variant? ctx name)))
                                 (tc-selected-call-type-ok? ctx (& ty)))
                               (tc-selected-publish-nullary-variant
                                 ty
@@ -51641,10 +51639,14 @@
                           path-key-id
                           -1))
                       path-key-id]
-                    ;; The root file's path is not part of any key.
-                    [(tc-current-module-handle?
-                        ctx
-                        (csym.compiler-registry-variant-owner-handle handle))
+                    ;; The root file's path and an enum's import name are in no
+                    ;; key.
+                    [(<
+                        (tc-source-alias-target-id-or
+                          ctx
+                          (ci.intern-leading-dot-id name-id)
+                          -1)
+                        0)
                       (tc-qualified-variant-key-id-by-id
                         (tc-variant-owner-id-or ctx handle -1)
                         (ci.intern-dotted-final-id name-id))]

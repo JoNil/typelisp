@@ -110288,3 +110288,498 @@ i0.cont:
     (test.assert-true
       after-round.cvp-final-needed?
       "cfg phi-only cleanup must mark cvp-final-needed? true")))
+
+(test
+  c316-pr4-cvp-range-reused-scratch-arena-parity
+  ;; Reusing one caller-owned range-scratch arena across multiple CVP calls
+  ;; (with rewind between calls) must produce bit-identical IR to fresh arenas
+  ;; and leave no output pointers inside the rewound scratch arena.
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [nonneg : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [params : ir.CompilerIrParamSeq (irt.params "x=%0:i64")]
+    [blocks-a : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = lt %0, 10 : bool
+           branch %1, then_blk, else_blk
+         then_blk:
+           %2 = lt %0, 20 : bool
+           branch %2, ok_blk, dead_blk
+         ok_blk:
+           return 1
+         dead_blk:
+           return 2
+         else_blk:
+           return 0")]
+    [blocks-b : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = ge %0, 5 : bool
+           branch %1, hi_blk, lo_blk
+         hi_blk:
+           %2 = ge %0, 0 : bool
+           branch %2, yes_blk, no_blk
+         yes_blk:
+           return 7
+         no_blk:
+           return 9
+         lo_blk:
+           return 3")]
+    [ctx-a : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& blocks-a))]
+    [ctx-b : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& blocks-b))]
+    [range-scratch : arena.Arena (arena.make)]
+    [handle : i64 (arena.raw-handle range-scratch)]
+    [fresh-a
+      (opt.opt-cvp-range-blocks-with-context
+        tsb
+        (& ctx-a)
+        (& params)
+        8
+        (& nonneg)
+        (ir.clone-compiler-ir-block-list (& blocks-a)))]
+    [fresh-b
+      (opt.opt-cvp-range-blocks-with-context
+        tsb
+        (& ctx-b)
+        (& params)
+        8
+        (& nonneg)
+        (ir.clone-compiler-ir-block-list (& blocks-b)))]
+    [reused-a
+      (opt.opt-cvp-range-blocks-with-context-scratch
+        tsb
+        (& ctx-a)
+        (& params)
+        8
+        (& nonneg)
+        handle
+        (ir.clone-compiler-ir-block-list (& blocks-a)))]
+    [reused-b
+      (opt.opt-cvp-range-blocks-with-context-scratch
+        tsb
+        (& ctx-b)
+        (& params)
+        8
+        (& nonneg)
+        handle
+        (ir.clone-compiler-ir-block-list (& blocks-b)))]
+    (arena.destroy-safe! range-scratch)
+    (match fresh-a
+      [(Result fb-a ff-a)
+        (match reused-a
+          [(Result rb-a rf-a)
+            (test.assert-i64-eq
+              rf-a
+              ff-a
+              "reused range-scratch call 1 must match fresh frame")
+            (test.assert-true
+              (opt.opt-block-list-eq tsb (& rb-a) (& fb-a))
+              "reused range-scratch call 1 must match fresh blocks after destroy")])])
+    (match fresh-b
+      [(Result fb-b ff-b)
+        (match reused-b
+          [(Result rb-b rf-b)
+            (test.assert-i64-eq
+              rf-b
+              ff-b
+              "reused range-scratch call 2 must match fresh frame")
+            (test.assert-true
+              (opt.opt-block-list-eq tsb (& rb-b) (& fb-b))
+              "reused range-scratch call 2 must match fresh blocks after destroy")])])))
+
+(test
+  c316-pr4-gvn-noop-shares-analysis-with-bounds-dom
+  ;; When GVN scans a function with load candidates and makes no rewrite, it
+  ;; returns its built OptValueSources + OptLoadHeaderSet so bounds_dom reuses
+  ;; them directly and produces identical output to a fresh bounds_dom build.
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [params : ir.CompilerIrParamSeq (irt.params "p=%0:ptr, i=%1:i64, n=%2:i64")]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %3 = load %0 : i64
+           bounds_check %1, %2 message \"oob\"
+           bounds_check %1, %2 message \"oob\"
+           %4 = add %3, %1 : i64
+           return %4")]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
+    [cache-fresh : opt.OptUseCache (opt.opt-use-cache-new)]
+    [cache-shared : opt.OptUseCache (opt.opt-use-cache-new)]
+    [gvn-res : opt.OptDomLoadCseResult
+      (opt.opt-dom-load-cse-blocks-with-analysis
+        (profile_state.compiler-profile-state-metrics
+          (profile_state.compiler-profile-state-new))
+        tsb
+        (& ctx)
+        (& params)
+        (& summaries.call-memory)
+        (& summaries.global-cell)
+        true
+        8
+        (ir.clone-compiler-ir-block-list (& blocks)))]
+    (match gvn-res
+      [(opt.OptDomLoadCseResult.Result gvn-blocks _ gvn-changed? analysis)
+        (test.assert-true
+          (not gvn-changed?)
+          "single load with no duplicate must be a GVN no-op")
+        (test.assert-true
+          (match (& analysis)
+            [(opt.OptMaybeGvnAnalysis.Some _ _) true]
+            [(opt.OptMaybeGvnAnalysis.No) false])
+          "no-op GVN with load candidate must return reusable OptValueSources + OptLoadHeaderSet")
+        (let
+          [fresh-out : opt.OptMaybeBoundsDomResult
+            (opt.opt-bounds-dom-blocks-with-borrowed-context
+              tsb
+              (& ctx)
+              (& params)
+              8
+              (& summaries.global-cell.nonneg)
+              (& (opt.opt-len-eq-use-empty))
+              (&mut cache-fresh)
+              (& gvn-blocks))]
+          [shared-out : opt.OptMaybeBoundsDomResult
+            (opt.opt-bounds-dom-blocks-with-borrowed-context-and-analysis
+              tsb
+              (& ctx)
+              (& params)
+              8
+              (& summaries.global-cell.nonneg)
+              (& (opt.opt-len-eq-use-empty))
+              (&mut cache-shared)
+              analysis
+              (& gvn-blocks))]
+          (match fresh-out
+            [(Some fb ff)
+              (match shared-out
+                [(Some sb sf)
+                  (test.assert-i64-eq
+                    sf
+                    ff
+                    "shared-analysis bounds_dom must match fresh frame")
+                  (test.assert-true
+                    (opt.opt-block-list-eq tsb (& sb) (& fb))
+                    "shared-analysis bounds_dom must match fresh rewritten blocks")]
+                [(No)
+                  (test.assert-true
+                    false
+                    "shared-analysis bounds_dom must eliminate duplicate BoundsCheck")])]
+            [(No)
+              (test.assert-true
+                false
+                "fresh bounds_dom must eliminate duplicate BoundsCheck")]))])))
+
+(test
+  c316-pr4-cfg-refresh-memo-and-loop-cache-sound-against-in-place-dce
+  ;; `opt-dce-block-list-array-in-place` mutates `seq.slots` without changing
+  ;; block storage. Committing through `opt-pass-with-blocks` must force-refresh
+  ;; `ctx.index`, bump `refresh-epoch`, and invalidate `OptCfgLoopTopology`'s
+  ;; cached loop-body lists so neither index reads nor natural-loop queries see
+  ;; stale pre-DCE instructions.
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump header
+         header:
+           %1 = phi [0, entry], [%3, body] : i64
+           %2 = lt %1, %0 : bool
+           branch %2, body, exit
+         body:
+           %4 = add %1, 99 : i64
+           %3 = add %1, 1 : i64
+           jump header
+         exit:
+           return %1")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "in_place_dce_refresh_test")
+        (irt.params "n=%0:i64")
+        (I64)
+        8
+        blocks
+        Ordinary
+        false)]
+    [s0 : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false))]
+    [ctx0 : opt.OptCfgContext (opt.opt-pass-ctx (& s0))]
+    [orig-storage : u64 (opt.opt-pass-body-storage (& s0.func))]
+    [epoch-before : i64 (opt.opt-cfg-index-refresh-epoch (& ctx0.index))]
+    ;; Populate OptCfgLoopTopology cache before in-place mutation.
+    [loops-before : opt_natural_loop_vec.Vec
+      (opt.opt-cfg-natural-loops-with-context
+        (& (opt.opt-function-blocks (& s0.func)))
+        (& ctx0))]
+    ;; Consecutive refresh on unchanged blocks hits memo without bumping epoch.
+    [_memo-hit : unit
+      (opt.opt-cfg-index-refresh-blocks!
+        (& ctx0.index)
+        (& (opt.opt-function-blocks (& s0.func))))]
+    [epoch-after-hit : i64 (opt.opt-cfg-index-refresh-epoch (& ctx0.index))]
+    ;; Now mutate seq.slots in place via opt-dce-block-list-array-in-place.
+    [used : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array
+        8
+        (& (opt.opt-function-blocks (& s0.func))))]
+    [swept : ir.CompilerIrBlockList
+      (opt.opt-dce-block-list-array-in-place
+        used
+        (opt.opt-function-blocks (& s0.func)))]
+    [s1 : opt.OptPassState (opt.opt-pass-with-blocks swept s0)]
+    [ctx1 : opt.OptCfgContext (opt.opt-pass-ctx (& s1))]
+    [epoch-after-commit : i64 (opt.opt-cfg-index-refresh-epoch (& ctx1.index))]
+    [loops-after : opt_natural_loop_vec.Vec
+      (opt.opt-cfg-natural-loops-with-context
+        (& (opt.opt-function-blocks (& s1.func)))
+        (& ctx1))]
+    [body-label : i64 (ir.compiler-ir-label "body")]
+    (test.assert-i64-eq
+      (opt_natural_loop_vec.len (& loops-before))
+      1
+      "fixture must contain one natural loop")
+    (test.assert-i64-eq
+      epoch-after-hit
+      epoch-before
+      "unchanged refresh must hit memo without bumping refresh-epoch")
+    (test.assert-true
+      (= (opt.opt-pass-body-storage (& s1.func)) orig-storage)
+      "in-place DCE keeps identical block-sequence storage pointer")
+    (test.assert-true
+      (> epoch-after-commit epoch-before)
+      "CFG-preserving commit must force-refresh and bump refresh-epoch")
+    (test.assert-true
+      (opt-test-ctx-blocks-match-func? tsb (& s1))
+      "index.blocks must reflect post-DCE instructions after in-place mutation")
+    ;; Subsequent refresh on post-DCE blocks hits memo cleanly (cfg test checks match).
+    (opt.opt-cfg-index-refresh-blocks!
+      (& ctx1.index)
+      (& (opt.opt-function-blocks (& s1.func))))
+    (test.assert-i64-eq
+      (opt.opt-cfg-index-refresh-epoch (& ctx1.index))
+      epoch-after-commit
+      "subsequent refresh after commit must hit memo")
+    ;; Cached loop body must have dropped the dead `%4 = add %1, 99` (3 -> 2 instrs).
+    (let
+      [before-body-len : i64
+        (match (opt_natural_loop_vec.view (& loops-before))
+          [(slice l & _)
+            (match (opt.opt-cfg-index-find-block
+              (& (opt.opt-cfg-index-build (opt.opt-natural-loop-body-blocks l)))
+              body-label)
+              [(Some (Block _ ins)) ins.len]
+              [(No) -1])]
+          [_ -1])]
+      [after-body-len : i64
+        (match (opt_natural_loop_vec.view (& loops-after))
+          [(slice l & _)
+            (match (opt.opt-cfg-index-find-block
+              (& (opt.opt-cfg-index-build (opt.opt-natural-loop-body-blocks l)))
+              body-label)
+              [(Some (Block _ ins)) ins.len]
+              [(No) -1])]
+          [_ -1])]
+      (test.assert-i64-eq
+        before-body-len
+        3
+        "pre-DCE loop body block must have 3 instructions")
+      (test.assert-i64-eq
+        after-body-len
+        2
+        "post-DCE cached loop body must reflect the in-place instruction deletion"))))
+
+(test
+  c316-pr4-licm-instruction-commit-preserves-context-topology
+  ;; LICM commits via `opt-function-instruction-commit`, preserving the exact
+  ;; `OptCfgContext` (same idom storage) while refreshing `index.blocks` and
+  ;; hoisting the loop-invariant computation into the existing preheader.
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump preheader
+         preheader:
+           jump header
+         header:
+           %2 = phi [0, preheader], [%5, body] : i64
+           %3 = lt %2, %0 : bool
+           branch %3, body, exit
+         body:
+           %4 = add %1, 7 : i64
+           %5 = add %2, %4 : i64
+           jump header
+         exit:
+           return %2")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "licm_instr_commit_test")
+        (irt.params "n=%0:i64, k=%1:i64")
+        (I64)
+        8
+        blocks
+        Ordinary
+        false)]
+    [ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed
+        (& (opt.opt-function-blocks (& func))))]
+    [before-idom : u64
+      (unsafe
+        (ptr->int (ptr-cast (__tl_array-data ctx.doms.idom) : (Ptr u8))))]
+    [before-epoch : i64 (opt.opt-cfg-index-refresh-epoch (& ctx.index))]
+    [uses : opt.OptUseCache (opt.opt-use-cache-new)]
+    [res : opt.OptFunctionCtxResult
+      (opt.opt-licm-function-with-context-result-and-direct-call-clean
+        tsb
+        (& ctx)
+        true
+        (& summaries.direct-call-clean)
+        (& summaries.return-alias)
+        (& summaries.global-cell)
+        false
+        (&mut uses)
+        (& func))]
+    (match res
+      [(Result committed next-ctx)
+        (let
+          [after-idom : u64
+            (unsafe
+              (ptr->int
+                (ptr-cast (__tl_array-data next-ctx.doms.idom) : (Ptr u8))))]
+          [pre-label : i64 (ir.compiler-ir-label "preheader")]
+          [body-label : i64 (ir.compiler-ir-label "body")]
+          [pre-len : i64
+            (match (opt.opt-cfg-index-find-block (& next-ctx.index) pre-label)
+              [(Some (Block _ ins)) ins.len]
+              [(No) -1])]
+          [body-len : i64
+            (match (opt.opt-cfg-index-find-block (& next-ctx.index) body-label)
+              [(Some (Block _ ins)) ins.len]
+              [(No) -1])]
+          (test.assert-true
+            (= after-idom before-idom)
+            "LICM instruction commit must reuse OptCfgContext without rebuilding dominators")
+          (test.assert-true
+            (>
+              (opt.opt-cfg-index-refresh-epoch (& next-ctx.index))
+              before-epoch)
+            "LICM instruction commit must force-refresh index.blocks and bump epoch")
+          (test.assert-i64-eq
+            pre-len
+            2
+            "LICM must hoist invariant add into preheader (1 -> 2 instrs)")
+          (test.assert-i64-eq
+            body-len
+            2
+            "LICM must remove hoisted add from body (3 -> 2 instrs)")
+          (test.assert-true
+            (opt.opt-verify-ok?
+              (&
+                (opt.opt-verify-function-with-context
+                  (& committed)
+                  (& next-ctx))))
+            "LICM committed function must verify against reused context"))])))
+
+(test
+  c316-pr4-identical-block-merge-length-collision-precheck
+  ;; Distinct non-entry block instruction counts trigger the O(B) pre-check
+  ;; early-out before `opt-cfg-index-build`, while matching counts still merge.
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [distinct : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, left, right
+         left:
+           %2 = add %1, 1 : i64
+           return %2
+         right:
+           return %1")]
+    [matching : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, left, right
+         left:
+           %2 = add %1, 1 : i64
+           return %2
+         right:
+           %3 = add %1, 1 : i64
+           return %3")]
+    [cache1 : opt.OptUseCache (opt.opt-use-cache-new)]
+    [cache2 : opt.OptUseCache (opt.opt-use-cache-new)]
+    (match (opt.opt-identical-block-merge-round
+      tsb
+      (& distinct)
+      8
+      false
+      (&mut cache1)
+      true)
+      [(Result _ changed?)
+        (test.assert-true
+          (not changed?)
+          "distinct non-entry instruction counts must early-out with changed? = false")])
+    (match (opt.opt-identical-block-merge-round
+      tsb
+      (& matching)
+      8
+      true
+      (&mut cache2)
+      true)
+      [(Result merged changed?)
+        (test.assert-true
+          changed?
+          "identical non-entry blocks with matching counts must still merge")
+        (test.assert-true
+          (< (ir.compiler-ir-block-list-count (& merged)) 3)
+          "merged block list must have fewer than 3 blocks")])))
+
+(test
+  c316-pr4-ctor-fwd-and-load-combine-preserve-storage-on-noop
+  ;; Both `opt-ctor-fwd-blocks` and `opt-load-combine-blocks-walk` must return
+  ;; the original block-list storage untouched when no block is rewritten.
+  (let
+    [ctor-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = alloc i64
+           %2 = addr_of %1 storage 1
+           copy_bytes %0, %2, 8
+           return 0")]
+    [lc-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = load %0 : u8
+           %2 = cast %1 : u8 to i64
+           %3 = or %2, 1 : i64
+           return %3")]
+    [ctor-storage : u64 (opt.opt-pass-block-storage (& ctor-blocks))]
+    [lc-storage : u64 (opt.opt-pass-block-storage (& lc-blocks))]
+    [ctor-uses : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array 8 (& ctor-blocks))]
+    [lc-uses : (__tl_dyn-array i64)
+      (opt.opt-collect-blocks-uses-array 8 (& lc-blocks))]
+    [ctor-out : ir.CompilerIrBlockList
+      (opt.opt-ctor-fwd-blocks (& ctor-uses) ctor-blocks)]
+    [lc-out : ir.CompilerIrBlockList
+      (opt.opt-load-combine-blocks-walk
+        (& lc-uses)
+        (__tl_make-array i64 88)
+        lc-blocks)]
+    (test.assert-true
+      (= (opt.opt-pass-block-storage (& ctor-out)) ctor-storage)
+      "opt-ctor-fwd-blocks must preserve original block storage on no-op")
+    (test.assert-true
+      (= (opt.opt-pass-block-storage (& lc-out)) lc-storage)
+      "opt-load-combine-blocks-walk must preserve original block storage on no-op")))

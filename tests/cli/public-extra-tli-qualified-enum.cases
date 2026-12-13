@@ -461,6 +461,18 @@ file use/reexport.tl
     [(mm.Q.A n) (if (= (take (mm.E.A n)) (take (mm.make))) n 1)]
     [mm.E.B 1]))
 end-file
+file use/selected.tl
+(import gen.E)
+(import gen.E as Q)
+
+(define (take [e : Q]) : i64
+  (match e
+    [(E.A n) n]
+    [Q.B 0]))
+
+(define (main) : i64
+  (+ (take (Q.A 40)) (+ (take (E.A 2)) (take Q.B))))
+end-file
 file use/star_reexport.tl
 (import star)
 
@@ -517,6 +529,9 @@ run run "{{dir}}/use/macro_constructor.tl"
 exit 42
 step source-reexport
 run run "{{dir}}/use/reexport.tl"
+exit 42
+step source-selected
+run run "{{dir}}/use/selected.tl"
 exit 42
 step source-star-reexport
 run run "{{dir}}/use/star_reexport.tl"
