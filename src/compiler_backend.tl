@@ -2847,7 +2847,7 @@
                   ctx.program-index)
                 ctx.backend-state)
               asm)))]
-      [(CallIndirect (box (fields dst [func callee] args ty)))
+      [(CallIndirect (box (fields dst [func callee] args ty signature)))
         (compiler-backend-emit-indirect-call
           ctx.type-segment-bases
           ctx.target-policy.target
@@ -2855,8 +2855,8 @@
           func
           args
           ty
+          signature
           ctx.assignments
-          ctx.types
           ctx.program-index
           ctx.vars
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
@@ -3109,7 +3109,7 @@
           ctx.vars
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
-      [(TailCallIndirect func args ty)
+      [(TailCallIndirect func args signature)
         (compiler-backend-with-instr-diagnostic
           (compiler-backend-emit-tail-indirect-call
             ctx.type-segment-bases
@@ -3119,9 +3119,8 @@
             ctx.current-label
             func
             args
-            ty
+            signature
             ctx.assignments
-            ctx.types
             ctx.vars
             ctx.program-index
             (compiler-backend-emission-instr-diagnostic ctx source-instr)
@@ -3979,7 +3978,7 @@
               ctx.backend-state
               rax-forward-result))
           (compiler-backend-emit-instr ctx fallthrough instr))]
-      [(CallIndirect (box (fields dst [func callee] args ty)))
+      [(CallIndirect (box (fields dst [func callee] args ty signature)))
         (if (compiler-backend-call-leading-arg-uses-var? (& args) rax-var)
           (let
             [rax-forward-result : be_state.ResultCompilerBackend
@@ -3995,9 +3994,9 @@
                   func
                   args
                   ty
+                  signature
                   ctx.assignments
                   ctx.assignments
-                  ctx.types
                   ctx.program-index
                   ctx.vars
                   instr-diag
@@ -8609,21 +8608,18 @@
   [func : (& func compiler_ir_types.CompilerIrValue)]
   [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [ty : compiler_ast_types.AstType]
+  [signature : compiler_ast_types.AstType]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [arg-assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [types : compiler_regalloc.CompilerRegVarTypes]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [param-types : compiler_ast_types.AstTypeList
-      (be_calls.compiler-backend-effective-normal-indirect-param-types
+      (be_calls.compiler-backend-closure-call-param-types
         type-segment-bases
-        types
-        func
-        args
-        program-index)]
+        (& signature))]
     [effective-arg-assignments : compiler_regalloc.CompilerRegAssignmentTable
       (if (be_calls.compiler-backend-declared-first-call-arg-accepts-rax-forward?
         type-segment-bases
@@ -8767,8 +8763,8 @@
   [func : compiler_ir_types.CompilerIrValue]
   [args : compiler_ir_types.CompilerIrCallArgs]
   [ty : compiler_ast_types.AstType]
+  [signature : compiler_ast_types.AstType]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [types : compiler_regalloc.CompilerRegVarTypes]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
@@ -8780,9 +8776,9 @@
     func
     args
     ty
+    signature
     assignments
     assignments
-    types
     program-index
     vars
     instr-diag
@@ -8796,21 +8792,17 @@
   [current-label : i64]
   [func : compiler_ir_types.CompilerIrValue]
   [args : compiler_ir_types.CompilerIrCallArgs]
-  [ty : compiler_ast_types.AstType]
+  [signature : compiler_ast_types.AstType]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [types : compiler_regalloc.CompilerRegVarTypes]
   [vars : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [param-types : compiler_ast_types.AstTypeList
-      (be_calls.compiler-backend-effective-normal-indirect-param-types
+      (be_calls.compiler-backend-closure-call-param-types
         type-segment-bases
-        types
-        func
-        args
-        program-index)]
+        (& signature))]
     [register-only : bool
       (and
         ;; Loading the closure target does not extend outgoing frame-backed
@@ -8943,7 +8935,8 @@
                           "\n"
                           (be_calls.compiler-backend-tail-call-return-normalize
                             type-segment-bases
-                            ty)
+                            (compiler_ir_types.compiler-ir-signature-result
+                              signature))
                           (be_scalar.compiler-backend-return-tail
                             backend-state
                             source-function

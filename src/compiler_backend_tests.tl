@@ -8200,33 +8200,23 @@ entry:
         (ir.compiler-ir-extern-seq-empty))]
     [memory40 : ast.AstType
       (Struct (ir.compiler-ir-symbol "__tl_internal_abi_mem_s40__indirect"))]
-    [source-array40 : ast.AstType (ast.ast-ty-array (& (U8)) 40)]
-    [closure-type : ast.AstType
+    ;; The operand is a plain pointer: only the signature says it travels by value.
+    [closure-signature : ast.AstType
       (ast.ast-ty-func
-        (ast.ast-type-cons (& source-array40) (& (ast.ast-type-list-new)))
+        (ast.ast-type-cons (& memory40) (& (ast.ast-type-list-new)))
         (& (I64)))]
-    [dynamic-types : regalloc.CompilerRegVarTypes
-      (regalloc.compiler-reg-var-types-insert
-        (regalloc.compiler-reg-var-types-insert
-          (regalloc.compiler-reg-var-types-empty)
-          0
-          memory40)
-        2
-        closure-type)]
     [dynamic-args : ir.CompilerIrCallArgs (One (Var 0))]
     [dynamic-instr : ir.CompilerIrInstr
       (ir.ir-instr-call-indirect
         3
         (Var 2)
         (ir.clone-compiler-ir-call-args (& dynamic-args))
-        (I64))]
+        (I64)
+        closure-signature)]
     [effective-dynamic-types : ast.AstTypeList
-      (be_calls.compiler-backend-effective-normal-indirect-param-types
+      (be_calls.compiler-backend-closure-call-param-types
         bases
-        dynamic-types
-        (& (ir.CompilerIrValue.Var 2))
-        dynamic-args
-        index)]
+        (& closure-signature))]
     [effective-dynamic-type : ast.AstType
       (ast.ast-type-segment-bases-get
         bases
@@ -8239,7 +8229,7 @@ entry:
         bases
         be_state.CompilerBackendTarget.Linux
         dynamic-instr
-        dynamic-types
+        (regalloc.compiler-reg-var-types-empty)
         (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         index)]
     [stack-count : i64
@@ -9982,7 +9972,8 @@ entry:
               1
               (Function (ci.intern "indirect_fn"))
               (Array call-array)
-              (I64))
+              (I64)
+              (Unit))
             (compiler-backend-test-instr-seq-prepend
               (Phi
                 2
@@ -12765,6 +12756,14 @@ g:
   (irt.instrs "%0 = shl 1, %1 : i64
      return %0"))
 
+;; The physical signature of a closure taking COUNT i64 values and returning one.
+(define (compiler-backend-test-i64-signature [count : i64]) : ast.AstType
+  (let
+    [params : ast.AstTypeList (ast.ast-type-list-new)]
+    (for [_index (iterator.range 0 count)]
+      (set! params (ast.ast-type-cons (& (I64)) (& params))))
+    (ast.ast-ty-func params (& (I64)))))
+
 (define (compiler-backend-call-arg-rax-forward-direct-instrs) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
     (Call 0 (ci.intern "producer") (Nil) (I64))
@@ -12782,7 +12781,8 @@ g:
         1
         (Function (ci.intern "consume"))
         (One (Var 0))
-        (I64))
+        (I64)
+        (compiler-backend-test-i64-signature 1))
       (compiler-backend-test-instr-seq-prepend
         (Return (Some (Var 1)))
         (ir.compiler-ir-instr-seq-empty)))))
@@ -36387,14 +36387,7 @@ entry:
         backend-state
         (be_state.compiler-backend-target-abi target))]
     [saved : EmitterScratch (emitter-scratch-save backend-state)]
-    [callee-ty : ast.AstType
-      (ast.ast-ty-func (ast.ast-type-list-new) (& (I64)))]
     [assignments : regalloc.CompilerRegAssignmentTable (reg-homes "%0=%r11")]
-    [types : regalloc.CompilerRegVarTypes
-      (regalloc.compiler-reg-var-types-insert
-        (regalloc.compiler-reg-var-types-empty)
-        0
-        callee-ty)]
     [blocks : ir.CompilerIrBlockList
       (irt.blocks "entry:
            tailcall* %0() : i64")]
@@ -36420,9 +36413,8 @@ entry:
         (ir.compiler-ir-label "entry")
         (Var 0)
         (Nil)
-        (I64)
+        (compiler-backend-test-i64-signature 0)
         assignments
-        types
         1
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")
@@ -36754,8 +36746,8 @@ entry:
       (Function (ci.intern "known_target"))
       (One (I64 41))
       (I64)
+      (compiler-backend-test-i64-signature 1)
       (regalloc.compiler-reg-assignment-table-empty)
-      (regalloc.compiler-reg-var-types-empty)
       index
       2
       (cdiag.compiler-diagnostic-at-start "" "")
@@ -36774,8 +36766,8 @@ entry:
       (Var 1)
       Nil
       (I64)
+      (compiler-backend-test-i64-signature 0)
       (regalloc.compiler-reg-assignment-table-empty)
-      (regalloc.compiler-reg-var-types-empty)
       index
       2
       (cdiag.compiler-diagnostic-at-start "" "")
@@ -36853,8 +36845,8 @@ entry:
             (Var 1)
             (One (I64 3))
             (I64)
+            (compiler-backend-test-i64-signature 1)
             assignments
-            (regalloc.compiler-reg-var-types-empty)
             index
             2
             (cdiag.compiler-diagnostic-at-start "" "")
@@ -36918,8 +36910,8 @@ entry:
           (Var 1)
           (One (I64 3))
           (I64)
+          (compiler-backend-test-i64-signature 1)
           assignments
-          (regalloc.compiler-reg-var-types-empty)
           index
           2
           (cdiag.compiler-diagnostic-at-start "" "")
@@ -56451,15 +56443,8 @@ entry:
         backend-state
         (be_state.compiler-backend-target-abi target))]
     [saved : EmitterScratch (emitter-scratch-save backend-state)]
-    [callee-ty : ast.AstType
-      (ast.ast-ty-func (ast.ast-type-list-new) (& (I64)))]
     [assignments : regalloc.CompilerRegAssignmentTable
       (reg-homes "%0=%r11 %1=%r10")]
-    [types : regalloc.CompilerRegVarTypes
-      (regalloc.compiler-reg-var-types-insert
-        (regalloc.compiler-reg-var-types-empty)
-        0
-        callee-ty)]
     [blocks : ir.CompilerIrBlockList
       (irt.blocks "entry:
            tailcall* %0() : i64")]
@@ -56490,9 +56475,8 @@ entry:
         (ir.compiler-ir-label "entry")
         (Var 0)
         (Nil)
-        (I64)
+        (compiler-backend-test-i64-signature 0)
         assignments
-        types
         2
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")
@@ -56504,33 +56488,6 @@ entry:
         [(Err _) ""])]
     ;; Case 2: non-register-only indirect tail call (`call *` + `return-tail`),
     ;; triggered by passing 7 i64 args (overflows both SysV and Win64 banks).
-    [seven-params : ast.AstTypeList
-      (ast.ast-type-cons
-        (& (I64))
-        (&
-          (ast.ast-type-cons
-            (& (I64))
-            (&
-              (ast.ast-type-cons
-                (& (I64))
-                (&
-                  (ast.ast-type-cons
-                    (& (I64))
-                    (&
-                      (ast.ast-type-cons
-                        (& (I64))
-                        (&
-                          (ast.ast-type-cons
-                            (& (I64))
-                            (&
-                              (ast.ast-type-cons
-                                (& (I64))
-                                (& (ast.ast-type-list-new)))))))))))))))]
-    [types7 : regalloc.CompilerRegVarTypes
-      (regalloc.compiler-reg-var-types-insert
-        (regalloc.compiler-reg-var-types-empty)
-        0
-        (ast.ast-ty-func seven-params (& (I64))))]
     [args7 : ir.CompilerIrCallArgs
       (Array
         (__tl_make-array
@@ -56551,9 +56508,8 @@ entry:
         (ir.compiler-ir-label "entry")
         (Var 0)
         args7
-        (I64)
+        (compiler-backend-test-i64-signature 7)
         assignments
-        types7
         2
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")

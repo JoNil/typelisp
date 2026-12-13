@@ -55,6 +55,29 @@
 (extern (bytes-make [n : i64]) : Bytes (:symbol "cabi_value_bytes_make"))
 (extern (bytes-score [k : i64] [p : Bytes] [m : i64]) : i64 (:symbol "cabi_value_bytes_score"))
 
+;; A one-word float struct, with later floats past the last SSE argument register.
+(defstruct Single
+  (:repr c)
+  (a f64))
+
+(extern (single-score
+  [s : Single]
+  [a : f64]
+  [b : f64]
+  [c : f64]
+  [d : f64]
+  [e : f64]
+  [f : f64]
+  [g : f64]
+  [h : f64]
+  [last : Single]) : i64 (:symbol "cabi_value_single_score"))
+
+(define (score-single
+  [score : (-> Single f64 f64 f64 f64 f64 f64 f64 f64 Single i64)]
+  [value : Single])
+  (:cold) : i64
+  (score value 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 value))
+
 (define (make-pair [make : (-> i64 Pair)])
   (:cold) : Pair
   (make 7))
@@ -199,4 +222,5 @@
       [(or (!= global.a 7.5) (!= global.b 14.0)) 18]
       [(!= early 3047) 19]
       [(!= decoy.triple-make 7) 20]
+      [(!= (score-single single-score (Single 5.0)) 92045) 21]
       [else 42])))

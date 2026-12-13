@@ -1,0 +1,5 @@
+# A large by-value aggregate reaches the callee as bytes when the call goes
+# through a function value (#11737).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+fn_value_aggregate_args|all|0,1,2|tests/integration/fn_value_aggregate_args.tl|42|-|-|-|-

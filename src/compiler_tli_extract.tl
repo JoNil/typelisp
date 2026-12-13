@@ -1181,7 +1181,7 @@
 
 ;; Add to `out` an arena-store scan of declaration `index` with no arena
 ;; operand tagged: its calls reach their buckets, and every call inside an
-;; explicit `in-arena` stays (see `tc-arena-store-direct-mask`).
+;; explicit `in-arena` stays (see `tc-arena-store-invokes?`).
 (define (tli-extract-untagged-scan!
   [ctx : tc.TcContext]
   [state : (MutPtr tc.TcGlobalCallEffects)]
@@ -1190,46 +1190,14 @@
   [out : (&mut out effects.Graph)])
   (:cold) : unit
   (let
-    ;; Mirrors the collector `tc-global-call-effects-collect!` builds for an
-    ;; arena-store scan, field by field; keep the two in sync.
     [collector : tc.TcGlobalEffectCollector
-      (tc.TcGlobalEffectCollector
+      (tc.tc-global-effect-collector
         (effects.new-with-extra count (tc.tc-arena-store-union-nodes state))
-        (i64_map.with-capacity 0)
         (unsafe
           (deref state).typed-temporaries)
         (__tl_make-array i64 (+ count 1))
-        (effect_words.new)
-        false
-        false
-        (ast.ast-let-binding-list-new)
-        -1
-        count
-        0
-        0
-        true
         (i64_map.with-capacity 0)
-        -1
-        false
-        false
-        false
-        false
-        (effect_words.new)
-        (effect_words.new)
-        0
-        (__tl_make-array i64 256)
-        (effect_words.new)
-        (i64_map.with-capacity 0)
-        (i64_map.with-capacity 0)
-        -1
-        -1
-        false
-        (effect_words.new)
-        0
-        -1
-        (i64_map.with-capacity 0)
-        0
-        -1)]
+        true)]
     (tc.tc-global-effect-scan-declaration! ctx (&mut collector) index)
     (let
       [needed : i64 (array-length collector.graph.callers)]

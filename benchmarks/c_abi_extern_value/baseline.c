@@ -85,6 +85,17 @@ int64_t cabi_value_bytes_score(int64_t k, Bytes p, int64_t m) {
   return k * 1000 + p.a * 100 + p.b * 10 + p.c + m;
 }
 
+typedef struct {
+  double a;
+} Single;
+
+int64_t cabi_value_single_score(Single s, double a, double b, double c,
+                                double d, double e, double f, double g,
+                                double h, Single last) {
+  double sum = a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h;
+  return (int64_t)(s.a + 10 * sum + 18000 * last.a);
+}
+
 /* A C function defines only the low bits of a narrow result; optimized C often
    leaves the rest of the return register dirty. Returning the whole register
    does so on every target and at every C optimization level. The TypeLisp side

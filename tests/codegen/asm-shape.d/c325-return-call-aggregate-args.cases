@@ -1,0 +1,15 @@
+# A direct call in return position passes a small array as its value (#11759).
+# The integration manifest runs the fixtures at -O0 to -O2 on each host; it has
+# no -Os rows.
+
+args --stdlib-root {{root}}/stdlib
+
+case c325-return-call-aggregate-args-size
+source tests/integration/return_call_aggregate_args/issue.tl
+target linux-x86_64
+opt s
+do build-run
+exit 0
+stdout contains 11 20 3
+stdout contains 2 30 3
+stdout contains 4 40 3

@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  10)
+  11)
 (define tli-header-size : i64
   144)
 
@@ -475,7 +475,7 @@
   (BinOp i64 TliCompactBinOp TliCompactValue TliCompactValue TliType)
   (UnOp i64 TliCompactUnOp TliCompactValue TliType)
   (Call i64 String TliCompactCallArgs TliType)
-  (CallIndirect i64 TliCompactValue TliCompactCallArgs TliType)
+  (CallIndirect i64 TliCompactValue TliCompactCallArgs TliType TliType)
   (CallIndirectC i64 TliCompactValue TliCompactCallArgs TliType)
   (TailCall String TliCompactCallArgs TliType)
   (Store String TliCompactValue TliType)

@@ -8724,7 +8724,7 @@
       (PredicatedLoad = value value value = type)
       (GatherLoad = value value value flag = type)
       (VectorShuffle = value value maybe-value value = type)
-      (CallIndirect = value call-args type)
+      (CallIndirect = value call-args type type)
       (CallIndirectC = value call-args type)
       (SpmdCall))))
 
@@ -111205,11 +111205,12 @@
 ;; unconditional body import.
 (define (opt-devirt-known-function-literal-instr [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (match instr
-    [(CallIndirect (box (fields dst callee args ty)))
+    [(CallIndirect (box (fields dst callee args ty signature)))
       (match callee
         [(Function name) (Call dst name args ty)]
-        [_ (ir.ir-instr-call-indirect dst callee args ty)])]
-    [(TailCallIndirect (Function name) args ty) (TailCall name args ty)]
+        [_ (ir.ir-instr-call-indirect dst callee args ty signature)])]
+    [(TailCallIndirect (Function name) args signature)
+      (TailCall name args (ir.compiler-ir-signature-result signature))]
     [_ instr]))
 
 ;; Keep the common literal-only case on an allocation-free one-pass path.
@@ -111326,14 +111327,15 @@
   [names : (& names (__tl_dyn-array i64))]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (match instr
-    [(CallIndirect (box (fields dst [target callee] args ty)))
+    [(CallIndirect (box (fields dst [target callee] args ty signature)))
       (match (opt-devirt-known-target states names (& target))
         [(Some name) (Call dst name args ty)]
-        [(None) (ir.ir-instr-call-indirect dst target args ty)])]
-    [(TailCallIndirect target args ty)
+        [(None) (ir.ir-instr-call-indirect dst target args ty signature)])]
+    [(TailCallIndirect target args signature)
       (match (opt-devirt-known-target states names (& target))
-        [(Some name) (TailCall name args ty)]
-        [(None) (TailCallIndirect target args ty)])]
+        [(Some name)
+          (TailCall name args (ir.compiler-ir-signature-result signature))]
+        [(None) (TailCallIndirect target args signature)])]
     [_ instr]))
 
 ;; Optimization receives compact, exclusively owned IR sequences. Rewrite their
