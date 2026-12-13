@@ -106975,3 +106975,351 @@ i0.cont:
       (opt-test-count-select-in-label (& vector-blocks) loop-label)
       1
       "LICM must keep vector (lanes > 0) Select inside loop")))
+
+(define (opt-test-count-bitcast-in-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (= label want-label)
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Bitcast _ _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-has-bool-branch? [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block _ instrs)
+          (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+              [(Branch (Bool _) _ _) (return true)]
+              [_ unit]))]))
+    false))
+
+(test
+  opt-entry-gates-positive-and-negative
+  ;; BCE loop-check gate: check outside loop is skipped; check inside loop fires.
+  (let
+    [outside-check : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           bounds_check %1, %2 message \"oob\"
+           %3 = mov 0 : i64
+           jump loop
+         loop:
+           %4 = phi [%3, entry], [%5, loop] : i64
+           %5 = add %4, 1 : i64
+           %6 = lt %5, %2 : i64
+           branch %6, loop, exit
+         exit:
+           return %5")]
+    [inside-check : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %3 = mov 0 : i64
+           jump loop
+         loop:
+           %4 = phi [%3, entry], [%5, loop] : i64
+           bounds_check %4, %2 message \"oob\"
+           %5 = add %4, 1 : i64
+           %6 = lt %5, %2 : i64
+           branch %6, loop, exit
+         exit:
+           return %5")]
+    [outside-ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& outside-check))]
+    [inside-ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& inside-check))]
+    (test.assert-true
+      (not (opt.opt-bce-mb-loops-have-check? (& outside-check) (& outside-ctx)))
+      "BCE loop gate must skip when BoundsCheck only appears outside loops")
+    (test.assert-true
+      (opt.opt-bce-mb-loops-have-check? (& inside-check) (& inside-ctx))
+      "BCE loop gate must admit when BoundsCheck appears inside a natural loop"))
+  ;; GEP-offset gate: requires both Gep and var+var Add.
+  (let
+    [gep-only : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %2 = gep %0, %1 : i64
+           return %2")]
+    [add-only : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %2 = add %0, %1 : i64
+           return %2")]
+    [both : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %2 = add %0, %1 : i64
+           %3 = gep %0, %2 : i64
+           return %3")]
+    (test.assert-true
+      (not (opt.opt-gep-offset-blocks-have-gep-and-add? (& gep-only)))
+      "gep_offset gate must skip Gep-only blocks")
+    (test.assert-true
+      (not (opt.opt-gep-offset-blocks-have-gep-and-add? (& add-only)))
+      "gep_offset gate must skip Add-only blocks")
+    (test.assert-true
+      (opt.opt-gep-offset-blocks-have-gep-and-add? (& both))
+      "gep_offset gate must admit blocks with both Gep and var+var Add"))
+  ;; Copy-op gate for copy_fwd and nrvo: CopyBytes or tl_memcpy Call.
+  (let
+    [no-copy : ir.CompilerIrBlockList
+      (irt.blocks "entry:
+           %1 = add %0, 1 : i64
+           return %1")]
+    [with-copy-bytes : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          0
+          (opt-test-instrs (CopyBytes (Var 0) (Var 1) 16) (Return (No)))))]
+    [with-memcpy : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          0
+          (opt-test-instrs
+            (Call 2 cbi.compiler-builtin-id-tl-memcpy (Nil) (Unit))
+            (Return (No)))))]
+    (test.assert-true
+      (not (opt.opt-blocks-have-copy-op? (& no-copy)))
+      "copy-op gate must skip blocks without CopyBytes or tl_memcpy")
+    (test.assert-true
+      (opt.opt-blocks-have-copy-op? (& with-copy-bytes))
+      "copy-op gate must admit blocks with CopyBytes")
+    (test.assert-true
+      (opt.opt-blocks-have-copy-op? (& with-memcpy))
+      "copy-op gate must admit blocks with tl_memcpy calls")))
+
+(test
+  opt-cvp-final-sweep-state-guard-and-trigger
+  (let
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = lt %0, 10 : i64
+           branch %1, yes, exit
+         yes:
+           %2 = lt %0, 10 : i64
+           branch %2, inner, exit
+         inner:
+           return 1
+         exit:
+           return 0")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cvp_final_guard")
+        (irt.params "x=%0:i64")
+        (I64)
+        8
+        blocks
+        Ordinary
+        false)]
+    [skip-state : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& func))
+          false))]
+    [skip-storage : u64 (opt.opt-pass-body-storage (& skip-state.func))]
+    [after-skip : opt.OptPassState
+      (opt.opt-cvp-range-final-sweep-state
+        type-segment-bases
+        (& summaries)
+        skip-state)]
+    [run-state : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& func))
+          false))]
+    [run-ctx-storage : u64 (opt.opt-pass-ctx-storage (& run-state))]
+    (test.assert-true
+      (= (opt.opt-pass-body-storage (& after-skip.func)) skip-storage)
+      "final CVP sweep must skip when cvp-final-needed? is false and no cell-read-sink candidate")
+    (test.assert-true
+      (not
+        (opt-test-has-bool-branch?
+          (& (opt.opt-function-blocks (& after-skip.func)))))
+      "skipped final CVP sweep must leave branch condition untouched")
+    (set! run-state.cvp-final-needed? true)
+    (let
+      [after-run : opt.OptPassState
+        (opt.opt-cvp-range-final-sweep-state
+          type-segment-bases
+          (& summaries)
+          run-state)]
+      (test.assert-true
+        (opt-test-has-bool-branch?
+          (& (opt.opt-function-blocks (& after-run.func))))
+        "final CVP sweep must fire and decide dominated branch when cvp-final-needed? is true")
+      (test.assert-true
+        (= (opt.opt-pass-ctx-storage (& after-run)) run-ctx-storage)
+        "final CVP sweep must reuse existing OptCfgContext without rebuilding")))
+  ;; Post-cvp_range CFG change sets cvp-final-needed?; clean no-op keeps it false.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [cfg-func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cvp_cfg_trigger")
+        (irt.params "c=%0:bool")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             branch %0, left, right
+           left:
+             %1 = mov true : bool
+             branch %1, yes, right
+           yes:
+             return 1
+           right:
+             return 0")
+        Ordinary
+        false)]
+    [clean-func : ir.CompilerIrFunction
+      (opt-test-function (irt.instrs "return 1"))]
+    [after-cfg : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          cfg-func
+          false)
+        (& summaries)
+        0)]
+    [after-clean : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          clean-func
+          false)
+        (& summaries)
+        0)]
+    (test.assert-true
+      after-cfg.cvp-final-needed?
+      "post-cvp_range CFG fold must mark cvp-final-needed?")
+    (test.assert-true
+      (not after-clean.cvp-final-needed?)
+      "clean function without post-cvp_range CFG changes must keep cvp-final-needed? false")))
+
+(test
+  opt-licm-noop-memo-distinguishes-early-and-late
+  ;; A loop-invariant Bitcast is only a LICM hoist seed when late?=true.
+  ;; On round-idx=1, early licm (late?=false) must no-op and record its memo,
+  ;; yet post_lftr_licm (late?=true) on the same body must NOT be suppressed.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [func : ir.CompilerIrFunction
+      (opt-licm-test-function
+        (&
+          (irt.blocks
+            "entry:
+               %3 = mov float-bits:0 : f64
+               %12 = mov 0 : i64
+               jump loop
+             loop:
+               %4 = phi [%3, entry], [%7, body] : f64
+               %13 = phi [%12, entry], [%14, body] : i64
+               %5 = vector_load %2, %13 lanes 4 : i64
+               %9 = vector_reduce_sum %5 lanes 4 : i64
+               %14 = add %13, %9 : i64
+               %6 = bitcast %1 : i64 to f64
+               %7 = add %4, %6 : f64
+               branch %0, body, exit
+             body:
+               jump loop
+             exit:
+               %8 = bitcast %7 : f64 to i64
+               %10 = add %8, %14 : i64
+               return %10")))]
+    [out : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)
+        (& summaries)
+        1)]
+    [entry-label : i64 (ir.compiler-ir-label "entry")]
+    [loop-label : i64 (ir.compiler-ir-label "loop")]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out.func))]
+    (test.assert-true
+      (!= out.licm-noop-storage 0)
+      "early licm (late?=false) must record its no-op memo on bitcast-only loop")
+    (test.assert-true
+      (= out.post-lftr-licm-noop-storage 0)
+      "post_lftr_licm (late?=true) must rewrite and leave its no-op memo unset")
+    (test.assert-true
+      (> (opt-test-count-bitcast-in-label (& blocks) entry-label) 0)
+      "post_lftr_licm (late?=true) must hoist invariant Bitcast into entry preheader")
+    (test.assert-i64-eq
+      (opt-test-count-bitcast-in-label (& blocks) loop-label)
+      0
+      "post_lftr_licm (late?=true) must remove hoisted Bitcast from loop")))
+
+(test
+  opt-fixed-state-cold-changed-and-final-round-skip
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [unchanged-cold : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        (opt-test-function (irt.instrs "return 1"))
+        1
+        (& summaries))]
+    [changed-cold : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        (opt-test-function (irt.instrs "%0 = add 1, 2 : i64\nreturn %0"))
+        1
+        (& summaries))]
+    [two-round : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        (opt-test-function (irt.instrs "%0 = add 1, 2 : i64\nreturn %0"))
+        2
+        (& summaries))]
+    (test.assert-true
+      (not unchanged-cold.changed?)
+      "cold single-round fixed-state must report changed?=false on unchanged body")
+    (test.assert-true
+      changed-cold.changed?
+      "cold single-round fixed-state must report changed?=true on modified body")
+    (test.assert-true
+      two-round.changed?
+      "two-round fixed-state must report changed?=true when round 1 modified body")))
