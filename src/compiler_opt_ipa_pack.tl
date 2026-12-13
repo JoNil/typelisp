@@ -120,40 +120,36 @@
   (match (ir.compiler-ir-param-seq-borrow params p)
     [(Param _ ty _) (ipa-pack-param-kind bases ty)]))
 
-(define (ipa-pack-function-gp-words
+(define (ipa-pack-count-words
   [bases : i64]
-  [params : (& ir.CompilerIrParamSeq)]) : i64
+  [params : (& ir.CompilerIrParamSeq)]
+  [mask : i64]
+  [all? : bool]
+  [gp? : bool]) : i64
   (let
     [total : i64 0]
     (for [p (iterator.range 0 params.len)]
-      (match (ir.compiler-ir-param-seq-borrow params p)
-        [(Param _ ty _) (+= total (ipa-pack-param-gp-words bases ty))]))
+      (when
+        (or all? (ipa-mask-has? mask p))
+        (match (ir.compiler-ir-param-seq-borrow params p)
+          [(Param _ ty _)
+            (+=
+              total
+              (if gp?
+                (ipa-pack-param-gp-words bases ty)
+                (ipa-pack-param-kind bases ty)))])))
     total))
+
+(define (ipa-pack-function-gp-words
+  [bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]) : i64
+  (ipa-pack-count-words bases params 0 true true))
 
 (define (ipa-pack-mask-words
   [bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [mask : i64]) : i64
-  (let
-    [total : i64 0]
-    (for [p (iterator.range 0 params.len)]
-      (when
-        (ipa-mask-has? mask p)
-        (+= total (ipa-param-kind-at bases params p))))
-    total))
-
-(define (ipa-pack-mask-gp-words
-  [bases : i64]
-  [params : (& ir.CompilerIrParamSeq)]
-  [mask : i64]) : i64
-  (let
-    [total : i64 0]
-    (for [p (iterator.range 0 params.len)]
-      (when
-        (ipa-mask-has? mask p)
-        (match (ir.compiler-ir-param-seq-borrow params p)
-          [(Param _ ty _) (+= total (ipa-pack-param-gp-words bases ty))])))
-    total))
+  (ipa-pack-count-words bases params mask false false))
 
 (define (ipa-pack-mask-ok?
   [bases : i64]
@@ -161,7 +157,7 @@
   [mask : i64]) : bool
   (and
     (>= (ipa-pack-mask-words bases params mask) ipa-pack-min-packed-words)
-    (>= (ipa-pack-mask-gp-words bases params mask) 2)))
+    (>= (ipa-pack-count-words bases params mask false true) 2)))
 
 (define (ipa-pack-param-var [params : (& ir.CompilerIrParamSeq)] [p : i64]) : i64
   (match (ir.compiler-ir-param-seq-borrow params p)
@@ -357,6 +353,22 @@
       out
       (ir.CompilerIrInstr.AddrOf ctx-addr (+ v0 (- slot-count 1)) slot-count))))
 
+(define (ipa-emit-slot-gep!
+  [out : (&mut ir.CompilerIrInstrBuilder)]
+  [nv : (&mut (__tl_dyn-array i64))]
+  [base-var : i64]
+  [slot : i64]) : i64
+  (let
+    [ptr-v : i64 (ipa-next-var! nv)]
+    (ir.compiler-ir-instr-builder-push!
+      out
+      (ir.CompilerIrInstr.Gep
+        ptr-v
+        (ir.CompilerIrValue.Var base-var)
+        (ir.CompilerIrValue.I64 slot)
+        (ast.AstType.U64)))
+    ptr-v))
+
 (define (ipa-emit-load-slot!
   [out : (&mut ir.CompilerIrInstrBuilder)]
   [nv : (&mut (__tl_dyn-array i64))]
@@ -365,14 +377,7 @@
   [ty : ast.AstType]
   [dst : i64]) : unit
   (let
-    [ptr-v : i64 (ipa-next-var! nv)]
-    (ir.compiler-ir-instr-builder-push!
-      out
-      (ir.CompilerIrInstr.Gep
-        ptr-v
-        (ir.CompilerIrValue.Var ctx-var)
-        (ir.CompilerIrValue.I64 slot)
-        (ast.AstType.U64)))
+    [ptr-v : i64 (ipa-emit-slot-gep! out nv ctx-var slot)]
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.Load dst (ir.CompilerIrValue.Var ptr-v) ty))))
@@ -438,14 +443,7 @@
   [val : ir.CompilerIrValue]
   [ty : ast.AstType]) : unit
   (let
-    [ptr-v : i64 (ipa-next-var! nv)]
-    (ir.compiler-ir-instr-builder-push!
-      out
-      (ir.CompilerIrInstr.Gep
-        ptr-v
-        (ir.CompilerIrValue.Var ctx-addr)
-        (ir.CompilerIrValue.I64 slot)
-        (ast.AstType.U64)))
+    [ptr-v : i64 (ipa-emit-slot-gep! out nv ctx-addr slot)]
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.StorePtr (ir.CompilerIrValue.Var ptr-v) val ty))))
@@ -1392,7 +1390,7 @@
         pmask
         target-blk)]
     [lw : i64 (ipa-pack-mask-words bases f-params linv)]
-    [lgp : i64 (ipa-pack-mask-gp-words bases f-params linv)]
+    [lgp : i64 (ipa-pack-count-words bases f-params linv false true)]
     (when
       (and (>= lw ipa-pack-min-packed-words) (>= lgp 2))
       (let
@@ -1679,33 +1677,26 @@
   (let
     [base : String
       (str_cat.str-cat (ir.compiler-ir-symbol-text orig-sym) "__ipa_pack")]
-    [cand : i64 (ir.compiler-ir-symbol-mint! (& base))]
-    [cid : i64 (ir.compiler-ir-symbol-id cand)]
-    (when
-      (and
-        (< (ipa_i64_map.get-value-or fn-id-to-idx cid -1) 0)
-        (not (ipa_i64_map.contains? (& used-syms) cid)))
-      (ipa_i64_map.insert-ref! used-syms cid 1)
-      (return cand))
-    (let
-      [suffix : i64 1]
-      (while true
-        (let
-          [alt : String
+    [suffix : i64 0]
+    (while true
+      (let
+        [name : String
+          (if (= suffix 0)
+            (string.copy (& base))
             (str_cat.str-cat
               (string.copy (& base))
               "_"
-              (string.int->string suffix))]
-          [sym : i64 (ir.compiler-ir-symbol-mint! (& alt))]
-          [sid : i64 (ir.compiler-ir-symbol-id sym)]
-          (when
-            (and
-              (< (ipa_i64_map.get-value-or fn-id-to-idx sid -1) 0)
-              (not (ipa_i64_map.contains? (& used-syms) sid)))
-            (ipa_i64_map.insert-ref! used-syms sid 1)
-            (return sym)))
-        (+= suffix 1)))
-    cand))
+              (string.int->string suffix)))]
+        [sym : i64 (ir.compiler-ir-symbol-mint! (& name))]
+        [sid : i64 (ir.compiler-ir-symbol-id sym)]
+        (when
+          (and
+            (< (ipa_i64_map.get-value-or fn-id-to-idx sid -1) 0)
+            (not (ipa_i64_map.contains? used-syms sid)))
+          (ipa_i64_map.insert-ref! used-syms sid 1)
+          (return sym)))
+      (+= suffix 1))
+    orig-sym))
 
 (define (ipa-prepend-no-pred-entry
   [cfg : (& IpaCfgLoops)]

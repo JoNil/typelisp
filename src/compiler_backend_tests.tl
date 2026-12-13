@@ -6788,17 +6788,18 @@ entry:
         untrimmed.csr-ref-mask
         backend-state)]
     [trim-count : i64 (backend.compiler-backend-csr-push-reg-count trim-regs)]
-    [trimmed : be_peephole.CompilerBackendRspRebaseResult
-      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves
-        body
+    [trimmed : be_peephole.CompilerBackendRspRebaseAnchoredResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& body)
         64
         true
-        (tli_types.tli-clone-strings (& trim-regs))
+        (& trim-regs)
         trim-count
-        push-regs
+        (& push-regs)
         push-count
         3
         0
+        -2
         backend-state)]
     [prologue : String
       (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
@@ -17620,6 +17621,59 @@ f:
       (string.eq windows "    subq $8200, %rsp\n    movq %r11, (%rsp)\n")
       "the whole-text boundary leaves Windows unchanged")))
 
+;; `call tl_*_abort; ud2` is one unit for every sharing pass. An equal guard
+;; jumps forward to the one copy and loses both lines, so no passing check takes
+;; a branch and no `ud2` is left without its call. Another abort kind and a
+;; located call, whose return address names its row, keep their own blocks. The
+;; Win64 copy stays between the prologue and `.seh_endproc`.
+(test
+  abort-call-and-its-trap-share-as-one-unit
+  (let
+    [guards : String
+      "    cmpq %rax, %rbx\n    jbe .Lok\n.Lfail:\n    call tl_oob_abort\n    ud2\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lother\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n"]
+    [shared-guards : String
+      "    cmpq %rax, %rbx\n    ja .Lbounds\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lbounds\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n"]
+    [bounds : String ".Lbounds:\n    call tl_oob_abort\n    ud2\n"]
+    [other : String ".Lother:\n    call tl_oob_abort\n    ud2\n"]
+    [rest : String
+      ".Lsite:\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row f, .L_tl_abort_site_1_bounds, .Lpath, \"f.tl\", 1, tl_oob_abort_at\n.Ldiv:\n    call tl_div_abort\n    ud2\n"]
+    [prologue : String
+      "f:\n    .seh_proc f\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"]
+    [win-return : String "    addq $40, %rsp\n    ret\n"]
+    [linux : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        (str_cat.str-cat "f:\n" guards "    ret\n" bounds other rest)
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [windows : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        (str_cat.str-cat
+          prologue
+          guards
+          win-return
+          bounds
+          other
+          rest
+          "    .seh_endproc\n")
+        (be_state.CompilerBackendTarget.Windows)
+        true)]
+    (test.assert-true
+      (string.eq
+        linux
+        (str_cat.str-cat "f:\n" shared-guards "    ret\n" bounds rest))
+      "equal Linux guards share one call and trap")
+    (test.assert-true
+      (string.eq
+        windows
+        (str_cat.str-cat
+          prologue
+          shared-guards
+          win-return
+          bounds
+          rest
+          "    .seh_endproc\n"))
+      "equal Win64 guards share one call and trap inside the unwind range")))
+
 (test
   linux-stack-entry-transient-classification
   (let
@@ -21754,7 +21808,7 @@ f:
       (asm-has? body compare-op)
       (asm-has? body reduce-op)
       (asm-has? body extra)
-      (asm-has? body "    call tl_oob_abort")
+      (asm-has? body "    call tl_oob_abort\n    ud2\n")
       (asm-has? body "vector_shuffle_")
       (asm-lacks? body "_skip_")
       (> (string.string-length body) 0))))
@@ -49106,7 +49160,9 @@ entry:
         (and (>= kind 2) (<= kind 4)))
       "call form selected the wrong calling convention"))
   ;; Exercise production indexing, including distinct logical, source and link
-  ;; identities. An eight-argument signature crosses Win64's register boundary.
+  ;; identities. The source spelling names no callee: a call to that id is a
+  ;; call to something else. An eight-argument signature crosses Win64's
+  ;; register boundary.
   (for [kind (iterator.range 0 7)]
     (let
       [logical : i64 (ci.intern "convention_logical")]
@@ -49172,8 +49228,8 @@ entry:
                   link))]
             [platform? : bool
               (or
-                (< kind 3)
-                (and (= kind 4) (< alias 2))
+                (and (< kind 3) (!= alias 1))
+                (and (= kind 4) (= alias 0))
                 (and (= kind 5) (= alias 2)))]
             [call : ir.CompilerIrInstr
               (Call 0 name (compiler-backend-i64-immediate-call-args8) (I64))]
@@ -57461,3 +57517,98 @@ entry:
   (test.assert-true
     (compiler-backend-export-symbol-abort-string-ok?)
     "standalone abort-string export-symbol test stays valid"))
+
+(test
+  backend-select-minmax-coalesce-and-xmm-loop-shadow
+  ;; Coalesced float Select emits direct `minss`/`maxss` into the destination
+  ;; register without `%xmm0` scratch bounce while keeping AT&T `minss s, d`
+  ;; (s = on-false, d = on-true) NaN/-0.0 semantics intact, and XMM loop-region
+  ;; shadow programs assemble cleanly for both Linux and Windows targets.
+  (let
+    [prog : ir.CompilerIrProgram
+      (irt.program
+        "function @f32_minmax(a=%0:f32, b=%1:f32, c=%2:f32) -> f32 vars 10 {
+entry:
+  %3 = add %0, %1 : f32
+  %4 = sub %0, %2 : f32
+  %5 = lt %3, %4 : f32
+  %6 = select %5, %3, %4 lanes 0 : f32
+  %7 = lt %6, %2 : f32
+  %8 = select %7, %2, %6 lanes 0 : f32
+  %9 = add %8, %1 : f32
+  return %9
+}
+function @main(a=%0:f32, b=%1:f32, c=%2:f32) -> i64 vars 4 {
+entry:
+  %3 = call @f32_minmax(%0, %1, %2) : f32
+  return 0
+}")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [st-lin : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [st-win : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [_
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        st-lin
+        true)]
+    [_
+      (be_state.compiler-backend-state-set-scalar-registers-enabled!
+        st-win
+        true)]
+    [res-lin
+      (compiler-backend-test-emit-program-with-state
+        st-lin
+        (be_state.CompilerBackendTarget.Linux)
+        (& prog)
+        (& spans)
+        false)]
+    [res-win
+      (compiler-backend-test-emit-program-with-state
+        st-win
+        (be_state.CompilerBackendTarget.Windows)
+        (& prog)
+        (& spans)
+        false)]
+    (match res-lin
+      [(Err d)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (& (deref d))))]
+      [(Ok text)
+        (let
+          [body (compiler-backend-asm-function-body text "_tl_f32_minmax")]
+          (test.assert-true
+            (asm-has? body "minss %xmm")
+            "float min Select lowers to direct register-to-register minss")
+          (test.assert-true
+            (asm-has? body "maxss %xmm")
+            "float max Select lowers to direct register-to-register maxss")
+          (test.assert-true
+            (and
+              (asm-lacks? body "minss %xmm0,")
+              (asm-lacks? body "maxss %xmm0,")
+              (asm-lacks? body "movss %xmm0, %xmm"))
+            "coalesced float minss/maxss avoids %xmm0 scratch bounce")
+          (test.assert-true
+            (match (source_tests.assemble-for-target
+              (& text)
+              (be_state.CompilerBackendTarget.Linux))
+              [(Ok _) true]
+              [(Err _) false])
+            "Linux float minmax asm assembles cleanly"))])
+    (match res-win
+      [(Err d)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (& (deref d))))]
+      [(Ok text)
+        (test.assert-true
+          (match (source_tests.assemble-for-target
+            (& text)
+            (be_state.CompilerBackendTarget.Windows))
+            [(Ok _) true]
+            [(Err _) false])
+          "Windows float minmax asm assembles cleanly")])))

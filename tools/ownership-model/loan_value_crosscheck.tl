@@ -59,8 +59,23 @@
     2
     1))
 
-(define (instruction [operation : core.OwnershipOperation] [index : i64]) : core.OwnershipInstruction
-  (core.OwnershipInstruction operation (source (+ 10 index))))
+(define (instruction [operation : core.OwnershipOperation]) : core.OwnershipInstruction
+  (let
+    [body-id : core.OwnershipBodyId (id)]
+    (core.ownership-instruction-encode (& body-id) operation)))
+
+(define (instruction-sources [count : i64]) : (__tl_dyn-array
+    core.OwnershipSource)
+  (let
+    [out : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource count)]
+    [i : i64 0]
+    (begin
+      (while (< i count)
+        (begin
+          (set! (array-ref out i) (source (+ 10 i)))
+          (+= i 1)))
+      out)))
 
 (define (return-empty) : core.OwnershipTerminator
   (core.OwnershipTerminator.Return
@@ -137,17 +152,14 @@
             (instruction
               (if (flag? initial index)
                 (core.OwnershipOperation.Assign (place (+ index 1)))
-                (core.OwnershipOperation.Invalidate (place (+ index 1))))
-              index))
+                (core.OwnershipOperation.Invalidate (place (+ index 1))))))
           (+= index 1)))
       (set! index 0)
       (while (< index count)
         (begin
           (__tl_array-push!
             out
-            (instruction
-              (core.OwnershipOperation.Borrow (loan index))
-              (+ index 2)))
+            (instruction (core.OwnershipOperation.Borrow (loan index))))
           (+= index 1)))
       out)))
 
@@ -206,23 +218,24 @@
     (begin
       (__tl_array-push!
         instructions
-        (instruction (value-operation operation from) (+ count 2)))
+        (instruction (value-operation operation from)))
       (while (< index count)
         (begin
           (when
             (flag? retained index)
             (__tl_array-push!
               instructions
-              (instruction
-                (core.OwnershipOperation.UseLoan (loan index))
-                (array-length instructions))))
+              (instruction (core.OwnershipOperation.UseLoan (loan index)))))
           (+= index 1)))
-      (body
-        loans
-        count
-        (copy-type? operation)
-        (__tl_make-array
-          (core.OwnershipBlock instructions (return-empty) (source 1)))))))
+      (let
+        [sources : (__tl_dyn-array core.OwnershipSource)
+          (instruction-sources (array-length instructions))]
+        (body
+          loans
+          count
+          (copy-type? operation)
+          (__tl_make-array
+            (core.OwnershipBlock instructions sources (return-empty) (source 1))))))))
 
 (define (event-instruction [event : i64] [count : i64] [operation : i64]) : i64
   (cond
@@ -260,6 +273,7 @@
             body
             (&mut state)
             (& (array-ref (array-ref body.blocks 0).instructions index))
+            (& (array-ref (array-ref body.blocks 0).sources index))
             0
             index)
             [(core.OwnershipResult.Err _) (return false)]
@@ -448,15 +462,21 @@
     [blocks : (__tl_dyn-array core.OwnershipBlock)
       (__tl_make-array core.OwnershipBlock 0)]
     (begin
-      (__tl_array-push!
-        blocks
-        (core.OwnershipBlock
-          (prefix count initial)
-          (if branch?
-            (core.OwnershipTerminator.Branch (place 1) (block 1) (block 2))
-            (core.OwnershipTerminator.Return
-              (core.OwnershipPlaceIds (__tl_make-array (place 1)))))
-          (source (+ 12 count))))
+      (let
+        [entry-instructions : (__tl_dyn-array core.OwnershipInstruction)
+          (prefix count initial)]
+        [entry-sources : (__tl_dyn-array core.OwnershipSource)
+          (instruction-sources (array-length entry-instructions))]
+        (__tl_array-push!
+          blocks
+          (core.OwnershipBlock
+            entry-instructions
+            entry-sources
+            (if branch?
+              (core.OwnershipTerminator.Branch (place 1) (block 1) (block 2))
+              (core.OwnershipTerminator.Return
+                (core.OwnershipPlaceIds (__tl_make-array (place 1)))))
+            (source (+ 12 count)))))
       (when
         branch?
         (begin
@@ -465,14 +485,19 @@
             (core.OwnershipBlock
               (if retained?
                 (__tl_make-array
-                  (instruction (core.OwnershipOperation.UseLoan (loan 0)) 0))
+                  (instruction (core.OwnershipOperation.UseLoan (loan 0))))
                 (__tl_make-array core.OwnershipInstruction 0))
+              (instruction-sources
+                (if retained?
+                  1
+                  0))
               (return-empty)
               (source 20)))
           (__tl_array-push!
             blocks
             (core.OwnershipBlock
               (__tl_make-array core.OwnershipInstruction 0)
+              (__tl_make-array core.OwnershipSource 0)
               (return-empty)
               (source 21)))))
       (body loans count true blocks))))

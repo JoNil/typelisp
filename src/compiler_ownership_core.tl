@@ -366,9 +366,38 @@
   (KillLoans OwnershipPlaceId)
   (Unsupported String))
 
-(defstruct OwnershipInstruction
-  (operation OwnershipOperation)
-  (source OwnershipSource))
+;; Compact stored instruction (24 bytes: 8 B tag + <=16 B payload).
+;; Cold provenance (`OwnershipSource`, 40 B) lives in the parallel
+;; `OwnershipBlock.sources` array. Every operand is a body-relative `i64`
+;; index validated against `body.id` at the public boundary
+;; (`ownership-instruction-encode`, `ownership-block-push-operation!`,
+;; `ownership-block-set-operation!`).
+(defenum OwnershipInstruction
+  (Read i64)
+  (Initialize i64)
+  (Assign i64)
+  (RequireEmpty i64)
+  (BindFresh i64)
+  (BeginConstruction i64)
+  (BindComplete i64)
+  (BindMove i64 i64)
+  (Leave i64)
+  (Cleanup i64 i64)
+  (CleanupPlace i64 i64)
+  (CleanupFailure i64)
+  (Consume i64)
+  (Copy i64 i64)
+  (Move i64 i64)
+  (Invalidate i64)
+  (Borrow i64)
+  (Reborrow i64)
+  (UseLoan i64)
+  (MayUseLoan i64 i64)
+  (ReadThrough i64 i64)
+  (WriteThrough i64 i64)
+  (EndLoan i64)
+  (KillLoans i64)
+  (Unsupported String))
 
 (defstruct OwnershipPlaceIds
   (items (__tl_dyn-array OwnershipPlaceId)))
@@ -387,6 +416,7 @@
 
 (defstruct OwnershipBlock
   (instructions (__tl_dyn-array OwnershipInstruction))
+  (sources (__tl_dyn-array OwnershipSource))
   (terminator OwnershipTerminator)
   (source OwnershipSource))
 
@@ -438,6 +468,295 @@
     (= a.owner b.owner)
     (= a.generation b.generation)
     (= a.revision b.revision)))
+
+(define (ownership-validated-index
+  [body-id : (& body-id OwnershipBodyId)]
+  [handle-body : (& handle-body OwnershipBodyId)]
+  [index : i64]) : i64
+  (if (and (ownership-body-id-equal? body-id handle-body) (>= index 0))
+    index
+    -1))
+
+;; Whether every body-relative handle in `op` carries `body-id` (matching
+;; owner, generation, and revision).
+(define (ownership-operation-matches-body?
+  [body-id : (& body-id OwnershipBodyId)]
+  [op : (& op OwnershipOperation)]) : bool
+  (match op
+    [(or (OwnershipOperation.Read place) (OwnershipOperation.Initialize place)
+         (OwnershipOperation.Assign place)
+         (OwnershipOperation.RequireEmpty place)
+         (OwnershipOperation.Consume place)
+         (OwnershipOperation.Invalidate place)
+         (OwnershipOperation.KillLoans place))
+      (ownership-body-id-equal? body-id (& place.body))]
+    [(or (OwnershipOperation.BindFresh owner)
+         (OwnershipOperation.BeginConstruction owner)
+         (OwnershipOperation.BindComplete owner)
+         (OwnershipOperation.Leave owner))
+      (ownership-body-id-equal? body-id (& owner.body))]
+    [(OwnershipOperation.BindMove source owner)
+      (and
+        (ownership-body-id-equal? body-id (& source.body))
+        (ownership-body-id-equal? body-id (& owner.body)))]
+    [(OwnershipOperation.Cleanup owner cleanup)
+      (and
+        (ownership-body-id-equal? body-id (& owner.body))
+        (ownership-body-id-equal? body-id (& cleanup.body)))]
+    [(OwnershipOperation.CleanupPlace place cleanup)
+      (and
+        (ownership-body-id-equal? body-id (& place.body))
+        (ownership-body-id-equal? body-id (& cleanup.body)))]
+    [(or (OwnershipOperation.Copy source dest)
+         (OwnershipOperation.Move source dest))
+      (and
+        (ownership-body-id-equal? body-id (& source.body))
+        (ownership-body-id-equal? body-id (& dest.body)))]
+    [(or (OwnershipOperation.Borrow loan) (OwnershipOperation.Reborrow loan)
+         (OwnershipOperation.UseLoan loan) (OwnershipOperation.EndLoan loan))
+      (ownership-body-id-equal? body-id (& loan.body))]
+    [(OwnershipOperation.MayUseLoan loan holder)
+      (and
+        (ownership-body-id-equal? body-id (& loan.body))
+        (ownership-body-id-equal? body-id (& holder.body)))]
+    [(OwnershipOperation.AccessThrough loan place _)
+      (and
+        (ownership-body-id-equal? body-id (& loan.body))
+        (ownership-body-id-equal? body-id (& place.body)))]
+    [(or (OwnershipOperation.CleanupFailure _)
+         (OwnershipOperation.Unsupported _))
+      true]))
+
+;; Encodes a public `OwnershipOperation` into a compact 24-byte
+;; `OwnershipInstruction`. Any handle whose `OwnershipBodyId` does not match
+;; `body-id` becomes `-1`, which `ownership-validate` rejects structurally.
+(define (ownership-instruction-encode
+  [body-id : (& body-id OwnershipBodyId)]
+  [op : OwnershipOperation]) : OwnershipInstruction
+  (match op
+    [(OwnershipOperation.Read p)
+      (OwnershipInstruction.Read
+        (ownership-validated-index body-id (& p.body) p.index))]
+    [(OwnershipOperation.Initialize p)
+      (OwnershipInstruction.Initialize
+        (ownership-validated-index body-id (& p.body) p.index))]
+    [(OwnershipOperation.Assign p)
+      (OwnershipInstruction.Assign
+        (ownership-validated-index body-id (& p.body) p.index))]
+    [(OwnershipOperation.RequireEmpty p)
+      (OwnershipInstruction.RequireEmpty
+        (ownership-validated-index body-id (& p.body) p.index))]
+    [(OwnershipOperation.BindFresh o)
+      (OwnershipInstruction.BindFresh
+        (ownership-validated-index body-id (& o.body) o.index))]
+    [(OwnershipOperation.BeginConstruction o)
+      (OwnershipInstruction.BeginConstruction
+        (ownership-validated-index body-id (& o.body) o.index))]
+    [(OwnershipOperation.BindComplete o)
+      (OwnershipInstruction.BindComplete
+        (ownership-validated-index body-id (& o.body) o.index))]
+    [(OwnershipOperation.BindMove p o)
+      (OwnershipInstruction.BindMove
+        (ownership-validated-index body-id (& p.body) p.index)
+        (ownership-validated-index body-id (& o.body) o.index))]
+    [(OwnershipOperation.Leave o)
+      (OwnershipInstruction.Leave
+        (ownership-validated-index body-id (& o.body) o.index))]
+    [(OwnershipOperation.Cleanup o c)
+      (OwnershipInstruction.Cleanup
+        (ownership-validated-index body-id (& o.body) o.index)
+        (ownership-validated-index body-id (& c.body) c.index))]
+    [(OwnershipOperation.CleanupPlace p c)
+      (OwnershipInstruction.CleanupPlace
+        (ownership-validated-index body-id (& p.body) p.index)
+        (ownership-validated-index body-id (& c.body) c.index))]
+    [(OwnershipOperation.CleanupFailure code)
+      (OwnershipInstruction.CleanupFailure code)]
+    [(OwnershipOperation.Consume p)
+      (OwnershipInstruction.Consume
+        (ownership-validated-index body-id (& p.body) p.index))]
+    [(OwnershipOperation.Copy a b)
+      (OwnershipInstruction.Copy
+        (ownership-validated-index body-id (& a.body) a.index)
+        (ownership-validated-index body-id (& b.body) b.index))]
+    [(OwnershipOperation.Move a b)
+      (OwnershipInstruction.Move
+        (ownership-validated-index body-id (& a.body) a.index)
+        (ownership-validated-index body-id (& b.body) b.index))]
+    [(OwnershipOperation.Invalidate p)
+      (OwnershipInstruction.Invalidate
+        (ownership-validated-index body-id (& p.body) p.index))]
+    [(OwnershipOperation.Borrow l)
+      (OwnershipInstruction.Borrow
+        (ownership-validated-index body-id (& l.body) l.index))]
+    [(OwnershipOperation.Reborrow l)
+      (OwnershipInstruction.Reborrow
+        (ownership-validated-index body-id (& l.body) l.index))]
+    [(OwnershipOperation.UseLoan l)
+      (OwnershipInstruction.UseLoan
+        (ownership-validated-index body-id (& l.body) l.index))]
+    [(OwnershipOperation.MayUseLoan l holder)
+      (OwnershipInstruction.MayUseLoan
+        (ownership-validated-index body-id (& l.body) l.index)
+        (ownership-validated-index body-id (& holder.body) holder.index))]
+    [(OwnershipOperation.AccessThrough l p a)
+      (let
+        [loan : i64 (ownership-validated-index body-id (& l.body) l.index)]
+        [place : i64 (ownership-validated-index body-id (& p.body) p.index)]
+        (match a
+          [(OwnershipAccess.Read) (OwnershipInstruction.ReadThrough loan place)]
+          [(OwnershipAccess.Write)
+            (OwnershipInstruction.WriteThrough loan place)]))]
+    [(OwnershipOperation.EndLoan l)
+      (OwnershipInstruction.EndLoan
+        (ownership-validated-index body-id (& l.body) l.index))]
+    [(OwnershipOperation.KillLoans p)
+      (OwnershipInstruction.KillLoans
+        (ownership-validated-index body-id (& p.body) p.index))]
+    [(OwnershipOperation.Unsupported reason)
+      (OwnershipInstruction.Unsupported reason)]))
+
+;; Reconstructs a full handle-bearing `OwnershipOperation` for public query and
+;; diagnostic dump boundaries.
+(define (ownership-instruction-decode
+  [body-id : (& body-id OwnershipBodyId)]
+  [instr : (& instr OwnershipInstruction)]) : OwnershipOperation
+  (match instr
+    [(OwnershipInstruction.Read p)
+      (OwnershipOperation.Read
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p))]
+    [(OwnershipInstruction.Initialize p)
+      (OwnershipOperation.Initialize
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p))]
+    [(OwnershipInstruction.Assign p)
+      (OwnershipOperation.Assign
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p))]
+    [(OwnershipInstruction.RequireEmpty p)
+      (OwnershipOperation.RequireEmpty
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p))]
+    [(OwnershipInstruction.BindFresh o)
+      (OwnershipOperation.BindFresh
+        (OwnershipObligationId (ownership-body-id-copy body-id) o))]
+    [(OwnershipInstruction.BeginConstruction o)
+      (OwnershipOperation.BeginConstruction
+        (OwnershipObligationId (ownership-body-id-copy body-id) o))]
+    [(OwnershipInstruction.BindComplete o)
+      (OwnershipOperation.BindComplete
+        (OwnershipObligationId (ownership-body-id-copy body-id) o))]
+    [(OwnershipInstruction.BindMove p o)
+      (OwnershipOperation.BindMove
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p)
+        (OwnershipObligationId (ownership-body-id-copy body-id) o))]
+    [(OwnershipInstruction.Leave o)
+      (OwnershipOperation.Leave
+        (OwnershipObligationId (ownership-body-id-copy body-id) o))]
+    [(OwnershipInstruction.Cleanup o c)
+      (OwnershipOperation.Cleanup
+        (OwnershipObligationId (ownership-body-id-copy body-id) o)
+        (OwnershipCleanupId (ownership-body-id-copy body-id) c))]
+    [(OwnershipInstruction.CleanupPlace p c)
+      (OwnershipOperation.CleanupPlace
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p)
+        (OwnershipCleanupId (ownership-body-id-copy body-id) c))]
+    [(OwnershipInstruction.CleanupFailure code)
+      (OwnershipOperation.CleanupFailure code)]
+    [(OwnershipInstruction.Consume p)
+      (OwnershipOperation.Consume
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p))]
+    [(OwnershipInstruction.Copy a b)
+      (OwnershipOperation.Copy
+        (OwnershipPlaceId (ownership-body-id-copy body-id) a)
+        (OwnershipPlaceId (ownership-body-id-copy body-id) b))]
+    [(OwnershipInstruction.Move a b)
+      (OwnershipOperation.Move
+        (OwnershipPlaceId (ownership-body-id-copy body-id) a)
+        (OwnershipPlaceId (ownership-body-id-copy body-id) b))]
+    [(OwnershipInstruction.Invalidate p)
+      (OwnershipOperation.Invalidate
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p))]
+    [(OwnershipInstruction.Borrow l)
+      (OwnershipOperation.Borrow
+        (OwnershipLoanId (ownership-body-id-copy body-id) l))]
+    [(OwnershipInstruction.Reborrow l)
+      (OwnershipOperation.Reborrow
+        (OwnershipLoanId (ownership-body-id-copy body-id) l))]
+    [(OwnershipInstruction.UseLoan l)
+      (OwnershipOperation.UseLoan
+        (OwnershipLoanId (ownership-body-id-copy body-id) l))]
+    [(OwnershipInstruction.MayUseLoan l holder)
+      (OwnershipOperation.MayUseLoan
+        (OwnershipLoanId (ownership-body-id-copy body-id) l)
+        (OwnershipPlaceId (ownership-body-id-copy body-id) holder))]
+    [(OwnershipInstruction.ReadThrough l p)
+      (OwnershipOperation.AccessThrough
+        (OwnershipLoanId (ownership-body-id-copy body-id) l)
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p)
+        OwnershipAccess.Read)]
+    [(OwnershipInstruction.WriteThrough l p)
+      (OwnershipOperation.AccessThrough
+        (OwnershipLoanId (ownership-body-id-copy body-id) l)
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p)
+        OwnershipAccess.Write)]
+    [(OwnershipInstruction.EndLoan l)
+      (OwnershipOperation.EndLoan
+        (OwnershipLoanId (ownership-body-id-copy body-id) l))]
+    [(OwnershipInstruction.KillLoans p)
+      (OwnershipOperation.KillLoans
+        (OwnershipPlaceId (ownership-body-id-copy body-id) p))]
+    [(OwnershipInstruction.Unsupported reason)
+      (OwnershipOperation.Unsupported (string.copy reason))]))
+
+(define (ownership-block-empty
+  [terminator : OwnershipTerminator]
+  [source : OwnershipSource]) : OwnershipBlock
+  (OwnershipBlock
+    (__tl_make-array OwnershipInstruction 0)
+    (__tl_make-array OwnershipSource 0)
+    terminator
+    source))
+
+;; Validated boundary appender: rejects any `op` containing a cross-body handle
+;; (owner, generation, or revision mismatch) without mutating `block`.
+(define (ownership-block-push-operation!
+  [body-id : (& body-id OwnershipBodyId)]
+  [block : (&mut block OwnershipBlock)]
+  [op : OwnershipOperation]
+  [source : OwnershipSource]) : bool
+  (if (and
+    (ownership-operation-matches-body? body-id (& op))
+    (= (array-length block.instructions) (array-length block.sources)))
+    (begin
+      (__tl_array-push!
+        block.instructions
+        (ownership-instruction-encode body-id op))
+      (__tl_array-push! block.sources source)
+      true)
+    false))
+
+;; Validated boundary mutator: rejects cross-body handles or out-of-range
+;; indices without mutating `block`.
+(define (ownership-block-set-operation!
+  [body-id : (& body-id OwnershipBodyId)]
+  [block : (&mut block OwnershipBlock)]
+  [index : i64]
+  [op : OwnershipOperation]) : bool
+  (if (and
+    (ownership-operation-matches-body? body-id (& op))
+    (ownership-index? index (array-length block.instructions)))
+    (begin
+      (set!
+        (array-ref block.instructions index)
+        (ownership-instruction-encode body-id op))
+      true)
+    false))
+
+(define (ownership-block-source-or
+  [block : (& block OwnershipBlock)]
+  [index : i64]
+  [fallback : (& fallback OwnershipSource)]) : OwnershipSource
+  (if (ownership-index? index (array-length block.sources))
+    (ownership-source-copy (& (array-ref block.sources index)))
+    (ownership-source-copy fallback)))
 
 (define (ownership-source-valid? [source : (& source OwnershipSource)]) : bool
   (and (> source.path.bytes 0) (> source.line 0) (> source.column 0)))
@@ -633,128 +952,152 @@
   [work : (&mut work i64)]
   [limit : i64]
   [body : (& body OwnershipBody)]
-  [op : (& op OwnershipOperation)]) : i64
+  [op : (& op OwnershipInstruction)]) : i64
   (unless (ownership-charge! work limit 1) (return 1))
-  (match op
-    [(or (OwnershipOperation.Read place) (OwnershipOperation.Initialize place)
-         (OwnershipOperation.Assign place)
-         (OwnershipOperation.RequireEmpty place)
-         (OwnershipOperation.Consume place)
-         (OwnershipOperation.Invalidate place)
-         (OwnershipOperation.KillLoans place))
-      (if (ownership-place-id? body (& place))
-        0
-        3)]
-    [(or (OwnershipOperation.BindFresh owner)
-         (OwnershipOperation.BeginConstruction owner)
-         (OwnershipOperation.BindComplete owner)
-         (OwnershipOperation.Leave owner))
-      (if (ownership-obligation-id? body (& owner))
-        0
-        3)]
-    [(OwnershipOperation.CleanupFailure code)
-      (if (>= code 0)
-        0
-        3)]
-    [(OwnershipOperation.CleanupPlace place cleanup)
-      (if (and
-        (ownership-place-id? body (& place))
-        (ownership-cleanup-id? body (& cleanup))
-        (=
-          (array-ref body.places place.index).type.index
-          (array-ref body.cleanups cleanup.index).type.index))
-        0
-        3)]
-    [(OwnershipOperation.BindMove source owner)
-      (if (and
-        (ownership-place-id? body (& source))
-        (ownership-obligation-id? body (& owner))
-        (=
-          (array-ref body.places source.index).type.index
-          (array-ref
-            body.places
-            (array-ref body.obligations owner.index).place.index).type.index)
-        (!= source.index (array-ref body.obligations owner.index).place.index))
-        0
-        3)]
-    [(OwnershipOperation.Cleanup owner cleanup)
-      (if (and
-        (ownership-obligation-id? body (& owner))
-        (ownership-cleanup-id? body (& cleanup))
-        (= (array-ref body.obligations owner.index).cleanup.index cleanup.index))
-        0
-        3)]
-    [(OwnershipOperation.Copy source dest)
-      (if (and
-        (ownership-place-id? body (& source))
-        (ownership-place-id? body (& dest))
-        (=
-          (array-ref body.places source.index).type.index
-          (array-ref body.places dest.index).type.index)
-        (array-ref body.types (array-ref body.places source.index).type.index).copy?)
-        0
-        3)]
-    [(OwnershipOperation.Move source dest)
-      (unless
-        (and
-          (ownership-charge!
-            work
-            limit
-            (ownership-place-depth body source.index))
-          (ownership-charge! work limit (ownership-place-depth body dest.index)))
-        (return 1))
-      (if (and
-        (ownership-place-id? body (& source))
-        (ownership-place-id? body (& dest))
-        (=
-          (array-ref body.places source.index).type.index
-          (array-ref body.places dest.index).type.index)
-        (not (ownership-overlap? body source.index dest.index)))
-        0
-        3)]
-    [(OwnershipOperation.Borrow loan)
-      (if (and
-        (ownership-loan-id? body (& loan))
-        (< (ownership-loan-parent (& (array-ref body.loans loan.index))) 0))
-        0
-        3)]
-    [(OwnershipOperation.Reborrow loan)
-      (if (and
-        (ownership-loan-id? body (& loan))
-        (>= (ownership-loan-parent (& (array-ref body.loans loan.index))) 0))
-        0
-        3)]
-    [(or (OwnershipOperation.UseLoan loan) (OwnershipOperation.EndLoan loan))
-      (if (ownership-loan-id? body (& loan))
-        0
-        3)]
-    [(OwnershipOperation.MayUseLoan loan holder)
-      (if (and
-        (ownership-loan-id? body (& loan))
-        (ownership-place-id? body (& holder))
-        (ownership-root-place? body holder.index))
-        0
-        3)]
-    [(OwnershipOperation.AccessThrough loan place access)
-      (unless
-        (ownership-charge! work limit (ownership-place-depth body place.index))
-        (return 1))
-      (if (and
-        (ownership-loan-id? body (& loan))
-        (ownership-place-id? body (& place))
-        (ownership-loan-permits-access?
-          (& (array-ref body.loans loan.index))
-          access)
-        (ownership-descendant?
-          body
-          place.index
-          (array-ref body.loans loan.index).place.index))
-        0
-        3)]
-    [(OwnershipOperation.Unsupported reason)
-      (if (ownership-charge! work limit (string.string-length reason))
-        2
-        1)]))
+  (let
+    [places : i64 (array-length body.places)]
+    [loans : i64 (array-length body.loans)]
+    [cleanups : i64 (array-length body.cleanups)]
+    [obligations : i64 (array-length body.obligations)]
+    (match op
+      [(or (OwnershipInstruction.Read place)
+           (OwnershipInstruction.Initialize place)
+           (OwnershipInstruction.Assign place)
+           (OwnershipInstruction.RequireEmpty place)
+           (OwnershipInstruction.Consume place)
+           (OwnershipInstruction.Invalidate place)
+           (OwnershipInstruction.KillLoans place))
+        (if (ownership-index? place places)
+          0
+          3)]
+      [(or (OwnershipInstruction.BindFresh owner)
+           (OwnershipInstruction.BeginConstruction owner)
+           (OwnershipInstruction.BindComplete owner)
+           (OwnershipInstruction.Leave owner))
+        (if (ownership-index? owner obligations)
+          0
+          3)]
+      [(OwnershipInstruction.CleanupFailure code)
+        (if (>= code 0)
+          0
+          3)]
+      [(OwnershipInstruction.CleanupPlace place cleanup)
+        (if (and
+          (ownership-index? place places)
+          (ownership-index? cleanup cleanups)
+          (=
+            (array-ref body.places place).type.index
+            (array-ref body.cleanups cleanup).type.index))
+          0
+          3)]
+      [(OwnershipInstruction.BindMove source owner)
+        (if (and
+          (ownership-index? source places)
+          (ownership-index? owner obligations)
+          (=
+            (array-ref body.places source).type.index
+            (array-ref
+              body.places
+              (array-ref body.obligations owner).place.index).type.index)
+          (!= source (array-ref body.obligations owner).place.index))
+          0
+          3)]
+      [(OwnershipInstruction.Cleanup owner cleanup)
+        (if (and
+          (ownership-index? owner obligations)
+          (ownership-index? cleanup cleanups)
+          (= (array-ref body.obligations owner).cleanup.index cleanup))
+          0
+          3)]
+      [(OwnershipInstruction.Copy source dest)
+        (if (and
+          (ownership-index? source places)
+          (ownership-index? dest places)
+          (=
+            (array-ref body.places source).type.index
+            (array-ref body.places dest).type.index)
+          (array-ref body.types (array-ref body.places source).type.index).copy?)
+          0
+          3)]
+      [(OwnershipInstruction.Move source dest)
+        (unless
+          (and
+            (ownership-charge! work limit (ownership-place-depth body source))
+            (ownership-charge! work limit (ownership-place-depth body dest)))
+          (return 1))
+        (if (and
+          (ownership-index? source places)
+          (ownership-index? dest places)
+          (=
+            (array-ref body.places source).type.index
+            (array-ref body.places dest).type.index)
+          (not (ownership-overlap? body source dest)))
+          0
+          3)]
+      [(OwnershipInstruction.Borrow loan)
+        (if (and
+          (ownership-index? loan loans)
+          (< (ownership-loan-parent (& (array-ref body.loans loan))) 0))
+          0
+          3)]
+      [(OwnershipInstruction.Reborrow loan)
+        (if (and
+          (ownership-index? loan loans)
+          (>= (ownership-loan-parent (& (array-ref body.loans loan))) 0))
+          0
+          3)]
+      [(or (OwnershipInstruction.UseLoan loan)
+           (OwnershipInstruction.EndLoan loan))
+        (if (ownership-index? loan loans)
+          0
+          3)]
+      [(OwnershipInstruction.MayUseLoan loan holder)
+        (if (and
+          (ownership-index? loan loans)
+          (ownership-index? holder places)
+          (ownership-root-place? body holder))
+          0
+          3)]
+      [(OwnershipInstruction.ReadThrough loan place)
+        (unless
+          (ownership-charge! work limit (ownership-place-depth body place))
+          (return 1))
+        (let
+          [access : OwnershipAccess OwnershipAccess.Read]
+          (if (and
+            (ownership-index? loan loans)
+            (ownership-index? place places)
+            (ownership-loan-permits-access?
+              (& (array-ref body.loans loan))
+              (& access))
+            (ownership-descendant?
+              body
+              place
+              (array-ref body.loans loan).place.index))
+            0
+            3))]
+      [(OwnershipInstruction.WriteThrough loan place)
+        (unless
+          (ownership-charge! work limit (ownership-place-depth body place))
+          (return 1))
+        (let
+          [access : OwnershipAccess OwnershipAccess.Write]
+          (if (and
+            (ownership-index? loan loans)
+            (ownership-index? place places)
+            (ownership-loan-permits-access?
+              (& (array-ref body.loans loan))
+              (& access))
+            (ownership-descendant?
+              body
+              place
+              (array-ref body.loans loan).place.index))
+            0
+            3))]
+      [(OwnershipInstruction.Unsupported reason)
+        (if (ownership-charge! work limit (string.string-length reason))
+          2
+          1)])))
 
 (define (ownership-terminator-charge!
   [work : (&mut work i64)]
@@ -891,10 +1234,11 @@
           (ptr-cast (__tl_array-data ownership-ctz-debruijn-table) : (Ptr i64))
           idx)))))
 
-(define (ownership-loan-definition [op : (& op OwnershipOperation)]) : i64
+(define (ownership-loan-definition [op : (& op OwnershipInstruction)]) : i64
   (match op
-    [(or (OwnershipOperation.Borrow loan) (OwnershipOperation.Reborrow loan))
-      loan.index]
+    [(or (OwnershipInstruction.Borrow loan)
+         (OwnershipInstruction.Reborrow loan))
+      loan]
     [_ -1]))
 
 ;; The loan solver's point and state dimensions, reserved before any loan
@@ -1064,63 +1408,74 @@
                 -1
                 fallback
                 "ownership loan definition work exhausted")))
-          (while (< j (array-length (array-ref body.blocks b).instructions))
-            (let
-              [instr : (& body OwnershipInstruction)
-                (& (array-ref (array-ref body.blocks b).instructions j))]
-              [definition : i64 (ownership-loan-definition (& instr.operation))]
-              (unless
-                (ownership-charge! work limits.max-work 1)
-                (return
-                  (ownership-step-exhausted
-                    b
-                    j
-                    instr.source
-                    "ownership loan definition work exhausted")))
+          (let
+            [block : (& body OwnershipBlock) (& (array-ref body.blocks b))]
+            (while (< j (array-length block.instructions))
               (let
-                [loan-def-status : i64
-                  (match (& instr.operation)
-                    [(OwnershipOperation.Borrow loan)
-                      (if (and
-                        (ownership-loan-id? body (& loan))
-                        (<
-                          (ownership-loan-parent
-                            (& (array-ref body.loans loan.index)))
-                          0))
-                        1
-                        2)]
-                    [(OwnershipOperation.Reborrow loan)
-                      (if (and
-                        (ownership-loan-id? body (& loan))
-                        (>=
-                          (ownership-loan-parent
-                            (& (array-ref body.loans loan.index)))
-                          0))
-                        1
-                        2)]
-                    [_ 0])]
-                (when
-                  (= loan-def-status 2)
-                  (return
-                    (ownership-step-malformed
-                      b
-                      j
-                      instr.source
-                      "invalid loan definition identity")))
-                (when
-                  (= loan-def-status 1)
-                  (when
-                    (array-ref definitions definition)
+                [instr : (& body OwnershipInstruction)
+                  (& (array-ref block.instructions j))]
+                [definition : i64 (ownership-loan-definition instr)]
+                (unless
+                  (ownership-charge! work limits.max-work 1)
+                  (let
+                    [err-source : OwnershipSource
+                      (ownership-block-source-or block j (& fallback))]
                     (return
-                      (ownership-fail
-                        OwnershipFailureKind.Structural
+                      (ownership-step-exhausted
                         b
                         j
-                        definition
-                        instr.source
-                        "loan has multiple static definitions")))
-                  (set! (array-ref definitions definition) true)))
-              (set! j (+ j 1))))
+                        err-source
+                        "ownership loan definition work exhausted"))))
+                (let
+                  [loan-def-status : i64
+                    (match instr
+                      [(OwnershipInstruction.Borrow loan)
+                        (if (and
+                          (ownership-index? loan loans)
+                          (<
+                            (ownership-loan-parent
+                              (& (array-ref body.loans loan)))
+                            0))
+                          1
+                          2)]
+                      [(OwnershipInstruction.Reborrow loan)
+                        (if (and
+                          (ownership-index? loan loans)
+                          (>=
+                            (ownership-loan-parent
+                              (& (array-ref body.loans loan)))
+                            0))
+                          1
+                          2)]
+                      [_ 0])]
+                  (when
+                    (= loan-def-status 2)
+                    (let
+                      [err-source : OwnershipSource
+                        (ownership-block-source-or block j (& fallback))]
+                      (return
+                        (ownership-step-malformed
+                          b
+                          j
+                          err-source
+                          "invalid loan definition identity"))))
+                  (when
+                    (= loan-def-status 1)
+                    (when
+                      (array-ref definitions definition)
+                      (let
+                        [err-source : OwnershipSource
+                          (ownership-block-source-or block j (& fallback))]
+                        (return
+                          (ownership-fail
+                            OwnershipFailureKind.Structural
+                            b
+                            j
+                            definition
+                            err-source
+                            "loan has multiple static definitions"))))
+                    (set! (array-ref definitions definition) true)))
+                (set! j (+ j 1)))))
           (set! b (+ b 1))))
       (set! i 0)
       (while (< i loans)
@@ -1556,14 +1911,24 @@
           (not (ownership-source-valid? (& block.source)))
           (return
             (ownership-step-malformed i -1 block.source "invalid block source")))
+        (when
+          (!= (array-length block.sources) (array-length block.instructions))
+          (return
+            (ownership-step-malformed
+              i
+              -1
+              block.source
+              "mismatched block instruction sources")))
         (while (< j (array-length block.instructions))
           (let
             [instr : (& body OwnershipInstruction)
               (& (array-ref block.instructions j))]
-            [path : i64 instr.source.path.bytes]
+            [instr-source : (& body OwnershipSource)
+              (& (array-ref block.sources j))]
+            [path : i64 instr-source.path.bytes]
             ;; `ownership-source-charge!`
             [units : i64
-              (+ 1 (+ path (ownership-expansion-bytes instr.source.expansion)))]
+              (+ 1 (+ path (ownership-expansion-bytes instr-source.expansion)))]
             (when
               (> units (- limits.max-work work))
               (return
@@ -1579,46 +1944,52 @@
                   (&mut work)
                   limits.max-work
                   body
-                  (& instr.operation))]
+                  instr)]
               (when
                 (!= op-status 0)
                 (cond
                   [(= op-status 1)
                     (return
-                      (ownership-step-exhausted
+                      (ownership-failure
+                        OwnershipFailureKind.Resource
                         i
                         j
-                        instr.source
+                        -1
+                        instr-source
                         "ownership validation work exhausted"))]
                   [(= op-status 2)
-                    (match (& instr.operation)
-                      [(OwnershipOperation.Unsupported reason)
+                    (match instr
+                      [(OwnershipInstruction.Unsupported reason)
                         (return
-                          (ownership-fail
+                          (ownership-failure
                             OwnershipFailureKind.Unsupported
                             i
                             j
                             -1
-                            instr.source
+                            instr-source
                             (string.copy reason)))]
                       [_ unit])]
                   [else
                     (return
-                      (ownership-step-malformed
+                      (ownership-failure
+                        OwnershipFailureKind.Structural
                         i
                         j
-                        instr.source
+                        -1
+                        instr-source
                         "invalid operation operands"))])))
             (when
               (or
                 (<= path 0)
-                (<= instr.source.line 0)
-                (<= instr.source.column 0))
+                (<= instr-source.line 0)
+                (<= instr-source.column 0))
               (return
-                (ownership-step-malformed
+                (ownership-failure
+                  OwnershipFailureKind.Structural
                   i
                   j
-                  instr.source
+                  -1
+                  instr-source
                   "invalid operation operands")))
             (set! j (+ j 1))))
         (when
@@ -1865,13 +2236,14 @@
   (Ok OwnershipLoanLiveness)
   (Err OwnershipFailure))
 
-(define (ownership-loan-used [op : (& op OwnershipOperation)]) : i64
+(define (ownership-loan-used [op : (& op OwnershipInstruction)]) : i64
   (match op
-    [(or (OwnershipOperation.UseLoan loan)
-         (OwnershipOperation.MayUseLoan loan _)
-         (OwnershipOperation.EndLoan loan)
-         (OwnershipOperation.AccessThrough loan _ _))
-      loan.index]
+    [(or (OwnershipInstruction.UseLoan loan)
+         (OwnershipInstruction.MayUseLoan loan _)
+         (OwnershipInstruction.EndLoan loan)
+         (OwnershipInstruction.ReadThrough loan _)
+         (OwnershipInstruction.WriteThrough loan _))
+      loan]
     [_ -1]))
 
 (define (ownership-live-use!
@@ -2159,36 +2531,36 @@
     [scanning : bool true]
     (while (and scanning (> k 0))
       (unless (ownership-charge! work limit 1) (return -2))
-      (match (& (array-ref instructions (- k 1)).operation)
-        [(or (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _))
+      (match (& (array-ref instructions (- k 1)))
+        [(or (OwnershipInstruction.Borrow _) (OwnershipInstruction.Reborrow _))
           (set! issues (+ issues 1))
           (set! k (- k 1))]
-        [(OwnershipOperation.UseLoan _) (set! k (- k 1))]
+        [(OwnershipInstruction.UseLoan _) (set! k (- k 1))]
         [_ (set! scanning false)]))
     (when (or (= issues 0) (= k 0)) (return -1))
-    (match (& (array-ref instructions (- k 1)).operation)
-      [(OwnershipOperation.Read read)
+    (match (& (array-ref instructions (- k 1)))
+      [(OwnershipInstruction.Read read)
         (let
-          [lender : i64 (ownership-place-root body read.index)]
+          [lender : i64 (ownership-place-root body read)]
           [first : i64 (- k 1)]
           [reads-lender? : bool false]
           (unless
             (ownership-charge!
               work
               limit
-              (+ 1 (ownership-place-depth body read.index)))
+              (+ 1 (ownership-place-depth body read)))
             (return -2))
           (when (= lender temporary) (return -1))
           (while (and
             (> first 0)
-            (match (& (array-ref instructions (- first 1)).operation)
-              [(OwnershipOperation.MayUseLoan _ _) true]
+            (match (& (array-ref instructions (- first 1)))
+              [(OwnershipInstruction.MayUseLoan _ _) true]
               [_ false]))
             (unless (ownership-charge! work limit 1) (return -2))
             (set! first (- first 1))
-            (match (& (array-ref instructions first).operation)
-              [(OwnershipOperation.MayUseLoan _ via)
-                (when (= via.index lender) (set! reads-lender? true))]
+            (match (& (array-ref instructions first))
+              [(OwnershipInstruction.MayUseLoan _ via)
+                (when (= via lender) (set! reads-lender? true))]
               [_ unit]))
           (if reads-lender?
             first
@@ -2215,8 +2587,8 @@
   [limit : i64]) : i64
   (let
     [read : i64 run]
-    (while (match (& (array-ref instructions read).operation)
-      [(OwnershipOperation.MayUseLoan _ _) true]
+    (while (match (& (array-ref instructions read))
+      [(OwnershipInstruction.MayUseLoan _ _) true]
       [_ false])
       (unless (ownership-charge! work limit 1) (return -2))
       (set! read (+ read 1)))
@@ -2224,10 +2596,10 @@
       [k : i64 (+ read 1)]
       (while (< k at)
         (unless (ownership-charge! work limit 1) (return -2))
-        (match (& (array-ref instructions k).operation)
-          [(OwnershipOperation.Reborrow issue)
+        (match (& (array-ref instructions k))
+          [(OwnershipInstruction.Reborrow issue)
             (let
-              [p1 : i64 (array-ref (deref loan-first) issue.index)]
+              [p1 : i64 (array-ref (deref loan-first) issue)]
               [held? : bool false]
               (while (and (not held?) (> p1 0))
                 (unless (ownership-charge! work limit 1) (return -2))
@@ -2236,16 +2608,16 @@
                   (set! held? true))
                 (set! p1 (array-ref (deref loan-next) (- p1 1))))
               (unless held? (return 0)))]
-          [(OwnershipOperation.UseLoan used)
+          [(OwnershipInstruction.UseLoan used)
             (let
               [i : i64 (+ read 1)]
               [issued? : bool false]
               (while (and (not issued?) (< i k))
                 (unless (ownership-charge! work limit 1) (return -2))
-                (match (& (array-ref instructions i).operation)
-                  [(or (OwnershipOperation.Borrow issue)
-                       (OwnershipOperation.Reborrow issue))
-                    (when (= issue.index used.index) (set! issued? true))]
+                (match (& (array-ref instructions i))
+                  [(or (OwnershipInstruction.Borrow issue)
+                       (OwnershipInstruction.Reborrow issue))
+                    (when (= issue used) (set! issued? true))]
                   [_ unit])
                 (set! i (+ i 1)))
               (unless issued? (return 0)))]
@@ -2372,46 +2744,46 @@
           (return (ownership-demands-err body b 0)))
         (set! j 0)
         (while (< j n)
-          (match (& (array-ref instructions j).operation)
-            [(OwnershipOperation.MayUseLoan loan holder)
+          (match (& (array-ref instructions j))
+            [(OwnershipInstruction.MayUseLoan loan holder)
               (set! bflags (bit-or bflags 5))
               (set! candidates (+ candidates 1))
               (set!
                 (array-ref
                   holder-local
-                  (array-ref body.places holder.index).local.index)
+                  (array-ref body.places holder).local.index)
                 true)
               (let
                 [cursor : i64
                   (if has-reborrow?
-                    (ownership-loan-parent
-                      (& (array-ref body.loans loan.index)))
+                    (ownership-loan-parent (& (array-ref body.loans loan)))
                     -1)]
                 (while (>= cursor 0)
                   (unless
                     (ownership-charge! work limit 1)
                     (return (ownership-demands-err body b j)))
                   (set!
-                    (array-ref ancestors holder.index)
-                    (+ (array-ref ancestors holder.index) 1))
+                    (array-ref ancestors holder)
+                    (+ (array-ref ancestors holder) 1))
                   (set!
                     cursor
                     (ownership-loan-parent (& (array-ref body.loans cursor))))))]
-            [(or (OwnershipOperation.Borrow issue)
-                 (OwnershipOperation.Reborrow issue))
+            [(or (OwnershipInstruction.Borrow issue)
+                 (OwnershipInstruction.Reborrow issue))
               (set! bflags (bit-or bflags 4))
               (when
                 cyclic-b?
-                (set! (array-ref reissued issue.index) true)
+                (set! (array-ref reissued issue) true)
                 (set! any-reissued? true))]
-            [(or (OwnershipOperation.UseLoan _) (OwnershipOperation.EndLoan _)
-                 (OwnershipOperation.AccessThrough _ _ (OwnershipAccess.Read)))
+            [(or (OwnershipInstruction.UseLoan _)
+                 (OwnershipInstruction.EndLoan _)
+                 (OwnershipInstruction.ReadThrough _ _))
               (set! bflags (bit-or bflags 4))]
-            [(OwnershipOperation.AccessThrough _ _ (OwnershipAccess.Write))
+            [(OwnershipInstruction.WriteThrough _ _)
               (set! bflags (bit-or bflags 20))]
-            [(or (OwnershipOperation.Copy _ _) (OwnershipOperation.Move _ _)
-                 (OwnershipOperation.Assign _)
-                 (OwnershipOperation.Initialize _))
+            [(or (OwnershipInstruction.Copy _ _) (OwnershipInstruction.Move _ _)
+                 (OwnershipInstruction.Assign _)
+                 (OwnershipInstruction.Initialize _))
               (set! bflags (bit-or bflags 16))]
             [_ unit])
           (set! j (+ j 1)))
@@ -2477,19 +2849,16 @@
               (set! j 0)
               (while (< j n)
                 (let
-                  [op : (& body OwnershipOperation)
-                    (& (array-ref instructions j).operation)]
+                  [op : (& body OwnershipInstruction)
+                    (& (array-ref instructions j))]
                   [written : i64
                     (match op
-                      [(or (OwnershipOperation.Copy _ p)
-                           (OwnershipOperation.Move _ p)
-                           (OwnershipOperation.Assign p)
-                           (OwnershipOperation.Initialize p)
-                           (OwnershipOperation.AccessThrough
-                             _
-                             p
-                             (OwnershipAccess.Write)))
-                        p.index]
+                      [(or (OwnershipInstruction.Copy _ p)
+                           (OwnershipInstruction.Move _ p)
+                           (OwnershipInstruction.Assign p)
+                           (OwnershipInstruction.Initialize p)
+                           (OwnershipInstruction.WriteThrough _ p))
+                        p]
                       [_ -1])]
                   (when
                     (and
@@ -2502,12 +2871,12 @@
                       (unless
                         taint?
                         (match op
-                          [(or (OwnershipOperation.Copy source _)
-                               (OwnershipOperation.Move source _))
+                          [(or (OwnershipInstruction.Copy source _)
+                               (OwnershipInstruction.Move source _))
                             (let
                               [point : i64 (+ base j)]
                               [src-root : i64
-                                (ownership-place-root body source.index)]
+                                (ownership-place-root body source)]
                               [first : i64 j]
                               [reads-source? : bool false]
                               [kb : i64 (array-ref kill-block written)]
@@ -2515,9 +2884,7 @@
                                 (ownership-charge!
                                   work
                                   limit
-                                  (+
-                                    1
-                                    (ownership-place-depth body source.index)))
+                                  (+ 1 (ownership-place-depth body source)))
                                 (return (ownership-demands-err body b j)))
                               (set!
                                 (array-ref kill-block written)
@@ -2532,9 +2899,8 @@
                               (set! (array-ref point-source point) src-root)
                               (while (and
                                 (> first 0)
-                                (match (&
-                                  (array-ref instructions (- first 1)).operation)
-                                  [(OwnershipOperation.RequireEmpty _) true]
+                                (match (& (array-ref instructions (- first 1)))
+                                  [(OwnershipInstruction.RequireEmpty _) true]
                                   [_ false]))
                                 (unless
                                   (ownership-charge! work limit 1)
@@ -2544,21 +2910,21 @@
                                 [scanning : bool true]
                                 (while (and scanning (> first 0))
                                   (match (&
-                                    (array-ref instructions (- first 1)).operation)
-                                    [(OwnershipOperation.MayUseLoan _ via)
+                                    (array-ref instructions (- first 1)))
+                                    [(OwnershipInstruction.MayUseLoan _ via)
                                       (unless
                                         (ownership-charge! work limit 1)
                                         (return
                                           (ownership-demands-err body b j)))
                                       (set! first (- first 1))
                                       (when
-                                        (= via.index src-root)
+                                        (= via src-root)
                                         (set! reads-source? true))]
                                     [_ (set! scanning false)])))
                               (set!
                                 (array-ref point-run point)
                                 (ownership-pick reads-source? first -1)))]
-                          [(OwnershipOperation.Assign _)
+                          [(OwnershipInstruction.Assign _)
                             (let
                               [prev-assigns : i64 (array-ref assigns written)]
                               (set!
@@ -2671,15 +3037,15 @@
             [base : i64 (array-ref offsets b)]
             (set! j 0)
             (while (< j n)
-              (match (& (array-ref instructions j).operation)
-                [(OwnershipOperation.MayUseLoan loan holder)
+              (match (& (array-ref instructions j))
+                [(OwnershipInstruction.MayUseLoan loan holder)
                   (when
                     (or
-                      (array-ref killable holder.index)
-                      (array-ref lent holder.index)
-                      (array-ref reissued loan.index))
+                      (array-ref killable holder)
+                      (array-ref lent holder)
+                      (array-ref reissued loan))
                     (let
-                      [cursor : i64 loan.index]
+                      [cursor : i64 loan]
                       [child : i64 -1]
                       [found : i64 -1]
                       [p1 : i64 0]
@@ -2691,27 +3057,25 @@
                             (ownership-charge! work limit 1)
                             (return (ownership-demands-err body b j)))
                           (when
-                            (= (array-ref pair-holder (- p1 1)) holder.index)
+                            (= (array-ref pair-holder (- p1 1)) holder)
                             (set! found (- p1 1)))
                           (set! p1 (array-ref loan-next (- p1 1))))
                         (when
                           (< found 0)
                           (let
-                            [kb : i64 (array-ref kill-block holder.index)]
+                            [kb : i64 (array-ref kill-block holder)]
                             (if (> kb 0)
                               (set!
                                 (array-ref block-flags (- kb 1))
                                 (bit-or (array-ref block-flags (- kb 1)) 8))
                               (when (< kb 0) (set! multi-kill-holder? true))))
                           (set! found pairs)
-                          (set! (array-ref pair-holder found) holder.index)
+                          (set! (array-ref pair-holder found) holder)
                           (set! (array-ref pair-loan found) cursor)
                           (set!
                             (array-ref holder-next found)
-                            (array-ref holder-first holder.index))
-                          (set!
-                            (array-ref holder-first holder.index)
-                            (+ found 1))
+                            (array-ref holder-first holder))
+                          (set! (array-ref holder-first holder) (+ found 1))
                           (set!
                             (array-ref loan-next found)
                             (array-ref loan-first cursor))
@@ -2724,8 +3088,8 @@
                         (set!
                           cursor
                           (if (or
-                            (array-ref killable holder.index)
-                            (array-ref lent holder.index))
+                            (array-ref killable holder)
+                            (array-ref lent holder))
                             (ownership-loan-parent
                               (& (array-ref body.loans cursor)))
                             -1)))))]
@@ -2914,14 +3278,12 @@
                 [issued? : bool false]
                 (while (and (not issued?) (< k instruction))
                   (unless (ownership-charge! work limit 1) (return false))
-                  (match (& (array-ref instructions k).operation)
-                    [(OwnershipOperation.MayUseLoan used _)
-                      (when
-                        (and (< found 0) (= used.index loan))
-                        (set! found k))]
-                    [(or (OwnershipOperation.Borrow issue)
-                         (OwnershipOperation.Reborrow issue))
-                      (when (= issue.index loan) (set! issued? true))]
+                  (match (& (array-ref instructions k))
+                    [(OwnershipInstruction.MayUseLoan used _)
+                      (when (and (< found 0) (= used loan)) (set! found k))]
+                    [(or (OwnershipInstruction.Borrow issue)
+                         (OwnershipInstruction.Reborrow issue))
+                      (when (= issue loan) (set! issued? true))]
                     [_ unit])
                   (set! k (+ k 1)))
                 (cond
@@ -3118,28 +3480,29 @@
           ;; 0 = unchanged (+ optional add-loan), 1 = OR state[0..stride], 2 = reproject.
           [update-mode : i64 0]
           [add-loan : i64 -1]
-          (match (& (array-ref block.instructions j).operation)
-            [(or (OwnershipOperation.Borrow issue)
-                 (OwnershipOperation.Reborrow issue))
+          (match (& (array-ref block.instructions j))
+            [(or (OwnershipInstruction.Borrow issue)
+                 (OwnershipInstruction.Reborrow issue))
               (unless
                 (ownership-live-kill-definition!
                   body
                   demands
                   children
                   state
-                  issue.index
+                  issue
                   work
                   limit)
                 (return j))
               (let
                 [parent : i64
-                  (ownership-loan-parent (& (array-ref body.loans issue.index)))]
+                  (ownership-loan-parent (& (array-ref body.loans issue)))]
                 (when (>= parent 0) (ownership-live-use! body state parent)))
               (set! update-mode 2)]
-            [(or (OwnershipOperation.MayUseLoan loan _)
-                 (OwnershipOperation.UseLoan loan)
-                 (OwnershipOperation.EndLoan loan)
-                 (OwnershipOperation.AccessThrough loan _ _))
+            [(or (OwnershipInstruction.MayUseLoan loan _)
+                 (OwnershipInstruction.UseLoan loan)
+                 (OwnershipInstruction.EndLoan loan)
+                 (OwnershipInstruction.ReadThrough loan _)
+                 (OwnershipInstruction.WriteThrough loan _))
               (let
                 [pair1 : i64
                   (if has-pairs?
@@ -3149,10 +3512,7 @@
                   [no-reborrow?
                     (let
                       [bit : i64
-                        (ownership-pick
-                          (> pair1 0)
-                          (+ loans (- pair1 1))
-                          loan.index)]
+                        (ownership-pick (> pair1 0) (+ loans (- pair1 1)) loan)]
                       [cw : i64 (shr bit 6)]
                       (unsafe
                         (ptr-write!
@@ -3161,16 +3521,16 @@
                             (ptr-read (ptr-offset state-ptr cw))
                             (shl 1 (bit-and bit 63)))))
                       (if one-loan-word?
-                        (set! proj0 (bit-or proj0 (shl 1 loan.index)))
-                        (set! add-loan loan.index)))]
+                        (set! proj0 (bit-or proj0 (shl 1 loan)))
+                        (set! add-loan loan)))]
                   [(> pair1 0)
                     (ownership-live-pair-use! body demands state (- pair1 1))
                     (set! update-mode 2)]
                   [else
-                    (ownership-live-use! body state loan.index)
+                    (ownership-live-use! body state loan)
                     (set! update-mode 1)]))]
-            [(or (OwnershipOperation.Copy _ _) (OwnershipOperation.Move _ _)
-                 (OwnershipOperation.Assign _))
+            [(or (OwnershipInstruction.Copy _ _) (OwnershipInstruction.Move _ _)
+                 (OwnershipInstruction.Assign _))
               (when
                 has-pairs?
                 (let
@@ -3699,13 +4059,14 @@
   [live : (& live OwnershipLoanLiveness)]
   [after : i64]
   [instr : (& instr OwnershipInstruction)]
+  [instr-source : (& instr-source OwnershipSource)]
   [block : i64]
   [index : i64]
   [work : (&mut work i64)]
   [limit : i64]) : OwnershipResult
   (let
-    [definition : i64 (ownership-loan-definition (& instr.operation))]
-    [used : i64 (ownership-loan-used (& instr.operation))]
+    [definition : i64 (ownership-loan-definition instr)]
+    [used : i64 (ownership-loan-used instr)]
     (when
       (>= definition 0)
       (let
@@ -3732,7 +4093,7 @@
               loan.place.index
               definition
               definition
-              (& instr.source)
+              instr-source
               "loan definition is already active")))
         (when
           (>= parent 0)
@@ -3742,7 +4103,7 @@
             parent
             block
             index
-            (& instr.source))
+            instr-source)
             [(OwnershipResult.Err error) (return (OwnershipResult.Err error))]
             [(OwnershipResult.Ok) unit])
           (when
@@ -3757,7 +4118,7 @@
                 loan.place.index
                 definition
                 parent
-                (& instr.source)
+                instr-source
                 "shared loan cannot grant exclusive authority"))))
         (match (ownership-loan-access
           body
@@ -3768,7 +4129,7 @@
           (ownership-loan-exclusive? loan)
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)
           [(OwnershipResult.Err error-box)
@@ -3783,94 +4144,87 @@
     (when
       (and
         (>= used 0)
-        (match (& instr.operation)
-          [(OwnershipOperation.MayUseLoan _ _) false]
+        (match instr
+          [(OwnershipInstruction.MayUseLoan _ _) false]
           [_ true]))
-      (match (ownership-loan-active
-        body
-        state
-        used
-        block
-        index
-        (& instr.source))
+      (match (ownership-loan-active body state used block index instr-source)
         [(OwnershipResult.Err error) (return (OwnershipResult.Err error))]
         [(OwnershipResult.Ok) unit]))
-    (match (& instr.operation)
-      [(OwnershipOperation.Read place)
+    (match instr
+      [(OwnershipInstruction.Read place)
         (ownership-loan-access
           body
           live
           state
-          place.index
+          place
           -1
           false
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)]
-      [(OwnershipOperation.Assign place)
+      [(OwnershipInstruction.Assign place)
         (ownership-loan-access
           body
           live
           state
-          place.index
+          place
           -1
           true
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)]
-      [(or (OwnershipOperation.RequireEmpty _) (OwnershipOperation.BindFresh _)
-           (OwnershipOperation.BeginConstruction _)
-           (OwnershipOperation.BindComplete _)
-           (OwnershipOperation.CleanupPlace _ _)
-           (OwnershipOperation.CleanupFailure _)
-           (OwnershipOperation.BindMove _ _) (OwnershipOperation.Leave _)
-           (OwnershipOperation.Cleanup _ _))
+      [(or (OwnershipInstruction.RequireEmpty _)
+           (OwnershipInstruction.BindFresh _)
+           (OwnershipInstruction.BeginConstruction _)
+           (OwnershipInstruction.BindComplete _)
+           (OwnershipInstruction.CleanupPlace _ _)
+           (OwnershipInstruction.CleanupFailure _)
+           (OwnershipInstruction.BindMove _ _) (OwnershipInstruction.Leave _)
+           (OwnershipInstruction.Cleanup _ _))
         OwnershipResult.Ok]
-      [(or (OwnershipOperation.Initialize place)
-           (OwnershipOperation.Invalidate place))
+      [(or (OwnershipInstruction.Initialize place)
+           (OwnershipInstruction.Invalidate place))
         (ownership-loan-access
           body
           live
           state
-          place.index
+          place
           -1
           true
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)]
-      [(OwnershipOperation.Consume place)
+      [(OwnershipInstruction.Consume place)
         (ownership-loan-access
           body
           live
           state
-          place.index
+          place
           -1
           (not
-            (array-ref
-              body.types
-              (array-ref body.places place.index).type.index).copy?)
+            (array-ref body.types (array-ref body.places place).type.index).copy?)
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)]
-      [(OwnershipOperation.Copy source dest)
+      [(OwnershipInstruction.Copy source dest)
         (match (ownership-loan-access
           body
           live
           state
-          source.index
+          source
           -1
           false
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)
           [(OwnershipResult.Err error) (OwnershipResult.Err error)]
@@ -3879,28 +4233,26 @@
               body
               live
               state
-              dest.index
+              dest
               -1
               true
               block
               index
-              (& instr.source)
+              instr-source
               work
               limit)])]
-      [(OwnershipOperation.Move source dest)
+      [(OwnershipInstruction.Move source dest)
         (match (ownership-loan-access
           body
           live
           state
-          source.index
+          source
           -1
           (not
-            (array-ref
-              body.types
-              (array-ref body.places source.index).type.index).copy?)
+            (array-ref body.types (array-ref body.places source).type.index).copy?)
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)
           [(OwnershipResult.Err error) (OwnershipResult.Err error)]
@@ -3909,58 +4261,83 @@
               body
               live
               state
-              dest.index
+              dest
               -1
               true
               block
               index
-              (& instr.source)
+              instr-source
               work
               limit)])]
-      [(OwnershipOperation.EndLoan loan)
-        (if (ownership-loan-live? live after loan.index)
+      [(OwnershipInstruction.EndLoan loan)
+        (if (ownership-loan-live? live after loan)
           (ownership-loan-failure
             block
             index
-            (array-ref body.loans loan.index).place.index
-            loan.index
+            (array-ref body.loans loan).place.index
+            loan
             -1
-            (& instr.source)
+            instr-source
             "ending loan is still demanded by the graph")
           OwnershipResult.Ok)]
-      [(OwnershipOperation.AccessThrough loan place access)
+      [(OwnershipInstruction.ReadThrough loan place)
         (let
-          [write? : bool
-            (match access
-              [(OwnershipAccess.Read) false]
-              [(OwnershipAccess.Write) true])]
+          [access : OwnershipAccess OwnershipAccess.Read]
           (if (not
             (ownership-loan-permits-access?
-              (& (array-ref body.loans loan.index))
-              access))
+              (& (array-ref body.loans loan))
+              (& access)))
             (ownership-loan-failure
               block
               index
-              place.index
-              loan.index
+              place
+              loan
               -1
-              (& instr.source)
+              instr-source
               "shared loan cannot write")
             (ownership-loan-access
               body
               live
               state
-              place.index
-              loan.index
-              write?
+              place
+              loan
+              false
               block
               index
-              (& instr.source)
+              instr-source
               work
               limit)))]
-      [(or (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
-           (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _)
-           (OwnershipOperation.KillLoans _) (OwnershipOperation.Unsupported _))
+      [(OwnershipInstruction.WriteThrough loan place)
+        (let
+          [access : OwnershipAccess OwnershipAccess.Write]
+          (if (not
+            (ownership-loan-permits-access?
+              (& (array-ref body.loans loan))
+              (& access)))
+            (ownership-loan-failure
+              block
+              index
+              place
+              loan
+              -1
+              instr-source
+              "shared loan cannot write")
+            (ownership-loan-access
+              body
+              live
+              state
+              place
+              loan
+              true
+              block
+              index
+              instr-source
+              work
+              limit)))]
+      [(or (OwnershipInstruction.UseLoan _)
+           (OwnershipInstruction.MayUseLoan _ _) (OwnershipInstruction.Borrow _)
+           (OwnershipInstruction.Reborrow _) (OwnershipInstruction.KillLoans _)
+           (OwnershipInstruction.Unsupported _))
         OwnershipResult.Ok])))
 
 ;; `KillLoans`: every active loan of `place` or a place under it leaves the
@@ -4015,14 +4392,25 @@
   [live : (& live OwnershipLoanLiveness)]
   [after : i64]
   [instr : (& instr OwnershipInstruction)]
+  [instr-source : (& instr-source OwnershipSource)]
   [block : i64]
   [index : i64]
   [work : (&mut work i64)]
   [limit : i64]) : OwnershipResult
   (let
     [checked : OwnershipResult
-      (ownership-loan-check body state live after instr block index work limit)]
-    [definition : i64 (ownership-loan-definition (& instr.operation))]
+      (ownership-loan-check
+        body
+        state
+        live
+        after
+        instr
+        instr-source
+        block
+        index
+        work
+        limit)]
+    [definition : i64 (ownership-loan-definition instr)]
     ;; A loan issued through a killed loan is killed too; an earlier killed
     ;; issue still held stays (`KillLoans`).
     [killed : i64
@@ -4045,19 +4433,19 @@
         (if (>= killed 16)
           8
           10)))
-    (match (& instr.operation)
-      [(OwnershipOperation.EndLoan loan)
-        (ownership-loan-code-set! state loan.index 4)]
-      [(OwnershipOperation.KillLoans place)
+    (match instr
+      [(OwnershipInstruction.EndLoan loan)
+        (ownership-loan-code-set! state loan 4)]
+      [(OwnershipInstruction.KillLoans place)
         (unless
-          (ownership-loan-kill! body state place.index work limit)
+          (ownership-loan-kill! body state place work limit)
           (return
             (ownership-failure
               OwnershipFailureKind.Resource
               block
               index
-              place.index
-              (& instr.source)
+              place
+              instr-source
               "ownership loan kill work exhausted")))]
       [_ unit])
     (if (ownership-result-ok? (& checked))
@@ -4071,6 +4459,7 @@
   [live : (& live OwnershipLoanLiveness)]
   [after : i64]
   [instr : (& instr OwnershipInstruction)]
+  [instr-source : (& instr-source OwnershipSource)]
   [block : i64]
   [index : i64]
   [work : (&mut work i64)]
@@ -4084,6 +4473,7 @@
         live
         after
         instr
+        instr-source
         block
         index
         work
@@ -4200,33 +4590,33 @@
 
 (define (ownership-read
   [state : (& state (__tl_dyn-array i64))]
-  [place : (& place OwnershipPlaceId)]
+  [place : i64]
   [block : i64]
   [instruction : i64]
   [source : (& source OwnershipSource)]) : OwnershipResult
-  (if (ownership-state-readable? (ownership-state-get state 0 place.index))
+  (if (ownership-state-readable? (ownership-state-get state 0 place))
     OwnershipResult.Ok
-    (ownership-fail
+    (ownership-failure
       OwnershipFailureKind.Uninitialized
       block
       instruction
-      place.index
+      place
       source
       "value may be moved or uninitialized")))
 
 (define (ownership-empty
   [state : (& state (__tl_dyn-array i64))]
-  [place : (& place OwnershipPlaceId)]
+  [place : i64]
   [block : i64]
   [instruction : i64]
   [source : (& source OwnershipSource)]) : OwnershipResult
-  (if (= (ownership-state-get state 0 place.index) 1)
+  (if (= (ownership-state-get state 0 place) 1)
     OwnershipResult.Ok
     (ownership-failure
       OwnershipFailureKind.Cleanup
       block
       instruction
-      place.index
+      place
       source
       "destination may already contain an initialized value")))
 
@@ -4289,20 +4679,20 @@
 (define (ownership-require-empty
   [body : (& body OwnershipBody)]
   [state : (& state (__tl_dyn-array i64))]
-  [place : (& place OwnershipPlaceId)]
+  [place : i64]
   [block : i64]
   [instruction : i64]
   [source : (& source OwnershipSource)]) : OwnershipResult
-  (if (= (ownership-state-get state 0 place.index) 1)
+  (if (= (ownership-state-get state 0 place) 1)
     OwnershipResult.Ok
     (ownership-failure
       OwnershipFailureKind.Cleanup
       block
       instruction
-      place.index
+      place
       source
       (let
-        [summary : i64 (ownership-held-summary body state place.index)]
+        [summary : i64 (ownership-held-summary body state place)]
         (cond
           [(= summary 2) "place that must be empty may hold a value"]
           [(= summary 1) "place that must be empty partly holds a value"]
@@ -4326,64 +4716,59 @@
   [body : (& body OwnershipBody)]
   [state : (& state (__tl_dyn-array i64))]
   [instr : (& instr OwnershipInstruction)]
+  [instr-source : (& instr-source OwnershipSource)]
   [block : i64]
   [index : i64]) : OwnershipResult
-  (match (& instr.operation)
-    [(OwnershipOperation.Read place)
-      (ownership-read state (& place) block index (& instr.source))]
-    [(OwnershipOperation.Initialize place)
-      (ownership-empty state (& place) block index (& instr.source))]
-    [(OwnershipOperation.RequireEmpty place)
-      (ownership-require-empty
-        body
-        state
-        (& place)
-        block
-        index
-        (& instr.source))]
-    [(OwnershipOperation.Consume place)
-      (ownership-read state (& place) block index (& instr.source))]
-    [(or (OwnershipOperation.Copy source _) (OwnershipOperation.Move source _))
-      (ownership-read state (& source) block index (& instr.source))]
-    [(or (OwnershipOperation.Borrow loan) (OwnershipOperation.Reborrow loan))
+  (match instr
+    [(OwnershipInstruction.Read place)
+      (ownership-read state place block index instr-source)]
+    [(OwnershipInstruction.Initialize place)
+      (ownership-empty state place block index instr-source)]
+    [(OwnershipInstruction.RequireEmpty place)
+      (ownership-require-empty body state place block index instr-source)]
+    [(OwnershipInstruction.Consume place)
+      (ownership-read state place block index instr-source)]
+    [(or (OwnershipInstruction.Copy source _)
+         (OwnershipInstruction.Move source _))
+      (ownership-read state source block index instr-source)]
+    [(or (OwnershipInstruction.Borrow loan)
+         (OwnershipInstruction.Reborrow loan))
       (ownership-read
         state
-        (& (array-ref body.loans loan.index).place)
+        (array-ref body.loans loan).place.index
         block
         index
-        (& instr.source))]
-    [(OwnershipOperation.AccessThrough _ place access)
-      (match access
-        [(OwnershipAccess.Read)
-          (ownership-read state (& place) block index (& instr.source))]
-        [(OwnershipAccess.Write) OwnershipResult.Ok])]
-    [(or (OwnershipOperation.BindFresh _)
-         (OwnershipOperation.BeginConstruction _)
-         (OwnershipOperation.BindComplete _)
-         (OwnershipOperation.CleanupPlace _ _))
-      (ownership-unelaborated block index (& instr.source))]
-    [(OwnershipOperation.CleanupFailure _)
-      (ownership-fail
+        instr-source)]
+    [(OwnershipInstruction.ReadThrough _ place)
+      (ownership-read state place block index instr-source)]
+    [(OwnershipInstruction.WriteThrough _ _) OwnershipResult.Ok]
+    [(or (OwnershipInstruction.BindFresh _)
+         (OwnershipInstruction.BeginConstruction _)
+         (OwnershipInstruction.BindComplete _)
+         (OwnershipInstruction.CleanupPlace _ _))
+      (ownership-unelaborated block index instr-source)]
+    [(OwnershipInstruction.CleanupFailure _)
+      (ownership-failure
         OwnershipFailureKind.Cleanup
         block
         index
         -1
-        instr.source
+        instr-source
         "invalid cleanup scope or resource transfer")]
-    [(or (OwnershipOperation.BindMove _ _) (OwnershipOperation.Leave _)
-         (OwnershipOperation.Cleanup _ _))
-      (ownership-unelaborated block index (& instr.source))]
-    [(or (OwnershipOperation.Assign _) (OwnershipOperation.Invalidate _)
-         (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
-         (OwnershipOperation.EndLoan _) (OwnershipOperation.KillLoans _))
+    [(or (OwnershipInstruction.BindMove _ _) (OwnershipInstruction.Leave _)
+         (OwnershipInstruction.Cleanup _ _))
+      (ownership-unelaborated block index instr-source)]
+    [(or (OwnershipInstruction.Assign _) (OwnershipInstruction.Invalidate _)
+         (OwnershipInstruction.UseLoan _) (OwnershipInstruction.MayUseLoan _ _)
+         (OwnershipInstruction.EndLoan _) (OwnershipInstruction.KillLoans _))
       OwnershipResult.Ok]
-    [(OwnershipOperation.Unsupported reason)
-      (ownership-fail
+    [(OwnershipInstruction.Unsupported reason)
+      (ownership-failure
         OwnershipFailureKind.Unsupported
         block
         index
         -1
-        instr.source
+        instr-source
         (string.copy reason))]))
 
 (define (ownership-initialization-effects!
@@ -4391,108 +4776,107 @@
   [places : (& places OwnershipPlaceIndex)]
   [state : (&mut state (__tl_dyn-array i64))]
   [instr : (& instr OwnershipInstruction)]
+  [instr-source : (& instr-source OwnershipSource)]
   [block : i64]
   [index : i64]
   [work : (&mut work i64)]
   [limit : i64]) : OwnershipResult
-  (match (& instr.operation)
-    [(or (OwnershipOperation.Initialize place)
-         (OwnershipOperation.Assign place))
+  (match instr
+    [(or (OwnershipInstruction.Initialize place)
+         (OwnershipInstruction.Assign place))
       (ownership-set-result!
         places
         state
-        place.index
+        place
         2
         work
         limit
         block
         index
-        (& instr.source))]
-    [(OwnershipOperation.Invalidate place)
+        instr-source)]
+    [(OwnershipInstruction.Invalidate place)
       (ownership-set-result!
         places
         state
-        place.index
+        place
         1
         work
         limit
         block
         index
-        (& instr.source))]
-    [(OwnershipOperation.Consume place)
-      (if (array-ref body.types (array-ref body.places place.index).type.index).copy?
+        instr-source)]
+    [(OwnershipInstruction.Consume place)
+      (if (array-ref body.types (array-ref body.places place).type.index).copy?
         OwnershipResult.Ok
         (ownership-set-result!
           places
           state
-          place.index
+          place
           1
           work
           limit
           block
           index
-          (& instr.source)))]
-    [(OwnershipOperation.Copy _ dest)
+          instr-source))]
+    [(OwnershipInstruction.Copy _ dest)
       (ownership-set-result!
         places
         state
-        dest.index
+        dest
         2
         work
         limit
         block
         index
-        (& instr.source))]
-    [(OwnershipOperation.Move source dest)
+        instr-source)]
+    [(OwnershipInstruction.Move source dest)
       (unless
-        (array-ref body.types (array-ref body.places source.index).type.index).copy?
+        (array-ref body.types (array-ref body.places source).type.index).copy?
         (match (ownership-set-result!
           places
           state
-          source.index
+          source
           1
           work
           limit
           block
           index
-          (& instr.source))
+          instr-source)
           [(OwnershipResult.Err error) (return (OwnershipResult.Err error))]
           [(OwnershipResult.Ok) unit]))
       (ownership-set-result!
         places
         state
-        dest.index
+        dest
         2
         work
         limit
         block
         index
-        (& instr.source))]
-    [(OwnershipOperation.AccessThrough _ place access)
-      (match access
-        [(OwnershipAccess.Read) OwnershipResult.Ok]
-        [(OwnershipAccess.Write)
-          (ownership-set-result!
-            places
-            state
-            place.index
-            2
-            work
-            limit
-            block
-            index
-            (& instr.source))])]
-    [(or (OwnershipOperation.Read _) (OwnershipOperation.RequireEmpty _)
-         (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _)
-         (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
-         (OwnershipOperation.EndLoan _) (OwnershipOperation.KillLoans _)
-         (OwnershipOperation.BindFresh _)
-         (OwnershipOperation.BeginConstruction _)
-         (OwnershipOperation.BindComplete _)
-         (OwnershipOperation.CleanupPlace _ _)
-         (OwnershipOperation.CleanupFailure _) (OwnershipOperation.BindMove _ _)
-         (OwnershipOperation.Leave _) (OwnershipOperation.Cleanup _ _)
-         (OwnershipOperation.Unsupported _))
+        instr-source)]
+    [(OwnershipInstruction.WriteThrough _ place)
+      (ownership-set-result!
+        places
+        state
+        place
+        2
+        work
+        limit
+        block
+        index
+        instr-source)]
+    [(or (OwnershipInstruction.Read _) (OwnershipInstruction.RequireEmpty _)
+         (OwnershipInstruction.Borrow _) (OwnershipInstruction.Reborrow _)
+         (OwnershipInstruction.UseLoan _) (OwnershipInstruction.MayUseLoan _ _)
+         (OwnershipInstruction.ReadThrough _ _) (OwnershipInstruction.EndLoan _)
+         (OwnershipInstruction.KillLoans _) (OwnershipInstruction.BindFresh _)
+         (OwnershipInstruction.BeginConstruction _)
+         (OwnershipInstruction.BindComplete _)
+         (OwnershipInstruction.CleanupPlace _ _)
+         (OwnershipInstruction.CleanupFailure _)
+         (OwnershipInstruction.BindMove _ _) (OwnershipInstruction.Leave _)
+         (OwnershipInstruction.Cleanup _ _)
+         (OwnershipInstruction.Unsupported _))
       OwnershipResult.Ok]))
 
 (define (ownership-transfer-indexed!
@@ -4500,19 +4884,21 @@
   [places : (& places OwnershipPlaceIndex)]
   [state : (&mut state (__tl_dyn-array i64))]
   [instr : (& instr OwnershipInstruction)]
+  [instr-source : (& instr-source OwnershipSource)]
   [block : i64]
   [index : i64]
   [work : (&mut work i64)]
   [limit : i64]) : OwnershipResult
   (let
     [checked : OwnershipResult
-      (ownership-initialization-check body state instr block index)]
+      (ownership-initialization-check body state instr instr-source block index)]
     (if (ownership-result-ok? (& checked))
       (ownership-initialization-effects!
         body
         places
         state
         instr
+        instr-source
         block
         index
         work
@@ -4522,6 +4908,7 @@
         places
         state
         instr
+        instr-source
         block
         index
         work
@@ -4536,6 +4923,7 @@
   [body : (& body OwnershipBody)]
   [state : (&mut state (__tl_dyn-array i64))]
   [instr : (& instr OwnershipInstruction)]
+  [instr-source : (& instr-source OwnershipSource)]
   [block : i64]
   [index : i64]) : OwnershipResult
   (let
@@ -4548,10 +4936,12 @@
         (array-length body.places)
         6)
       (return
-        (ownership-step-exhausted
+        (ownership-failure
+          OwnershipFailureKind.Resource
           block
           index
-          instr.source
+          -1
+          instr-source
           "ownership place index work exhausted")))
     ;; The caller's state holds one value per place; the transfer works on
     ;; a packed row (`ownership-state-get`), copied in and back out.
@@ -4575,6 +4965,7 @@
             (& places)
             (&mut packed)
             instr
+            instr-source
             block
             index
             (&mut work)
@@ -5166,25 +5557,26 @@
                           [instr : (& body OwnershipInstruction)
                             (& (array-ref block.instructions j))]
                           [op-kind : i64
-                            (match (& instr.operation)
-                              [(or (OwnershipOperation.MayUseLoan _ _)
-                                   (OwnershipOperation.RequireEmpty _))
+                            (match instr
+                              [(or (OwnershipInstruction.MayUseLoan _ _)
+                                   (OwnershipInstruction.RequireEmpty _))
                                 0]
-                              [(or (OwnershipOperation.Read _)
-                                   (OwnershipOperation.Assign _)
-                                   (OwnershipOperation.Initialize _)
-                                   (OwnershipOperation.Invalidate _)
-                                   (OwnershipOperation.Consume _)
-                                   (OwnershipOperation.Copy _ _)
-                                   (OwnershipOperation.Move _ _))
+                              [(or (OwnershipInstruction.Read _)
+                                   (OwnershipInstruction.Assign _)
+                                   (OwnershipInstruction.Initialize _)
+                                   (OwnershipInstruction.Invalidate _)
+                                   (OwnershipInstruction.Consume _)
+                                   (OwnershipInstruction.Copy _ _)
+                                   (OwnershipInstruction.Move _ _))
                                 2]
-                              [(or (OwnershipOperation.Borrow _)
-                                   (OwnershipOperation.Reborrow _)
-                                   (OwnershipOperation.AccessThrough _ _ _))
+                              [(or (OwnershipInstruction.Borrow _)
+                                   (OwnershipInstruction.Reborrow _)
+                                   (OwnershipInstruction.ReadThrough _ _)
+                                   (OwnershipInstruction.WriteThrough _ _))
                                 3]
-                              [(or (OwnershipOperation.UseLoan _)
-                                   (OwnershipOperation.EndLoan _)
-                                   (OwnershipOperation.KillLoans _))
+                              [(or (OwnershipInstruction.UseLoan _)
+                                   (OwnershipInstruction.EndLoan _)
+                                   (OwnershipInstruction.KillLoans _))
                                 4]
                               [_ 1])]
                           (unless
@@ -5193,7 +5585,7 @@
                               (ownership-step-exhausted
                                 block-id
                                 j
-                                instr.source
+                                (array-ref block.sources j)
                                 "ownership solver work exhausted")))
                           (when
                             obs?
@@ -5225,7 +5617,7 @@
                                 (ownership-step-exhausted
                                   block-id
                                   j
-                                  instr.source
+                                  (array-ref block.sources j)
                                   "ownership loan solver work exhausted")))
                             (if one-loan-word?
                               (let
@@ -5309,6 +5701,7 @@
                                     (& liveness)
                                     (+ block-offset j 1)
                                     instr
+                                    (& (array-ref block.sources j))
                                     block-id
                                     j
                                     (&mut work)
@@ -5345,6 +5738,7 @@
                                   (& place-index)
                                   (&mut state)
                                   instr
+                                  (& (array-ref block.sources j))
                                   block-id
                                   j
                                   (&mut work)
@@ -5471,7 +5865,7 @@
                           (match (ownership-record-result!
                             (ownership-read
                               (& state)
-                              (& condition)
+                              condition.index
                               block-id
                               j
                               (& block.source))
@@ -5532,7 +5926,7 @@
                               (match (ownership-record-result!
                                 (ownership-read
                                   (& state)
-                                  (& (array-ref operands.items k))
+                                  (array-ref operands.items k).index
                                   block-id
                                   j
                                   (& block.source))
@@ -5743,23 +6137,21 @@
       [scanning : bool true]
       (while (and scanning (not found) (> index 0))
         (set! index (- index 1))
-        (match (& (array-ref instructions index).operation)
-          [(or (OwnershipOperation.MayUseLoan used _)
-               (OwnershipOperation.UseLoan used))
-            (when
-              (or (= used.index loan) (= used.index other))
-              (set! found true))]
+        (match (& (array-ref instructions index))
+          [(or (OwnershipInstruction.MayUseLoan used _)
+               (OwnershipInstruction.UseLoan used))
+            (when (or (= used loan) (= used other)) (set! found true))]
           [_ (set! scanning false)]))
       found)))
 
 (define (ownership-invalidate? [instr : (& instr OwnershipInstruction)]) : bool
-  (match (& instr.operation)
-    [(OwnershipOperation.Invalidate _) true]
+  (match instr
+    [(OwnershipInstruction.Invalidate _) true]
     [_ false]))
 
 (define (ownership-require-empty? [instr : (& instr OwnershipInstruction)]) : bool
-  (match (& instr.operation)
-    [(OwnershipOperation.RequireEmpty _) true]
+  (match instr
+    [(OwnershipInstruction.RequireEmpty _) true]
     [_ false]))
 
 ;; Check every `RequireEmpty` against the solved states: each reached block is
@@ -5817,19 +6209,29 @@
             (let
               [instr : (& body OwnershipInstruction)
                 (& (array-ref block.instructions j))]
+              [instr-source : (& body OwnershipSource)
+                (& (array-ref block.sources j))]
               (unless
                 (ownership-charge! work limit 1)
                 (return
-                  (ownership-step-exhausted
+                  (ownership-failure
+                    OwnershipFailureKind.Resource
                     block-id
                     j
-                    instr.source
+                    -1
+                    instr-source
                     "ownership solver work exhausted")))
               (match (if (ownership-require-empty? instr)
                 (let
                   [found : OwnershipResult OwnershipResult.Ok]
                   (match (ownership-record-result!
-                    (ownership-initialization-check body state instr block-id j)
+                    (ownership-initialization-check
+                      body
+                      state
+                      instr
+                      instr-source
+                      block-id
+                      j)
                     observation
                     (&mut found)
                     work
@@ -5843,6 +6245,7 @@
                   places
                   state
                   instr
+                  instr-source
                   block-id
                   j
                   work
@@ -6493,22 +6896,22 @@
                   (& (array-ref instructions j))]
                 [owner : i64 -1]
                 [action : i64 0]
-                (match (& instr.operation)
-                  [(OwnershipOperation.BeginConstruction id)
-                    (set! owner id.index)
+                (match instr
+                  [(OwnershipInstruction.BeginConstruction id)
+                    (set! owner id)
                     (set! action 1)]
-                  [(or (OwnershipOperation.BindFresh id)
-                       (OwnershipOperation.BindMove _ id))
-                    (set! owner id.index)
+                  [(or (OwnershipInstruction.BindFresh id)
+                       (OwnershipInstruction.BindMove _ id))
+                    (set! owner id)
                     (set! action 2)]
-                  [(OwnershipOperation.BindComplete id)
-                    (set! owner id.index)
+                  [(OwnershipInstruction.BindComplete id)
+                    (set! owner id)
                     (set! action 3)]
-                  [(OwnershipOperation.Leave id)
-                    (set! owner id.index)
+                  [(OwnershipInstruction.Leave id)
+                    (set! owner id)
                     (set! action 4)]
-                  [(OwnershipOperation.Cleanup id _)
-                    (set! owner id.index)
+                  [(OwnershipInstruction.Cleanup id _)
+                    (set! owner id)
                     (set! action 5)]
                   [_ unit])
                 (when
@@ -6549,7 +6952,9 @@
                                 OwnershipFailureKind.Resource
                                 block
                                 j
-                                instr.source
+                                (array-ref
+                                  (array-ref body.blocks block).sources
+                                  j)
                                 "ownership active root work exhausted")))
                           (when
                             (=
@@ -6633,78 +7038,47 @@
       (OwnershipScopePlanResult.Ok
         (OwnershipScopePlan offsets tops errors phases)))))
 
-;; Payload copies retain body-relative IDs while owning every generated array
-;; and diagnostic string. No borrowed input descriptor becomes an output owner.
-(define (ownership-operation-copy [op : (& op OwnershipOperation)]) : OwnershipOperation
-  (match op
-    [(OwnershipOperation.Read p)
-      (OwnershipOperation.Read (ownership-place-id-copy p))]
-    [(OwnershipOperation.Initialize p)
-      (OwnershipOperation.Initialize (ownership-place-id-copy p))]
-    [(OwnershipOperation.Assign p)
-      (OwnershipOperation.Assign (ownership-place-id-copy p))]
-    [(OwnershipOperation.RequireEmpty p)
-      (OwnershipOperation.RequireEmpty (ownership-place-id-copy p))]
-    [(OwnershipOperation.BindFresh o)
-      (OwnershipOperation.BindFresh (ownership-obligation-id-copy o))]
-    [(OwnershipOperation.BeginConstruction o)
-      (OwnershipOperation.BeginConstruction (ownership-obligation-id-copy o))]
-    [(OwnershipOperation.BindComplete o)
-      (OwnershipOperation.BindComplete (ownership-obligation-id-copy o))]
-    [(OwnershipOperation.BindMove p o)
-      (OwnershipOperation.BindMove
-        (ownership-place-id-copy p)
-        (ownership-obligation-id-copy o))]
-    [(OwnershipOperation.Leave o)
-      (OwnershipOperation.Leave (ownership-obligation-id-copy o))]
-    [(OwnershipOperation.Cleanup o c)
-      (OwnershipOperation.Cleanup
-        (ownership-obligation-id-copy o)
-        (ownership-cleanup-id-copy c))]
-    [(OwnershipOperation.CleanupPlace p c)
-      (OwnershipOperation.CleanupPlace
-        (ownership-place-id-copy p)
-        (ownership-cleanup-id-copy c))]
-    [(OwnershipOperation.CleanupFailure code)
-      (OwnershipOperation.CleanupFailure code)]
-    [(OwnershipOperation.Consume p)
-      (OwnershipOperation.Consume (ownership-place-id-copy p))]
-    [(OwnershipOperation.Copy a b)
-      (OwnershipOperation.Copy
-        (ownership-place-id-copy a)
-        (ownership-place-id-copy b))]
-    [(OwnershipOperation.Move a b)
-      (OwnershipOperation.Move
-        (ownership-place-id-copy a)
-        (ownership-place-id-copy b))]
-    [(OwnershipOperation.Invalidate p)
-      (OwnershipOperation.Invalidate (ownership-place-id-copy p))]
-    [(OwnershipOperation.Borrow l)
-      (OwnershipOperation.Borrow (ownership-loan-id-copy l))]
-    [(OwnershipOperation.Reborrow l)
-      (OwnershipOperation.Reborrow (ownership-loan-id-copy l))]
-    [(OwnershipOperation.UseLoan l)
-      (OwnershipOperation.UseLoan (ownership-loan-id-copy l))]
-    [(OwnershipOperation.MayUseLoan l holder)
-      (OwnershipOperation.MayUseLoan
-        (ownership-loan-id-copy l)
-        (ownership-place-id-copy holder))]
-    [(OwnershipOperation.AccessThrough l p a)
-      (OwnershipOperation.AccessThrough
-        (ownership-loan-id-copy l)
-        (ownership-place-id-copy p)
-        (match a
-          [(OwnershipAccess.Read) OwnershipAccess.Read]
-          [(OwnershipAccess.Write) OwnershipAccess.Write]))]
-    [(OwnershipOperation.EndLoan l)
-      (OwnershipOperation.EndLoan (ownership-loan-id-copy l))]
-    [(OwnershipOperation.KillLoans p)
-      (OwnershipOperation.KillLoans (ownership-place-id-copy p))]
-    [(OwnershipOperation.Unsupported reason)
-      (OwnershipOperation.Unsupported (string.copy reason))]))
+;; Compact instruction copy (only `Unsupported` owns a `String`).
+(define (ownership-instruction-copy [instr : (& instr OwnershipInstruction)]) : OwnershipInstruction
+  (match instr
+    [(OwnershipInstruction.Read p) (OwnershipInstruction.Read p)]
+    [(OwnershipInstruction.Initialize p) (OwnershipInstruction.Initialize p)]
+    [(OwnershipInstruction.Assign p) (OwnershipInstruction.Assign p)]
+    [(OwnershipInstruction.RequireEmpty p)
+      (OwnershipInstruction.RequireEmpty p)]
+    [(OwnershipInstruction.BindFresh o) (OwnershipInstruction.BindFresh o)]
+    [(OwnershipInstruction.BeginConstruction o)
+      (OwnershipInstruction.BeginConstruction o)]
+    [(OwnershipInstruction.BindComplete o)
+      (OwnershipInstruction.BindComplete o)]
+    [(OwnershipInstruction.BindMove p o) (OwnershipInstruction.BindMove p o)]
+    [(OwnershipInstruction.Leave o) (OwnershipInstruction.Leave o)]
+    [(OwnershipInstruction.Cleanup o c) (OwnershipInstruction.Cleanup o c)]
+    [(OwnershipInstruction.CleanupPlace p c)
+      (OwnershipInstruction.CleanupPlace p c)]
+    [(OwnershipInstruction.CleanupFailure code)
+      (OwnershipInstruction.CleanupFailure code)]
+    [(OwnershipInstruction.Consume p) (OwnershipInstruction.Consume p)]
+    [(OwnershipInstruction.Copy a b) (OwnershipInstruction.Copy a b)]
+    [(OwnershipInstruction.Move a b) (OwnershipInstruction.Move a b)]
+    [(OwnershipInstruction.Invalidate p) (OwnershipInstruction.Invalidate p)]
+    [(OwnershipInstruction.Borrow l) (OwnershipInstruction.Borrow l)]
+    [(OwnershipInstruction.Reborrow l) (OwnershipInstruction.Reborrow l)]
+    [(OwnershipInstruction.UseLoan l) (OwnershipInstruction.UseLoan l)]
+    [(OwnershipInstruction.MayUseLoan l holder)
+      (OwnershipInstruction.MayUseLoan l holder)]
+    [(OwnershipInstruction.ReadThrough l p)
+      (OwnershipInstruction.ReadThrough l p)]
+    [(OwnershipInstruction.WriteThrough l p)
+      (OwnershipInstruction.WriteThrough l p)]
+    [(OwnershipInstruction.EndLoan l) (OwnershipInstruction.EndLoan l)]
+    [(OwnershipInstruction.KillLoans p) (OwnershipInstruction.KillLoans p)]
+    [(OwnershipInstruction.Unsupported reason)
+      (OwnershipInstruction.Unsupported (string.copy reason))]))
 
 (defstruct OwnershipCleanupEmission
   (instructions (__tl_dyn-array OwnershipInstruction))
+  (sources (__tl_dyn-array OwnershipSource))
   (origins (__tl_dyn-array i64))
   (actions (__tl_dyn-array OwnershipCleanupAction))
   (instruction-count i64)
@@ -6713,7 +7087,7 @@
 
 (define (ownership-cleanup-emit!
   [output : (&mut output OwnershipCleanupEmission)]
-  [operation : OwnershipOperation]
+  [instruction : OwnershipInstruction]
   [source : (& source OwnershipSource)]
   [origin : i64]
   [work : (&mut work i64)]
@@ -6728,11 +7102,15 @@
         (unless
           (and
             (< output.instruction-count (array-length output.instructions))
+            (< output.instruction-count (array-length output.sources))
             (ownership-source-charge! work limits.max-work source))
           (return false))
         (set!
           (array-ref output.instructions output.instruction-count)
-          (OwnershipInstruction operation (ownership-source-copy source)))
+          instruction)
+        (set!
+          (array-ref output.sources output.instruction-count)
+          (ownership-source-copy source))
         (set! (array-ref output.origins output.instruction-count) origin))
       (set! output.instruction-count (+ output.instruction-count 1))
       true)))
@@ -7098,10 +7476,8 @@
                   (set! i (+ i 1)))))])))
     true))
 
-(define (ownership-cleanup-marker [body : (& body OwnershipBody)] [owner : i64]) : OwnershipPlaceId
-  (OwnershipPlaceId
-    (ownership-body-id-copy (& body.id))
-    (+ (array-length body.places) owner)))
+(define (ownership-cleanup-marker [body : (& body OwnershipBody)] [owner : i64]) : i64
+  (+ (array-length body.places) owner))
 
 (define (ownership-cleanup-retained!
   [body : (& body OwnershipBody)]
@@ -7120,12 +7496,9 @@
           output
           (match (& (array-ref (array-ref body.obligations owner).retained i))
             [(OwnershipCleanupUse.Read place)
-              (OwnershipOperation.Read (ownership-place-id-copy place))]
+              (OwnershipInstruction.Read place.index)]
             [(OwnershipCleanupUse.Through loan place)
-              (OwnershipOperation.AccessThrough
-                (ownership-loan-id-copy loan)
-                (ownership-place-id-copy place)
-                OwnershipAccess.Read)])
+              (OwnershipInstruction.ReadThrough loan.index place.index)])
           source
           origin
           work
@@ -7149,8 +7522,7 @@
   (and
     (ownership-cleanup-emit!
       output
-      (OwnershipOperation.Read
-        (OwnershipPlaceId (ownership-body-id-copy (& body.id)) place))
+      (OwnershipInstruction.Read place)
       source
       instruction
       work
@@ -7167,8 +7539,7 @@
         limits))
     (ownership-cleanup-emit!
       output
-      (OwnershipOperation.Invalidate
-        (OwnershipPlaceId (ownership-body-id-copy (& body.id)) place))
+      (OwnershipInstruction.Invalidate place)
       source
       instruction
       work
@@ -7207,8 +7578,8 @@
     (ownership-cleanup-emit!
       output
       (if (= (array-ref body.obligations owner).place.index place)
-        (OwnershipOperation.Assign (ownership-cleanup-marker body owner))
-        (OwnershipOperation.Invalidate (ownership-cleanup-marker body owner)))
+        (OwnershipInstruction.Assign (ownership-cleanup-marker body owner))
+        (OwnershipInstruction.Invalidate (ownership-cleanup-marker body owner)))
       source
       instruction
       work
@@ -7235,8 +7606,7 @@
       (and
         (ownership-cleanup-emit!
           output
-          (OwnershipOperation.RequireEmpty
-            (ownership-place-id-copy (& binding.place)))
+          (OwnershipInstruction.RequireEmpty binding.place.index)
           source
           instruction
           work
@@ -7245,7 +7615,7 @@
           (= (ownership-cleanup-phase body plan point owner) 1)
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.Read (ownership-cleanup-marker body owner))
+            (OwnershipInstruction.Read (ownership-cleanup-marker body owner))
             source
             instruction
             work
@@ -7272,7 +7642,7 @@
   (:cold) : bool
   (ownership-cleanup-emit!
     output
-    (OwnershipOperation.CleanupFailure 0)
+    (OwnershipInstruction.CleanupFailure 0)
     source
     instruction
     work
@@ -7362,19 +7732,14 @@
           (< destination-contract 0)
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.RequireEmpty
-              (OwnershipPlaceId
-                (ownership-body-id-copy (& body.id))
-                destination))
+            (OwnershipInstruction.RequireEmpty destination)
             source
             instruction
             work
             limits))
         (ownership-cleanup-emit!
           output
-          (OwnershipOperation.Move
-            (OwnershipPlaceId (ownership-body-id-copy (& body.id)) source-place)
-            (OwnershipPlaceId (ownership-body-id-copy (& body.id)) destination))
+          (OwnershipInstruction.Move source-place destination)
           source
           instruction
           work
@@ -7403,13 +7768,15 @@
   [work : (&mut work i64)]
   [limits : OwnershipLimits]) : bool
   (let
+    [block-ref : (& body OwnershipBlock) (& (array-ref body.blocks block))]
     [instr : (& body OwnershipInstruction)
-      (& (array-ref (array-ref body.blocks block).instructions index))]
+      (& (array-ref block-ref.instructions index))]
+    [instr-source : (& body OwnershipSource)
+      (& (array-ref block-ref.sources index))]
     [point : i64 (+ (array-ref plan.offsets block) index)]
     (when
       (> (array-ref plan.errors point) 0)
-      (return
-        (ownership-cleanup-reject! output (& instr.source) index work limits)))
+      (return (ownership-cleanup-reject! output instr-source index work limits)))
     ;; Dead blocks retain loan definitions and ordinary operations for full
     ;; structural validation, but cannot manufacture an active lexical owner.
     (when
@@ -7417,78 +7784,73 @@
       (return
         (ownership-cleanup-emit!
           output
-          (match (& instr.operation)
-            [(or (OwnershipOperation.BindFresh _)
-                 (OwnershipOperation.BindMove _ _)
-                 (OwnershipOperation.BeginConstruction _)
-                 (OwnershipOperation.BindComplete _)
-                 (OwnershipOperation.Leave _) (OwnershipOperation.Cleanup _ _)
-                 (OwnershipOperation.CleanupPlace _ _))
-              (OwnershipOperation.CleanupFailure 0)]
-            [_ (ownership-operation-copy (& instr.operation))])
-          (& instr.source)
+          (match instr
+            [(or (OwnershipInstruction.BindFresh _)
+                 (OwnershipInstruction.BindMove _ _)
+                 (OwnershipInstruction.BeginConstruction _)
+                 (OwnershipInstruction.BindComplete _)
+                 (OwnershipInstruction.Leave _)
+                 (OwnershipInstruction.Cleanup _ _)
+                 (OwnershipInstruction.CleanupPlace _ _))
+              (OwnershipInstruction.CleanupFailure 0)]
+            [_ (ownership-instruction-copy instr)])
+          instr-source
           index
           work
           limits)))
-    (match (& instr.operation)
-      [(OwnershipOperation.BindFresh owner)
+    (match instr
+      [(OwnershipInstruction.BindFresh owner)
         (and
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.Initialize
-              (ownership-place-id-copy
-                (& (array-ref body.obligations owner.index).place)))
-            (& instr.source)
+            (OwnershipInstruction.Initialize
+              (array-ref body.obligations owner).place.index)
+            instr-source
             index
             work
             limits)
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.Assign
-              (ownership-cleanup-marker body owner.index))
-            (& instr.source)
+            (OwnershipInstruction.Assign (ownership-cleanup-marker body owner))
+            instr-source
             index
             work
             limits))]
-      [(OwnershipOperation.BeginConstruction owner)
+      [(OwnershipInstruction.BeginConstruction owner)
         (and
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.RequireEmpty
-              (ownership-place-id-copy
-                (& (array-ref body.obligations owner.index).place)))
-            (& instr.source)
+            (OwnershipInstruction.RequireEmpty
+              (array-ref body.obligations owner).place.index)
+            instr-source
             index
             work
             limits)
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.Assign
-              (ownership-cleanup-marker body owner.index))
-            (& instr.source)
+            (OwnershipInstruction.Assign (ownership-cleanup-marker body owner))
+            instr-source
             index
             work
             limits))]
-      [(OwnershipOperation.BindComplete owner)
+      [(OwnershipInstruction.BindComplete owner)
         (and
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.Read
-              (ownership-place-id-copy
-                (& (array-ref body.obligations owner.index).place)))
-            (& instr.source)
+            (OwnershipInstruction.Read
+              (array-ref body.obligations owner).place.index)
+            instr-source
             index
             work
             limits)
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.Assign
-              (ownership-cleanup-marker body owner.index))
-            (& instr.source)
+            (OwnershipInstruction.Assign (ownership-cleanup-marker body owner))
+            instr-source
             index
             work
             limits))]
-      [(OwnershipOperation.BindMove source owner)
+      [(OwnershipInstruction.BindMove source owner)
         (and
           (ownership-cleanup-move!
             body
@@ -7496,60 +7858,59 @@
             workspace
             output
             point
-            source.index
-            (array-ref body.obligations owner.index).place.index
-            owner.index
-            (& instr.source)
+            source
+            (array-ref body.obligations owner).place.index
+            owner
+            instr-source
             index
             work
             limits)
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.Assign
-              (ownership-cleanup-marker body owner.index))
-            (& instr.source)
+            (OwnershipInstruction.Assign (ownership-cleanup-marker body owner))
+            instr-source
             index
             work
             limits))]
-      [(OwnershipOperation.Move source dest)
+      [(OwnershipInstruction.Move source dest)
         (ownership-cleanup-move!
           body
           plan
           workspace
           output
           point
-          source.index
-          dest.index
+          source
+          dest
           -1
-          (& instr.source)
+          instr-source
           index
           work
           limits)]
-      [(OwnershipOperation.Leave owner)
+      [(OwnershipInstruction.Leave owner)
         (ownership-cleanup-leave!
           body
           plan
           workspace
           output
           point
-          owner.index
+          owner
           block
           index
-          (& instr.source)
+          instr-source
           work
           limits)]
-      [(OwnershipOperation.Cleanup owner contract)
+      [(OwnershipInstruction.Cleanup owner contract)
         (and
           (ownership-cleanup-whole!
             body
             workspace
             output
-            owner.index
-            (array-ref body.obligations owner.index).place.index
-            contract.index
+            owner
+            (array-ref body.obligations owner).place.index
+            contract
             block
             index
-            (& instr.source)
+            instr-source
             work
             limits)
           (ownership-cleanup-partial!
@@ -7557,31 +7918,26 @@
             plan
             output
             point
-            owner.index
-            (array-ref body.obligations owner.index).place.index
-            (& instr.source)
+            owner
+            (array-ref body.obligations owner).place.index
+            instr-source
             index
             work
             limits))]
-      [(OwnershipOperation.CleanupPlace place contract)
+      [(OwnershipInstruction.CleanupPlace place contract)
         (let
           [owner : i64
             (ownership-cleanup-place-owner
               body
               plan
               point
-              place.index
+              place
               work
               limits.max-work)]
           (cond
             [(= owner -3) false]
             [(< owner 0)
-              (ownership-cleanup-reject!
-                output
-                (& instr.source)
-                index
-                work
-                limits)]
+              (ownership-cleanup-reject! output instr-source index work limits)]
             [else
               (let
                 [actual : i64
@@ -7589,15 +7945,15 @@
                     body
                     (& workspace.places)
                     owner
-                    place.index
+                    place
                     work
                     limits.max-work)]
                 (cond
                   [(= actual -2) false]
-                  [(!= actual contract.index)
+                  [(!= actual contract)
                     (ownership-cleanup-reject!
                       output
-                      (& instr.source)
+                      instr-source
                       index
                       work
                       limits)]
@@ -7608,11 +7964,11 @@
                         workspace
                         output
                         owner
-                        place.index
-                        contract.index
+                        place
+                        contract
                         block
                         index
-                        (& instr.source)
+                        instr-source
                         work
                         limits)
                       (ownership-cleanup-partial!
@@ -7621,33 +7977,30 @@
                         output
                         point
                         owner
-                        place.index
-                        (& instr.source)
+                        place
+                        instr-source
                         index
                         work
                         limits))]))]))]
       [_
         (let
           [write : i64
-            (match (& instr.operation)
-              [(or (OwnershipOperation.Initialize place)
-                   (OwnershipOperation.Assign place)
-                   (OwnershipOperation.Copy _ place))
-                place.index]
-              [(OwnershipOperation.AccessThrough _ place access)
-                (match access
-                  [(OwnershipAccess.Write) place.index]
-                  [(OwnershipAccess.Read) -1])]
+            (match instr
+              [(or (OwnershipInstruction.Initialize place)
+                   (OwnershipInstruction.Assign place)
+                   (OwnershipInstruction.Copy _ place)
+                   (OwnershipInstruction.WriteThrough _ place))
+                place]
               [_ -1])]
           [remove : i64
-            (match (& instr.operation)
-              [(OwnershipOperation.Invalidate place) place.index]
-              [(OwnershipOperation.Consume place)
+            (match instr
+              [(OwnershipInstruction.Invalidate place) place]
+              [(OwnershipInstruction.Consume place)
                 (if (array-ref
                   body.types
-                  (array-ref body.places place.index).type.index).copy?
+                  (array-ref body.places place).type.index).copy?
                   -1
-                  place.index)]
+                  place)]
               [_ -1])]
           [owner : i64 -1]
           (when
@@ -7667,7 +8020,7 @@
               (return
                 (ownership-cleanup-reject!
                   output
-                  (& instr.source)
+                  instr-source
                   index
                   work
                   limits)))
@@ -7688,11 +8041,8 @@
                   (unless
                     (ownership-cleanup-emit!
                       output
-                      (OwnershipOperation.RequireEmpty
-                        (OwnershipPlaceId
-                          (ownership-body-id-copy (& body.id))
-                          write))
-                      (& instr.source)
+                      (OwnershipInstruction.RequireEmpty write)
+                      instr-source
                       index
                       work
                       limits)
@@ -7714,7 +8064,7 @@
               (return
                 (ownership-cleanup-reject!
                   output
-                  (& instr.source)
+                  instr-source
                   index
                   work
                   limits)))
@@ -7735,15 +8085,15 @@
                   (return
                     (ownership-cleanup-reject!
                       output
-                      (& instr.source)
+                      instr-source
                       index
                       work
                       limits))))))
           (and
             (ownership-cleanup-emit!
               output
-              (ownership-operation-copy (& instr.operation))
-              (& instr.source)
+              (ownership-instruction-copy instr)
+              instr-source
               index
               work
               limits)
@@ -7756,7 +8106,7 @@
                 point
                 owner
                 remove
-                (& instr.source)
+                instr-source
                 index
                 work
                 limits))))])))
@@ -7795,8 +8145,7 @@
     (and
       (ownership-cleanup-emit!
         output
-        (OwnershipOperation.Consume
-          (OwnershipPlaceId (ownership-body-id-copy (& body.id)) place))
+        (OwnershipInstruction.Consume place)
         source
         instruction
         work
@@ -7836,8 +8185,7 @@
             (unless
               (ownership-cleanup-emit!
                 output
-                (OwnershipOperation.Read
-                  (ownership-place-id-copy (& (array-ref operands.items i))))
+                (OwnershipInstruction.Read (array-ref operands.items i).index)
                 (& original.source)
                 instruction
                 work
@@ -8074,6 +8422,7 @@
         [dry : OwnershipCleanupEmission
           (OwnershipCleanupEmission
             (__tl_make-array OwnershipInstruction 0)
+            (__tl_make-array OwnershipSource 0)
             (__tl_make-array i64 0)
             (__tl_make-array OwnershipCleanupAction 0)
             0
@@ -8136,6 +8485,7 @@
               (__tl_make-array
                 OwnershipInstruction
                 (array-ref instruction-counts b))
+              (__tl_make-array OwnershipSource (array-ref instruction-counts b))
               (__tl_make-array i64 (array-ref instruction-counts b))
               (__tl_make-array
                 OwnershipCleanupAction
@@ -8182,6 +8532,7 @@
             (array-ref blocks b)
             (OwnershipBlock
               output.instructions
+              output.sources
               (ownership-cleanup-final-terminator
                 (& (array-ref body.blocks b).terminator))
               (ownership-source-copy (& (array-ref body.blocks b).source))))
@@ -8385,11 +8736,11 @@
                       (match (&
                         (array-ref
                           (array-ref expanded.body.blocks b).instructions
-                          cursor).operation)
-                        [(OwnershipOperation.Read place)
+                          cursor))
+                        [(OwnershipInstruction.Read place)
                           (when
                             (and
-                              (>= place.index (array-length body.places))
+                              (>= place (array-length body.places))
                               (!= (bit-and failures 1) 0))
                             (set! failures (bit-or (bit-and failures 6) 4)))]
                         [_ unit])

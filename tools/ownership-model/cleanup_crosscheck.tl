@@ -41,8 +41,10 @@
 (define (field [owner : model.Owner] [member : model.Field]) : core.OwnershipPlaceId
   (place (+ (* 3 (model.owner-index owner)) (+ 1 (model.field-index member)))))
 
-(define (instruction [operation : core.OwnershipOperation] [event : i64]) : core.OwnershipInstruction
-  (core.OwnershipInstruction operation (source event)))
+(define (instruction [operation : core.OwnershipOperation]) : core.OwnershipInstruction
+  (let
+    [body-id : core.OwnershipBodyId (id)]
+    (core.ownership-instruction-encode (& body-id) operation)))
 
 ;; Two constructor operands parse as type/length because the first also has
 ;; nominal type syntax. Use an explicitly typed buffer for this two-item list.
@@ -126,6 +128,7 @@
 ;; the production checker must diagnose it rather than the adapter filtering it.
 (defstruct Translation
   (instructions (__tl_dyn-array core.OwnershipInstruction))
+  (sources (__tl_dyn-array core.OwnershipSource))
   (obligations (__tl_dyn-array core.OwnershipObligation))
   (current (Array i64 2))
   (stack (__tl_dyn-array i64))
@@ -203,7 +206,8 @@
   [state : (&mut state Translation)]
   [operation : core.OwnershipOperation]
   [event : i64]) : unit
-  (__tl_array-push! state.instructions (instruction operation event)))
+  (__tl_array-push! state.instructions (instruction operation))
+  (__tl_array-push! state.sources (source event)))
 
 (define (declare-unused!
   [state : (&mut state Translation)]
@@ -351,6 +355,7 @@
     [state : Translation
       (Translation
         (__tl_make-array core.OwnershipInstruction 0)
+        (__tl_make-array core.OwnershipSource 0)
         (__tl_make-array core.OwnershipObligation 0)
         (array -1 -1)
         (__tl_make-array i64 128)
@@ -382,6 +387,7 @@
         (__tl_make-array
           (core.OwnershipBlock
             state.instructions
+            state.sources
             state.terminator
             (source state.terminal-event)))
         (block 0)))))
@@ -399,9 +405,7 @@
       instruction-index
       (array-length (array-ref body.blocks 0).instructions))
       (- (array-ref body.blocks 0).source.line 1)
-      (-
-        (array-ref (array-ref body.blocks 0).instructions instruction-index).source.line
-        1))))
+      (- (array-ref (array-ref body.blocks 0).sources instruction-index).line 1))))
 
 (define (actions-match?
   [body : (& body core.OwnershipBody)]
