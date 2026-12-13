@@ -43564,8 +43564,13 @@
 (define (tc-lookup-id [env : TcTypeEnv] [name-id : i64]) : ResultTcType
   (let
     [scoped-id : i64 name-id]
+    ;; Lowering rebinds a hygienic global itself to a view of its array.
     [persistent-id : i64
-      (tc-env-name-key-id (tc-type-env-structural-session env) name-id)]
+      (if (and
+        (>= name-id (ci.intern-structural-key-base))
+        (tc-name-bound-persistent-key-id? env name-id))
+        name-id
+        (tc-env-name-key-id (tc-type-env-structural-session env) name-id))]
     [display-id : i64 name-id]
     (tc-binding-project
       (tc-lookup-binding-selected-id
@@ -79027,14 +79032,18 @@
                     (csym.compiler-symbols-decl-at-index
                       (tc-context-symbols (& ctx))
                       declaration-id))]
-                (if (tc-spmd-scalar-callee? ctx env declaration-id (& decl))
-                  (Ok (Scalar))
-                  (tc-spmd-inline-helper-from-decl
-                    ctx
-                    expr-bases
-                    lookup-id
-                    module-id
-                    decl)))
+                (cond
+                  [(tc-spmd-scalar-callee? ctx env declaration-id (& decl))
+                    (Ok (Scalar))]
+                  ;; A parameter or local of that name is a function value.
+                  [(tc-name-lexically-bound-id? env lookup-id) (Ok (No))]
+                  [else
+                    (tc-spmd-inline-helper-from-decl
+                      ctx
+                      expr-bases
+                      lookup-id
+                      module-id
+                      decl)]))
               (Ok (No)))
             (Ok (No)))))]
     [(Err message)
