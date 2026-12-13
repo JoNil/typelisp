@@ -48,6 +48,8 @@ cd "$ROOT"
 BUDGETS=perf/compiler-scaling-budgets.tsv
 WORKDIR=target/compiler-scaling
 UPDATE=0
+CACHE_MISSES=0
+CACHE_RUNS=${TYPELISP_COMPILER_SCALING_CACHE_RUNS:-3}
 SELF_TEST=0
 WRITE_REFERENCE=
 MAIN_CHECK=
@@ -71,6 +73,7 @@ Options:
   --budgets FILE     Budget TSV (default: perf/compiler-scaling-budgets.tsv)
   --output DIR       Work directory (default: target/compiler-scaling)
   --update-budgets   Rewrite the measured columns of every budget row
+  --cache-misses     Measure cache misses of scaling compile invocations (opt-in)
   --write-reference FILE
                      Measure and write main's reference record to FILE; the
                      bands are reported but not enforced (--main-check does)
@@ -83,6 +86,8 @@ Options:
 Environment:
   TYPELISP_BIN       Compiler to measure when no argument is given. The script
                      never downloads a compiler.
+  TYPELISP_COMPILER_SCALING_CACHE_RUNS
+                     Compiler cache-miss trials per scaling compile (default 3).
   GH_TOKEN           In a pull_request run of GitHub Actions, reads main's
                      reference for the tested merge's base.
 EOF
@@ -91,6 +96,7 @@ EOF
 GATE_FAIL_PREFIX='[compiler-scaling] '
 . "$ROOT/scripts/lib-gate.sh"
 . "$ROOT/scripts/lib-self-compile.sh"
+. "$ROOT/scripts/lib-benchmark-cycles.sh"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -106,6 +112,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --update-budgets)
             UPDATE=1
+            shift
+            ;;
+        --cache-misses)
+            CACHE_MISSES=1
             shift
             ;;
         --write-reference)
@@ -771,6 +781,10 @@ EOF
     echo "compiler-scaling self-test passed"
 }
 
+case "$CACHE_RUNS" in
+    '' | *[!0-9]* | 0) fail "TYPELISP_COMPILER_SCALING_CACHE_RUNS must be a positive integer" ;;
+esac
+
 if [ "$SELF_TEST" -eq 1 ]; then
     [ -z "$COMPILER_ARG" ] || fail "--self-test does not accept a compiler"
     self_test
@@ -817,6 +831,9 @@ validate_budgets "$BUDGETS" || fail "invalid budgets: $BUDGETS"
 
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR/src" "$WORKDIR/out"
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    bench_compiler_cache_init "$WORKDIR" "$COMPILER"
+fi
 GENERATOR="$WORKDIR/compiler-scaling"
 echo "[compiler-scaling] compiler: $("$COMPILER" --version)"
 echo "[compiler-scaling] build generator"
@@ -873,6 +890,12 @@ while IFS='	' read -r dimension phase small medium large _marginal _growth _owne
             count=$(instructions "$log" "$COMPILER" compile "$source" \
                 --opt-level "${phase#opt}" -o "$WORKDIR/out/measure.s") ||
                 fail "$dimension $phase $size: compile failed"
+            if [ "$CACHE_MISSES" -eq 1 ]; then
+                bench_compiler_cache_measure "scaling:$dimension:$size" "$phase" "${phase#opt}" default \
+                    "$CACHE_RUNS" "$COMPILER" compile "$source" \
+                    --opt-level "${phase#opt}" -o "$WORKDIR/out/cache-$dimension-$size.s" ||
+                    fail "$dimension $phase $size: compiler cache-miss measurement failed"
+            fi
         fi
         case "$count" in
             "" | *[!0-9]*) fail "$dimension $phase $size: no instruction count" ;;
@@ -938,4 +961,9 @@ if grep -F ' | improvement inherited from main ' "$WORKDIR/report.txt" > /dev/nu
         "ratchet job requires it)"
 fi
 [ "$status" -eq 0 ] || fail "compiler scaling is outside its checked budgets"
+if [ "$CACHE_MISSES" -eq 1 ]; then
+    echo "[compiler-scaling] compiler cache metadata: $WORKDIR/compiler-cache-metadata.tsv"
+    echo "[compiler-scaling] compiler cache runs: $WORKDIR/compiler-cache-runs.tsv"
+    echo "[compiler-scaling] compiler cache summary: $WORKDIR/compiler-cache-summary.tsv"
+fi
 echo "compiler scaling check passed"

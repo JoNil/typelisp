@@ -40,11 +40,12 @@ SC_RETRY_DELAY=${TYPELISP_SELF_COMPILE_RETRY_DELAY:-10}
 SC_WALK_LIMIT=${TYPELISP_SELF_COMPILE_WALK_LIMIT:-200}
 SC_OUT=target/self-compile
 SC_GATE_RECORD=$SC_OUT/measurement/record.tsv
+SC_COMPILER_CACHE_MISSES=0
 
 usage() {
     cat <<'EOF'
 usage:
-  scripts/self-compile.sh measure --compiler PATH
+  scripts/self-compile.sh measure --compiler PATH [--compiler-cache-misses]
   scripts/self-compile.sh check [--cached-base-only]  (GitHub Actions pull_request, Linux)
   scripts/self-compile.sh reference    (GitHub Actions push or dry run, Linux)
   scripts/self-compile.sh ledger --prepare  (validate records; output needs-tools)
@@ -198,13 +199,12 @@ sc_measure_into() {
     # env -i only keeps the harness from inheriting CI variables.
     grep -F 'env -i LC_ALL=C "$VALGRIND"' scripts/measure-instruction-counts.sh >/dev/null ||
         sc_fail "the harness no longer runs Cachegrind under env -i LC_ALL=C; update the recorded env"
+    set -- --runs 1 --self-compile-only --opt-level 1 --output "$SC_HARNESS_OUTPUT"
+    if [ "$SC_COMPILER_CACHE_MISSES" -eq 1 ]; then
+        set -- "$@" --compiler-cache-misses
+    fi
     env -i PATH="$PATH" HOME="${HOME:-}" LC_ALL=C \
-        scripts/measure-instruction-counts.sh \
-        --runs 1 \
-        --self-compile-only \
-        --opt-level 1 \
-        --output "$SC_HARNESS_OUTPUT" \
-        "$_smi_compiler" ||
+        scripts/measure-instruction-counts.sh "$@" "$_smi_compiler" ||
         sc_fail "self_compile measurement failed"
     _smi_ir=$(awk -F '\t' '$1 == "self_compile" && $2 == "compile_cli_opt1" { print $3 }' \
         "$SC_HARNESS_OUTPUT/summary.tsv")
@@ -258,6 +258,10 @@ sc_cmd_measure() {
                 [ "$#" -ge 2 ] || sc_fail "missing value for --compiler"
                 _scm_compiler=$2
                 shift 2
+                ;;
+            --compiler-cache-misses)
+                SC_COMPILER_CACHE_MISSES=1
+                shift
                 ;;
             *) usage >&2; exit 2 ;;
         esac

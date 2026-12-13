@@ -4351,8 +4351,6 @@
   2048)
 (define compiler-backend-peephole-desc-flag-jmp-like : i64
   4096)
-(define compiler-backend-peephole-desc-flag-ret : i64
-  8192)
 (define compiler-backend-peephole-desc-flag-testq : i64
   16384)
 (define compiler-backend-peephole-desc-flag-self-move : i64
@@ -10722,13 +10720,6 @@
       [(and (= n 17) (asm-eq? data s e "tl_shift_abort_at")) 115]
       [(and (= n 11) (asm-eq? data s e "tl_panic_at")) 112]
       [else 0])))
-
-(define (compiler-backend-abort-thunk-kind-letter [kind : (& kind str)]) : i64
-  (compiler-backend-abort-thunk-kind-letter-range
-    (unsafe
-      (string-data kind))
-    0
-    (string.string-length kind)))
 
 (define (compiler-backend-abort-thunk-mnemonic?
   [data : (Ptr u8)]

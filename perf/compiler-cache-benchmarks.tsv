@@ -1,0 +1,35 @@
+script	class	cache_miss_flag	modes	notes
+benchmark-cli-tools.sh	runtime-only	-	runtime	CLI tool runtime comparisons, not compiler cache misses.
+benchmark-compile-cli.sh	compile-benchmark	--cache-misses	opt0,opt1,opt2	Self-host compiler CLI build invocations only; as/ld/strip stay outside the cache pass.
+benchmark-compile-vs-clang.sh	compile-benchmark	--cache-misses	tl-opt1,tl-opt2	TypeLisp build legs under perf; clang build legs are not compiler-cache workloads.
+benchmark-linker.sh	compile-benchmark	--cache-misses	typelisp-static-elf-v1	Native TypeLisp linker invocations; host linkers remain wall-clock comparisons.
+benchmark-size-vs-clang.sh	size-only	-	size	Output-size comparison has no compile cache signal.
+bench.sh	runtime-only	-	runtime	Generic runtime benchmark runner.
+check-compiler-scaling.sh	compile-benchmark	--cache-misses	compile-opt0,compile-opt1,compile-opt2	Scaling compile invocations; check phases stay Cachegrind-only.
+check-compiler-cache-coverage.sh	correctness-only	-	coverage	Registry coverage audit for compiler cache-miss benchmark harnesses.
+check-compiler-state-schema.sh	correctness-only	-	correctness	Compiler state schema validation.
+ci-compiler-artifact.sh	correctness-only	-	correctness	Compiler artifact packaging and identity.
+ci-compiler-artifacts.tsv	correctness-only	-	correctness	Compiler artifact inventory consumed by packaging checks.
+measure-compile-batch-memory.ps1	runtime-only	-	memory	Windows compile batch peak-memory measurement.
+measure-crypto-gcm.sh	runtime-only	-	runtime	Crypto GCM runtime measurement.
+measure-heavy-closure-profile.sh	profile-check	-	profile	Heavy closure profile inspection.
+measure-instruction-counts.sh	compile-benchmark	--compiler-cache-misses	self_compile-opt0,self_compile-opt1,self_compile-opt2	Cachegrind benchmark harness; the cache-miss pass covers only the self_compile compiler invocation.
+measure-ispc-spmd.sh	runtime-only	-	runtime	ISPC/SPMD runtime comparison.
+measure-lsp-check-latency.sh	lsp-latency	-	latency	LSP check latency.
+measure-lsp-completion-latency.sh	lsp-latency	-	latency	LSP completion latency.
+measure-lsp-semantic-tokens-latency.sh	lsp-latency	-	latency	LSP semantic-token latency.
+measure-pass-firing.sh	profile-check	-	profile	Compiler pass-firing profile.
+measure-spmd-mode-instruction-counts.sh	runtime-only	-	runtime	SPMD mode runtime instruction counts.
+run-optimization-benchmarks.sh	runtime-only	-	runtime	Optimization runtime benchmark suite.
+self-compile.sh	correctness-only	-	self_compile	Self-compile gate; forwards the opt-in cache flag to measure-instruction-counts.sh without changing its record.
+verify-ci-compiler-artifacts.sh	correctness-only	-	correctness	Hosted compiler artifact verification.
+verify-compile-batch-windows-coff.sh	correctness-only	-	correctness	Windows COFF compile batch verification.
+verify-compile-profile.sh	profile-check	-	profile	Compile-profile row and phase verification.
+verify-compiler-arena-debug.sh	correctness-only	-	correctness	Compiler arena debug verification.
+verify-compile-startup-profile.sh	profile-check	-	profile	Compile startup profile verification.
+verify-inline-aggregate-scaling.sh	correctness-only	-	correctness	Inline aggregate scaling correctness.
+verify-self-compile-stamp-invariance.sh	correctness-only	-	correctness	Self-compile stamp invariance.
+verify-selfhost-compile-manifest.sh	correctness-only	-	correctness	Self-host compile manifest verification.
+windows-integration-linker-fixture.ps1	correctness-only	-	correctness	Windows integration linker fixture setup.
+windows-integration-linker.ps1	correctness-only	-	correctness	Windows integration linker check.
+windows-integration-linker-self-test.ps1	correctness-only	-	correctness	Windows integration linker self-test harness.

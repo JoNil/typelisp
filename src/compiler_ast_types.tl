@@ -907,16 +907,6 @@
     (unsafe
       (ptr-read (int->ptr (cast address : u64) : (Ptr AstPatternList))))))
 
-(define (ast-imported-spmd-callable-list-box-shared-view
-  [value : (Box AstImportedSpmdCallableList)]) : AstImportedSpmdCallableList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read
-        (int->ptr (cast address : u64) : (Ptr AstImportedSpmdCallableList))))))
-
 (define (ast-extern-metadata-box-shared-view [value : (Box AstExternMetadata)]) : AstExternMetadata
   (let
     [address : i64
@@ -7852,7 +7842,7 @@
 ;; The one shared description of which payload fields of each AstExpr variant
 ;; are child syntax. The walker macros expand to a direct match over every
 ;; variant, with no wildcard arm, so a new variant fails to compile until it is
-;; classified here. Like compiler-ir-call-args-visit they call pass-owned hooks
+;; classified here. Like compiler-ir-call-args-map they call pass-owned hooks
 ;; (functions or macros) with the extra context expressions first, then the
 ;; child. Children come in payload order, in four kinds:
 ;;   expr     expression node ids: operands, list items, let initializers,
@@ -11287,16 +11277,6 @@
     value
     owner-id
     owner-id))
-
-(define (ast-decl-path-list-tail [items : AstDeclPathList]) : AstDeclPathList
-  (if (<= (ast-decl-path-list-len (& items)) 0)
-    (ast-decl-path-list-new)
-    (AstDeclPathList
-      items.slots
-      items.owner-ids
-      (+ items.offset 1)
-      (- items.len 1)
-      false)))
 
 (define (ast-decl-path-list-step [items : (& items AstDeclPathList)]) : AstDeclPathListStep
   (let

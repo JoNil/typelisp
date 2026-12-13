@@ -1328,9 +1328,10 @@
                         (note-def! (&mut refs) (&mut written) (&mut tys) d t)
                         (set! ok false))
                       (set! (array-ref written d) true)))]
+                ;; Not a reference: an alloc nothing reads or addresses
+                ;; needs no slot.
                 [(Alloc d _)
                   (set! (array-ref fstack d) true)
-                  (set! (array-ref refs d) true)
                   (set! (array-ref written d) true)]
                 [(AddrOf d src sw)
                   (let
@@ -1783,6 +1784,22 @@
         v)]
     [_ v]))
 
+;; Width of a symbol-address `lea-sym`: 4 is `movl $sym`, whose zero-extended
+;; imm32 holds only an address below 4 GiB. A closed ELF link places each
+;; symbol this object defines there; an import may name any address.
+(define (literal-addr-w [pi : bs.CompilerBackendProgramIndex]) : i64
+  (pick
+    (and
+      (bs.compiler-backend-state-closed-link? pi.backend-state)
+      (bs.compiler-backend-state-absolute-switch-ok? pi.backend-state))
+    4
+    8))
+
+(define (global-addr-w [pi : bs.CompilerBackendProgramIndex] [g : i64]) : i64
+  (if (bo.compiler-backend-index-extern-references? pi g)
+    8
+    (literal-addr-w pi)))
+
 (define (load-f!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& LeafCtx)]
@@ -1836,7 +1853,7 @@
           (mov!
             b
             mo.mir-op-lea-sym
-            8
+            (global-addr-w pi g)
             d
             0
             0
@@ -1847,7 +1864,7 @@
           [sym : String (bo.compiler-backend-global-symbol-index pi g)]
           [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
           (if (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
-            (mov! b mo.mir-op-lea-sym 8 d 0 0 sid)
+            (mov! b mo.mir-op-lea-sym (global-addr-w pi g) d 0 0 sid)
             (mov! b mo.mir-op-load-sym (ty-w t) d 0 (ty-s t) sid))
           true)]
       [(or (StrDesc _) (String _) (Bytes _) (Function _))
@@ -1875,7 +1892,7 @@
           (mov!
             b
             mo.mir-op-lea-sym
-            8
+            (literal-addr-w pi)
             d
             0
             0
@@ -6088,7 +6105,6 @@
             (and
               (>= (array-ref scan.ppos p) in-reg-cnt)
               (= (array-ref regs pid) reg-spill)
-              (not (grp? (array-ref scan.var-tys pid)))
               (not (array-ref scan.force-stack pid))
               (not (array-ref scan.var-written pid)))
             (set! (array-ref dparam pid) (- (array-ref scan.ppos p) in-reg-cnt))

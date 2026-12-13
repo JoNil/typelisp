@@ -4813,3 +4813,421 @@ entry:
         stale-linked.fn-rows.len
         0
         "linked index absent key must not scan whole-program spans"))))
+
+;; IR text emitted as one object without an entry.
+(define (ir-unit
+  [text : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]
+  [closed? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [prog
+      (match (irt.program (string.copy text))
+        [(Program globals fns exts auth)
+          ;; IR text has no import storage: give an imported array its own.
+          (for [i (iterator.range 0 exts.len)]
+            (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+              [(Extern
+                  id
+                  source
+                  name
+                  ty
+                  abi
+                  link
+                  inputs
+                  provided
+                  storage
+                  data?
+                  _
+                  cold?)
+                (set!
+                  (array-ref exts.slots i)
+                  (ir.CompilerIrExtern.Extern
+                    id
+                    source
+                    name
+                    ty
+                    abi
+                    link
+                    inputs
+                    provided
+                    storage
+                    data?
+                    (ir.CompilerIrGlobalStorage.Inline 32 8)
+                    cold?))]))
+          (ir.CompilerIrProgram.Program globals fns exts auth)])]
+    (be_state.compiler-backend-state-set-opt-level! st lvl)
+    (be_state.compiler-backend-state-set-closed-link! st closed?)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      st
+      (ast.ast-node-pool-reader-context-current)
+      prog
+      target
+      (be_state.CompilerBackendMode.Scalar)
+      (ir.compiler-source-spans-empty)
+      false
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok u) u]
+      [(Err d) (io.panic (deref d).message)])))
+
+;; The instructions of `needle` with opcode `op` and width `w`, or -1.
+(define (unit-fn-width-count
+  [u : (& mir_obj.MirObjectUnit)]
+  [needle : (& str)]
+  [op : i64]
+  [w : i64]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [start : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [len : i64 (array-ref u.fn-units.slots fi).instr-len]
+        [n : i64 0]
+        (for [ii (iterator.range start (+ start len))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+            (when
+              (and (= (cast ins.op : i64) op) (= (cast ins.width : i64) w))
+              (+= n 1))))
+        (return n))))
+  -1)
+
+;; The stack argument words `needle` copies into its frame before its first
+;; call: 8-byte stores to %rsp whose register was just loaded from above it.
+(define (param-copies [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [start : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [len : i64 (array-ref u.fn-units.slots fi).instr-len]
+        [frame : i64 (unit-fn-frame u needle)]
+        [n : i64 0]
+        (for [ii (iterator.range start (- (+ start len) 1))]
+          (let
+            [ld : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+            [st : mir_obj.MirInstr (array-ref u.fn-instrs.slots (+ ii 1))]
+            (when (= (cast ld.op : i64) mir_obj.mir-op-call-sym) (return n))
+            (when
+              (and
+                (= (cast ld.op : i64) mir_obj.mir-op-load)
+                (= (cast ld.src1 : i64) mir_leaf.r-rsp)
+                (> (mir_obj.mir-instr-disp ld) frame)
+                (= (cast st.op : i64) mir_obj.mir-op-store-r)
+                (= (cast st.src1 : i64) mir_leaf.r-rsp)
+                (= (cast st.src2 : i64) (cast ld.dst : i64)))
+              (+= n 1))))
+        (return n))))
+  -1)
+
+;; The bytes `needle` subtracts from %rsp after its pushes, or -1.
+(define (unit-fn-frame [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [start : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [len : i64 (array-ref u.fn-units.slots fi).instr-len]
+        (for [ii (iterator.range start (+ start len))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+            (when
+              (and
+                (= (cast ins.op : i64) mir_obj.mir-op-alu-ri)
+                (= (cast ins.dst : i64) mir_leaf.r-rsp))
+              (return ins.imm))))
+        (return 0))))
+  -1)
+
+(test
+  mir-unread-alloc-takes-no-slot
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [target (be_state.CompilerBackendTarget.Linux)]
+    ;; %1 is never read. Each other alloc has one use: an address, a call
+    ;; argument, a stored value, a Phi input, a word of an addressed range,
+    ;; a returned value.
+    [prog
+      (irt.program
+        "function @take(x=%0:i64) -> i64 vars 1 cold {
+entry:
+  return %0
+}
+function @uses(x=%0:i64) -> i64 vars 16 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = alloc i64
+  %5 = alloc i64
+  %6 = alloc i64
+  %7 = alloc i64
+  %8 = alloc i64
+  %9 = addr_of %2
+  %10 = call take(%3) : i64
+  store_ptr %9, %4 : i64
+  %11 = addr_of %7 storage 2
+  store_ptr %11, %10 : i64
+  %12 = gt %0, 0 : i64
+  branch %12, left, join
+left:
+  jump join
+join:
+  %13 = phi [%5, entry], [%0, left] : i64
+  store_ptr %9, %13 : i64
+  return %8
+}")]
+    (be_state.compiler-backend-state-set-opt-level! st 1)
+    (match (& prog)
+      [(Program _ fns exts _)
+        (match (ir.compiler-ir-function-seq-ref fns 1)
+          [(Function _ params _ vars (Array seq) _ _)
+            (let
+              [pi
+                (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+                  st
+                  bases
+                  (ir.clone-compiler-ir-function-seq fns)
+                  (ir.clone-compiler-ir-extern-seq exts)
+                  (profile_state.compiler-profile-state-new))]
+              [scan
+                (mir_leaf.scan-fn
+                  bases
+                  (be_state.compiler-backend-target-policy-new target)
+                  pi
+                  vars
+                  (& params)
+                  24
+                  (& seq))]
+              (test.assert-true scan.ok "the alloc fixture must scan")
+              (test.assert-true
+                (not (array-ref scan.var-refs 1))
+                "an alloc without a use is not referenced")
+              (for [v (iterator.range 2 9)]
+                (test.assert-true
+                  (and
+                    (array-ref scan.var-refs v)
+                    (array-ref scan.force-stack v))
+                  (str_cat.str-cat
+                    "a used alloc keeps its slot: "
+                    (string.int->string v)))))])]))
+  (let
+    [u
+      (ir-unit
+        "function @take(x=%0:i64) -> i64 vars 1 cold {
+entry:
+  return %0
+}
+function @idle(x=%0:i64) -> i64 vars 5 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = call take(1) : i64
+  return 7
+}"
+        (be_state.CompilerBackendTarget.Linux)
+        1
+        false)]
+    (test.assert-i64-eq
+      (unit-fn-frame (& u) "idle")
+      8
+      "unread allocs leave only the call alignment")))
+
+;; Six scalars fill the argument registers, so both pairs arrive on the stack.
+(define (stack-pair-source) : String
+  "(defstruct Pair (x i64) (y i64))
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (+ (* seen 3) k)) seen)
+(define (set_y [p : (&mut Pair)] [k : i64]) (:cold) : i64 (set! p.y (+ p.x k)) 1)
+(define (pair_read [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [s : Pair] [t : Pair]) (:cold) : i64
+  (let [k : i64 (note a)]
+    (+ k (+ (* 3 s.x) (+ (* 5 s.y) (+ (* 7 t.x) (+ (* 11 t.y) (+ b (+ c (+ d (+ e f))))))))))) 
+(define (pair_swap [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [s : Pair] [t : Pair]) (:cold) : i64
+  (if (= a 0) (pair_read b c d e f a t s) (begin (note s.x) (pair_read f e d c b a (Pair s.y s.x) t))))
+(define (pair_pass [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [s : Pair] [t : Pair]) (:cold) : i64
+  (+ (pair_read a b c d e f (Pair t.x t.y) (Pair s.x s.y)) (+ (* 13 s.x) (+ (* 17 s.y) (+ (* 19 t.x) t.y)))))
+(define (pair_write [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [s : Pair] [t : Pair]) (:cold) : i64
+  (let [k : i64 (note a)]
+    (when (> b 0) (set! s (Pair k 4)))
+    (+ (note s.x) (+ (* 3 s.y) (+ (* 5 t.x) t.y)))))
+(define (pair_addr [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [s : Pair] [t : Pair]) (:cold) : i64
+  (let [k : i64 (set_y (&mut s) a)]
+    (+ k (+ (* 3 s.x) (+ (* 5 s.y) (+ (* 7 t.x) t.y))))))
+(define (main) : i64
+  (let [r : i64 (pair_read 1 2 3 4 5 6 (Pair 17 19) (Pair 23 29))]
+    (set! r (+ (* r 3) (pair_swap 0 2 3 4 5 6 (Pair 17 19) (Pair 23 29))))
+    (set! r (+ (* r 3) (pair_swap 1 2 3 4 5 6 (Pair 17 19) (Pair 23 29))))
+    (set! r (+ (* r 3) (pair_pass 1 2 3 4 5 6 (Pair 17 19) (Pair 23 29))))
+    (set! r (+ (* r 3) (pair_write 1 2 3 4 5 6 (Pair 17 19) (Pair 23 29))))
+    (set! r (+ (* r 3) (pair_write 1 0 3 4 5 6 (Pair 17 19) (Pair 23 29))))
+    (set! r (+ (* r 3) (pair_addr 1 2 3 4 5 6 (Pair 17 19) (Pair 23 29))))
+    (% r 251)))
+")
+
+(test
+  mir-stack-pairs-are-read-in-place
+  ;; A pair that is only read stays in the caller's argument area, also as the
+  ;; source of a call or of a tail call that writes the same area (a
+  ;; four-word cycle). A written or addressed one is copied.
+  (let
+    [src (stack-pair-source)]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [mir-out (checked-ops-build-run (& src) lvl true 7)]
+        [txt-out (checked-ops-build-run (& src) lvl false 0)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "stack pairs must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) "62|")
+            "stack pair program exit code")))))
+  (let
+    [u
+      (ir-unit
+        "function @take(x=%0:i64) -> i64 vars 1 cold {
+entry:
+  return %0
+}
+function @see(x=%0:(Ptr String)) -> i64 vars 2 cold {
+entry:
+  %1 = load %0 : i64
+  return %1
+}
+function @reads(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, s=%6:String) -> i64 vars 10 cold {
+entry:
+  %7 = call take(1) : i64
+  %8 = word %6, 1 : i64
+  return %8
+}
+function @writes(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, s=%6:String) -> i64 vars 10 cold {
+entry:
+  %7 = call take(1) : i64
+  %8 = word %6, 1 : i64
+  %6 = pack [%7, %8] : String
+  %9 = word %6, 0 : i64
+  return %9
+}
+function @shows(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, s=%6:String) -> i64 vars 10 cold {
+entry:
+  %7 = addr_of %6
+  %8 = call see(%7) : i64
+  return %8
+}"
+        (be_state.CompilerBackendTarget.Linux)
+        1
+        false)]
+    (test.assert-i64-eq
+      (param-copies (& u) "reads")
+      0
+      "a read-only stack pair is not copied")
+    (test.assert-i64-eq
+      (param-copies (& u) "writes")
+      2
+      "a written stack pair is copied")
+    (test.assert-i64-eq
+      (param-copies (& u) "shows")
+      2
+      "an addressed stack pair is copied")))
+
+(test
+  mir-static-image-symbol-address-is-imm32
+  ;; `movl $sym` needs the address below 4 GiB: only a symbol the object
+  ;; defines, in a closed ELF link. Elsewhere, and for an import, the address
+  ;; stays %rip-relative.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "global @table : (Array i64 4) = 0 inline 32 8
+extern @imported symbol \"imported_table\" : (Array i64 4) abi typelisp
+function @defined() -> (Ptr i64) vars 2 cold {
+entry:
+  %0 = gep @table, 1 : i64
+  return %0
+}
+function @foreign() -> (Ptr i64) vars 2 cold {
+entry:
+  %0 = gep @imported, 1 : i64
+  return %0
+}"]
+    [op : i64 mir_obj.mir-op-lea-sym]
+    (for [k (iterator.range 0 3)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if (= k 2)
+              (be_state.CompilerBackendTarget.Windows)
+              (be_state.CompilerBackendTarget.Linux))
+            1
+            (!= k 1))]
+        (test.assert-i64-eq
+          (unit-fn-width-count (& u) "defined" op 4)
+          (if (= k 0)
+            1
+            0)
+          "only a closed ELF link takes an absolute address")
+        (test.assert-i64-eq
+          (unit-fn-width-count (& u) "defined" op 8)
+          (if (= k 0)
+            0
+            1)
+          "an open link and Win64 keep %rip addressing")
+        (test.assert-i64-eq
+          (unit-fn-width-count (& u) "foreign" op 4)
+          0
+          "an import never takes an absolute address")
+        (when
+          (= k 0)
+          (let
+            [object
+              (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+            [bytes
+              (buf.to-array (buf.from-string (string.copy (& object.bytes))))]
+            [req
+              (elf_reader.ElfReadRequest
+                (elf_reader.ElfIdentity 1 2)
+                (elf_reader.default-limits))]
+            [abs : i64 0]
+            (match (elf_reader.read-object (& bytes) (& req))
+              [(ReadObject obj)
+                (for [i (iterator.range 0 (array-length obj.relocations))]
+                  (match (& (array-ref obj.relocations i).kind)
+                    [(Abs32) (+= abs 1)]
+                    [(Abs32Signed)
+                      (io.panic "movl zero-extends: R_X86_64_32S is wrong")]
+                    [_ unit]))]
+              [_ (io.panic "the object must read back")])
+            (test.assert-i64-eq abs 1 "movl $sym takes one R_X86_64_32"))))))
+  ;; Linked and run: the address of a global struct and a function descriptor.
+  (let
+    [src
+      "(defstruct Table (a i64) (b i64) (c i64))
+(define table : Table (Table 3 5 7))
+(define (third [t : (& Table)]) (:cold) : i64 t.c)
+(define (twice [x : i64]) (:cold) : i64 (* x 2))
+(define (apply1 [f : (-> i64 i64)] [x : i64]) (:cold) : i64 (f x))
+(define (pick [k : i64]) (:cold) : (-> i64 i64) (if (= k 0) twice (lambda ([x : i64]) : i64 (+ x 1))))
+(define (main) : i64 (+ (third (& table)) (apply1 (pick 0) 20)))
+"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [mir-out (checked-ops-build-run (& src) lvl true 4)]
+        [txt-out (checked-ops-build-run (& src) lvl false 0)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "absolute addresses must match the legacy exit code")
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& mir-out) "47|")
+            "absolute address program exit code"))))))

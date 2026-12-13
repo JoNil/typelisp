@@ -17656,19 +17656,6 @@
             backend-state
             name))))))
 
-(define (compiler-backend-set-vzeroupper-duty!
-  [backend-state : be_state.CompilerBackendState]
-  [mode : be_state.CompilerBackendMode]
-  [name : i64]
-  [function-abi : (& function-abi compiler_ir_types.CompilerIrFunctionAbi)]
-  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]) : unit
-  (compiler-backend-set-vzeroupper-duty-known!
-    backend-state
-    name
-    (and
-      (be_state.compiler-backend-mode-avx2? mode)
-      (compiler-backend-function-uses-simd? function-abi blocks))))
-
 (define compiler-backend-sweep-capacity : i64
   131072)
 

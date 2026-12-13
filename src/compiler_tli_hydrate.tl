@@ -52,12 +52,6 @@
   (Ok i64)
   (Err tli.TliDecodeFailure))
 
-(define (tli-catalog-open-directory
-  [bytes : (& bytes (__tl_dyn-array u8))]
-  [build : (& build str)]
-  [target : (& target str)]) : codec.TliDirectoryResult
-  (codec.tli-decode-directory-for bytes build target codec.TliTrust.Verify))
-
 (define (tli-catalog-open-from-directory
   [directory-result : codec.TliDirectoryResult]
   [cfg-digest : (& (Array u8 32))]) : TliCatalogResult
@@ -96,7 +90,7 @@
   [target : (& target str)]
   [cfg-digest : (& (Array u8 32))]) : TliCatalogResult
   (tli-catalog-open-from-directory
-    (tli-catalog-open-directory bytes build target)
+    (codec.tli-decode-directory-for bytes build target codec.TliTrust.Verify)
     cfg-digest))
 
 (define (tli-catalog-open-lazy
@@ -441,49 +435,6 @@
           [1 (ast.AstCFunctionMode.NonNull)]
           [2 (ast.AstCFunctionMode.UnsafeNullable)]
           [_ (ast.AstCFunctionMode.UnsafeNonNull)]))]))
-
-(defenum TliHydratedCleanup
-  (No)
-  (Fn i64)
-  (Owned))
-
-(define (tli-hydrate-cleanup [row : (& tli.TliCleanup)]) : TliHydratedCleanup
-  (match row
-    [(No) No]
-    [(Fn name) (Fn (tli-hydrate-name name))]
-    [(Owned) Owned]))
-
-(defstruct TliHydratedType
-  (name i64)
-  (module-name i64)
-  (nominal-name i64)
-  (flags i64)
-  (size i64)
-  (align i64)
-  (repr-kind i64)
-  (repr-align i64)
-  (cleanup TliHydratedCleanup)
-  (lifetimes ast.AstLifetimeList))
-
-(define (tli-hydrate-type-decl [row : (& tli.TliTypeDecl)]) : TliHydratedType
-  (let
-    [name : i64 (tli-hydrate-name (& row.name))]
-    [owner : i64 (tli-hydrate-name (& row.module-name))]
-    [nominal : i64
-      (if (= (string.string-length (& row.module-name)) 0)
-        name
-        (intern.intern-composite-pair-id owner name))]
-    (TliHydratedType
-      name
-      owner
-      nominal
-      row.flags
-      row.layout-size
-      row.layout-align
-      row.repr-kind
-      row.repr-align
-      (tli-hydrate-cleanup (& row.cleanup))
-      (tli-hydrate-lifetimes (& row.lifetimes)))))
 
 (defstruct TliHydratedFunction
   (name i64)

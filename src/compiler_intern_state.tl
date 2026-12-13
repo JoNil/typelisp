@@ -579,42 +579,28 @@
             No
             (let
               [index : i64 (- encoded-index 1)]
-              [kinds : (__tl_dyn-array u8)
+              [entries : (__tl_dyn-array ci.InternStructuralEntry)
                 (unsafe
-                  (__tl-project-field (ptr-read table-ptr) kinds))]
-              [lefts : (__tl_dyn-array i64)
+                  (__tl-project-field (ptr-read table-ptr) entries))]
+              [entry-ptr : (Ptr ci.InternStructuralEntry)
                 (unsafe
-                  (__tl-project-field (ptr-read table-ptr) lefts))]
-              [middles : (__tl_dyn-array i64)
-                (unsafe
-                  (__tl-project-field (ptr-read table-ptr) middles))]
-              [rights : (__tl_dyn-array i64)
-                (unsafe
-                  (__tl-project-field (ptr-read table-ptr) rights))]
+                  (ptr-offset
+                    (ptr-cast
+                      (__tl_array-data entries)
+                      : (Ptr ci.InternStructuralEntry))
+                    index))]
               (Some
                 (InternStructuralRecord
                   (cast
                     (unsafe
-                      (ptr-read
-                        (ptr-offset
-                          (ptr-cast (__tl_array-data kinds) : (Ptr u8))
-                          index)))
+                      (deref entry-ptr).kind)
                     : i64)
                   (unsafe
-                    (ptr-read
-                      (ptr-offset
-                        (ptr-cast (__tl_array-data lefts) : (Ptr i64))
-                        index)))
+                    (deref entry-ptr).left)
                   (unsafe
-                    (ptr-read
-                      (ptr-offset
-                        (ptr-cast (__tl_array-data middles) : (Ptr i64))
-                        index)))
+                    (deref entry-ptr).middle)
                   (unsafe
-                    (ptr-read
-                      (ptr-offset
-                        (ptr-cast (__tl_array-data rights) : (Ptr i64))
-                        index))))))))))))
+                    (deref entry-ptr).right))))))))))
 
 ;; The caller has just decoded `raw` through the explicit session and checked
 ;; that its record is a pair or triple. These cache projections deliberately do
@@ -739,15 +725,17 @@
               (> encoded-index table-len))
               kind-fallback
               (let
-                [kinds : (__tl_dyn-array u8)
+                [entries : (__tl_dyn-array ci.InternStructuralEntry)
                   (unsafe
-                    (__tl-project-field (ptr-read table-ptr) kinds))]
+                    (__tl-project-field (ptr-read table-ptr) entries))]
                 (cast
                   (unsafe
-                    (ptr-read
+                    (deref
                       (ptr-offset
-                        (ptr-cast (__tl_array-data kinds) : (Ptr u8))
-                        (- encoded-index 1))))
+                        (ptr-cast
+                          (__tl_array-data entries)
+                          : (Ptr ci.InternStructuralEntry))
+                        (- encoded-index 1))).kind)
                   : i64)))))))))
 
 ;; Measurement/test boundary: report exact retained records by structural kind
@@ -766,7 +754,7 @@
         (& (array-ref session.structural-table-cell 0))]
       [count : i64 0]
       (for [index (iterator.range 0 table.len)]
-        (if (= (cast (array-ref table.kinds index) : i64) kind)
+        (if (= (cast (array-ref table.entries index).kind : i64) kind)
           (+= count 1)
           unit))
       count)))
@@ -1532,10 +1520,12 @@
         [table : (& session ci.InternStructuralTable)
           (& (array-ref session.structural-table-cell 0))]
         [index : i64 (intern-structural-session-key-index key)]
-        [kind : i64 (cast (array-ref table.kinds index) : i64)]
-        [role : i64 (array-ref table.lefts index)]
-        [first-id : i64 (array-ref table.middles index)]
-        [second-id : i64 (array-ref table.rights index)]
+        [entry : (& session ci.InternStructuralEntry)
+          (& (array-ref table.entries index))]
+        [kind : i64 (cast entry.kind : i64)]
+        [role : i64 entry.left]
+        [first-id : i64 entry.middle]
+        [second-id : i64 entry.right]
         (if (not (= kind (ci.intern-structural-kind-arena-phase)))
           No
           (cond

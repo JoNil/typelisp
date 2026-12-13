@@ -7134,7 +7134,7 @@ entry:
     [planned : regalloc.CompilerRegAssignmentTable
       (regalloc.compiler-reg-plan-assignments
         (&
-          (regalloc.compiler-reg-plan-function-scalar-for-abi
+          (reg_tests.compiler-reg-plan-function-scalar-for-abi
             Windows
             (& (reg_tests.compiler-reg-f64-call-live-function)))))]
     [planned-frame : i64
@@ -9715,8 +9715,7 @@ entry:
 
 (define (compiler-backend-reg-part-pools-ok?) : bool
   (and
-    (compiler-backend-reg-part-seq-ok?
-      (regalloc.compiler-reg-sysv-integer-registers-with-rbp))
+    (compiler-backend-reg-part-known-entry-ok? "%rbp")
     (compiler-backend-reg-part-seq-ok?
       (reg_tests.compiler-reg-zero-call-caller-saved-integer-registers))
     (compiler-backend-reg-part-seq-ok?
@@ -48550,7 +48549,7 @@ entry:
             [(Program _ functions _ _)
               (let
                 [plan : regalloc.CompilerRegPlan
-                  (regalloc.compiler-reg-plan-function-scalar
+                  (reg_tests.compiler-reg-plan-function-scalar
                     (ir.compiler-ir-function-seq-borrow functions 0))]
                 (test.assert-true
                   (match (regalloc.compiler-reg-assignment-table-lookup
@@ -48669,7 +48668,7 @@ entry:
               [(Program _ functions _ _)
                 (let
                   [plan : regalloc.CompilerRegPlan
-                    (regalloc.compiler-reg-plan-function-scalar
+                    (reg_tests.compiler-reg-plan-function-scalar
                       (ir.compiler-ir-function-seq-borrow
                         functions
                         private-count))]

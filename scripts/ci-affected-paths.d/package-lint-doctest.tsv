@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-package-lint-doctest.cases	stage2-public-tool-cli-transcripts-2	-	Cold package builds with a doctest and a configured lint through the public CLI on both hosts.

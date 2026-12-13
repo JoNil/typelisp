@@ -55,6 +55,7 @@ cd "$ROOT"
 RUNS=${TYPELISP_IR_RUNS:-3}
 JOBS=${TYPELISP_IR_JOBS:-1}
 CYCLES=0
+COMPILER_CACHE_MISSES=0
 CYCLE_RUNS=5
 FILTER=${TYPELISP_IR_FILTER:-}
 CASES=${TYPELISP_IR_CASES:-}
@@ -83,6 +84,9 @@ Options:
   --jobs N              Parallel benchmark worker count (default: 1)
   --cycles              Also measure whole-process perf stat user hardware
                         counters (cycles, instructions, branches, misses)
+  --compiler-cache-misses
+                        Measure cache misses of the self_compile compiler
+                        invocation only (opt-in)
   --cycle-runs N        Native samples per binary with --cycles (default: 5)
   --filter TEXT         Run benchmark names containing TEXT
   --cases LIST          Run exact comma-separated benchmark names
@@ -140,6 +144,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --cycles)
             CYCLES=1
+            shift
+            ;;
+        --compiler-cache-misses)
+            COMPILER_CACHE_MISSES=1
             shift
             ;;
         --cycle-runs)
@@ -276,9 +284,17 @@ if [ "$SELF_TEST" -eq 0 ] && [ "$MEASURE_BENCHMARKS" -eq 0 ] && [ "$MEASURE_SELF
     exit 2
 fi
 
+if [ "$COMPILER_CACHE_MISSES" -eq 1 ] && [ "$MEASURE_SELF_COMPILE" -eq 0 ]; then
+    echo "--compiler-cache-misses requires self-compile measurement" >&2
+    exit 2
+fi
+
 GATE_FAIL_PREFIX='[ir-count] '
 . "$ROOT/scripts/lib-gate.sh"
 . "$ROOT/scripts/lib-benchmark.sh"
+if [ "$CYCLES" -eq 1 ] || [ "$COMPILER_CACHE_MISSES" -eq 1 ] || [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
+    . "$ROOT/scripts/lib-benchmark-cycles.sh"
+fi
 
 case "$(uname -s)" in
     Linux*) ;;
@@ -358,6 +374,9 @@ SUMMARY_TSV="$WORKDIR/summary.tsv"
 RATIOS_TSV="$WORKDIR/ratios.tsv"
 printf 'kind\tname\trun\tir_count\texit_status\n' > "$RUNS_TSV"
 printf 'kind\tname\tir_count\tmin_ir\tmax_ir\truns\tstable\n' > "$SUMMARY_TSV"
+if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then
+    bench_compiler_cache_init "$WORKDIR" "$COMPILER"
+fi
 
 observable_outputs_match() {
     _oom_left_status=$1
@@ -989,6 +1008,17 @@ measure_self_compile() {
         --stdlib-root src \
         --opt-level "$OPT_LEVEL"
     [ -s "$asm" ] || fail "self-compile did not write assembly: $asm"
+    if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then
+        bench_compiler_cache_measure self_compile "compile_cli_opt$OPT_LEVEL" "$OPT_LEVEL" stdlib+src \
+            "$RUNS" \
+            "$COMPILER" compile src/main.tl -o "$WORKDIR/bin/self-compile.cache.opt$OPT_LEVEL.s" \
+            --target "$NL_BOOTSTRAP_TARGET" \
+            $(native_target_cfg_args) \
+            --stdlib-root stdlib \
+            --stdlib-root src \
+            --opt-level "$OPT_LEVEL" ||
+            fail "self_compile compiler cache-miss measurement failed"
+    fi
 }
 
 if [ "$SELF_TEST" -eq 1 ]; then
@@ -1020,7 +1050,6 @@ fi
 if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
     REALISTIC_KERNEL_CASES=$(benchmark_ci_case_csv "$ROOT" realistic-kernel) || exit 1
     if [ "$CYCLES" -eq 1 ]; then
-        . "$ROOT/scripts/lib-benchmark-cycles.sh"
         bench_cycles_init
     fi
     c_provenance_init
@@ -1038,6 +1067,11 @@ fi
 echo "[ir-count] runs: $RUNS_TSV"
 echo "[ir-count] summary: $SUMMARY_TSV"
 cat "$SUMMARY_TSV"
+if [ "$COMPILER_CACHE_MISSES" -eq 1 ]; then
+    echo "[ir-count] compiler cache metadata: $WORKDIR/compiler-cache-metadata.tsv"
+    echo "[ir-count] compiler cache runs: $WORKDIR/compiler-cache-runs.tsv"
+    echo "[ir-count] compiler cache summary: $WORKDIR/compiler-cache-summary.tsv"
+fi
 if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
     echo "[ir-count] ratios: $RATIOS_TSV"
     cat "$RATIOS_TSV"
