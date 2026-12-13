@@ -37070,7 +37070,9 @@
         (match (lower-state-alloc-var state)
           [(Alloc allocated var-id)
             (Ok
-              (lower-state-emit allocated (Mov var-id value physical-ty))
+              ;; A copy of the pointer would be forwarded, and the type that makes
+              ;; a call through a function value pass the bytes would go with it.
+              (lower-state-emit allocated (Cast var-id value (U64) physical-ty))
               (ir.compiler-ir-value-seq1 (Var var-id)))]))]
     [(ByRef size)
       (match (try (lower-reserve-inline-storage state size source-ty))

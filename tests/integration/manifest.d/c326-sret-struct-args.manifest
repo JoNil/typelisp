@@ -1,0 +1,6 @@
+# Large by-value aggregates reach the callee as bytes when the call returns
+# through a hidden pointer or goes through a function value (#11725, #11737).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_sret_struct_args|all|0,1,2|tests/integration/c_abi_sret_struct_args.tl|42|-|-|benchmarks/c_abi_sret_struct_args/baseline.c|-
+fn_value_aggregate_args|all|0,1,2|tests/integration/fn_value_aggregate_args.tl|42|-|-|-|-

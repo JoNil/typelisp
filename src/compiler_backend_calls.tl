@@ -757,6 +757,21 @@
       index)
     out))
 
+;; The type of a C argument passed as one value. A struct of one word is in a
+;; register by now; its own type would read as a struct passed on the stack and
+;; keep the call from the parallel register moves.
+(define (compiler-backend-call-c-abi-scalar-type
+  [type-segment-bases : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [ty : compiler_ast_types.AstType]) : compiler_ast_types.AstType
+  (if (or
+    (string.eq
+      (be_facts.compiler-backend-aggregate-type-name type-segment-bases ty)
+      "")
+    (be_facts.compiler-backend-group-type? type-segment-bases program-index ty))
+    ty
+    (U64)))
+
 (define (compiler-backend-call-c-abi-param-types-fill
   [type-segment-bases : i64]
   [out : (&mut out compiler_ast_types.AstTypeList)]
@@ -865,11 +880,14 @@
                 out
                 (compiler_ast_types.ast-node-pool-reader-type-push
                   (&
-                    (compiler-backend-call-actual-param-type-at
-                      types
-                      global-types
-                      args
-                      arg-index))))
+                    (compiler-backend-call-c-abi-scalar-type
+                      type-segment-bases
+                      program-index
+                      (compiler-backend-call-actual-param-type-at
+                        types
+                        global-types
+                        args
+                        arg-index)))))
               (compiler-backend-call-c-abi-param-types-fill
                 type-segment-bases
                 out
@@ -12783,12 +12801,23 @@
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
   (let
-    [declared-param-types : compiler_ast_types.AstTypeList
+    [signature-types : compiler_ast_types.AstTypeList
       (compiler-backend-indirect-call-param-types
         type-segment-bases
         types
         func
         program-index)]
+    ;; A function pointer's type leaves out the hidden result pointer; a named
+    ;; function's indexed signature lists it.
+    [declared-param-types : compiler_ast_types.AstTypeList
+      (match func
+        [(Function _) signature-types]
+        [_
+          (match args
+            [(Sret _ _)
+              (be_facts.compiler-backend-param-types-with-hidden-result
+                signature-types)]
+            [_ signature-types])])]
     (if (be_facts.compiler-backend-type-list-has-aggregate?
       type-segment-bases
       declared-param-types)

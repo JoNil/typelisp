@@ -641,6 +641,13 @@
           ret-ty))]
     [_ (No)]))
 
+;; The parameters a C call passes arguments for, when the result comes back
+;; through a hidden pointer: that pointer goes first, and the declared
+;; signature leaves it out.
+(define (compiler-backend-param-types-with-hidden-result
+  [param-types : compiler_ast_types.AstTypeList]) : compiler_ast_types.AstTypeList
+  (compiler_ast_types.ast-type-cons (& (U64)) (& param-types)))
+
 (define (compiler-backend-program-index-extern-call-info
   [type-segment-bases : i64]
   [ty : (& compiler_ast_types.AstType)]
@@ -676,6 +683,28 @@
           0))
       (* (+ fixed-count 1) 4))))
 
+;; The signature a direct call's arguments are matched against: one parameter
+;; per argument. An internal extern's type already lists its hidden pointer.
+(define (compiler-backend-program-index-extern-call-signature
+  [type-segment-bases : i64]
+  [ty : compiler_ast_types.AstType]
+  [c-abi? : bool]
+  [return-storage : (& compiler_ir_types.CompilerIrReturnStorage)]) : be_state.CompilerBackendMaybeSignature
+  (let
+    [declared : be_state.CompilerBackendMaybeSignature
+      (compiler-backend-program-index-extern-signature type-segment-bases ty)]
+    (match return-storage
+      [(Some _)
+        (if c-abi?
+          (match declared
+            [(Some param-types ret-ty)
+              (Some
+                (compiler-backend-param-types-with-hidden-result param-types)
+                ret-ty)]
+            [(No) (No)])
+          declared)]
+      [(None) declared])))
+
 (define (compiler-backend-program-index-extern-signature-seq-into
   [type-segment-bases : i64]
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
@@ -689,7 +718,19 @@
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
     signature-ids
     (match (compiler_ir_types.compiler-ir-extern-seq-ref externs seq-index)
-      [(Extern extern-name-id _ extern-name ty abi link-symbol-id _ _ _ _ _ _)
+      [(Extern
+          extern-name-id
+          _
+          extern-name
+          ty
+          abi
+          link-symbol-id
+          _
+          _
+          return-storage
+          _
+          _
+          _)
         (let
           [call-info : i64
             (compiler-backend-program-index-extern-call-info
@@ -699,9 +740,11 @@
           (set! (array-ref names out-index) extern-name)
           (set!
             (array-ref signatures out-index)
-            (compiler-backend-program-index-extern-signature
+            (compiler-backend-program-index-extern-call-signature
               type-segment-bases
-              ty))
+              ty
+              (be_operand.compiler-backend-extern-call-info-c-abi? call-info)
+              (& return-storage)))
           (set! (array-ref call-infos out-index) call-info)
           (when
             (be_operand.compiler-backend-extern-call-info-c-abi? call-info)

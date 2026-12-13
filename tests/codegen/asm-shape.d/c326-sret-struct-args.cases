@@ -1,0 +1,38 @@
+# A by-value aggregate reaches the callee as bytes when the call returns through
+# a hidden pointer or goes through a function value (#11725, #11737). The
+# integration rows run the same fixtures at -O0, -O1 and -O2; that manifest
+# cannot select -Os.
+
+args --stdlib-root {{root}}/stdlib
+
+case c326-sret-struct-args-size-linux
+source tests/integration/c_abi_sret_struct_args.tl
+target linux-x86_64
+opt s
+# 24 bytes go to the outgoing area, the last 8 of them to 16(%rsp).
+in fn _tl_c_abi_sret_struct_args_call_literal
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_sret_struct_args_call_let
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+# Once per call.
+in fn _tl_c_abi_sret_struct_args_call_twice_inlined
+count = 2 ^[[:space:]]+call tl_cabi_sret_scale$
+count = 2 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_sret_struct_args_call_pointer
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+
+# Win64 passes the address of a fresh copy for each call.
+case c326-sret-struct-args-size-win64
+source tests/integration/c_abi_sret_struct_args.tl
+target windows-x86_64
+opt s
+in fn _tl_c_abi_sret_struct_args_call_clobber
+count = 2 ^[[:space:]]+call tl_cabi_sret_clobber$
+count = 2 ^[[:space:]]+movups %xmm[0-9]+, [0-9]*\(%r[a-z0-9]+\)$
+
+case c326-fn-value-aggregate-args-size
+source tests/integration/fn_value_aggregate_args.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
