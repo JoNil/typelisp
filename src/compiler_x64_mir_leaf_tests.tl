@@ -385,7 +385,7 @@
     [b (mir_obj.mir-fn-builder-new)]
     [out : i64_vec.Vec (i64_vec.new)]
     (mir_obj.mir-fn-builder-begin-block! (&mut b))
-    (mir_leaf.emit-prologue! (&mut b) true saved saved-cnt sub-bytes true)
+    (mir_leaf.emit-prologue! (&mut b) true saved saved-cnt false sub-bytes true)
     (mir_obj.mir-fn-builder-push-instr!
       (&mut b)
       mir_obj.mir-op-ret
@@ -3794,7 +3794,7 @@
     [lc : i64 0]
     (mir_obj.mir-fn-builder-begin-block! (&mut b))
     (mir_obj.mir-fn-builder-note-loc! (&mut b) 20)
-    (mir_leaf.emit-prologue! (&mut b) false (& none) 0 12304 false)
+    (mir_leaf.emit-prologue! (&mut b) false (& none) 0 false 12304 false)
     (for [i (iterator.range 0 src.instrs.len)]
       (let
         [ins (array-ref src.instrs.slots i)]
@@ -4882,6 +4882,14 @@ entry:
   [target : be_state.CompilerBackendTarget]
   [lvl : i64]
   [closed? : bool]) : mir_obj.MirObjectUnit
+  (ir-debug-unit text target lvl closed? false))
+
+(define (ir-debug-unit
+  [text : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]
+  [closed? : bool]
+  [debug? : bool]) : mir_obj.MirObjectUnit
   (let
     [st
       (be_state.compiler-backend-state-new
@@ -4929,7 +4937,7 @@ entry:
       prog
       target
       (be_state.CompilerBackendMode.Scalar)
-      (ir.compiler-source-spans-empty)
+      (ir.compiler-source-spans-empty-with-debug debug?)
       false
       false
       (profile_state.compiler-profile-state-new))
@@ -5165,6 +5173,136 @@ entry:
             (test.assert-true
               (>= (unit-fn-frame (& u) name) 32)
               "Win64 home space below the abort call")))))))
+
+;; A larger cold frame with a call is addressed off %rbp = %rsp + 112 once the
+;; prologue is done. Other frames stay on %rsp and leave %rbp alone.
+(test
+  mir-larger-cold-frames-are-addressed-off-rbp
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
+function @large(x=%0:i64) -> i64 vars 15 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = alloc i64
+  %5 = alloc i64
+  %6 = alloc i64
+  %7 = alloc i64
+  %8 = alloc i64
+  %9 = alloc i64
+  %10 = alloc i64
+  %11 = addr_of %10 storage 10
+  store_ptr %11, %0 : i64
+  %12 = call see(%11) : i64
+  %13 = load %11 : i64
+  %14 = add %12, %13 : i64
+  return %14
+}
+function @little(x=%0:i64) -> i64 vars 11 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = alloc i64
+  %5 = alloc i64
+  %6 = alloc i64
+  %7 = addr_of %6 storage 6
+  store_ptr %7, %0 : i64
+  %8 = call see(%7) : i64
+  %9 = load %7 : i64
+  %10 = add %8, %9 : i64
+  return %10
+}
+function @bare(x=%0:i64) -> i64 vars 13 cold {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = alloc i64
+  %5 = alloc i64
+  %6 = alloc i64
+  %7 = alloc i64
+  %8 = alloc i64
+  %9 = alloc i64
+  %10 = alloc i64
+  %11 = addr_of %10 storage 10
+  store_ptr %11, %0 : i64
+  %12 = load %11 : i64
+  return %12
+}
+function @warm(x=%0:i64) -> i64 vars 15 {
+entry:
+  %1 = alloc i64
+  %2 = alloc i64
+  %3 = alloc i64
+  %4 = alloc i64
+  %5 = alloc i64
+  %6 = alloc i64
+  %7 = alloc i64
+  %8 = alloc i64
+  %9 = alloc i64
+  %10 = alloc i64
+  %11 = addr_of %10 storage 10
+  store_ptr %11, %0 : i64
+  %12 = call see(%11) : i64
+  %13 = load %11 : i64
+  %14 = add %12, %13 : i64
+  return %14
+}"]
+    ;; -O1, -O2 and -O1 with debug info, each for both targets. Only -O1 frames
+    ;; warm functions; a debug frame's %rbp chains to its caller's.
+    (for [k (iterator.range 0 6)]
+      (let
+        [u
+          (ir-debug-unit
+            (& text)
+            (if (= (% k 2) 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            (if (= (/ k 2) 1)
+              2
+              1)
+            true
+            (>= k 4))]
+        (for [fi (iterator.range 0 u.fn-units.len)]
+          (let
+            [fu (& (array-ref u.fn-units.slots fi))]
+            [large? (and (< k 4) (string.contains (& fu.symbol) "large"))]
+            [anchor : i64 -1]
+            [uses : i64 0]
+            (for [i
+              (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+              (let
+                [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                [op : i64 (cast ins.op : i64)]
+                [base : i64 (cast ins.src1 : i64)]
+                (cond
+                  [(and
+                    (= op mir_obj.mir-op-lea-idx)
+                    (= (cast ins.dst : i64) mir_leaf.r-rbp))
+                    (test.assert-true
+                      (and
+                        (= base mir_leaf.r-rsp)
+                        (= ins.imm 112)
+                        (= anchor -1)
+                        (>= (- i fu.instr-start) fu.seh-prolog-end))
+                      "%rbp is set once, after the described prologue")
+                    (set! anchor i)]
+                  [(mir_obj.mir-op-mem? op)
+                    (when (= base mir_leaf.r-rbp) (+= uses 1))
+                    (test.assert-true
+                      (or (= anchor -1) (!= base mir_leaf.r-rsp))
+                      "an anchored frame has no %rsp operand left")]
+                  [else unit])))
+            (test.assert-true
+              (= (and (>= anchor 0) (> uses 0)) large?)
+              (str_cat.str-cat "frame base of " (string.copy fu.symbol)))))
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "large") 80)
+          "the larger frame comes from MIR")))))
 
 (test
   mir-unread-alloc-takes-no-slot
@@ -5914,9 +6052,10 @@ entry:
           1
           "a parameter holds its own value before it holds an address")
         (lowest-frame-load (& u) "offset")
+        ;; One more sets this larger frame's %rbp.
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "copies" lea)
-          4
+          5
           "a copy thunk, called at another %rsp, takes the object in a register")))))
 
 (test

@@ -25195,6 +25195,15 @@
                 (& emit-params)
                 (& emit-blocks-list)
                 has-vector-float-binop)]
+            [_normalized-ext : unit
+              (be_state.compiler-backend-function-state-set-i64-array!
+                function-state
+                be_state.compiler-backend-function-i64-array-normalized-ext
+                (compiler_regalloc.compiler-reg-norm-ext
+                  (cond [plan-has-reg-home? emit-vars] [else 0])
+                  (& emit-params)
+                  (& emit-blocks-list)
+                  types))]
             [_shift-count-bounds : unit
               (be_state.compiler-backend-function-state-set-i64-array!
                 (be_state.compiler-backend-state-function-state
@@ -29955,14 +29964,13 @@ tl_shared_object_init:
       (mir_shrink.fold-identical-functions! sink export-hashes)
       (when
         (and
-          elf?
           (be_state.compiler-backend-state-closed-executable? backend-state)
           (be_state.compiler-backend-state-scalar-registers-enabled?
             backend-state)
           (not
             (be_state.compiler-backend-state-optimize-for-size? backend-state)))
         (mir_shrink.outline-runs! sink)
-        (mir_shrink.merge-tails! sink false)))))
+        (when elf? (mir_shrink.merge-tails! sink false))))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
