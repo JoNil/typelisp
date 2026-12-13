@@ -107323,3 +107323,104 @@ i0.cont:
     (test.assert-true
       two-round.changed?
       "two-round fixed-state must report changed?=true when round 1 modified body")))
+
+(define (opt-test-blocks-has-label?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : bool
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label _) (when (= label want-label) (return true))]))
+    false))
+
+(define (opt-test-count-vector-add [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block _ instrs)
+          (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+              [(VectorBinOp payload)
+                (match (& payload.op)
+                  [(Add) (+= count 1)]
+                  [_ unit])]
+              [_ unit]))]))
+    count))
+
+(test
+  opt-round2-rotation-runs-on-non-ssa-spmd-loop
+  ;; A non-SSA SPMD reduction loop whose preheader enters via `branch true`
+  ;; (folded to `jump` by round-1 SCCP) cannot rotate in round 1 and is
+  ;; refused by SSA because of its mutable vector accumulator. Round 2 must
+  ;; still run pre-SSA loop rotation so the mutable SIMD unroller can fire.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %3 = mov 0 : i64
+           %4 = splat 0 lanes 4 : i64
+           %5 = splat %2 lanes 4 : i64
+           %6 = mov true : bool
+           branch %6, loop_header, tail
+         loop_header:
+           %7 = add %3, 4 : i64
+           %8 = le %7, %1 : i64
+           branch %8, loop_body, tail
+         loop_body:
+           %9 = vector_load %0, %3 lanes 4 : i64
+           %10 = vector_add %9, %5 lanes 4 : i64
+           %4 = vector_add %4, %10 lanes 4 : i64
+           %3 = mov %7 : i64
+           jump loop_header
+         tail:
+           %11 = vector_reduce_sum %4 lanes 4 : i64
+           return %11")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "spmd_round2_rotate")
+        (irt.params "ptr=%0:u64, n=%1:i64, u=%2:i64")
+        (I64)
+        16
+        blocks
+        Ordinary
+        false)]
+    [after-r1 : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& func))
+          false)
+        (& summaries)
+        0)]
+    [after-r2 : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        func
+        2
+        (& summaries))]
+    [header-label : i64 (ir.compiler-ir-label "loop_header")]
+    [r1-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-r1.func))]
+    [r2-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-r2.func))]
+    (test.assert-true
+      (opt-test-blocks-has-label? (& r1-blocks) header-label)
+      "round 1 folds preheader branch true to jump before loop_header can rotate")
+    (test.assert-true
+      (not (opt-test-blocks-has-label? (& r2-blocks) header-label))
+      "round 2 must rotate non-SSA loop_header away")
+    (test.assert-true
+      (>= (opt-test-count-vector-add (& r2-blocks)) 34)
+      "round 2 rotation must expose the 16x unrolled vector_add reduction sequence")))

@@ -106888,10 +106888,27 @@
                 (& (opt-pass-blocks s)))
               s)
             s)))]
+    ;; Pre-SSA loop rotation runs unconditionally in round 1. In round 2+,
+    ;; SSA-form functions (those with phis) and loop-free functions cannot be
+    ;; rotated by this pass, while non-SSA loop functions (e.g. SPMD reductions
+    ;; whose vector-loop entry branch folded to an unconditional jump in round 1)
+    ;; still need rotation so the mutable SIMD unroller can fire.
     [s
-      (if (or summaries.optimize-for-size (> round-idx 0))
+      (if summaries.optimize-for-size
         s
-        (opt-stage "rotation" (opt-pass-rotation pools s)))]
+        (if (= round-idx 0)
+          (opt-stage "rotation" (opt-pass-rotation pools s))
+          (let
+            [blocks : ir.CompilerIrBlockList (opt-pass-blocks s)]
+            (if (or
+              (and
+                (opt-pass-context-valid? (& s))
+                (opt-cfg-no-natural-loops? (& blocks) (& (opt-pass-ctx (& s)))))
+              (opt-ssa-blocks-have-phi? (& blocks)))
+              s
+              (opt-stage
+                "rotation"
+                (opt-loop-only s (opt-pass-rotation pools s)))))))]
     ;; A multi-def register-group var becomes one word var per word, which the
     ;; SSA below renames (opt-group-split-function). A split hands SSA a stale
     ;; block table in the context. The split preserves block labels and
