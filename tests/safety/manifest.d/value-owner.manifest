@@ -1,0 +1,1 @@
+value_owner_effect_reject|check-fail|tests/safety/value_owner_effect_reject.tl|-|error[E0222]: typecheck: cannot call `clear` while global `current` is borrowed: it may assign `current` (via clear)
