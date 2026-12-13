@@ -53,7 +53,8 @@
   (:cold) : i32
   (varargs-i32 a 1.5))
 
-;; The conversion to f64 reads the whole register of an integer result.
+;; Before #11724 the conversion to f64 at O2 read the whole register of an
+;; integer result, so an unextended one gave a wrong value.
 (define (call-i8 [f : (-> i64 i8)] [a : i64])
   (:cold) : f64
   (cast (f a) : f64))
