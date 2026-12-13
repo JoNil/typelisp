@@ -415,6 +415,42 @@
   [contexts : Expr ...]) : Expr
   `(opt-blocks-map-walk at ,blocks ,mapper ,@contexts))
 
+;; Copy-on-write helpers for passes that leave unchanged sequences/block lists
+;; untouched: allocate the target array and copy the unchanged prefix only on
+;; the first mutation.
+(define (opt-cow-block-slots-set!
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [slots : (&mut (__tl_dyn-array ir.CompilerIrBlock))]
+  [changed? : (&mut bool)]
+  [at : i64]
+  [block : ir.CompilerIrBlock]) : unit
+  (unless
+    (deref changed?)
+    (set! (deref slots) (__tl_make-array ir.CompilerIrBlock seq.len))
+    (for [prev (iterator.range 0 at)]
+      (set!
+        (array-ref (deref slots) prev)
+        (ir.compiler-ir-block-seq-ref seq prev)))
+    (set! (deref changed?) true))
+  (set! (array-ref (deref slots) at) block))
+
+(define (opt-cow-instr-slots-set!
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [count : i64]
+  [slots : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
+  [changed? : (&mut bool)]
+  [at : i64]
+  [instr : ir.CompilerIrInstr]) : unit
+  (unless
+    (deref changed?)
+    (set! (deref slots) (__tl_make-array ir.CompilerIrInstr count))
+    (for [prev (iterator.range 0 at)]
+      (set!
+        (array-ref (deref slots) prev)
+        (ir.compiler-ir-instr-seq-ref instrs prev)))
+    (set! (deref changed?) true))
+  (set! (array-ref (deref slots) at) instr))
+
 ;; A fresh list built by a slice walker `(builder out blocks ctx...)` that
 ;; pushes the result blocks into the builder `out` in order;
 ;; `opt-blocks-collect` hands `(builder out ctx...)` an empty builder instead.
@@ -1490,6 +1526,42 @@
           (match (& (deref payload).on-false)
             [(or (I64 _) (Char _)) true]
             [_ false])))]
+    [_ false]))
+
+(define (opt-value-needs-narrow-normalize?
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : bool
+  (and
+    (opt-value-may-normalize-narrow? value ty)
+    (match (opt-normalize-const-borrowed value ty)
+      [(SomeConst norm _) (not (opt-value-eq value (& norm)))]
+      [(NoConst) false])))
+
+(define (opt-instr-needs-narrow-normalize? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Mov _ val ty) (UnOp _ _ val ty) (Store _ val ty) (StorePtr _ val ty)
+         (StoreOwned _ val ty))
+      (opt-value-needs-narrow-normalize? val ty)]
+    [(Cast _ src from-ty _) (opt-value-needs-narrow-normalize? src from-ty)]
+    [(BinOp _ op l r ty)
+      (and
+        (opt-narrow-int-or-char-type? ty)
+        (or
+          (opt-value-needs-narrow-normalize? l ty)
+          (and
+            (not (ir.compiler-ir-binop-shift? op))
+            (opt-value-needs-narrow-normalize? r ty))))]
+    [(Select payload)
+      (and
+        (= (deref payload).lanes 0)
+        (opt-narrow-int-or-char-type? (& (deref payload).ty))
+        (or
+          (opt-value-needs-narrow-normalize?
+            (& (deref payload).on-true)
+            (& (deref payload).ty))
+          (opt-value-needs-narrow-normalize?
+            (& (deref payload).on-false)
+            (& (deref payload).ty))))]
     [_ false]))
 
 (define (opt-normalize-narrow-instr-literal [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
@@ -3073,7 +3145,8 @@
 ;; in which case a fresh block array with those loops replaced.
 (define (opt-bit-length-idiom-blocks
   [frame : i64]
-  [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
+  [blocks : ir.CompilerIrBlockList]
+  [cache : (&mut OptUseCache)]) : OptBlockListPassResult
   (let
     [seq
       (match (& blocks)
@@ -3088,8 +3161,7 @@
     (if (not any)
       (Result blocks false)
       (let
-        [uses : (__tl_dyn-array i64)
-          (opt-collect-blocks-uses-array frame blocks)]
+        [uses (opt-use-cache-counts cache frame (& blocks))]
         [out : (__tl_dyn-array ir.CompilerIrBlock)
           (__tl_make-array ir.CompilerIrBlock seq.len)]
         [changed : bool false]
@@ -5064,18 +5136,24 @@
       (Result blocks false))))
 
 ;; A backward sweep across blocks and instructions retires forward-ordered dead
-;; chains in a single pass. Recollect counts to catch back-edge/reordered defs.
+;; chains in a single pass. Update the use counts in place across fuel rounds
+;; instead of rescanning the whole body on every round.
 (define (opt-dce-block-list-array-fixpoint
   [frame : i64]
   [blocks : (& ir.CompilerIrBlockList)]
   [fuel : i64]) : ir.CompilerIrBlockList
-  (match (opt-dce-block-list-array-pass
-    (& (opt-collect-blocks-uses-array frame blocks))
-    (owned_view.compiler-owned-reference-shared-view blocks))
-    [(Result next changed?)
-      (if (and changed? (> fuel 1))
-        (opt-dce-block-list-array-fixpoint frame (& next) (- fuel 1))
-        next)]))
+  (let
+    [counts : (__tl_dyn-array i64) (opt-collect-blocks-uses-array frame blocks)]
+    [current : ir.CompilerIrBlockList
+      (owned_view.compiler-owned-reference-shared-view blocks)]
+    [left : i64 fuel]
+    (while (> left 0)
+      (if (opt-dce-blocks-array-have-dead! (&mut counts) (& current))
+        (begin
+          (set! current (opt-dce-copy-blocks (Copy) (&mut counts) (& current)))
+          (-= left 1))
+        (set! left 0)))
+    current))
 
 (define (opt-dce-compact-instr-seq!
   [items : (&mut (__tl_dyn-array i64))]
@@ -7452,6 +7530,7 @@
 ;; widens.
 (define (opt-aggregate-split-function
   [type-segment-bases : i64]
+  [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match func
     [(Function name params ret-ty frame blocks function-abi cold?)
@@ -7482,7 +7561,7 @@
               (opt-aggregate-split-check-copy-lanes! (&mut plan) 0)
               (opt-aggregate-split-check-uses!
                 (&mut plan)
-                (& (opt-collect-blocks-uses-array frame blocks))
+                (opt-use-cache-counts cache frame (& blocks))
                 0)
               (let
                 [next-frame : i64
@@ -7800,6 +7879,7 @@
 (define (opt-group-addrof-to-word-function
   [type-segment-bases : i64]
   [representations : (& representations ir.CompilerIrRepresentationIndex)]
+  [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match func
     [(Function name params ret-ty frame blocks function-abi cold?)
@@ -7872,7 +7952,7 @@
             (&mut scan)
             (&mut paths))
           (let
-            [total (opt-collect-blocks-uses-array frame (& blocks))]
+            [total (opt-use-cache-counts cache frame (& blocks))]
             [accepted? : bool false]
             (for [var (iterator.range 0 frame)]
               (let
@@ -10319,7 +10399,7 @@
 ;; becomes a Mov of that word.
 (define (opt-copy-subst-word!
   [env : (& OptCopyEnv)]
-  [instr : (&mut ir.CompilerIrInstr)]) : unit
+  [instr : (&mut ir.CompilerIrInstr)]) : bool
   (let
     [dst : i64 -1]
     [packed : ir.CompilerIrMaybeValue (No)]
@@ -10337,8 +10417,9 @@
       [(Some found)
         (set!
           (deref instr)
-          (Mov dst (opt-copy-resolve-value env found true) ty))]
-      [(No) unit])))
+          (Mov dst (opt-copy-resolve-value env found true) ty))
+        true]
+      [(No) false])))
 
 ;; Rewrite the value-use operands of an instruction through the copy env.
 ;; Vector and mask values are private aggregates: only var-to-var identities
@@ -10351,6 +10432,7 @@
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [env : (& OptCopyEnv)]
   [instr : (&mut ir.CompilerIrInstr)]) : unit
+  (set! rw.changed? false)
   (when (= env.len 0) (return unit))
   (let
     [skip? : bool false]
@@ -10388,13 +10470,14 @@
         (ir.compiler-ir-instr-rewrite-finish
           rw
           (replace! (deref instr) (Jump (ir.compiler-ir-label-none))))))
-    (opt-copy-subst-word! env instr)
+    (when (opt-copy-subst-word! env instr) (set! rw.changed? true))
     (when
-      (opt-instr-may-normalize-narrow-literal? (& (deref instr)))
+      (opt-instr-needs-narrow-normalize? (& (deref instr)))
       (set!
         (deref instr)
         (opt-normalize-narrow-instr-literal
-          (replace! (deref instr) (Jump (ir.compiler-ir-label-none))))))))
+          (replace! (deref instr) (Jump (ir.compiler-ir-label-none)))))
+      (set! rw.changed? true))))
 
 (define (opt-copy-subst-instr
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
@@ -12258,11 +12341,10 @@
       result)
     ,body))
 
-(define (opt-cfg-context-build-mode
+(define (opt-cfg-context-from-index
   [blocks : (& ir.CompilerIrBlockList)]
-  [tail-only? : bool]) : OptCfgContext
+  [index : OptCfgIndex]) : OptCfgContext
   (let
-    [index : OptCfgIndex (opt-cfg-index-build-with-mode blocks tail-only? true)]
     [pred-map : OptPredMap (OptPredMap (compiler-opt-global-shared-view index))]
     [reachable : OptLabelSet (opt-cfg-index-reachable-labels index)]
     [entry-label : i64 (opt-cfg-entry-label blocks)]
@@ -12280,10 +12362,14 @@
       (__tl_make-array OptCfgLoops 1))))
 
 (define (opt-cfg-context-build-borrowed [blocks : (& ir.CompilerIrBlockList)]) : OptCfgContext
-  (opt-cfg-context-build-mode blocks false))
+  (opt-cfg-context-from-index
+    blocks
+    (opt-cfg-index-build-with-mode blocks false true)))
 
 (define (opt-cfg-context-build-tail-only [blocks : (& ir.CompilerIrBlockList)]) : OptCfgContext
-  (opt-cfg-context-build-mode blocks true))
+  (opt-cfg-context-from-index
+    blocks
+    (opt-cfg-index-build-with-mode blocks true true)))
 
 (define (opt-cfg-context-build [blocks : ir.CompilerIrBlockList]) : OptCfgContext
   (opt-cfg-context-build-borrowed (& blocks)))
@@ -15714,6 +15800,7 @@
   [ctx
     : (OptGroupSplitJoinsCtx representations defs bad candidates flat blocks)]
   [plan : (&mut plan OptGroupSplitPlan)]
+  [cache : (&mut OptUseCache)]
   [next-var : i64]) : i64
   (let
     [count : i64 (opt_dense_i64_vec.len ctx.candidates)]
@@ -15737,8 +15824,7 @@
     (if (= (opt_dense_i64_vec.len (& groups)) 0)
       next
       (let
-        [uses : (__tl_dyn-array i64)
-          (opt-collect-blocks-uses-array ctx.frame ctx.blocks)]
+        [uses (opt-use-cache-counts cache ctx.frame ctx.blocks)]
         [word-uses : (__tl_dyn-array i64) (__tl_make-array i64 ctx.frame)]
         (for [index (iterator.range 0 ctx.flat.count)]
           (match (opt-aggregate-split-at ctx.flat index)
@@ -15846,6 +15932,7 @@
 (define (opt-group-split-function
   [type-segment-bases : i64]
   [representations : (& ir.CompilerIrRepresentationIndex)]
+  [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match func
     [(Function name params ret-ty frame blocks function-abi cold?)
@@ -15880,7 +15967,7 @@
                 [_
                   (match (& instr)
                     [(Phi dst inputs _)
-                      (if (opt-group-split-phi-inputs-vars? (& inputs))
+                      (if (opt-group-split-phi-inputs-vars? inputs)
                         (opt_dense_i64_vec.push-ref! (&mut join-candidates) dst)
                         unit)]
                     [(Pack dst _ _)
@@ -15938,6 +16025,7 @@
                   name
                   frame)
                 (&mut plan)
+                cache
                 after-groups)]
             (if (= after-words frame)
               (Function name params ret-ty frame blocks function-abi cold?)
@@ -19505,6 +19593,7 @@
             (and p1.changed? p1.phi-deferred?))
           (return cse))
         (let
+          [changed-before-p3? : bool (or p1.changed? cse-changed?)]
           [cse-raw : OptGlobalFacts
             (opt-global-facts-from-blocks
               (Copy)
@@ -19512,18 +19601,22 @@
               (& cse))]
           [cse-facts : OptGlobalFactTable
             (opt-global-fact-table bases (& cse-raw))]
-          [cse-uses : (__tl_dyn-array i64)
-            (if (and (> cse-raw.items.len 0) raw.has-phi?)
-              (opt-collect-blocks-uses-array frame (& cse))
-              (__tl_make-array i64 0))]
+          [need-cse-uses? : bool (and (> cse-raw.items.len 0) raw.has-phi?)]
+          [_bump-for-cse : unit
+            (when
+              (and need-cse-uses? changed-before-p3?)
+              (opt-use-cache-bump! cache))]
           [p3 : OptGlobalCopyPassResult
             (opt-global-copy-blocks-cow
               (& cse-facts)
               (& pack-facts)
               (& context.doms)
-              (& cse-uses)
+              (if need-cse-uses?
+                (opt-use-cache-counts cache frame (& cse))
+                (& empty-uses))
               raw.has-phi?
               (& cse))]
+          (when p3.changed? (opt-use-cache-bump! cache))
           (if p3.changed?
             p3.blocks
             cse))])))
@@ -21530,14 +21623,15 @@
               found)]))]))
 
 ;; The pass. Returns `func` itself when nothing is promoted.
-(define (opt-loop-promote-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+(define (opt-loop-promote-function
+  [cache : (&mut OptUseCache)]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match func
     [(Function name params ret-ty frame blocks function-abi cold?)
       (if (or (< frame 1) (not (opt-loop-promote-any-root? (& blocks))))
         (Function name params ret-ty frame blocks function-abi cold?)
         (let
-          [uses : (__tl_dyn-array i64)
-            (opt-collect-blocks-uses-array frame (& blocks))]
+          [uses (opt-use-cache-counts cache frame (& blocks))]
           [limit : i64 (opt-loop-promote-candidate-limit)]
           [scan : OptLoopPromoteScan
             (OptLoopPromoteScan
@@ -21554,14 +21648,14 @@
             [(Array seq)
               (match (ir.compiler-ir-block-seq-borrow seq 0)
                 [(Block _ entry)
-                  (opt-loop-promote-find-roots! (&mut scan) (& uses) (& entry))])])
+                  (opt-loop-promote-find-roots! (&mut scan) uses entry)])])
           (if (= scan.count 0)
             (Function name params ret-ty frame blocks function-abi cold?)
             (begin
               (opt-loop-promote-close! (&mut scan) (& blocks))
               (opt-loop-promote-check-escape!
                 (&mut scan)
-                (& uses)
+                uses
                 (& params)
                 (& blocks)
                 frame)
@@ -21624,7 +21718,7 @@
                                 (& plan)
                                 (& scan)
                                 (&mut cursor)
-                                (& seq))]
+                                seq)]
                             (Function
                               name
                               params
@@ -28286,18 +28380,27 @@
   [body : OptLabelSet]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [vars : i64]
+  [uses-cache : (&mut OptUseCache)]
+  [use-cache? : bool]
   [scratch : (&mut OptLicmPressureScratch)]) : (__tl_dyn-array i64)
   (let
+    [set-init : (__tl_dyn-array i64)
+      (if use-cache?
+        (opt-dce-copy-used (opt-use-cache-counts uses-cache vars blocks))
+        (begin
+          (when
+            (or
+              (not scratch.hot-total-valid?)
+              (< (array-length scratch.hot-total-uses) vars))
+            (set!
+              scratch.hot-total-uses
+              (opt-collect-blocks-uses-array vars blocks))
+            (set! scratch.hot-total-valid? true))
+          (opt-dce-copy-used (& scratch.hot-total-uses))))]
     [index (& context.index)]
     [seq : (& blocks (Slice ir.CompilerIrBlock))
       (ir.compiler-ir-block-list-view blocks)]
     [bcount : i64 (array-length seq)]
-    (when
-      (or
-        (not scratch.hot-total-valid?)
-        (< (array-length scratch.hot-total-uses) vars))
-      (set! scratch.hot-total-uses (opt-collect-blocks-uses-array vars blocks))
-      (set! scratch.hot-total-valid? true))
     (when
       (< (array-length scratch.hot-block-stamp) bcount)
       (set! scratch.hot-block-stamp (__tl_make-array i64 bcount))
@@ -28310,8 +28413,7 @@
       [body-count : i64 0]
       [cold-bids : (__tl_dyn-array i64) (__tl_make-array i64 body-len)]
       [cold-count : i64 0]
-      [set : (__tl_dyn-array i64)
-        (opt-dce-copy-used (& scratch.hot-total-uses))]
+      [set : (__tl_dyn-array i64) set-init]
       [loop-view (opt_natural_loop_vec.view loops)]
       (set! scratch.hot-stamp-gen nested-mark)
       (for [k (iterator.range 0 body-len)]
@@ -32414,6 +32516,8 @@
   [analysis : (&mut analysis OptLicmFunctionAnalysis)]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]
   [pressure : (&mut pressure (__tl_dyn-array OptLicmPressureScratch))]
+  [uses-cache : (&mut OptUseCache)]
+  [use-cache? : bool]
   [blocks : ir.CompilerIrBlockList]
   [loop : (& loop OptNaturalLoop)]) : OptBlockListPassResult
   (match (opt-natural-loop-preheader loop)
@@ -32445,21 +32549,31 @@
         [raw-legacy-summary : OptLicmStoreSummary
           (opt-licm-store-summary-merge raw-summary raw-rooted-summary)]
         [hot-uses : (__tl_dyn-array i64)
-          (opt-licm-hot-use-vars
-            context
-            (if (= (opt-natural-loop-latch-count loop) 1)
-              (match (opt-cfg-index-id
-                context.index
-                (opt-natural-loop-latch loop))
-                [(Some latch-id) latch-id]
-                [(None) -1])
-              -1)
-            facts.all-loops
-            (opt-natural-loop-header loop)
-            (opt-natural-loop-body loop)
-            blocks
-            (+ (array-ref frame-cell 0) 1)
-            (&mut (array-ref pressure 0)))]
+          (let
+            [cache-hit? : bool
+              (and
+                use-cache?
+                (> facts.frame 0)
+                (= (array-ref frame-cell 0) facts.frame))]
+            (opt-licm-hot-use-vars
+              context
+              (if (= (opt-natural-loop-latch-count loop) 1)
+                (match (opt-cfg-index-id
+                  context.index
+                  (opt-natural-loop-latch loop))
+                  [(Some lid) lid]
+                  [(None) -1])
+                -1)
+              facts.all-loops
+              (opt-natural-loop-header loop)
+              (opt-natural-loop-body loop)
+              (& blocks)
+              (if cache-hit?
+                facts.frame
+                (+ (array-ref frame-cell 0) 1))
+              uses-cache
+              cache-hit?
+              (&mut (array-ref pressure 0))))]
         [side-exit-kind : i64
           (opt-licm-loop-side-exit-kind
             blocks
@@ -32697,6 +32811,8 @@
   [analysis : (&mut analysis OptLicmFunctionAnalysis)]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]
   [pressure : (&mut pressure (__tl_dyn-array OptLicmPressureScratch))]
+  [uses-cache : (&mut OptUseCache)]
+  [use-cache? : bool]
   [loops : (& loops (Slice OptNaturalLoop))]
   [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
   (match loops
@@ -32707,6 +32823,8 @@
         analysis
         frame-cell
         pressure
+        uses-cache
+        use-cache?
         blocks
         loop)
         [(Result loop-blocks loop-changed)
@@ -32719,6 +32837,8 @@
             analysis
             frame-cell
             pressure
+            uses-cache
+            (and use-cache? (not loop-changed))
             rest
             loop-blocks)
             [(Result rest-blocks rest-changed)
@@ -32849,6 +32969,7 @@
   [return-alias : (& opt_i64_i64_map.Map)]
   [global-cells : (& cells OptGlobalCellSummary)]
   [late? : bool]
+  [uses-cache : (&mut OptUseCache)]
   [func : (& func ir.CompilerIrFunction)]) : OptFunctionCtxResult
   ;; `context` must be valid for `func`'s blocks (its entry verify reuses it).
   ;; LICM may hoist into a synthesized preheader edge, so a rewrite gets one
@@ -32936,6 +33057,8 @@
                 (&mut analysis)
                 (&mut frame-cell)
                 (&mut pressure)
+                uses-cache
+                true
                 (opt_natural_loop_vec.view loops)
                 blocks)
                 [(Result hoisted-blocks licm-changed?)
@@ -40255,10 +40378,10 @@
         [def-label : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
         [_fill : unit (opt-cfg-fill-i64! (&mut def-label) frame (- 0 1))]
         [_defs : unit (opt-flag-exit-def-labels! seeded (&mut def-label))]
-        [uses : (__tl_dyn-array i64)
-          (opt-gep-offset-effective-uses seeded frame)]
         [raw-uses : (__tl_dyn-array i64)
           (opt-collect-blocks-uses-array frame seeded)]
+        [uses : (__tl_dyn-array i64)
+          (opt-gep-offset-effective-uses seeded frame (& raw-uses))]
         [use-facts (OptFlagExitUseFacts uses raw-uses def-label)]
         (match (opt-flag-exit-plan-loop
           (& seeded)
@@ -40394,7 +40517,9 @@
 (define (opt-flag-exit-blocks-once-with-context
   [blocks : ir.CompilerIrBlockList]
   [context : (& OptCfgContext)]
-  [frame : i64]) : OptFlagExitPassResult
+  [frame : i64]
+  [uses-cache : (&mut OptUseCache)]
+  [use-cache? : bool]) : OptFlagExitPassResult
   (if (not (opt-flag-exit-blocks-have-candidate? blocks))
     (Result blocks frame false)
     (let
@@ -40415,10 +40540,13 @@
                 (opt_natural_loop_vec.view loops)))
               (Result blocks frame false)
               (let
-                [uses : (__tl_dyn-array i64)
-                  (opt-gep-offset-effective-uses blocks frame)]
                 [raw-uses : (__tl_dyn-array i64)
-                  (opt-collect-blocks-uses-array frame blocks)]
+                  (if use-cache?
+                    (opt-dce-copy-used
+                      (opt-use-cache-counts uses-cache frame (& blocks)))
+                    (opt-collect-blocks-uses-array frame blocks))]
+                [uses : (__tl_dyn-array i64)
+                  (opt-gep-offset-effective-uses (& blocks) frame (& raw-uses))]
                 [use-facts (OptFlagExitUseFacts uses raw-uses def-label)]
                 (opt-flag-exit-convert-loops
                   blocks
@@ -40436,14 +40564,25 @@
   [frame : i64]
   [remaining : i64]
   [any-changed : bool]
-  [first-round? : bool]) : OptFlagExitPassResult
+  [first-round? : bool]
+  [uses-cache : (&mut OptUseCache)]) : OptFlagExitPassResult
   (if (<= remaining 0)
     (Result blocks frame any-changed)
     (match (if first-round?
-      (opt-flag-exit-blocks-once-with-context blocks context frame)
+      (opt-flag-exit-blocks-once-with-context
+        blocks
+        context
+        frame
+        uses-cache
+        true)
       (let
         [next-context (opt-cfg-context-build-borrowed (& blocks))]
-        (opt-flag-exit-blocks-once-with-context blocks (& next-context) frame)))
+        (opt-flag-exit-blocks-once-with-context
+          blocks
+          (& next-context)
+          frame
+          uses-cache
+          false)))
       [(Result next next-frame changed)
         (if changed
           (opt-flag-exit-blocks-fixed-result
@@ -40452,7 +40591,8 @@
             next-frame
             (- remaining 1)
             true
-            false)
+            false
+            uses-cache)
           (Result next next-frame any-changed))])))
 
 ;; `context` must be valid for `func`'s blocks (its entry verify reuses it). The
@@ -40461,6 +40601,7 @@
 (define (opt-flag-exit-function-with-context-result
   [context : (& OptCfgContext)]
   [verified? : bool]
+  [uses-cache : (&mut OptUseCache)]
   [func : (& ir.CompilerIrFunction)]) : OptFunctionCtxResult
   (match func
     [(Function _ _ _ frame blocks _ _)
@@ -40475,7 +40616,8 @@
           frame
           (+ 1 (ir.compiler-ir-block-list-count blocks))
           false
-          true)
+          true
+          uses-cache)
           [(Result next-blocks next-frame changed)
             (OptBlockRewriteResult.Result next-blocks next-frame changed)]))]))
 
@@ -41108,7 +41250,9 @@
   [preheader : i64]
   [counter : (& OptLftrCounter)]
   [pointer : (& OptLftrPointer)]
-  [test : OptLftrTest]) : OptLftrMaybePlan
+  [test : OptLftrTest]
+  [uses-cache : (&mut OptUseCache)]
+  [use-cache? : bool]) : OptLftrMaybePlan
   (match counter
     [(Counter phi-var next-var back-var seed)
       (let
@@ -41128,21 +41272,30 @@
                 [kills : (__tl_dyn-array i64)
                   (__tl_make-array i64 (opt-lftr-kill-cap))]
                 [count : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-                [uses : (__tl_dyn-array i64)
-                  (opt-collect-blocks-uses-array frame blocks)]
                 [_seed-kills : unit
                   (begin
                     (set! (array-ref kills 0) phi-var)
                     (set! (array-ref kills 1) next-var)
                     (set! (array-ref kills 2) back-var)
                     (set! (array-ref count 0) (opt-lftr-kill-fixed)))]
-                (if (not
-                  (opt-lftr-census-blocks
-                    uses
-                    (&mut kills)
-                    (&mut count)
-                    compare-dst
-                    (ir.compiler-ir-block-list-view blocks)))
+                [ok? : bool
+                  (if use-cache?
+                    (opt-lftr-census-blocks
+                      (opt-use-cache-counts uses-cache frame blocks)
+                      (&mut kills)
+                      (&mut count)
+                      compare-dst
+                      (ir.compiler-ir-block-list-view blocks))
+                    (let
+                      [fallback-uses : (__tl_dyn-array i64)
+                        (opt-collect-blocks-uses-array frame blocks)]
+                      (opt-lftr-census-blocks
+                        (& fallback-uses)
+                        (&mut kills)
+                        (&mut count)
+                        compare-dst
+                        (ir.compiler-ir-block-list-view blocks))))]
+                (if (not ok?)
                   (No)
                   (Some
                     (Plan
@@ -41271,7 +41424,9 @@
   [body-blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
   [loop : (& OptNaturalLoop)]
-  [preheader : i64]) : OptLftrMaybePlan
+  [preheader : i64]
+  [uses-cache : (&mut OptUseCache)]
+  [use-cache? : bool]) : OptLftrMaybePlan
   (if (not (= (opt-natural-loop-latch-count loop) 1))
     (No)
     (let
@@ -41338,7 +41493,9 @@
                                           preheader
                                           (& counter)
                                           (& pointer)
-                                          test)
+                                          test
+                                          uses-cache
+                                          use-cache?)
                                         (No))])])])])])])])]))))
 
 (define (opt-lftr-rewrite-instr-seq
@@ -41390,7 +41547,9 @@
   [type-segment-bases : i64]
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
-  [loop : (& OptNaturalLoop)]) : OptLftrApplyResult
+  [loop : (& OptNaturalLoop)]
+  [uses-cache : (&mut OptUseCache)]
+  [use-cache? : bool]) : OptLftrApplyResult
   (match (opt-natural-loop-preheader loop)
     [(No) (Result blocks frame false)]
     [(Some preheader)
@@ -41409,7 +41568,9 @@
             (& body-blocks)
             frame
             loop
-            preheader)
+            preheader
+            uses-cache
+            use-cache?)
             [(No) (Result blocks frame false)]
             [(Some plan)
               ;; The address-taken gate refuses a tainted loop (#9420).
@@ -41429,23 +41590,32 @@
   [loops : (& loops (Slice OptNaturalLoop))]
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]
-  [changed : bool]) : OptLftrApplyResult
+  [changed : bool]
+  [uses-cache : (&mut OptUseCache)]) : OptLftrApplyResult
   (match loops
     [(slice) (Result blocks frame changed)]
     [(slice loop & rest)
-      (match (opt-lftr-apply-loop type-segment-bases blocks frame loop)
+      (match (opt-lftr-apply-loop
+        type-segment-bases
+        blocks
+        frame
+        loop
+        uses-cache
+        (not changed))
         [(Result next-blocks next-frame loop-changed)
           (opt-lftr-apply-loops
             type-segment-bases
             rest
             next-blocks
             next-frame
-            (or changed loop-changed))])]))
+            (or changed loop-changed)
+            uses-cache)])]))
 
 (define (opt-lftr-function-with-context-result
   [type-segment-bases : i64]
   [context : (& OptCfgContext)]
   [verified? : bool]
+  [uses-cache : (&mut OptUseCache)]
   [func : (& ir.CompilerIrFunction)]) : OptFunctionCtxResult
   ;; `context` must be valid for `func`'s blocks (its entry verify reuses it).
   ;; The rewrite only edits instructions, but the deleted phi changes the
@@ -41469,7 +41639,8 @@
             (opt_natural_loop_vec.view natural-loops)
             blocks
             frame
-            false))
+            false
+            uses-cache))
           [(Result next-blocks next-frame changed)
             (OptBlockRewriteResult.Result next-blocks next-frame changed)]))]))
 
@@ -41757,23 +41928,91 @@
                 (&mut seq))
               (Array seq)])))]))
 
+(define (opt-cfg-phi-needs-clean?
+  [index : (& index OptCfgIndex)]
+  [block-id : i64]
+  [dst : i64]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : bool
+  (for [slot (iterator.range 0 inputs.len)]
+    (let
+      [input : (& inputs ir.CompilerIrPhiInput)
+        (ir.compiler-ir-phi-input-seq-borrow inputs slot)]
+      (unless
+        (opt-cfg-index-reachable-predecessor? index block-id input.label)
+        (return true))))
+  (match (opt-phi-uniform-value inputs dst)
+    [(Some _) true]
+    [(No) false]))
+
+(define (opt-cfg-blocks-need-phi-clean?
+  [index : (& index OptCfgIndex)]
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq bi)
+          [(Block label instrs)
+            (let
+              [block-id : i64
+                (match (opt-cfg-index-id index label)
+                  [(Some id) id]
+                  [(None) (- 0 1)])]
+              (for [pos (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs pos)
+                  [(Phi dst inputs _)
+                    (when
+                      (opt-cfg-phi-needs-clean? index block-id dst inputs)
+                      (return true))]
+                  [_ unit])))]))])
+  false)
+
 (define (opt-cfg-simplify-blocks-with-context-result
   [input : OptBlockCtxResult]) : OptBlockCtxResult
   (match input
     [(Result blocks context context-valid)
-      (if (and
-        context-valid
-        (not (opt-blocks-any-borrowed? blocks opt-cfg-foldable-branch-instr?))
-        (opt-cfg-context-all-blocks-reachable? context))
-        (Result
-          (opt-blocks-build blocks opt-cfg-filter-clean-blocks! context.index)
-          context
-          true)
-        (let
-          [simplified : ir.CompilerIrBlockList
-            (opt-cfg-simplify-blocks (& blocks))]
-          [next-context (opt-cfg-context-build-borrowed (& simplified))]
-          (Result simplified next-context true)))]))
+      (let
+        [no-foldable-branch? : bool
+          (not (opt-blocks-any-borrowed? blocks opt-cfg-foldable-branch-instr?))]
+        (if (and
+          context-valid
+          no-foldable-branch?
+          (opt-cfg-context-all-blocks-reachable? context))
+          (if (opt-cfg-blocks-need-phi-clean? (& context.index) (& blocks))
+            (Result
+              (opt-blocks-build
+                blocks
+                opt-cfg-filter-clean-blocks!
+                context.index)
+              context
+              true)
+            (Result blocks context true))
+          (if no-foldable-branch?
+            (let
+              [probe-index : OptCfgIndex
+                (opt-cfg-index-build-with-mode (& blocks) false true)]
+              (if (and
+                (=
+                  probe-index.reach-count
+                  (opt-cfg-index-block-count (& probe-index)))
+                (not
+                  (opt-cfg-blocks-need-phi-clean? (& probe-index) (& blocks))))
+                (let
+                  [next-context : OptCfgContext
+                    (opt-cfg-context-from-index (& blocks) probe-index)]
+                  (Result blocks next-context true))
+                (let
+                  [simplified : ir.CompilerIrBlockList
+                    (opt-blocks-build
+                      blocks
+                      opt-cfg-filter-clean-blocks!
+                      probe-index)]
+                  [next-context (opt-cfg-context-build-borrowed (& simplified))]
+                  (Result simplified next-context true))))
+            (let
+              [simplified : ir.CompilerIrBlockList
+                (opt-cfg-simplify-blocks (& blocks))]
+              [next-context (opt-cfg-context-build-borrowed (& simplified))]
+              (Result simplified next-context true)))))]))
 
 ;; --- T1-2b part C: merge a block into its unique predecessor ----------------
 ;;
@@ -47151,7 +47390,8 @@
 ;; forwarding block that still has a predecessor of its own correctly survives.
 (define (opt-cfg-straighten-forwarding-blocks
   [blocks : ir.CompilerIrBlockList]
-  [frame : i64]) : OptBlockListPassResult
+  [frame : i64]
+  [cache : (&mut OptUseCache)]) : OptBlockListPassResult
   (if (not (opt-cfg-straighten-blocks-have-candidate? blocks))
     (Result blocks false)
     (let
@@ -47161,7 +47401,7 @@
         (Result blocks false)
         (let
           [uses : (__tl_dyn-array i64)
-            (opt-collect-blocks-uses-array frame work)]
+            (opt-dce-copy-used (opt-use-cache-counts cache frame (& blocks)))]
           [flag : (__tl_dyn-array i64) (__tl_make-array i64 1)]
           [entry-label : i64 (opt-cfg-straighten-head-label work)]
           [fuel : i64 (+ (ir.compiler-ir-block-list-count work) 1)]
@@ -47244,6 +47484,7 @@
 
 (define (opt-cfg-straighten-below-threader-pass
   [type-segment-bases : i64]
+  [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
   (match (& func)
     [(Function _ _ _ _ blocks _ _)
@@ -47254,10 +47495,10 @@
             (begin
               (set!
                 opt-cfg-straighten-protected
-                (opt-cfg-straighten-loop-boundary-labels (& blocks)))
+                (opt-cfg-straighten-loop-boundary-labels blocks))
               (set! opt-cfg-straighten-protect-on? true))]
           [result : OptFunctionPassResult
-            (opt-cfg-straighten-final-pass type-segment-bases (& func))]
+            (opt-cfg-straighten-final-pass type-segment-bases cache (& func))]
           [_release : unit
             (begin
               (set! opt-cfg-straighten-protect-on? false)
@@ -47268,10 +47509,11 @@
 
 (define (opt-cfg-straighten-final-pass
   [type-segment-bases : i64]
+  [cache : (&mut OptUseCache)]
   [func : (& ir.CompilerIrFunction)]) : OptFunctionPassResult
   (match (owned_view.compiler-owned-reference-shared-view func)
     [(Function _ _ _ frame blocks _ _)
-      (match (opt-cfg-straighten-forwarding-blocks blocks frame)
+      (match (opt-cfg-straighten-forwarding-blocks blocks frame cache)
         [(Result next-blocks changed)
           (match (opt-verify-at
             "cfg_straighten"
@@ -47872,11 +48114,125 @@
         [(None) unit]))
     true))
 
+(define (opt-identical-block-merge-round-with-uses
+  [type-segment-bases : i64]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [index : (& OptCfgIndex)]
+  [total-uses : (& (__tl_dyn-array i64))]
+  [frame : i64]
+  [size-opt? : bool]) : OptBlockListPassResult
+  (let
+    [count : i64 seq.len]
+    [phi-table : OptBlockMergePhiTable (opt-bm-build-phi-table index seq)]
+    [cand-ctx : OptBmLocalCtx
+      (OptBmLocalCtx
+        (__tl_make-array i64 frame)
+        (__tl_make-array i64 frame)
+        0
+        frame)]
+    [canon-ctx : OptBmLocalCtx
+      (OptBmLocalCtx (__tl_make-array i64 0) (__tl_make-array i64 0) 0 frame)]
+    [local-use : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [remap : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [older : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [latest : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 32)]
+    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    [labels : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
+    [merged : i64 0]
+    [b-id : i64 (- count 1)]
+    (for [b (iterator.range 0 count)]
+      (set! (array-ref remap b) -1)
+      (set! (array-ref older b) -1))
+    (while (>= b-id 1)
+      (when
+        (array-ref index.reachable b-id)
+        (set! cand-ctx.stamp (+ cand-ctx.stamp 1))
+        (match (ir.compiler-ir-block-seq-borrow seq b-id)
+          [(Block b-label instrs)
+            (when
+              (opt-bm-candidate-eligible?
+                index
+                total-uses
+                (&mut cand-ctx)
+                (&mut local-use)
+                (&mut ids)
+                b-id
+                instrs)
+              (let
+                [phi-count : i64
+                  (-
+                    (array-ref phi-table.offsets (+ b-id 1))
+                    (array-ref phi-table.offsets b-id))]
+                [h : i64
+                  (hash.combine
+                    (hash.combine (hash.i64 instrs.len) (hash.i64 phi-count))
+                    (array-ref phi-table.hashes b-id))]
+                (for [i (iterator.range 0 instrs.len)]
+                  (set!
+                    h
+                    (hash.combine
+                      h
+                      (opt-bm-instr-hash
+                        (& cand-ctx)
+                        (&mut ids)
+                        (&mut labels)
+                        (ir.compiler-ir-instr-seq-borrow instrs i)))))
+                (let
+                  [head : i64 (opt_i64_i64_map.get-value-or (& latest) h -1)]
+                  [scan : i64 head]
+                  [twin : i64 -1]
+                  (when
+                    (and (>= scan 0) (= (array-length canon-ctx.def-stamp) 0))
+                    (set! canon-ctx.def-stamp (__tl_make-array i64 frame))
+                    (set! canon-ctx.def-pos (__tl_make-array i64 frame)))
+                  (while (and (< twin 0) (>= scan 0))
+                    (if (opt-bm-blocks-equal?
+                      type-segment-bases
+                      (& phi-table)
+                      seq
+                      scan
+                      b-id
+                      (& cand-ctx)
+                      (&mut canon-ctx)
+                      (&mut rw))
+                      (set! twin scan)
+                      (set! scan (array-ref older scan))))
+                  (cond
+                    [(and
+                      (>= twin 0)
+                      (or
+                        size-opt?
+                        (not
+                          (opt-bm-fallthrough-from-prev?
+                            index
+                            seq
+                            (& remap)
+                            b-id
+                            b-label
+                            instrs
+                            twin))))
+                      (set! (array-ref remap b-id) twin)
+                      (+= merged 1)]
+                    [(< twin 0)
+                      (set! (array-ref older b-id) head)
+                      (opt_i64_i64_map.insert-ref! (&mut latest) h b-id)]
+                    [else unit]))))]))
+      (set! b-id (- b-id 1)))
+    (if (= merged 0)
+      (Result (ir.compiler-ir-block-list-empty) false)
+      (let
+        [rewritten : ir.CompilerIrBlockList
+          (opt-bm-rewrite-blocks index seq (& remap))]
+        (Result (opt-cfg-simplify-blocks (& rewritten)) true)))))
+
 (define (opt-identical-block-merge-round
   [type-segment-bases : i64]
   [blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
-  [size-opt? : bool]) : OptBlockListPassResult
+  [size-opt? : bool]
+  [cache : (&mut OptUseCache)]
+  [use-cache? : bool]) : OptBlockListPassResult
   (match blocks
     [(Array seq)
       (let
@@ -47891,134 +48247,38 @@
               (not (opt-cfg-index-labels-unique? (& index)))
               (not index.targets-known))
             (return (Result (ir.compiler-ir-block-list-empty) false)))
-          (let
-            [total-uses : (__tl_dyn-array i64)
-              (opt-collect-blocks-uses-array frame blocks)]
-            [phi-table : OptBlockMergePhiTable
-              (opt-bm-build-phi-table (& index) seq)]
-            [cand-ctx : OptBmLocalCtx
-              (OptBmLocalCtx
-                (__tl_make-array i64 frame)
-                (__tl_make-array i64 frame)
-                0
-                frame)]
-            [canon-ctx : OptBmLocalCtx
-              (OptBmLocalCtx
-                (__tl_make-array i64 0)
-                (__tl_make-array i64 0)
-                0
-                frame)]
-            [local-use : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-            [remap : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-            [older : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-            [latest : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 32)]
-            [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-            [labels : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-            [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
-            [merged : i64 0]
-            [b-id : i64 (- count 1)]
-            (for [b (iterator.range 0 count)]
-              (set! (array-ref remap b) -1)
-              (set! (array-ref older b) -1))
-            (while (>= b-id 1)
-              (when
-                (array-ref index.reachable b-id)
-                (set! cand-ctx.stamp (+ cand-ctx.stamp 1))
-                (match (ir.compiler-ir-block-seq-borrow seq b-id)
-                  [(Block b-label instrs)
-                    (when
-                      (opt-bm-candidate-eligible?
-                        (& index)
-                        (& total-uses)
-                        (&mut cand-ctx)
-                        (&mut local-use)
-                        (&mut ids)
-                        b-id
-                        instrs)
-                      (let
-                        [phi-count : i64
-                          (-
-                            (array-ref phi-table.offsets (+ b-id 1))
-                            (array-ref phi-table.offsets b-id))]
-                        [h : i64
-                          (hash.combine
-                            (hash.combine
-                              (hash.i64 instrs.len)
-                              (hash.i64 phi-count))
-                            (array-ref phi-table.hashes b-id))]
-                        (for [i (iterator.range 0 instrs.len)]
-                          (set!
-                            h
-                            (hash.combine
-                              h
-                              (opt-bm-instr-hash
-                                (& cand-ctx)
-                                (&mut ids)
-                                (&mut labels)
-                                (ir.compiler-ir-instr-seq-borrow instrs i)))))
-                        (let
-                          [head : i64
-                            (opt_i64_i64_map.get-value-or (& latest) h -1)]
-                          [scan : i64 head]
-                          [twin : i64 -1]
-                          (when
-                            (and
-                              (>= scan 0)
-                              (= (array-length canon-ctx.def-stamp) 0))
-                            (set!
-                              canon-ctx.def-stamp
-                              (__tl_make-array i64 frame))
-                            (set! canon-ctx.def-pos (__tl_make-array i64 frame)))
-                          (while (and (< twin 0) (>= scan 0))
-                            (if (opt-bm-blocks-equal?
-                              type-segment-bases
-                              (& phi-table)
-                              seq
-                              scan
-                              b-id
-                              (& cand-ctx)
-                              (&mut canon-ctx)
-                              (&mut rw))
-                              (set! twin scan)
-                              (set! scan (array-ref older scan))))
-                          (cond
-                            [(and
-                              (>= twin 0)
-                              (or
-                                size-opt?
-                                (not
-                                  (opt-bm-fallthrough-from-prev?
-                                    (& index)
-                                    seq
-                                    (& remap)
-                                    b-id
-                                    b-label
-                                    instrs
-                                    twin))))
-                              (set! (array-ref remap b-id) twin)
-                              (+= merged 1)]
-                            [(< twin 0)
-                              (set! (array-ref older b-id) head)
-                              (opt_i64_i64_map.insert-ref! (&mut latest) h b-id)]
-                            [else unit]))))]))
-              (set! b-id (- b-id 1)))
-            (if (= merged 0)
-              (Result (ir.compiler-ir-block-list-empty) false)
-              (let
-                [rewritten : ir.CompilerIrBlockList
-                  (opt-bm-rewrite-blocks (& index) seq (& remap))]
-                (Result (opt-cfg-simplify-blocks (& rewritten)) true))))))]))
+          (if use-cache?
+            (opt-identical-block-merge-round-with-uses
+              type-segment-bases
+              seq
+              (& index)
+              (opt-use-cache-counts cache frame blocks)
+              frame
+              size-opt?)
+            (let
+              [fallback-uses : (__tl_dyn-array i64)
+                (opt-collect-blocks-uses-array frame blocks)]
+              (opt-identical-block-merge-round-with-uses
+                type-segment-bases
+                seq
+                (& index)
+                (& fallback-uses)
+                frame
+                size-opt?)))))]))
 
 (define (opt-identical-block-merge-blocks
   [type-segment-bases : i64]
   [blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
-  [size-opt? : bool]) : OptBlockListPassResult
+  [size-opt? : bool]
+  [cache : (&mut OptUseCache)]) : OptBlockListPassResult
   (match (opt-identical-block-merge-round
     type-segment-bases
     blocks
     frame
-    size-opt?)
+    size-opt?
+    cache
+    true)
     [(Result first changed?)
       (if (not changed?)
         (Result first false)
@@ -48031,7 +48291,9 @@
               type-segment-bases
               (& current)
               frame
-              size-opt?)
+              size-opt?
+              cache
+              false)
               [(Result next next-changed?)
                 (if next-changed?
                   (begin
@@ -48043,7 +48305,8 @@
 (define (opt-identical-block-merge-final-pass
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]
-  [size-opt? : bool]) : OptFunctionPassResult
+  [size-opt? : bool]
+  [cache : (&mut OptUseCache)]) : OptFunctionPassResult
   (match (& func)
     [(Function _ _ _ frame blocks _ _)
       (if (< (ir.compiler-ir-block-list-count blocks) 3)
@@ -48052,7 +48315,8 @@
           type-segment-bases
           blocks
           frame
-          size-opt?)
+          size-opt?
+          cache)
           [(Result next-blocks changed?)
             (if (not changed?)
               (Result func false)
@@ -48063,6 +48327,7 @@
                   func
                   (& (OptBlockRewriteResult.Result next-blocks frame true))))
                 [(Result next next-changed?)
+                  (when next-changed? (opt-use-cache-bump! cache))
                   (Result
                     (if next-changed?
                       (compiler-opt-debug-observe-function
@@ -48593,13 +48858,13 @@
 
 (define (opt-join-select-blocks
   [frame : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : OptBlockRewriteResult
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [cache : (&mut OptUseCache)]) : OptBlockRewriteResult
   (match (opt-bool-branch-clone-blocks blocks)
     [(Array seq)
       (let
         [index : OptCfgIndex (opt-cfg-index-build-transient blocks)]
-        [uses : (__tl_dyn-array i64)
-          (opt-collect-blocks-uses-array frame blocks)]
+        [uses (opt-use-cache-counts cache frame blocks)]
         [changed : bool false]
         [next-frame : i64 frame]
         (when
@@ -48608,7 +48873,7 @@
             (when
               (opt-join-select-try!
                 (& index)
-                (& uses)
+                uses
                 (&mut seq)
                 (&mut next-frame)
                 id)
@@ -48617,19 +48882,19 @@
 
 (define (opt-join-select-final-pass
   [type-segment-bases : i64]
+  [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
   (let
     [candidate? : bool
       (match (& func)
-        [(Function _ _ _ _ blocks _ _)
-          (opt-join-select-any-candidate? (& blocks))])]
+        [(Function _ _ _ _ blocks _ _) (opt-join-select-any-candidate? blocks)])]
     (when (not candidate?) (return (Result func false)))
     (let
       [frame : i64 (opt-function-frame (& func))]
       [rewrite : OptBlockRewriteResult
         (match (& func)
           [(Function _ _ _ _ blocks _ _)
-            (opt-join-select-blocks frame (& blocks))])]
+            (opt-join-select-blocks frame blocks cache)])]
       (match rewrite
         [(Result next-blocks next-frame changed)
           (if (not changed)
@@ -49390,68 +49655,201 @@
 ;; downstream prefix-scanning passes like `thread_branch` nor the backend's
 ;; leading-phi edge-copy emitter stop at the Mov and miss surviving phis.
 ;; Output is fresh; `instrs` is untouched.
-(define (opt-sccp-rewrite-instr-seq
+(define (opt-sccp-env-const? [env : (& OptSccpEnv)] [var : i64]) : bool
+  (match (opt-sccp-env-lookup env var)
+    [(Const _ _) true]
+    [_ false]))
+
+(define (opt-sccp-value-const?
   [env : (& OptSccpEnv)]
+  [value : (& ir.CompilerIrValue)]) : bool
+  (match value
+    [(Var v) (opt-sccp-env-const? env v)]
+    [_ false]))
+
+(define (opt-sccp-instr-may-change?
+  [env : (& OptSccpEnv)]
+  [uses : (&mut ir.CompilerIrUseList)]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Pack _ _ _) (Word _ _ _ _)) false]
+    [(Mov dst src ty)
+      (or
+        (opt-sccp-value-const? env src)
+        (opt-value-may-normalize-narrow? src ty)
+        (match (opt-sccp-env-lookup env dst)
+          [(Const value _)
+            (not (opt-value-eq src (& (opt-normalize-value-for-type value ty))))]
+          [_ false]))]
+    [(or (Cast dst src _ _) (UnOp dst _ src _))
+      (or
+        (opt-sccp-env-const? env dst)
+        (opt-sccp-value-const? env src)
+        (opt-instr-may-normalize-narrow-literal? instr))]
+    [(Phi dst inputs _)
+      (if (opt-sccp-env-const? env dst)
+        true
+        (begin
+          (for [i
+            (iterator.range 0 (ir.compiler-ir-phi-input-seq-count inputs))]
+            (let
+              [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
+              (when (opt-sccp-value-const? env (& inp.value)) (return true))))
+          false))]
+    [(BinOp dst op lhs rhs ty)
+      (or
+        (opt-sccp-env-const? env dst)
+        (opt-sccp-value-const? env lhs)
+        (opt-sccp-value-const? env rhs)
+        (opt-instr-may-normalize-narrow-literal? instr)
+        (match (opt-float-div-reciprocal op rhs ty)
+          [(Some _) true]
+          [(No) false])
+        (and
+          (match op
+            [(Mul) true]
+            [_ false])
+          (or
+            (opt-sccp-float-unit-mul? lhs ty)
+            (opt-sccp-float-unit-mul? rhs ty))))]
+    [(or (Branch cond _ _) (TotalEnumBranch cond _ _))
+      (or
+        (opt-sccp-value-const? env cond)
+        (match cond
+          [(Bool _) true]
+          [_ false]))]
+    [(BoundsCheck index length _)
+      (or
+        (opt-sccp-bounds-check-in-range? instr)
+        (opt-sccp-value-const? env index)
+        (opt-sccp-value-const? env length))]
+    [(FloatMulAdd payload)
+      (or
+        (opt-sccp-env-const? env (deref payload).dst)
+        (opt-sccp-value-const? env (& (deref payload).a))
+        (opt-sccp-value-const? env (& (deref payload).b))
+        (opt-sccp-value-const? env (& (deref payload).c)))]
+    [_
+      (if (opt-instr-may-normalize-narrow-literal? instr)
+        true
+        (let
+          [short : ir.CompilerIrShortVarUses
+            (ir.compiler-ir-instr-short-var-uses instr)]
+          (if (ir.compiler-ir-short-var-uses-symbol-free? (& short))
+            (or
+              (and (>= short.first 0) (opt-sccp-env-const? env short.first))
+              (and (>= short.second 0) (opt-sccp-env-const? env short.second)))
+            (begin
+              (set! uses.len 0)
+              (ir.compiler-ir-instr-uses-into! instr uses)
+              (for [use (& (deref uses))]
+                (when
+                  (opt-sccp-value-const? env (& (ir.compiler-ir-use-value use)))
+                  (return true)))
+              false))))]))
+
+(define (opt-sccp-rewrite-instr-seq
+  [type-segment-bases : i64]
+  [env : (& OptSccpEnv)]
+  [uses : (&mut ir.CompilerIrUseList)]
   [in-loop? : bool]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
+  [instrs : (& ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
   (let
     [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity count)]
+      (ir.compiler-ir-instr-builder-with-capacity 0)]
+    [changed? : bool false]
     [unit-mul-dst : i64 -1]
     [prefix : i64 0]
     [state : i64 0]
     (for [index (iterator.range 0 count)]
       (let
-        [phi-input? : bool
-          (opt-cfg-clean-instr-phi?
-            (ir.compiler-ir-instr-seq-borrow instrs index))]
-        [rewritten : ir.CompilerIrInstr
-          (opt-sccp-rewrite-instr
-            (&mut rw)
-            env
-            in-loop?
-            (ir.compiler-ir-instr-seq-ref instrs index))]
-        (when
-          (and (= prefix index) phi-input?)
-          (+= prefix 1)
-          (set! state (opt-cfg-clean-prefix-state state (& rewritten))))
-        (unless
-          (opt-sccp-bounds-check-in-range? rewritten)
-          (match (& rewritten)
-            [(BinOp dst (Mul) lhs rhs ty)
-              (let
-                [left-unit? : bool (opt-sccp-float-unit-mul? lhs ty)]
-                [right-unit? : bool (opt-sccp-float-unit-mul? rhs ty)]
-                [input
-                  (if left-unit?
-                    rhs
-                    lhs)]
-                [move? : bool
-                  (and
-                    (or left-unit? right-unit?)
-                    (match input
-                      [(Var var) (= var unit-mul-dst)]
-                      [_ false]))]
-                (if move?
+        [orig (ir.compiler-ir-instr-seq-borrow instrs index)]
+        [phi-input? : bool (opt-cfg-clean-instr-phi? orig)]
+        (if (not (opt-sccp-instr-may-change? env uses orig))
+          (begin
+            (when
+              (and (= prefix index) phi-input?)
+              (+= prefix 1)
+              (set! state (opt-cfg-clean-prefix-state state orig)))
+            (set! unit-mul-dst -1)
+            (when
+              changed?
+              (ir.compiler-ir-instr-builder-push!
+                (&mut builder)
+                (ir.compiler-ir-instr-seq-ref instrs index))))
+          (let
+            [rewritten : ir.CompilerIrInstr
+              (opt-sccp-rewrite-instr
+                (&mut rw)
+                env
+                in-loop?
+                (ir.compiler-ir-instr-seq-ref instrs index))]
+            (when
+              (and (= prefix index) phi-input?)
+              (+= prefix 1)
+              (set! state (opt-cfg-clean-prefix-state state (& rewritten))))
+            (if (opt-sccp-bounds-check-in-range? rewritten)
+              (unless
+                changed?
+                (set!
+                  builder
+                  (ir.compiler-ir-instr-builder-with-capacity count))
+                (for [prev (iterator.range 0 index)]
                   (ir.compiler-ir-instr-builder-push!
                     (&mut builder)
-                    (Mov dst (Var unit-mul-dst) ty))
-                  (ir.compiler-ir-instr-builder-push! (&mut builder) rewritten))
-                (set!
-                  unit-mul-dst
-                  (if (or left-unit? right-unit?)
-                    dst
-                    -1)))]
-            [_
-              (set! unit-mul-dst -1)
-              (ir.compiler-ir-instr-builder-push! (&mut builder) rewritten)]))))
-    (let
-      [out : ir.CompilerIrInstrSeq
-        (ir.compiler-ir-instr-builder-to-seq builder)]
-      (when (= state 2) (opt-cfg-clean-hoist-phis! (&mut out.slots) prefix))
-      out)))
+                    (ir.compiler-ir-instr-seq-ref instrs prev)))
+                (set! changed? true))
+              (let
+                [emit : ir.CompilerIrInstr
+                  (match (& rewritten)
+                    [(BinOp dst (Mul) lhs rhs ty)
+                      (let
+                        [left-unit? : bool (opt-sccp-float-unit-mul? lhs ty)]
+                        [right-unit? : bool (opt-sccp-float-unit-mul? rhs ty)]
+                        [input
+                          (if left-unit?
+                            rhs
+                            lhs)]
+                        [move? : bool
+                          (and
+                            (or left-unit? right-unit?)
+                            (match input
+                              [(Var var) (= var unit-mul-dst)]
+                              [_ false]))]
+                        [prev-dst : i64 unit-mul-dst]
+                        (set!
+                          unit-mul-dst
+                          (if (or left-unit? right-unit?)
+                            dst
+                            -1))
+                        (if move?
+                          (Mov dst (Var prev-dst) ty)
+                          rewritten))]
+                    [_
+                      (set! unit-mul-dst -1)
+                      rewritten])]
+                (unless
+                  (or changed? (opt-instr-eq type-segment-bases orig (& emit)))
+                  (set!
+                    builder
+                    (ir.compiler-ir-instr-builder-with-capacity count))
+                  (for [prev (iterator.range 0 index)]
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut builder)
+                      (ir.compiler-ir-instr-seq-ref instrs prev)))
+                  (set! changed? true))
+                (when
+                  changed?
+                  (ir.compiler-ir-instr-builder-push! (&mut builder) emit))))))))
+    (if (not changed?)
+      (OptMaybeInstrSeq.No)
+      (let
+        [out : ir.CompilerIrInstrSeq
+          (ir.compiler-ir-instr-builder-to-seq builder)]
+        (when (= state 2) (opt-cfg-clean-hoist-phis! (&mut out.slots) prefix))
+        (OptMaybeInstrSeq.Some out)))))
 
 (define (opt-sccp-env-any-float-const? [env : (& OptSccpEnv)]) : bool
   (for [slot (iterator.range 0 env.cap)]
@@ -49502,25 +49900,56 @@
                         label))]))]))))
     marks))
 
-(define (opt-sccp-rewrite-block
-  [env : (& OptSccpEnv)]
-  [loop-marks : (& loop-marks (__tl_dyn-array bool))]
-  [at : i64]
-  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
-  (match block
-    [(Block label instrs)
-      (Block
-        label
-        (opt-sccp-rewrite-instr-seq env (array-ref loop-marks at) (& instrs)))]))
-
-(define (opt-sccp-rewrite-blocks
+(define (opt-sccp-rewrite-blocks-maybe
+  [type-segment-bases : i64]
   [env : (& OptSccpEnv)]
   [context : (& context OptCfgContext)]
-  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  [blocks : (& ir.CompilerIrBlockList)]) : OptMaybeBlockList
   (let
     [loop-marks : (__tl_dyn-array bool)
       (opt-sccp-loop-block-marks env context blocks)]
-    (opt-blocks-map-at blocks opt-sccp-rewrite-block env (& loop-marks))))
+    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    (match blocks
+      [(Array seq)
+        (let
+          [count : i64 seq.len]
+          [slots : (__tl_dyn-array ir.CompilerIrBlock)
+            (__tl_make-array ir.CompilerIrBlock 0)]
+          [any-changed? : bool false]
+          (for [at (iterator.range 0 count)]
+            (match (ir.compiler-ir-block-seq-borrow seq at)
+              [(Block label instrs)
+                (match (opt-sccp-rewrite-instr-seq
+                  type-segment-bases
+                  env
+                  (&mut uses)
+                  (array-ref loop-marks at)
+                  instrs)
+                  [(Some rewritten)
+                    (opt-cow-block-slots-set!
+                      seq
+                      (&mut slots)
+                      (&mut any-changed?)
+                      at
+                      (Block label rewritten))]
+                  [(No)
+                    (when
+                      any-changed?
+                      (set!
+                        (array-ref slots at)
+                        (ir.compiler-ir-block-seq-ref seq at)))])]))
+          (if any-changed?
+            (OptMaybeBlockList.Some (Array (ir.CompilerIrBlockSeq slots count)))
+            (OptMaybeBlockList.No)))])))
+
+(define (opt-sccp-rewrite-blocks
+  [type-segment-bases : i64]
+  [env : (& OptSccpEnv)]
+  [context : (& context OptCfgContext)]
+  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (match (opt-sccp-rewrite-blocks-maybe type-segment-bases env context blocks)
+    [(Some rewritten) rewritten]
+    [(No) (opt-bool-branch-clone-blocks blocks)]))
 
 (define (opt-sccp-blocks
   [type-segment-bases : i64]
@@ -49531,8 +49960,13 @@
     (match (opt-sccp-analyze type-segment-bases (& context) params blocks)
       [(State _ _ env _ _)
         (if (opt-sccp-env-any-const? env 0)
-          (opt-cfg-simplify-blocks
-            (& (opt-sccp-rewrite-blocks (& env) (& context) blocks)))
+          (match (opt-sccp-rewrite-blocks-maybe
+            type-segment-bases
+            (& env)
+            (& context)
+            blocks)
+            [(Some rewritten) (opt-cfg-simplify-blocks (& rewritten))]
+            [(No) (opt-cfg-simplify-blocks blocks)])
           ;; No constants bound anywhere: the rewrite is the identity, so
           ;; the simplify sees the input blocks either way.
           (opt-cfg-simplify-blocks blocks))])))
@@ -49565,28 +49999,39 @@
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : ir.CompilerIrBlockList]
   [frame : i64]) : OptBlockCtxResult
-  (match (opt-sccp-analyze-with-frame
-    type-segment-bases
-    (& context)
-    params
-    (& blocks)
-    frame)
-    [(State _ _ env _ _)
-      (if (opt-sccp-env-any-const? env 0)
-        (let
-          [successors-changed? : bool
-            (opt-sccp-blocks-change-successors? (& env) blocks)]
-          [rewritten : ir.CompilerIrBlockList
-            (opt-sccp-rewrite-blocks (& env) (& context) (& blocks))]
-          (Result
-            (if successors-changed?
-              (opt-cfg-simplify-blocks (& rewritten))
-              rewritten)
-            context
-            (not successors-changed?)))
-        ;; No constants: the rewrite is the identity and the context is
-        ;; valid as-is (no branch condition can have folded to a literal).
-        (Result blocks context true))]))
+  (let
+    [ctx-valid? : bool (> (opt-cfg-index-block-count (& context.index)) 0)]
+    (unless ctx-valid? (return (Result blocks context false)))
+    (match (opt-sccp-analyze-with-frame
+      type-segment-bases
+      (& context)
+      params
+      (& blocks)
+      frame)
+      [(State _ _ env _ _)
+        (if (opt-sccp-env-any-const? env 0)
+          (let
+            [successors-changed? : bool
+              (opt-sccp-blocks-change-successors? (& env) blocks)]
+            (match (opt-sccp-rewrite-blocks-maybe
+              type-segment-bases
+              (& env)
+              (& context)
+              (& blocks))
+              [(Some rewritten)
+                (Result
+                  (if successors-changed?
+                    (opt-cfg-simplify-blocks (& rewritten))
+                    rewritten)
+                  context
+                  (not successors-changed?))]
+              [(No)
+                (if successors-changed?
+                  (Result (opt-cfg-simplify-blocks (& blocks)) context false)
+                  (Result blocks context true))]))
+          ;; No constants: the rewrite is the identity and the context is
+          ;; valid as-is (no branch condition can have folded to a literal).
+          (Result blocks context true))])))
 
 ;; Type tag for switch compare width/signedness:
 ;; 2 = u8/char, 3 = i8, 4 = u16, 5 = i16, 6 = u32, 7 = i32, 8 = u64, 9 = i64.
@@ -51435,6 +51880,7 @@
 ;; 64-bit register form. Runs after the fixpoint loop and all late sweeps so no
 ;; Load can later be promoted or forwarded into a dirty narrow Mov.
 (define (opt-switch-strip-redundant-casts-final-pass
+  [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
   (match func
     [(Function name params ret-ty frame blocks kind cold?)
@@ -51515,8 +51961,7 @@
                 (Function name params ret-ty frame blocks kind cold?)
                 false)
               (let
-                [uses : (__tl_dyn-array i64)
-                  (opt-collect-blocks-uses-array frame (& blocks))]
+                [uses (opt-use-cache-counts cache frame (& blocks))]
                 [norm-tags : OptNarrowNormTags
                   (opt-narrow-norm-tags-build (& params) frame (& blocks))]
                 [replace-with : (__tl_dyn-array i64)
@@ -53986,7 +54431,7 @@
   [inherit : (& inherit (__tl_dyn-array i64))]
   [id : i64]
   [calls : i64]
-  [instr : (&mut ir.CompilerIrInstr)]) : unit
+  [instr : (&mut ir.CompilerIrInstr)]) : bool
   (let
     [replacement : OptMaybeInstr (No)]
     (match (opt-global-key-for-instr (& (deref instr)))
@@ -54028,8 +54473,10 @@
             [(None) unit]))]
       [(No) unit])
     (match replacement
-      [(Some copy) (set! (deref instr) copy)]
-      [(No) unit])))
+      [(Some copy)
+        (set! (deref instr) copy)
+        true]
+      [(No) false])))
 
 ;; --- global cell reads as load keys (the `gvn` stage) --------------------------
 ;;
@@ -54181,83 +54628,88 @@
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [at : i64]
   [state : (&mut OptLoadCseState)]
-  [instr : (&mut ir.CompilerIrInstr)]) : unit
-  (set! minted.uses.len 0)
-  (match (& (deref instr))
-    [(or (Phi _ _ _) (Pack _ _ _)) unit]
-    [_
-      (ir.compiler-ir-instr-symbol-uses-into!
-        (& (deref instr))
-        (&mut minted.uses))])
-  (for [k (iterator.range 0 minted.uses.len)]
-    (let
-      [global : i64 (array-ref minted.uses.slots k).id]
-      (match (array-ref minted.uses.slots k).kind
-        [(GlobalUse)
-          (match (opt-dom-cell-type load.cells global)
-            [(Some ty)
-              (let
-                [key : OptLoadKey (GlobalField global 0 (deref (& ty)) false)]
-                [held : ir.CompilerIrMaybeValue
-                  (opt-load-table-lookup
-                    load.type-segment-bases
-                    (& state.table)
-                    (& key))]
-                (match held
-                  [(Some (Var live))
-                    (set!
-                      (deref instr)
-                      (opt-dom-cell-rewrite
-                        global
-                        live
-                        (replace!
-                          (deref instr)
-                          (Jump (ir.compiler-ir-label-none)))))]
-                  [_
-                    (when
-                      (and
-                        (> minted.frame 0)
-                        (< minted.count opt-dom-cell-cap)
-                        (opt_i64_i64_map.contains? (& minted.stored) global)
-                        (match (& (deref instr))
-                          [(Mov _ _ _) false]
-                          [_ true])
-                        (opt-dom-cell-more-reads?
-                          load
-                          (&mut minted.scan)
-                          instrs
-                          (+ at 1)
-                          global))
-                      (let
-                        [fresh : i64 (+ minted.frame minted.count)]
-                        (set! (array-ref minted.at minted.count) at)
-                        (set! (array-ref minted.globals minted.count) global)
-                        (+= minted.count 1)
-                        (opt-load-cse-advance!
-                          load
-                          canon
-                          state
-                          (&
-                            (ir.CompilerIrInstr.Mov
+  [instr : (&mut ir.CompilerIrInstr)]) : bool
+  (let
+    [changed? : bool false]
+    (set! minted.uses.len 0)
+    (match (& (deref instr))
+      [(or (Phi _ _ _) (Pack _ _ _)) unit]
+      [_
+        (ir.compiler-ir-instr-symbol-uses-into!
+          (& (deref instr))
+          (&mut minted.uses))])
+    (for [k (iterator.range 0 minted.uses.len)]
+      (let
+        [global : i64 (array-ref minted.uses.slots k).id]
+        (match (array-ref minted.uses.slots k).kind
+          [(GlobalUse)
+            (match (opt-dom-cell-type load.cells global)
+              [(Some ty)
+                (let
+                  [key : OptLoadKey (GlobalField global 0 (deref (& ty)) false)]
+                  [held : ir.CompilerIrMaybeValue
+                    (opt-load-table-lookup
+                      load.type-segment-bases
+                      (& state.table)
+                      (& key))]
+                  (match held
+                    [(Some (Var live))
+                      (set! changed? true)
+                      (set!
+                        (deref instr)
+                        (opt-dom-cell-rewrite
+                          global
+                          live
+                          (replace!
+                            (deref instr)
+                            (Jump (ir.compiler-ir-label-none)))))]
+                    [_
+                      (when
+                        (and
+                          (> minted.frame 0)
+                          (< minted.count opt-dom-cell-cap)
+                          (opt_i64_i64_map.contains? (& minted.stored) global)
+                          (match (& (deref instr))
+                            [(Mov _ _ _) false]
+                            [_ true])
+                          (opt-dom-cell-more-reads?
+                            load
+                            (&mut minted.scan)
+                            instrs
+                            (+ at 1)
+                            global))
+                        (let
+                          [fresh : i64 (+ minted.frame minted.count)]
+                          (set! changed? true)
+                          (set! (array-ref minted.at minted.count) at)
+                          (set! (array-ref minted.globals minted.count) global)
+                          (+= minted.count 1)
+                          (opt-load-cse-advance!
+                            load
+                            canon
+                            state
+                            (&
+                              (ir.CompilerIrInstr.Mov
+                                fresh
+                                (Global global)
+                                (deref (& ty))))
+                            (Other))
+                          (opt-dom-cell-bind!
+                            load.type-segment-bases
+                            state
+                            (& key)
+                            fresh)
+                          (set!
+                            (deref instr)
+                            (opt-dom-cell-rewrite
+                              global
                               fresh
-                              (Global global)
-                              (deref (& ty))))
-                          (Other))
-                        (opt-dom-cell-bind!
-                          load.type-segment-bases
-                          state
-                          (& key)
-                          fresh)
-                        (set!
-                          (deref instr)
-                          (opt-dom-cell-rewrite
-                            global
-                            fresh
-                            (replace!
-                              (deref instr)
-                              (Jump (ir.compiler-ir-label-none)))))))]))]
-            [(No) unit])]
-        [_ unit]))))
+                              (replace!
+                                (deref instr)
+                                (Jump (ir.compiler-ir-label-none)))))))]))]
+              [(No) unit])]
+          [_ unit])))
+    changed?))
 
 ;; Insert the `mov`s minted for one block, from record `first` on, before the
 ;; instructions they were minted for.
@@ -54298,6 +54750,10 @@
 ;; `id` from `state`, its instructions' operands copy-resolved first (a load's
 ;; or gep's address through `addrs` too), recording each load or expression
 ;; turned into a copy of a single-source value in `env`. A compare of a block the bool-branch rewrite cloned it into stays.
+(defenum OptMaybeInstrSeq
+  (No)
+  (Some ir.CompilerIrInstrSeq))
+
 (define (opt-dom-load-block
   [load : (& (OptLoadFacts headers sources calls cells))]
   [canon : (&mut canon (__tl_dyn-array i64))]
@@ -54310,58 +54766,74 @@
   [id : i64]
   [state : (&mut OptLoadCseState)]
   [label : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
+  [instrs : (& ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
   (let
     [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr count)]
+      (__tl_make-array ir.CompilerIrInstr 0)]
+    [block-changed? : bool false]
     [first : i64 minted.count]
     [bool-chain? : bool (opt-bool-branch-chain-check-block? label instrs)]
     [calls : i64 0]
     (for [at (iterator.range 0 count)]
-      (set! (array-ref slots at) (ir.compiler-ir-instr-seq-ref instrs at))
       (let
-        [slot (&mut (array-ref slots at))]
-        (opt-copy-subst-instr! (&mut rw) (& (deref env)) slot)
+        [cur : ir.CompilerIrInstr (ir.compiler-ir-instr-seq-ref instrs at)]
+        [instr-changed? : bool false]
+        (set! rw.changed? false)
+        (opt-copy-subst-instr! (&mut rw) (& (deref env)) (&mut cur))
+        (when rw.changed? (set! instr-changed? true))
         (when
-          (match (& (deref slot))
+          (match (& cur)
             [(or (Load _ _ _) (Gep _ _ _ _)) true]
             [_ false])
-          (opt-copy-subst-instr! (&mut rw) (& (deref addrs)) slot))
+          (set! rw.changed? false)
+          (opt-copy-subst-instr! (&mut rw) (& (deref addrs)) (&mut cur))
+          (when rw.changed? (set! instr-changed? true)))
         (let
           [raw-copy? : bool
-            (match (& (deref slot))
+            (match (& cur)
               [(Mov _ _ _) true]
               [_ false])]
-          (opt-dom-cell-step! load canon minted instrs at state slot)
+          (when
+            (opt-dom-cell-step! load canon minted instrs at state (&mut cur))
+            (set! instr-changed? true))
           (unless
             (and
               bool-chain?
-              (match (& (deref slot))
+              (match (& cur)
                 [(BinOp _ op _ _ _) (opt-bool-branch-compare-op? op)]
                 [_ false]))
-            (opt-dom-gvn-instr!
-              load.type-segment-bases
-              load.sources
-              addrs
-              facts
-              index
-              inherit
-              id
-              calls
-              slot))
+            (when
+              (opt-dom-gvn-instr!
+                load.type-segment-bases
+                load.sources
+                addrs
+                facts
+                index
+                inherit
+                id
+                calls
+                (&mut cur))
+              (set! instr-changed? true)))
           (let
             [copy-dst : i64
-              (match (& (deref slot))
+              (match (& cur)
                 [(Load dst _ _) dst]
                 [(Mov dst _ _)
                   (if raw-copy?
                     (- 0 1)
                     dst)]
                 [_ (- 0 1)])]
-            (opt-load-cse-dispatch-with-facts! (&mut rw) load canon state slot)
-            (match (& (deref slot))
+            (when
+              (opt-load-cse-dispatch-with-facts!
+                (&mut rw)
+                load
+                canon
+                state
+                (&mut cur))
+              (set! instr-changed? true))
+            (match (& cur)
               [(Mov dst src _)
                 (when
                   (and
@@ -54373,13 +54845,27 @@
                     [resolved : ir.CompilerIrValue
                       (opt-licm-guard-copy-resolve-ref (& (deref env)) src)]
                     (opt-copy-env-push! env (OptCopyEntry.Copy dst resolved))))]
-              [_ unit]))))
+              [_ unit])))
+        (cond
+          [instr-changed?
+            (opt-cow-instr-slots-set!
+              instrs
+              count
+              (&mut slots)
+              (&mut block-changed?)
+              at
+              cur)]
+          [block-changed? (set! (array-ref slots at) cur)]
+          [else unit]))
       (when
         (opt-inline-instr-call? (ir.compiler-ir-instr-seq-borrow instrs at))
         (+= calls 1)))
-    (if (= minted.count first)
-      (ir.CompilerIrInstrSeq slots count)
-      (opt-dom-cell-splice load.cells minted first slots count))))
+    (if (not block-changed?)
+      (OptMaybeInstrSeq.No)
+      (OptMaybeInstrSeq.Some
+        (if (= minted.count first)
+          (ir.CompilerIrInstrSeq slots count)
+          (opt-dom-cell-splice load.cells minted first slots count))))))
 
 ;; Substitute the rewritten loads' values into their uses, counting the uses
 ;; left afterwards (a phi input keeps its copy: copy substitution skips phis).
@@ -54501,6 +54987,7 @@
       [canon : (__tl_dyn-array i64) (opt-load-canon-make (+ size 1))]
       [env : OptCopyEnv (opt-copy-env-empty)]
       [addrs : OptCopyEnv (opt-copy-env-empty)]
+      [any-changed? : bool false]
       [minted : OptDomCells
         (OptDomCells
           frame
@@ -54657,55 +55144,58 @@
                         (& state.kinds)
                         (+ slot 1)
                         (&mut state.table)))))
-                (let
-                  [rewritten : ir.CompilerIrInstrSeq
-                    (opt-dom-load-block
-                      (& load)
-                      (&mut canon)
-                      (&mut env)
-                      (&mut addrs)
-                      (&mut facts)
-                      (&mut minted)
-                      index
-                      (& inherit)
-                      id
-                      (&mut state)
-                      label
-                      (& instrs))]
-                  (set!
-                    (array-ref out id)
-                    (OptGvnBlockResult.SomeBlock (Block label rewritten)))
-                  (cond
-                    [needs-exit?
-                      (set!
-                        (array-ref exits id)
-                        (OptMaybeLoadCseState.Some state))]
-                    [use-scratch?
-                      (set! scratch (OptMaybeLoadCseState.Some state))]
-                    [else unit])))]
+                (match (opt-dom-load-block
+                  (& load)
+                  (&mut canon)
+                  (&mut env)
+                  (&mut addrs)
+                  (&mut facts)
+                  (&mut minted)
+                  index
+                  (& inherit)
+                  id
+                  (&mut state)
+                  label
+                  (& instrs))
+                  [(Some rewritten)
+                    (set! any-changed? true)
+                    (set!
+                      (array-ref out id)
+                      (OptGvnBlockResult.SomeBlock (Block label rewritten)))]
+                  [(No) unit])
+                (cond
+                  [needs-exit?
+                    (set!
+                      (array-ref exits id)
+                      (OptMaybeLoadCseState.Some state))]
+                  [use-scratch?
+                    (set! scratch (OptMaybeLoadCseState.Some state))]
+                  [else unit]))]
             [(No) unit])))
-      (let
-        [materialized : ir.CompilerIrBlockList
-          (opt-gvn-materialize-blocks (& context.doms) (& out) (& blocks))]
-        (Result
-          (if (opt-copy-env-empty? (& env))
-            materialized
-            (let
-              [used : (__tl_dyn-array i64)
-                (opt-used-array-new (+ size 1 minted.count))]
-              [substituted : ir.CompilerIrBlockList
+      (if (not any-changed?)
+        (Result blocks frame false)
+        (let
+          [materialized : ir.CompilerIrBlockList
+            (opt-gvn-materialize-blocks (& context.doms) (& out) (& blocks))]
+          (Result
+            (if (opt-copy-env-empty? (& env))
+              materialized
+              (let
+                [used : (__tl_dyn-array i64)
+                  (opt-used-array-new (+ size 1 minted.count))]
+                [substituted : ir.CompilerIrBlockList
+                  (opt-blocks-map-seq
+                    materialized
+                    opt-dom-load-substitute-seq
+                    (& env)
+                    (&mut used))]
                 (opt-blocks-map-seq
-                  materialized
-                  opt-dom-load-substitute-seq
+                  substituted
+                  opt-dom-load-drop-copies-seq
                   (& env)
-                  (&mut used))]
-              (opt-blocks-map-seq
-                substituted
-                opt-dom-load-drop-copies-seq
-                (& env)
-                (& used))))
-          (+ frame minted.count)
-          (> minted.count 0))))))
+                  (& used))))
+            (+ frame minted.count)
+            true))))))
 
 ;; --- dominated redundant bounds-check elimination ----------------------------
 ;;
@@ -57459,16 +57949,19 @@
 (define (opt-bounds-dom-widen-instrs
   [env : (& env (OptBoundsDomEnv cfg))]
   [instrs : ir.CompilerIrInstrSeq]
-  [fuel : i64]) : ir.CompilerIrInstrSeq
+  [fuel : i64]
+  [changed? : (&mut bool)]) : ir.CompilerIrInstrSeq
   (if (<= fuel 0)
     instrs
     (match (opt-bounds-dom-run-scan env instrs)
       [(No) instrs]
       [(Some first min-pos max-pos)
+        (set! (deref changed?) true)
         (opt-bounds-dom-widen-instrs
           env
           (opt-bounds-dom-widen-run (& instrs) first min-pos max-pos)
-          (- fuel 1))])))
+          (- fuel 1)
+          changed?)])))
 
 ;; --- GAP-1: call-site global-argument identity ------------------------------
 ;;
@@ -58174,15 +58667,18 @@
   [facts : (&mut OptBoundsFacts)]
   [slice-lengths : (& slice-lengths OptBoundsDomVarRows)]
   [len-eq : (& len-eq OptLenEqUse)]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [out : (__tl_dyn-array ir.CompilerIrInstr) (opt-copy-instr-slots instrs)]
+    [out : (__tl_dyn-array ir.CompilerIrInstr)
+      (__tl_make-array ir.CompilerIrInstr 0)]
+    [allocated? : bool false]
     [write : i64 0]
     (for [pos (iterator.range 0 count)]
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
         [keep? : bool true]
+        [replaced : OptMaybeInstr (No)]
         (match instr
           [(BoundsCheck idx len _)
             (let
@@ -58262,24 +58758,41 @@
                     (opt-bounds-add! facts cidx fact-len)))))]
           [_
             (match (opt-bounds-dom-unsigned-divmod env cmp-facts block-id instr)
-              [(Some replacement) (set! (array-ref out pos) replacement)]
+              [(Some replacement) (set! replaced (Some replacement))]
               [(No)
                 (match (opt-bounds-dom-fold-compare
                   env
                   block-id
                   cmp-facts
                   instr)
-                  [(Some replacement) (set! (array-ref out pos) replacement)]
+                  [(Some replacement) (set! replaced (Some replacement))]
                   [(No) unit])])])
+        (when
+          (or
+            (not keep?)
+            (match (& replaced)
+              [(Some _) true]
+              [(No) false]))
+          (unless
+            allocated?
+            (set! out (opt-copy-instr-slots instrs))
+            (set! allocated? true)))
+        (when
+          allocated?
+          (match replaced
+            [(Some replacement) (set! (array-ref out pos) replacement)]
+            [(No) unit]))
         (when
           keep?
           (when
-            (< write pos)
+            (and allocated? (< write pos))
             (set!
               (array-ref out write)
               (replace! (array-ref out pos) (Jump (ir.compiler-ir-label-none)))))
           (+= write 1))))
-    (ir.CompilerIrInstrSeq out write)))
+    (if allocated?
+      (OptMaybeInstrSeq.Some (ir.CompilerIrInstrSeq out write))
+      (OptMaybeInstrSeq.No))))
 
 ;; --- a compare every joining edge already decided ----------------------------
 ;; If every reachable predecessor edge of a dominating phi home H decides
@@ -58873,11 +59386,12 @@
 
 ;; --- unsigned range-check merge: (and (>= i 0) (< i n)) -> i <u n when n >= 0
 (defstruct OptRangeMergeState
-  (:lifetimes nonneg)
-  (uses (__tl_dyn-array i64))
+  (:lifetimes uses nonneg)
+  (uses (& uses (__tl_dyn-array i64)))
   (force-true (__tl_dyn-array bool))
   (nonneg (& nonneg opt_i64_i64_map.Map))
-  (next-var i64))
+  (next-var i64)
+  (any-changed? bool))
 
 (defenum OptRangeMergePlan
   (No)
@@ -58885,14 +59399,14 @@
   (Some ir.CompilerIrBinOp ir.CompilerIrValue ir.CompilerIrValue i64 i64))
 
 (define (opt-bounds-dom-range-fresh-var
-  [state : (&mut state (OptRangeMergeState nonneg))]) : i64
+  [state : (&mut state (OptRangeMergeState uses nonneg))]) : i64
   (let
     [fresh : i64 state.next-var]
     (set! state.next-var (+ fresh 1))
     fresh))
 
 (define (opt-bounds-dom-range-forced?
-  [state : (& state (OptRangeMergeState nonneg))]
+  [state : (& state (OptRangeMergeState uses nonneg))]
   [var : i64]) : bool
   (let
     [flags (& state.force-true)]
@@ -59034,7 +59548,7 @@
 
 (define (opt-bounds-dom-range-merge-plan
   [env : (& env (OptBoundsDomEnv cfg))]
-  [state : (& state (OptRangeMergeState nonneg))]
+  [state : (& state (OptRangeMergeState uses nonneg))]
   [cmp-facts : (& OptDomCmpFacts)]
   [facts : (& facts OptBoundsFacts)]
   [id : i64]
@@ -59053,7 +59567,7 @@
                   (!= low-dst cond-var)
                   (not
                     (opt-type-eq env.type-segment-bases (& low-ty) (& (I64))))
-                  (!= (opt-bool-branch-use-count (& state.uses) low-dst) 1))
+                  (!= (opt-bool-branch-use-count state.uses low-dst) 1))
                   (No)
                   (match (opt-bounds-dom-range-low-index
                     (& low-op)
@@ -59196,7 +59710,7 @@
         [_ (No)]))))
 
 (define (opt-bounds-dom-range-apply
-  [state : (&mut state (OptRangeMergeState nonneg))]
+  [state : (&mut state (OptRangeMergeState uses nonneg))]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [merged-op : ir.CompilerIrBinOp]
   [low-dst : i64]
@@ -59244,14 +59758,14 @@
 
 (define (opt-bounds-dom-range-merge-block
   [env : (& env (OptBoundsDomEnv cfg))]
-  [state : (&mut state (OptRangeMergeState nonneg))]
+  [state : (&mut state (OptRangeMergeState uses nonneg))]
   [cmp-facts : (& OptDomCmpFacts)]
   [facts : (& facts OptBoundsFacts)]
   [id : i64]
-  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  [instrs : (& ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
   (let
     [forced-any? : bool false]
-    [count : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
+    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     (for [pos (iterator.range 0 count)]
       (when
         (opt-bounds-dom-range-forced?
@@ -59263,13 +59777,13 @@
     (let
       [forced : ir.CompilerIrInstrSeq
         (if (not forced-any?)
-          instrs
+          (ir.CompilerIrInstrSeq (__tl_make-array ir.CompilerIrInstr 0) 0)
           (let
             [builder : ir.CompilerIrInstrBuilder
               (ir.compiler-ir-instr-builder-with-capacity count)]
             (for [pos (iterator.range 0 count)]
               (let
-                [instr (ir.compiler-ir-instr-seq-ref (& instrs) pos)]
+                [instr (ir.compiler-ir-instr-seq-ref instrs pos)]
                 [dst : i64 (opt-bounds-dom-range-decided-dst (& instr))]
                 (ir.compiler-ir-instr-builder-push!
                   (&mut builder)
@@ -59277,32 +59791,48 @@
                     (ir.CompilerIrInstr.Mov dst (Bool true) (Bool))
                     instr))))
             (ir.compiler-ir-instr-builder-to-seq builder)))]
-      (match (opt-bounds-dom-range-merge-plan
-        env
-        state
-        cmp-facts
-        facts
-        id
-        (& forced))
-        [(No) forced]
+      [plan : OptRangeMergePlan
+        (if forced-any?
+          (opt-bounds-dom-range-merge-plan
+            env
+            state
+            cmp-facts
+            facts
+            id
+            (& forced))
+          (opt-bounds-dom-range-merge-plan env state cmp-facts facts id instrs))]
+      (match plan
+        [(No)
+          (if forced-any?
+            (OptMaybeInstrSeq.Some forced)
+            (OptMaybeInstrSeq.No))]
         [(Some merged-op idx bound low-dst high-dst)
           (when
             (and (>= high-dst 0) (< high-dst (array-length state.force-true)))
             (set! (array-ref state.force-true high-dst) true))
-          (opt-bounds-dom-range-apply
-            state
-            (& forced)
-            merged-op
-            low-dst
-            idx
-            (& bound))]))))
+          (OptMaybeInstrSeq.Some
+            (if forced-any?
+              (opt-bounds-dom-range-apply
+                state
+                (& forced)
+                merged-op
+                low-dst
+                idx
+                (& bound))
+              (opt-bounds-dom-range-apply
+                state
+                instrs
+                merged-op
+                low-dst
+                idx
+                (& bound))))]))))
 
 (define (opt-bounds-dom-rewrite-id
   [env : (& env (OptBoundsDomEnv cfg))]
   [children : (& children OptCfgCsr)]
   [slice-lengths : (& slice-lengths OptBoundsDomVarRows)]
   [len-eq : (& len-eq OptLenEqUse)]
-  [range : (&mut range (OptRangeMergeState nonneg))]
+  [range : (&mut range (OptRangeMergeState uses nonneg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
   [facts : (&mut OptBoundsFacts)]
   [out : (&mut out (__tl_dyn-array OptGvnBlockResult))]
@@ -59321,9 +59851,14 @@
                 (let
                   [facts-mark : i64 facts.len]
                   [cmp-mark : i64 cmp-facts.len]
+                  [widen-changed? : bool false]
                   [instrs : ir.CompilerIrInstrSeq
-                    (opt-bounds-dom-widen-instrs env raw-instrs 4)]
-                  [rewritten : ir.CompilerIrInstrSeq
+                    (opt-bounds-dom-widen-instrs
+                      env
+                      raw-instrs
+                      4
+                      (&mut widen-changed?))]
+                  [rewritten : OptMaybeInstrSeq
                     (opt-bounds-dom-instrs-from!
                       env
                       id
@@ -59332,18 +59867,26 @@
                       slice-lengths
                       len-eq
                       (& instrs))]
-                  (set!
-                    (array-ref out id)
-                    (OptGvnBlockResult.SomeBlock
-                      (Block
-                        label
+                  [merged : OptMaybeInstrSeq
+                    (match (& rewritten)
+                      [(Some rseq)
+                        (match (opt-bounds-dom-range-merge-block
+                          env
+                          range
+                          cmp-facts
+                          facts
+                          id
+                          rseq)
+                          [(Some mseq) (OptMaybeInstrSeq.Some mseq)]
+                          [(No) rewritten])]
+                      [(No)
                         (opt-bounds-dom-range-merge-block
                           env
                           range
                           cmp-facts
                           facts
                           id
-                          rewritten))))
+                          (& instrs))])]
                   (let
                     [offsets (& children.offsets)]
                     [edges (& children.edges)]
@@ -59369,6 +59912,19 @@
                           out
                           child-id)
                         (set! cmp-facts.len child-cmp-mark))))
+                  (match merged
+                    [(Some final-seq)
+                      (set! range.any-changed? true)
+                      (set!
+                        (array-ref out id)
+                        (OptGvnBlockResult.SomeBlock (Block label final-seq)))]
+                    [(No)
+                      (when
+                        widen-changed?
+                        (set! range.any-changed? true)
+                        (set!
+                          (array-ref out id)
+                          (OptGvnBlockResult.SomeBlock (Block label instrs))))])
                   (set! cmp-facts.len cmp-mark)
                   (set! facts.len facts-mark))])])))))
 
@@ -59422,8 +59978,14 @@
     frame
     (& (opt_i64_i64_map.with-capacity 1))
     (& (opt-len-eq-use-empty))
+    (&mut (opt-use-cache-new))
     blocks)
-    [(Result result _) result]))
+    [(Some result _) result]
+    [(No)
+      (opt-gvn-materialize-blocks
+        (& context.doms)
+        (& (__tl_make-array OptGvnBlockResult 0))
+        blocks)]))
 
 ;; --- flag seed lookup for nested flag_exit loops -----------------------------
 ;; Sole reachable predecessor of `id` (entry block has an implicit call edge so
@@ -59658,6 +60220,10 @@
     blocks
     (opt-gvn-sources-params params (opt-value-sources-for-frame frame))))
 
+(defenum OptMaybeBoundsDomResult
+  (No)
+  (Some ir.CompilerIrBlockList i64))
+
 (define (opt-bounds-dom-blocks-with-borrowed-context
   [type-segment-bases : i64]
   [context : (& context OptCfgContext)]
@@ -59665,7 +60231,8 @@
   [frame : i64]
   [nonneg : (& nonneg opt_i64_i64_map.Map)]
   [len-eq : (& OptLenEqUse)]
-  [blocks : (& ir.CompilerIrBlockList)]) : OptBoundsDomResult
+  [uses-cache : (&mut uses-cache OptUseCache)]
+  [blocks : (& ir.CompilerIrBlockList)]) : OptMaybeBoundsDomResult
   (let
     [sources : OptValueSources (opt-bounds-dom-sources frame params blocks)]
     [_addr-taken : unit (opt-addr-taken-refresh! frame blocks)]
@@ -59724,12 +60291,9 @@
         sources)]
     [out : (__tl_dyn-array OptGvnBlockResult)
       (__tl_make-array OptGvnBlockResult count)]
-    [range : (OptRangeMergeState nonneg)
-      (OptRangeMergeState
-        (opt-collect-blocks-uses-array frame blocks)
-        (__tl_make-array bool frame)
-        nonneg
-        frame)]
+    [uses (opt-use-cache-counts uses-cache frame blocks)]
+    [range : (OptRangeMergeState uses-cache nonneg)
+      (OptRangeMergeState uses (__tl_make-array bool frame) nonneg frame false)]
     [len-eq-blocks : OptLenEqUse
       (opt-len-eq-use-with-loops
         (owned_view.compiler-owned-reference-shared-view len-eq)
@@ -59755,7 +60319,11 @@
               (&mut out)
               entry-id)))]
       [(None) unit])
-    (Result (opt-gvn-materialize-blocks doms (& out) blocks) range.next-var)))
+    (if range.any-changed?
+      (OptMaybeBoundsDomResult.Some
+        (opt-gvn-materialize-blocks doms (& out) blocks)
+        range.next-var)
+      (OptMaybeBoundsDomResult.No))))
 
 (define (opt-bounds-dom-blocks-with-context-result
   [type-segment-bases : i64]
@@ -59765,14 +60333,25 @@
   [nonneg : (& opt_i64_i64_map.Map)]
   [len-eq : (& OptLenEqUse)]
   [blocks : (& ir.CompilerIrBlockList)]) : OptBoundsDomResult
-  (opt-bounds-dom-blocks-with-borrowed-context
-    type-segment-bases
-    (& context)
-    params
-    frame
-    nonneg
-    len-eq
-    blocks))
+  (let
+    [cache : OptUseCache (opt-use-cache-new)]
+    (match (opt-bounds-dom-blocks-with-borrowed-context
+      type-segment-bases
+      (& context)
+      params
+      frame
+      nonneg
+      len-eq
+      (&mut cache)
+      blocks)
+      [(Some out next-frame) (Result out next-frame)]
+      [(No)
+        (Result
+          (opt-gvn-materialize-blocks
+            (& context.doms)
+            (& (__tl_make-array OptGvnBlockResult 0))
+            blocks)
+          frame)])))
 
 ;; --- P-B's late slot ---------------------------------------------------------
 ;;
@@ -59800,6 +60379,7 @@
   [arg-global : (& opt_i64_i64_map.Map)]
   [context : (& OptCfgContext)]
   [verified? : bool]
+  [uses-cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (match (& func)
     [(Function name params _ frame blocks _ _)
@@ -59824,9 +60404,11 @@
             frame
             nonneg
             (& use)
+            uses-cache
             blocks)
-            [(Result out out-frame)
-              (opt-function-with-frame-blocks (& func) out-frame out)])))]))
+            [(Some out out-frame)
+              (opt-function-with-frame-blocks (& func) out-frame out)]
+            [(No) func])))]))
 
 (define (opt-len-eq-late-sweep
   [type-segment-bases : i64]
@@ -59836,15 +60418,18 @@
   [arg-global : (& opt_i64_i64_map.Map)]
   [context : (& OptCfgContext)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (opt-len-eq-late-sweep-verified
-    type-segment-bases
-    table
-    clean
-    nonneg
-    arg-global
-    context
-    false
-    func))
+  (let
+    [cache : OptUseCache (opt-use-cache-new)]
+    (opt-len-eq-late-sweep-verified
+      type-segment-bases
+      table
+      clean
+      nonneg
+      arg-global
+      context
+      false
+      (&mut cache)
+      func)))
 
 ;; Program facts for function-scope global-cell invariance (the "global_cell"
 ;; pass): which globals can have their cell loaded once at a function's entry
@@ -60071,12 +60656,18 @@
   (bindings opt_affine_binding_vec.Vec)
   (sum-start i64)
   ;; Last shifted sum that didn't fold. Validate through the normal table.
-  (pending i64))
+  (pending i64)
+  (changed? bool))
 
 ;; Address-taken vars can be redefined by a store. Keep no record keyed by or
 ;; based on them.
 (define (opt-affine-env-new [frame : i64]) : OptAffineEnv
-  (OptAffineEnv (__tl_make-array i64 frame) (opt_affine_binding_vec.new) 0 -1))
+  (OptAffineEnv
+    (__tl_make-array i64 frame)
+    (opt_affine_binding_vec.new)
+    0
+    -1
+    false))
 
 (define (opt-affine-env-opaque? [rec : OptAffineRec] [dst : i64]) : bool
   (or
@@ -60262,6 +60853,7 @@
   (match (opt-affine-env-lookup env src)
     [(AddC base k1)
       ;; add-of-add: dst == base + (k1 + k), bit-identical.
+      (set! env.changed? true)
       (ir.compiler-ir-instr-seq-set!
         instrs
         index
@@ -60285,6 +60877,7 @@
                 (match (opt-affine-env-lookup env u)
                   [(MulC _ c0 _) (* c0 c)]
                   [_ c])]
+              (set! env.changed? true)
               (ir.compiler-ir-instr-seq-set!
                 instrs
                 vidx
@@ -60472,6 +61065,7 @@
         (if (!= a lhs)
           (opt-affine-share-pair! instrs uses index env dst rhs lhs a offset ty)
           (opt-affine-share-pair! instrs uses index env dst lhs rhs b offset ty))
+        (set! env.changed? true)
         (return (opt-affine-env-bind-def! env binds dst (No))))
       (for [slot (iterator.range 0 env.bindings.len)]
         (match (& (array-ref env.bindings.slots slot).rec)
@@ -60482,6 +61076,7 @@
                 (or (and (= x a) (= y b)) (and (= x b) (= y a))))
               (let
                 [sum : i64 (array-ref env.bindings.slots slot).dst]
+                (set! env.changed? true)
                 (ir.compiler-ir-instr-seq-set!
                   instrs
                   index
@@ -60520,6 +61115,7 @@
   (match (opt-affine-env-lookup env src)
     [(MulC base c1 _)
       ;; mul-of-mul: dst == base * (c1 * c), bit-identical.
+      (set! env.changed? true)
       (ir.compiler-ir-instr-seq-set!
         instrs
         index
@@ -60655,18 +61251,22 @@
 
 ;; A fold replaces whole slots. Copy only candidate rows and leave the
 ;; original instructions intact for the fixpoint comparison and rollback.
-(define (opt-affine-fold-seq
+(define (opt-affine-fold-seq-maybe
   [uses : (&mut (__tl_dyn-array i64))]
   [env : (&mut OptAffineEnv)]
-  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (unless (opt-affine-seq-candidate? (& instrs)) (return instrs))
+  [instrs : (& ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
+  (unless (opt-affine-seq-candidate? instrs) (return (OptMaybeInstrSeq.No)))
   (opt-affine-env-clear! env)
+  (set! env.changed? false)
   (let
-    [out (opt-bool-branch-clone-instr-seq instrs)]
+    [out : ir.CompilerIrInstrSeq
+      (ir.CompilerIrInstrSeq (opt-copy-instr-slots instrs) instrs.len)]
     [binds : i64 0]
     (for [index (iterator.range 0 out.len)]
       (set! binds (opt-affine-instr-step (&mut out) uses index env binds)))
-    out))
+    (if env.changed?
+      (OptMaybeInstrSeq.Some out)
+      (OptMaybeInstrSeq.No))))
 
 (define (opt-affine-fold-blocks
   [frame : i64]
@@ -60676,8 +61276,38 @@
   (let
     [uses (opt-dce-copy-used (opt-use-cache-counts cache frame (& blocks)))]
     [env : OptAffineEnv (opt-affine-env-new frame)]
-    [out (opt-blocks-map-seq blocks opt-affine-fold-seq (&mut uses) (&mut env))]
-    (set! cache.counts uses)
+    [any-changed? : bool false]
+    [out : ir.CompilerIrBlockList
+      (match (& blocks)
+        [(Array seq)
+          (let
+            [count : i64 seq.len]
+            [slots : (__tl_dyn-array ir.CompilerIrBlock)
+              (__tl_make-array ir.CompilerIrBlock 0)]
+            (for [bi (iterator.range 0 count)]
+              (match (ir.compiler-ir-block-seq-borrow seq bi)
+                [(Block label instrs)
+                  (match (opt-affine-fold-seq-maybe
+                    (&mut uses)
+                    (&mut env)
+                    instrs)
+                    [(Some folded)
+                      (opt-cow-block-slots-set!
+                        seq
+                        (&mut slots)
+                        (&mut any-changed?)
+                        bi
+                        (Block label folded))]
+                    [(No)
+                      (when
+                        any-changed?
+                        (set!
+                          (array-ref slots bi)
+                          (ir.compiler-ir-block-seq-ref seq bi)))])]))
+            (if any-changed?
+              (Array (ir.CompilerIrBlockSeq slots count))
+              blocks))])]
+    (when any-changed? (set! cache.counts uses))
     out))
 
 ;; Drops the constant fact a fold or strength step just bound for an
@@ -60891,12 +61521,15 @@
           (&mut rw)
           (& copy-state)
           (&mut (array-ref instrs.slots index))))
-      (opt-load-cse-dispatch-with-facts!
-        (&mut rw)
-        load
-        (&mut no-canon)
-        state
-        (&mut (array-ref instrs.slots index)))
+      (let
+        [_ : bool
+          (opt-load-cse-dispatch-with-facts!
+            (&mut rw)
+            load
+            (&mut no-canon)
+            state
+            (&mut (array-ref instrs.slots index)))]
+        unit)
       (opt-copy-instr!
         (&mut rw)
         (&mut copy-state)
@@ -73331,7 +73964,7 @@
               block))))]))
 
 (define (opt-load-combine-blocks-walk
-  [uses : (__tl_dyn-array i64)]
+  [uses : (& uses (__tl_dyn-array i64))]
   [state : (__tl_dyn-array i64)]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (opt-blocks-map blocks opt-load-combine-block uses (&mut state)))
@@ -73340,12 +73973,13 @@
 ;; load) is returned untouched, so the common case pays one instruction scan.
 (define (opt-load-combine-blocks
   [frame : i64]
+  [cache : (&mut OptUseCache)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (if (opt-load-combine-blocks-have-candidate? blocks)
     (begin
       (opt-addr-taken-refresh! frame (& blocks))
       (opt-load-combine-blocks-walk
-        (opt-collect-blocks-uses-array frame blocks)
+        (opt-use-cache-counts cache frame (& blocks))
         (__tl_make-array i64 88)
         (& blocks)))
     blocks))
@@ -87920,14 +88554,14 @@
 (define (opt-bce-guard-min-blocks
   [frame : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [loops : (& loops (Slice OptNaturalLoop))]) : OptBlockRewriteResult
+  [loops : (& loops (Slice OptNaturalLoop))]
+  [uses-cache : (&mut OptUseCache)]) : OptBlockRewriteResult
   (match (opt-bool-branch-clone-blocks blocks)
     [(Array seq)
       (let
-        [uses : (__tl_dyn-array i64)
-          (opt-collect-blocks-uses-array frame blocks)]
         [def-labels : (__tl_dyn-array i64)
           (opt-bce-guard-min-def-labels frame blocks)]
+        [uses (opt-use-cache-counts uses-cache frame blocks)]
         [changed : bool false]
         [next-frame : i64 frame]
         (for [id (iterator.range 0 seq.len)]
@@ -87935,7 +88569,7 @@
             (opt-bce-guard-min-block!
               (&mut seq)
               loops
-              (& uses)
+              uses
               (& def-labels)
               (&mut next-frame)
               id)
@@ -87944,6 +88578,7 @@
 
 (define (opt-bce-guard-min-function-result
   [context : OptCfgContext]
+  [uses-cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
   (match (& func)
     [(Function _ _ _ frame blocks _ _)
@@ -87957,7 +88592,8 @@
           (match (opt-bce-guard-min-blocks
             frame
             (& blocks)
-            (opt_natural_loop_vec.view natural-loops))
+            (opt_natural_loop_vec.view natural-loops)
+            uses-cache)
             [(Result next-blocks next-frame changed)
               (if (not changed)
                 (Result func context)
@@ -87981,9 +88617,12 @@
   [len-eq : (& opt_i64_i64_map.Map)]
   [context : OptCfgContext]
   [verified? : bool]
+  [uses-cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
   (if (or verified? (opt-verify-entry? "bce_version" (& func) (& context)))
-    (begin
+    (let
+      [input-storage : u64 (opt-pass-body-storage (& func))]
+      [input-frame : i64 (opt-function-frame (& func))]
       (match (& func)
         [(Function _ _ _ frame blocks _ _)
           (opt-loop-taint-install! frame blocks)])
@@ -88007,7 +88646,13 @@
             (opt-loop-apply-budget)
             (Nil))
             [(Result hoisted hoisted-context)
-              (opt-bce-guard-min-function-result hoisted-context hoisted)])]))
+              (unless
+                (opt-pass-same-body? (& hoisted) input-storage input-frame)
+                (opt-use-cache-bump! uses-cache))
+              (opt-bce-guard-min-function-result
+                hoisted-context
+                uses-cache
+                hoisted)])]))
     (Result func context)))
 
 (define (opt-bce-version-function-with-context-result
@@ -88017,6 +88662,7 @@
   [len-eq-clean : (& opt_i64_i64_map.Map)]
   [context : OptCfgContext]
   [verified? : bool]
+  [uses-cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
   ;; `context` must be valid for `func`'s blocks (the entry verify reuses it).
   (let
@@ -88039,6 +88685,7 @@
           len-eq
           context
           verified?
+          uses-cache
           func)]
       [else
         (opt-bce-version-function-verified-with-context-result
@@ -88047,6 +88694,7 @@
           (& (opt_i64_i64_map.with-capacity 1))
           context
           verified?
+          uses-cache
           func)])))
 
 ;; Type-pool-free entry: descriptor-length recognition stays off (-1), so
@@ -88075,6 +88723,7 @@
       (let
         [context : OptCfgContext
           (opt-cfg-context-build (opt-function-blocks (& func)))]
+        [uses-cache : OptUseCache (opt-use-cache-new)]
         (match (opt-bce-version-function-with-context-result
           type-segment-bases
           direct-call-clean
@@ -88082,6 +88731,7 @@
           (& (opt_i64_i64_map.with-capacity 1))
           context
           false
+          (&mut uses-cache)
           (owned_view.compiler-owned-reference-shared-view func))
           [(Result next _) next]))]))
 
@@ -89304,12 +89954,14 @@
               (set! (array-ref changed 0) 1))]
           [(None) unit])))))
 
-;; Whole-function use counts with the DCE-retired chains already subtracted.
+;; Whole-function use counts with the DCE-retired chains already subtracted,
+;; starting from caller-supplied raw use counts.
 (define (opt-gep-offset-effective-uses
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [frame : i64]) : (__tl_dyn-array i64)
+  [frame : i64]
+  [raw-uses : (& (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
   (let
-    [uses : (__tl_dyn-array i64) (opt-collect-blocks-uses-array frame blocks)]
+    [uses : (__tl_dyn-array i64) (opt-dce-copy-used raw-uses)]
     [dead-uses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [dead : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [changed : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -89323,7 +89975,7 @@
           [(Block _ instrs)
             (opt-gep-offset-settle-instrs!
               (&mut ids)
-              (& instrs)
+              instrs
               (& uses)
               (&mut dead-uses)
               (&mut dead)
@@ -89392,9 +90044,11 @@
 (define (opt-gep-offset-build-census
   [type-segment-bases : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [frame : i64]) : OptGepOffsetCensus
+  [frame : i64]
+  [raw-uses : (& (__tl_dyn-array i64))]) : OptGepOffsetCensus
   (let
-    [uses : (__tl_dyn-array i64) (opt-gep-offset-effective-uses blocks frame)]
+    [uses : (__tl_dyn-array i64)
+      (opt-gep-offset-effective-uses blocks frame raw-uses)]
     [gep-uses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [poison : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [base0 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
@@ -89546,7 +90200,8 @@
   [blocks-init : ir.CompilerIrBlockList]
   [context-init : OptCfgContext]
   [frame-init : i64]
-  [remaining-init : i64]) : OptGepOffsetPreheaderResult
+  [remaining-init : i64]
+  [uses-cache : (&mut OptUseCache)]) : OptGepOffsetPreheaderResult
   (let
     [blocks : ir.CompilerIrBlockList blocks-init]
     [context : OptCfgContext context-init]
@@ -89557,7 +90212,20 @@
     (while (and (not done) (> remaining 0))
       (let
         [census : OptGepOffsetCensus
-          (opt-gep-offset-build-census type-segment-bases (& blocks) frame)]
+          (if (not changed)
+            (opt-gep-offset-build-census
+              type-segment-bases
+              (& blocks)
+              frame
+              (opt-use-cache-counts uses-cache frame (& blocks)))
+            (let
+              [fallback-uses : (__tl_dyn-array i64)
+                (opt-collect-blocks-uses-array frame (& blocks))]
+              (opt-gep-offset-build-census
+                type-segment-bases
+                (& blocks)
+                frame
+                (& fallback-uses))))]
         [natural-loops
           (opt-cfg-natural-loops-with-context (& blocks) (& context))]
         (opt-loop-taint-install-for-loops!
@@ -90168,10 +90836,11 @@
   [type-segment-bases : i64]
   [blocks : ir.CompilerIrBlockList]
   [context : (& OptCfgContext)]
-  [frame : i64]) : OptGepOffsetPlanResult
+  [frame : i64]
+  [raw-uses : (& (__tl_dyn-array i64))]) : OptGepOffsetPlanResult
   (let
     [census : OptGepOffsetCensus
-      (opt-gep-offset-build-census type-segment-bases (& blocks) frame)]
+      (opt-gep-offset-build-census type-segment-bases (& blocks) frame raw-uses)]
     [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [_seed : unit (set! (array-ref cell 0) frame)]
     [def-to : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
@@ -90226,6 +90895,7 @@
   [type-segment-bases : i64]
   [context : (& OptCfgContext)]
   [verified? : bool]
+  [uses-cache : (&mut OptUseCache)]
   [func : (& ir.CompilerIrFunction)]) : OptFunctionCtxResult
   (match (owned_view.compiler-owned-reference-shared-view func)
     [(Function _ _ _ frame blocks _ _)
@@ -90239,13 +90909,31 @@
           (compiler-opt-global-shared-view blocks)
           (owned_view.compiler-owned-reference-shared-view context)
           frame
-          (+ 1 (ir.compiler-ir-block-list-count blocks)))
-          [(Result staged-blocks staged-context staged-frame _)
-            (match (opt-gep-offset-blocks-result
-              type-segment-bases
-              staged-blocks
-              (& staged-context)
-              staged-frame)
+          (+ 1 (ir.compiler-ir-block-list-count blocks))
+          uses-cache)
+          [(Result staged-blocks staged-context staged-frame preheader-changed?)
+            (match (if preheader-changed?
+              (let
+                [fallback-uses : (__tl_dyn-array i64)
+                  (opt-collect-blocks-uses-array staged-frame (& staged-blocks))]
+                (opt-gep-offset-blocks-result
+                  type-segment-bases
+                  staged-blocks
+                  (& staged-context)
+                  staged-frame
+                  (& fallback-uses)))
+              (let
+                [cached-uses
+                  (opt-use-cache-counts
+                    uses-cache
+                    staged-frame
+                    (& staged-blocks))]
+                (opt-gep-offset-blocks-result
+                  type-segment-bases
+                  staged-blocks
+                  (& staged-context)
+                  staged-frame
+                  cached-uses)))
               [(Result next-blocks next-frame changed)
                 (OptBlockRewriteResult.Result next-blocks next-frame changed)])]))]))
 
@@ -93128,57 +93816,65 @@
   [tys : (& (__tl_dyn-array ast.AstType))]
   [is-addrof : (& (__tl_dyn-array bool))]
   [cell : (&mut cell (__tl_dyn-array i64))]
-  [builder : (&mut builder ir.CompilerIrInstrBuilder)]) : unit
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [changed? : (&mut bool)]) : unit
   (match (& instr)
     [(Gep dst (Var v) (I64 n) outer-ty)
-      (ir.compiler-ir-instr-builder-push!
-        builder
-        (if (and
-          (= (array-ref cands v) 1)
-          (or
-            (= n 0)
-            (opt-gep-chain-const-foldable?
+      (if (and
+        (= (array-ref cands v) 1)
+        (or
+          (= n 0)
+          (opt-gep-chain-const-foldable?
+            type-segment-bases
+            v
+            n
+            (& outer-ty)
+            marks
+            bases
+            offsets
+            tys
+            is-addrof)))
+        (let
+          [rewritten : ir.CompilerIrInstr
+            (opt-gep-split-make-const-chain-gep
               type-segment-bases
+              dst
               v
               n
               (& outer-ty)
-              marks
+              cands
+              bases
+              offsets
+              tys
+              is-addrof)]
+          (unless
+            (opt-instr-eq type-segment-bases (& instr) (& rewritten))
+            (set! (deref changed?) true))
+          (ir.compiler-ir-instr-builder-push! builder rewritten))
+        (ir.compiler-ir-instr-builder-push! builder instr))]
+    [(Mov dst (Var v) _)
+      (if (= (array-ref cands v) 1)
+        (begin
+          (set! (deref changed?) true)
+          (ir.compiler-ir-instr-builder-push!
+            builder
+            (opt-gep-split-make-const-chain-gep
+              type-segment-bases
+              dst
+              v
+              0
+              (& (array-ref tys v))
+              cands
               bases
               offsets
               tys
               is-addrof)))
-          (opt-gep-split-make-const-chain-gep
-            type-segment-bases
-            dst
-            v
-            n
-            (& outer-ty)
-            cands
-            bases
-            offsets
-            tys
-            is-addrof)
-          instr))]
-    [(Mov dst (Var v) _)
-      (ir.compiler-ir-instr-builder-push!
-        builder
-        (if (= (array-ref cands v) 1)
-          (opt-gep-split-make-const-chain-gep
-            type-segment-bases
-            dst
-            v
-            0
-            (& (array-ref tys v))
-            cands
-            bases
-            offsets
-            tys
-            is-addrof)
-          instr))]
+        (ir.compiler-ir-instr-builder-push! builder instr))]
     [(Load dst (Var v) ty)
       (if (= (array-ref cands v) 1)
         (let
           [fresh : i64 (opt-bce-version-alloc-var cell)]
+          (set! (deref changed?) true)
           (ir.compiler-ir-instr-builder-push!
             builder
             (opt-gep-split-make-const-chain-gep
@@ -93200,6 +93896,7 @@
       (if (= (array-ref cands v) 1)
         (let
           [fresh : i64 (opt-bce-version-alloc-var cell)]
+          (set! (deref changed?) true)
           (ir.compiler-ir-instr-builder-push!
             builder
             (opt-gep-split-make-const-chain-gep
@@ -93221,6 +93918,7 @@
       (if (= (array-ref cands v) 1)
         (let
           [fresh : i64 (opt-bce-version-alloc-var cell)]
+          (set! (deref changed?) true)
           (ir.compiler-ir-instr-builder-push!
             builder
             (opt-gep-split-make-const-chain-gep
@@ -93240,6 +93938,40 @@
         (ir.compiler-ir-instr-builder-push! builder instr))]
     [_ (ir.compiler-ir-instr-builder-push! builder instr)]))
 
+(define (opt-gep-split-seq-has-candidate?
+  [type-segment-bases : i64]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [cands : (& (__tl_dyn-array i64))]
+  [marks : (& (__tl_dyn-array i64))]
+  [bases : (& (__tl_dyn-array ir.CompilerIrValue))]
+  [offsets : (& (__tl_dyn-array ir.CompilerIrValue))]
+  [tys : (& (__tl_dyn-array ast.AstType))]
+  [is-addrof : (& (__tl_dyn-array bool))]) : bool
+  (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+    (when
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
+        [(Gep _ (Var v) (I64 n) outer-ty)
+          (and
+            (= (array-ref cands v) 1)
+            (or
+              (= n 0)
+              (opt-gep-chain-const-foldable?
+                type-segment-bases
+                v
+                n
+                outer-ty
+                marks
+                bases
+                offsets
+                tys
+                is-addrof)))]
+        [(or (Mov _ (Var v) _) (Load _ (Var v) _) (StorePtr (Var v) _ _)
+             (StoreOwned (Var v) _ _))
+          (= (array-ref cands v) 1)]
+        [_ false])
+      (return true)))
+  false)
+
 (define (opt-gep-split-rewrite-instr-seq
   [type-segment-bases : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
@@ -93249,11 +93981,23 @@
   [offsets : (& (__tl_dyn-array ir.CompilerIrValue))]
   [tys : (& (__tl_dyn-array ast.AstType))]
   [is-addrof : (& (__tl_dyn-array bool))]
-  [cell : (&mut cell (__tl_dyn-array i64))]) : ir.CompilerIrInstrSeq
+  [cell : (&mut cell (__tl_dyn-array i64))]) : OptMaybeInstrSeq
+  (unless
+    (opt-gep-split-seq-has-candidate?
+      type-segment-bases
+      instrs
+      cands
+      marks
+      bases
+      offsets
+      tys
+      is-addrof)
+    (return (OptMaybeInstrSeq.No)))
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
+    [seq-changed? : bool false]
     (for [index (iterator.range 0 count)]
       (opt-gep-split-push-instr!
         type-segment-bases
@@ -93265,8 +94009,11 @@
         tys
         is-addrof
         cell
-        (&mut builder)))
-    (ir.compiler-ir-instr-builder-to-seq builder)))
+        (&mut builder)
+        (&mut seq-changed?)))
+    (if seq-changed?
+      (OptMaybeInstrSeq.Some (ir.compiler-ir-instr-builder-to-seq builder))
+      (OptMaybeInstrSeq.No))))
 
 (define (opt-gep-split-rewrite-blocks
   [type-segment-bases : i64]
@@ -93277,31 +94024,43 @@
   [offsets : (& (__tl_dyn-array ir.CompilerIrValue))]
   [tys : (& (__tl_dyn-array ast.AstType))]
   [is-addrof : (& (__tl_dyn-array bool))]
-  [cell : (&mut cell (__tl_dyn-array i64))]) : ir.CompilerIrBlockList
+  [cell : (&mut cell (__tl_dyn-array i64))]) : OptMaybeBlockList
   (match blocks
     [(Array seq)
       (let
         [count : i64 (ir.compiler-ir-block-seq-count seq)]
         [slots : (__tl_dyn-array ir.CompilerIrBlock)
-          (__tl_make-array ir.CompilerIrBlock count)]
+          (__tl_make-array ir.CompilerIrBlock 0)]
+        [any-changed? : bool false]
         (for [index (iterator.range 0 count)]
           (match (ir.compiler-ir-block-seq-borrow seq index)
             [(Block label instrs)
-              (set!
-                (array-ref slots index)
-                (ir.CompilerIrBlock.Block
-                  label
-                  (opt-gep-split-rewrite-instr-seq
-                    type-segment-bases
-                    (& instrs)
-                    cands
-                    marks
-                    bases
-                    offsets
-                    tys
-                    is-addrof
-                    cell)))]))
-        (Array (ir.CompilerIrBlockSeq slots count)))]))
+              (match (opt-gep-split-rewrite-instr-seq
+                type-segment-bases
+                instrs
+                cands
+                marks
+                bases
+                offsets
+                tys
+                is-addrof
+                cell)
+                [(Some rewritten)
+                  (opt-cow-block-slots-set!
+                    seq
+                    (&mut slots)
+                    (&mut any-changed?)
+                    index
+                    (ir.CompilerIrBlock.Block label rewritten))]
+                [(No)
+                  (when
+                    any-changed?
+                    (set!
+                      (array-ref slots index)
+                      (ir.compiler-ir-block-seq-ref seq index)))])]))
+        (if any-changed?
+          (OptMaybeBlockList.Some (Array (ir.CompilerIrBlockSeq slots count)))
+          (OptMaybeBlockList.No)))]))
 
 (define (opt-gep-split-function-cached
   [type-segment-bases : i64]
@@ -93375,25 +94134,29 @@
           (let
             [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
             [_cell : unit (set! (array-ref cell 0) frame)]
-            [next-blocks : ir.CompilerIrBlockList
-              (opt-gep-split-rewrite-blocks
-                type-segment-bases
-                blocks
-                (& cands)
-                (& marks)
-                (& bases)
-                (& offsets)
-                (& tys)
-                (& is-addrof)
-                (&mut cell))]
-            [next : ir.CompilerIrFunction
-              (opt-function-with-frame-blocks
-                func
-                (array-ref cell 0)
-                next-blocks)]
-            (match (opt-verify-post "gep_split" (opt-verify-function (& next)))
-              [(Ok) next]
-              [(Err _) func]))))]))
+            (match (opt-gep-split-rewrite-blocks
+              type-segment-bases
+              blocks
+              (& cands)
+              (& marks)
+              (& bases)
+              (& offsets)
+              (& tys)
+              (& is-addrof)
+              (&mut cell))
+              [(No) func]
+              [(Some next-blocks)
+                (let
+                  [next : ir.CompilerIrFunction
+                    (opt-function-with-frame-blocks
+                      func
+                      (array-ref cell 0)
+                      next-blocks)]
+                  (match (opt-verify-post
+                    "gep_split"
+                    (opt-verify-function (& next)))
+                    [(Ok) next]
+                    [(Err _) func]))]))))]))
 
 ;; Split indexed records after the last GVN and DCE, once only live
 ;; uses remain and GVN cannot merge the addresses again. For a common
@@ -96997,10 +97760,12 @@
         (Block label (ir.compiler-ir-instr-builder-to-seq builder)))]))
 
 ;; Global Word-of-Pack forwarding can make a Pack dead immediately before this
-;; pass. Remove only those dead Packs here.
+;; pass. Remove only those dead Packs here and update `stripped-uses` in place
+;; so the caller keeps exact post-strip counts without rescanning.
 (define (opt-successor-sink-strip-dead-packs-block
   [frame : i64]
   [uses : (& uses (__tl_dyn-array i64))]
+  [stripped-uses : (&mut (__tl_dyn-array i64))]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match block
     [(Block label instrs)
@@ -97010,13 +97775,14 @@
           (ir.compiler-ir-instr-builder-with-capacity count)]
         (for [index (iterator.range 0 count)]
           (let
+            [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
             [dead? : bool
-              (match (ir.compiler-ir-instr-seq-borrow instrs index)
+              (match instr
                 [(Pack dst _ _)
                   (and (>= dst 0) (< dst frame) (<= (array-ref uses dst) 0))]
                 [_ false])]
-            (unless
-              dead?
+            (if dead?
+              (opt-remove-instr-uses! stripped-uses instr)
               (ir.compiler-ir-instr-builder-push!
                 (&mut builder)
                 (ir.compiler-ir-instr-seq-ref (& instrs) index)))))
@@ -97082,13 +97848,18 @@
     [initial-uses (opt-use-cache-counts uses frame blocks)]
     [stripped : bool
       (opt-successor-sink-blocks-have-dead-pack? frame initial-uses blocks)]
+    [stripped-uses : (__tl_dyn-array i64)
+      (if stripped
+        (opt-dce-copy-used initial-uses)
+        (__tl_make-array i64 0))]
     [ready : ir.CompilerIrBlockList
       (if stripped
         (opt-blocks-map
           blocks
           opt-successor-sink-strip-dead-packs-block
           frame
-          initial-uses)
+          initial-uses
+          (&mut stripped-uses))
         (owned_view.compiler-owned-reference-shared-view blocks))]
     [_refresh : unit
       (when
@@ -97103,10 +97874,6 @@
     [all-defs : (__tl_dyn-array i64) (opt-used-array-new frame)]
     [_all-defs : unit
       (opt-successor-sink-fill-all-defs! frame (& ready) (&mut all-defs))]
-    [stripped-uses : (__tl_dyn-array i64)
-      (if stripped
-        (opt-collect-blocks-uses-array frame (& ready))
-        (__tl_make-array i64 0))]
     [total-uses
       (if stripped
         (& stripped-uses)
@@ -102622,6 +103389,7 @@
 
 (define (opt-bounds-narrow-function-pass
   [type-segment-bases : i64]
+  [cache : (&mut cache OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
   (let
     [frame : i64 (opt-function-frame (& func))]
@@ -102632,15 +103400,13 @@
             (opt-blocks-any-seq? blocks opt-bounds-narrow-candidate-seq?))
             (No)
             (let
-              [_taint : unit (opt-loop-taint-install! frame (& blocks))]
-              [index : OptCfgIndex (opt-cfg-index-build (& blocks))]
-              [uses : (__tl_dyn-array i64)
-                (opt-collect-blocks-uses-array frame (& blocks))]
+              [_taint : unit (opt-loop-taint-install! frame blocks)]
+              [index : OptCfgIndex (opt-cfg-index-build blocks)]
               (opt-bounds-narrow-find-site
                 type-segment-bases
-                (& blocks)
+                blocks
                 (& index)
-                (& uses))))])]
+                (opt-use-cache-counts cache frame blocks))))])]
     (match site
       [(No) (Result func false)]
       [(Some found)
@@ -102648,7 +103414,7 @@
           [next-blocks : ir.CompilerIrBlockList
             (match (& func)
               [(Function _ _ _ _ blocks _ _)
-                (opt-bounds-narrow-rewrite (& blocks) (& found) frame)])]
+                (opt-bounds-narrow-rewrite blocks (& found) frame)])]
           (opt-verify-at
             "bounds_narrow"
             (opt-function-pass-commit
@@ -105429,6 +106195,29 @@
       (opt-pass-note-verified next)
       next)))
 
+(define (opt-pass-global-gvn
+  [type-segment-bases : i64]
+  [admitted? : bool]
+  [state : OptPassState]) : OptPassState
+  (let
+    [pre-gen : i64 state.uses.generation]
+    [rewritten : ir.CompilerIrFunction
+      (opt-global-value-number-function-with-context-cached
+        type-segment-bases
+        (& (opt-pass-ctx (& state)))
+        admitted?
+        (&mut state.uses)
+        (opt-pass-func state))]
+    [cse-warm? : bool
+      (and
+        (!= state.uses.generation pre-gen)
+        (= state.uses.filled state.uses.generation)
+        (= state.uses.arena (arena.tl_arena_current)))]
+    [next : OptPassState
+      (opt-pass-with-admitted-func admitted? rewritten state)]
+    (when cse-warm? (set! next.uses.filled next.uses.generation))
+    next))
+
 ;; An instruction pass that returns the original body on refusal and verifies
 ;; every replacement can publish acceptance with the new generation.
 (define (opt-pass-with-verified-func
@@ -105527,9 +106316,10 @@
               (OptSsaVerification next.body-gen (Accepted)))))
         next)]))
 
-;; Move `state`'s function and context into `step` as `func` and `ctx`, names
-;; that resolve at the use site, where `step` reads them. Keep the cache
-;; unpacking and state reconstruction out of each expansion in the pipeline.
+;; Move `state`'s function, context and use cache into `step` as `func`, `ctx`
+;; and `uses`, names that resolve at the use site, where `step` reads them.
+;; Keep the cache unpacking and state reconstruction out of each expansion in
+;; the pipeline.
 (defmacro (opt-pass-move [state : Expr] [step : Expr]) : Expr
   `(let
     [old-storage : u64
@@ -105544,18 +106334,21 @@
         `(opt-pass-take-context
           (__tl-project-field ,state analysis)
           (& ,(comptime.expr-var "func")))
-        `(opt-pass-moved-result
-          ,step
-          (__tl-project-field ,state type-segment-bases)
-          (__tl-project-field ,state profile-state)
-          (__tl-project-field ,state priced?)
-          (__tl-project-field ,state uses)
-          (__tl-project-field ,state body-gen)
-          (__tl-project-field ,state ssa-verification)
-          (__tl-project-field ,state changed?)
-          old-storage
-          old-frame
-          preserve-ssa?)))))
+        (comptime.expr-let-scope
+          "uses"
+          `(__tl-project-field ,state uses)
+          `(opt-pass-moved-result
+            ,step
+            (__tl-project-field ,state type-segment-bases)
+            (__tl-project-field ,state profile-state)
+            (__tl-project-field ,state priced?)
+            ,(comptime.expr-var "uses")
+            (__tl-project-field ,state body-gen)
+            (__tl-project-field ,state ssa-verification)
+            (__tl-project-field ,state changed?)
+            old-storage
+            old-frame
+            preserve-ssa?))))))
 
 ;; Use only when a pass's sole refusal path returns its original function.
 ;; The instrumented path retains each pass's own attribution and trace.
@@ -105916,6 +106709,7 @@
           (opt-group-addrof-to-word-function
             type-segment-bases
             (& summaries.representations)
+            (&mut s.uses)
             (opt-pass-func s))
           s))]
     ;; SROA-2: the word split runs after slot forwarding and before
@@ -105929,7 +106723,10 @@
         (opt-live-only
           s
           (opt-pass-with-immutable-cfg-func
-            (opt-aggregate-split-function type-segment-bases (opt-pass-func s))
+            (opt-aggregate-split-function
+              type-segment-bases
+              (&mut s.uses)
+              (opt-pass-func s))
             s)))]
     ;; A local array a call-free innermost loop reads and writes at literal
     ;; lanes lives in vars for the loop and goes back to memory on its exits
@@ -105940,7 +106737,7 @@
         (opt-live-only
           s
           (opt-pass-with-immutable-cfg-func
-            (opt-loop-promote-function (opt-pass-func s))
+            (opt-loop-promote-function (&mut s.uses) (opt-pass-func s))
             s)))]
     ;; Dominator and natural-loop analyses use the integer CFG index. Their
     ;; admission decisions are loop-local, so an unrelated block elsewhere in
@@ -105978,6 +106775,7 @@
               (opt-group-split-function
                 type-segment-bases
                 (& summaries.representations)
+                (&mut s.uses)
                 (opt-pass-func s))]
             (match (& split)
               [(Function _ _ _ frame _ _ _)
@@ -106038,10 +106836,12 @@
           dom-verified?
           (opt-pass-frame s)
           (opt-pass-blocks s))
-          [(Result blocks frame _)
-            (opt-pass-preserve-ssa
-              ssa-verdict
-              (opt-pass-with-frame-blocks frame blocks s))]))]
+          [(Result blocks frame changed?)
+            (if changed?
+              (opt-pass-preserve-ssa
+                ssa-verdict
+                (opt-pass-with-frame-blocks frame blocks s))
+              s)]))]
     [gvn-frame : i64 (opt-pass-frame s)]
     ;; Dominated bounds-check dedup rides the same context: it only deletes
     ;; mid-block BoundsCheck instructions and REORDERS a constant-offset run's
@@ -106065,9 +106865,9 @@
       (opt-stage
         "bounds_dom"
         (if dom-verified?
-          (match (opt-bounds-dom-blocks-with-context-result
+          (match (opt-bounds-dom-blocks-with-borrowed-context
             type-segment-bases
-            (opt-pass-ctx (& s))
+            (& (opt-pass-ctx (& s)))
             (& (opt-pass-params s))
             gvn-frame
             (& summaries.global-cell.nonneg)
@@ -106085,11 +106885,13 @@
                 ;; for why they belong below the fixpoint.
                 (& (opt_i64_i64_map.with-capacity 1))
                 (& (opt-pass-params s))))
+            (&mut s.uses)
             (& (opt-pass-blocks s)))
-            [(Result blocks frame)
+            [(Some blocks frame)
               (opt-pass-preserve-ssa
                 ssa-verdict
-                (opt-pass-with-frame-blocks frame blocks s))])
+                (opt-pass-with-frame-blocks frame blocks s))]
+            [(No) s])
           s))]
     [s
       (opt-stage
@@ -106105,23 +106907,31 @@
               (& summaries.global-cell.nonneg)
               (opt-pass-blocks s))
               [(Result rewritten frame)
-                (opt-pass-preserve-ssa
-                  ssa-verdict
-                  (opt-pass-with-frame-blocks frame rewritten s))])
+                (if (and
+                  (= frame (opt-pass-frame s))
+                  (=
+                    (opt-pass-block-storage (& rewritten))
+                    (opt-pass-body-storage (& s.func))))
+                  s
+                  (opt-pass-preserve-ssa
+                    ssa-verdict
+                    (opt-pass-with-frame-blocks frame rewritten s)))])
             s)))]
     [s
       (opt-stage
         "sccp"
-        (opt-pass-preserve-accepted
-          (opt-pass-ssa-verified? (& s))
-          (opt-pass-with-block-ctx
-            (opt-sccp-blocks-with-context-result-raw
-              type-segment-bases
-              (opt-pass-ctx (& s))
-              (& (opt-pass-params s))
-              (opt-pass-blocks s)
-              (opt-pass-frame s))
-            s)))]
+        (if (opt-pass-context-valid? (& s))
+          (opt-pass-preserve-accepted
+            (opt-pass-ssa-verified? (& s))
+            (opt-pass-with-block-ctx
+              (opt-sccp-blocks-with-context-result-raw
+                type-segment-bases
+                (opt-pass-ctx (& s))
+                (& (opt-pass-params s))
+                (opt-pass-blocks s)
+                (opt-pass-frame s))
+              s))
+          s))]
     [s
       (opt-stage
         "bool_branch"
@@ -106322,6 +107132,7 @@
                 (& summaries.return-alias)
                 (& summaries.global-cell)
                 false
+                (&mut uses)
                 (& func)))))
         "licm")]
     ;; The lowerer's checked moves into owned places arrive as `store_owned`;
@@ -106360,7 +107171,11 @@
         "flag_exit"
         s
         verified?
-        (opt-flag-exit-function-with-context-result (& ctx) admitted? (& func)))]
+        (opt-flag-exit-function-with-context-result
+          (& ctx)
+          admitted?
+          (&mut uses)
+          (& func)))]
     ;; Bounds-check loop versioning runs on induction's output so its
     ;; check-free fast clone reaches the unroller INSIDE the same pipeline
     ;; iteration (a lowered while loop rotates in iteration 1 and only reaches
@@ -106391,6 +107206,7 @@
                       (& summaries.global-cell.len-eq-clean)
                       ctx
                       admitted?
+                      (&mut uses)
                       func)))]
               (set! opt-bce-icache-scale prev-scale)
               (set! opt-bce-in-priced-pipeline? false)
@@ -106420,6 +107236,7 @@
                     (match le-verdict
                       [(Accepted) true]
                       [_ false])
+                    (&mut s.uses)
                     (opt-pass-func s))
                   s)]))
           "bounds_dom_le")
@@ -106494,7 +107311,10 @@
         (opt-pass-preserve-accepted
           (opt-pass-ssa-verified? (& s))
           (opt-pass-with-immutable-blocks
-            (opt-load-combine-blocks (opt-pass-frame s) (opt-pass-blocks s))
+            (opt-load-combine-blocks
+              (opt-pass-frame s)
+              (&mut s.uses)
+              (opt-pass-blocks s))
             s)))]
     ;; Linear-function test replacement runs here, after bce_version and
     ;; unroll: both key their rewrites on the counter phi this pass retires, so
@@ -106509,6 +107329,7 @@
           type-segment-bases
           (& ctx)
           admitted?
+          (&mut uses)
           (& func)))]
     ;; LFTR materializes an end pointer in an inner loop's preheader after the
     ;; ordinary LICM run. Give that fresh invariant (and any induction-created
@@ -106528,6 +107349,7 @@
           (& summaries.return-alias)
           (& summaries.global-cell)
           true
+          (&mut uses)
           (& func)))]
     ;; Invariant-offset Gep splitting. Two orderings pin it here. It has to
     ;; follow bce_version, because only the fast clone drops the BoundsCheck
@@ -106546,6 +107368,7 @@
           type-segment-bases
           (& ctx)
           admitted?
+          (&mut uses)
           (& func)))]
     ;; Phi-translated GEP/Load PRE, pure-address loop-phi reuse, and stride-add
     ;; GEP distribution run on verified SSA after post-LFTR LICM and gep_offset,
@@ -106572,16 +107395,20 @@
           (opt-affine-blocks-have-candidate?
             (ir.compiler-ir-block-list-view blocks)))
           (let
-            [accepted? (opt-pass-ssa-verified? (& s))]
-            [next
-              (opt-pass-with-blocks
-                (opt-affine-fold-blocks
-                  (opt-pass-frame s)
-                  (&mut s.uses)
-                  (opt-pass-blocks s))
-                s)]
-            (set! next.uses.filled next.uses.generation)
-            (opt-pass-preserve-accepted accepted? next))
+            [out : ir.CompilerIrBlockList
+              (opt-affine-fold-blocks
+                (opt-pass-frame s)
+                (&mut s.uses)
+                (opt-pass-blocks s))]
+            (if (=
+              (opt-pass-block-storage (& out))
+              (opt-pass-body-storage (& s.func)))
+              s
+              (let
+                [accepted? (opt-pass-ssa-verified? (& s))]
+                [next (opt-pass-with-blocks out s)]
+                (set! next.uses.filled next.uses.generation)
+                (opt-pass-preserve-accepted accepted? next))))
           s))]
     ;; Cross-block global value numbering + copy propagation runs after local
     ;; GVN/SCCP/CFG/LICM cleanup, on the post-stack-promotion frame so its
@@ -106598,21 +107425,14 @@
           "global_gvn"
           s
           verified?
-          (opt-pass-with-admitted-func
-            admitted?
-            (opt-global-value-number-function-with-context-cached
-              type-segment-bases
-              (& (opt-pass-ctx (& s)))
-              admitted?
-              (&mut s.uses)
-              (opt-pass-func s))
-            s)))]
+          (opt-pass-global-gvn type-segment-bases admitted? s)))]
     [s
       (opt-stage
         "bit_length"
         (match (opt-bit-length-idiom-blocks
           (opt-pass-frame s)
-          (opt-pass-blocks s))
+          (opt-pass-blocks s)
+          (&mut s.uses))
           [(Result blocks changed?)
             ;; The closed form replaces the backedge branch with an exit jump.
             (if changed?
@@ -106739,6 +107559,7 @@
               (opt-pass-with-result
                 (opt-bounds-narrow-function-pass
                   type-segment-bases
+                  (&mut s.uses)
                   (opt-pass-func s))
                 s))]))]
     ;; The compare/branch fusion pass does not run here but BELOW the whole
@@ -107011,10 +107832,9 @@
         [before : ir.CompilerIrFunction (opt-pass-func s)]
         [before-gen : i64 s.body-gen]
         (set! s (optimize-function-round-with-summaries pools s summaries))
+        (when (= s.body-gen before-gen) (set! s.changed? changed?) (return s))
         (when
-          (or
-            (= s.body-gen before-gen)
-            (opt-function-eq type-segment-bases (& before) (& s.func)))
+          (opt-function-eq type-segment-bases (& before) (& s.func))
           (set! s.changed? changed?)
           (return (opt-pass-with-func before s)))
         (set! changed? true)
@@ -107066,10 +107886,11 @@
               params
               ret-ty
               frame
-              (opt-sink-stores-and-loads
-                frame
-                (&mut (opt-use-cache-new))
-                (opt-dce-block-list-array-fixpoint frame (& blocks) 8))
+              (begin
+                (opt-use-cache-bump! cache)
+                (match (opt-dce-cached-sweep frame (& blocks) 8 cache)
+                  [(Result dce-blocks _)
+                    (opt-sink-stores-and-loads frame cache dce-blocks)]))
               function-abi
               cold?))
           true))]))
@@ -107138,6 +107959,7 @@
 
 (define (opt-thread-const-branch-final-pass
   [type-segment-bases : i64]
+  [cache : (&mut OptUseCache)]
   [func : (& ir.CompilerIrFunction)]) : OptFunctionPassResult
   (match func
     [(Function _ params _ frame blocks _ _)
@@ -107172,7 +107994,11 @@
                         rewritten
                         (opt-cfg-simplify-blocks
                           (&
-                            (opt-sccp-rewrite-blocks (& env) (& context) blocks)))))]))
+                            (opt-sccp-rewrite-blocks
+                              type-segment-bases
+                              (& env)
+                              (& context)
+                              blocks)))))]))
               (when
                 (and
                   (= (ir.compiler-ir-block-list-count (& rewritten)) 0)
@@ -107203,7 +108029,7 @@
                   type-segment-bases
                   (& context)
                   false
-                  (&mut (opt-use-cache-new))
+                  cache
                   func)
                   [(Result next _ ch) (Result next ch)]))))]
         (match out
@@ -107423,6 +108249,7 @@
 (define (opt-dce-late-forward-precopies
   [frame : i64]
   [fact-list : (& OptGlobalFacts)]
+  [cache : (&mut OptUseCache)]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
     [facts : OptGlobalFactTable (opt-global-fact-table 0 fact-list)]
@@ -107431,7 +108258,7 @@
     [index : OptCfgIndex (opt-cfg-index-build-transient blocks)]
     [doms : OptDomInfo
       (opt-cfg-dominators-with index (opt-cfg-entry-label blocks))]
-    [uses : (__tl_dyn-array i64) (opt-collect-blocks-uses-array frame blocks)]
+    [uses (opt-use-cache-counts cache frame blocks)]
     [changed? : bool false]
     (opt-global-copy-blocks
       (& facts)
@@ -107448,6 +108275,7 @@
 ;; this cannot help is handed back byte-for-byte.
 (define (opt-dce-late-unblock-decided-joins
   [type-segment-bases : i64]
+  [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
   (match (& func)
     [(Function _ _ _ frame blocks _ _)
@@ -107466,7 +108294,11 @@
               (opt-function-with-frame-blocks
                 (& func)
                 frame
-                (opt-dce-late-forward-precopies frame (& fact-list) blocks))]
+                (opt-dce-late-forward-precopies
+                  frame
+                  (& fact-list)
+                  cache
+                  blocks))]
             (if (opt-function-eq type-segment-bases func forwarded)
               (Result func false)
               (match (opt-verify-post
@@ -107652,6 +108484,7 @@
   [cache : (&mut OptUseCache)]) : OptFunctionPassResult
   (match (opt-dce-late-unblock-decided-joins
     type-segment-bases
+    cache
     (owned_view.compiler-owned-reference-shared-view func))
     [(Result unblocked unblocked-changed?)
       (when unblocked-changed? (opt-use-cache-bump! cache))
@@ -107764,19 +108597,22 @@
             (& summaries))]
         [_late-addr-taken : unit (opt-function-addr-taken-invalidate!)]
         [s
-          (match (opt-join-select-final-pass
-            type-segment-bases
+          (opt-pass-with-immutable-func
             (opt-cvp-range-final-sweep
               type-segment-bases
               (& summaries)
               (opt-arg-global-final-sweep
                 type-segment-bases
                 (& summaries)
-                (opt-pass-func s))))
-            [(Result func changed?)
-              (if changed?
-                (opt-pass-with-changed true (opt-pass-with-cfg-func func s))
-                (opt-pass-with-immutable-func func s))])]
+                (opt-pass-func s)))
+            s)]
+        [s
+          (opt-pass-with-result
+            (opt-join-select-final-pass
+              type-segment-bases
+              (&mut s.uses)
+              (opt-pass-func s))
+            s)]
         [swept : ir.CompilerIrFunction (opt-pass-func s)]
         [swept-gen : i64 s.body-gen]
         [s
@@ -107823,6 +108659,7 @@
           (opt-pass-with-result
             (opt-cfg-straighten-final-pass
               type-segment-bases
+              (&mut s.uses)
               (& (opt-pass-func s)))
             s)]
         [s
@@ -107830,7 +108667,8 @@
             (opt-identical-block-merge-final-pass
               type-segment-bases
               (opt-pass-func s)
-              size-opt?)
+              size-opt?
+              (&mut s.uses))
             s)]
         [s
           (if size-opt?
@@ -107838,6 +108676,7 @@
             (opt-pass-with-result
               (opt-thread-const-branch-final-pass
                 type-segment-bases
+                (&mut s.uses)
                 (& (opt-pass-func s)))
               s))]
         ;; ST-2: the threader retargets a jump-only arm's own jump (its phi
@@ -107850,6 +108689,7 @@
             (opt-pass-with-result
               (opt-cfg-straighten-below-threader-pass
                 type-segment-bases
+                (&mut s.uses)
                 (opt-pass-func s))
               s))]
         [s
@@ -107877,7 +108717,9 @@
               s))]
         [s
           (opt-pass-with-result
-            (opt-switch-strip-redundant-casts-final-pass (opt-pass-func s))
+            (opt-switch-strip-redundant-casts-final-pass
+              (&mut s.uses)
+              (opt-pass-func s))
             s)]
         (Result s.func s.changed?)))))
 
@@ -120825,6 +121667,7 @@
             (if plan.had-alloc?
               (opt-aggregate-split-function
                 type-segment-bases
+                (&mut (opt-use-cache-new))
                 (Function name params ret frame b2 function-abi cold2?))
               (Function name params ret frame b2 function-abi cold2?))]
           [split-changed? : bool
@@ -124642,20 +125485,21 @@
           [_ (- 0 1)])]
       [_ (- 0 1)])))
 
-(define (opt-cl-rewrite-instr
+(define (opt-cl-rewrite-instr-maybe
   [facts : (& facts OptConstLoadFacts)]
   [source-blocks : (& source-blocks ir.CompilerIrBlockList)]
-  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
-  (match (& instr)
+  [instr : (& ir.CompilerIrInstr)]) : OptMaybeInstr
+  (match instr
     [(Load dst src ty)
       (when
-        (match (& ty)
+        (match ty
           [(I64) true]
           [_ false])
-        (match (& src)
+        (match src
           [(Var v)
             (match (opt_i64_i64_map.get (& facts.lengths) v)
-              [(LookupFound n) (return (Mov dst (I64 n) (I64)))]
+              [(LookupFound n)
+                (return (OptMaybeInstr.Some (Mov dst (I64 n) (I64))))]
               [(LookupMissing)
                 (when
                   facts.has-literals
@@ -124672,47 +125516,91 @@
                                 source-blocks
                                 (& base)
                                 16)]
-                            (when (>= len 0) (return (Mov dst (I64 len) (I64)))))))]
+                            (when
+                              (>= len 0)
+                              (return
+                                (OptMaybeInstr.Some (Mov dst (I64 len) (I64))))))))]
                     [_ unit]))])]
           [_ unit]))
       (if (and
         facts.has-literals
-        (opt-integer-type? (& ty))
+        (opt-integer-type? ty)
         (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) dst)))
         (match (opt-string-literal-load-value
           facts
           source-blocks
-          (& src)
+          src
           true
           0
-          (& ty)
+          ty
           64)
-          [(Some value) (Mov dst value (deref (& ty)))]
-          [(No) instr])
-        instr)]
-    [_ instr]))
+          [(Some value) (OptMaybeInstr.Some (Mov dst value ty))]
+          [(No) (OptMaybeInstr.No)])
+        (OptMaybeInstr.No))]
+    [_ (OptMaybeInstr.No)]))
 
-(define (opt-cl-rewrite-seq
+(define (opt-cl-rewrite-seq-maybe
   [facts : (& facts OptConstLoadFacts)]
   [source-blocks : (& source-blocks ir.CompilerIrBlockList)]
-  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  [instrs : (& ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr count)]
+      (__tl_make-array ir.CompilerIrInstr 0)]
+    [changed? : bool false]
     (for [index (iterator.range 0 count)]
-      (set!
-        (array-ref slots index)
-        (opt-cl-rewrite-instr
-          facts
-          source-blocks
-          (ir.compiler-ir-instr-seq-ref instrs index))))
-    (ir.CompilerIrInstrSeq slots count)))
+      (match (opt-cl-rewrite-instr-maybe
+        facts
+        source-blocks
+        (ir.compiler-ir-instr-seq-borrow instrs index))
+        [(Some rewritten)
+          (opt-cow-instr-slots-set!
+            instrs
+            count
+            (&mut slots)
+            (&mut changed?)
+            index
+            rewritten)]
+        [(No)
+          (when
+            changed?
+            (set!
+              (array-ref slots index)
+              (ir.compiler-ir-instr-seq-ref instrs index)))]))
+    (if changed?
+      (OptMaybeInstrSeq.Some (ir.CompilerIrInstrSeq slots count))
+      (OptMaybeInstrSeq.No))))
 
 (define (opt-cl-rewrite-blocks
   [facts : (& facts OptConstLoadFacts)]
-  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt-blocks-map-seq blocks opt-cl-rewrite-seq facts blocks))
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (match (& blocks)
+    [(Array seq)
+      (let
+        [count : i64 seq.len]
+        [slots : (__tl_dyn-array ir.CompilerIrBlock)
+          (__tl_make-array ir.CompilerIrBlock 0)]
+        [any-changed? : bool false]
+        (for [bi (iterator.range 0 count)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block label instrs)
+              (match (opt-cl-rewrite-seq-maybe facts (& blocks) instrs)
+                [(Some rewritten)
+                  (opt-cow-block-slots-set!
+                    seq
+                    (&mut slots)
+                    (&mut any-changed?)
+                    bi
+                    (Block label rewritten))]
+                [(No)
+                  (when
+                    any-changed?
+                    (set!
+                      (array-ref slots bi)
+                      (ir.compiler-ir-block-seq-ref seq bi)))])]))
+        (if any-changed?
+          (Array (ir.CompilerIrBlockSeq slots count))
+          blocks))]))
 
 (define (opt-const-length-rewrite-summary-blocks
   [type-segment-bases : i64]
@@ -124752,7 +125640,7 @@
       (= (opt_i64_i64_map.len (& facts.lengths)) 0)
       (not facts.has-literals))
       blocks
-      (opt-cl-rewrite-blocks (& facts) (& blocks)))))
+      (opt-cl-rewrite-blocks (& facts) blocks))))
 
 ;; --- immutable descriptor lengths -------------------------------------------
 ;;
@@ -126006,88 +126894,133 @@
             inp.label))))
     (ir.CompilerIrPhiInputSeq slots 0 n)))
 
+(define (opt-const-divisor-subst-val!
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [val : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
+  [normalize? : bool]
+  [changed? : (&mut bool)]) : ir.CompilerIrValue
+  (let
+    [raw : ir.CompilerIrValue (opt-const-global-subst-value const-divisors val)]
+    [out : ir.CompilerIrValue
+      (if normalize?
+        (opt-normalize-value-for-type raw ty)
+        raw)]
+    (unless (opt-value-eq val (& out)) (set! (deref changed?) true))
+    out))
+
 (define (opt-const-divisor-rewrite-instr-with-size
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [size-opt? : bool]
   [ret-ty : (& ast.AstType)]
-  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  [instr : ir.CompilerIrInstr]
+  [changed? : (&mut bool)]) : ir.CompilerIrInstr
   (match instr
     [(BinOp dst op lhs rhs ty)
       (let
         [divisor? : bool (opt-const-global-divisor-op? (& op))]
         [new-lhs : ir.CompilerIrValue
-          (opt-normalize-value-for-type
-            (opt-const-global-subst-value const-divisors (& lhs))
-            (& ty))]
+          (opt-const-divisor-subst-val!
+            const-divisors
+            (& lhs)
+            (& ty)
+            true
+            changed?)]
         [raw-rhs : ir.CompilerIrValue
           (opt-const-global-subst-scalar const-divisors (& rhs) divisor?)]
         [new-rhs : ir.CompilerIrValue
           (if (ir.compiler-ir-binop-shift? (& op))
             raw-rhs
             (opt-normalize-value-for-type raw-rhs (& ty)))]
+        (unless (opt-value-eq (& rhs) (& new-rhs)) (set! (deref changed?) true))
         (BinOp dst op new-lhs new-rhs ty))]
     [(Mov dst src ty)
       (Mov
         dst
-        (opt-normalize-value-for-type
-          (opt-const-global-subst-value const-divisors src)
-          (& ty))
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& src)
+          (& ty)
+          true
+          changed?)
         ty)]
     [(UnOp dst op src ty)
       (UnOp
         dst
         op
-        (opt-normalize-value-for-type
-          (opt-const-global-subst-value const-divisors src)
-          (& ty))
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& src)
+          (& ty)
+          true
+          changed?)
         ty)]
     [(Cast dst src from-ty to-ty)
       (Cast
         dst
-        (opt-normalize-value-for-type
-          (opt-const-global-subst-value const-divisors src)
-          (& from-ty))
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& src)
+          (& from-ty)
+          true
+          changed?)
         from-ty
         to-ty)]
     [(Bitcast dst src from-ty to-ty)
       (Bitcast
         dst
-        (opt-const-global-subst-value const-divisors src)
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& src)
+          (& from-ty)
+          false
+          changed?)
         from-ty
         to-ty)]
-    ;; Store values are uses like any other: leaving a const global symbolic
-    ;; at a store while substituting it at compares would split a symbolic
-    ;; equality (e.g. ctor_fwd forwarding the descriptor-stored global to a
-    ;; length load that no longer matches the substituted loop bound), so the
-    ;; stored value is substituted too. The store's target name is not a use.
     [(StorePtr ptr value ty)
       (StorePtr
         ptr
-        (opt-normalize-value-for-type
-          (opt-const-global-subst-value const-divisors value)
-          (& ty))
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& value)
+          (& ty)
+          true
+          changed?)
         ty)]
     [(StoreOwned ptr value ty)
       (StoreOwned
         ptr
-        (opt-normalize-value-for-type
-          (opt-const-global-subst-value const-divisors value)
-          (& ty))
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& value)
+          (& ty)
+          true
+          changed?)
         ty)]
     [(Store name value ty)
       (Store
         name
-        (opt-normalize-value-for-type
-          (opt-const-global-subst-value const-divisors value)
-          (& ty))
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& value)
+          (& ty)
+          true
+          changed?)
         ty)]
-    ;; A check whose length is a const global becomes a literal-length check:
-    ;; the forwarded/equality eliminations and the literal-bound reasoning
-    ;; downstream both consume that form.
     [(BoundsCheck index length label)
       (BoundsCheck
-        (opt-const-global-subst-value const-divisors index)
-        (opt-const-global-subst-value const-divisors length)
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& index)
+          ret-ty
+          false
+          changed?)
+        (opt-const-divisor-subst-val!
+          const-divisors
+          (& length)
+          ret-ty
+          false
+          changed?)
         label)]
     [(Pack dst values ty)
       (if (opt-const-divisor-value-seq-has-subst? const-divisors (& values))
@@ -126095,6 +127028,7 @@
           [n : i64 (ir.compiler-ir-value-seq-count (& values))]
           [slots : (__tl_dyn-array ir.CompilerIrValue)
             (__tl_make-array ir.CompilerIrValue n)]
+          (set! (deref changed?) true)
           (for [i (iterator.range 0 n)]
             (set!
               (array-ref slots i)
@@ -126108,28 +127042,34 @@
         (match instr
           [(Call dst callee args ty)
             (if (opt-const-divisor-call-args-has-subst? const-divisors (& args))
-              (Call
-                dst
-                callee
-                (opt-const-divisor-rewrite-call-args const-divisors (& args))
-                ty)
+              (begin
+                (set! (deref changed?) true)
+                (Call
+                  dst
+                  callee
+                  (opt-const-divisor-rewrite-call-args const-divisors (& args))
+                  ty))
               (Call dst callee args ty))]
           [(TailCall callee args ty)
             (if (opt-const-divisor-call-args-has-subst? const-divisors (& args))
-              (TailCall
-                callee
-                (opt-const-divisor-rewrite-call-args const-divisors (& args))
-                ty)
+              (begin
+                (set! (deref changed?) true)
+                (TailCall
+                  callee
+                  (opt-const-divisor-rewrite-call-args const-divisors (& args))
+                  ty))
               (TailCall callee args ty))]
           [(Return maybe-val)
             (match maybe-val
               [(Some val)
                 (if (opt-const-global-subst-eligible? const-divisors (& val))
-                  (Return
-                    (Some
-                      (opt-normalize-value-for-type
-                        (opt-const-global-subst-value const-divisors (& val))
-                        ret-ty)))
+                  (begin
+                    (set! (deref changed?) true)
+                    (Return
+                      (Some
+                        (opt-normalize-value-for-type
+                          (opt-const-global-subst-value const-divisors (& val))
+                          ret-ty))))
                   (Return (Some val)))]
               [(No) (Return (No))])]
           [(Select payload)
@@ -126144,6 +127084,7 @@
                   (& (deref payload).on-false))))
               (match payload
                 [(box p)
+                  (set! (deref changed?) true)
                   (Select
                     (box
                       (ir.CompilerIrInstrSelectPayload
@@ -126166,65 +127107,162 @@
             (if (opt-const-divisor-phi-inputs-has-subst?
               const-divisors
               (& inputs))
-              (Phi
-                dst
-                (opt-const-divisor-rewrite-phi-inputs
-                  const-divisors
-                  (& inputs)
-                  (& ty))
-                ty)
+              (begin
+                (set! (deref changed?) true)
+                (Phi
+                  dst
+                  (opt-const-divisor-rewrite-phi-inputs
+                    const-divisors
+                    (& inputs)
+                    (& ty))
+                  ty))
               (Phi dst inputs ty))]
           [_ instr])
         instr)]))
 
-;; One rewritten instruction per input instruction, so write straight into a
-;; sized target sequence. The cons-and-reverse form this replaces allocated two
-;; cells per instruction and then rebuilt the array it started from.
-(define (opt-const-divisor-rewrite-seq-with-size
+(define (opt-const-divisor-instr-may-change?
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [size-opt? : bool]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BinOp _ _ lhs rhs _)
+      (or
+        (opt-const-global-subst-eligible? const-divisors lhs)
+        (opt-const-global-subst-eligible? const-divisors rhs)
+        (opt-instr-may-normalize-narrow-literal? instr))]
+    [(or (Mov _ src ty) (UnOp _ _ src ty) (StorePtr _ src ty)
+         (StoreOwned _ src ty) (Store _ src ty))
+      (or
+        (opt-const-global-subst-eligible? const-divisors src)
+        (opt-value-may-normalize-narrow? src ty))]
+    [(Cast _ src from-ty _)
+      (or
+        (opt-const-global-subst-eligible? const-divisors src)
+        (opt-value-may-normalize-narrow? src from-ty))]
+    [(Bitcast _ src _ _) (opt-const-global-subst-eligible? const-divisors src)]
+    [(BoundsCheck index length _)
+      (or
+        (opt-const-global-subst-eligible? const-divisors index)
+        (opt-const-global-subst-eligible? const-divisors length))]
+    [(Pack _ values _)
+      (opt-const-divisor-value-seq-has-subst? const-divisors values)]
+    [_
+      (if size-opt?
+        (match instr
+          [(or (Call _ _ args _) (TailCall _ args _))
+            (opt-const-divisor-call-args-has-subst? const-divisors args)]
+          [(Return maybe-val)
+            (match maybe-val
+              [(Some val) (opt-const-global-subst-eligible? const-divisors val)]
+              [(No) false])]
+          [(Select payload)
+            (and
+              (= (deref payload).lanes 0)
+              (or
+                (opt-const-global-subst-eligible?
+                  const-divisors
+                  (& (deref payload).on-true))
+                (opt-const-global-subst-eligible?
+                  const-divisors
+                  (& (deref payload).on-false))))]
+          [(Phi _ inputs _)
+            (opt-const-divisor-phi-inputs-has-subst? const-divisors inputs)]
+          [_ false])
+        false)]))
+
+(define (opt-const-divisor-rewrite-seq-maybe
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [size-opt? : bool]
   [ret-ty : (& ast.AstType)]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
+  [instrs : (& ir.CompilerIrInstrSeq)]) : OptMaybeInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr count)]
+      (__tl_make-array ir.CompilerIrInstr 0)]
+    [changed? : bool false]
     (for [index (iterator.range 0 count)]
-      (set!
-        (array-ref slots index)
-        (opt-const-divisor-rewrite-instr-with-size
-          const-divisors
-          size-opt?
-          ret-ty
-          (ir.compiler-ir-instr-seq-ref instrs index))))
-    (ir.CompilerIrInstrSeq slots count)))
+      (if (opt-const-divisor-instr-may-change?
+        const-divisors
+        size-opt?
+        (ir.compiler-ir-instr-seq-borrow instrs index))
+        (let
+          [instr-changed? : bool false]
+          [rewritten : ir.CompilerIrInstr
+            (opt-const-divisor-rewrite-instr-with-size
+              const-divisors
+              size-opt?
+              ret-ty
+              (ir.compiler-ir-instr-seq-ref instrs index)
+              (&mut instr-changed?))]
+          (cond
+            [instr-changed?
+              (opt-cow-instr-slots-set!
+                instrs
+                count
+                (&mut slots)
+                (&mut changed?)
+                index
+                rewritten)]
+            [changed? (set! (array-ref slots index) rewritten)]
+            [else unit]))
+        (when
+          changed?
+          (set!
+            (array-ref slots index)
+            (ir.compiler-ir-instr-seq-ref instrs index)))))
+    (if changed?
+      (OptMaybeInstrSeq.Some (ir.CompilerIrInstrSeq slots count))
+      (OptMaybeInstrSeq.No))))
 
-(define (opt-const-divisor-rewrite-block-with-size
+(define (opt-const-divisor-rewrite-blocks-maybe
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [size-opt? : bool]
   [ret-ty : (& ast.AstType)]
-  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
-  (match block
-    [(Block label instrs)
-      (Block
-        label
-        (opt-const-divisor-rewrite-seq-with-size
-          const-divisors
-          size-opt?
-          ret-ty
-          (& instrs)))]))
+  [blocks : (& ir.CompilerIrBlockList)]) : OptMaybeBlockList
+  (match blocks
+    [(Array seq)
+      (let
+        [count : i64 seq.len]
+        [slots : (__tl_dyn-array ir.CompilerIrBlock)
+          (__tl_make-array ir.CompilerIrBlock 0)]
+        [any-changed? : bool false]
+        (for [bi (iterator.range 0 count)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block label instrs)
+              (match (opt-const-divisor-rewrite-seq-maybe
+                const-divisors
+                size-opt?
+                ret-ty
+                instrs)
+                [(Some rewritten)
+                  (opt-cow-block-slots-set!
+                    seq
+                    (&mut slots)
+                    (&mut any-changed?)
+                    bi
+                    (Block label rewritten))]
+                [(No)
+                  (when
+                    any-changed?
+                    (set!
+                      (array-ref slots bi)
+                      (ir.compiler-ir-block-seq-ref seq bi)))])]))
+        (if any-changed?
+          (OptMaybeBlockList.Some (Array (ir.CompilerIrBlockSeq slots count)))
+          (OptMaybeBlockList.No)))]))
 
 (define (opt-const-divisor-rewrite-blocks-for-size
   [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
   [size-opt? : bool]
   [ret-ty : (& ast.AstType)]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt-blocks-map
-    blocks
-    opt-const-divisor-rewrite-block-with-size
+  (match (opt-const-divisor-rewrite-blocks-maybe
     const-divisors
     size-opt?
-    ret-ty))
+    ret-ty
+    blocks)
+    [(Some rewritten) rewritten]
+    [(No) (opt-bool-branch-clone-blocks blocks)]))
 
 ;; Skip the whole pass (returning the blocks untouched) when no constant-global
 ;; divisor exists -- the common case, so the level-2 fixpoint pays only a length
@@ -126237,11 +127275,13 @@
     [const-divisors (& summaries.const-divisors)]
     (if (= (opt_i64_i64_map.len (& const-divisors)) 0)
       blocks
-      (opt-const-divisor-rewrite-blocks-for-size
+      (match (opt-const-divisor-rewrite-blocks-maybe
         const-divisors
         summaries.optimize-for-size
         ret-ty
-        (& blocks)))))
+        (& blocks))
+        [(Some rewritten) rewritten]
+        [(No) blocks]))))
 
 ;; --- function-scope global-cell invariance (opt-global-entry-loads) ----------
 ;;
@@ -138017,11 +139057,12 @@
   [load : (& (OptLoadFacts headers sources calls cells))]
   [canon : (&mut canon (__tl_dyn-array i64))]
   [state : (&mut OptLoadCseState)]
-  [instr : (&mut ir.CompilerIrInstr)]) : unit
+  [instr : (&mut ir.CompilerIrInstr)]) : bool
   (let
     [hit-dst : i64 -1]
     [hit-value : ir.CompilerIrMaybeValue (No)]
     [hit-ty : ast.AstType (Unit)]
+    [changed? : bool false]
     (match (& (deref instr))
       [(Load dst src ty)
         (opt-load-table-invalidate-var! (&mut state.table) dst)
@@ -138064,26 +139105,28 @@
                   (opt-load-cse-epoch-step state.epoch (& (deref instr)))))]))]
       [_ unit])
     (match hit-value
-      [(Some value) (set! (deref instr) (Mov hit-dst value hit-ty))]
+      [(Some value)
+        (set! changed? true)
+        (set! (deref instr) (Mov hit-dst value hit-ty))]
       [(No) unit])
     (opt-load-global-bases-step!
       load.type-segment-bases
       (&mut state.bases)
       (& (deref instr)))
-    (opt-load-cse-advance! load canon state (& (deref instr)) (Keep))))
+    (opt-load-cse-advance! load canon state (& (deref instr)) (Keep))
+    changed?))
 
 (define (opt-load-cse-dispatch-with-facts!
   [rw : (&mut ir.CompilerIrInstrRewrite)]
   [load : (& (OptLoadFacts headers sources calls cells))]
   [canon : (&mut (__tl_dyn-array i64))]
   [state : (&mut OptLoadCseState)]
-  [instr : (&mut ir.CompilerIrInstr)]) : unit
+  [instr : (&mut ir.CompilerIrInstr)]) : bool
   (when
     (match (& (deref instr))
       [(Load _ _ _) true]
       [_ false])
-    (opt-load-cse-core-load! load canon state instr)
-    (return unit))
+    (return (opt-load-cse-core-load! load canon state instr)))
   (let
     [forward : OptCopyEnv (opt-copy-env-empty)]
     (match (& (deref instr))
@@ -138144,9 +139187,12 @@
                 [_
                   (set! forward (opt-load-cse-state-cell-env (& (deref state))))]))
             (opt-load-cse-advance! load canon state (& (deref instr)) (Other))))])
-    (unless
-      (opt-copy-env-empty? (& forward))
-      (opt-copy-subst-instr! rw (& forward) instr))))
+    (if (opt-copy-env-empty? (& forward))
+      false
+      (begin
+        (set! rw.changed? false)
+        (opt-copy-subst-instr! rw (& forward) instr)
+        rw.changed?))))
 
 ;; --- pure direct-call dedupe (CSE-CALL) ---------------------------------------
 ;;
