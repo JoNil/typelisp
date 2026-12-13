@@ -27895,6 +27895,33 @@
     (arena.destroy-safe! scratch)
     result))
 
+(define (compiler-backend-closure-adapter-outgoing-frame-space
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [param-types : (& compiler_ast_types.AstTypeList)]
+  [program-index : be_state.CompilerBackendProgramIndex]) : i64
+  (be_operand.compiler-backend-round-up-16
+    (match target
+      ;; The adapter's forwarded call does not dip on Linux -> reserve
+      ;; its actual outgoing space in the adapter frame.
+      [(be_state.CompilerBackendTarget.Linux)
+        (be_calls.compiler-backend-call-stack-arg-layout-space
+          type-segment-bases
+          target
+          convention
+          args
+          param-types
+          false
+          program-index)]
+      ;; Two positions per forwarded argument: Win64 passes wider aggregates by
+      ;; reference, so a register group is the widest.
+      [(be_state.CompilerBackendTarget.Windows)
+        (+
+          (be_facts.compiler-backend-outgoing-shadow-space target convention)
+          (* 16 (compiler_ir_types.compiler-ir-call-args-count args)))])))
+
 (define (compiler-backend-emit-closure-entry-adapter
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -27948,17 +27975,13 @@
             vars
             (compiler_regalloc.compiler-reg-assignment-table-empty)
             program-index.backend-state))
-        ;; The forwarded call does not dip, so the adapter frame reserves its
-        ;; outgoing space.
-        (be_operand.compiler-backend-round-up-16
-          (be_calls.compiler-backend-call-stack-arg-layout-space
-            type-segment-bases
-            target
-            convention
-            args
-            param-types
-            false
-            program-index)))]
+        (compiler-backend-closure-adapter-outgoing-frame-space
+          type-segment-bases
+          target
+          convention
+          args
+          param-types
+          program-index))]
     [call-space : i64
       (be_operand.compiler-backend-call-arg-space
         target
