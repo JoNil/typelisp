@@ -108,5 +108,5 @@ end-file
 do none
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
 exit 0
-exec "{{dir}}/app/target/dev/app{{exe}}"
-exit 42
+# `exec` would run the avx512 build on hosts without it; this uses the emulator.
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
