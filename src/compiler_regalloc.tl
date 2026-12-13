@@ -21512,6 +21512,7 @@
                             r-sp?
                             (match (& op)
                               [(or (Add) (Sub)) true]
+                              [(or (Mul) (Div)) st.is-xmm?]
                               [_ false])
                             (match lhs
                               [(Var lv2)

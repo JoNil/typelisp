@@ -23532,24 +23532,24 @@
            %13 = lt %11, %0 : i64
            branch %13, body, exit
          body:
-           %35 = mul %12, %1 : f32
-           %14 = mul %35, %2 : f32
-           %15 = mul %14, %3 : f32
-           %17 = mul %15, %4 : f32
-           %18 = mul %17, %5 : f32
-           %19 = mul %18, %6 : f32
-           %20 = mul %19, %7 : f32
-           %21 = mul %20, %8 : f32
-           %22 = mul %21, %9 : f32
-           %36 = mul %22, %1 : f32
-           %23 = mul %36, %2 : f32
-           %24 = mul %23, %3 : f32
-           %25 = mul %24, %4 : f32
-           %26 = mul %25, %5 : f32
-           %27 = mul %26, %6 : f32
-           %29 = mul %27, %7 : f32
-           %30 = mul %29, %8 : f32
-           %28 = mul %30, %9 : f32
+           %35 = sub %1, %12 : f32
+           %14 = sub %2, %35 : f32
+           %15 = sub %3, %14 : f32
+           %17 = sub %4, %15 : f32
+           %18 = sub %5, %17 : f32
+           %19 = sub %6, %18 : f32
+           %20 = sub %7, %19 : f32
+           %21 = sub %8, %20 : f32
+           %22 = sub %9, %21 : f32
+           %36 = sub %1, %22 : f32
+           %23 = sub %2, %36 : f32
+           %24 = sub %3, %23 : f32
+           %25 = sub %4, %24 : f32
+           %26 = sub %5, %25 : f32
+           %27 = sub %6, %26 : f32
+           %29 = sub %7, %27 : f32
+           %30 = sub %8, %29 : f32
+           %28 = sub %9, %30 : f32
            %16 = add %11, 1 : i64
            jump header
          exit:
@@ -23595,3 +23595,49 @@
       (test.assert-true
         (test-rewritten-ir-no-interference? (& func) (& plan))
         "Win64 XMM loop shadow rewrite has zero interference"))))
+
+(cfg
+  test
+  (test
+    regalloc-loop-region-xmm-in-place-fold-div-mul-skipped
+    ;; When a spilled float is only used as the RHS of in-place `div`/`mul`
+    ;; (`dst` coalesced to `lhs`), SSE folds the stack slot directly into
+    ;; `divsd/mulsd mem, %xmm`, so loop-region rescue earns 0 savings and must
+    ;; not emit a shadow slot that adds preheader Ir.
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @xmm_fold_rhs(n=%0:i64, x=%1:f64) -> f64 vars 10 {
+         entry:
+           %2 = call @ext_prep(%1) : f64
+           jump pre
+         pre:
+           jump header
+         header:
+           %3 = phi [0, pre], [%7, body] : i64
+           %4 = phi [%2, pre], [%6, body] : f64
+           %5 = lt %3, %0 : i64
+           branch %5, body, exit
+         body:
+           %8 = div %4, %1 : f64
+           %6 = mul %8, %1 : f64
+           %7 = add %3, 1 : i64
+           jump header
+         exit:
+           return %4
+         }")]
+      [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [sp : reg.CompilerRegCallHoleSplit
+        (reg.compiler-reg-plan-and-split-scalar
+          tsb
+          Linux
+          (& func)
+          (- 0 1)
+          (reg.compiler-reg-function-var-types (& func))
+          (cdiag.compiler-advisory-sink-new))]
+      [le : reg.CompilerRegLoopEdit
+        (reg.compiler-reg-plan-caller-save-loop-edit
+          (& (reg.compiler-reg-call-hole-split-plan sp)))]
+      (test.assert-true
+        (= le.slot-count 0)
+        "in-place-folded float div/mul RHS must not emit wasteful XMM shadow"))))
