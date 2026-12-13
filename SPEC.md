@@ -5971,6 +5971,19 @@ arena-owned storage escape the scoped region.
 - Arguments are passed per the platform calling convention (§11); arguments
   beyond register capacity are passed on the stack.
 
+The names of the built-in operators and expression forms (`neg`, `bit-and`,
+`if`, `begin`, `unsafe`, `cast`, `cfg`, ...) are reserved for callables: a call
+with such a head is always the form. Declaring a function, extern, macro,
+dispatch, struct or enum variant with one of these names is an error, as is
+binding a function value to it. A value of any other type, or a field, may use
+the name. An item import may not bind one of these names, whatever the item is;
+a module alias may, because its members are called qualified.
+A `define` function or `defmacro` may be named `set!` or `replace!` so that a
+module can export it; it is reached only by a qualified call such as
+`byte_buf.set!`. Prelude macros such as `when` and `and` are not built-in forms.
+A program may declare the name, but only a `defmacro` replaces the prelude
+macro: a bare call still expands the macro when the name is a function.
+
 ### 5.4 Arithmetic and logical operators
 
 All operators are prefix functions (or special forms). Evaluated operands run

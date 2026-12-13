@@ -2520,6 +2520,11 @@ evidence	extern:stdlib.time/windows-sleep	abi-callback	-	-
 evidence	extern:stdlib.time/windows-sleep	resource-state	-	-
 evidence	extern:stdlib.vector/tl_oob_abort	abi-callback	-	-
 evidence	extern:stdlib.vector/tl_oob_abort	resource-state	-	-
+evidence	extern:stdlib.vector/vector-copy-bytes!	abi-callback	-	-
+evidence	extern:stdlib.vector/vector-copy-bytes!	aliasing	-	-
+evidence	extern:stdlib.vector/vector-copy-bytes!	lifetime-ownership	-	-
+evidence	extern:stdlib.vector/vector-copy-bytes!	memory-validity	-	-
+evidence	extern:stdlib.vector/vector-copy-bytes!	resource-state	-	-
 evidence	function:stdlib.arena/current	lifetime-ownership	-	-
 evidence	function:stdlib.arena/current	resource-state	fixture|tests/integration/in_arena.tl|    (test.assert-true (arena.eq? after home) "in-arena restores active arena")	-
 evidence	function:stdlib.arena/destroy	data-race-ordering	-	-
@@ -8217,6 +8222,7 @@ proof	extern:stdlib.time/windows-query-performance-counter	safe-wrapper	blocked	
 proof	extern:stdlib.time/windows-query-performance-frequency	safe-wrapper	blocked	The i64 out-cell is writable and aligned for the call.	Only a successful query with positive frequency permits division to convert counter ticks.	-	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.time/windows-sleep	safe-wrapper	blocked	The caller chooses a finite representable millisecond interval.	Sleep takes a DWORD and supplies no completion status. The wrapper must verify elapsed time independently.	-	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.vector/tl_oob_abort	safe-wrapper	blocked	Linked runtime supplies tl_oob_abort with zero arguments and never result.	Terminates control flow on the bounds rejection path.	Runtime must honor the ABI and never return on both targets.	JoNil-Botta/typelisp#7466
+proof	extern:stdlib.vector/vector-copy-bytes!	unsafe-public-api	blocked	Unsafe entry. The linked runtime must implement the declared target ABI.	Copies n bytes between raw ranges through tl_memcpy.	Keep n nonnegative and representable, with n initialized readable source bytes and n exclusively writable destination bytes, all live throughout the ABI call.	JoNil-Botta/typelisp#7466
 proof	function:stdlib.arena/current	safe-wrapper	blocked	Current allocation context.	Wraps the active root identity, including zero before first allocation.	-	JoNil-Botta/typelisp#7465
 proof	function:stdlib.arena/destroy	unsafe-public-api	blocked	Live reclaimable owner.	Delegates destruction of the complete arena chain.	Establish exclusive reclamation authority over a live non-default owner. Leave its extent, end all uses and borrows, and quiesce every thread using its allocations before destruction.	JoNil-Botta/typelisp#7465
 proof	function:stdlib.arena/destroy-safe!	safe-wrapper	blocked	Checker admits the owner place, invalidation effects and completed atomic users.	Destroys the identified arena and invalidates values tied to its brand.	-	JoNil-Botta/typelisp#7465
