@@ -349,13 +349,11 @@
     (core.ownership-expansion-none)))
 
 (define (law-instruction [operation : i64] [slot : i64]) : core.OwnershipInstruction
-  (core.OwnershipInstruction
-    (match operation
-      [0 (core.OwnershipOperation.Borrow (law-loan slot))]
-      [1 (core.OwnershipOperation.UseLoan (law-loan slot))]
-      [2 (core.OwnershipOperation.EndLoan (law-loan slot))]
-      [_ (io.panic "loan laws: operation outside declared scope")])
-    (law-source)))
+  (match operation
+    [0 (core.OwnershipInstruction.Borrow slot)]
+    [1 (core.OwnershipInstruction.UseLoan slot)]
+    [2 (core.OwnershipInstruction.EndLoan slot)]
+    [_ (io.panic "loan laws: operation outside declared scope")]))
 
 (define (law-body) : core.OwnershipBody
   (let
@@ -367,6 +365,8 @@
       (__tl_make-array core.OwnershipLoan 3)]
     [instructions : (__tl_dyn-array core.OwnershipInstruction)
       (__tl_make-array core.OwnershipInstruction 3)]
+    [sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource 3)]
     [slot : i64 0]
     (begin
       (while (< slot 3)
@@ -389,6 +389,7 @@
               core.OwnershipLoanOrigin.Direct
               (law-source)))
           (set! (array-ref instructions slot) (law-instruction 0 slot))
+          (set! (array-ref sources slot) (law-source))
           (+= slot 1)))
       (core.OwnershipBody
         (law-body-id)
@@ -402,6 +403,7 @@
         (__tl_make-array
           (core.OwnershipBlock
             instructions
+            sources
             (core.OwnershipTerminator.Return
               (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0)))
             (law-source)))
@@ -473,6 +475,7 @@
                     (+ (component code 2 7) 1))]
                 [instruction : core.OwnershipInstruction
                   (law-instruction operation target)]
+                [instr-source : core.OwnershipSource (law-source)]
                 [work : i64 0]
                 [failed? : bool false]
                 [expected-failure? : bool false]
@@ -485,6 +488,7 @@
                     (& live)
                     0
                     (& instruction)
+                    (& instr-source)
                     0
                     target
                     (&mut work)

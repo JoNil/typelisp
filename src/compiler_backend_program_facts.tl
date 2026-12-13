@@ -593,16 +593,6 @@
         (backend_i64_i64_map.insert-ref! (&mut out) name-id index)
         out))))
 
-(define (compiler-backend-program-index-bind-extern-ids
-  [ids : backend_i64_i64_map.Map]
-  [name-id : i64]
-  [source-name-id : i64]
-  [index : i64]) : backend_i64_i64_map.Map
-  (compiler-backend-program-index-bind-extern-id
-    (compiler-backend-program-index-bind-extern-id ids name-id index)
-    source-name-id
-    index))
-
 (define (compiler-backend-program-index-function-seq-into
   [backend-state : be_state.CompilerBackendState]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
@@ -704,19 +694,7 @@
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
     signature-ids
     (match (compiler_ir_types.compiler-ir-extern-seq-ref externs seq-index)
-      [(Extern
-          extern-name-id
-          source-name-id
-          extern-name
-          ty
-          abi
-          link-symbol-id
-          _
-          _
-          _
-          _
-          _
-          _)
+      [(Extern extern-name-id _ extern-name ty abi link-symbol-id _ _ _ _ _ _)
         (let
           [call-info : i64
             (compiler-backend-program-index-extern-call-info
@@ -742,29 +720,20 @@
             (unless
               (backend_i64_i64_map.contains?
                 function-ids
-                (compiler_ir_types.compiler-ir-symbol-id source-name-id))
-              (compiler_regalloc.compiler-reg-add-platform-call-name!
-                source-name-id))
-            (unless
-              (backend_i64_i64_map.contains?
-                function-ids
                 (compiler_ir_types.compiler-ir-symbol-id link-symbol-id))
               (compiler_regalloc.compiler-reg-add-platform-call-name!
                 link-symbol-id)))
           (when
             (compiler-backend-extern-call-info-aggregate-params? call-info)
             (compiler_regalloc.compiler-reg-add-c-memory-call-name!
-              extern-name-id)
-            (compiler_regalloc.compiler-reg-add-c-memory-call-name!
-              source-name-id))
+              extern-name-id))
           (compiler-backend-program-index-extern-signature-seq-into
             type-segment-bases
             externs
             function-ids
-            (compiler-backend-program-index-bind-extern-ids
+            (compiler-backend-program-index-bind-extern-id
               signature-ids
               extern-name-id
-              source-name-id
               out-index)
             names
             signatures
@@ -809,13 +778,12 @@
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
     reference-ids
     (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
-      [(Extern extern-name-id source-name-id _ _ _ _ _ _ _ _ _ _)
+      [(Extern extern-name-id _ _ _ _ _ _ _ _ _ _ _)
         (compiler-backend-program-index-extern-reference-name-seq-into
           externs
-          (compiler-backend-program-index-bind-extern-ids
+          (compiler-backend-program-index-bind-extern-id
             reference-ids
             extern-name-id
-            source-name-id
             out-index)
           (+ out-index 1)
           (+ seq-index 1))])))
@@ -3669,6 +3637,32 @@
     (be_state.compiler-backend-target-abi target)
     convention))
 
+;; A direct call that links to a runtime abort entry. It never returns, so
+;; every emitter ends it with `compiler-backend-plain-abort-call`. A module's own
+;; declaration of the entry has its own callee id, so the link decides: an
+;; extern that redirects the runtime's name elsewhere is an ordinary call.
+(define (compiler-backend-runtime-abort-call?
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [name : i64]) : bool
+  (and
+    (compiler_ir_types.compiler-ir-runtime-control-flow-id?
+      (be_operand.compiler-backend-index-extern-link-symbol-id
+        program-index
+        name))
+    (not
+      (be_operand.compiler-backend-index-function-defines? program-index name))))
+
+;; Implicit guards name the runtime entry directly. Trap if a provider
+;; returns instead of falling through to the unchecked operation.
+(define (compiler-backend-plain-abort-call
+  [backend-state : be_state.CompilerBackendState]
+  [symbol : (& str)]) : String
+  (be_state.compiler-backend-function-state-set-bool!
+    (be_state.compiler-backend-state-function-state backend-state)
+    be_state.compiler-backend-function-bool-plain-abort
+    true)
+  (str_cat.str-cat "    call " symbol "\n    ud2\n"))
+
 ;; True when a direct call targets a compiler/runtime-owned helper that takes
 ;; at most four register arguments, never touches the caller's Win64 home area,
 ;; and allocates its own frame before any OS/Win32 call. These helpers keep the
@@ -3690,9 +3684,6 @@
           (be_state.compiler-backend-symbol-text-index program-index link-id)]
         (or
           (string.eq sym "tl_memchr")
-          (string.eq sym "tl_oob_abort")
-          (string.eq sym "tl_div_abort")
-          (string.eq sym "tl_shift_abort")
           (string.eq sym "tl_abort_string")
           (string.eq sym "tl_oob_abort_at")
           (string.eq sym "tl_div_abort_at")
@@ -3721,11 +3712,15 @@
     0
     (match instr
       [(or (Call _ name _ _) (TailCall name _ _))
-        (compiler-backend-direct-call-outgoing-shadow-space
-          target
-          (compiler_regalloc.compiler-reg-direct-call-convention name)
-          program-index
-          name)]
+        ;; An emitted abort call reserves its home area through the plain-abort
+        ;; flag, so a trap block the emitter drops does not cost a frame.
+        (if (compiler-backend-runtime-abort-call? program-index name)
+          0
+          (compiler-backend-direct-call-outgoing-shadow-space
+            target
+            (compiler_regalloc.compiler-reg-direct-call-convention name)
+            program-index
+            name))]
       [(or (CallIndirect _) (TailCallIndirect _ _ _) (SpmdCall _)
            (BoundsCheck _ _ _))
         0]
