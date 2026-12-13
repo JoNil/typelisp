@@ -101,7 +101,7 @@
 (unsafe
   (extern (find-handle [dll : i64] [name : (Ptr u8)]) : (CFunc
     unsafe-nullable
-    (-> i32 (CFunc non-null (-> i64 i32)) i64)) (:symbol "GetProcAddress")))
+    (-> i32 (MutPtr u8) i64)) (:symbol "GetProcAddress")))
 
 (unsafe
   (extern (allocate [address : i64] [size : i64] [kind : i32] [protect : i32]) : i64 (:symbol "VirtualAlloc")))
@@ -109,9 +109,8 @@
 (unsafe
   (extern (exit-process [code : i32]) : never (:symbol "ExitProcess")))
 
-(extern fault-handler (:symbol "tl_outlined_fault") : (CFunc
-  non-null
-  (-> i64 i32)))
+;; The handler's first byte: an extern value is what its symbol holds.
+(extern fault-handler (:symbol "tl_outlined_fault") : u8)
 
 (define (read-word [address : i64]) : i64
   (unsafe
@@ -194,7 +193,9 @@
             (io.array-const-ptr (io.c-string "RtlAddVectoredExceptionHandler"))))]
       [words : (MutPtr Words) (int->ptr (cast 8 : u64) : (MutPtr Words))]
       (set! before (allocate 0 8192 0x3000 4))
-      (when (or (= before 0) (= (handle 1 fault-handler) 0)) (return 1))
+      (when
+        (or (= before 0) (= (handle 1 (ptr-addr-of fault-handler)) 0))
+        (return 1))
       (capture before)
       (+ (sum1 words) 2))))
 
