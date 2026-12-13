@@ -21282,6 +21282,97 @@
       "hot tiny call-free acyclic leaves use extended 36-site caller cap")
     (opt.opt-inline-static-caller-begin!)))
 
+;; The summary and the library duplication walk must agree even when the
+;; source name, compact-body name and runtime link have different IDs.
+(define (opt-test-inline-trap-price [body : String] [ordinary? : bool]) : unit
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @price(a=%0:i64, b=%1:i64) -> unit vars 4 {\nentry:\n"
+          body
+          "\n}"))]
+    [summary (opt.opt-inline-callee-summary-compute (& func) false 0)]
+    (test.assert-i64-eq summary.call-count 1 "one direct call")
+    (test.assert-i64-eq
+      summary.non-trap-call-count
+      (if ordinary?
+        1
+        0)
+      "summary prices the resolved call")
+    (match (& func)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-bool-eq
+          (opt.opt-blocks-any-borrowed?
+            blocks
+            opt.opt-inline-instr-non-trap-call?)
+          ordinary?
+          "duplication prices the resolved call")])))
+
+(test
+  inline-trap-price-qualified
+  (match (irt.program
+    "extern @left/tl_oob_abort symbol \"tl_oob_abort\" : (-> never) abi c
+     extern @right/tl_oob_abort symbol \"tl_oob_abort\" : (-> never) abi c
+     extern @tl_div_abort symbol \"unrelated\" : (-> never) abi c
+     extern @alias symbol \"tl_shift_abort\" : (-> never) abi c")
+    [(Program _ _ externs _)
+      (opt.opt-effect-links-install! (& externs))
+      (opt-test-inline-trap-price "%3 = call left/tl_oob_abort() : never" false)
+      (opt-test-inline-trap-price
+        "%3 = call right/tl_oob_abort() : never"
+        false)
+      (opt-test-inline-trap-price "%3 = call tl_div_abort() : never" true)
+      (opt-test-inline-trap-price "%3 = call alias() : never" false)
+      (opt-test-inline-trap-price "%3 = call alias() : i64\nreturn" true)
+      (opt-test-inline-trap-price "%3 = call alias() : unit\nreturn" true)
+      (opt-test-inline-trap-price "%3 = call alias(1) : never" true)
+      (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
+      (opt-test-inline-trap-price "%3 = call alias() : never" true)]))
+
+(test
+  inline-trap-price-identity
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [trap cbi.compiler-builtin-id-tl-oob-abort]
+    [compact (ci.intern "compact/tl_oob_abort")]
+    [other (ci.intern "other_bounds")]
+    [call (ir.CompilerIrInstr.Call 0 compact (Nil) (Never))]
+    (for [mode (iterator.range 0 4)]
+      (let
+        [b (ir.compiler-ir-extern-builder-with-capacity 2)]
+        (ir.compiler-ir-extern-builder-push!
+          (&mut b)
+          (opt-mod-ref-test-extern compact trap (= mode 2)))
+        (when
+          (= mode 1)
+          (ir.compiler-ir-extern-builder-push!
+            (&mut b)
+            (opt-mod-ref-test-extern compact other false)))
+        (opt.opt-effect-links-install!
+          (& (ir.compiler-ir-extern-builder-snapshot-seq (& b))))
+        (test.assert-bool-eq
+          (opt.opt-inline-instr-non-trap-call? (& call))
+          (or (= mode 1) (= mode 2))
+          "compact trap, conflicting links, provided body, fresh table")))
+    (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
+    (test.assert-true
+      (opt.opt-inline-instr-non-trap-call? (& call))
+      "a standalone call has no inherited link")
+    (test.assert-true
+      (not
+        (opt.opt-inline-instr-non-trap-call?
+          (& (ir.CompilerIrInstr.Call 0 trap (Nil) (Unit)))))
+      "the total-switch trap retains its raw Unit convention")
+    (test.assert-true
+      (opt.opt-inline-instr-non-trap-call?
+        (& (ir.CompilerIrInstr.Call 0 -1 (Nil) (Never))))
+      "an invalid ID never identifies a runtime trap")
+    (opt-test-inline-trap-price "%3 = call tl_oob_abort() : i64\nreturn" true)
+    (opt-test-inline-trap-price
+      "%3 = call tl_oob_abort(%0, %1) : i64\nreturn"
+      true)))
+
 (test
   inline-hot-d0-trap-leaf-and-tail-only-e2e
   (let
@@ -21309,8 +21400,7 @@
            %2 = lt %0, 0 : bool
            branch %2, bad, ok
          bad:
-           %3 = call tl_oob_abort(%0, %1) : i64
-           return %3
+           %3 = call runtime/bounds() : never
          ok:
            %4 = add %0, %1 : i64
            %5 = mul %4, 3 : i64
@@ -21405,10 +21495,15 @@
                         (& tail-wrap)
                         (& (ir.compiler-ir-function-seq-empty)))))))))))]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [_links : unit
+      (match (irt.program
+        "extern @runtime/bounds symbol \"tl_oob_abort\" : (-> never) abi c")
+        [(Program _ _ externs _) (opt.opt-effect-links-install! (& externs))])]
     [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [out : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions bases fns 2)]
     [_disarm : unit (opt.opt-inline-checked-set-active! false)]
+    (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
     (test.assert-i64-eq
       (opt-count-direct-call-name-function-seq
         out
@@ -64520,9 +64615,7 @@ done:
   (first-root i64)
   (last-root i64)
   (poison-root i64)
-  (needs-roots bool)
-  (writes-memory bool)
-  (candidate i64))
+  (verdict i64))
 
 (define (opt-call-block-scan-same?
   [a : OptCallBlockScanSnapshot]
@@ -64533,9 +64626,7 @@ done:
     (= a.first-root b.first-root)
     (= a.last-root b.last-root)
     (= a.poison-root b.poison-root)
-    (= a.needs-roots b.needs-roots)
-    (= a.writes-memory b.writes-memory)
-    (= a.candidate b.candidate)))
+    (= a.verdict b.verdict)))
 
 (define (opt-call-block-scan-params) : ir.CompilerIrParamSeq
   (ir.compiler-ir-param-seq-prepend
@@ -64639,6 +64730,7 @@ done:
     [roots : opt.OptLicmRootEnv
       (opt.opt-licm-root-env-with-capacity 1 (opt_i64_i64_map.with-capacity 1))]
     [summaries : opt_i64_i64_map.Map (opt-call-memory-test-map known 1)]
+    [descriptor-globals : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (opt.opt-licm-root-env-seed-params!
       type-segment-bases
@@ -64649,22 +64741,31 @@ done:
     (let
       [first : i64 (opt-call-block-scan-root-code (& roots) 10)]
       (opt.opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
-      (OptCallBlockScanSnapshot
-        (opt-call-block-scan-root-code (& roots) 0)
-        first
-        (opt-call-block-scan-root-code (& roots) 10)
-        (opt-call-block-scan-root-code (& roots) (+ 9 count))
-        (opt-call-block-scan-root-code (& roots) 999)
-        (opt.opt-call-memory-blocks-need-roots? summaries blocks)
-        (opt.opt-call-memory-blocks-write-memory? blocks)
-        (opt.opt-call-memory-candidate-blocks
-          type-segment-bases
-          8
-          summaries
-          (& params)
-          roots
-          (opt_i64_i64_map.with-capacity 1)
-          (& blocks))))))
+      (let
+        [param-root : i64 (opt-call-block-scan-root-code (& roots) 0)]
+        [first-root : i64 (opt-call-block-scan-root-code (& roots) 10)]
+        [last-root : i64 (opt-call-block-scan-root-code (& roots) (+ 9 count))]
+        [poison-root : i64 (opt-call-block-scan-root-code (& roots) 999)]
+        [func : ir.CompilerIrFunction
+          (Function
+            (opt-test-symbol "dense_call_memory_fn")
+            params
+            (Unit)
+            16
+            blocks
+            Ordinary
+            false)]
+        (OptCallBlockScanSnapshot
+          param-root
+          first
+          first-root
+          last-root
+          poison-root
+          (opt.opt-call-memory-acyclic-verdict
+            type-segment-bases
+            (& descriptor-globals)
+            (& summaries)
+            (& func)))))))
 
 (define (opt-call-block-scan-case?
   [count : i64]
@@ -64684,15 +64785,11 @@ done:
     [writes? : bool (and (> count 0) (or (= mode 1) (= mode 4) (= mode 6)))]
     [needs? : bool (or writes? (and (> count 0) (= mode 2)))]
     [summary : i64
-      (if (and (> count 0) (= mode 3))
-        (bit-or 8 (opt.opt-call-memory-unknown-bit))
-        (bit-or
-          8
-          (if (and (> count 0) (= mode 5))
-            (opt.opt-call-memory-global-bit)
-            (if needs?
-              1
-              0))))]
+      (cond
+        [(and (> count 0) (= mode 3)) (opt.opt-call-memory-unknown-bit)]
+        [(and (> count 0) (= mode 5)) (opt.opt-call-memory-global-bit)]
+        [needs? 1]
+        [else 0])]
     (and
       (= expected.param-root 1)
       (= expected.first-pass -1)
@@ -64707,13 +64804,11 @@ done:
           1
           -1))
       (= expected.poison-root -1)
-      (= expected.needs-roots needs?)
-      (= expected.writes-memory writes?)
-      (= expected.candidate summary)
+      (= expected.verdict summary)
       (opt-call-block-scan-same? expected again))))
 
-;; Later writes cannot replace a true predicate, and they still add their bits
-;; after a call to a name with no row (an extern: `unknown`).
+;; Later writes still accumulate after a pointer write switches to the
+;; with-roots path, and after an extern call sets `unknown` in the fast scan.
 (define (opt-call-block-scan-tail-block) : ir.CompilerIrBlock
   (Block
     999
@@ -64735,18 +64830,27 @@ done:
       (opt-call-block-scan-tail-block))
     (Array (ir.CompilerIrBlockSeq builder.slots builder.len))))
 
-(define (opt-call-block-scan-early-candidate [blocks : ir.CompilerIrBlockList]) : i64
+(define (opt-call-block-scan-early-verdict
+  [params : ir.CompilerIrParamSeq]
+  [blocks : ir.CompilerIrBlockList]) : i64
   (let
     [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [descriptor-globals (opt_i64_i64_map.with-capacity 1)]
     [summaries (opt_i64_i64_map.with-capacity 1)]
-    (opt.opt-call-memory-candidate-blocks
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "dense_call_memory_early")
+        params
+        (Unit)
+        16
+        blocks
+        Ordinary
+        false)]
+    (opt.opt-call-memory-acyclic-verdict
       type-segment-bases
-      0
-      summaries
-      (& (ir.compiler-ir-param-seq-empty))
-      (opt.opt-licm-root-env-with-capacity 1 (opt_i64_i64_map.with-capacity 1))
-      (opt_i64_i64_map.with-capacity 1)
-      (& blocks))))
+      (& descriptor-globals)
+      (& summaries)
+      (& func))))
 
 (define (opt-call-block-scan-early-exits? [unresolved : i64]) : bool
   (let
@@ -64755,12 +64859,13 @@ done:
     [call : ir.CompilerIrBlockList
       (opt-call-block-scan-early-blocks (TailCall unresolved (Nil) (Unit)))]
     (and
-      (let
-        [summaries (opt_i64_i64_map.with-capacity 1)]
-        (opt.opt-call-memory-blocks-need-roots? summaries writes))
-      (opt.opt-call-memory-blocks-write-memory? writes)
       (=
-        (opt-call-block-scan-early-candidate call)
+        (opt-call-block-scan-early-verdict (opt-call-block-scan-params) writes)
+        (bit-or 1 (opt.opt-call-memory-global-bit)))
+      (=
+        (opt-call-block-scan-early-verdict
+          (ir.compiler-ir-param-seq-empty)
+          call)
         (bit-or
           (opt.opt-call-memory-unknown-bit)
           (opt.opt-call-memory-global-bit))))))
@@ -97805,6 +97910,51 @@ i0.cont:
                       (ir.compiler-ir-label "warm_trap")))
                   "ordinary returns and potentially trapping instructions never seed coldness"))]))])))
 
+;; A module's extern has its own callee identity, so a runtime trap is
+;; recognized by the link it declares and never by the end of its name.
+(test
+  c60-cold-module-extern-follows-link
+  (match (irt.program
+    "extern @ext_cold symbol \"ext_cold\" : (-> never) abi c cold
+     extern @left/tl_oob_abort symbol \"tl_oob_abort\" : (-> never) abi c
+     extern @right/tl_div_abort symbol \"tl_div_abort\" : (-> never) abi c
+     extern @right/stop symbol \"tl_shift_abort\" : (-> never) abi c
+     extern @other/tl_oob_abort symbol \"unrelated\" : (-> never) abi c
+     function @caller(x=%0:i64) -> i64 vars 4 {
+     entry:
+       switch %0 base 0 [0:bounds, 1:divide, 2:renamed, 3:redirected] default ok
+     bounds:
+       %1 = call left/tl_oob_abort() : never
+     divide:
+       %2 = call right/tl_div_abort() : never
+     renamed:
+       %3 = call right/stop() : never
+     redirected:
+       %4 = call other/tl_oob_abort() : never
+     ok:
+       return %0
+     }")
+    [(Program _ fns externs _)
+      (let
+        [callees (ir.compiler-ir-cold-callees-build (& fns) (& externs))]
+        (match (ir.compiler-ir-function-seq-borrow (& fns) 0)
+          [(Function _ _ _ _ blocks _ _)
+            (let
+              [cold (ir.compiler-ir-cold-block-label-set blocks (& callees))]
+              (for [label (array "bounds" "divide" "renamed")]
+                (test.assert-true
+                  (opt_i64_i64_map.contains?
+                    (& cold)
+                    (ir.compiler-ir-label label))
+                  "an extern linked to a runtime trap seeds coldness"))
+              (for [label (array "redirected" "ok")]
+                (test.assert-true
+                  (not
+                    (opt_i64_i64_map.contains?
+                      (& cold)
+                      (ir.compiler-ir-label label)))
+                  "a trap's name linked elsewhere stays warm")))]))]))
+
 (test
   c60-cold-inliner-rejects-warm-to-cold-and-gates-cold-sites
   (let
@@ -105709,3 +105859,441 @@ i0.cont:
               (ir.compiler-ir-symbol-id stored))
             (= (opt_i64_i64_map.len (& state.reads)) 0))
           "a store of a constant still names its global, as a store only")))))
+
+;; Regression tests for extracted call-memory fixpoint propagation and
+;; stamped-scratch global-obj summaries.
+(define (opt-c316-two-mut-params) : ir.CompilerIrParamSeq
+  (let
+    [ty : ast.AstType (ast.ast-ty-mut-ref 0 (& (I64)))]
+    (ir.compiler-ir-param-seq-prepend
+      (Param "a" ty 0)
+      (ir.compiler-ir-param-seq-prepend
+        (Param "b" ty 1)
+        (ir.compiler-ir-param-seq-empty)))))
+
+(test
+  call-memory-cyclic-multihop-param-propagation
+  (let
+    [f0 : i64 (opt-test-symbol "c316_cm_f0")]
+    [f1 : i64 (opt-test-symbol "c316_cm_f1")]
+    [f2 : i64 (opt-test-symbol "c316_cm_f2")]
+    [f3 : i64 (opt-test-symbol "c316_cm_f3")]
+    ;; f0(a, b) calls f1(b, a) (no direct stores: deferred root resolution)
+    [fn0 : ir.CompilerIrFunction
+      (Function
+        f0
+        (opt-c316-two-mut-params)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (Call
+                2
+                f1
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 1) (Var 0))))
+                (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    ;; f1(a, b) calls f2(a, b) (no direct stores: deferred root resolution)
+    [fn1 : ir.CompilerIrFunction
+      (Function
+        f1
+        (opt-c316-two-mut-params)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (Call
+                2
+                f2
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 0) (Var 1))))
+                (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    ;; f2(a, b) writes *a and calls f0(b, a) -> preserves exact bit swap:
+    ;; f2 writes param 0, f1 writes param 0, f0 writes param 1.
+    [fn2 : ir.CompilerIrFunction
+      (Function
+        f2
+        (opt-c316-two-mut-params)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (StorePtr (Var 0) (I64 1) (I64))
+              (Call
+                2
+                f0
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 1) (Var 0))))
+                (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    ;; f3(a, b) allocates fresh storage and passes it to f1(fresh, a), so
+    ;; writing f1's param 0 lands in fresh storage (writes nothing observable!).
+    [fn3 : ir.CompilerIrFunction
+      (Function
+        f3
+        (opt-c316-two-mut-params)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (Alloc 2 (I64))
+              (Call
+                3
+                f1
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 2) (Var 0))))
+                (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& fn3)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& fn0)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& fn1)
+                (&
+                  (ir.compiler-ir-function-seq-prepend
+                    (& fn2)
+                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+    [summaries : opt_i64_i64_map.Map
+      (opt-call-memory-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& functions)
+        16)]
+    (test.assert-true
+      (opt-call-memory-summary-is? (& summaries) f0 2)
+      "f0 must summarize as writing param 1 only")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& summaries) f1 1)
+      "f1 must summarize as writing param 0 only")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& summaries) f2 1)
+      "f2 must summarize as writing param 0 only")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& summaries) f3 0)
+      "passing fresh alloc to param-writing cycle must summarize as 0")))
+
+(test
+  call-memory-cyclic-descriptor-global
+  (let
+    [caller : i64 (opt-test-symbol "c316_cm_desc_caller")]
+    [writer : i64 (opt-test-symbol "c316_cm_desc_writer")]
+    [arr : i64 (opt-test-symbol "c316_cm_desc_arr")]
+    [scalar : i64 (opt-test-symbol "c316_cm_desc_scalar")]
+    [fn-caller : ir.CompilerIrFunction
+      (Function
+        caller
+        (ir.compiler-ir-param-seq-empty)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs (Call 1 writer (Nil) (Unit)) (Return (No)))))
+        Ordinary
+        false)]
+    [fn-writer : ir.CompilerIrFunction
+      (Function
+        writer
+        (ir.compiler-ir-param-seq-empty)
+        (Unit)
+        16
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (Gep 1 (Global arr) (I64 0) (I64))
+              (Load 2 (Var 1) (I64))
+              (Gep 3 (Var 2) (I64 8) (U64))
+              (StorePtr (Var 3) (I64 7) (U64))
+              (Call 4 caller (Nil) (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& fn-caller)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& fn-writer)
+            (& (ir.compiler-ir-function-seq-empty)))))]
+    [descriptors : opt_i64_i64_map.Map
+      (opt.opt-call-memory-descriptor-globals
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (opt-call-memory-global-element-globals arr scalar))
+        (opt_i64_i64_map.with-capacity 8))]
+    [index : opt.OptProgramIndex (opt.opt-program-index-build (& functions))]
+    [with-desc : opt_i64_i64_map.Map
+      (opt.opt-call-memory-build-with-descriptor-globals
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& descriptors)
+        (& index)
+        8)]
+    [without-desc : opt_i64_i64_map.Map
+      (opt.opt-call-memory-build-with-descriptor-globals
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (opt_i64_i64_map.with-capacity 1))
+        (& index)
+        8)]
+    [u64-class : i64
+      (opt.opt-load-type-alias-class
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (U64)))]
+    [expected-elem : i64
+      (opt.opt-call-memory-summary-add-element-class 0 u64-class)]
+    (test.assert-true
+      (opt-call-memory-summary-is? (& with-desc) writer expected-elem)
+      "cyclic descriptor-global writer must summarize as element class")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& with-desc) caller expected-elem)
+      "cyclic caller must inherit descriptor-global element class")
+    (test.assert-true
+      (opt-call-memory-summary-has?
+        (& without-desc)
+        caller
+        (opt.opt-call-memory-unknown-bit))
+      "without descriptor-globals, cyclic caller must summarize as unknown")))
+
+(test
+  global-obj-stamped-reuse-and-reverse-chain
+  (let
+    [g1 : i64 (opt-test-symbol "c316_go_g1")]
+    [g2 : i64 (opt-test-symbol "c316_go_g2")]
+    [fn-a : i64 (opt-test-symbol "c316_go_writer_a")]
+    [fn-b : i64 (opt-test-symbol "c316_go_clean_b")]
+    [fn-c : i64 (opt-test-symbol "c316_go_escape_c")]
+    [g-ty : ast.AstType (DynArray 0)]
+    [gb : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 2)]
+    [_g1 : unit (opt-test-global-builder-push! (&mut gb) g1 g-ty (I64 0))]
+    [_g2 : unit (opt-test-global-builder-push! (&mut gb) g2 g-ty (I64 0))]
+    [globals : ir.CompilerIrGlobalSeq (ir.CompilerIrGlobalSeq gb.slots gb.len)]
+    ;; fn-a propagates g1 backwards across 3 reverse-ordered blocks (requires
+    ;; >1 fixpoint rounds over recorded propagators) and writes through %3.
+    [blocks-a : ir.CompilerIrBlockList
+      (let
+        [bb : ir.CompilerIrBlockBuilder
+          (ir.compiler-ir-block-builder-with-capacity 3)]
+        (ir.compiler-ir-block-builder-push!
+          (&mut bb)
+          (Block
+            0
+            (opt-test-instrs
+              (Mov 3 (Var 2) (I64))
+              (StorePtr (Var 3) (I64 9) (I64))
+              (Return (No)))))
+        (ir.compiler-ir-block-builder-push!
+          (&mut bb)
+          (Block 1 (opt-test-instrs (Mov 2 (Var 1) (I64)) (Jump 0))))
+        (ir.compiler-ir-block-builder-push!
+          (&mut bb)
+          (Block 2 (opt-test-instrs (Gep 1 (Global g1) (I64 0) (I64)) (Jump 1))))
+        (Array (ir.CompilerIrBlockSeq bb.slots bb.len)))]
+    ;; fn-b reuses the EXACT same var ids (%1, %2, %3) with no global owner,
+    ;; verifying stamped-slot clear does not leak fn-a's owners into fn-b.
+    [blocks-b : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          0
+          (opt-test-instrs
+            (Alloc 1 (I64))
+            (Mov 2 (Var 1) (I64))
+            (Mov 3 (Var 2) (I64))
+            (StorePtr (Var 3) (I64 4) (I64))
+            (Return (No)))))]
+    ;; fn-c escapes g2 via BinOp (not an allowed address use), leaving g1 unescaped.
+    [blocks-c : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          0
+          (opt-test-instrs
+            (Gep 1 (Global g2) (I64 0) (I64))
+            (BinOp 2 (Add) (Var 1) (I64 8) (I64))
+            (Return (Some (Var 2))))))]
+    [functions-clean : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (Function
+            fn-a
+            (ir.compiler-ir-param-seq-empty)
+            (Unit)
+            8
+            blocks-a
+            Ordinary
+            false))
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (&
+              (Function
+                fn-b
+                (ir.compiler-ir-param-seq-empty)
+                (Unit)
+                8
+                blocks-b
+                Ordinary
+                false))
+            (& (ir.compiler-ir-function-seq-empty)))))]
+    [functions-esc : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (Function
+            fn-c
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            8
+            blocks-c
+            Ordinary
+            false))
+        (& functions-clean))]
+    [obj-clean : opt.OptGlobalModRef
+      (opt-test-global-obj-build
+        (ir.clone-compiler-ir-global-seq (& globals))
+        (& functions-clean)
+        (& (opt_i64_i64_map.with-capacity 1))
+        16)]
+    [obj-esc : opt.OptGlobalModRef
+      (opt-test-global-obj-build
+        globals
+        (& functions-esc)
+        (& (opt_i64_i64_map.with-capacity 1))
+        16)]
+    (test.assert-true
+      (opt-og-writes? (& obj-clean) fn-a g1)
+      "reverse-order multi-round chain must attribute write to g1")
+    (test.assert-true
+      (not (opt-og-writes? (& obj-clean) fn-a g2))
+      "fn-a must not attribute write to unrelated g2")
+    (test.assert-true
+      (not (opt-og-writes? (& obj-clean) fn-b g1))
+      "stamped slot reuse must not leak fn-a var owners into fn-b")
+    (test.assert-true
+      (opt-og-writes? (& obj-esc) fn-b g2)
+      "escaped g2 must appear writable in every function")
+    (test.assert-true
+      (not (opt-og-writes? (& obj-esc) fn-b g1))
+      "escaping g2 must not mark unescaped g1 writable in fn-b")))
+
+(define (opt-test-count-select-in-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (= label want-label)
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Select _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(test
+  opt-licm-hoists-invariant-scalar-select-only
+  ;; LICM hoists pure scalar Select (lanes 0) when all three operands are
+  ;; loop-invariant, and refuses loop-varying or vector (lanes > 0) Select.
+  (let
+    [hoist-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %9 = le %1, %2 : i64
+             %6 = select %9, %1, %2 lanes 0 : i64
+             %7 = add %4, %6 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [varying-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %9 = le %4, %2 : i64
+             %6 = select %9, %1, %2 lanes 0 : i64
+             %7 = add %4, %6 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [vector-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             %8 = splat %1 lanes 4 : i64
+             %9 = splat %2 lanes 4 : i64
+             %10 = tail_mask %1, %2 lanes 4
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %6 = select %10, %8, %9 lanes 4 : i64
+             %11 = vector_reduce_sum %6 lanes 4 : i64
+             %7 = add %4, %11 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [entry-label : i64 (ir.compiler-ir-label "entry")]
+    [loop-label : i64 (ir.compiler-ir-label "loop")]
+    [hoist-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks hoist-func)]
+    [varying-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks varying-func)]
+    [vector-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks vector-func)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& hoist-func))))
+      "hoisted scalar Select function must pass IR verification")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& hoist-blocks) entry-label)
+      1
+      "LICM must hoist invariant scalar Select into entry preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& hoist-blocks) loop-label)
+      0
+      "LICM must remove hoisted scalar Select from loop")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& varying-blocks) entry-label)
+      0
+      "LICM must not hoist loop-varying scalar Select into preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& varying-blocks) loop-label)
+      1
+      "LICM must keep loop-varying scalar Select inside loop")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& vector-blocks) entry-label)
+      0
+      "LICM must not hoist vector (lanes > 0) Select into preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& vector-blocks) loop-label)
+      1
+      "LICM must keep vector (lanes > 0) Select inside loop")))

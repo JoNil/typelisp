@@ -26,10 +26,12 @@ case sse2-arithmetic-tail-guards
 source tests/spmd/sse2_arithmetic_tail_guards.tl
 mode sse2
 in fn _tl_sse2_arithmetic_tail_guards_guarded
-count = 5 foreach_tail_mask\.[0-9]+:
+contains foreach_tail_body
+not-contains foreach_tail_mask
 in fn _tl_sse2_arithmetic_tail_guards_rows
 contains row_origin_native
-contains foreach_tail_mask
+contains foreach_tail_body
+not-contains foreach_tail_mask
 
 case avx-arithmetic-tail
 source tests/spmd/sse2_arithmetic_tail.tl

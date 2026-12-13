@@ -1,0 +1,4 @@
+# C externs declared under a `tl_` name follow the target C ABI (#11646).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_runtime_spelled_extern|all|0,1,2|tests/integration/c_abi_runtime_spelled_extern.tl|42|-|-|c_abi_runtime_spelled_dep.tl benchmarks/c_abi_runtime_spelled_extern/baseline.c|-

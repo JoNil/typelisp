@@ -4015,11 +4015,7 @@
   ;; the scrutinee is an enum. Bare enum variant names, by contrast, are not.
   (match pattern
     [(Var name _) (tc.tc-name-id-list-add Nil name)]
-    [_
-      (tc.tc-borrow-check-pattern-bound-names
-        ctx
-        scrutinee-ty
-        (ast.clone-ast-pattern pattern))]))
+    [_ (tc.tc-borrow-check-pattern-bound-names ctx scrutinee-ty pattern)]))
 
 (define (match-body-source-expr-id [body : i64])
   (:cold) : i64
@@ -4060,24 +4056,14 @@
             [fact-env : tc.TcTypeEnv env]
             [names : tc.TcNameIdList
               (match (& scrutinee-ty)
-                [(No)
-                  (tc.tc-pattern-add-bound-name-ids
-                    (ast.clone-ast-pattern (& pattern))
-                    Nil)]
+                [(No) (tc.tc-pattern-add-bound-name-ids (& pattern) Nil)]
                 [(Some ty)
-                  (match (tc.tc-bind-match-pattern
-                    ctx
-                    env
-                    ty
-                    (ast.clone-ast-pattern (& pattern)))
+                  (match (tc.tc-bind-match-pattern ctx env ty (& pattern))
                     [(Ok checked)
                       (set! facts-available true)
                       (set! fact-env checked)
                       (pattern-bound-names ctx ty pattern)]
-                    [(Err _)
-                      (tc.tc-pattern-add-bound-name-ids
-                        (ast.clone-ast-pattern (& pattern))
-                        Nil)])])]
+                    [(Err _) (tc.tc-pattern-add-bound-name-ids (& pattern) Nil)])])]
             [bound : CompilerSemanticBindResult
               (bind-pattern!
                 state

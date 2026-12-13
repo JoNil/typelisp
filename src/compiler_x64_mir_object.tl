@@ -1292,26 +1292,26 @@
 
 ;; Direct x86-64 machine code for one MIR instruction, encoded from its typed
 ;; fields without mnemonic text or operand structs. `fixup-at` is the offset
-;; of a trailing 32-bit field for symbol `fn-syms[imm]`, or -1: RIP-relative
-;; when `fixup-pc`, else a sign-extended absolute address. Labels, direct
-;; branches and calls stay on the layout's label, branch and rel32 APIs.
+;; of a trailing 32-bit field for symbol `fn-syms[imm]`, or -1, relocated as
+;; `fixup`. Labels, direct branches and calls stay on the layout's label,
+;; branch and rel32 APIs.
 ;; `compiler_x64_mir_encode_tests` checks every form against the AT&T text
 ;; encoder byte for byte.
 (defstruct MirCode
   (bytes (Array u8 16))
   (len i64)
   (fixup-at i64)
-  (fixup-pc bool)
+  (fixup enc.X64RelocationIntent)
   (valid bool))
 
 (define (mir-code-new) : MirCode
-  (MirCode (make-array u8 16) 0 -1 true true))
+  (MirCode (make-array u8 16) 0 -1 (PcRelative) true))
 
 ;; Empty `c` for the next instruction, keeping its byte buffer.
 (define (mir-code-reset! [c : (&mut MirCode)]) : unit
   (set! c.len 0)
   (set! c.fixup-at -1)
-  (set! c.fixup-pc true)
+  (set! c.fixup (PcRelative))
   (set! c.valid true))
 
 (define (mir-code-byte! [c : (&mut MirCode)] [byte : i64]) : unit
@@ -1440,7 +1440,7 @@
         (mir-code-byte! c (+ reg-field 4))
         (mir-code-byte! c (+ (* scale 64) (+ (* (bit-and idx 7) 8) 5)))
         (set! c.fixup-at c.len)
-        (set! c.fixup-pc false)
+        (set! c.fixup (SignedAbsolute))
         (mir-code-le! c 0 4)]
       [else
         (let
@@ -1747,6 +1747,11 @@
             scale
             disp)
           (mir-code-imm! c val w))]
+      [(and (= opcode mir-op-lea-sym) (= width 4))
+        (mir-code-plus-r! c 4 0xb8 dst)
+        (set! c.fixup-at c.len)
+        (set! c.fixup (Absolute))
+        (mir-code-le! c 0 4)]
       [(= opcode mir-op-lea-sym)
         (mir-code-mem! c 8 0 0x8d dst false -1 mir-no-reg 0 0)]
       [(= opcode mir-op-lea-idx)
@@ -2021,7 +2026,7 @@
             (& code.bytes)
             code.len
             code.fixup-at
-            code.fixup-pc
+            code.fixup
             (if (< code.fixup-at 0)
               -1
               (sym.named!

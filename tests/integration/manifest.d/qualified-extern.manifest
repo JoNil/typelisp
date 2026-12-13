@@ -1,0 +1,7 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+qualified_extern_left_first|all|0,1,2|tests/integration/qualified_extern/left_first.tl|42|-|-|left.tl tl_right.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib
+qualified_extern_right_first|all|0,1,2|tests/integration/qualified_extern/right_first.tl|42|-|-|left.tl tl_right.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib
+qualified_extern_shadow_left_first|all|0,1,2|tests/integration/qualified_extern/shadow_left_first.tl|42|-|-|left.tl tl_right.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib
+qualified_extern_shadow_right_first|all|0,1,2|tests/integration/qualified_extern/shadow_right_first.tl|42|-|-|left.tl tl_right.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib
+qualified_extern_importers|all|0,1,2|tests/integration/qualified_extern/importers.tl|42|-|-|left.tl tl_right.tl importer.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib
+qualified_extern_bare|all|0,1,2|tests/integration/qualified_extern/bare.tl|42|-|-|tl_right.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib

@@ -3204,7 +3204,7 @@
         [id : i64
           (tc.tc-expr-var-name-id
             expr-bases
-            (ast.ast-expr-segment-bases-get expr-bases callee))]
+            (& (ast.ast-expr-segment-bases-get expr-bases callee)))]
         (if (< id 0)
           ""
           (let

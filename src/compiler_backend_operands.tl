@@ -1221,8 +1221,7 @@
 ;;   * the AVX2 word and the AVX2/AVX-512 byte variable-shift fallbacks;
 ;;   * gather reassembly and the AVX2 gather mask save;
 ;;   * shuffle selector, index and source staging;
-;;   * the AVX2 narrow predicated load/store fallbacks;
-;;   * AVX2 non-qword tail-mask staging.
+;;   * the AVX2 narrow predicated load/store fallbacks.
 ;; Each used to open its own `subq/addq` window on %rsp: stack motion that no
 ;; frame record described, and that shuffle's abort edge called out of.
 ;;
