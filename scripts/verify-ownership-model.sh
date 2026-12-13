@@ -310,12 +310,12 @@ for mutation in consume-drop move-drop join-drop-predecessor; do
             original='(ownership-set-result!
           places
           state
-          place.index
+          place
           1'
             replacement='(ownership-set-result!
           places
           state
-          place.index
+          place
           2'
             obligation='Consume clears non-Copy source'
             expected='ownership-crosscheck transfer mismatch: abstract=1 operation=7'
@@ -324,12 +324,12 @@ for mutation in consume-drop move-drop join-drop-predecessor; do
             original='(match (ownership-set-result!
           places
           state
-          source.index
+          source
           1'
             replacement='(match (ownership-set-result!
           places
           state
-          source.index
+          source
           2'
             obligation='Move clears non-Copy source while initializing destination'
             expected='ownership-crosscheck move mismatch: abstract=1 source=1 destination=3'
@@ -430,7 +430,7 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
             expected='ownership-loan-crosscheck reborrow mismatch: mode=6'
             ;;
         end-demand)
-            original='(if (ownership-loan-live? live after loan.index)'
+            original='(if (ownership-loan-live? live after loan)'
             replacement='(if false'
             obligation='Explicit ending cannot discard future child uses'
             expected='ownership-loan-crosscheck reborrow mismatch: mode=3'
@@ -473,7 +473,7 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
           (ownership-loan-exclusive? loan)
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)'
             replacement='(match OwnershipResult.Ok'
@@ -562,8 +562,8 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
             ;;
         holder-ancestors)
             original='                          (if (or
-                            (array-ref killable holder.index)
-                            (array-ref lent holder.index))
+                            (array-ref killable holder)
+                            (array-ref lent holder))
                             (ownership-loan-parent'
             replacement='                          (if false
                             (ownership-loan-parent'
@@ -595,17 +595,17 @@ for mutation in copy-destination consume-copy move-source branch return; do
     cp "$SOURCE_LOAN_VALUE" "$mutant_dir/loan_value_crosscheck.tl"
     case "$mutation" in
         copy-destination)
-            original='[(OwnershipOperation.Copy source dest)
+            original='[(OwnershipInstruction.Copy source dest)
         (match (ownership-loan-access
           body
           live
           state
-          source.index
+          source
           -1
           false
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)
           [(OwnershipResult.Err error) (OwnershipResult.Err error)]
@@ -614,20 +614,20 @@ for mutation in copy-destination consume-copy move-source branch return; do
               body
               live
               state
-              dest.index
+              dest
               -1
               true'
-            replacement='[(OwnershipOperation.Copy source dest)
+            replacement='[(OwnershipInstruction.Copy source dest)
         (match (ownership-loan-access
           body
           live
           state
-          source.index
+          source
           -1
           false
           block
           index
-          (& instr.source)
+          instr-source
           work
           limit)
           [(OwnershipResult.Err error) (OwnershipResult.Err error)]
@@ -636,7 +636,7 @@ for mutation in copy-destination consume-copy move-source branch return; do
               body
               live
               state
-              dest.index
+              dest
               -1
               false'
             obligation='Copy checks destination write conflicts'
@@ -644,18 +644,14 @@ for mutation in copy-destination consume-copy move-source branch return; do
             ;;
         consume-copy)
             original='(not
-            (array-ref
-              body.types
-              (array-ref body.places place.index).type.index).copy?)'
+            (array-ref body.types (array-ref body.places place).type.index).copy?)'
             replacement='true'
             obligation='Consuming Copy values needs only shared read authority'
             expected='ownership-loan-value mismatch: family=1 case=73'
             ;;
         move-source)
             original='(not
-            (array-ref
-              body.types
-              (array-ref body.places source.index).type.index).copy?)'
+            (array-ref body.types (array-ref body.places source).type.index).copy?)'
             replacement='false'
             obligation='Moving non-Copy values conflicts with retained source loans'
             expected='ownership-loan-value mismatch: family=1 case=212'
@@ -680,7 +676,7 @@ for mutation in copy-destination consume-copy move-source branch return; do
         return)
             original='(ownership-read
                                   (& state)
-                                  (& (array-ref operands.items k))
+                                  (array-ref operands.items k).index
                                   block-id
                                   j
                                   (& block.source))'
@@ -863,32 +859,31 @@ for mutation in auto-use discharge partial-discharge construction-leak premature
     replacement2=''
     case "$mutation" in
         auto-use)
-            original='(OwnershipOperation.Read
-        (OwnershipPlaceId (ownership-body-id-copy (& body.id)) place))'
-            replacement='(OwnershipOperation.Assign
-        (OwnershipPlaceId (ownership-body-id-copy (& body.id)) place))'
+            original='      output
+      (OwnershipInstruction.Read place)
+      source'
+            replacement='      output
+      (OwnershipInstruction.Assign place)
+      source'
             obligation='Automatic cleanup retains a read of its operand'
             expected='ownership-cleanup-crosscheck direct mismatch: modes=0 initial=1 operation=2'
             ;;
         discharge)
-            original='(OwnershipOperation.RequireEmpty
-            (ownership-place-id-copy (& binding.place)))'
-            replacement='(OwnershipOperation.Read
-            (ownership-place-id-copy (& binding.place)))'
+            original='(OwnershipInstruction.RequireEmpty binding.place.index)'
+            replacement='(OwnershipInstruction.Read binding.place.index)'
             obligation='Manual discharge requires every resource to be empty'
             expected='ownership-cleanup-crosscheck direct mismatch: modes=1 initial=0 operation=6'
             ;;
         partial-discharge)
-            original='(OwnershipOperation.Invalidate (ownership-cleanup-marker body owner)))'
-            replacement='(OwnershipOperation.Assign (ownership-cleanup-marker body owner)))'
+            original='(OwnershipInstruction.Invalidate (ownership-cleanup-marker body owner)))'
+            replacement='(OwnershipInstruction.Assign (ownership-cleanup-marker body owner)))'
             obligation='Unrestored partial discharge rejects at normal exit'
             expected='ownership-cleanup-crosscheck control mismatch: case=9'
             ;;
         construction-leak)
             original='(ownership-cleanup-emit!
           output
-          (OwnershipOperation.RequireEmpty
-            (ownership-place-id-copy (& binding.place)))
+          (OwnershipInstruction.RequireEmpty binding.place.index)
           source
           instruction
           work
@@ -896,8 +891,7 @@ for mutation in auto-use discharge partial-discharge construction-leak premature
             replacement='(or (= (ownership-cleanup-phase body plan point owner) 1)
           (ownership-cleanup-emit!
             output
-            (OwnershipOperation.RequireEmpty
-              (ownership-place-id-copy (& binding.place)))
+            (OwnershipInstruction.RequireEmpty binding.place.index)
             source
             instruction
             work
@@ -906,11 +900,11 @@ for mutation in auto-use discharge partial-discharge construction-leak premature
             expected='ownership-cleanup-crosscheck control mismatch: case=2'
             ;;
         premature-activation)
-            original='[(OwnershipOperation.BeginConstruction id)
-                    (set! owner id.index)
+            original='[(OwnershipInstruction.BeginConstruction id)
+                    (set! owner id)
                     (set! action 1)]'
-            replacement='[(OwnershipOperation.BeginConstruction id)
-                    (set! owner id.index)
+            replacement='[(OwnershipInstruction.BeginConstruction id)
+                    (set! owner id)
                     (set! action 2)]'
             obligation='Construction does not activate automatic cleanup'
             expected='ownership-cleanup-crosscheck control mismatch: case=3'

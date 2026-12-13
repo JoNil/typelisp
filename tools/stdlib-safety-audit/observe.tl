@@ -70,7 +70,7 @@
         env
         (tc.tc-expr-var-name-id
           (tc.tc-context-expr-segment-bases ctx)
-          (tc.tc-context-expr-get ctx head)))]
+          (& (tc.tc-context-expr-get ctx head))))]
     (when
       (>= raw 0)
       (let

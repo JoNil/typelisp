@@ -2755,7 +2755,6 @@
               [elem-ty ty])))
         (be_simd.compiler-backend-emit-vector-shuffle
           ctx.type-segment-bases
-          ctx.target-policy.target
           ctx.function
           ctx.current-label
           ctx.assignments
@@ -2766,7 +2765,6 @@
           active-lanes
           lanes
           elem-ty
-          ctx.plan
           ctx.program-index
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(TailMask dst index len lanes)
@@ -8587,25 +8585,38 @@
               (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
                 program-index.backend-state
                 call-space)
-              (Ok
-                (str_cat.str-cat
-                  (be_operand.compiler-backend-emit-call-space-sub call-space)
-                  args-asm
-                  (be_calls.compiler-backend-varargs-pre-call
-                    type-segment-bases
-                    target
-                    extern-call-info
-                    param-types)
-                  "    call "
-                  call-symbol
-                  "\n"
-                  (be_operand.compiler-backend-emit-call-space-add call-space)
-                  (be_scalar.compiler-backend-return-tail
-                    program-index.backend-state
-                    source-function
-                    assignments
-                    vars
-                    blocks))))))]
+              (let
+                [prefix : String
+                  (str_cat.str-cat
+                    (be_operand.compiler-backend-emit-call-space-sub call-space)
+                    args-asm
+                    (be_calls.compiler-backend-varargs-pre-call
+                      type-segment-bases
+                      target
+                      extern-call-info
+                      param-types))]
+                (Ok
+                  (if (be_facts.compiler-backend-runtime-abort-call?
+                    program-index
+                    name)
+                    (str_cat.str-cat
+                      prefix
+                      (be_facts.compiler-backend-plain-abort-call
+                        program-index.backend-state
+                        call-symbol))
+                    (str_cat.str-cat
+                      prefix
+                      "    call "
+                      call-symbol
+                      "\n"
+                      (be_operand.compiler-backend-emit-call-space-add
+                        call-space)
+                      (be_scalar.compiler-backend-return-tail
+                        program-index.backend-state
+                        source-function
+                        assignments
+                        vars
+                        blocks))))))))]
       [(Err message)
         (be_state.compiler-backend-instr-error-from instr-diag message)])))
 
@@ -25386,7 +25397,7 @@
                           ".L"
                           label-scope
                           "_tl_bounds_fail:\n"
-                          (be_scalar.compiler-backend-plain-abort-call
+                          (be_facts.compiler-backend-plain-abort-call
                             backend-state
                             "tl_oob_abort"))
                         "")]
@@ -28571,6 +28582,7 @@ tl_shared_object_init:
     [floats : be_state.BackendFloatSeq collections.floats.items]
     [uses-avx2-i64-lane-id : bool collections.uses-avx2-i64-lane-id]
     [uses-avx512-i64-lane-id : bool collections.uses-avx512-i64-lane-id]
+    [uses-tail-mask-table : bool collections.uses-tail-mask-table]
     [uses-f64-neg : bool collections.uses-f64-neg]
     [uses-f32-neg : bool collections.uses-f32-neg]
     [span-index : be_state.CompilerBackendSourceSpanIndex
@@ -28656,6 +28668,7 @@ tl_shared_object_init:
             floats
             uses-avx2-i64-lane-id
             uses-avx512-i64-lane-id
+            uses-tail-mask-table
             uses-f64-neg
             uses-f32-neg
             globals-buf

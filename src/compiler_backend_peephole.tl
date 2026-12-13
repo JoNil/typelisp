@@ -1444,7 +1444,7 @@
     backend-state))
 
 ;; The ordinary push-mode rebase with an optional callee-save band squeeze
-;; (see compiler-backend-rsp-rebase-full-result-with-saves).
+;; (see compiler-backend-rsp-rebase-full-result-with-saves-anchored).
 (define (compiler-backend-rsp-rebase-full-result-squeezed
   [text : String]
   [frame : i64]
@@ -1595,55 +1595,6 @@
     (if newline
       ", %rsp\n"
       ", %rsp")))
-
-;; RG-1 fix B. `save-regs` is the set the PROLOGUE ORIGINALLY SAVED and is what
-;; classifies (and so deletes) the save/restore movq lines and the pop-run
-;; entry; `push-regs` is the set the pass EMITS pushes and pops for. They are
-;; the same array on the ordinary call above. When fix B trims one, a register
-;; in `save-regs` but not in `push-regs` has its save/restore deleted like any
-;; other and its epilogue `popq` dropped with it, so the pass emits neither
-;; half of a pair the body had no use for.
-;;
-;; `squeeze` > 0 removes the band of that many bytes just below the var
-;; region, which is the start of the callee-save slot area. Push mode deletes
-;; every save that names it, so it would otherwise stay as a hole between the
-;; var slots and the bottom-of-frame regions. `frame` already excludes the
-;; squeezed bytes. References above the band rebase as usual, and those below
-;; it are lifted by `squeeze` so they keep their original %rsp offsets. Any
-;; other frame reference into the band fails the audit, like an unrecognized
-;; saved-CSR-slot reference. A failed pass returns its input whatever the
-;; squeeze, so the caller's keep-rbp fallback is unchanged.
-(define (compiler-backend-rsp-rebase-full-result-with-saves
-  [text : String]
-  [frame : i64]
-  [fpo : bool]
-  [push-regs : (__tl_dyn-array String)]
-  [push-count : i64]
-  [save-regs : (__tl_dyn-array String)]
-  [save-count : i64]
-  [slot-vars : i64]
-  [squeeze : i64]
-  [backend-state : be_state.CompilerBackendState]) : CompilerBackendRspRebaseResult
-  (let
-    [res : CompilerBackendRspRebaseAnchoredResult
-      (compiler-backend-rsp-rebase-full-result-with-saves-anchored
-        (& text)
-        frame
-        fpo
-        (& push-regs)
-        push-count
-        (& save-regs)
-        save-count
-        slot-vars
-        squeeze
-        -2
-        backend-state)]
-    (CompilerBackendRspRebaseResult
-      (if res.ok
-        res.text
-        text)
-      res.ok
-      res.csr-ref-mask)))
 
 (defstruct RspRebaseCfg
   (data (Ptr u8))
@@ -2183,6 +2134,23 @@
           [else (set! st.ok false)]))
       (when leave? (set! st.valid false)))))
 
+;; RG-1 fix B. `save-regs` is the set the PROLOGUE ORIGINALLY SAVED and is what
+;; classifies (and so deletes) the save/restore movq lines and the pop-run
+;; entry; `push-regs` is the set the pass EMITS pushes and pops for. They are
+;; the same array on the ordinary call above. When fix B trims one, a register
+;; in `save-regs` but not in `push-regs` has its save/restore deleted like any
+;; other and its epilogue `popq` dropped with it, so the pass emits neither
+;; half of a pair the body had no use for.
+;;
+;; `squeeze` > 0 removes the band of that many bytes just below the var
+;; region, which is the start of the callee-save slot area. Push mode deletes
+;; every save that names it, so it would otherwise stay as a hole between the
+;; var slots and the bottom-of-frame regions. `frame` already excludes the
+;; squeezed bytes. References above the band rebase as usual, and those below
+;; it are lifted by `squeeze` so they keep their original %rsp offsets. Any
+;; other frame reference into the band fails the audit, like an unrecognized
+;; saved-CSR-slot reference. A failed pass returns its input whatever the
+;; squeeze, so the caller's keep-rbp fallback is unchanged.
 (define (compiler-backend-rsp-rebase-full-result-with-saves-anchored
   [text : (& t str)]
   [frame : i64]
@@ -3766,33 +3734,28 @@
   [start : i64]
   [end : i64]) : bool
   (let
-    [i : i64 start]
-    (while (and (< i end) (asm-byte-is? data i 32))
-      (+= i 1))
-    (let
-      [e : i64 end]
-      (while (and (> e i) (asm-byte-is? data (- e 1) 32))
-        (-= e 1))
-      (or
-        (asm-prefix? data i e "call .L_tl_abort_tl_")
-        (and
-          (asm-prefix? data i e "call tl_")
-          (or
-            (asm-prefix? data i e "call tl_abort_thunk.")
-            (asm-any?
-              asm-eq?
-              data
-              i
-              e
-              "call tl_oob_abort"
-              "call tl_oob_abort_at"
-              "call tl_shift_abort"
-              "call tl_shift_abort_at"
-              "call tl_div_abort"
-              "call tl_div_abort_at"
-              "call tl_panic_at"
-              "call tl_region_abort"
-              "call tl_oom_abort")))))))
+    [i : i64 (compiler-backend-cold-line-first data start end)]
+    [e : i64 (compiler-backend-abort-call-end data i end)]
+    (or
+      (asm-prefix? data i e "call .L_tl_abort_tl_")
+      (and
+        (asm-prefix? data i e "call tl_")
+        (or
+          (asm-prefix? data i e "call tl_abort_thunk.")
+          (asm-any?
+            asm-eq?
+            data
+            i
+            e
+            "call tl_oob_abort"
+            "call tl_oob_abort_at"
+            "call tl_shift_abort"
+            "call tl_shift_abort_at"
+            "call tl_div_abort"
+            "call tl_div_abort_at"
+            "call tl_panic_at"
+            "call tl_region_abort"
+            "call tl_oom_abort"))))))
 
 ;; True iff `text` holds at least one `call`/`callq` line that RETURNS to this
 ;; function -- i.e. a call line that is not one of the `never` abort handlers
@@ -6222,6 +6185,44 @@
     (set!
       (deref (be_state.compiler-backend-stream-state-ptr stream)).records-len
       len)))
+
+;; Join each abort call and the `ud2` that closes it into one record, so every
+;; later pass moves, shares or drops them together. A located call is followed
+;; by its return-address label instead and stays as it is.
+(define (compiler-backend-abort-join-traps!
+  [walk : (&mut walk CompilerBackendPeepholeWalkState)]) : unit
+  (for [k (iterator.range 0 walk.abort-cand-len)]
+    (let
+      [call : i64 (array-ref walk.abort-cands k)]
+      [trap : i64 (+ call 1)]
+      (when
+        (and
+          (< trap walk.len)
+          (compiler-backend-compact-record-eq?
+            (& (array-ref walk.lines trap))
+            "    ud2"))
+        (let
+          [text : String
+            (let
+              [rec : (& walk be_state.CompilerBackendPeepholeLineRecord)
+                (& (array-ref walk.lines call))]
+              [span : AsmSpan (record-span rec)]
+              (str_cat.str-cat
+                (string.substring rec.src span.start (- span.end span.start))
+                "\n    ud2"))]
+          (set!
+            (array-ref walk.lines call).span
+            (shl
+              (string.string-length (& text))
+              compiler-backend-peephole-record-span-shift))
+          (set! (array-ref walk.lines call).src text)
+          (set!
+            (array-ref walk.lines call).meta
+            (bit-or
+              (array-ref walk.lines call).meta
+              compiler-backend-peephole-record-owned-bit))
+          (set! (array-ref walk.lines call).tokens 0)
+          (set! (array-ref walk.live trap) 0))))))
 
 (define (compiler-backend-peephole-records-close
   [walk : CompilerBackendPeepholeWalkState]) : be_state.CompilerBackendPeepholeLineVec
@@ -9435,6 +9436,20 @@
             (-= k 1))))
       result)))
 
+;; End of the call in an abort record, which may carry its `ud2` as well.
+(define (compiler-backend-abort-call-end
+  [data : (Ptr u8)]
+  [first : i64]
+  [end : i64]) : i64
+  (let
+    [trap : i64 (- end 8)]
+    (compiler-backend-cold-line-last
+      data
+      first
+      (if (and (> trap first) (asm-eq? data trap end "\n    ud2"))
+        trap
+        end))))
+
 ;; Kind 0..4 for an argument-free abort call (`call [.L_tl_abort_]tl_*_abort`),
 ;; or -1 otherwise.
 (define (compiler-backend-cold-argless-abort-kind [span : AsmSpan]) : i64
@@ -9454,7 +9469,7 @@
   (let
     [first : i64
       (compiler-backend-cold-line-first span.data span.start span.end)]
-    [last : i64 (compiler-backend-cold-line-last span.data first span.end)]
+    [last : i64 (compiler-backend-abort-call-end span.data first span.end)]
     (if (not (asm-prefix? span.data first last "call "))
       -1
       (let
@@ -9579,7 +9594,7 @@
               (be_state.compiler-backend-asm-append2 (&mut key) part "\n")))))
       (be_state.compiler-backend-asm-buf-finish (& key)))))
 
-;; Keep a bare call, a call followed by ud2, and a located row distinct.
+;; Keep a bare call, a call that carries its ud2, and a located row distinct.
 (define (compiler-backend-cold-shared-body
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
   [j : i64]
@@ -9601,18 +9616,9 @@
     (let
       [first (span-first span)]
       [last (compiler-backend-cold-line-last span.data first span.end)]
-      [key (string.substring rec.src first (- last first))]
-      [next (compiler-backend-compact-step-live v call t 1)]
-      (cond
-        [(< next 0) key]
-        [(and
-            (not debug?)
-            (= next (- t 1))
-            (compiler-backend-compact-record-eq?
-              (& (array-ref v.lines next))
-              "    ud2"))
-          (str_cat.str-cat key "\nud2")]
-        [else ""]))))
+      (if (< (compiler-backend-compact-step-live v call t 1) 0)
+        (string.substring rec.src first (- last first))
+        ""))))
 
 ;; Plan COLD-1 for one group (see above) from the walk's candidates alone: each
 ;; abort call locates its stub by a short walk back to the opening jump and a
@@ -11668,14 +11674,6 @@
           (or
             (not (asm-prefix? span.data first me "call"))
             (and
-              (not (compiler-backend-tail-abort? span.data span.start span.end))
-              (not
-                (compiler-backend-outline-noreturn-call?
-                  span.data
-                  first
-                  me
-                  os
-                  span.end))
               (not (compiler-backend-tail-abort-site-follows? v index hi))
               (not
                 (compiler-backend-outline-contains?
@@ -23292,6 +23290,7 @@
         owners
         prev-abort?))
     (frame.finish! (&mut walk.frames) (&mut walk.live) backend-state)
+    (compiler-backend-abort-join-traps! (&mut walk))
     (compiler-backend-peephole-records-close walk)))
 
 (define (compiler-backend-peephole-asm-once-records

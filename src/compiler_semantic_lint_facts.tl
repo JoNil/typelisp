@@ -2460,11 +2460,7 @@
       (string.copy
         (ci.intern-str
           (csym.compiler-symbols-decl-name-id-at-index symbols declaration)))]
-    (match (tc.tc-context-enum-variants-at-handle
-      ctx
-      handle
-      -1
-      (string.copy (& name)))
+    (match (tc.tc-context-enum-variants-at-handle ctx handle -1 (& name))
       [(Ok defs)
         ;; Each declared variant fills its own slot of an exact-size array.
         (let
@@ -2725,7 +2721,7 @@
                         env
                         (tc.tc-expr-var-name-id
                           (tc.tc-context-expr-bases ctx)
-                          (tc.tc-context-expr-get ctx head-id))))]
+                          (& (tc.tc-context-expr-get ctx head-id)))))]
                   (for [index (iterator.range 0 args.len)]
                     (let
                       [arg : i64 (ast.ast-expr-list-get (& args) index -1)]

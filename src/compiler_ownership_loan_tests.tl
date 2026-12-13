@@ -21,31 +21,33 @@
     (fixture.ownership-test-source 5)))
 
 (define (loan-test-op [kind : i64] [loan : i64] [place : i64]) : own.OwnershipInstruction
-  (own.OwnershipInstruction
-    (match kind
-      [0 (own.OwnershipOperation.Borrow (loan-test-id loan))]
-      [1 (own.OwnershipOperation.Reborrow (loan-test-id loan))]
-      [2 (own.OwnershipOperation.UseLoan (loan-test-id loan))]
-      [3 (own.OwnershipOperation.EndLoan (loan-test-id loan))]
-      [4
-        (own.OwnershipOperation.AccessThrough
-          (loan-test-id loan)
-          (fixture.ownership-test-place-id place)
-          own.OwnershipAccess.Read)]
-      [5
-        (own.OwnershipOperation.AccessThrough
-          (loan-test-id loan)
-          (fixture.ownership-test-place-id place)
-          own.OwnershipAccess.Write)]
-      [6 (own.OwnershipOperation.Read (fixture.ownership-test-place-id place))]
-      [7
-        (own.OwnershipOperation.Assign (fixture.ownership-test-place-id place))]
-      [8
-        (own.OwnershipOperation.Consume (fixture.ownership-test-place-id place))]
-      [_
-        (own.OwnershipOperation.Invalidate
-          (fixture.ownership-test-place-id place))])
-    (fixture.ownership-test-source (+ 10 kind))))
+  (match kind
+    [0 (own.OwnershipInstruction.Borrow loan)]
+    [1 (own.OwnershipInstruction.Reborrow loan)]
+    [2 (own.OwnershipInstruction.UseLoan loan)]
+    [3 (own.OwnershipInstruction.EndLoan loan)]
+    [4 (own.OwnershipInstruction.ReadThrough loan place)]
+    [5 (own.OwnershipInstruction.WriteThrough loan place)]
+    [6 (own.OwnershipInstruction.Read place)]
+    [7 (own.OwnershipInstruction.Assign place)]
+    [8 (own.OwnershipInstruction.Consume place)]
+    [_ (own.OwnershipInstruction.Invalidate place)]))
+
+(define (loan-test-source-for [instr : (& instr own.OwnershipInstruction)]) : own.OwnershipSource
+  (fixture.ownership-test-source
+    (+
+      10
+      (match instr
+        [(own.OwnershipInstruction.Borrow _) 0]
+        [(own.OwnershipInstruction.Reborrow _) 1]
+        [(own.OwnershipInstruction.UseLoan _) 2]
+        [(own.OwnershipInstruction.EndLoan _) 3]
+        [(own.OwnershipInstruction.ReadThrough _ _) 4]
+        [(own.OwnershipInstruction.WriteThrough _ _) 5]
+        [(own.OwnershipInstruction.Read _) 6]
+        [(own.OwnershipInstruction.Assign _) 7]
+        [(own.OwnershipInstruction.Consume _) 8]
+        [_ 9]))))
 
 (define (loan-test-body
   [loans : (__tl_dyn-array own.OwnershipLoan)]
@@ -55,6 +57,13 @@
       (fixture.ownership-test-single
         instructions
         (fixture.ownership-test-return))]
+    [i : i64 0]
+    (while (< i (array-length (array-ref body.blocks 0).instructions))
+      (set!
+        (array-ref (array-ref body.blocks 0).sources i)
+        (loan-test-source-for
+          (& (array-ref (array-ref body.blocks 0).instructions i))))
+      (set! i (+ i 1)))
     (set! body.loans loans)
     body))
 
@@ -306,8 +315,10 @@
           [stale : own.OwnershipLoanId (loan-test-id 0)]
           (set! stale.body.generation (cast 99 : u64))
           (set!
-            (array-ref (array-ref body.blocks 0).instructions 0).operation
-            (own.OwnershipOperation.Borrow stale)))]
+            (array-ref (array-ref body.blocks 0).instructions 0)
+            (own.ownership-instruction-encode
+              (& body.id)
+              (own.OwnershipOperation.Borrow stale))))]
       [(= mode 1)
         (let
           [stale : own.OwnershipLoanId (loan-test-id 0)]
@@ -375,10 +386,12 @@
             (or (= mode 0) (= mode 2))
             (set! bad.body.owner (cast 999 : u64)))
           (set!
-            (array-ref (array-ref body.blocks 0).instructions at).operation
-            (if (= mode 3)
-              (own.OwnershipOperation.Reborrow bad)
-              (own.OwnershipOperation.Borrow bad)))
+            (array-ref (array-ref body.blocks 0).instructions at)
+            (own.ownership-instruction-encode
+              (& body.id)
+              (if (= mode 3)
+                (own.OwnershipOperation.Reborrow bad)
+                (own.OwnershipOperation.Borrow bad))))
           (match (own.ownership-check (& body) (own.ownership-default-limits))
             [(own.OwnershipResult.Ok) (return (+ 420 mode))]
             [(own.OwnershipResult.Err error-box)
@@ -575,27 +588,12 @@
         6
         3)]
     [instruction : own.OwnershipInstruction
-      (own.OwnershipInstruction
-        (cond
-          [(= mode 0)
-            (own.OwnershipOperation.Move
-              (fixture.ownership-test-place-id 3)
-              (fixture.ownership-test-place-id 5))]
-          [(= mode 1)
-            (own.OwnershipOperation.Copy
-              (fixture.ownership-test-place-id 4)
-              (fixture.ownership-test-place-id 3))]
-          [(= mode 2)
-            (own.OwnershipOperation.Copy
-              (fixture.ownership-test-place-id 3)
-              (fixture.ownership-test-place-id 5))]
-          [(= mode 3)
-            (own.OwnershipOperation.Move
-              (fixture.ownership-test-place-id 3)
-              (fixture.ownership-test-place-id 5))]
-          [else
-            (own.OwnershipOperation.Consume (fixture.ownership-test-place-id 6))])
-        (fixture.ownership-test-source 20))]
+      (cond
+        [(= mode 0) (own.OwnershipInstruction.Move 3 5)]
+        [(= mode 1) (own.OwnershipInstruction.Copy 4 3)]
+        [(= mode 2) (own.OwnershipInstruction.Copy 3 5)]
+        [(= mode 3) (own.OwnershipInstruction.Move 3 5)]
+        [else (own.OwnershipInstruction.Consume 6)])]
     [body : own.OwnershipBody
       (loan-test-body
         (__tl_make-array (loan-test-loan place false -1))
@@ -973,18 +971,10 @@
 ;; after the move, before p5 is read: %loan0 crosses the move as p6's demand
 ;; and the write conflicts.
 (define (loan-test-may-use [loan : i64] [holder : i64]) : own.OwnershipInstruction
-  (own.OwnershipInstruction
-    (own.OwnershipOperation.MayUseLoan
-      (loan-test-id loan)
-      (fixture.ownership-test-place-id holder))
-    (fixture.ownership-test-source 30)))
+  (own.OwnershipInstruction.MayUseLoan loan holder))
 
 (define (loan-test-move [source : i64] [dest : i64]) : own.OwnershipInstruction
-  (own.OwnershipInstruction
-    (own.OwnershipOperation.Move
-      (fixture.ownership-test-place-id source)
-      (fixture.ownership-test-place-id dest))
-    (fixture.ownership-test-source 31)))
+  (own.OwnershipInstruction.Move source dest))
 
 (define (loan-test-holder-body [mode : i64]) : own.OwnershipBody
   (let
@@ -1363,9 +1353,7 @@
     "the fused conflict scan matches the reference result and work at budget boundaries"))
 
 (define (loan-test-kill [place : i64]) : own.OwnershipInstruction
-  (own.OwnershipInstruction
-    (own.OwnershipOperation.KillLoans (fixture.ownership-test-place-id place))
-    (fixture.ownership-test-source 30)))
+  (own.OwnershipInstruction.KillLoans place))
 
 ;; `KillLoans` (#10397): mode 0 overwrites the reference after reborrowing
 ;; its referent, so a direct loan issued afterwards and a write through it do
