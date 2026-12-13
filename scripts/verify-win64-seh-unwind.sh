@@ -18,7 +18,8 @@ set -eu
 #    unwinds through each victim with RtlVirtualUnwind and must recover every
 #    nonvolatile register the driver seeded, and the driver's %rsp and %rip.
 # 3. Direct builds. Check the linked ordinary and bounds-failure return PCs
-#    with RtlVirtualUnwind, without taking a failing branch.
+#    with RtlVirtualUnwind, without taking a failing branch. At -O2 the checked
+#    functions must be the framed MIR bodies mir_route_fixture.tl emits.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -178,7 +179,7 @@ echo "win64 SEH virtual unwind recovered every seeded register"
 guarded_calls() {
     llvm-readobj --unwind "$1" > "$1.unwind"
     llvm-objdump -d --no-show-raw-insn --no-print-imm-hex "$1" > "$1.dis"
-    awk '
+    awk -v entries="$1.entries" '
         BEGIN {
             reg["%rbx"]=3; reg["%rbp"]=5; reg["%rsi"]=6; reg["%rdi"]=7
             for (i=12; i<=15; i++) reg["%r" i]=i
@@ -242,6 +243,7 @@ guarded_calls() {
                             plain=target
                             if (ordinary) caller++; else idx++
                         }
+                        print entry > entries
                         return
                     }
                 } else {
@@ -258,6 +260,43 @@ guarded_calls() {
         }
     ' "$1.unwind" "$1.dis" > "$1.pcs" || fail "cannot identify guarded calls in $1"
 }
+
+# One line per function of disassembly $1: its instructions without addresses
+# and branch targets. With a list $2, only the functions entered there.
+bodies() {
+    awk -v entries="${2:-}" '
+        BEGIN { while (entries != "" && (getline line < entries) > 0) want[line]=1 }
+        { sub(/\r$/, "") }
+        function flush() { if (body != "" && on) print body; body="" }
+        /^[0-9a-f]+ <.*>:$/ { flush(); on=(entries == ""); next }
+        $1 ~ /^[0-9a-f]+:$/ {
+            sub(/^0+/, "", $1)
+            pc = "0x" substr($1, 1, length($1)-1)
+            if (entries != "" && (pc in want)) { flush(); on=1 }
+            text=$2
+            if ($2 !~ /^(call|j)/) for (i=3; i<=NF; i++) text=text " " $i
+            body=body text ";"
+            if (entries != "" && $2 == "ud2") { flush(); on=0 }
+        }
+        END { flush() }
+    ' "$1" | sort
+}
+
+# Executable emission reaches typed MIR, but falls back to legacy text without
+# a diagnostic. At -O2 the fixture proves MIR emits these three functions, and
+# each image below must contain exactly the same three bodies.
+"$COMPILER" run src/tests/mir_route_fixture.tl \
+    --stdlib-root "$ROOT/stdlib" \
+    --stdlib-root "$ROOT/src" \
+    -- "$FIXTURES/guarded.tl" 2 "$ROOT/stdlib" "$WORK/guarded-mir.obj" \
+    _tl_guarded_idx0 _tl_guarded_idx _tl_guarded_caller \
+    || fail "-O2 does not emit the guarded functions through MIR"
+llvm-objdump -d --no-show-raw-insn --no-print-imm-hex \
+    --disassemble-symbols=_tl_guarded_idx0,_tl_guarded_idx,_tl_guarded_caller \
+    "$WORK/guarded-mir.obj" > "$WORK/guarded-mir.dis"
+bodies "$WORK/guarded-mir.dis" > "$WORK/guarded-mir.bodies"
+[ "$(grep -c 'ud2;$' "$WORK/guarded-mir.bodies")" -eq 3 ] \
+    || fail "expected three MIR bodies"
 
 # Direct executable emission reaches MIR. compile + assemble does not.
 for level in 1 2; do
@@ -284,6 +323,11 @@ for level in 1 2; do
         "$image" one || status=$?
         [ "$status" = 42 ] || fail "$image index 1 returned $status"
         guarded_calls "$image"
+        if [ "$level" = 2 ]; then
+            bodies "$image.dis" "$image.entries" > "$image.bodies"
+            diff -u "$WORK/guarded-mir.bodies" "$image.bodies" \
+                || fail "$image does not hold the framed -O2 MIR bodies"
+        fi
         while read -r pc depth located saved; do
             echo "$image return $pc depth $depth located $located saved $saved"
             "$image" "$((pc))" "$depth" "$located" $saved \

@@ -12,10 +12,6 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_le))
 
-(defmacro (surface-facts-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (defstruct SurfaceTypecheckFacts
   (macro-prefix-decl-count i64)
   (prefix-decl-count i64)
@@ -131,9 +127,8 @@
     (surface-clone-i64-array (& facts.clone-call-indices))))
 
 ;; Transfer the installed publication into the caller's current arena before
-;; its source frontend is retired. Keep both activation and composite status;
-;; prefix rebasing still belongs to macro expansion/typechecking. The caller
-;; must clear the publication before releasing the destination owner.
+;; its source frontend is retired. The caller must clear the publication before
+;; releasing the destination owner.
 (define (surface-typecheck-facts-retain-current!) : unit
   (if surface-typecheck-facts-installed
     (set!
