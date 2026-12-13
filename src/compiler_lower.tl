@@ -5278,9 +5278,6 @@
               (& (__tl-box-place global-cache))
               source-id))]))))
 
-(define (lower-name-cache-lookup-id [cache : LowerNameCache] [source-id : i64]) : tc_core.TcMaybeString
-  (lower-name-cache-lookup-id-ref (& cache) source-id))
-
 (define (lower-name-cache-lookup-logical-id
   [cache : (& cache LowerNameCache)]
   [source-id : i64]
@@ -5642,7 +5639,7 @@
 ;; Build a small overlay type cache from `env` (the module-local type
 ;; bindings only). On a miss it falls through to the shared global cache
 ;; in the lower state's `decls-global-type-cache` cell (see
-;; lower-type-cache-lookup-id).
+;; lower-type-cache-lookup-id-ref).
 (define (lower-type-cache-overlay
   [lower-state : CompilerLowerState]
   [env : tc_core.TcTypeEnv]) : LowerTypeCache
@@ -5676,12 +5673,6 @@
                   (& (__tl-box-place global-cache))
                   name-id
                   display-name))])))]))
-
-(define (lower-type-cache-lookup-id
-  [cache : LowerTypeCache]
-  [name-id : i64]
-  [display-name : String]) : tc_core.ResultTcType
-  (lower-type-cache-lookup-id-ref (& cache) name-id (& display-name)))
 
 (define (lower-hygiene-source-name [name : String]) : String
   (if (tc_core.tc-hygiene-global-name? name)
@@ -12755,9 +12746,6 @@
       true]
     [(Unsafe inner-box) (lower-type-decl-ref? (& inner-box))]
     [_ false]))
-
-(define (lower-type-decl? [decl : ast.AstDecl]) : bool
-  (lower-type-decl-ref? (& decl)))
 
 (define (lower-type-decl-used?
   [session : cis.InternStructuralSessionHandle]
@@ -34334,119 +34322,6 @@
           (Var var-id)
           (String)))]))
 
-(define (lower-substring-finish-after-len-check
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [len-ok-var : i64]
-  [fail-label : i64]
-  [copy-label : i64]) : ResultLowerExpr
-  (let
-    [fail-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit state (Branch (Var len-ok-var) copy-label fail-label))
-        fail-label)]
-    [copy-start : LowerState
-      (lower-state-finish-block (lower-oob-abort fail-start) copy-label)]
-    (lower-substring-call-runtime copy-start src-ptr start-value len-value)))
-
-(define (lower-substring-check-len
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : (& ir.CompilerIrValue)]
-  [len-value : ir.CompilerIrValue]
-  [fail-label : i64]
-  [copy-label : i64]) : ResultLowerExpr
-  (match (lower-state-alloc-var state)
-    [(Alloc rem-alloc rem-var)
-      (let
-        [rem-state : LowerState
-          (lower-state-emit
-            rem-alloc
-            (BinOp rem-var Sub src-len (deref start-value) (I64)))]
-        (match (lower-cast-value rem-state (& (Var rem-var)) (& (I64)) (U64))
-          [(Expr rem-u-state rem-u _)
-            (match (lower-cast-value rem-u-state (& len-value) (& (I64)) (U64))
-              [(Expr len-u-state len-u _)
-                (match (lower-state-alloc-var len-u-state)
-                  [(Alloc len-ok-alloc len-ok-var)
-                    (let
-                      [len-ok-state : LowerState
-                        (lower-state-emit
-                          len-ok-alloc
-                          (BinOp len-ok-var Le len-u rem-u (U64)))]
-                      (lower-substring-finish-after-len-check
-                        len-ok-state
-                        src-ptr
-                        (deref start-value)
-                        len-value
-                        len-ok-var
-                        fail-label
-                        copy-label))])])]))]))
-
-(define (lower-substring-bounds-checked
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]) : ResultLowerExpr
-  (match (lower-range-start-checked state (& src-len) (& start-value) "substr")
-    [(Checked rem-start fail-label copy-label)
-      (lower-substring-check-len
-        rem-start
-        src-ptr
-        src-len
-        (& start-value)
-        len-value
-        fail-label
-        copy-label)]))
-
-(define (lower-substring
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [str-id : i64]
-  [start-id : i64]
-  [len-id : i64]) : ResultLowerExpr
-  (match (try (lower-expr-id scope state str-id))
-    [(Expr str-state str-value str-ty)
-      (if (lower-string-handle-type? scope.ctx (& str-ty))
-        (match (lower-string-fields-for-type
-          scope.ctx
-          str-state
-          str-value
-          (& str-ty))
-          [(Fields fields-state src-ptr src-len)
-            (match (try
-              (lower-integer-expr-with-expected-or-actual
-                scope
-                fields-state
-                start-id
-                (& (I64))
-                "lower: substring start must be integer"))
-              [(Expr start-state start-raw start-ty)
-                (match (lower-cast-value start-state start-raw start-ty (I64))
-                  [(Expr start-i-state start-value _)
-                    (match (try
-                      (lower-integer-expr-with-expected-or-actual
-                        scope
-                        start-i-state
-                        len-id
-                        (& (I64))
-                        "lower: substring length must be integer"))
-                      [(Expr len-state len-raw len-ty)
-                        (match (lower-cast-value len-state len-raw len-ty (I64))
-                          [(Expr len-i-state len-value _)
-                            (lower-substring-bounds-checked
-                              len-i-state
-                              src-ptr
-                              src-len
-                              start-value
-                              len-value)])])])])])
-        (Err
-          (lower-err-at-id scope.ctx str-id "lower: substring requires String")))]))
-
 (define (lower-string-concat
   [scope : LowerExprScope]
   [state : LowerState]
@@ -38205,23 +38080,6 @@
         result-ty
         origin)]))
 
-(define (lower-substring-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [source-id : i64]
-  [name : String]
-  [args : ast.AstExprList]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (if (= args.len 3)
-    (lower-substring
-      scope
-      state
-      (ast.ast-expr-list-get (& args) 0 0)
-      (ast.ast-expr-list-get (& args) 1 0)
-      (ast.ast-expr-list-get (& args) 2 0))
-    (lower-direct-call-id scope state source-id name args result-ty origin)))
-
 (define (lower-string-concat-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -38233,18 +38091,6 @@
   (if (= args.len 2)
     (lower-string-concat scope state source-id name args result-ty origin)
     (lower-direct-call-id scope state source-id name args result-ty origin)))
-
-(define (lower-string-runtime-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [source-id : i64]
-  [name : String]
-  [args : ast.AstExprList]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (if (or (string.eq name "substring") (string.eq name "string-slice"))
-    (lower-substring-call scope state source-id name args result-ty origin)
-    (lower-string-concat-call scope state source-id name args result-ty origin)))
 
 (define (lower-runtime-call-values
   [state : LowerState]
@@ -79874,7 +79720,7 @@
         tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-source [src : (& str)]) : ResultCompilerLower
-  (lower-compiler-source-with-path "<source>" src))
+  (lower-compiler-source-with-path-mode "<source>" src (Scalar)))
 
 (define (lower-compiler-source-with-mode
   [src : String]
@@ -80218,9 +80064,6 @@
     (lower-standalone-result
       owner
       (lower-compiler-source-with-path-mode-and-state owner path src mode))))
-
-(define (lower-compiler-source-with-path [path : String] [src : (& str)]) : ResultCompilerLower
-  (lower-compiler-source-with-path-mode path src (CompilerLowerMode.Scalar)))
 
 (define (lower-compiler-source-with-request
   [path : String]

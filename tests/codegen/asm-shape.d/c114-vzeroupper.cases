@@ -7,7 +7,7 @@
 # pass varying arguments through the frame, so every AVX2 call boundary is
 # clean and no function needs a `vzeroupper` at entry. Functions that write no
 # 256-bit register, and every SSE2 or scalar build, have none. See
-# compiler-backend-set-vzeroupper-duty! in src/compiler_backend.tl.
+# compiler-backend-set-vzeroupper-duty-known! in src/compiler_backend.tl.
 
 args --stdlib-root {{root}}/stdlib
 

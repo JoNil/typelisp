@@ -1496,12 +1496,6 @@
   [counters : (&mut counters InternProcessCounters)]) : unit
   (+= counters.structural-generations-destroyed 1))
 
-(define (intern-counters-structural-gen-live
-  [counters : (& counters InternProcessCounters)]) : i64
-  (-
-    counters.structural-generations-made
-    counters.structural-generations-destroyed))
-
 (define (intern-structural-generation-make!) : i64
   (intern-counters-structural-gen-made!
     (&mut (array-ref intern-process-counters 0)))
@@ -1521,8 +1515,11 @@
     structural-generations-made))
 
 (define (intern-structural-generations-live) : i64
-  (intern-counters-structural-gen-live
-    (& (array-ref intern-process-counters 0))))
+  (let
+    [counters (& (array-ref intern-process-counters 0))]
+    (-
+      counters.structural-generations-made
+      counters.structural-generations-destroyed)))
 
 (define (intern-structural-table-grow-records!
   [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]) : unit
@@ -2465,16 +2462,6 @@
     text
     0
     (intern-private-string-length text)))
-
-(define (intern-persistent-substring
-  [text : (& text str)]
-  [start : i64]
-  [len : i64]) : String
-  (intern-core-persistent-substring
-    (& (array-ref intern-active-core 0))
-    text
-    start
-    len))
 
 (define (intern-persistent-copy [text : (& text str)]) : String
   (intern-core-persistent-copy (& (array-ref intern-active-core 0)) text))

@@ -1,6 +1,5 @@
 ;; compiler_regalloc_smoke.tl - Runnable smoke for compiler_regalloc.tl.
 (import compiler_liveness as live)
-(import compiler_liveness_tests as live_tests)
 (import compiler_regalloc as reg)
 (import compiler_regalloc_tests as reg_tests)
 (import compiler_ir_types as ir)
@@ -61,12 +60,6 @@
 (define (compiler-reg-smoke-spmd-call-shape-ok?) : bool
   (let
     [func : ir.CompilerIrFunction (compiler-reg-smoke-spmd-call-function)]
-    [call-args : live.CompilerLiveI64Set
-      (match (& func)
-        [(Function _ _ _ _ blocks _ _)
-          (reg.compiler-reg-call-arg-vars-blocks
-            blocks
-            (live.compiler-live-set-empty))])]
     [liveness : live.CompilerFunctionLiveness
       (live.compiler-live-analyze-function (& func))]
     [call-live : live.CompilerLiveI64Set
@@ -81,9 +74,6 @@
     (match (reg_tests.compiler-reg-plan-function func)
       [(Plan _ ineligible _ _ _ _)
         (and
-          (live.compiler-live-set-eq?
-            call-args
-            (live_tests.compiler-live-set3 0 1 2))
           (live.compiler-live-set-contains? call-live 3)
           (live.compiler-live-set-contains? direct-calls 6)
           ;; Call operands retain ordinary spill eligibility; only hidden helper
