@@ -690,6 +690,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `extern:stdlib.vector/tl_oob_abort` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
+- `extern:stdlib.vector/vector-copy-bytes!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
+
 - `function:stdlib.arena/current` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7465.
 
 - `function:stdlib.arena/destroy` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7465.
