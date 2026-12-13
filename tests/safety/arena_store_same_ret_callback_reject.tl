@@ -10,17 +10,14 @@
   (set! leaked (string.append "leak-" "bool"))
   true)
 
-(define (ok-bool) : bool
-  true)
-
 (define (call-bool [cb : (-> bool)]) : bool
   (cb))
 
 (define (main) : i64
   (let
-    [_keep : (-> bool) leak-bool]
+    [kept : (-> bool) leak-bool]
     (with-arena
       scratch
-      (if (call-bool ok-bool)
+      (if (call-bool kept)
         42
         0))))
