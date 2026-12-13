@@ -332,14 +332,15 @@
                      (DefEnum _ _ (Fn cleanup) _)
                      (DefEnumLifetimes _ _ _ (Fn cleanup) _))
                   (tc.macro-tlci-catalog-identity
-                    (tli-extract-module-at ctx sources root-origins index)
-                    (tli-extract-name (intern.intern-syntax-id-value cleanup)))]
+                    (& (tli-extract-module-at ctx sources root-origins index))
+                    (&
+                      (tli-extract-name (intern.intern-syntax-id-value cleanup))))]
                 [_ (io.panic "TLI expected a cleanup declaration")])]
             [(Err message) (io.panic message)])]
         [else
           (tc.macro-tlci-catalog-identity
-            (string.copy (tc.tc-context-module ctx))
-            (tli-extract-name resolved))]))))
+            (tc.tc-context-module ctx)
+            (& (tli-extract-name resolved)))]))))
 
 (define (tli-extract-fields
   [ctx : tc.TcContext]
@@ -597,8 +598,8 @@
   (:cold) : tli.TliCleanup
   (tli.TliCleanup.Fn
     (tc.macro-tlci-catalog-identity
-      (string.copy module-name)
-      (tli-extract-name (intern.intern-syntax-id-value fn-name)))))
+      module-name
+      (& (tli-extract-name (intern.intern-syntax-id-value fn-name))))))
 
 (define (tli-extract-aggregate-layout
   [ctx : tc.TcContext]
@@ -2095,9 +2096,7 @@
   (:cold) : tli.TliMacroHandle
   (let
     [identity : String
-      (tc.macro-tlci-catalog-identity
-        (string.copy (& module-name))
-        (string.copy (& name)))]
+      (tc.macro-tlci-catalog-identity (& module-name) (& name))]
     [result-kind : u8
       (cast
         (cond
@@ -2119,8 +2118,7 @@
     (if is-stdlib
       (cfg
         embedded-stdlib-tlci
-        (match (tlci.compiler-embedded-stdlib-tlci-catalog-lookup
-          (string.copy (& identity)))
+        (match (tlci.compiler-embedded-stdlib-tlci-catalog-lookup (& identity))
           [(Resolved entry)
             (set! index entry.entry-index)
             (set!

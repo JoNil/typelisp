@@ -1482,7 +1482,7 @@
 
 (define (tlci-loader-resolved-macro-entry
   [loaded : (& loaded TlciLoadedImage)]
-  [resolved : TlciResolvedMacroEntry]) : ResultTlciMacroEntry
+  [resolved : (& TlciResolvedMacroEntry)]) : ResultTlciMacroEntry
   (unless
     (tlci-loader-image-live? loaded)
     (return (Err "tlci loader: image has been released")))
@@ -1511,7 +1511,7 @@
 
 (define (tlci-loader-mark-macro-entry-shell!
   [loaded : (& loaded TlciLoadedImage)]
-  [resolved : TlciResolvedMacroEntry]) : ResultTlciLoaderUnit
+  [resolved : (& TlciResolvedMacroEntry)]) : ResultTlciLoaderUnit
   (let
     [_ (try (tlci-loader-resolved-macro-entry loaded resolved))]
     [index : i64 resolved.entry-index]
@@ -1575,7 +1575,7 @@
 
 (define (tlci-loader-dispatch-resolved-macro
   [loaded : (& loaded TlciLoadedImage)]
-  [resolved : TlciResolvedMacroEntry]
+  [resolved : (& TlciResolvedMacroEntry)]
   [session-context : i64]
   [operands : (& (__tl_dyn-array i64))]
   [initial-result : i64]) : ResultTlciMacroDispatch
@@ -1609,7 +1609,7 @@
 ;; Translate native status 2 at the host boundary. The interpreted evaluator
 ;; uses the same leading message; the registered macro name supplies the native
 ;; symbol context until general source-span metadata is carried in tlci images.
-(define (tlci-loader-macro-status-diagnostic [name : String] [status : i64]) : String
+(define (tlci-loader-macro-status-diagnostic [name : (& str)] [status : i64]) : String
   (if (= status tlci.tlci-host-callback-status-fuel-exhausted)
     (str_cat.str-cat
       (comptime_diagnostics.compiler-comptime-fuel-diagnostic-message)

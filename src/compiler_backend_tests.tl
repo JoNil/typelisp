@@ -26144,28 +26144,60 @@ entry:
     Ordinary
     false))
 
+(define (compiler-backend-test-runtime-helper? [prefix : String]) : bool
+  (string.eq
+    (be_operand.compiler-backend-runtime-prelude-string-helper-symbol
+      (str_cat.str-cat prefix "atomic-i64-load-ptr"))
+    "tl_atomic_i64_load_ptr"))
+
+;; The runtime is the module `stdlib.runtime`, however its file is spelled.
+(test
+  backend-runtime-function-name-is-exact-module
+  (test.assert-true
+    (and
+      (compiler-backend-test-runtime-helper? "stdlib.runtime/")
+      (compiler-backend-test-runtime-helper?
+        "stdlib/runtime.tl::stdlib.runtime/")
+      (compiler-backend-test-runtime-helper? "runtime.tl::stdlib.runtime/")
+      (compiler-backend-test-runtime-helper?
+        "C:\\sdk\\stdlib\\runtime.tl::stdlib.runtime/"))
+    "a spelling of stdlib.runtime is not recognized")
+  (test.assert-true
+    (not
+      (or
+        (compiler-backend-test-runtime-helper? "")
+        (compiler-backend-test-runtime-helper? "mystdlib.runtime/")
+        (compiler-backend-test-runtime-helper?
+          "mystdlib/runtime.tl::mystdlib.runtime/")
+        (compiler-backend-test-runtime-helper?
+          "a/stdlib/runtime.tl::a.stdlib.runtime/")
+        (compiler-backend-test-runtime-helper?
+          "C:\\a\\stdlib\\runtime.tl::a.stdlib.runtime/")
+        (compiler-backend-test-runtime-helper? "stdlib/runtime.tl::app/")))
+    "another module is taken for stdlib.runtime"))
+
 (define (compiler-backend-runtime-prelude-validation-plan-ok?) : bool
   (let
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
         (&
           (compiler-backend-runtime-prelude-test-function
-            "stdlib/runtime.tl::substring"))
+            "stdlib/runtime.tl::stdlib.runtime/substring"))
         (&
           (ir.compiler-ir-function-seq-prepend
             (&
               (compiler-backend-runtime-prelude-test-function
-                "stdlib/runtime.tl::str-view"))
+                "stdlib/runtime.tl::stdlib.runtime/str-view"))
             (&
               (ir.compiler-ir-function-seq-prepend
                 (&
                   (compiler-backend-runtime-prelude-test-function
-                    "stdlib/runtime.tl::string-concat"))
+                    "stdlib/runtime.tl::stdlib.runtime/string-concat"))
                 (&
                   (ir.compiler-ir-function-seq-prepend
                     (&
                       (compiler-backend-runtime-prelude-test-function
-                        "stdlib/runtime.tl::int-to-string"))
+                        "stdlib/runtime.tl::stdlib.runtime/int-to-string"))
                     (& (ir.compiler-ir-function-seq-empty)))))))))]
     (match (compiler-backend-runtime-plan-for
       functions
@@ -44645,6 +44677,54 @@ entry:
         "    divq %r9\n"
         cabi.compiler-reg-id-r11))))
 
+;; A borrowed register is restored after the instruction's result is in place,
+;; so none may be a home that instruction writes. Both words of a register pair
+;; are reserved from the pick, and a pick that still lands on a result home
+;; leaves that register unsaved and unrestored.
+(test
+  backend-emergency-borrow-keeps-result-homes
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [homes : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%r12/%r13 %1=%r10 %2=spill:-16")]
+    [pair : i64 (backend.compiler-backend-var-reserved-home-mask homes 0)]
+    (test.assert-i64-eq
+      pair
+      (bit-or
+        (be_operand.compiler-backend-scavenge-reg-bit "%r12")
+        (be_operand.compiler-backend-scavenge-reg-bit "%r13"))
+      "both words of a register pair are reserved")
+    (test.assert-i64-eq
+      (backend.compiler-backend-var-reserved-home-mask homes 1)
+      (be_operand.compiler-backend-scavenge-reg-bit "%r10")
+      "a scalar home is reserved")
+    (test.assert-i64-eq
+      (backend.compiler-backend-var-reserved-home-mask homes 2)
+      0
+      "a spilled var reserves no register")
+    (test.assert-i64-eq
+      (backend.compiler-backend-var-reserved-home-mask homes -1)
+      0
+      "no var reserves no register")
+    (be_operand.compiler-backend-emergency-add! function-state "%r13")
+    (be_operand.compiler-backend-emergency-add! function-state "%r14")
+    (be_operand.compiler-backend-emergency-elide-defined! function-state pair)
+    (let
+      [asm : String
+        (be_scalar.compiler-backend-emergency-wrap
+          "    movq 8(%rbx), %r13\n    movq %r13, 0(%rsp)\n    movq (%rbx), %r14\n    movq %r14, 8(%rsp)\n    call f\n    movq %rax, %r12\n    movq %rdx, %r13\n"
+          backend-state)]
+      (test.assert-true
+        (and
+          (= (backend.compiler-backend-string-count asm "%r13") 3)
+          (= (backend.compiler-backend-string-count asm "%r14") 4)
+          (asm-has? asm "    movq %rdx, %r13\n    movq "))
+        asm))))
+
 (test
   backend-extern-data-object-symbols
   (for [mode (iterator.range 0 6)]
@@ -46381,7 +46461,7 @@ entry:
     (ir.compiler-ir-function-seq-prepend
       (&
         (irt.func
-          "function @stdlib/runtime.tl::str-view() -> i64 vars 0 {
+          "function @stdlib/runtime.tl::stdlib.runtime/str-view() -> i64 vars 0 {
          entry:
            return 7
          }"))

@@ -2,6 +2,7 @@
 (import compiler_backend_frame as frame)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
+(import compiler_backend_scalar as be_scalar)
 (import compiler_backend_state as be_state)
 (import compiler_outline_miner.*)
 (import stdlib.comptime)
@@ -307,45 +308,56 @@
             [_ false])))]))
 
 (defstruct CarrySafeScan
-  (block-count i64)
-  (use-map? bool)
   (block-labels (__tl_dyn-array i64))
+  ;; Filled for functions over 8 blocks; smaller ones scan `block-labels`.
   (label-to-idx backend_label_i64_map.Map)
-  (preds (__tl_dyn-array i64))
-  (seen (__tl_dyn-array i64))
-  (reaches-next (__tl_dyn-array i64)))
+  (forwards (__tl_dyn-array i64))
+  ;; Per block: 1 = the layout-previous block reaches it, 2 = another block does.
+  (entries (__tl_dyn-array i64)))
 
-;; Record one edge from block `b` (stamp = b + 1) to `lbl` into dense `preds`
-;; and `reaches-next` arrays, deduplicated per source block via `seen`.
+(define (compiler-backend-peephole-carry-enter!
+  [lbl : i64]
+  [entry : i64]
+  [cs : (&mut CarrySafeScan)]) : unit
+  (let
+    [count : i64 (array-length cs.block-labels)]
+    [idx : i64 0]
+    (if (> count 8)
+      (set!
+        idx
+        (backend_label_i64_map.get-value-or (& cs.label-to-idx) lbl count))
+      (while (and (< idx count) (!= (array-ref cs.block-labels idx) lbl))
+        (+= idx 1)))
+    (when
+      (< idx count)
+      (set!
+        (array-ref cs.entries idx)
+        (bit-or (array-ref cs.entries idx) entry)))))
+
+;; Record the edge block `b` takes to `lbl`. A jump that is not the fall-through
+;; may name the block #jump-forward resolves `lbl` to instead, so that block is
+;; entered as well.
 (define (compiler-backend-peephole-carry-note-edge!
   [lbl : i64]
   [b : i64]
-  [next-label : i64]
   [cs : (&mut CarrySafeScan)]) : unit
-  (let
-    [stamp : i64 (+ b 1)]
-    [tidx : i64
-      (if (and (< (+ b 1) cs.block-count) (= lbl next-label))
-        (begin
-          (set! (array-ref cs.reaches-next b) 1)
-          (+ b 1))
-        (if cs.use-map?
-          (backend_label_i64_map.get-value-or (& cs.label-to-idx) lbl -1)
-          (let
-            [found : i64 -1]
-            [j : i64 0]
-            (while (and (< found 0) (< j cs.block-count))
-              (when (= (array-ref cs.block-labels j) lbl) (set! found j))
-              (+= j 1))
-            found)))]
-    (when
-      (and (>= tidx 0) (!= (array-ref cs.seen tidx) stamp))
-      (set! (array-ref cs.seen tidx) stamp)
-      (set! (array-ref cs.preds tidx) (+ (array-ref cs.preds tidx) 1)))))
+  (if (and
+    (< (+ b 1) (array-length cs.block-labels))
+    (= lbl (array-ref cs.block-labels (+ b 1))))
+    (compiler-backend-peephole-carry-enter! lbl 1 cs)
+    (begin
+      (compiler-backend-peephole-carry-enter! lbl 2 cs)
+      (compiler-backend-peephole-carry-enter!
+        (be_scalar.compiler-backend-jump-forward-pair-lookup
+          (& cs.forwards)
+          (/ (array-length cs.forwards) 2)
+          lbl)
+        2
+        cs))))
 
 ;; Accumulate carry-safe block labels for one function's FINAL emitted blocks
-;; into the global peephole carry-safe set. Single pass over instructions using
-;; dense arrays; returns immediately for single-block functions.
+;; into the global peephole carry-safe set: the non-entry blocks that only their
+;; layout-previous block reaches.
 (define (compiler-backend-peephole-collect-carry-safe!
   [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]
@@ -359,26 +371,23 @@
           (compiler_ir_types.compiler-ir-block-seq-count (& seq))]
         (when (<= block-count 1) (return unit))
         (let
-          [none : i64 (compiler_ir_types.compiler-ir-label-none)]
-          [use-map? : bool (> block-count 8)]
           [cs : CarrySafeScan
             (CarrySafeScan
-              block-count
-              use-map?
               (__tl_make-array i64 block-count)
               (backend_label_i64_map.with-capacity
-                (if use-map?
+                (if (> block-count 8)
                   (* block-count 2)
                   0))
-              (__tl_make-array i64 block-count)
-              (__tl_make-array i64 block-count)
+              (be_state.compiler-backend-function-state-i64-array
+                function-state
+                be_state.compiler-backend-function-i64-array-jump-forward)
               (__tl_make-array i64 block-count))]
           (for [b (iterator.range 0 block-count)]
             (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
               [(Block lbl _)
                 (set! (array-ref cs.block-labels b) lbl)
                 (when
-                  use-map?
+                  (> block-count 8)
                   (backend_label_i64_map.insert-ref!
                     (&mut cs.label-to-idx)
                     lbl
@@ -388,10 +397,6 @@
               [(Block _ instrs)
                 (let
                   [n : i64 instrs.len]
-                  [next-label : i64
-                    (if (< (+ b 1) block-count)
-                      (array-ref cs.block-labels (+ b 1))
-                      none)]
                   (for [ii (iterator.range 0 n)]
                     (match (compiler_ir_types.compiler-ir-instr-seq-borrow
                       instrs
@@ -400,25 +405,21 @@
                         (compiler-backend-peephole-carry-note-edge!
                           lbl
                           b
-                          next-label
                           (&mut cs))]
                       [(or (Branch _ tl fl) (TotalEnumBranch _ tl fl))
                         (compiler-backend-peephole-carry-note-edge!
                           tl
                           b
-                          next-label
                           (&mut cs))
                         (compiler-backend-peephole-carry-note-edge!
                           fl
                           b
-                          next-label
                           (&mut cs))]
                       [(or (Switch _ _ cases dl)
                            (TotalEnumSwitch _ _ cases dl _))
                         (compiler-backend-peephole-carry-note-edge!
                           dl
                           b
-                          next-label
                           (&mut cs))
                         (for [ci (iterator.range 0 cases.len)]
                           (match (compiler_ir_types.compiler-ir-switch-case-seq-borrow
@@ -428,7 +429,6 @@
                               (compiler-backend-peephole-carry-note-edge!
                                 cl
                                 b
-                                next-label
                                 (&mut cs))]))]
                       [_ unit]))
                   (when
@@ -441,33 +441,24 @@
                             (compiler_ir_types.compiler-ir-instr-seq-borrow
                               instrs
                               (- n 1))))))
-                    (compiler-backend-peephole-carry-note-edge!
-                      next-label
-                      b
-                      next-label
+                    (compiler-backend-peephole-carry-enter!
+                      (array-ref cs.block-labels (+ b 1))
+                      1
                       (&mut cs))))]))
-          (let
-            [entry-label : i64 (array-ref cs.block-labels 0)]
-            (for [b (iterator.range 1 block-count)]
-              (let
-                [cur-label : i64 (array-ref cs.block-labels b)]
-                (when
-                  (and
-                    (= (array-ref cs.preds b) 1)
-                    (= (array-ref cs.reaches-next (- b 1)) 1)
-                    (!= cur-label entry-label)
-                    (not
-                      (compiler-backend-peephole-prev-splits-edge?
-                        function-state
-                        (compiler_ir_types.compiler-ir-block-seq-borrow
-                          seq
-                          (- b 1)))))
-                  (be_state.compiler-backend-peephole-carry-safe-insert!
-                    backend-state
-                    stream
-                    (be_operand.compiler-backend-asm-label
-                      label-scope
-                      cur-label))))))))]))
+          (for [b (iterator.range 1 block-count)]
+            (when
+              (and
+                (= (array-ref cs.entries b) 1)
+                (not
+                  (compiler-backend-peephole-prev-splits-edge?
+                    function-state
+                    (compiler_ir_types.compiler-ir-block-seq-borrow seq (- b 1)))))
+              (be_state.compiler-backend-peephole-carry-safe-insert!
+                backend-state
+                stream
+                (be_operand.compiler-backend-asm-label
+                  label-scope
+                  (array-ref cs.block-labels b)))))))]))
 
 ;; ============================================================================
 ;; M-G3 stage 1: rsp-relative frame addressing (behavior-neutral rebase).
@@ -6744,7 +6735,7 @@
             [(>= ms le) base]
             [(has-bits? lflags 8) (bit-or base 1)]
             [(has-bits? lflags 1024) (bit-or base 130)]
-            [(has-bits? lflags 8192) (bit-or base 66)]
+            [(has-bits? lflags 8192) (bit-or base 66)] ; ret
             [(and
                 (has-bits? lflags 4160)
                 (let
@@ -27503,19 +27494,24 @@ k:
         (- 0 1))]
     [cs : CarrySafeScan
       (CarrySafeScan
-        2
-        false
-        (__tl_make-array 10 20)
+        (__tl_make-array i64 4)
         (backend_label_i64_map.with-capacity 0)
         (__tl_make-array i64 2)
-        (__tl_make-array i64 2)
-        (__tl_make-array i64 2))]
+        (__tl_make-array i64 4))]
     (compiler-backend-peephole-records-push! (&mut walk) (& call-rsp-line))
     (compiler-backend-peephole-records-push! (&mut walk) (& add-rsp-line))
     (compiler-backend-peephole-records-push! (&mut walk) (& imul-mem-line))
     (compiler-backend-peephole-records-push! (&mut walk) (& imul-rsp-line))
     (compiler-backend-peephole-records-push! (&mut walk) (& vpcmp-line))
-    (compiler-backend-peephole-carry-note-edge! -1 1 -1 (&mut cs))
+    ;; 1 -> 2 falls through, 1 -> 3 is a jump forwarded to 4, 3 falls into 4.
+    (for [i (iterator.range 0 4)]
+      (set! (array-ref cs.block-labels i) (+ i 1)))
+    (set! (array-ref cs.forwards 0) 3)
+    (set! (array-ref cs.forwards 1) 4)
+    (compiler-backend-peephole-carry-note-edge! -1 1 (&mut cs))
+    (compiler-backend-peephole-carry-note-edge! 2 0 (&mut cs))
+    (compiler-backend-peephole-carry-note-edge! 3 0 (&mut cs))
+    (compiler-backend-peephole-carry-note-edge! 4 2 (&mut cs))
     (let
       [lbl-src : String ".L1:"]
       [lbl-line : be_state.CompilerBackendPeepholeLine
@@ -27753,9 +27749,10 @@ k:
       "multi-operand immediate and indirect-call/rsp instructions bypass inert fast paths")
     (test.assert-true
       (and
-        (= (array-ref cs.preds 0) 0)
-        (= (array-ref cs.preds 1) 0)
-        (= (array-ref cs.reaches-next 1) 0)
+        (= (array-ref cs.entries 0) 0)
+        (= (array-ref cs.entries 1) 1)
+        (= (array-ref cs.entries 2) 2)
+        (= (array-ref cs.entries 3) 3)
         (=
           (compiler-backend-redundant-movq-dst-gp-id
             (unsafe
@@ -27783,4 +27780,4 @@ k:
               0
               19))
           0))
-      "carry-safe bounds, 5-byte sub-reg id, malformed comma-space, and non-4-space fallback paths")))
+      "carry-safe edges, 5-byte sub-reg id, malformed comma-space, and non-4-space fallback paths")))

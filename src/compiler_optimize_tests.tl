@@ -107951,3 +107951,1502 @@ i0.cont:
       (opt-test-count-select-in-label (& vector-blocks) loop-label)
       1
       "LICM must keep vector (lanes > 0) Select inside loop")))
+
+(define (opt-test-count-loads-in-func
+  [func : (& ir.CompilerIrFunction)]
+  [only-label : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks func)]
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view (& blocks))]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (or (< only-label 0) (= label only-label))
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Load _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-count-muls-in-func
+  [func : (& ir.CompilerIrFunction)]
+  [only-label : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks func)]
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view (& blocks))]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (or (< only-label 0) (= label only-label))
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(BinOp _ (Mul) _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-find-opt-func [src : (& str)] [target : (& str)]) : ir.CompilerIrFunction
+  (let
+    [prog : ir.CompilerIrProgram (irt.program (string.copy src))]
+    (match (opt.optimize-program-with-spans-and-level
+      (& prog)
+      (ir.compiler-source-spans-empty)
+      2)
+      [(opt.CompilerOptimizedProgram.Program opt-prog _)
+        (match (& opt-prog)
+          [(Program _ fns _ _)
+            (let
+              [count : i64 (ir.compiler-ir-function-seq-count fns)]
+              (for [i (iterator.range 0 count)]
+                (match (& (array-ref fns.slots i))
+                  [(Function fname _ _ _ _ _ _)
+                    (when
+                      (string.eq (ir.compiler-ir-symbol-text fname) target)
+                      (let
+                        [f : ir.CompilerIrFunction
+                          (ir.compiler-ir-function-seq-ref fns i)]
+                        (test.assert-true
+                          (opt.opt-verify-ok?
+                            (& (opt.opt-verify-function (& f))))
+                          "optimized function must pass IR verification")
+                        (return f)))]))
+              (io.panic "opt-test-find-opt-func: target function not found"))])])))
+
+(test
+  opt-ipa-pack-call-free-reuse-and-scc-loop-hoist
+  ;; Live `compiler_opt_ipa_pack.tl` behaviors:
+  ;; (a) Call-free dominated-block unpack reuse and fat-ref lane-cache reuse
+  ;;     eliminate reloads in `cf_join` (both `word` and whole-ref `Pack`),
+  ;;     while a call on one diamond arm invalidates reuse in `post_call`.
+  ;; (b) Spare-register SCC loop-param hoisting lifts up to 3 heavily-used
+  ;;     loop params into `pre` while respecting the <=3 word cap and >=3 use
+  ;;     threshold.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [fat-ty : ast.AstType
+      (ast.ast-ty-ref-with-pools pools 0 (& (ast.AstType.Bytes)))]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [cf-name : i64 (opt-test-symbol "pack_cf_reuse")]
+    [cf-pb : ir.CompilerIrParamBuilder
+      (ir.compiler-ir-param-builder-with-capacity 7)]
+    [_cp0 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "buf" fat-ty 0))]
+    [_cp1 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a1" (I64) 1))]
+    [_cp2 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a2" (I64) 2))]
+    [_cp3 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a3" (I64) 3))]
+    [_cp4 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a4" (I64) 4))]
+    [_cp5 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "a5" (I64) 5))]
+    [_cp6 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut cf-pb)
+        (ir.CompilerIrParam.Param "n" (I64) 6))]
+    [cf-fn : ir.CompilerIrFunction
+      (Function
+        cf-name
+        (ir.compiler-ir-param-builder-to-seq cf-pb)
+        (I64)
+        32
+        (irt.blocks
+          "entry:
+             %7 = eq %6, 0 : i64
+             branch %7, done, step
+           done:
+             return %5
+           step:
+             %8 = word %0, 0 : u64
+             %9 = word %0, 1 : i64
+             %10 = add %1, %2 : i64
+             %11 = lt %6, 5 : i64
+             branch %11, cf_left, cf_right
+           cf_left:
+             %12 = add %10, 1 : i64
+             jump cf_join
+           cf_right:
+             %13 = add %10, 2 : i64
+             jump cf_join
+           cf_join:
+             %14 = phi [%12, cf_left], [%13, cf_right] : i64
+             %15 = word %0, 1 : i64
+             %16 = add %1, %15 : i64
+             %17 = call ext_use_buf(%0) : i64
+             %18 = add %16, %17 : i64
+             %19 = add %18, %14 : i64
+             jump split
+           split:
+             %20 = add %3, %4 : i64
+             %21 = lt %6, 3 : i64
+             branch %21, call_arm, nocall_arm
+           call_arm:
+             %22 = sub %6, 1 : i64
+             %23 = call pack_cf_reuse(%0, %1, %2, %3, %4, %5, %22) : i64
+             jump post_call
+           nocall_arm:
+             jump post_call
+           post_call:
+             %24 = phi [%23, call_arm], [0, nocall_arm] : i64
+             %25 = add %3, %24 : i64
+             %26 = add %19, %20 : i64
+             %27 = add %26, %25 : i64
+             %28 = sub %6, 2 : i64
+             %29 = call pack_cf_reuse(%0, %1, %2, %3, %4, %5, %28) : i64
+             %30 = add %27, %29 : i64
+             return %30")
+        Ordinary
+        false)]
+    [cf-fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_cf-push : unit (ir.compiler-ir-function-builder-push! (&mut cf-fb) cf-fn)]
+    [cf-packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        (ir.compiler-ir-function-builder-to-seq cf-fb)
+        false
+        false)]
+    [loop-name : i64 (opt-test-symbol "pack_scc_loop_hoist")]
+    [loop-fn : ir.CompilerIrFunction
+      (Function
+        loop-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, a6=%6:i64, n=%7:i64")
+        (I64)
+        32
+        (irt.blocks
+          "entry:
+             %8 = eq %7, 0 : i64
+             branch %8, done, pre
+           done:
+             return %6
+           pre:
+             jump loop
+           loop:
+             %9 = phi [0, pre], [%24, loop] : i64
+             %10 = phi [0, pre], [%27, loop] : i64
+             %11 = add %0, %0 : i64
+             %12 = add %11, %0 : i64
+             %13 = add %1, %1 : i64
+             %14 = add %13, %1 : i64
+             %15 = add %2, %2 : i64
+             %16 = add %15, %2 : i64
+             %17 = add %3, %3 : i64
+             %18 = add %17, %3 : i64
+             %19 = add %12, %14 : i64
+             %20 = add %16, %18 : i64
+             %21 = add %19, %20 : i64
+             %22 = add %21, %4 : i64
+             %25 = sub %7, 1 : i64
+             %26 = call pack_scc_loop_hoist(%0, %1, %2, %3, %4, %5, %6, %25) : i64
+             %23 = add %10, %22 : i64
+             %27 = add %23, %26 : i64
+             %24 = add %9, 1 : i64
+             %28 = lt %24, %7 : i64
+             branch %28, loop, exit
+           exit:
+             %29 = add %27, %5 : i64
+             return %29")
+        Ordinary
+        false)]
+    [loop-fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_loop-push : unit
+      (ir.compiler-ir-function-builder-push! (&mut loop-fb) loop-fn)]
+    [loop-packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        (ir.compiler-ir-function-builder-to-seq loop-fb)
+        false
+        false)]
+    [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    (test.assert-i64-eq
+      cf-packed.len
+      2
+      "pack_cf_reuse must produce wrapper and packed clone")
+    (test.assert-i64-eq
+      loop-packed.len
+      2
+      "pack_scc_loop_hoist must produce wrapper and packed clone")
+    (let
+      [cf-clone (ir.compiler-ir-function-seq-borrow (& cf-packed) 1)]
+      [loop-clone (ir.compiler-ir-function-seq-borrow (& loop-packed) 1)]
+      [step-lbl : i64 (ir.compiler-ir-label "step")]
+      [cf-join-lbl : i64 (ir.compiler-ir-label "cf_join")]
+      [split-lbl : i64 (ir.compiler-ir-label "split")]
+      [post-call-lbl : i64 (ir.compiler-ir-label "post_call")]
+      [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+      [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+      (test.assert-true
+        (opt.opt-verify-ok?
+          (& (opt.opt-verify-final-function-with-bases new-bases cf-clone)))
+        "pack_cf_reuse packed clone must pass IR verification")
+      (test.assert-true
+        (opt.opt-verify-ok?
+          (& (opt.opt-verify-final-function-with-bases new-bases loop-clone)))
+        "pack_scc_loop_hoist packed clone must pass IR verification")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone step-lbl)
+        4
+        "step must load buf.0, buf.1, a1, a2 once each")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone cf-join-lbl)
+        0
+        "cf_join must reuse call-free dominated unpack and cached fat-ref lanes")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone split-lbl)
+        2
+        "split must load a3 and a4")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func cf-clone post-call-lbl)
+        1
+        "post_call must reload a3 across intervening call_arm")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func loop-clone pre-lbl)
+        3
+        "spare-register SCC loop hoisting must lift 3 loop-used params to pre")
+      (test.assert-i64-eq
+        (opt-test-count-loads-in-func loop-clone loop-lbl)
+        2
+        "register-pressure cap and use-count threshold must leave 2 loads in loop"))))
+
+(test
+  opt-licm-bare-global-header-offset-zero-hoists-unless-addr-taken
+  ;; (b) Bare offset-0 `load @global : u64` on a header-typed global hoists out
+  ;; of loops when !addr-taken and is refused when the global is addr-taken.
+  (let
+    [clean-src
+      "global @hdr : String = unit
+       function @main(n=%0:i64) -> unit vars 12 {
+       entry:
+         %1 = lt 0, %0 : i64
+         branch %1, pre, exit
+       pre:
+         jump loop
+       loop:
+         %2 = phi [0, pre], [%7, loop] : i64
+         %3 = gep @hdr, 1 : i64
+         %4 = load %3 : i64
+         %5 = load @hdr : u64
+         bounds_check %2, %4 message \"oob\"
+         %6 = gep %5, %2 : u8
+         store_ptr %6, 65 : u8
+         %7 = add %2, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, loop, exit
+       exit:
+         return
+       }"]
+    [taken-src
+      "global @hdr : String = unit
+       extern @ext_take symbol \"ext_take\" : (-> (Ptr String) unit) abi c
+       function @main(n=%0:i64) -> unit vars 14 {
+       entry:
+         %1 = lt 0, %0 : i64
+         branch %1, pre, exit
+       pre:
+         jump loop
+       loop:
+         %2 = phi [0, pre], [%7, loop] : i64
+         %3 = gep @hdr, 1 : i64
+         %4 = load %3 : i64
+         %5 = load @hdr : u64
+         bounds_check %2, %4 message \"oob\"
+         %6 = gep %5, %2 : u8
+         store_ptr %6, 65 : u8
+         %7 = add %2, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, loop, exit
+       exit:
+         %9 = mov &@hdr : (Ptr String)
+         %10 = call ext_take(%9) : unit
+         return
+       }"]
+    [clean-fn : ir.CompilerIrFunction (opt-test-find-opt-func clean-src "main")]
+    [taken-fn : ir.CompilerIrFunction (opt-test-find-opt-func taken-src "main")]
+    [clean-ir : String (opt-test-render-func (& clean-fn))]
+    [taken-ir : String (opt-test-render-func (& taken-fn))]
+    [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+    [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-true
+      (>= (opt-test-count-loads-in-func (& clean-fn) pre-lbl) 2)
+      "bare offset-0 global header and length must hoist into preheader when !addr-taken")
+    (test.assert-i64-eq
+      (opt-test-count-loads-in-func (& clean-fn) loop-lbl)
+      0
+      "no header loads may remain in loop when !addr-taken")
+    (test.assert-true
+      (string.contains (& clean-ir) "load @hdr : u64")
+      "clean function must preserve hoisted bare global header load")
+    (test.assert-true
+      (>= (opt-test-count-loads-in-func (& taken-fn) loop-lbl) 1)
+      "addr-taken bare offset-0 global header load must stay inside loop")
+    (test.assert-true
+      (string.contains (& taken-ir) "load @hdr : u64")
+      "addr-taken function must keep bare global header load")))
+
+(test
+  opt-immutable-global-hoists-and-cses-while-mutated-refused
+  ;; (c) Strictly immutable globals (never stored, !addr-taken, non-RuntimeGlobal)
+  ;; hoist out of loops across unknown calls and CSE across calls in global GVN,
+  ;; while mutated or addr-taken globals are refused.
+  (let
+    [loop-imm-src
+      "global @imm_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 14 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @imm_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         return %12
+       }"]
+    [loop-mut-src
+      "global @mut_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 14 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @mut_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         store @mut_g, %12 : i64
+         return %12
+       }"]
+    [loop-taken-src
+      "global @taken_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(p=%0:(Ptr i64), n=%1:i64, x=%2:i64) -> i64 vars 16 {
+       entry:
+         %3 = lt 0, %1 : i64
+         branch %3, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = phi [0, pre], [%9, loop] : i64
+         %5 = phi [0, pre], [%8, loop] : i64
+         %6 = call ext_work(%0) : i64
+         %7 = mul %2, @taken_g : i64
+         %8 = add %5, %7 : i64
+         %9 = add %4, 1 : i64
+         %10 = add %8, %6 : i64
+         %11 = lt %9, %1 : i64
+         branch %11, loop, exit
+       exit:
+         %12 = phi [0, entry], [%10, loop] : i64
+         %13 = mov &@taken_g : (Ptr i64)
+         %14 = call ext_work(%13) : i64
+         %15 = add %12, %14 : i64
+         return %15
+       }"]
+    [gvn-imm-src
+      "global @imm_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 8 {
+       entry:
+         %2 = mul %0, @imm_g : i64
+         %3 = call ext_work(%1) : i64
+         %4 = mul %0, @imm_g : i64
+         %5 = add %2, %4 : i64
+         %6 = add %5, %3 : i64
+         return %6
+       }"]
+    [gvn-mut-src
+      "global @mut_g : i64 = 1099511628211
+       extern @ext_work symbol \"ext_work\" : (-> (Ptr i64) i64) abi c
+       function @main(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 8 {
+       entry:
+         %2 = mul %0, @mut_g : i64
+         %3 = call ext_work(%1) : i64
+         %4 = mul %0, @mut_g : i64
+         %5 = add %2, %4 : i64
+         %6 = add %5, %3 : i64
+         store @mut_g, %6 : i64
+         return %6
+       }"]
+    [loop-imm : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-imm-src "main")]
+    [loop-mut : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-mut-src "main")]
+    [loop-taken : ir.CompilerIrFunction
+      (opt-test-find-opt-func loop-taken-src "main")]
+    [gvn-imm : ir.CompilerIrFunction
+      (opt-test-find-opt-func gvn-imm-src "main")]
+    [gvn-mut : ir.CompilerIrFunction
+      (opt-test-find-opt-func gvn-mut-src "main")]
+    [pre-lbl : i64 (ir.compiler-ir-label "pre")]
+    [loop-lbl : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-imm) pre-lbl)
+      1
+      "immutable global multiply must hoist into preheader across extern call")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-imm) loop-lbl)
+      0
+      "immutable global multiply must leave loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-mut) loop-lbl)
+      1
+      "mutated global multiply must stay inside loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& loop-taken) loop-lbl)
+      1
+      "addr-taken global multiply must stay inside loop body")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& gvn-imm) -1)
+      1
+      "immutable global multiply must CSE across call in global GVN")
+    (test.assert-i64-eq
+      (opt-test-count-muls-in-func (& gvn-mut) -1)
+      2
+      "mutated global multiply must not CSE across call in global GVN")))
+
+(test
+  opt-rotate-ssa-declines-multi-exit-with-exit-before-body
+  ;; Multi-exit search loops where exit-label precedes body-label (e.g. tailrec
+  ;; `(if done exit body)`) must stay top-tested for #block-placement exit
+  ;; sinking, while the same multi-exit loop with body-label before exit-label
+  ;; still rotates.
+  (let
+    [before-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       done:
+         return -1
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       }"]
+    [after-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       done:
+         return -1
+       }"]
+    [jump-before-src
+      "function @main(n=%0:i64, k=%1:i64) -> i64 vars 8 {
+       pre:
+         jump hdr
+       hdr:
+         %2 = phi [0, pre], [%5, latch] : i64
+         %3 = ge %2, %0 : i64
+         branch %3, done, body
+       done:
+         jump after_loop
+       body:
+         %4 = eq %2, %1 : i64
+         branch %4, hit, latch
+       hit:
+         return %2
+       latch:
+         %5 = add %2, 1 : i64
+         jump hdr
+       after_loop:
+         return -1
+       }"]
+    [before-prog : ir.CompilerIrProgram (irt.program (string.copy before-src))]
+    [before-early-prog : ir.CompilerIrProgram
+      (irt.program (string.copy before-src))]
+    [after-prog : ir.CompilerIrProgram (irt.program (string.copy after-src))]
+    [jump-before-prog : ir.CompilerIrProgram
+      (irt.program (string.copy jump-before-src))]
+    [before-fn : ir.CompilerIrFunction
+      (match (& before-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [before-early-fn : ir.CompilerIrFunction
+      (match (& before-early-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [after-fn : ir.CompilerIrFunction
+      (match (& after-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [jump-before-fn : ir.CompilerIrFunction
+      (match (& jump-before-prog)
+        [(Program _ fns _ _) (ir.compiler-ir-function-seq-ref fns 0)])]
+    [before-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-fn))]
+    [before-early-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-early-fn))]
+    [after-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-fn))]
+    [jump-before-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& jump-before-fn))]
+    [_a1 : unit (opt.opt-function-addr-taken-install! 8 (& before-blocks))]
+    [before-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& before-blocks))
+        false
+        true
+        before-fn)
+        [(Result next _) next])]
+    [_a2 : unit
+      (opt.opt-function-addr-taken-install! 8 (& before-early-blocks))]
+    [before-early-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-result
+        (opt.opt-cfg-context-build-borrowed (& before-early-blocks))
+        false
+        before-early-fn)
+        [(Result next _) next])]
+    [_a3 : unit (opt.opt-function-addr-taken-install! 8 (& after-blocks))]
+    [after-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& after-blocks))
+        false
+        true
+        after-fn)
+        [(Result next _) next])]
+    [_a4 : unit (opt.opt-function-addr-taken-install! 8 (& jump-before-blocks))]
+    [jump-before-late-out : ir.CompilerIrFunction
+      (match (opt.opt-rotate-ssa-function-with-context-mode
+        (opt.opt-cfg-context-build-borrowed (& jump-before-blocks))
+        false
+        true
+        jump-before-fn)
+        [(Result next _) next])]
+    [land-lbl : i64 (ir.compiler-ir-label "hdr__rotate_land")]
+    [before-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-late-out))]
+    [before-early-out-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& before-early-out))]
+    [after-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-late-out))]
+    [jump-before-late-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& jump-before-late-out))]
+    (test.assert-false
+      (opt.opt-cfg-block-exists? (& before-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa must decline Return exit-label before body-label")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& before-early-out-blocks) land-lbl)
+      "early multi-exit rotate_ssa still rotates for pre-LICM/BCE landing block")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& after-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa rotates when body-label precedes exit-label")
+    (test.assert-true
+      (opt.opt-cfg-block-exists? (& jump-before-late-blocks) land-lbl)
+      "late multi-exit rotate_ssa rotates when preceding exit-label is a Jump forwarder")))
+
+(define (opt-test-count-bitcast-in-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (= label want-label)
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Bitcast _ _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-pass-ctx-storage [state : (& opt.OptPassState)]) : u64
+  (match (& state.analysis)
+    [(Cfg ctx)
+      (unsafe
+        (ptr->int (ptr-cast (__tl_array-data ctx.doms.idom) : (Ptr u8))))]
+    [(Empty) 0]))
+
+(define (opt-test-count-mov-global-in-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (= label want-label)
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Mov _ (Global _) _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(define (opt-test-ctx-blocks-match-func?
+  [type-segment-bases : i64]
+  [state : (& opt.OptPassState)]) : bool
+  (match (& state.analysis)
+    [(Empty) false]
+    [(Cfg ctx)
+      (let
+        [blocks : ir.CompilerIrBlockList
+          (opt.opt-function-blocks (& state.func))]
+        [view (ir.compiler-ir-block-list-view (& blocks))]
+        [count : i64 (array-length view)]
+        (when
+          (!= (opt.opt-cfg-index-block-count (& ctx.index)) count)
+          (return false))
+        (for [id (iterator.range 0 count)]
+          (match (opt.opt-cfg-index-block (& ctx.index) id)
+            [(No) (return false)]
+            [(Some idx-blk)
+              (let
+                [lhs : ir.CompilerIrBlockList (ir.compiler-ir-blocks idx-blk)]
+                [rhs : ir.CompilerIrBlockList
+                  (ir.compiler-ir-blocks
+                    (ir.clone-compiler-ir-block (& (array-ref view id))))]
+                (unless
+                  (opt.opt-block-list-eq type-segment-bases (& lhs) (& rhs))
+                  (return false)))]))
+        true)]))
+
+(define (opt-test-has-bool-branch? [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block _ instrs)
+          (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+              [(Branch (Bool _) _ _) (return true)]
+              [_ unit]))]))
+    false))
+
+(test
+  opt-entry-gates-positive-and-negative
+  ;; BCE loop-check gate: check outside loop is skipped; check inside loop fires.
+  (let
+    [outside-check : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           bounds_check %1, %2 message \"oob\"
+           %3 = mov 0 : i64
+           jump loop
+         loop:
+           %4 = phi [%3, entry], [%5, loop] : i64
+           %5 = add %4, 1 : i64
+           %6 = lt %5, %2 : i64
+           branch %6, loop, exit
+         exit:
+           return %5")]
+    [inside-check : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %3 = mov 0 : i64
+           jump loop
+         loop:
+           %4 = phi [%3, entry], [%5, loop] : i64
+           bounds_check %4, %2 message \"oob\"
+           %5 = add %4, 1 : i64
+           %6 = lt %5, %2 : i64
+           branch %6, loop, exit
+         exit:
+           return %5")]
+    [outside-ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& outside-check))]
+    [inside-ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& inside-check))]
+    (test.assert-true
+      (not (opt.opt-bce-mb-loops-have-check? (& outside-check) (& outside-ctx)))
+      "BCE loop gate must skip when BoundsCheck only appears outside loops")
+    (test.assert-true
+      (opt.opt-bce-mb-loops-have-check? (& inside-check) (& inside-ctx))
+      "BCE loop gate must admit when BoundsCheck appears inside a natural loop"))
+  ;; GEP-offset gate: requires both Gep and var+var Add.
+  (let
+    [gep-only : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %2 = gep %0, %1 : i64
+           return %2")]
+    [add-only : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %2 = add %0, %1 : i64
+           return %2")]
+    [both : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %2 = add %0, %1 : i64
+           %3 = gep %0, %2 : i64
+           return %3")]
+    (test.assert-true
+      (not (opt.opt-gep-offset-blocks-have-gep-and-add? (& gep-only)))
+      "gep_offset gate must skip Gep-only blocks")
+    (test.assert-true
+      (not (opt.opt-gep-offset-blocks-have-gep-and-add? (& add-only)))
+      "gep_offset gate must skip Add-only blocks")
+    (test.assert-true
+      (opt.opt-gep-offset-blocks-have-gep-and-add? (& both))
+      "gep_offset gate must admit blocks with both Gep and var+var Add"))
+  ;; Copy-op gate for copy_fwd and nrvo: CopyBytes or tl_memcpy Call.
+  (let
+    [no-copy : ir.CompilerIrBlockList
+      (irt.blocks "entry:
+           %1 = add %0, 1 : i64
+           return %1")]
+    [with-copy-bytes : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          0
+          (opt-test-instrs (CopyBytes (Var 0) (Var 1) 16) (Return (No)))))]
+    [with-memcpy : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          0
+          (opt-test-instrs
+            (Call 2 cbi.compiler-builtin-id-tl-memcpy (Nil) (Unit))
+            (Return (No)))))]
+    (test.assert-true
+      (not (opt.opt-blocks-have-copy-op? (& no-copy)))
+      "copy-op gate must skip blocks without CopyBytes or tl_memcpy")
+    (test.assert-true
+      (opt.opt-blocks-have-copy-op? (& with-copy-bytes))
+      "copy-op gate must admit blocks with CopyBytes")
+    (test.assert-true
+      (opt.opt-blocks-have-copy-op? (& with-memcpy))
+      "copy-op gate must admit blocks with tl_memcpy calls")))
+
+(test
+  opt-cvp-final-sweep-state-guard-and-trigger
+  (let
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = lt %0, 10 : i64
+           branch %1, yes, exit
+         yes:
+           %2 = lt %0, 10 : i64
+           branch %2, inner, exit
+         inner:
+           return 1
+         exit:
+           return 0")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cvp_final_guard")
+        (irt.params "x=%0:i64")
+        (I64)
+        8
+        blocks
+        Ordinary
+        false)]
+    [skip-state : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& func))
+          false))]
+    [skip-storage : u64 (opt.opt-pass-body-storage (& skip-state.func))]
+    [after-skip : opt.OptPassState
+      (opt.opt-cvp-range-final-sweep-state
+        type-segment-bases
+        (& summaries)
+        skip-state)]
+    [run-state : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& func))
+          false))]
+    [run-ctx-storage : u64 (opt-test-pass-ctx-storage (& run-state))]
+    (test.assert-true
+      (= (opt.opt-pass-body-storage (& after-skip.func)) skip-storage)
+      "final CVP sweep must skip when cvp-final-needed? is false and no cell-read-sink candidate")
+    (test.assert-true
+      (not
+        (opt-test-has-bool-branch?
+          (& (opt.opt-function-blocks (& after-skip.func)))))
+      "skipped final CVP sweep must leave branch condition untouched")
+    (set! run-state.cvp-final-needed? true)
+    (let
+      [after-run : opt.OptPassState
+        (opt.opt-cvp-range-final-sweep-state
+          type-segment-bases
+          (& summaries)
+          run-state)]
+      (test.assert-true
+        (opt-test-has-bool-branch?
+          (& (opt.opt-function-blocks (& after-run.func))))
+        "final CVP sweep must fire and decide dominated branch when cvp-final-needed? is true")
+      (test.assert-true
+        (= (opt-test-pass-ctx-storage (& after-run)) run-ctx-storage)
+        "final CVP sweep must reuse existing OptCfgContext without rebuilding")))
+  ;; Post-cvp_range CFG change sets cvp-final-needed?; clean no-op keeps it false.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [cfg-func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cvp_cfg_trigger")
+        (irt.params "c=%0:bool")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             branch %0, left, right
+           left:
+             %1 = mov true : bool
+             branch %1, yes, right
+           yes:
+             return 1
+           right:
+             return 0")
+        Ordinary
+        false)]
+    [clean-func : ir.CompilerIrFunction
+      (opt-test-function (irt.instrs "return 1"))]
+    [after-cfg : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          cfg-func
+          false)
+        (& summaries)
+        0)]
+    [after-clean : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          clean-func
+          false)
+        (& summaries)
+        0)]
+    (test.assert-true
+      after-cfg.cvp-final-needed?
+      "post-cvp_range CFG fold must mark cvp-final-needed?")
+    (test.assert-true
+      (not after-clean.cvp-final-needed?)
+      "clean function without post-cvp_range CFG changes must keep cvp-final-needed? false")))
+
+(test
+  opt-licm-noop-memo-distinguishes-early-and-late
+  ;; A loop-invariant Bitcast is only a LICM hoist seed when late?=true.
+  ;; On round-idx=1, early licm (late?=false) must no-op and record its memo,
+  ;; yet post_lftr_licm (late?=true) on the same body must NOT be suppressed.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [func : ir.CompilerIrFunction
+      (opt-licm-test-function
+        (&
+          (irt.blocks
+            "entry:
+               %3 = mov float-bits:0 : f64
+               %12 = mov 0 : i64
+               jump loop
+             loop:
+               %4 = phi [%3, entry], [%7, body] : f64
+               %13 = phi [%12, entry], [%14, body] : i64
+               %5 = vector_load %2, %13 lanes 4 : i64
+               %9 = vector_reduce_sum %5 lanes 4 : i64
+               %14 = add %13, %9 : i64
+               %6 = bitcast %1 : i64 to f64
+               %7 = add %4, %6 : f64
+               branch %0, body, exit
+             body:
+               jump loop
+             exit:
+               %8 = bitcast %7 : f64 to i64
+               %10 = add %8, %14 : i64
+               return %10")))]
+    [out : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)
+        (& summaries)
+        1)]
+    [entry-label : i64 (ir.compiler-ir-label "entry")]
+    [loop-label : i64 (ir.compiler-ir-label "loop")]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out.func))]
+    (test.assert-true
+      (!= out.licm-noop-storage 0)
+      "early licm (late?=false) must record its no-op memo on bitcast-only loop")
+    (test.assert-true
+      (= out.post-lftr-licm-noop-storage 0)
+      "post_lftr_licm (late?=true) must rewrite and leave its no-op memo unset")
+    (test.assert-true
+      (> (opt-test-count-bitcast-in-label (& blocks) entry-label) 0)
+      "post_lftr_licm (late?=true) must hoist invariant Bitcast into entry preheader")
+    (test.assert-i64-eq
+      (opt-test-count-bitcast-in-label (& blocks) loop-label)
+      0
+      "post_lftr_licm (late?=true) must remove hoisted Bitcast from loop")))
+
+(test
+  opt-fixed-state-cold-changed-and-final-round-skip
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [unchanged-cold : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        (opt-test-function (irt.instrs "return 1"))
+        1
+        (& summaries))]
+    [changed-cold : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        (opt-test-function (irt.instrs "%0 = add 1, 2 : i64\nreturn %0"))
+        1
+        (& summaries))]
+    [two-round : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        (opt-test-function (irt.instrs "%0 = add 1, 2 : i64\nreturn %0"))
+        2
+        (& summaries))]
+    (test.assert-true
+      (not unchanged-cold.changed?)
+      "cold single-round fixed-state must report changed?=false on unchanged body")
+    (test.assert-true
+      changed-cold.changed?
+      "cold single-round fixed-state must report changed?=true on modified body")
+    (test.assert-true
+      two-round.changed?
+      "two-round fixed-state must report changed?=true when round 1 modified body")))
+
+(define (opt-test-blocks-has-label?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : bool
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label _) (when (= label want-label) (return true))]))
+    false))
+
+(define (opt-test-count-vector-add [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block _ instrs)
+          (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+              [(VectorBinOp payload)
+                (match (& payload.op)
+                  [(Add) (+= count 1)]
+                  [_ unit])]
+              [_ unit]))]))
+    count))
+
+(test
+  opt-round2-rotation-runs-on-non-ssa-spmd-loop
+  ;; A non-SSA SPMD reduction loop whose preheader enters via `branch true`
+  ;; (folded to `jump` by round-1 SCCP) cannot rotate in round 1 and is
+  ;; refused by SSA because of its mutable vector accumulator. Round 2 must
+  ;; still run pre-SSA loop rotation so the mutable SIMD unroller can fire.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %3 = mov 0 : i64
+           %4 = splat 0 lanes 4 : i64
+           %5 = splat %2 lanes 4 : i64
+           %6 = mov true : bool
+           branch %6, loop_header, tail
+         loop_header:
+           %7 = add %3, 4 : i64
+           %8 = le %7, %1 : i64
+           branch %8, loop_body, tail
+         loop_body:
+           %9 = vector_load %0, %3 lanes 4 : i64
+           %10 = vector_add %9, %5 lanes 4 : i64
+           %4 = vector_add %4, %10 lanes 4 : i64
+           %3 = mov %7 : i64
+           jump loop_header
+         tail:
+           %11 = vector_reduce_sum %4 lanes 4 : i64
+           return %11")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "spmd_round2_rotate")
+        (irt.params "ptr=%0:u64, n=%1:i64, u=%2:i64")
+        (I64)
+        16
+        blocks
+        Ordinary
+        false)]
+    [after-r1 : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& func))
+          false)
+        (& summaries)
+        0)]
+    [after-r2 : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        func
+        2
+        (& summaries))]
+    [header-label : i64 (ir.compiler-ir-label "loop_header")]
+    [r1-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-r1.func))]
+    [r2-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& after-r2.func))]
+    (test.assert-true
+      (opt-test-blocks-has-label? (& r1-blocks) header-label)
+      "round 1 folds preheader branch true to jump before loop_header can rotate")
+    (test.assert-true
+      (not (opt-test-blocks-has-label? (& r2-blocks) header-label))
+      "round 2 must rotate non-SSA loop_header away")
+    (test.assert-true
+      (>= (opt-test-count-vector-add (& r2-blocks)) 34)
+      "round 2 rotation must expose the 16x unrolled vector_add reduction sequence")))
+
+(test
+  opt-fwd-passes-clone-blocks-on-edit-and-sync-ctx
+  ;; copy_fwd, nrvo, and slot_fwd join edits must clone seq.slots so
+  ;; opt-pass-with-immutable-blocks bumps body-gen, refreshes ctx.index.blocks,
+  ;; invalidates prior LICM no-op memos, and leaves input blocks unmutated.
+  (let
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; 1. copy_fwd
+    (let
+      [params : ir.CompilerIrParamSeq
+        (irt.params "src=%0:u64, other=%1:u64, cond=%2:bool")]
+      [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [in-blocks : ir.CompilerIrBlockList (opt-copy-fwd-test-blocks 0 false)]
+      [func : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (opt-test-symbol "copy_fwd_clone_test")
+          (ir.clone-compiler-ir-param-seq (& params))
+          (ast.AstType.I64)
+          16
+          in-blocks
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false)]
+      [orig-view : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            type-segment-bases
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [before-gen : i64 state.body-gen]
+      [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
+      [before-frame : i64 (opt.opt-pass-frame state)]
+      (set! state.licm-noop-storage before-storage)
+      (set! state.licm-noop-frame before-frame)
+      (let
+        [after : opt.OptPassState
+          (opt.opt-pass-with-immutable-blocks
+            (opt.opt-copy-fwd-function-blocks
+              before-frame
+              (& params)
+              (& clean)
+              (& mem)
+              (&mut state.uses)
+              (opt.opt-function-blocks (& state.func)))
+            state)]
+        (test.assert-i64-eq
+          after.body-gen
+          (+ before-gen 1)
+          "copy_fwd edit must bump body-gen via opt-pass-with-immutable-blocks")
+        (test.assert-true
+          (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
+          "copy_fwd edit must allocate fresh block storage")
+        (test.assert-true
+          (not
+            (opt.opt-pass-same-body?
+              (& after.func)
+              after.licm-noop-storage
+              after.licm-noop-frame))
+          "copy_fwd edit must invalidate prior LICM no-op memo")
+        (test.assert-true
+          (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
+          "copy_fwd edit must keep ctx.index.blocks in sync with updated func")
+        (let
+          [expected-orig : ir.CompilerIrBlockList
+            (opt-copy-fwd-test-blocks 0 false)]
+          (test.assert-true
+            (opt.opt-block-list-eq
+              type-segment-bases
+              (& orig-view)
+              (& expected-orig))
+            "copy_fwd edit must not mutate input blocks in place"))))
+    ;; 2. nrvo
+    (let
+      [params : ir.CompilerIrParamSeq
+        (ir.compiler-ir-param-seq-prepend
+          (ir.CompilerIrParam.Param
+            (ir.compiler-ir-hidden-sret-param-name)
+            (ast.AstType.U64)
+            0)
+          (irt.params "x=%1:u64, cond=%2:bool"))]
+      [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [in-blocks : ir.CompilerIrBlockList (opt-nrvo-test-blocks 0 false)]
+      [func : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (opt-test-symbol "nrvo_clone_test")
+          (ir.clone-compiler-ir-param-seq (& params))
+          (ast.AstType.U64)
+          16
+          in-blocks
+          (opt-test-sret-abi (& params) 0)
+          false)]
+      [orig-view : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+      [sret-var : i64 (opt.opt-exclusive-sret-var (& func))]
+      [sret-bytes : i64 (opt.opt-exclusive-sret-bytes (& func))]
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            type-segment-bases
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [before-gen : i64 state.body-gen]
+      [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
+      [before-frame : i64 (opt.opt-pass-frame state)]
+      (set! state.licm-noop-storage before-storage)
+      (set! state.licm-noop-frame before-frame)
+      (let
+        [after : opt.OptPassState
+          (opt.opt-pass-with-immutable-blocks
+            (opt.opt-nrvo-function-blocks
+              before-frame
+              sret-var
+              sret-bytes
+              (& params)
+              (& clean)
+              (& mem)
+              (&mut state.uses)
+              (opt.opt-function-blocks (& state.func)))
+            state)]
+        (test.assert-i64-eq
+          after.body-gen
+          (+ before-gen 1)
+          "nrvo edit must bump body-gen via opt-pass-with-immutable-blocks")
+        (test.assert-true
+          (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
+          "nrvo edit must allocate fresh block storage")
+        (test.assert-true
+          (not
+            (opt.opt-pass-same-body?
+              (& after.func)
+              after.licm-noop-storage
+              after.licm-noop-frame))
+          "nrvo edit must invalidate prior LICM no-op memo")
+        (test.assert-true
+          (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
+          "nrvo edit must keep ctx.index.blocks in sync with updated func")
+        (let
+          [expected-orig : ir.CompilerIrBlockList
+            (opt-nrvo-test-blocks 0 false)]
+          (test.assert-true
+            (opt.opt-block-list-eq
+              type-segment-bases
+              (& orig-view)
+              (& expected-orig))
+            "nrvo edit must not mutate input blocks in place"))))
+    ;; 3. slot_fwd local join
+    (let
+      [params : ir.CompilerIrParamSeq (irt.params "x=%0:u64, c=%2:bool")]
+      [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+      [in-blocks : ir.CompilerIrBlockList
+        (opt-slot-fwd-local-join-blocks 0 false)]
+      [func : ir.CompilerIrFunction
+        (ir.CompilerIrFunction.Function
+          (opt-test-symbol "slot_fwd_join_clone_test")
+          (ir.clone-compiler-ir-param-seq (& params))
+          (ast.AstType.I64)
+          48
+          in-blocks
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false)]
+      [orig-view : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
+      [sret-var : i64 (opt.opt-exclusive-sret-var (& func))]
+      [state : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            type-segment-bases
+            (profile_state.compiler-profile-state-new)
+            false
+            func
+            false))]
+      [before-gen : i64 state.body-gen]
+      [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
+      [before-frame : i64 (opt.opt-pass-frame state)]
+      (set! state.licm-noop-storage before-storage)
+      (set! state.licm-noop-frame before-frame)
+      (let
+        [after : opt.OptPassState
+          (opt.opt-pass-with-immutable-blocks
+            (opt.opt-slot-fwd-function-blocks-with-clean
+              before-frame
+              sret-var
+              (& params)
+              (& clean)
+              (&mut state.uses)
+              (opt.opt-function-blocks (& state.func)))
+            state)]
+        (test.assert-i64-eq
+          after.body-gen
+          (+ before-gen 1)
+          "slot_fwd join edit must bump body-gen via opt-pass-with-immutable-blocks")
+        (test.assert-true
+          (!= (opt.opt-pass-body-storage (& after.func)) before-storage)
+          "slot_fwd join edit must allocate fresh block storage")
+        (test.assert-true
+          (not
+            (opt.opt-pass-same-body?
+              (& after.func)
+              after.licm-noop-storage
+              after.licm-noop-frame))
+          "slot_fwd join edit must invalidate prior LICM no-op memo")
+        (test.assert-true
+          (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
+          "slot_fwd join edit must keep ctx.index.blocks in sync with updated func")
+        (let
+          [expected-orig : ir.CompilerIrBlockList
+            (opt-slot-fwd-local-join-blocks 0 false)]
+          (test.assert-true
+            (opt.opt-block-list-eq
+              type-segment-bases
+              (& orig-view)
+              (& expected-orig))
+            "slot_fwd join edit must not mutate input blocks in place"))))
+    ;; 4. Defensive ctx.index refresh in opt-cvp-range-final-sweep-state when
+    ;;    run-cvp? is false and opt-cell-read-sink-blocks runs on Mov Global.
+    (let
+      [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+      [stale-blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %1 = mov 42 : i64
+             branch %0, left, right
+           left:
+             return %1
+           right:
+             return 0")]
+      [live-blocks : ir.CompilerIrBlockList
+        (irt.blocks
+          "entry:
+             %1 = mov @sink_cell : i64
+             branch %0, left, right
+           left:
+             return %1
+           right:
+             return 0")]
+      [func : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "cell_sink_refresh_test")
+          (irt.params "c=%0:bool")
+          (I64)
+          8
+          live-blocks
+          Ordinary
+          false)]
+      [stale-ctx : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& stale-blocks))]
+      [state : opt.OptPassState
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)]
+      (set! summaries.global-cell.mod-ref.built? true)
+      (set! state.analysis (opt.OptAnalysisCache.Cfg stale-ctx))
+      (set! state.cvp-final-needed? false)
+      (let
+        [after : opt.OptPassState
+          (opt.opt-cvp-range-final-sweep-state
+            type-segment-bases
+            (& summaries)
+            state)]
+        [after-blocks : ir.CompilerIrBlockList
+          (opt.opt-function-blocks (& after.func))]
+        [entry-label : i64 (ir.compiler-ir-label "entry")]
+        [left-label : i64 (ir.compiler-ir-label "left")]
+        (test.assert-i64-eq
+          (opt-test-count-mov-global-in-label (& after-blocks) entry-label)
+          0
+          "cell-read-sink with run-cvp?=false must refresh context.index and sink Mov Global out of entry")
+        (test.assert-i64-eq
+          (opt-test-count-mov-global-in-label (& after-blocks) left-label)
+          1
+          "cell-read-sink with run-cvp?=false must place sunk Mov Global into left")))))
+
+(test
+  opt-cfg-phi-only-cleanup-marks-cvp-final-needed
+  ;; A uniform Phi cleaned to Mov by `cfg` preserves the OptCfgContext (same
+  ;; idom buffer) while bumping body-gen. Round tracking must still set
+  ;; cvp-final-needed? true.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, left, right
+         left:
+           %3 = call ext(%1) : i64
+           jump merge
+         right:
+           %4 = call ext(%1) : i64
+           jump merge
+         merge:
+           %2 = phi [%1, left], [%1, right] : i64
+           return %2")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cfg_phi_only_cvp_trigger")
+        (irt.params "c=%0:bool, x=%1:i64")
+        (I64)
+        8
+        blocks
+        Ordinary
+        false)]
+    ;; Confirm directly that `cfg` takes the same-context phi-only cleanup path.
+    [direct-state : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& func))
+          false))]
+    [before-ctx-storage : u64 (opt-test-pass-ctx-storage (& direct-state))]
+    [before-gen : i64 direct-state.body-gen]
+    [after-cfg : opt.OptPassState
+      (opt.opt-pass-with-block-ctx
+        (opt.opt-cfg-simplify-blocks-with-context-result
+          (opt.OptBlockCtxResult.Result
+            (opt.opt-function-blocks (& direct-state.func))
+            (opt.opt-pass-ctx (& direct-state))
+            true))
+        direct-state)]
+    [after-round : opt.OptPassState
+      (opt.optimize-function-round-with-summaries-ex
+        pools
+        (opt.opt-pass-state
+          type-segment-bases
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false)
+        (& summaries)
+        0)]
+    (test.assert-true
+      (= (opt-test-pass-ctx-storage (& after-cfg)) before-ctx-storage)
+      "cfg phi-only cleanup must keep the same OptCfgContext")
+    (test.assert-i64-eq
+      after-cfg.body-gen
+      (+ before-gen 1)
+      "cfg phi-only cleanup must bump body-gen")
+    (test.assert-true
+      after-round.cvp-final-needed?
+      "cfg phi-only cleanup must mark cvp-final-needed? true")))

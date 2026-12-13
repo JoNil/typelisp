@@ -22237,180 +22237,21 @@
       (lower-function-type? (& (ast.ty-node-get inner)))]
     [_ false]))
 
-(define (lower-atomic-public-symbol? [symbol : (& symbol str)]) : bool
-  (or
-    (string.eq symbol "tl_atomic_i64_load")
-    (string.eq symbol "tl_atomic_i64_store")
-    (string.eq symbol "tl_atomic_i64_add")
-    (string.eq symbol "tl_atomic_i64_fetch_add")
-    (string.eq symbol "tl_atomic_i32_load")
-    (string.eq symbol "tl_atomic_i32_store")
-    (string.eq symbol "tl_atomic_i32_add")
-    (string.eq symbol "tl_atomic_i32_fetch_add")))
-
-(define (lower-atomic-public-name? [name : (& str)]) : bool
-  (or
-    (string.eq name "atomic-i64-load")
-    (string.eq name "atomic-i64-store!")
-    (string.eq name "atomic-i64-add!")
-    (string.eq name "atomic-i64-fetch-add!")
-    (string.eq name "atomic-i32-load")
-    (string.eq name "atomic-i32-store!")
-    (string.eq name "atomic-i32-add!")
-    (string.eq name "atomic-i32-fetch-add!")))
-
-(define (lower-atomic-name-candidate? [name : (& str)]) : bool
-  (or
-    (lower-atomic-public-name? name)
-    (lower-atomic-public-symbol? name)
-    (and
-      (tc_core.tc-name-qualified? name)
-      (lower-atomic-public-name? (& (tc_core.tc-qualified-name-base name))))))
-
-(define (lower-atomic-symbol-for-name [name : String]) : String
-  (cond
-    [(string.eq name "atomic-i64-load") "tl_atomic_i64_load"]
-    [(string.eq name "atomic-i64-store!") "tl_atomic_i64_store"]
-    [(string.eq name "atomic-i64-add!") "tl_atomic_i64_add"]
-    [(string.eq name "atomic-i64-fetch-add!") "tl_atomic_i64_fetch_add"]
-    [(string.eq name "atomic-i32-load") "tl_atomic_i32_load"]
-    [(string.eq name "atomic-i32-store!") "tl_atomic_i32_store"]
-    [(string.eq name "atomic-i32-add!") "tl_atomic_i32_add"]
-    [(string.eq name "atomic-i32-fetch-add!") "tl_atomic_i32_fetch_add"]
-    [else ""]))
-
-(define (lower-atomic-import-path? [path : String]) : bool
-  (or (string.eq path "stdlib/atomic.tl") (string.eq path "atomic.tl")))
-
-(define (lower-program-imports-atomic? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(Import decl-meta (Spec _ path _ _ _))
-            (or
-              (lower-atomic-import-path? path)
-              (lower-program-imports-atomic? rest))]
-          [_ (lower-program-imports-atomic? rest)]))]))
-
-(define (lower-context-imports-atomic? [ctx : tc_core.TcContext]) : bool
-  (let
-    [program : ast.AstProgram (tc_core.tc-context-program ctx)]
-    (match program
-      [(Program decls-box) (lower-program-imports-atomic? (deref decls-box))])))
-
-(define (lower-atomic-imported-symbol-for-name
-  [ctx : tc_core.TcContext]
-  [name : String]) : String
-  (if (and (lower-atomic-public-name? name) (lower-context-imports-atomic? ctx))
-    (lower-atomic-symbol-for-name name)
-    ""))
-
-(define (lower-atomic-extern-symbol-from-handle
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [handle : i64]) : String
-  (if (=
-    (csym.compiler-symbol-handle-kind handle)
-    (csym.compiler-symbol-kind-extern))
-    (match (csym.compiler-symbols-decl-at-index
-      symbols
-      (csym.compiler-symbol-handle-index handle))
-      [(Ok decl)
-        (match decl
-          [(Extern decl-meta _ kind metadata _)
-            (match kind
-              [(Function)
-                (let
-                  [symbol : String
-                    (ast.ast-extern-metadata-symbol (& (deref metadata)))]
-                  (if (lower-atomic-public-symbol? symbol)
-                    symbol
-                    ""))]
-              [(Value) ""])]
-          [_ ""])]
-      [(Err _) ""])
-    ""))
-
-(define (lower-atomic-extern-symbol-lookup-id
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [lookup-id : i64]) : String
-  (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        symbols
-        lookup-id
-        (csym.compiler-symbols-missing-handle))]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (lower-atomic-extern-symbol-from-handle symbols handle)
-      "")))
-
-(define (lower-atomic-extern-symbol-for-name-id
-  [ctx : tc_core.TcContext]
-  [name : String]
-  [name-id : i64]) : String
-  (if (not (lower-atomic-name-candidate? (& name)))
-    ""
-    (let
-      [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-      [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
-      (if (csym.compiler-symbols-handle-found? handle)
-        (lower-atomic-extern-symbol-from-handle symbols handle)
-        (let
-          [direct : String
-            (lower-atomic-extern-symbol-lookup-id symbols name-id)]
-          (if (> (string.string-length direct) 0)
-            direct
-            (lower-atomic-imported-symbol-for-name
-              ctx
-              (tc_core.tc-hygiene-global-symbol-name name))))))))
-
-(define (lower-atomic-extern-symbol-for-func
+;; The entry module's `.*` imports are bound in the name cache that ordinary
+;; calls resolve through; its bare symbol keys can name another module's value.
+(define (lower-atomic-call-symbol
   [lower-state : CompilerLowerState]
   [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [func : (& ast.AstExpr)]) : String
-  (match (ast.ast-expr-unspan func)
-    [(Var raw-name)
-      (let
-        [source-id : i64
-          (tc_core.macro-hygiene-global-source-name-id-or
-            (tc_core.tc-context-structural-session ctx)
-            raw-name
-            raw-name)]
-        [raw-text : String (lower-context-intern-str ctx source-id)]
-        (match (if (or
-          (tc_core.macro-hygiene-global-id?
-            (tc_core.tc-context-structural-session ctx)
-            raw-name)
-          (tc_core.tc-hygiene-global-name? raw-text))
-          (tc_core.TcNameLookup.Ok
-            (if (tc_core.macro-hygiene-global-id?
-              (tc_core.tc-context-structural-session ctx)
-              raw-name)
-              (lower-hygiene-source-name-in-context-id
-                lower-state
-                ctx
-                type-env
-                raw-name)
-              (tc_core.tc-hygiene-global-call-name raw-text))
-            source-id)
-          (if (tc_core.tc-source-slash-qualified-id?
-            (tc_core.tc-context-structural-session ctx)
-            (lower-global-shared-view raw-text)
-            source-id)
-            (tc_core.TcNameLookup.Ok raw-text source-id)
-            (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-              ctx
-              type-env
-              raw-text
-              source-id
-              true)))
-          [(Ok lookup-name lookup-id)
-            (lower-atomic-extern-symbol-for-name-id ctx lookup-name lookup-id)]
-          [(Err _) ""]))]
-    [_ ""]))
+  [name-id : i64]) : String
+  (tc_core.tc-atomic-call-symbol
+    ctx
+    (if (csym.compiler-symbol-root-module-id?
+      (tc_core.tc-context-module-id ctx))
+      (lower-name-cache-resolve-logical-id
+        (& (compiler-lower-state-active-global-name-cache lower-state))
+        name-id
+        name-id)
+      name-id)))
 
 ;; The symbol table is keyed by the module key (module/name) and the bare source
 ;; name alias, never by the `::` logical/mangled name returned by
@@ -40239,9 +40080,9 @@
                           source-id
                           (& (lower-context-intern-str scope.ctx source-id))))]
                     [atomic-symbol : String
-                      (lower-atomic-extern-symbol-for-name-id
+                      (lower-atomic-call-symbol
+                        (lower-state-owner state)
                         scope.ctx
-                        (lower-global-shared-view name)
                         lookup-name-id)]
                     (cond
                       [(> (string.string-length atomic-symbol) 0)
@@ -52104,11 +51945,13 @@
                 (or
                   (>
                     (string.string-length
-                      (lower-atomic-extern-symbol-for-func
-                        (compiler-lower-function-state-owner function-state)
-                        ctx
-                        type-env
-                        func))
+                      (match (ast.ast-expr-unspan func)
+                        [(Var name)
+                          (lower-atomic-call-symbol
+                            (compiler-lower-function-state-owner function-state)
+                            ctx
+                            name)]
+                        [_ ""]))
                     0)
                   (lower-atomic-pointer-func? type-env func)
                   (lower-vector-call-target-has-atomic?
