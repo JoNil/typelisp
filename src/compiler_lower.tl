@@ -2558,14 +2558,11 @@
 (defstruct LowerVectorMapLocals
   (index lower_i64_i64_map.Map)
   (entries (__tl_dyn-array LowerVectorMapLocalEntry))
-  (count i64)
-  ;; Cheap arithmetic operations in the store, or -1 for other expressions.
-  (simple-ops i64))
+  (count i64))
 
 (defstruct LowerVectorMapStore
   (array-var i64)
-  (value LowerVectorMapValue)
-  (simple-ops i64))
+  (value LowerVectorMapValue))
 
 (defstruct LowerVectorMapStoreList
   (items (__tl_dyn-array LowerVectorMapStore))
@@ -5104,11 +5101,15 @@
 ;; Build a small overlay name cache from `names` (the module-local names
 ;; only). On a miss it falls through to the shared global cache
 ;; `lower-active-global-name-cache` (see lower-name-cache-resolve-logical-id).
+;; The root module's import aliases are in the global cache, so it needs no
+;; overlay: every module's dotted aliases are then in its own cache alone.
 (define (lower-name-cache-overlay-ref
   [lower-state : CompilerLowerState]
   [names : (& LowerNameEnv)]
   [module-id : i64]) : LowerNameCache
-  (lower-name-cache-build-ref lower-state names module-id (Global)))
+  (if (csym.compiler-symbol-root-module-id? module-id)
+    (compiler-lower-state-active-global-name-cache lower-state)
+    (lower-name-cache-build-ref lower-state names module-id (Global))))
 
 (define (lower-name-cache-overlay
   [lower-state : CompilerLowerState]
@@ -5471,19 +5472,20 @@
             (tc_core.tc-env-key-has-name-id? path-source-id)
             (ci.intern-compat-state-dotted? intern-state path-source-id))
             (let
-              [alias-logical-id : i64
-                (lower-name-cache-lookup-logical-id
+              ;; Never ask the parent: it holds the root module's aliases.
+              [alias-index : i64
+                (lower-name-cache-lookup-index
                   cache
-                  (csym.compiler-symbol-module-key-id-by-id
+                  (lower-import-member-key-id
+                    false
                     (ci.intern-compat-state-leading-dot-id
                       intern-state
                       path-source-id)
                     (ci.intern-compat-state-dotted-tail-id
                       intern-state
-                      path-source-id))
-                  -1)]
-              (if (>= alias-logical-id 0)
-                alias-logical-id
+                      path-source-id)))]
+              (if (>= alias-index 0)
+                (array-ref cache.logical-ids alias-index)
                 (let
                   [path-logical-id : i64
                     (lower-module-path-index-resolve-logical-id
@@ -6333,6 +6335,21 @@
     logical-id
     symbol-id))
 
+;; A dotted alias is local to the importer's name cache. Its spelling can
+;; also name a different module, whose owner/member pair must stay intact.
+;; Root keys are never prefixed, so no declaration (including an enum
+;; variant) can have a triple with the empty module as its first component.
+(define (lower-import-member-key-id
+  [unqualified? : bool]
+  [alias-id : i64]
+  [member-id : i64]) : i64
+  (if unqualified?
+    (csym.compiler-symbol-module-key-id-by-id alias-id member-id)
+    (csym.compiler-composite-triple-key-id
+      cbi.compiler-builtin-id-fix-empty
+      alias-id
+      member-id)))
+
 (define (lower-name-env-add-decl-import-alias-binding-base-id
   [lower-state : CompilerLowerState]
   [names : LowerNameEnv]
@@ -6382,7 +6399,7 @@
         [direct : bool
           (lower-alias-logical-symbol-direct? logical-id source-id path-aware)]
         [source-key-id : i64
-          (csym.compiler-symbol-module-key-id-by-id alias-id source-id)]
+          (lower-import-member-key-id unqualified? alias-id source-id)]
         [symbol-id : i64
           (lower-logical-symbol-id-select logical-name logical-id direct)]
         (lower-alias-symbol-memo-set! lower-state position symbol-id)
@@ -6406,9 +6423,7 @@
     lower-state
     names
     unqualified?
-    ;; As above: the callee ignores the rendered key (`[_ : String]`); only
-    ;; the composite key ID is consumed.
-    (csym.compiler-symbol-module-key-id-by-id alias-id base-id)
+    (lower-import-member-key-id unqualified? alias-id base-id)
     logical-id
     symbol-id))
 
@@ -6425,8 +6440,7 @@
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache base-cache)]
     [unqualified? : bool (= alias-id cbi.compiler-builtin-id-fix-empty)]
-    [source-id : i64
-      (csym.compiler-symbol-module-key-id-by-id alias-id base-id)]
+    [source-id : i64 (lower-import-member-key-id unqualified? alias-id base-id)]
     (when
       unqualified?
       (let
@@ -6638,26 +6652,23 @@
   [metadata : (& ast.AstExternMetadata)]) : LowerNameEnv
   (let
     [logical-id : i64 (lower-module-name-key-id-by-id module-id source-id)]
+    ;; Derive the IR symbol from the owning module's key, never the bare
+    ;; parser spelling shared by unrelated externs.
     [symbol-id : i64
       (lower-extern-logical-symbol-id
         state
         logical-id
-        source-name
+        (if (= logical-id source-id)
+          source-name
+          (lower-name-id-text state logical-id))
         source-id
         metadata)]
-    [bound-id : i64
-      (if (csym.compiler-symbol-root-module-id? module-id)
-        source-id
-        logical-id)]
-    (cfg
-      (any compile-profile test)
-      (lower-name-env-bind-ids-profile
-        state
-        bound-id
-        logical-id
-        symbol-id
-        names)
-      (lower-name-env-bind-ids bound-id logical-id symbol-id names))))
+    (lower-name-env-bind-logical-symbol-id-owned
+      state
+      logical-id
+      logical-id
+      symbol-id
+      names)))
 
 (define (lower-resolve-name-id [state : LowerState] [source-id : i64]) : String
   (let
@@ -7539,17 +7550,13 @@
   [decl : (& ast.AstDecl)]) : LowerNameEnv
   (match (ast.ast-decl-unwrapped decl)
     [(Extern decl-meta name _ metadata _)
-      ;; Calls resolve through the local declaration name; backend metadata owns
-      ;; the exact external linker symbol.
-      (let
-        [name-str : String (lower-name-id-text lower-state name)]
-        (lower-name-env-add-module-extern-binding-id
-          lower-state
-          names
-          module-id
-          name-str
-          name
-          (& (deref metadata))))]
+      (lower-name-env-add-module-extern-binding-id
+        lower-state
+        names
+        module-id
+        (lower-name-id-text lower-state name)
+        name
+        (& (deref metadata)))]
     [_
       (match (lower-decl-lexical-binding-id decl)
         [(No) names]
@@ -7741,7 +7748,6 @@
     (match (ast.ast-decl-unwrapped decl)
       [(Extern decl-meta name _ metadata _)
         (let
-          [name-str : String (lower-name-id-text lower-state name)]
           [logical-id : i64 (lower-module-name-key-id-by-id module-id name)]
           (lower-name-env-add-import-alias-binding-base-symbol-id
             lower-state
@@ -7753,7 +7759,7 @@
             (lower-extern-logical-symbol-id
               lower-state
               logical-id
-              name-str
+              (lower-name-id-text lower-state logical-id)
               name
               (& (deref metadata)))))]
       [_
@@ -7786,50 +7792,22 @@
   [module : String]
   [module-id : i64]
   [decl : (& ast.AstDecl)]) : LowerNameEnv
-  (let
-    [binding : LowerNameCacheMaybeId (lower-decl-lexical-binding-id decl)]
-    (match (ast.ast-decl-unwrapped decl)
-      [(Extern decl-meta name _ metadata _)
-        (let
-          [name-str : String
-            (lower-name-id-text
-              (compiler-lower-state-from-name-cache base-cache)
-              name)]
-          [logical-id : i64 (lower-module-name-key-id-by-id module-id name)]
-          (lower-name-env-add-import-alias-binding-base-cache-symbol-id
-            names
-            base-cache
-            dedup-base
-            importer-module-id
-            alias-id
-            name
-            logical-id
-            (lower-extern-logical-symbol-id
-              (compiler-lower-state-from-name-cache (& base-cache))
-              logical-id
-              name-str
-              name
-              (& (deref metadata)))))]
-      [_
-        (match binding
-          [(No) names]
-          [(Some name)
-            (let
-              [name-str : String
-                (lower-name-id-text
-                  (compiler-lower-state-from-name-cache base-cache)
-                  name)]
-              (lower-name-env-add-import-alias-binding-base-cache-id
-                names
-                base-cache
-                dedup-base
-                importer-module-id
-                alias-id
-                name
-                (lower-module-name-key-id-by-id module-id name)
-                module
-                name-str
-                name))])])))
+  (match (lower-decl-lexical-binding-id decl)
+    [(No) names]
+    [(Some name)
+      (lower-name-env-add-import-alias-binding-base-cache-id
+        names
+        base-cache
+        dedup-base
+        importer-module-id
+        alias-id
+        name
+        (lower-module-name-key-id-by-id module-id name)
+        module
+        (lower-name-id-text
+          (compiler-lower-state-from-name-cache base-cache)
+          name)
+        name)]))
 
 (define (lower-name-env-add-module-aliases
   [lower-state : CompilerLowerState]
@@ -34346,21 +34324,14 @@
       (lower-direct-call-id scope state source-id name args result-ty origin)
       (lower-string-concat-exprs scope state exprs))))
 
-(define (lower-c-abi-runtime-handle-extern? [name : (& str)]) : bool
-  (or
-    (lower-string-prefix-at? name "tl_" 0)
-    (lower-string-prefix-at? name ".L_tl_" 0)))
-
 (define (lower-c-abi-extern-call?
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [name-id : i64]
-  [name : (& str)]) : bool
+  [name-id : i64]) : bool
   (cond
     [(not (lower-mode-c-abi? (lower-state-mode state))) false]
     [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [(lower-c-abi-runtime-handle-extern? name) false]
     [else
       (let
         [handle : i64
@@ -34382,12 +34353,10 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [name-id : i64]
-  [name : (& str)]) : bool
+  [name-id : i64]) : bool
   (cond
     [(not (lower-mode-c-abi? (lower-state-mode state))) false]
     [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [(lower-c-abi-runtime-handle-extern? name) false]
     [else (lower-extern-value-decl-id? ctx name-id)]))
 
 (define (lower-c-abi-integer-field-type?
@@ -37737,8 +37706,7 @@
                     scope.env
                     (if (>= names.lookup-id 0)
                       names.lookup-id
-                      names.source-id)
-                    (& name))
+                      names.source-id))
                     (lower-direct-c-abi-call
                       scope
                       state
@@ -37757,8 +37725,7 @@
                       scope.env
                       (if (>= names.lookup-id 0)
                         names.lookup-id
-                        names.source-id)
-                      (& name))
+                        names.source-id))
                       (lower-extern-value-c-abi-call
                         scope
                         state
@@ -52986,7 +52953,7 @@
     [flags : i64 0]
     (for [i (iterator.range 0 stores.count)]
       (match (lower-vector-map-store-list-ref stores i)
-        [(LowerVectorMapStore _ value-plan _)
+        [(LowerVectorMapStore _ value-plan)
           (set! flags (bit-or flags (lower-vector-map-value-flags value-plan)))]))
     flags))
 
@@ -53009,7 +52976,6 @@
   (LowerVectorMapLocals
     (lower_i64_i64_map.with-capacity 0)
     (__tl_make-array LowerVectorMapLocalEntry 0)
-    0
     0))
 
 ;; Independent non-aliasing snapshot of LOCALS's active scope prefix.
@@ -53033,8 +52999,7 @@
     (LowerVectorMapLocals
       (lower_i64_i64_map.clone-map (& locals.index))
       entries
-      count
-      locals.simple-ops)))
+      count)))
 
 ;; Current undo-trail depth for restoring LOCALS after a nested scope.
 (define (lower-vector-map-locals-checkpoint
@@ -53379,13 +53344,6 @@
       (ast.ast-expr-unspan-with-segment-bases
         (tc_core.tc-context-expr-bases ctx)
         (& value))]
-    ;; Count while planning, before e.g. an identity shuffle loses its wrapper.
-    (when
-      (>= locals.simple-ops 0)
-      (match (& unspanned)
-        [(Binary (or (Add) (Sub) (Mul)) _ _) (+= locals.simple-ops 1)]
-        [(or (ArrayRef _ _) (Ann _ _) (Var _) (Literal _)) unit]
-        [_ (set! locals.simple-ops -1)]))
     (match (& unspanned)
       [(Ann inner-box ann-ty-id)
         (let
@@ -53766,7 +53724,7 @@
     [found : bool false]
     (while (and (not found) (< index count))
       (match (lower-vector-map-store-list-ref stores index)
-        [(LowerVectorMapStore array-var-found _ _)
+        [(LowerVectorMapStore array-var-found _)
           (if (= array-var-found array-var)
             (set! found true)
             (+= index 1))]))
@@ -53780,12 +53738,12 @@
     [found : bool false]
     (while (and (not found) (< index count))
       (match (lower-vector-map-store-list-ref stores index)
-        [(LowerVectorMapStore _ value-plan _)
+        [(LowerVectorMapStore _ value-plan)
           (let
             [dst-index : i64 0]
             (while (and (not found) (< dst-index count))
               (match (lower-vector-map-store-list-ref stores dst-index)
-                [(LowerVectorMapStore dst-array _ _)
+                [(LowerVectorMapStore dst-array _)
                   (if (lower-vector-map-value-uses-array? value-plan dst-array)
                     (set! found true)
                     (+= dst-index 1))]))
@@ -53799,7 +53757,7 @@
     [arrays : LowerArrayVarSet (lower-array-var-set-empty)]
     (for [index (iterator.range 0 count)]
       (match (lower-vector-map-store-list-ref stores index)
-        [(LowerVectorMapStore dst-array value-plan _)
+        [(LowerVectorMapStore dst-array value-plan)
           (set!
             arrays
             (lower-array-var-set-merge
@@ -53894,10 +53852,7 @@
                             (& value-plan)
                             (& dst-elem))
                             (Some
-                              (LowerVectorMapStore
-                                dst-var
-                                value-plan
-                                locals.simple-ops)
+                              (LowerVectorMapStore dst-var value-plan)
                               dst-elem
                               lanes)
                             (No))]
@@ -53923,7 +53878,7 @@
         (lower-context-expr-get ctx (ast.ast-expr-list-get exprs expr-index 0)))
         [(Some store store-elem store-lanes)
           (match (& store)
-            [(LowerVectorMapStore dst-array _ _)
+            [(LowerVectorMapStore dst-array _)
               (when
                 (lower-vector-map-store-list-has-destination?
                   (& stores)
@@ -54735,8 +54690,9 @@
       (Var v)
       (deref ty))))
 
-;; SIMD loop bounds are invariant across gangs. Build the minimum with scalar
-;; mask blends in the preheader so each vector header needs only one compare.
+;; SIMD loop bounds are invariant across gangs. Select the minimum via scalar
+;; IR `Select` (`cmp + cmov`) in the preheader so each vector header needs only
+;; one compare.
 (define (lower-vector-loop-i64-compare
   [state : LowerState]
   [op : ir.CompilerIrBinOp]
@@ -54754,29 +54710,7 @@
   [condition : ir.CompilerIrValue]
   [on-true : ir.CompilerIrValue]
   [on-false : ir.CompilerIrValue]) : LowerExpr
-  (let
-    [s : LowerState state]
-    [condition-i64 : ir.CompilerIrValue Unit]
-    [mask : ir.CompilerIrValue Unit]
-    [different-bits : ir.CompilerIrValue Unit]
-    [selected-bits : ir.CompilerIrValue Unit]
-    (lower-spmd-bind-value!
-      s
-      condition-i64
-      (lower-emit-cast s condition (& (Bool)) (I64)))
-    (lower-spmd-bind-value!
-      s
-      mask
-      (lower-emit-binop s (Sub) (I64 0) condition-i64 (I64)))
-    (lower-spmd-bind-value!
-      s
-      different-bits
-      (lower-emit-binop s (BitXor) on-true on-false (I64)))
-    (lower-spmd-bind-value!
-      s
-      selected-bits
-      (lower-emit-binop s (BitAnd) different-bits mask (I64)))
-    (lower-emit-binop s (BitXor) on-false selected-bits (I64))))
+  (lower-emit-select state condition on-true (& on-false) 0 (& (I64))))
 
 (define (lower-vector-loop-min
   [state : LowerState]
@@ -56763,7 +56697,7 @@
         [cache : LowerVectorMapValueCache data-cache]
         (for [index (iterator.range 0 stores.count)]
           (match (lower-vector-map-store-list-ref stores index)
-            [(LowerVectorMapStore _ value-plan _)
+            [(LowerVectorMapStore _ value-plan)
               (match (lower-vector-map-preheader-cache-leaves
                 s
                 lanes
@@ -58168,7 +58102,7 @@
     (set! s (lower-spmd-branch-to-body s tail-cond body-label exit-label))
     (for [store-index (iterator.range 0 stores.count)]
       (match (lower-vector-map-store-list-ref (& stores) store-index)
-        [(LowerVectorMapStore dst-array value-plan _)
+        [(LowerVectorMapStore dst-array value-plan)
           (match (lower-emit-vector-map-value
             (& (lower-vector-map-site ctx index-var lanes))
             s
@@ -58236,7 +58170,7 @@
     ;; products stay in one side-effect-free region for normal CSE.
     (for [store-index (iterator.range 0 count)]
       (match (lower-vector-map-store-list-ref stores store-index)
-        [(LowerVectorMapStore _ value-plan _)
+        [(LowerVectorMapStore _ value-plan)
           (match (lower-emit-vector-map-value
             (& map-site)
             s
@@ -58252,7 +58186,7 @@
           unit]))
     (for [store-index (iterator.range 0 count)]
       (match (lower-vector-map-store-list-ref stores store-index)
-        [(LowerVectorMapStore dst-array _ _)
+        [(LowerVectorMapStore dst-array _)
           (match mode
             [(Full)
               (match (lower-vector-map-value-cache-lookup
@@ -63083,23 +63017,6 @@
               Unit
               (Unit)))])]))
 
-;; SSE2 masks each load and store lane by lane. With multiple inputs, budget
-;; one cheap arithmetic op per masked memory access (including the store).
-;; Count each array just once, as the vector value cache reuses loads.
-(define (lower-sse2-map-prefers-scalar-tail?
-  [strategy : (& LowerSpmdForeachStrategy)]
-  [array-count : i64]) : bool
-  (match strategy
-    [(Masked _) false]
-    [(DirectMap stores elem-ty _)
-      (and
-        (= stores.count 1)
-        (>= array-count 3)
-        (tc_core.tc-float-type? elem-ty)
-        (let
-          [ops (lower-vector-map-store-list-ref stores 0).simple-ops]
-          (and (>= ops 0) (<= ops array-count))))]))
-
 (define (lower-spmd-foreach-vector-loop
   [binding : LowerSpmdForeachBinding]
   [state : LowerState]
@@ -63159,17 +63076,16 @@
         (and
           (not has-gather?)
           (lower-array-var-set-all-proven? (& arrays) proven-views))]
+      ;; SSE2 has no hardware masked vector load/store (`vmaskmov*`); direct-map
+      ;; remainders skip software-emulated predicated tails and fall straight
+      ;; into the exact scalar tail loop (`foreach_tail_body`).
       [predicated-tail? : bool
         (or
           masked?
           (lower-mode-avx512? (lower-state-mode state))
           (and
             (not needs-scalar-tail?)
-            (or
-              all-proven?
-              (not (lower-mode-sse2? (lower-state-mode state)))
-              (not
-                (lower-sse2-map-prefers-scalar-tail? (& strategy) arrays.count)))))]
+            (not (lower-mode-sse2? (lower-state-mode state)))))]
       [proven-tail? : bool (and predicated-tail? all-proven?)]
       [preheader-label : i64 (ir.compiler-ir-label-none)]
       [preheader-block-index : i64 (- 0 1)]
@@ -70298,8 +70214,8 @@
         (lower-symbol-function-define-id? scope.ctx name-id)
         (lower-symbol-typelisp-extern-function-id? scope.ctx name-id)))
     (lower-bytes-view-from-parts-name? (& name))
-    (lower-c-abi-extern-call? scope.ctx state scope.env name-id (& name))
-    (lower-c-abi-extern-value-call? scope.ctx state scope.env name-id (& name)))
+    (lower-c-abi-extern-call? scope.ctx state scope.env name-id)
+    (lower-c-abi-extern-value-call? scope.ctx state scope.env name-id))
     (LowerSlotStore.No state)
     (match (lower-scope-lookup-type-id scope state name-id)
       [(tc_core.ResultTcType.Ok fn-ty)

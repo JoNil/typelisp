@@ -21295,6 +21295,97 @@
       "hot tiny call-free acyclic leaves use extended 36-site caller cap")
     (opt.opt-inline-static-caller-begin!)))
 
+;; The summary and the library duplication walk must agree even when the
+;; source name, compact-body name and runtime link have different IDs.
+(define (opt-test-inline-trap-price [body : String] [ordinary? : bool]) : unit
+  (let
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @price(a=%0:i64, b=%1:i64) -> unit vars 4 {\nentry:\n"
+          body
+          "\n}"))]
+    [summary (opt.opt-inline-callee-summary-compute (& func) false 0)]
+    (test.assert-i64-eq summary.call-count 1 "one direct call")
+    (test.assert-i64-eq
+      summary.non-trap-call-count
+      (if ordinary?
+        1
+        0)
+      "summary prices the resolved call")
+    (match (& func)
+      [(Function _ _ _ _ blocks _ _)
+        (test.assert-bool-eq
+          (opt.opt-blocks-any-borrowed?
+            blocks
+            opt.opt-inline-instr-non-trap-call?)
+          ordinary?
+          "duplication prices the resolved call")])))
+
+(test
+  inline-trap-price-qualified
+  (match (irt.program
+    "extern @left/tl_oob_abort symbol \"tl_oob_abort\" : (-> never) abi c
+     extern @right/tl_oob_abort symbol \"tl_oob_abort\" : (-> never) abi c
+     extern @tl_div_abort symbol \"unrelated\" : (-> never) abi c
+     extern @alias symbol \"tl_shift_abort\" : (-> never) abi c")
+    [(Program _ _ externs _)
+      (opt.opt-effect-links-install! (& externs))
+      (opt-test-inline-trap-price "%3 = call left/tl_oob_abort() : never" false)
+      (opt-test-inline-trap-price
+        "%3 = call right/tl_oob_abort() : never"
+        false)
+      (opt-test-inline-trap-price "%3 = call tl_div_abort() : never" true)
+      (opt-test-inline-trap-price "%3 = call alias() : never" false)
+      (opt-test-inline-trap-price "%3 = call alias() : i64\nreturn" true)
+      (opt-test-inline-trap-price "%3 = call alias() : unit\nreturn" true)
+      (opt-test-inline-trap-price "%3 = call alias(1) : never" true)
+      (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
+      (opt-test-inline-trap-price "%3 = call alias() : never" true)]))
+
+(test
+  inline-trap-price-identity
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [trap cbi.compiler-builtin-id-tl-oob-abort]
+    [compact (ci.intern "compact/tl_oob_abort")]
+    [other (ci.intern "other_bounds")]
+    [call (ir.CompilerIrInstr.Call 0 compact (Nil) (Never))]
+    (for [mode (iterator.range 0 4)]
+      (let
+        [b (ir.compiler-ir-extern-builder-with-capacity 2)]
+        (ir.compiler-ir-extern-builder-push!
+          (&mut b)
+          (opt-mod-ref-test-extern compact trap (= mode 2)))
+        (when
+          (= mode 1)
+          (ir.compiler-ir-extern-builder-push!
+            (&mut b)
+            (opt-mod-ref-test-extern compact other false)))
+        (opt.opt-effect-links-install!
+          (& (ir.compiler-ir-extern-builder-snapshot-seq (& b))))
+        (test.assert-bool-eq
+          (opt.opt-inline-instr-non-trap-call? (& call))
+          (or (= mode 1) (= mode 2))
+          "compact trap, conflicting links, provided body, fresh table")))
+    (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
+    (test.assert-true
+      (opt.opt-inline-instr-non-trap-call? (& call))
+      "a standalone call has no inherited link")
+    (test.assert-true
+      (not
+        (opt.opt-inline-instr-non-trap-call?
+          (& (ir.CompilerIrInstr.Call 0 trap (Nil) (Unit)))))
+      "the total-switch trap retains its raw Unit convention")
+    (test.assert-true
+      (opt.opt-inline-instr-non-trap-call?
+        (& (ir.CompilerIrInstr.Call 0 -1 (Nil) (Never))))
+      "an invalid ID never identifies a runtime trap")
+    (opt-test-inline-trap-price "%3 = call tl_oob_abort() : i64\nreturn" true)
+    (opt-test-inline-trap-price
+      "%3 = call tl_oob_abort(%0, %1) : i64\nreturn"
+      true)))
+
 (test
   inline-hot-d0-trap-leaf-and-tail-only-e2e
   (let
@@ -21322,8 +21413,7 @@
            %2 = lt %0, 0 : bool
            branch %2, bad, ok
          bad:
-           %3 = call tl_oob_abort(%0, %1) : i64
-           return %3
+           %3 = call runtime/bounds() : never
          ok:
            %4 = add %0, %1 : i64
            %5 = mul %4, 3 : i64
@@ -21418,10 +21508,15 @@
                         (& tail-wrap)
                         (& (ir.compiler-ir-function-seq-empty)))))))))))]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [_links : unit
+      (match (irt.program
+        "extern @runtime/bounds symbol \"tl_oob_abort\" : (-> never) abi c")
+        [(Program _ _ externs _) (opt.opt-effect-links-install! (& externs))])]
     [_arm : unit (opt.opt-inline-checked-set-active! true)]
     [out : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions bases fns 2)]
     [_disarm : unit (opt.opt-inline-checked-set-active! false)]
+    (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))
     (test.assert-i64-eq
       (opt-count-direct-call-name-function-seq
         out
@@ -97910,6 +98005,51 @@ i0.cont:
                       (ir.compiler-ir-label "warm_trap")))
                   "ordinary returns and potentially trapping instructions never seed coldness"))]))])))
 
+;; A module's extern has its own callee identity, so a runtime trap is
+;; recognized by the link it declares and never by the end of its name.
+(test
+  c60-cold-module-extern-follows-link
+  (match (irt.program
+    "extern @ext_cold symbol \"ext_cold\" : (-> never) abi c cold
+     extern @left/tl_oob_abort symbol \"tl_oob_abort\" : (-> never) abi c
+     extern @right/tl_div_abort symbol \"tl_div_abort\" : (-> never) abi c
+     extern @right/stop symbol \"tl_shift_abort\" : (-> never) abi c
+     extern @other/tl_oob_abort symbol \"unrelated\" : (-> never) abi c
+     function @caller(x=%0:i64) -> i64 vars 4 {
+     entry:
+       switch %0 base 0 [0:bounds, 1:divide, 2:renamed, 3:redirected] default ok
+     bounds:
+       %1 = call left/tl_oob_abort() : never
+     divide:
+       %2 = call right/tl_div_abort() : never
+     renamed:
+       %3 = call right/stop() : never
+     redirected:
+       %4 = call other/tl_oob_abort() : never
+     ok:
+       return %0
+     }")
+    [(Program _ fns externs _)
+      (let
+        [callees (ir.compiler-ir-cold-callees-build (& fns) (& externs))]
+        (match (ir.compiler-ir-function-seq-borrow (& fns) 0)
+          [(Function _ _ _ _ blocks _ _)
+            (let
+              [cold (ir.compiler-ir-cold-block-label-set blocks (& callees))]
+              (for [label (array "bounds" "divide" "renamed")]
+                (test.assert-true
+                  (opt_i64_i64_map.contains?
+                    (& cold)
+                    (ir.compiler-ir-label label))
+                  "an extern linked to a runtime trap seeds coldness"))
+              (for [label (array "redirected" "ok")]
+                (test.assert-true
+                  (not
+                    (opt_i64_i64_map.contains?
+                      (& cold)
+                      (ir.compiler-ir-label label)))
+                  "a trap's name linked elsewhere stays warm")))]))]))
+
 (test
   c60-cold-inliner-rejects-warm-to-cold-and-gates-cold-sites
   (let
@@ -106726,3 +106866,112 @@ i0.cont:
                         (test.assert-true
                           false
                           "expected normalized Mov u8 in committed block")])])]))]))))
+
+(define (opt-test-count-select-in-label
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [want-label : i64]) : i64
+  (let
+    [seq : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length seq))]
+      (match (& (array-ref seq bi))
+        [(Block label instrs)
+          (when
+            (= label want-label)
+            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Select _) (+= count 1)]
+                [_ unit])))]))
+    count))
+
+(test
+  opt-licm-hoists-invariant-scalar-select-only
+  ;; LICM hoists pure scalar Select (lanes 0) when all three operands are
+  ;; loop-invariant, and refuses loop-varying or vector (lanes > 0) Select.
+  (let
+    [hoist-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %9 = le %1, %2 : i64
+             %6 = select %9, %1, %2 lanes 0 : i64
+             %7 = add %4, %6 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [varying-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %9 = le %4, %2 : i64
+             %6 = select %9, %1, %2 lanes 0 : i64
+             %7 = add %4, %6 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [vector-func : ir.CompilerIrFunction
+      (opt-licm-optimized-function
+        (irt.blocks
+          "entry:
+             %3 = mov 0 : i64
+             %8 = splat %1 lanes 4 : i64
+             %9 = splat %2 lanes 4 : i64
+             %10 = tail_mask %1, %2 lanes 4
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%7, body] : i64
+             %6 = select %10, %8, %9 lanes 4 : i64
+             %11 = vector_reduce_sum %6 lanes 4 : i64
+             %7 = add %4, %11 : i64
+             branch %0, body, exit
+           body:
+             jump loop
+           exit:
+             return %7"))]
+    [entry-label : i64 (ir.compiler-ir-label "entry")]
+    [loop-label : i64 (ir.compiler-ir-label "loop")]
+    [hoist-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks hoist-func)]
+    [varying-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks varying-func)]
+    [vector-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks vector-func)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& hoist-func))))
+      "hoisted scalar Select function must pass IR verification")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& hoist-blocks) entry-label)
+      1
+      "LICM must hoist invariant scalar Select into entry preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& hoist-blocks) loop-label)
+      0
+      "LICM must remove hoisted scalar Select from loop")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& varying-blocks) entry-label)
+      0
+      "LICM must not hoist loop-varying scalar Select into preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& varying-blocks) loop-label)
+      1
+      "LICM must keep loop-varying scalar Select inside loop")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& vector-blocks) entry-label)
+      0
+      "LICM must not hoist vector (lanes > 0) Select into preheader")
+    (test.assert-i64-eq
+      (opt-test-count-select-in-label (& vector-blocks) loop-label)
+      1
+      "LICM must keep vector (lanes > 0) Select inside loop")))
