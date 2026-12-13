@@ -13,7 +13,6 @@
 ;; recorded statements on them. It never asks the compiler.
 (import gen)
 (import stdlib.str_cat)
-(import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector i64) as ivec)
 
