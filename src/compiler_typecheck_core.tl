@@ -22820,10 +22820,10 @@
                                           (ResultTcType.Ok ty)
                                           after)])])])])]))]))]))]))
 
-;; Only Capture retains checked argument occurrences and signature roles.
+;; Only Capture retains checked argument occurrences.
 (defenum TcSelectedCallStaging
   (Query)
-  (Capture (__tl_dyn-array typed.TypedOccurrenceId) (__tl_dyn-array bool)))
+  (Capture (__tl_dyn-array typed.TypedOccurrenceId)))
 
 (defenum TcSelectedCallArgsResult
   (:lifetimes store lease intern bind)
@@ -23285,7 +23285,7 @@
             [open? : bool (and (>= open-start 0) (>= index open-start))]
             [represented? : bool
               (match (& staging)
-                [(TcSelectedCallStaging.Capture _ _) true]
+                [(TcSelectedCallStaging.Capture _) true]
                 [_ false])]
             [effective : ast.AstExpr
               (match (let
@@ -23552,18 +23552,11 @@
             (when
               represented?
               (match (replace! staging TcSelectedCallStaging.Query)
-                [(TcSelectedCallStaging.Capture children branded)
+                [(TcSelectedCallStaging.Capture children)
                   (match child
                     [(TcSelectedOccurrence.Selected id)
-                      (when
-                        (or
-                          (>= index (array-length branded))
-                          (not (array-ref branded index))
-                          (tc-selected-arena-brand-exact? got want))
-                        (set! (array-ref children index) id)
-                        (set!
-                          staging
-                          (TcSelectedCallStaging.Capture children branded)))]
+                      (set! (array-ref children index) id)
+                      (set! staging (TcSelectedCallStaging.Capture children))]
                     [_ unit])]
                 [_ unit]))))
         (when
@@ -23597,109 +23590,6 @@
           param-count
           args.len)
         sink))))
-
-;; The region tags (`(in r T)`) anywhere in a type.
-(define (tc-selected-region-tags-into [ty : ast.AstType] [out : TcNameIdList]) : TcNameIdList
-  (match ty
-    [(ast.AstType.Region region inner)
-      (tc-selected-region-tags-into
-        (ast.ty-node-get inner)
-        (tc-name-id-list-add out region))]
-    [(ast.AstType.Tuple elems)
-      (let
-        [list : ast.AstTypeList (ast.ty-node-type-list elems)]
-        [index : i64 0]
-        [acc : TcNameIdList out]
-        (while (< index (ast.ast-type-list-len (& list)))
-          (set!
-            acc
-            (tc-selected-region-tags-into
-              (ast.ty-node-get
-                (ast.ast-type-list-get
-                  (& list)
-                  index
-                  (ast.ast-type-id-fallback)))
-              acc))
-          (set! index (+ index 1)))
-        acc)]
-    [(or (ast.AstType.Array elem _) (ast.AstType.DynArray elem)
-         (ast.AstType.Slice elem) (ast.AstType.Box elem) (ast.AstType.Ptr elem)
-         (ast.AstType.MutPtr elem))
-      (tc-selected-region-tags-into (ast.ty-node-get elem) out)]
-    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner)
-         (ast.AstType.Invalidate _ inner))
-      (tc-selected-region-tags-into (ast.ty-node-get inner) out)]
-    [_ out]))
-
-;; Per parameter of a signature: whether it is tagged with one of the
-;; signature's arena brands (`tc-selected-signature-arena-regions`).
-(define (tc-selected-arena-branded-params
-  [ctx : TcContext]
-  [params : (& params ast.AstTypeList)]) : (__tl_dyn-array bool)
-  (let
-    [regions : (__tl_dyn-array i64)
-      (tc-selected-signature-arena-regions ctx params)]
-    [count : i64 (ast.ast-type-list-len params)]
-    [out : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    [index : i64 0]
-    (while (< index count)
-      (let
-        [tags : TcNameIdList
-          (tc-selected-region-tags-into
-            (tc-type-strip-invalidate
-              (tc-resolve-type
-                ctx
-                (ast.ty-node-get
-                  (ast.ast-type-list-get
-                    params
-                    index
-                    (ast.ast-type-id-fallback)))))
-            TcNameIdList.Nil)]
-        [found : bool false]
-        (while (and (not found) (not (tc-name-id-list-empty? tags)))
-          (when
-            (tc-selected-i64-member? (& regions) (tc-name-id-list-head tags))
-            (set! found true))
-          (set! tags (tc-name-id-list-rest tags)))
-        (set! (array-ref out index) found))
-      (set! index (+ index 1)))
-    out))
-
-;; A call represents an argument for a parameter it brands with an arena
-;; (`tc-selected-arena-branded-params`) only when the argument carries no
-;; other brand than the parameter's (`want`, instantiated). Typing lets a value
-;; of an outer arena flow into an inner arena's brand, but the call's result
-;; and stores then name the inner brand alone. A destroy of the outer arena
-;; ends them by identity (#9256), but a rewind of the phase they were
-;; allocated in ends by brand only and would not reach them.
-;; Tests lift the refusal so that the ownership graph alone decides a
-;; cross-arena call (`arena-lender-owner-loans`). Nothing else sets it.
-(cfg
-  test
-  (define tc-selected-arena-brand-exact-test-bypass : bool
-    false))
-
-(cfg
-  test
-  (define (tc-selected-arena-brand-exact-test-bypass-set! [on : bool]) : unit
-    (set! tc-selected-arena-brand-exact-test-bypass on)))
-
-(define (tc-selected-arena-brand-exact?
-  [got : ast.AstType]
-  [want : ast.AstType]) : bool
-  (cfg test (when tc-selected-arena-brand-exact-test-bypass (return true)))
-  (let
-    [wanted : TcNameIdList (tc-selected-region-tags-into want TcNameIdList.Nil)]
-    [cursor : TcNameIdList (tc-selected-region-tags-into got TcNameIdList.Nil)]
-    [exact? : bool true]
-    (unless
-      (tc-name-id-list-empty? wanted)
-      (while (and exact? (not (tc-name-id-list-empty? cursor)))
-        (unless
-          (tc-name-id-list-contains wanted (tc-name-id-list-head cursor))
-          (set! exact? false))
-        (set! cursor (tc-name-id-list-rest cursor))))
-    exact?))
 
 (define (tc-selected-publish-call
   [result : ResultTcType]
@@ -24801,8 +24691,7 @@
             [staging : TcSelectedCallStaging
               (if represented?
                 (TcSelectedCallStaging.Capture
-                  (__tl_make-array typed.TypedOccurrenceId args.len)
-                  (tc-selected-arena-branded-params ctx declared-params))
+                  (__tl_make-array typed.TypedOccurrenceId args.len))
                 TcSelectedCallStaging.Query)]
             (match (tc-infer-selected-call-args
               ctx
@@ -24907,7 +24796,7 @@
                                   expected
                                   (Ok ty))
                                 after)]
-                            [(TcSelectedCallStaging.Capture children _)
+                            [(TcSelectedCallStaging.Capture children)
                               (set! (deref semantic-error?) false)
                               (let
                                 [adapt-before? : bool

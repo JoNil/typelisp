@@ -101,7 +101,7 @@ arena_branded_destroy_parameter_field_reject|check-fail|tests/safety/arena_brand
 arena_branded_destroy_parameter_alias_reject|check-fail|tests/safety/arena_branded_destroy_parameter_alias_reject.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place
 arena_branded_call_operand_ok|run-exit|tests/safety/arena_branded_call_operand_ok.tl|42|-
 arena_branded_call_result_destroy_reject|check-fail|tests/safety/arena_branded_call_result_destroy_reject.tl|tests/safety/arena_branded_call_result_destroy_reject.tl:15:29|use of moved value `text`
-arena_branded_call_other_arena_reject|check-fail|tests/safety/arena_branded_call_other_arena_reject.tl|-|the ownership checker does not support a construct in this function body
+arena_branded_call_other_arena_reject|check-fail|tests/safety/arena_branded_call_other_arena_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
 arena_destroy_copied_bare_owner_reject|check-fail|tests/safety/arena_destroy_copied_bare_owner_reject.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place
 arena_bare_owner_copy_destroy_reject|check-fail|tests/safety/arena_bare_owner_copy_destroy_reject.tl|-|use of moved value `owner`
 arena_bare_owner_field_destroy_reject|check-fail|tests/safety/arena_bare_owner_field_destroy_reject.tl|-|use of moved value `owner`

@@ -1495,64 +1495,34 @@
     tail
     ")))"))
 
-;; Run `check` with typing's refusal to represent a cross-arena call
-;; (`tc-selected-arena-brand-exact?`) lifted, so that the graph alone decides
-;; the program: the first diagnostic's message, or "" when it is accepted.
-(define (lender-test-cross-arena-verdict [src : String]) : String
-  (cfg test (tc_core.tc-selected-arena-brand-exact-test-bypass-set! true))
-  (let
-    [verdict : String
-      (match (tc_api.typecheck-compiler-source src)
-        [(Err diag)
-          (let
-            [first : cdiag.CompilerDiagnostic
-              (cdiag.compiler-diagnostic-list-first (deref diag))]
-            (cdiag.compiler-diagnostic-message (& first)))]
-        [(Ok _) ""])]
-    (cfg test (tc_core.tc-selected-arena-brand-exact-test-bypass-set! false))
-    verdict))
-
 (cfg
   test
   (test
     arena-lender-owner-loans
-    (let
-      [unsupported : String
-        "typecheck: the ownership checker does not support a construct in this function body"]
-      [unsound : String
-        (lender-test-cross-arena-source
-          ""
-          "(arena.destroy-safe! a)
-      (string.string-length kept)")]
-      [harmless : String
-        (lender-test-cross-arena-source
-          ""
-          "(arena.destroy-safe! a)
-      (arena.destroy-safe! b)
-      (+ n 40)")]
-      [rewound : String
-        (lender-test-cross-arena-source
-          "[phase (arena.phase a)]"
-          "(arena.rewind-safe! phase)
-      (string.string-length kept)")]
+    (begin
       (test.assert-true
-        (string.eq
-          (lender-test-cross-arena-verdict (string.copy (& unsound)))
+        (lender-test-error?
+          (lender-test-cross-arena-source
+            ""
+            "(arena.destroy-safe! a)
+      (string.string-length kept)")
           "typecheck: arena `a` ends here while a value allocated in it is used later")
         "the value of `a` is used after `a` is destroyed, whatever its brand")
       (test.assert-true
-        (string.eq
-          (lender-test-cross-arena-verdict (string.copy (& harmless)))
-          "")
+        (match (tc_api.typecheck-compiler-source
+          (lender-test-cross-arena-source
+            ""
+            "(arena.destroy-safe! a)
+      (arena.destroy-safe! b)
+      (+ n 40)"))
+          [(Ok _) true]
+          [(Err _) false])
         "twin: every use comes before the arena's end")
       (test.assert-true
-        (string.eq
-          (lender-test-cross-arena-verdict (string.copy (& rewound)))
-          "")
-        "open: a rewind ends no lender loan, so the graph accepts the rewound value")
-      (test.assert-true
-        (and
-          (lender-test-error? unsound (string.copy (& unsupported)))
-          (lender-test-error? harmless (string.copy (& unsupported)))
-          (lender-test-error? rewound unsupported))
-        "so the public checker still does not represent the call"))))
+        (lender-test-error?
+          (lender-test-cross-arena-source
+            "[phase (arena.phase a)]"
+            "(arena.rewind-safe! phase)
+      (string.string-length kept)")
+          "typecheck: arena `phase` ends here while a value allocated in it is used later")
+        "a rewind ends what was allocated in its phase"))))
