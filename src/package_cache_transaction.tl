@@ -213,7 +213,7 @@
         (rooted.drop-directory dir)
         (Err (status-error "claim cache stage" status))])))
 
-(define (begin
+(define (begin-stage
   [parent : (& rooted.Directory)]
   [parent-path : (& str)]
   [cancel : (-> Checkpoint bool)]) : ResultStage

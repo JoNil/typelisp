@@ -2426,14 +2426,19 @@
     [load-id : i64 (ast.ast-node-pool-context-expr-push pools (PtrRead ptr-id))]
     [spmd-set : i64
       (ast.ast-node-pool-context-expr-push pools (Set target spmd-rhs))]
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
     [ctx : tc_core.TcContext
-      (tc_core.tc-context-new
+      (tc_core.tc-context-new-with-source-names-and-job-state
         (ast.ast-program (ast.ast-decl-list-new))
         (csym.compiler-symbols-empty)
         (csym.compiler-registries-empty)
         ""
         0
-        pools)]
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    [facts : tc_core.TcCheckedLetBindingFactState
+      (tc_core.tc-job-state-checked-let-binding-facts job)]
     [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [state : lower.CompilerLowerFunctionState
       (lower.compiler-lower-function-state-new owner)]
@@ -2469,7 +2474,27 @@
                 plain
                 plain
                 spmd-set)))))
-      (lower.lower-function-facts-scan! ctx state (& (Begin body))))
+      (let
+        [body-expr : ast.AstExpr (Begin body)]
+        [read-ty : ast.AstType (I64)]
+        ;; Without a checked type fact on `read-id`, the offset read fails closed.
+        (lower.lower-function-facts-scan! ctx state (& body-expr))
+        (test.assert-false
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "offset reads without a checked root type fact fail closed")
+        ;; Record a ref-free checked type fact for `read-id` and re-scan.
+        (tc_core.tc-checked-let-binding-facts-begin! facts false)
+        (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 0)
+        (tc_core.tc-checked-expr-type-fact-store!
+          ctx
+          read-id
+          false
+          (& read-ty)
+          -1
+          true)
+        (tc_core.tc-checked-let-binding-facts-freeze! facts)
+        (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 0)
+        (lower.lower-function-facts-scan! ctx state (& body-expr))))
     (test.assert-true
       (and
         (lower.compiler-lower-function-state-set-in-loop? state inside)
@@ -2498,6 +2523,7 @@
     (test.assert-false
       (lower.compiler-lower-function-state-raw-address-free? state)
       "a root read keeps the standalone proof's root rule")
+    (tc_core.tc-checked-let-binding-facts-finish! facts)
     (unsafe
       (ast.ast-node-pool-context-install! active))))
 
@@ -3902,6 +3928,291 @@
 (define (copy-slot [dst : (MutPtr Slot)] [src : (Ptr Slot)]) : unit
   (unsafe
     (ptr-write! dst (ptr-read src))))
+(define (copy-fixed-array-data) : i64
+  (let
+    [slots : (Array Slot 2) (array (Occupied 1 2 3) (Empty))]
+    (unsafe
+      (let
+        [p (ptr-cast (__tl_array-data slots) : (MutPtr i64))]
+        (ptr-write!
+          (ptr-cast (ptr-offset p 1) : (MutPtr Slot))
+          (array-ref slots 0))))
+    0))
+(define (use-slot [s : Slot] [dst : (MutPtr u8)]) : i64
+  (match s
+    [(Occupied a _ _)
+      (unsafe
+        (ptr-write! dst (cast a : u8)))
+      a]
+    [_ 0]))
+(define (dyn-array-data-keeps-raw-address-free) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 4)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (__tl_array-data out))]
+    (use-slot slot dst)))
+(define (array-literal-ref-pun-snapshots [r : (& u8)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [addr : u64
+      (unsafe
+        (ptr-read (ptr-cast (__tl_array-data (array r)) : (Ptr u64))))]
+    (if (= addr 0)
+      0
+      (use-slot slot dst))))
+(define (addr-of-ref-pun-snapshots [r : (& u8)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of r) : (Ptr (MutPtr u8)))))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (addr-of-ref-free-cast-keeps-raw-address-free [x : i64] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [bits : u64
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of x) : (Ptr u64))))]
+    (if (= bits 0)
+      0
+      (use-slot slot dst))))
+(define (double-ptr-read-ref-view-keeps-raw-address-free [r : (& u8)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [v : u8
+      (unsafe
+        (ptr-read (ptr-read (ptr-cast (__tl_array-data (array r)) : (Ptr (Ptr u8))))))]
+    (if (= v 0)
+      0
+      (use-slot slot dst))))
+(define (ref-free-array-literal-keeps-raw-address-free [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [p : (MutPtr u8)
+      (unsafe
+        (__tl_array-data (array (cast 1 : u8))))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(defstruct TagRef
+  (:lifetimes a)
+  (tag u64)
+  (r (& a u8)))
+(defstruct FnWrap
+  (f (-> i32))
+  (pad i64))
+(defstruct FnArrWrap
+  (arr (Array (-> i32) 1))
+  (pad i64))
+(defenum FnOrInt
+  (Fn (-> i32))
+  (Num i64))
+(define (dyn-array-ref-pun-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [addr : u64
+      (unsafe
+        (ptr-read (ptr-cast (__tl_array-data (__tl_make-array (& x))) : (Ptr u64))))]
+    (if (= addr 0)
+      0
+      (use-slot slot dst))))
+(define (tag-ref-ptr-offset-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [tr : (TagRef x) (TagRef 0 (& x))]
+    [addr : u64
+      (unsafe
+        (ptr-read (ptr-offset (ptr-addr-of tr.tag) 1)))]
+    (if (= addr 0)
+      0
+      (use-slot slot dst))))
+(define (ref-free-struct-ptr-offset-keeps-raw-address-free [p : Pair] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [v : i64
+      (unsafe
+        (ptr-read (ptr-offset (ptr-addr-of p.left) 1)))]
+    (if (= v 0)
+      0
+      (use-slot slot dst))))
+(define (tuple-fn-addr-snapshots [f : (-> i32)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [t (tuple f 0)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of t) : (Ptr (MutPtr u8))) 1)))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (array-tuple-fn-snapshots [f : (-> i32)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read
+          (ptr-offset
+            (ptr-cast (__tl_array-data (array (tuple f 0))) : (Ptr (MutPtr u8)))
+            1)))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (struct-fn-addr-snapshots [f : (-> i32)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [w : FnWrap (FnWrap f 0)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of w) : (Ptr (MutPtr u8))) 1)))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (enum-fn-addr-snapshots [f : (-> i32)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [e : FnOrInt (FnOrInt.Fn f)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of e) : (Ptr (MutPtr u8))) 1)))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (write-ptrcast-tagref-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (__tl_array-data buf) : (MutPtr (TagRef x)))
+        (TagRef 0 (& x))))
+    (use-slot slot dst)))
+(define (write-inttoptr-tagref-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    [addr : u64
+      (unsafe
+        (ptr->int (__tl_array-data buf)))]
+    (unsafe
+      (ptr-write!
+        (int->ptr addr : (MutPtr (TagRef x)))
+        (TagRef 0 (& x))))
+    (use-slot slot dst)))
+(define (write-ptrcast-addr-of-tagref-snapshots [x : u8] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [buf : (Array u64 2) (array 0 0)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (ptr-addr-of buf) : (MutPtr (TagRef x)))
+        (TagRef 0 (& x))))
+    (use-slot slot dst)))
+(define (ref-free-tuple-ptr-cast-keeps-raw-address-free [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [t (tuple (cast 1 : i64) (cast 2 : i64))]
+    [v : u64
+      (unsafe
+        (ptr-read (ptr-offset (ptr-cast (ptr-addr-of t) : (Ptr u64)) 1)))]
+    (if (= v 0)
+      0
+      (use-slot slot dst))))
+(define (ref-free-write-ptrcast-keeps-raw-address-free [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [buf : (__tl_dyn-array u8) (__tl_make-array u8 16)]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (__tl_array-data buf) : (MutPtr u64))
+        (cast 7 : u64)))
+    (use-slot slot dst)))
+(define (ptr-write-var-fn-snapshots
+  [f : (-> i32)]
+  [fd : (MutPtr (-> i32))]
+  [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    (unsafe
+      (ptr-write! fd f))
+    (use-slot slot dst)))
+(define (struct-set-raw-deref-fn-snapshots
+  [f : (-> i32)]
+  [fd : (MutPtr FnWrap)]
+  [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    (unsafe
+      (set! (deref fd).f f))
+    (use-slot slot dst)))
+(define (array-set-raw-deref-fn-snapshots
+  [f : (-> i32)]
+  [fd : (MutPtr FnArrWrap)]
+  [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    (unsafe
+      (set! (array-ref (deref fd).arr 0) f))
+    (use-slot slot dst)))
+(define (ref-free-ptr-write-var-keeps-raw-address-free
+  [ud : (MutPtr u64)]
+  [v : u64]
+  [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    (unsafe
+      (ptr-write! ud v))
+    (use-slot slot dst)))
+(define (ref-free-struct-set-raw-deref-keeps-raw-address-free
+  [pd : (MutPtr Pair)]
+  [v : i64]
+  [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    (unsafe
+      (set! (deref pd).left v))
+    (use-slot slot dst)))
+(define (safe-box-set-fn-keeps-raw-address-free
+  [f : (-> i32)]
+  [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [b : (Box (-> i32)) (box f)]
+    (set! (deref b) f)
+    (use-slot slot dst)))
+(define (safe-mutref-struct-set-fn-keeps-raw-address-free
+  [f : (-> i32)]
+  [m : (&mut m FnWrap)]
+  [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    (set! (deref m).f f)
+    (use-slot slot dst)))
+(define (safe-mutref-replace-fn-keeps-raw-address-free
+  [f : (-> i32)]
+  [m : (&mut m FnWrap)]
+  [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [_old (replace! (deref m).f f)]
+    (use-slot slot dst)))
+(define (array-set-raw-overlap) : i64
+  (let
+    [slots : (Array Slot 2) (array (Occupied 1 2 3) (Empty))]
+    [raw : (MutPtr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data slots) : (MutPtr i64)))]
+    (set!
+      (array-ref slots 1)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-offset raw 1) : (Ptr Slot)))))
+    0))
+(define (fresh-slot [dst : (MutPtr Slot)]) : unit
+  (unsafe
+    (ptr-write! dst (Occupied 1 2 3))))
 (define (copy-pair [dst : (MutPtr Pair)] [src : (Ptr Pair)]) : unit
   (unsafe
     (ptr-write! dst (ptr-read src))))
@@ -5203,8 +5514,8 @@
 
 (define (lower-test-instr-indirect-unit-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
-    [(TailCallIndirect _ _ ty)
-      (match ty
+    [(TailCallIndirect _ _ signature)
+      (match (ir.compiler-ir-signature-result signature)
         [(Unit) 1]
         [_ 0])]
     [(CallIndirect payload)
@@ -13302,8 +13613,233 @@
       (compiler-lower-raw-pointer-aggregate-copy-source)))
     [(Some functions)
       (and
-        (= (lower-test-count functions "copy-slot" (CopyBytes)) 1)
+        ;; The two pointers can overlap. A freshly constructed Slot cannot.
+        (= (lower-test-function-call-count functions "copy-slot" "tl_memcpy") 1)
+        (= (lower-test-count functions "copy-slot" (CopyBytes)) 0)
         (= (lower-test-count functions "copy-slot" (StorePtr)) 0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "copy-fixed-array-data"
+            "tl_memcpy")
+          1)
+        (= (lower-test-count functions "copy-fixed-array-data" (CopyBytes)) 0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "dyn-array-data-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "dyn-array-data-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-count
+            functions
+            "array-literal-ref-pun-snapshots"
+            (CopyBytes))
+          1)
+        (=
+          (lower-test-count functions "addr-of-ref-pun-snapshots" (CopyBytes))
+          1)
+        (=
+          (lower-test-function-call-count
+            functions
+            "addr-of-ref-free-cast-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "addr-of-ref-free-cast-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "double-ptr-read-ref-view-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "double-ptr-read-ref-view-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-array-literal-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-array-literal-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-count functions "dyn-array-ref-pun-snapshots" (CopyBytes))
+          1)
+        (=
+          (lower-test-count
+            functions
+            "tag-ref-ptr-offset-snapshots"
+            (CopyBytes))
+          1)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-struct-ptr-offset-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-struct-ptr-offset-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (= (lower-test-count functions "tuple-fn-addr-snapshots" (CopyBytes)) 1)
+        (=
+          (lower-test-count functions "array-tuple-fn-snapshots" (CopyBytes))
+          2)
+        (=
+          (lower-test-count functions "struct-fn-addr-snapshots" (CopyBytes))
+          1)
+        (= (lower-test-count functions "enum-fn-addr-snapshots" (CopyBytes)) 1)
+        (=
+          (lower-test-count
+            functions
+            "write-ptrcast-tagref-snapshots"
+            (CopyBytes))
+          2)
+        (=
+          (lower-test-count
+            functions
+            "write-inttoptr-tagref-snapshots"
+            (CopyBytes))
+          2)
+        (=
+          (lower-test-count
+            functions
+            "write-ptrcast-addr-of-tagref-snapshots"
+            (CopyBytes))
+          2)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-tuple-ptr-cast-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-tuple-ptr-cast-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-write-ptrcast-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-write-ptrcast-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-count functions "ptr-write-var-fn-snapshots" (CopyBytes))
+          1)
+        (=
+          (lower-test-count
+            functions
+            "struct-set-raw-deref-fn-snapshots"
+            (CopyBytes))
+          1)
+        (=
+          (lower-test-count
+            functions
+            "array-set-raw-deref-fn-snapshots"
+            (CopyBytes))
+          1)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-ptr-write-var-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-ptr-write-var-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-struct-set-raw-deref-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-struct-set-raw-deref-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "safe-box-set-fn-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "safe-box-set-fn-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "safe-mutref-struct-set-fn-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "safe-mutref-struct-set-fn-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "safe-mutref-replace-fn-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "safe-mutref-replace-fn-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (compiler-lower-checked-expr-type-fact-region-merge-ok?)
+        (=
+          (lower-test-function-call-count
+            functions
+            "array-set-raw-overlap"
+            "tl_memcpy")
+          1)
+        (= (lower-test-count functions "array-set-raw-overlap" (CopyBytes)) 0)
+        (=
+          (lower-test-function-call-count functions "fresh-slot" "tl_memcpy")
+          0)
+        (= (lower-test-count functions "fresh-slot" (CopyBytes)) 1)
+        (= (lower-test-function-call-count functions "copy-pair" "tl_memcpy") 0)
         (= (lower-test-count functions "copy-pair" (CopyBytes)) 0)
         (= (lower-test-count functions "copy-pair" (StorePtr)) 2))]
     [_ false]))
@@ -23484,6 +24020,290 @@
       (tuple-ref control 1)
       0
       "unrelated deferred stdlib extern stays deferred on non-colliding package export")))
+
+(define (compiler-lower-checked-expr-type-fact-region-merge-ok?) : bool
+  (let
+    [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [ctx : tc_core.TcContext
+      (tc_core.tc-context-new-with-source-names-and-job-state
+        (ast.ast-program (ast.ast-decl-list-new))
+        (csym.compiler-symbols-empty)
+        (csym.compiler-registries-empty)
+        ""
+        0
+        pools
+        (ci.intern-source-name-session-capture-active-handle)
+        job)]
+    [facts : tc_core.TcCheckedLetBindingFactState
+      (tc_core.tc-job-state-checked-let-binding-facts job)]
+    [r1 : i64 (ci.intern "r1")]
+    [r2 : i64 (ci.intern "r2")]
+    [a-lt : i64 (ci.intern "a")]
+    [e0 : i64 (ast.ast-node-pool-context-expr-push pools (Var r1))]
+    [e1 : i64 (ast.ast-node-pool-context-expr-push pools (Var r2))]
+    [e2 : i64 (ast.ast-node-pool-context-expr-push pools (Var a-lt))]
+    [i64-id : i64 (ast.ast-node-pool-context-type-push pools (I64))]
+    [u8-id : i64 (ast.ast-node-pool-context-type-push pools (U8))]
+    [ref-id : i64 (ast.ast-node-pool-context-type-push pools (Ref a-lt i64-id))]
+    [dyn-ref : ast.AstType (DynArray ref-id)]
+    [dyn-ref-id : i64
+      (ast.ast-node-pool-context-type-push pools (DynArray ref-id))]
+    [r1-dyn-ref : ast.AstType (Region r1 dyn-ref-id)]
+    [dyn-u8 : ast.AstType (DynArray u8-id)]
+    [dyn-u8-id : i64
+      (ast.ast-node-pool-context-type-push pools (DynArray u8-id))]
+    [r1-dyn-u8 : ast.AstType (Region r1 dyn-u8-id)]
+    [r2-dyn-u8 : ast.AstType (Region r2 dyn-u8-id)]
+    [none : ast.AstMaybeType (No)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (tc_core.tc-checked-let-binding-facts-begin! facts false)
+    (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 7)
+    ;; Case (a): outer Region r1 on a ref-holding DynArray must survive an un-regioned repeat.
+    (tc_core.tc-checked-expr-type-fact-store!
+      ctx
+      e0
+      false
+      (& r1-dyn-ref)
+      -1
+      false)
+    (tc_core.tc-checked-expr-type-fact-store! ctx e0 false (& dyn-ref) -1 false)
+    ;; Case (b): distinct outer Regions r1 vs r2 must poison the slot (-1 -> Miss).
+    (tc_core.tc-checked-expr-type-fact-store!
+      ctx
+      e1
+      false
+      (& r1-dyn-u8)
+      -1
+      false)
+    (tc_core.tc-checked-expr-type-fact-store!
+      ctx
+      e1
+      false
+      (& r2-dyn-u8)
+      -1
+      false)
+    ;; Case (c): un-regioned entry upgrades to outer Region r1 and clears lifetime-free bit 2.
+    (tc_core.tc-checked-expr-type-fact-store! ctx e2 false (& dyn-u8) -1 true)
+    (tc_core.tc-checked-expr-type-fact-store!
+      ctx
+      e2
+      false
+      (& r1-dyn-u8)
+      -1
+      false)
+    (tc_core.tc-checked-let-binding-facts-freeze! facts)
+    (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 7)
+    (let
+      [ok : bool
+        (and
+          (match (tc_core.tc-checked-expr-type-fact ctx e0 (& none) false)
+            [(Hit (Region got-r got-inner))
+              (and (= got-r r1) (= got-inner dyn-ref-id))]
+            [_ false])
+          (match (tc_core.tc-checked-expr-type-fact ctx e1 (& none) false)
+            [(Miss) true]
+            [_ false])
+          (match (tc_core.tc-checked-expr-type-fact ctx e2 (& none) false)
+            [(Hit (Region got-r got-inner))
+              (and (= got-r r1) (= got-inner dyn-u8-id))]
+            [_ false])
+          (match (tc_core.tc-checked-expr-type-fact ctx e2 (& none) true)
+            [(Miss) true]
+            [_ false]))]
+      (tc_core.tc-checked-let-binding-facts-finish! facts)
+      (unsafe
+        (ast.ast-node-pool-context-install! saved))
+      ok)))
+
+(test
+  compiler-lower-checked-expr-type-fact-region-merge
+  (test.assert-true
+    (compiler-lower-checked-expr-type-fact-region-merge-ok?)
+    "checked expr type facts preserve outer Region and poison distinct Regions"))
+
+(test
+  compiler-lower-raw-pointer-aggregate-copy-shape
+  (test.assert-true
+    (compiler-lower-raw-pointer-aggregate-copy-shape-ok?)
+    "raw-pointer aggregate copy proof rejects nested closure/ref punning and keeps ref-free idioms"))
+
+(test
+  compiler-lower-raw-store-and-ptr-write-fail-closed
+  (let
+    [active : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 64 16)]
+    [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [state : lower.CompilerLowerFunctionState
+      (lower.compiler-lower-function-state-new owner)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (let
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          0
+          pools)]
+      [facts
+        (tc_core.tc-job-state-checked-let-binding-facts
+          (tc_core.tc-context-job-state ctx))]
+      [ptr-u64-id : i64
+        (ast.ast-node-pool-context-expr-push pools (Var (ci.intern "p")))]
+      [val-u64-id : i64
+        (ast.ast-node-pool-context-expr-push pools (Var (ci.intern "v")))]
+      [box-fn-id : i64
+        (ast.ast-node-pool-context-expr-push pools (Var (ci.intern "b")))]
+      [val-fn-id : i64
+        (ast.ast-node-pool-context-expr-push pools (Var (ci.intern "f")))]
+      [raw-fn-id : i64
+        (ast.ast-node-pool-context-expr-push pools (Var (ci.intern "rp")))]
+      [deref-raw-id : i64
+        (ast.ast-node-pool-context-expr-push pools (BoxTake raw-fn-id))]
+      [deref-box-id : i64
+        (ast.ast-node-pool-context-expr-push pools (BoxTake box-fn-id))]
+      [cond-id : i64
+        (ast.ast-node-pool-context-expr-push pools (Literal (Bool false)))]
+      [pw-expr : ast.AstExpr (PtrWrite ptr-u64-id val-u64-id)]
+      [bs-safe-expr : ast.AstExpr (BoxSet box-fn-id val-fn-id)]
+      [bs-raw-expr : ast.AstExpr (BoxSet raw-fn-id val-fn-id)]
+      [ss-raw-expr : ast.AstExpr
+        (StructSet deref-raw-id (ci.intern "f") val-fn-id)]
+      [ss-safe-expr : ast.AstExpr
+        (StructSet deref-box-id (ci.intern "f") val-fn-id)]
+      [rep-raw-expr : ast.AstExpr (Replace deref-raw-id val-fn-id)]
+      [rep-safe-expr : ast.AstExpr (Replace deref-box-id val-fn-id)]
+      [loop-ss-id : i64
+        (ast.ast-node-pool-context-expr-push
+          pools
+          (StructSet deref-raw-id (ci.intern "f") val-fn-id))]
+      [loop-expr : ast.AstExpr
+        (While
+          cond-id
+          (ast.ast-expr-cons loop-ss-id (& (ast.ast-expr-list-new))))]
+      ;; Untyped PtrWrite / BoxSet / StructSet / Replace all fail closed.
+      (lower.lower-function-facts-scan! ctx state (& pw-expr))
+      (test.assert-false
+        (lower.compiler-lower-function-state-raw-address-free? state)
+        "untyped PtrWrite fails closed")
+      (test.assert-true
+        (lower.lower-raw-ptr-op-exposes? ctx (& pw-expr))
+        "untyped PtrWrite exposes in exposure check")
+      (lower.lower-function-facts-scan! ctx state (& bs-safe-expr))
+      (test.assert-false
+        (lower.compiler-lower-function-state-raw-address-free? state)
+        "untyped BoxSet fails closed")
+      (test.assert-true
+        (lower.lower-raw-ptr-op-exposes? ctx (& bs-safe-expr))
+        "untyped BoxSet exposes in exposure check")
+      (lower.lower-function-facts-scan! ctx state (& ss-raw-expr))
+      (test.assert-false
+        (lower.compiler-lower-function-state-raw-address-free? state)
+        "untyped raw-deref StructSet fails closed")
+      (lower.lower-function-facts-scan! ctx state (& rep-raw-expr))
+      (test.assert-false
+        (lower.compiler-lower-function-state-raw-address-free? state)
+        "untyped raw-deref Replace fails closed")
+      ;; Inside a loop, exposing raw-deref StructSet sets address-precheck = 1.
+      (lower.lower-function-facts-scan! ctx state (& loop-expr))
+      (test.assert-i64-eq
+        (unsafe
+          (deref (lower.compiler-lower-function-state-view state)).facts.address-precheck)
+        1
+        "exposing raw-deref store inside a loop sets address-found")
+      ;; Record checked types: ref-free PtrWrite, safe Box/MutRef derefs, raw MutPtr(Func).
+      (let
+        [u64-ty : ast.AstType (U64)]
+        [mut-u64-ty : ast.AstType (ast.ast-ty-mut-ptr (& u64-ty))]
+        [fn-ty : ast.AstType
+          (ast.ast-ty-func (ast.ast-type-list-new) (& (ast.AstType.I32)))]
+        [box-fn-ty : ast.AstType (ast.ast-ty-box (& fn-ty))]
+        [mut-fn-ty : ast.AstType (ast.ast-ty-mut-ptr (& fn-ty))]
+        (tc_core.tc-checked-let-binding-facts-begin! facts false)
+        (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 0)
+        (tc_core.tc-checked-expr-type-fact-store!
+          ctx
+          ptr-u64-id
+          false
+          (& mut-u64-ty)
+          -1
+          true)
+        (tc_core.tc-checked-expr-type-fact-store!
+          ctx
+          val-u64-id
+          false
+          (& u64-ty)
+          -1
+          true)
+        (tc_core.tc-checked-expr-type-fact-store!
+          ctx
+          box-fn-id
+          false
+          (& box-fn-ty)
+          -1
+          true)
+        (tc_core.tc-checked-expr-type-fact-store!
+          ctx
+          val-fn-id
+          false
+          (& fn-ty)
+          -1
+          true)
+        (tc_core.tc-checked-expr-type-fact-store!
+          ctx
+          raw-fn-id
+          false
+          (& mut-fn-ty)
+          -1
+          true)
+        (tc_core.tc-checked-let-binding-facts-freeze! facts)
+        (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 0)
+        (lower.lower-function-facts-scan! ctx state (& pw-expr))
+        (test.assert-true
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "typed ref-free PtrWrite keeps raw-address-free")
+        (test.assert-false
+          (lower.lower-raw-ptr-op-exposes? ctx (& pw-expr))
+          "typed ref-free PtrWrite does not expose")
+        (lower.lower-function-facts-scan! ctx state (& bs-safe-expr))
+        (test.assert-true
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "typed Box BoxSet keeps raw-address-free")
+        (test.assert-false
+          (lower.lower-raw-ptr-op-exposes? ctx (& bs-safe-expr))
+          "typed Box BoxSet does not expose")
+        (lower.lower-function-facts-scan! ctx state (& bs-raw-expr))
+        (test.assert-false
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "typed MutPtr(Func) BoxSet fails closed")
+        (test.assert-true
+          (lower.lower-raw-ptr-op-exposes? ctx (& bs-raw-expr))
+          "typed MutPtr(Func) BoxSet exposes")
+        (lower.lower-function-facts-scan! ctx state (& ss-safe-expr))
+        (test.assert-true
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "typed Box StructSet keeps raw-address-free")
+        (lower.lower-function-facts-scan! ctx state (& ss-raw-expr))
+        (test.assert-false
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "typed MutPtr(Func) StructSet fails closed")
+        (lower.lower-function-facts-scan! ctx state (& rep-safe-expr))
+        (test.assert-true
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "typed Box Replace keeps raw-address-free")
+        (lower.lower-function-facts-scan! ctx state (& rep-raw-expr))
+        (test.assert-false
+          (lower.compiler-lower-function-state-raw-address-free? state)
+          "typed MutPtr(Func) Replace fails closed"))
+      (tc_core.tc-checked-let-binding-facts-finish! facts))
+    (unsafe
+      (ast.ast-node-pool-context-install! active))))
 
 (test
   compiler-lower-vector-loop-select-and-sse2-scalar-tail

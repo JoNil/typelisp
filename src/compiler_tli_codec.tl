@@ -1724,7 +1724,15 @@
           (r 11 "BinOp" tli.TliCompactInstr.BinOp u32 binop val val ty)
           (r 12 "UnOp" tli.TliCompactInstr.UnOp u32 unop val ty)
           (r 13 "Call" tli.TliCompactInstr.Call u32 name args ty)
-          (r 14 "CallIndirect" tli.TliCompactInstr.CallIndirect u32 val args ty)
+          (r
+            14
+            "CallIndirect"
+            tli.TliCompactInstr.CallIndirect
+            u32
+            val
+            args
+            ty
+            ty)
           (r
             15
             "CallIndirectC"

@@ -1009,7 +1009,7 @@
 (define (compiler-ir-smoke-access-helpers-ok?) : bool
   (let
     [call-indirect : compiler_ir_types.CompilerIrInstr
-      (compiler_ir_types.ir-instr-call-indirect 9 (Var 1) Nil (I64))]
+      (compiler_ir_types.ir-instr-call-indirect 9 (Var 1) Nil (I64) (Unit))]
     [instrs : compiler_ir_types.CompilerIrInstrSeq
       (compiler-ir-types-smoke-instr-seq-prepend
         (Mov 7 (I64 10) (I64))
@@ -3127,7 +3127,8 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 11)
           (operand-var 12))
-        (I64))]
+        (I64)
+        (Unit))]
     [(= index 39)
       (compiler_ir_types.ir-instr-call-indirect-c
         1
@@ -4983,7 +4984,8 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (compiler_ir_types.CompilerIrValue.Var 5)
           (compiler_ir_types.CompilerIrValue.I64 9))
-        (ast.AstType.I64))]
+        (ast.AstType.I64)
+        (Unit))]
     [call-ind-c : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.ir-instr-call-indirect-c
         88

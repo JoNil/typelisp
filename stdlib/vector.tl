@@ -98,6 +98,9 @@
 ;: Bounds trap for malformed public vector representations.
 (extern (tl_oob_abort) : never)
 
+(unsafe
+  (extern (vector-copy-bytes! [dst : (MutPtr u8)] [src : (Ptr u8)] [n : i64]) : unit (:symbol "tl_memcpy")))
+
 ;: Emit a generated growable vector module for element type `T`.
 ;:
 ;: `(vector T)` retains the full vector API. `(vector T core)` emits only
@@ -171,6 +174,7 @@
       (if core-only
         false
         true)]
+    [copy-agg? : bool false]
     (if copyable?
       (while (< copy-visited copy-type-count)
         (let
@@ -291,7 +295,14 @@
             (set! copy-visited copy-type-count))))
       unit)
     (if copyable?
-      (set! clone-get? false)
+      (begin
+        (set! clone-get? false)
+        (match (type-kind T)
+          ["struct" (set! copy-agg? true)]
+          ["enum" (set! copy-agg? true)]
+          ["array" (set! copy-agg? true)]
+          ["tuple" (set! copy-agg? true)]
+          [_ unit]))
       unit)
     (let
       ;; `get` uses a zero-overhead safe read for Copy types and
@@ -592,6 +603,29 @@
               (push-ref! (&mut v) value)
               v))
           ,@cleanup-extra-decls)]
+      [copy-range-fast : Expr
+        (if copy-agg?
+          `(unsafe
+            (let
+              [sz : i64
+                (cast
+                  (ptr->int (ptr-offset (int->ptr (cast 0 : u64) : (Ptr ,T)) 1))
+                  : i64)]
+              (if (> sz 16)
+                (if (if (< index 0)
+                  true
+                  (> count (array-length dst)))
+                  (stdlib.vector.tl_oob_abort)
+                  (begin
+                    (stdlib.vector.vector-copy-bytes!
+                      (ptr-cast
+                        (ptr-offset (__tl_array-data (deref dst)) index)
+                        : (MutPtr u8))
+                      (ptr-cast (ptr-offset src index) : (Ptr u8))
+                      (* (- count index) sz))
+                    true))
+                false)))
+          `false)]
       ;; Construct the append/read/mutate core once, then splice that exact
       ;; declaration list into the generated module.
       [core-decls : Expr
@@ -646,13 +680,15 @@
               [count : i64]) : unit
               (if (>= index count)
                 unit
-                (begin
-                  (set!
-                    (array-ref dst index)
+                (if ,copy-range-fast
+                  unit
+                  (begin
+                    (set!
+                      (array-ref dst index)
+                      (unsafe
+                        (ptr-read (ptr-offset src index))))
                     (unsafe
-                      (ptr-read (ptr-offset src index))))
-                  (unsafe
-                    (copy-range! dst src (+ index 1) count))))))
+                      (copy-range! dst src (+ index 1) count)))))))
           (define (grow [v : (&mut v Vec)]) : unit
             (let
               [old-cap : i64 (array-length v.slots)]

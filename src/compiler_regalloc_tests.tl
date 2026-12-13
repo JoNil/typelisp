@@ -10944,7 +10944,12 @@
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
           (compiler-reg-test-instr-seq-prepend
-            (ir.ir-instr-call-indirect (+ count 1) (Var 0) (Array args) (I64))
+            (ir.ir-instr-call-indirect
+              (+ count 1)
+              (Var 0)
+              (Array args)
+              (I64)
+              (Unit))
             (ir.compiler-ir-instr-seq1 (Return (Some (Var (+ count 1))))))))
       Ordinary
       false)))
@@ -18926,7 +18931,7 @@
     [symbol : i64 (ir.compiler-ir-test-symbol "callee")]
     (cond
       [(= k 0) (Call 1 symbol args (I64))]
-      [(= k 1) (ir.ir-instr-call-indirect 1 callee args (I64))]
+      [(= k 1) (ir.ir-instr-call-indirect 1 callee args (I64) (Unit))]
       [(= k 2) (ir.ir-instr-call-indirect-c 1 callee args (I64))]
       [(= k 3) (ir.ir-instr-call-cabi-store-result callee symbol args slots)]
       [(= k 4)

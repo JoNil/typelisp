@@ -15504,7 +15504,7 @@
   (opt-test-instrs
     (ir.CompilerIrInstr.Call 0 symbols.a Nil (I64))
     (ir.CompilerIrInstr.Call 1 symbols.external Nil (I64))
-    (ir.ir-instr-call-indirect 2 (Function symbols.c) Nil (I64))
+    (ir.ir-instr-call-indirect 2 (Function symbols.c) Nil (I64) (Unit))
     (ir.CompilerIrInstr.Mov 3 (Global symbols.address-taken) (I64))
     (ir.CompilerIrInstr.TailCall symbols.b Nil (I64))))
 
@@ -16153,7 +16153,8 @@
             2
             (Function symbols.inline-add)
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
-            (I64))
+            (I64)
+            (Unit))
           (irt.instr "return %2"))))
     Ordinary
     false))
@@ -64992,6 +64993,7 @@ done:
                               3
                               (Function leaf)
                               (Nil)
+                              (Unit)
                               (Unit)))))
                       (&
                         (ir.compiler-ir-function-seq-prepend
@@ -106476,7 +106478,8 @@ i0.cont:
                 9
                 (opt-reach-test-value only 2)
                 (opt-reach-test-two only)
-                (I64))
+                (I64)
+                (Unit))
               (ir.ir-instr-call-indirect-c
                 9
                 (opt-reach-test-value only 2)

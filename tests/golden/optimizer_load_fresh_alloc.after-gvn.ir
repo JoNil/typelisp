@@ -80,7 +80,7 @@ make_array_len_ok.2:
   store_ptr %11, %6 : u64
   %12 = gep %10, 8 : u8
   store_ptr %12, %1 : i64
-  %13 = call* %0(%10) : i64
+  %13 = call* %0(%10) : i64 abi (-> (__tl_dyn-array i64) i64)
   return %13
 }
 
@@ -103,6 +103,6 @@ make_array_len_ok.2:
   store_ptr %11, %6 : u64
   %12 = gep %10, 8 : u8
   store_ptr %12, 2 : i64
-  %13 = call* %0(%10) : i64
+  %13 = call* %0(%10) : i64 abi (-> (__tl_dyn-array i64) i64)
   return %13
 }
