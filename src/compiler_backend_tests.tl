@@ -8220,17 +8220,12 @@ entry:
         (Var 2)
         (ir.clone-compiler-ir-call-args (& dynamic-args))
         (I64))]
-    [no-functions : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-function-seq-empty)]
-    [no-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
     [effective-dynamic-types : ast.AstTypeList
-      (backend.compiler-backend-effective-normal-indirect-param-types
+      (be_calls.compiler-backend-effective-normal-indirect-param-types
         bases
         dynamic-types
         (& (ir.CompilerIrValue.Var 2))
         dynamic-args
-        no-functions
-        no-externs
         index)]
     [effective-dynamic-type : ast.AstType
       (ast.ast-type-segment-bases-get
@@ -36429,8 +36424,6 @@ entry:
         assignments
         types
         1
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")
         backend-state)]
@@ -36751,8 +36744,6 @@ entry:
 (define (compiler-backend-known-function-indirect-call-emit
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
   (let
-    [functions : ir.CompilerIrFunctionSeq
-      (compiler-backend-known-function-call-functions)]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-known-function-call-index)]
     [backend-state : be_state.CompilerBackendState index.backend-state]
@@ -36765,8 +36756,6 @@ entry:
       (I64)
       (regalloc.compiler-reg-assignment-table-empty)
       (regalloc.compiler-reg-var-types-empty)
-      functions
-      (ir.compiler-ir-extern-seq-empty)
       index
       2
       (cdiag.compiler-diagnostic-at-start "" "")
@@ -36775,8 +36764,6 @@ entry:
 (define (compiler-backend-dynamic-indirect-call-emit
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
   (let
-    [functions : ir.CompilerIrFunctionSeq
-      (compiler-backend-known-function-call-functions)]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-known-function-call-index)]
     [backend-state : be_state.CompilerBackendState index.backend-state]
@@ -36789,8 +36776,6 @@ entry:
       (I64)
       (regalloc.compiler-reg-assignment-table-empty)
       (regalloc.compiler-reg-var-types-empty)
-      functions
-      (ir.compiler-ir-extern-seq-empty)
       index
       2
       (cdiag.compiler-diagnostic-at-start "" "")
@@ -36851,8 +36836,6 @@ entry:
   (match (be_facts.compiler-backend-target-arg-reg target (Platform) 1)
     [(Ok arg-reg)
       (let
-        [functions : ir.CompilerIrFunctionSeq
-          (compiler-backend-known-function-call-functions)]
         [index : be_state.CompilerBackendProgramIndex
           (compiler-backend-known-function-call-index)]
         [assignments : regalloc.CompilerRegAssignmentTable
@@ -36872,8 +36855,6 @@ entry:
             (I64)
             assignments
             (regalloc.compiler-reg-var-types-empty)
-            functions
-            (ir.compiler-ir-extern-seq-empty)
             index
             2
             (cdiag.compiler-diagnostic-at-start "" "")
@@ -36926,8 +36907,6 @@ entry:
   (match (be_facts.compiler-backend-target-arg-reg target (Platform) 1)
     [(Ok arg-reg)
       (let
-        [functions : ir.CompilerIrFunctionSeq
-          (compiler-backend-known-function-call-functions)]
         [index : be_state.CompilerBackendProgramIndex
           (compiler-backend-known-function-call-index)]
         [assignments : regalloc.CompilerRegAssignmentTable
@@ -36941,8 +36920,6 @@ entry:
           (I64)
           assignments
           (regalloc.compiler-reg-var-types-empty)
-          functions
-          (ir.compiler-ir-extern-seq-empty)
           index
           2
           (cdiag.compiler-diagnostic-at-start "" "")
@@ -56517,8 +56494,6 @@ entry:
         assignments
         types
         2
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")
         backend-state)]
@@ -56580,8 +56555,6 @@ entry:
         assignments
         types7
         2
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
         program-index
         (cdiag.compiler-diagnostic-at-start "" "")
         backend-state)]

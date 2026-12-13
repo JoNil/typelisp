@@ -1,0 +1,14 @@
+# Safety corpus cases: #11675 a constructor reached through an import keeps its arguments' region.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+imported_constructor_region_alias_struct_reject|check-fail|tests/safety/imported_constructor_region/alias_struct_reject.tl|-|cannot store region-tagged value into constructor result; region value would escape
+imported_constructor_region_alias_enum_reject|check-fail|tests/safety/imported_constructor_region/alias_enum_reject.tl|-|cannot store region-tagged value into constructor result; region value would escape
+imported_constructor_region_selected_enum_reject|check-fail|tests/safety/imported_constructor_region/selected_enum_reject.tl|-|cannot store region-tagged value into constructor result; region value would escape
+imported_constructor_region_generated_struct_reject|check-fail|tests/safety/imported_constructor_region/generated_struct_reject.tl|-|cannot store region-tagged value into constructor result; region value would escape
+imported_constructor_region_generated_enum_reject|check-fail|tests/safety/imported_constructor_region/generated_enum_reject.tl|-|cannot store region-tagged value into constructor result; region value would escape
+imported_constructor_region_live_ok|run-exit|tests/safety/imported_constructor_region/live_ok.tl|42|-
+imported_constructor_region_shadowed_alias_ok|run-exit|tests/safety/imported_constructor_region/shadowed_alias_ok.tl|6|-
+imported_constructor_region_shadowed_binders_ok|run-exit|tests/safety/imported_constructor_region/shadowed_binders_ok.tl|26|-
+imported_constructor_region_shadowed_alias_reject|check-fail|tests/safety/imported_constructor_region/shadowed_alias_reject.tl|-|use of moved value `h`
+imported_constructor_region_nested_arena_ok|run-exit|tests/safety/imported_constructor_region/nested_arena_ok.tl|6|-
+imported_constructor_region_nested_arena_reject|check-fail|tests/safety/imported_constructor_region/nested_arena_reject.tl|-|cannot store region-tagged value into assignment; region value would escape

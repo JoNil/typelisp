@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/closure_stack_space/*	stage2-regalloc-backend-asm-shape-gates	@corpus	The c325-closure-stack-space assembly-shape case builds one of these fixtures.

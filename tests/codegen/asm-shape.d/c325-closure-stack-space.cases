@@ -1,0 +1,13 @@
+# The caller's own slots survive a closure call with many stack arguments
+# (#11719). The integration manifest runs the fixtures at -O0 to -O2 on each
+# host; it has no -Os rows. An overwritten slot prints 119 in place of 13.
+
+args --stdlib-root {{root}}/stdlib
+
+case c325-closure-stack-space-size
+source tests/integration/closure_stack_space/pair_args.tl
+target linux-x86_64
+opt s
+do build-run
+exit 0
+stdout contains 13
