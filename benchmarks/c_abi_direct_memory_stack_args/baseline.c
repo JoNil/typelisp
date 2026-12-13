@@ -1,5 +1,10 @@
 #include <stdint.h>
 
+#if defined(_WIN32)
+/* MSVC ABI float-use marker for the freestanding -NODEFAULTLIB link. */
+int _fltused = 0;
+#endif
+
 /* Called by tests/integration/c_abi_direct_memory_stack_args.tl. System V passes
  * all three structs on the stack; Win64 passes their addresses. */
 typedef struct {
