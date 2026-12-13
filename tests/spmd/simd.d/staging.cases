@@ -67,13 +67,13 @@ match ^[[:space:]]+vperm[dq] [0-9]+\(%rsp\), %[yz]mm0, %[yz]mm[0-9]+$
 # A call-free leaf keeps its staged lanes in the SysV red zone, below the
 # entry %rsp, with no stack adjustment at all. Windows has no red zone.
 case simd-staging-red-zone
-source tests/spmd/tail_i32_add.tl
+source tests/spmd/byte_mul_value_types.tl
 target linux-x86_64
 mode avx2
-in fn _tl_tail_i32_add_fill
+in fn _tl_byte_mul_value_types_fill_i8
 metric frame-size = 0
 match ^[[:space:]]+vmovdqu %ymm0, -[0-9]+\(%rsp\)$
-match ^[[:space:]]+movl \$-1, -[0-9]+\(%rsp\)$
+match ^[[:space:]]+movb %[a-z0-9]+, -[0-9]+\(%rsp\)$
 
 case simd-staging-predicated
 source tests/spmd/masked_if_i16_u16.tl

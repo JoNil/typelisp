@@ -7,7 +7,6 @@
 (import stdlib.io)
 (import compiler_ir_types)
 (import compiler_ast_types)
-(import compiler_builtin_ids as cbi)
 (import compiler_diagnostic)
 (import compiler_optimize)
 (import compiler_abi)
@@ -4145,7 +4144,6 @@
 
 (define (compiler-backend-emit-vector-shuffle
   [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
   [function : String]
   [current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -4156,7 +4154,6 @@
   [active-lanes : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
-  [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]) : be_state.ResultCompilerBackend
   (let
@@ -4239,16 +4236,6 @@
       (simd-local-label "vector_shuffle_" function current-label dst "_abort")]
     [permute-label : String
       (simd-local-label "vector_shuffle_" function current-label dst "_permute")]
-    [call-space : i64
-      (let
-        [args (compiler_ir_types.CompilerIrCallArgs.Nil)]
-        [types (compiler_ast_types.ast-type-list-new)]
-        (be_operand.compiler-backend-call-arg-space
-          target
-          args
-          types
-          false
-          program-index))]
     (if (not shape-ok)
       (be_operand.compiler-backend-avx2-shape-diagnostic
         type-segment-bases
@@ -4408,17 +4395,9 @@
                         (parts
                           abort-label
                           ":\n"
-                          (be_operand.compiler-backend-emit-call-space-sub
-                            call-space))
-                        (insn
-                          "call"
-                          (be_operand.compiler-backend-call-symbol-index
-                            cbi.compiler-builtin-id-tl-oob-abort
-                            plan
-                            program-index))
-                        (parts
-                          (be_operand.compiler-backend-emit-call-space-add
-                            call-space)
+                          (be_facts.compiler-backend-plain-abort-call
+                            program-index.backend-state
+                            "tl_oob_abort")
                           permute-label
                           ":\n")
                         (insn
@@ -9324,58 +9303,48 @@
       instr-diag
       backend-state)))
 
-(define (compiler-backend-avx2-tail-mask-fill-lanes
-  [function : String]
-  [current-label : i64]
-  [dst : i64]
+;; Branchless tail mask via a 64-byte table of 32 x 0xff followed by 32 x 0x00.
+;; Clamp `end - index` to `[0, lanes]` (handling signed `end <= index` and
+;; unsigned `> lanes` without overflow), then load 16/32 bytes at
+;; `table + 32 - rem * lane-bytes`.
+(define (compiler-backend-tail-mask-table-asm
+  [sse2? : bool]
   [index-reg : (& str)]
   [end-reg : (& str)]
-  [lane-reg : (& str)]
-  [lane : i64]
+  [rem-reg : (& str)]
+  [tmp-reg : (& str)]
   [lanes : i64]
   [lane-bytes : i64]
-  [acc : String]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (if (>= lane lanes)
-    acc
-    (let
-      [skip-label : String
-        (simd-local-label
-          "avx2_mask_"
-          function
-          current-label
-          dst
-          (str_cat.str-cat "_tail_skip_" (string.int->string lane)))]
-      [move : String
-        (cond
-          [(= lane-bytes 8) "movq"]
-          [(= lane-bytes 4) "movl"]
-          [(= lane-bytes 2) "movw"]
-          [else "movb"])]
-      [slot : String
-        (compiler-backend-avx2-lane-stack-address backend-state lane lane-bytes)]
-      [lane-asm : String
-        (simd-asm
-          (insn
-            "leaq"
-            (parts (string.int->string lane) "(" index-reg ")")
-            lane-reg)
-          (insn "cmpq" end-reg lane-reg)
-          (insn "jge" skip-label)
-          (insn move "$-1" slot)
-          (parts skip-label ":\n"))]
-      (compiler-backend-avx2-tail-mask-fill-lanes
-        function
-        current-label
-        dst
-        index-reg
-        end-reg
-        lane-reg
-        (+ lane 1)
-        lanes
-        lane-bytes
-        (str_cat.str-cat acc lane-asm)
-        backend-state))))
+  [dst-reg : (& dst-reg str)]) : String
+  (let
+    [tmp-reg32 : String
+      (be_operand.compiler-backend-reg-part (string.copy tmp-reg) 4)]
+    (simd-asm
+      (insn "xorl" tmp-reg32 tmp-reg32)
+      (insn "movq" end-reg rem-reg)
+      (insn "subq" index-reg rem-reg)
+      (insn "cmovle" tmp-reg rem-reg)
+      (insn "movl" (parts "$" (string.int->string lanes)) tmp-reg32)
+      (insn "cmpq" tmp-reg rem-reg)
+      (insn "cmova" tmp-reg rem-reg)
+      (insn "negq" rem-reg)
+      (insn
+        "leaq"
+        (parts (be_facts.compiler-backend-tail-mask-table-label) "(%rip)")
+        tmp-reg)
+      (insn
+        (if sse2?
+          "movdqu"
+          "vmovdqu")
+        (parts
+          "32("
+          tmp-reg
+          ","
+          rem-reg
+          ","
+          (string.int->string lane-bytes)
+          ")")
+        dst-reg))))
 
 (define (compiler-backend-avx2-qword-tail-mask-asm
   [index-reg : (& str)]
@@ -9395,8 +9364,8 @@
 
 (define (compiler-backend-emit-avx2-tail-mask
   [type-segment-bases : i64]
-  [function : String]
-  [current-label : i64]
+  [_function : String]
+  [_current-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [index : compiler_ir_types.CompilerIrValue]
@@ -9464,6 +9433,17 @@
               2
               "%r10"
               backend-state))]
+        [tmp-reg : String
+          (if qword-fast?
+            ""
+            (be_operand.compiler-backend-scavenge-reg-here
+              (be_operand.compiler-backend-three-exclude
+                (string.copy (& index-reg))
+                (string.copy (& end-reg))
+                (string.copy (& lane-reg)))
+              3
+              "%r11"
+              backend-state))]
         [lane-bytes : i64 (simd-vector-mask-lane-bytes sse2? lanes)]
         [index-asm
           (simd-try-emission
@@ -9488,11 +9468,7 @@
         (be_operand.compiler-backend-simd-scratch-checked
           backend-state
           instr-diag
-          (if qword-fast?
-            0
-            (if sse2?
-              16
-              be_operand.compiler-backend-simd-scratch-lane-staging-bytes))
+          0
           (Ok
             (str_cat.str-cat
               index-asm
@@ -9502,35 +9478,15 @@
                   (& index-reg)
                   (& end-reg)
                   dst-reg)
-                (str_cat.str-cat
-                  (if sse2?
-                    "    pxor %xmm0, %xmm0\n    movdqu %xmm0, "
-                    "    vpxor %ymm0, %ymm0, %ymm0\n    vmovdqu %ymm0, ")
-                  (be_operand.compiler-backend-simd-scratch-address
-                    backend-state
-                    0)
-                  "\n"
-                  (compiler-backend-avx2-tail-mask-fill-lanes
-                    function
-                    current-label
-                    dst
-                    (& index-reg)
-                    (& end-reg)
-                    (& lane-reg)
-                    0
-                    lanes
-                    lane-bytes
-                    ""
-                    backend-state)
-                  (if sse2?
-                    "    movdqu "
-                    "    vmovdqu ")
-                  (be_operand.compiler-backend-simd-scratch-address
-                    backend-state
-                    0)
-                  ", "
-                  dst-reg
-                  "\n"))
+                (compiler-backend-tail-mask-table-asm
+                  sse2?
+                  (& index-reg)
+                  (& end-reg)
+                  (& lane-reg)
+                  (& tmp-reg)
+                  lanes
+                  lane-bytes
+                  dst-reg))
               (compiler-backend-vector-store-dst
                 assignments
                 dst

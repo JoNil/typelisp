@@ -6788,17 +6788,18 @@ entry:
         untrimmed.csr-ref-mask
         backend-state)]
     [trim-count : i64 (backend.compiler-backend-csr-push-reg-count trim-regs)]
-    [trimmed : be_peephole.CompilerBackendRspRebaseResult
-      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves
-        body
+    [trimmed : be_peephole.CompilerBackendRspRebaseAnchoredResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& body)
         64
         true
-        (tli_types.tli-clone-strings (& trim-regs))
+        (& trim-regs)
         trim-count
-        push-regs
+        (& push-regs)
         push-count
         3
         0
+        -2
         backend-state)]
     [prologue : String
       (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
@@ -17620,6 +17621,59 @@ f:
       (string.eq windows "    subq $8200, %rsp\n    movq %r11, (%rsp)\n")
       "the whole-text boundary leaves Windows unchanged")))
 
+;; `call tl_*_abort; ud2` is one unit for every sharing pass. An equal guard
+;; jumps forward to the one copy and loses both lines, so no passing check takes
+;; a branch and no `ud2` is left without its call. Another abort kind and a
+;; located call, whose return address names its row, keep their own blocks. The
+;; Win64 copy stays between the prologue and `.seh_endproc`.
+(test
+  abort-call-and-its-trap-share-as-one-unit
+  (let
+    [guards : String
+      "    cmpq %rax, %rbx\n    jbe .Lok\n.Lfail:\n    call tl_oob_abort\n    ud2\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lother\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n"]
+    [shared-guards : String
+      "    cmpq %rax, %rbx\n    ja .Lbounds\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lbounds\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n"]
+    [bounds : String ".Lbounds:\n    call tl_oob_abort\n    ud2\n"]
+    [other : String ".Lother:\n    call tl_oob_abort\n    ud2\n"]
+    [rest : String
+      ".Lsite:\n    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row f, .L_tl_abort_site_1_bounds, .Lpath, \"f.tl\", 1, tl_oob_abort_at\n.Ldiv:\n    call tl_div_abort\n    ud2\n"]
+    [prologue : String
+      "f:\n    .seh_proc f\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"]
+    [win-return : String "    addq $40, %rsp\n    ret\n"]
+    [linux : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        (str_cat.str-cat "f:\n" guards "    ret\n" bounds other rest)
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [windows : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        (str_cat.str-cat
+          prologue
+          guards
+          win-return
+          bounds
+          other
+          rest
+          "    .seh_endproc\n")
+        (be_state.CompilerBackendTarget.Windows)
+        true)]
+    (test.assert-true
+      (string.eq
+        linux
+        (str_cat.str-cat "f:\n" shared-guards "    ret\n" bounds rest))
+      "equal Linux guards share one call and trap")
+    (test.assert-true
+      (string.eq
+        windows
+        (str_cat.str-cat
+          prologue
+          shared-guards
+          win-return
+          bounds
+          rest
+          "    .seh_endproc\n"))
+      "equal Win64 guards share one call and trap inside the unwind range")))
+
 (test
   linux-stack-entry-transient-classification
   (let
@@ -21754,7 +21808,7 @@ f:
       (asm-has? body compare-op)
       (asm-has? body reduce-op)
       (asm-has? body extra)
-      (asm-has? body "    call tl_oob_abort")
+      (asm-has? body "    call tl_oob_abort\n    ud2\n")
       (asm-has? body "vector_shuffle_")
       (asm-lacks? body "_skip_")
       (> (string.string-length body) 0))))
@@ -22772,6 +22826,26 @@ entry:
     (cdiag.compiler-diagnostic-at-start "" "")
     (compiler-backend-simd-staging-state 32)))
 
+(define (compiler-backend-sse2-tail-mask-emits [lanes : i64]) : be_state.ResultCompilerBackend
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-set-current-mode!
+      (be_state.compiler-backend-state-function-state state)
+      (Sse2))
+    (be_simd.compiler-backend-emit-avx2-tail-mask
+      (ast.ast-node-pool-reader-type-segment-bases)
+      "_tl_tail"
+      (ir.compiler-ir-label "entry")
+      (compiler-backend-avx2-tail-mask-assignments)
+      0
+      (Var 1)
+      (Var 2)
+      lanes
+      (cdiag.compiler-diagnostic-at-start "" "")
+      state)))
+
 (define (compiler-backend-avx2-tail-mask-ok?) : bool
   (and
     (match (compiler-backend-avx2-tail-mask-emits 4)
@@ -22796,16 +22870,34 @@ entry:
           (be_state.backend-and4
             (asm-has?
               asm
-              "    vmovdqu %ymm0, -224(%rbp)\n"
-              "    movl $-1, -220(%rbp)\n"
-              "    vmovdqu -224(%rbp), %ymm6\n")
-            (asm-has? asm "_tail_skip_0")
-            (asm-lacks? asm "%rsp")
+              "    cmovle "
+              "    cmova "
+              (str_cat.str-cat
+                "    leaq "
+                (be_facts.compiler-backend-tail-mask-table-label)
+                "(%rip), ")
+              ",4), %ymm6\n")
+            (asm-lacks? asm "_tail_skip_")
+            (asm-lacks? asm "%rsp" "-224(%rbp)")
             (not
               (let
                 [needle (be_facts.compiler-backend-avx2-i64-lane-id-label)]
                 (asm-has? asm needle))))
           (asm-lacks? asm "    vpcmpgtq "))]
+      [(Err _) false])
+    (match (compiler-backend-avx2-tail-mask-emits 16)
+      [(Ok asm)
+        (and (asm-has? asm ",2), %ymm6\n") (asm-lacks? asm "_tail_skip_"))]
+      [(Err _) false])
+    (match (compiler-backend-avx2-tail-mask-emits 32)
+      [(Ok asm)
+        (and (asm-has? asm ",1), %ymm6\n") (asm-lacks? asm "_tail_skip_"))]
+      [(Err _) false])
+    (match (compiler-backend-sse2-tail-mask-emits 4)
+      [(Ok asm)
+        (and
+          (asm-has? asm "    movdqu 32(" ",4), %xmm6\n")
+          (asm-lacks? asm "vmovdqu" "_tail_skip_"))]
       [(Err _) false])
     (let
       [qword : be_state.CompilerBackendProgramCollections
@@ -22821,7 +22913,11 @@ entry:
           qword)
         (not
           (be_data.compiler-backend-program-collections-uses-avx2-i64-lane-id?
-            dword))))))
+            dword))
+        (be_data.compiler-backend-program-collections-uses-tail-mask-table?
+          qword)
+        (be_data.compiler-backend-program-collections-uses-tail-mask-table?
+          dword)))))
 
 (define (compiler-backend-avx512-mask-not-assignments) : regalloc.CompilerRegAssignmentTable
   (reg-homes "%0=%k1 %1=%k2"))
@@ -23765,7 +23861,7 @@ entry:
         (be_scalar.compiler-backend-simd-scratch-request
           (compiler-backend-simd-scratch-tail-mask 8)
           true)
-        32))
+        0))
     (=
       (be_scalar.compiler-backend-simd-scratch-request
         (compiler-backend-simd-scratch-tail-mask 4)
@@ -49064,7 +49160,9 @@ entry:
         (and (>= kind 2) (<= kind 4)))
       "call form selected the wrong calling convention"))
   ;; Exercise production indexing, including distinct logical, source and link
-  ;; identities. An eight-argument signature crosses Win64's register boundary.
+  ;; identities. The source spelling names no callee: a call to that id is a
+  ;; call to something else. An eight-argument signature crosses Win64's
+  ;; register boundary.
   (for [kind (iterator.range 0 7)]
     (let
       [logical : i64 (ci.intern "convention_logical")]
@@ -49130,8 +49228,8 @@ entry:
                   link))]
             [platform? : bool
               (or
-                (< kind 3)
-                (and (= kind 4) (< alias 2))
+                (and (< kind 3) (!= alias 1))
+                (and (= kind 4) (= alias 0))
                 (and (= kind 5) (= alias 2)))]
             [call : ir.CompilerIrInstr
               (Call 0 name (compiler-backend-i64-immediate-call-args8) (I64))]

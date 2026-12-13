@@ -4762,6 +4762,7 @@
   (bytes BackendStringSet)
   (uses-avx2-i64-lane-id bool)
   (uses-avx512-i64-lane-id bool)
+  (uses-tail-mask-table bool)
   (uses-f64-neg bool)
   (uses-f32-neg bool))
 
@@ -4870,6 +4871,7 @@
     false
     false
     false
+    false
     false))
 
 ;; The program walk records into one collections owner in place.
@@ -4918,6 +4920,10 @@
 (define (compiler-backend-program-collections-mark-avx512-i64-lane-id!
   [collections : (&mut collections CompilerBackendProgramCollections)]) : unit
   (set! collections.uses-avx512-i64-lane-id true))
+
+(define (compiler-backend-program-collections-mark-tail-mask-table!
+  [collections : (&mut collections CompilerBackendProgramCollections)]) : unit
+  (set! collections.uses-tail-mask-table true))
 
 (define (compiler-backend-program-collections-mark-f64-neg!
   [collections : (&mut collections CompilerBackendProgramCollections)]) : unit

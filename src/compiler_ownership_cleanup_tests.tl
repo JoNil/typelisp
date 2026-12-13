@@ -31,7 +31,21 @@
     (own.ownership-expansion-none)))
 
 (define (cleanup-test-instr [operation : own.OwnershipOperation] [index : i64]) : own.OwnershipInstruction
-  (own.OwnershipInstruction operation (cleanup-test-source index)))
+  (let
+    [_index : i64 index]
+    [id : own.OwnershipBodyId (cleanup-test-id)]
+    (own.ownership-instruction-encode (& id) operation)))
+
+(define (cleanup-test-sources [count : i64]) : (__tl_dyn-array
+    own.OwnershipSource)
+  (let
+    [out : (__tl_dyn-array own.OwnershipSource)
+      (__tl_make-array own.OwnershipSource count)]
+    [i : i64 0]
+    (while (< i count)
+      (set! (array-ref out i) (cleanup-test-source i))
+      (set! i (+ i 1)))
+    out))
 
 (define (cleanup-test-bind [owner : i64] [index : i64]) : own.OwnershipInstruction
   (cleanup-test-instr
@@ -83,6 +97,8 @@
       (__tl_make-array own.OwnershipLocal 3)]
     [places : (__tl_dyn-array own.OwnershipPlace)
       (__tl_make-array own.OwnershipPlace 3)]
+    [sources : (__tl_dyn-array own.OwnershipSource)
+      (cleanup-test-sources (array-length instructions))]
     [i : i64 0]
     (set!
       (array-ref types 0)
@@ -133,6 +149,7 @@
       (__tl_make-array
         (own.OwnershipBlock
           instructions
+          sources
           (own.OwnershipTerminator.Return
             (own.OwnershipPlaceIds (__tl_make-array own.OwnershipPlaceId 0)))
           (cleanup-test-source 20)))
@@ -426,7 +443,8 @@
             (own.OwnershipOperation.Cleanup
               (cleanup-test-owner 0)
               (cleanup-test-contract 1))
-            1))))
+            1)))
+      (set! (array-ref body.blocks 0).sources (cleanup-test-sources 2)))
     body))
 
 (define (compiler-ownership-cleanup-metadata-self-test) : i64
