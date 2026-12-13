@@ -8551,9 +8551,10 @@
                       "    call "
                       call-symbol
                       "\n"
-                      (be_calls.compiler-backend-c-result-extend
-                        type-segment-bases
-                        extern-call-info
+                      (be_calls.compiler-backend-call-result-normalize
+                        (be_operand.compiler-backend-extern-call-info-c-abi?
+                          extern-call-info)
+                        "%rax"
                         ty)
                       (be_operand.compiler-backend-emit-call-space-add
                         call-space)
@@ -28165,9 +28166,10 @@
               plan
               program-index)
             "\n"
-            (be_calls.compiler-backend-c-result-extend
-              type-segment-bases
-              extern-call-info
+            (be_calls.compiler-backend-call-result-normalize
+              (be_operand.compiler-backend-extern-call-info-c-abi?
+                extern-call-info)
+              "%rax"
               ret-type)
             (be_operand.compiler-backend-emit-call-space-add call-space)
             "    movq %rbp, %rsp\n    popq %rbp\n"

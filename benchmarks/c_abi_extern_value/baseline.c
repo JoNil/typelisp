@@ -97,6 +97,10 @@ int64_t cabi_value_dirty_equal(int64_t a, int64_t b) {
   return ((a + 1) << 8) | (a == b);
 }
 
+int64_t cabi_value_dirty_varargs_equal(int64_t a, int64_t b, ...) {
+  return cabi_value_dirty_equal(a, b);
+}
+
 int64_t cabi_value_dirty_triple(Triple t) { return t.a * 3; }
 
 int64_t cabi_value_dirty_triple_equal(Triple t, int64_t b) {

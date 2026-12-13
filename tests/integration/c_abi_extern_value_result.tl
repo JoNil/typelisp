@@ -1,8 +1,10 @@
-;; A C function may leave the bits above a narrow result undefined (#11657).
-;; Every call that hands such a result on to TypeLisp code must extend it: the
-;; closure entry of a scalar extern, the wrapper of an extern with an aggregate
-;; parameter, and a function that returns the C call's result directly. The C
-;; provider (`cabi_value_dirty*`) sets those bits in every result.
+;; A C function may leave the bits above a narrow result undefined (#11657). The
+;; C provider (`cabi_value_dirty*`) sets them in every result. A bool is read from
+;; its whole register, so every call that hands one on to TypeLisp code must extend
+;; it: the closure entry of a scalar extern, the wrapper of an extern with an
+;; aggregate parameter, and a function that returns the C call's result directly.
+;; A narrow integer is not extended: its cases hold because every reader uses the
+;; type's own width (#11717).
 (defstruct Triple
   (:repr c)
   (a i64)
@@ -10,6 +12,7 @@
   (c i64))
 
 (extern (equal [a : i64] [b : i64]) : bool (:symbol "cabi_value_dirty_equal"))
+(extern (varargs-equal [a : i64] [b : i64] ...) : bool (:symbol "cabi_value_dirty_varargs_equal"))
 (extern (triple-equal [t : Triple] [b : i64]) : bool (:symbol "cabi_value_dirty_triple_equal"))
 (extern (scale-i8 [a : i64]) : i8 (:symbol "cabi_value_dirty"))
 (extern (triple-i8 [t : Triple]) : i8 (:symbol "cabi_value_dirty_triple"))
@@ -41,6 +44,10 @@
   (:cold) : bool
   (equal a b))
 
+(define (return-varargs-equal [a : i64] [b : i64])
+  (:cold) : bool
+  (varargs-equal a b 1.5))
+
 (define (return-triple-equal [t : Triple] [b : i64])
   (:cold) : bool
   (triple-equal t b))
@@ -53,8 +60,6 @@
   (:cold) : i32
   (varargs-i32 a 1.5))
 
-;; Before #11724 the conversion to f64 at O2 read the whole register of an
-;; integer result, so an unextended one gave a wrong value.
 (define (call-i8 [f : (-> i64 i8)] [a : i64])
   (:cold) : f64
   (cast (f a) : f64))
@@ -127,4 +132,6 @@
     [(!= (call-triple-u32 triple-u32 2000000000) 1705032704.0) 20]
     [(!= (call-i32 return-i32 2000000000) 1705032704.0) 21]
     [(!= (call-i32 return-varargs-i32 2000000000) 1705032704.0) 22]
+    [(return-varargs-equal 4096 2) 23]
+    [(not (return-varargs-equal 2 2)) 24]
     [else 42]))

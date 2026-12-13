@@ -36592,14 +36592,13 @@ entry:
                     (& (ir.compiler-ir-value-seq-empty))))))))))))
 
 (define (compiler-backend-non-direct-tail-call-varargs-emit
-  [target : be_state.CompilerBackendTarget]
-  [ret : ast.AstType]) : be_state.ResultCompilerBackend
+  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
   (compiler-backend-non-direct-tail-call-emit
     target
     "tail_varargs_target"
     "tl_tail_varargs_target"
     (compiler-backend-non-direct-tail-call-varargs-params)
-    ret
+    (I32)
     (CVarargsTyped (F64))
     (compiler-backend-non-direct-tail-call-varargs-args)))
 
@@ -36653,7 +36652,7 @@ entry:
 
 (define (compiler-backend-non-direct-tail-call-varargs-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-non-direct-tail-call-varargs-emit target (I64))
+  (match (compiler-backend-non-direct-tail-call-varargs-emit target)
     [(Ok asm)
       (if (be_facts.compiler-backend-target-windows? target)
         (be_state.backend-and4
@@ -36668,23 +36667,31 @@ entry:
           (asm-lacks? asm "    ret\n")))]
     [(Err _) false]))
 
-;; C leaves the upper half of an i32 result undefined, so the call must return
-;; here to be extended and cannot become a tail jump.
-(define (compiler-backend-non-direct-tail-call-varargs-narrow-target-ok?
+;; C leaves the bits above a bool result undefined, so the call must return here
+;; to be extended and cannot become a tail jump.
+(define (compiler-backend-non-direct-tail-call-bool-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-non-direct-tail-call-varargs-emit target (I32))
+  (match (compiler-backend-non-direct-tail-call-emit
+    target
+    "tail_bool_target"
+    "tl_tail_bool_target"
+    (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
+    (Bool)
+    (C)
+    (One (I64 42)))
     [(Ok asm)
-      (be_state.backend-and4
-        (compiler-backend-non-direct-tail-call-varargs-pre-call? target asm)
-        (asm-has?
-          asm
-          "    call tl_tail_varargs_target\n    movslq %eax, %rax\n")
-        (asm-lacks? asm "    jmp tl_tail_varargs_target\n")
+      (and
+        (asm-has? asm "    call tl_tail_bool_target\n    movzbl %al, %eax\n")
+        (asm-lacks? asm "    jmp tl_tail_bool_target\n")
         (asm-has? asm "    ret\n"))]
     [(Err _) false]))
 
 (define (compiler-backend-indirect-tail-call-ok?) : bool
   (and
+    (compiler-backend-non-direct-tail-call-bool-target-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    (compiler-backend-non-direct-tail-call-bool-target-ok?
+      (be_state.CompilerBackendTarget.Windows))
     (compiler-backend-indirect-tail-call-target-ok?
       (be_state.CompilerBackendTarget.Linux))
     (compiler-backend-indirect-tail-call-target-ok?
@@ -36712,10 +36719,6 @@ entry:
     (compiler-backend-non-direct-tail-call-varargs-target-ok?
       (be_state.CompilerBackendTarget.Linux))
     (compiler-backend-non-direct-tail-call-varargs-target-ok?
-      (be_state.CompilerBackendTarget.Windows))
-    (compiler-backend-non-direct-tail-call-varargs-narrow-target-ok?
-      (be_state.CompilerBackendTarget.Linux))
-    (compiler-backend-non-direct-tail-call-varargs-narrow-target-ok?
       (be_state.CompilerBackendTarget.Windows))))
 
 (define (compiler-backend-known-function-call-functions) : ir.CompilerIrFunctionSeq

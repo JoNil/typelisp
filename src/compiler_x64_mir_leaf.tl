@@ -4335,10 +4335,7 @@
         (bf.compiler-backend-runtime-abort-call? pi name)
         (br! b mo.mir-op-ud2 0 0)
         (return true))
-      ;; See `compiler-backend-c-result-extend`: a returned result is unstored.
-      (when
-        (and c-ret? (or (ty-b? rt) (and tail? (!= (ty-w rt) 0))))
-        (extend! b r-rax r-rax rt))
+      (when (and c-ret? (ty-b? rt)) (mov! b mo.mir-op-mov-zx 1 r-rax r-rax 0 0))
       (if tail?
         (begin
           (when
