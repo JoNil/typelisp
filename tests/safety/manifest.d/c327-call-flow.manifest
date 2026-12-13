@@ -1,0 +1,9 @@
+# Safety corpus cases: call flow (#11653, #11693), which follows what a callee moves
+# out of an arena value passed to it until that arena ends.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+call_flow_take_reject|check-fail|tests/safety/call_flow_take_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_element_reject|check-fail|tests/safety/call_flow_element_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_ok|run-exit|tests/safety/call_flow_ok.tl|0|-
+call_flow_with_cleanup_ok|run-exit|tests/safety/call_flow_with_cleanup_ok.tl|0|-
+arena_store_flow_generated_ok|run-exit|tests/safety/arena_store_flow_generated_ok.tl|0|-

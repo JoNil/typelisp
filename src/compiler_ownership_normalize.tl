@@ -6,6 +6,7 @@
 (import compiler_intern as ci)
 (import compiler_typed_occurrence as typed)
 (import compiler_ownership_core as own)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as normalize_transfer_map)
@@ -333,9 +334,9 @@
 
 ;; Arena lender inputs (#9256 G1), from typing's original, unerased records:
 ;; per typed record a flag (1 arena-tagged, 2 an arena `Region` head, 4 an
-;; arena owner) and its head's region (-1), and per `covariant` entry whether
-;; that nominal lifetime is bivariant. The lender lane omits bivariant
-;; positions; ordinary shapes keep them.
+;; arena owner, 8 it can hold an allocation or handle) and its head's region
+;; (-1), and per `covariant` entry whether that nominal lifetime is bivariant.
+;; The lender lane omits bivariant positions; ordinary shapes keep them.
 (defstruct OwnershipNormalizeArena
   (records (__tl_dyn-array i64))
   (heads (__tl_dyn-array i64))
@@ -344,7 +345,11 @@
   ;; covariant: a value never enters an owner through a call that only shares
   ;; or moves it, and under `&mut`, where the owner can be replaced whole, the
   ;; context is invariant already (#9256).
-  (owner-brand (__tl_dyn-array bool)))
+  (owner-brand (__tl_dyn-array bool))
+  ;; Four masks per typed call record, of the operands (bit i) whose content
+  ;; its result may hold, that it may keep past the body, that it may store
+  ;; through another operand, and of those operands. Empty: no call does.
+  (moves (__tl_dyn-array i64)))
 
 ;; Clear for a body without a committed lender site
 ;; (`TypedStore.lender-sites` = 0): it does no lender work at all.
@@ -14569,7 +14574,12 @@
   (records-limit i64)
   ;; A DAG shape's few positions, relating it with a flat one.
   (scratch-names NormalizeI64s)
-  (scratch-invs NormalizeBools))
+  (scratch-invs NormalizeBools)
+  ;; The lane's arena owners, a mask of `words` words: all that the edges from
+  ;; index `moved` on and the nodes from `bare` on carry. Empty: no limit.
+  (owners (__tl_dyn-array i64))
+  (moved i64)
+  (bare i64))
 
 ;; Borrowed region-edge context threading edges, nodes, and shapes.
 (defstruct NormalizeRelate
@@ -14585,7 +14595,8 @@
     (rep 2 (normalize-i64s))
     (seq limit (< records-limit 0) (normalize-bools))
     (rep 2 0)
-    (seq records-limit (normalize-i64s) (normalize-bools))))
+    (seq records-limit (normalize-i64s) (normalize-bools))
+    (seq (normalize-no-i64s) 0 0)))
 
 ;; Spend `records` cells and `work` steps of the graph's budget, before the
 ;; allocation or traversal they pay for; false (and the graph exhausted) when
@@ -16158,9 +16169,14 @@
         (or outlives? (not (array-ref edges.outlives.items index)))
         (let
           [from : i64 (array-ref edges.from.items index)]
+          [to : i64 (array-ref edges.to.items index)]
           (set!
             (array-ref targets (array-ref fill from))
-            (array-ref edges.to.items index))
+            (if (and
+              (> (array-length edges.owners) 0)
+              (or (>= index edges.moved) (>= to edges.bare)))
+              (- -1 to)
+              to))
           (set! (array-ref fill from) (+ (array-ref fill from) 1))))
       (set! index (+ index 1)))
     (while (> pending 0)
@@ -16177,7 +16193,11 @@
         (set! edge (array-ref starts node))
         (while (< edge (array-ref starts (+ node 1)))
           (let
-            [target : i64 (array-ref targets edge)]
+            [owners? : bool (< (array-ref targets edge) 0)]
+            [target : i64
+              (if owners?
+                (- -1 (array-ref targets edge))
+                (array-ref targets edge))]
             [from : i64 (* node words)]
             [to : i64 (* target words)]
             [word : i64 0]
@@ -16186,7 +16206,13 @@
             (while (< word words)
               (let
                 [old : i64 (array-ref bits (+ to word))]
-                [new : i64 (bit-or old (array-ref bits (+ from word)))]
+                [add : i64 (array-ref bits (+ from word))]
+                [new : i64
+                  (bit-or
+                    old
+                    (if owners?
+                      (bit-and add (array-ref edges.owners word))
+                      add))]
                 (when
                   (!= new old)
                   (set! (array-ref bits (+ to word)) new)
@@ -16443,9 +16469,16 @@
         (while (< at (array-length targets))
           (let
             [slot : i64 (+ (* (array-ref targets at) words) (shr loan 6))]
+            [bit : i64 (shl 1 (bit-and loan 63))]
             (set!
               (array-ref bits slot)
-              (bit-or (array-ref bits slot) (shl 1 (bit-and loan 63)))))
+              (bit-or
+                (array-ref bits slot)
+                (if (and
+                  (> (array-length edges.owners) 0)
+                  (>= (array-ref targets at) edges.bare))
+                  (bit-and bit (array-ref edges.owners (shr loan 6)))
+                  bit))))
           (set! at (+ at 1))))
       (set! index (+ index 1)))
     (match (normalize-close-regions!
@@ -18395,11 +18428,13 @@
   [place : i64]) : bool
   (let
     [root : i64 (normalize-region-root state place)]
-    (or
-      (> (normalize-lender-flag state input root) 0)
-      (>
-        (normalize-lender-flag state input (array-ref state.place-deref root))
-        0))))
+    (>
+      (bit-and
+        (bit-or
+          (normalize-lender-flag state input root)
+          (normalize-lender-flag state input (array-ref state.place-deref root)))
+        7)
+      0)))
 
 ;; A transport of a place the ordinary notes drop (reference kind 0) that the
 ;; lane keeps: a non-primitive value or an arena-provenance place.
@@ -18661,7 +18696,8 @@
   [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
   [seeds : (&mut seeds (__tl_dyn-array i64))]
   [loans : (&mut loans (__tl_dyn-array i64))]
-  [allocations : (&mut allocations NormalizeI64s)]) : NormalizeUnit
+  [allocations : (&mut allocations NormalizeI64s)]
+  [moves : (&mut moves NormalizeI64s)]) : NormalizeUnit
   (let
     [count : i64 w.state.node-count]
     ;; Per node: its retained parent and its scope's lender (-1 each).
@@ -18796,6 +18832,7 @@
               result
               false)
             (set! child (+ child 1))))
+        (normalize-lender-call! w input index result moves)
         (when
           (and (> (bit-and kind 2) 0) (> children 1))
           (normalize-lender-store!
@@ -18864,6 +18901,104 @@
     lenders
     (OwnershipArenaLender (typed.typed-handle-copy site) anchor kind region))
   (- (array-length lenders) 1))
+
+;; The pairs of places (from, to) between which call node `index` may move
+;; content (`OwnershipNormalizeArena.moves`); -1 outlives the body.
+(define (normalize-lender-call!
+  [w : (&mut w (NormalizeWalk s st l i))]
+  [input : (& input OwnershipNormalizeArena)]
+  [index : i64]
+  [result : i64]
+  [moves : (&mut moves NormalizeI64s)]) : unit
+  (match (& (array-ref w.state.nodes index).operation)
+    [(NormalizeOperation.Call _ count _ indirect? _ record)
+      (let
+        [record : i64 (* 4 record)]
+        [count : i64 count]
+        [first : i64
+          (if indirect?
+            1
+            0)]
+        (when
+          (or (< record 0) (>= record (array-length input.moves)))
+          (return unit))
+        (for [at (iterator.range first count)]
+          (let
+            [operand : i64
+              (normalize-lender-place (& w.state) (& w.store) index at)]
+            [bit : i64 (shl 1 (bit-and (- at first) 63))]
+            (when
+              (>= operand 0)
+              (when
+                (and
+                  (>= result 0)
+                  (!= (bit-and bit (array-ref input.moves record)) 0))
+                (normalize-i64s-push! moves operand)
+                (normalize-i64s-push! moves result))
+              (when
+                (!= (bit-and bit (array-ref input.moves (+ record 1))) 0)
+                (normalize-i64s-push! moves operand)
+                (normalize-i64s-push! moves -1))
+              (when
+                (!= (bit-and bit (array-ref input.moves (+ record 2))) 0)
+                (for [other (iterator.range first count)]
+                  (unless
+                    (=
+                      (bit-and
+                        (shl 1 (bit-and (- other first) 63))
+                        (array-ref input.moves (+ record 3)))
+                      0)
+                    (normalize-lender-moved!
+                      (& w.state)
+                      operand
+                      (normalize-lender-place
+                        (& w.state)
+                        (& w.store)
+                        index
+                        other)
+                      moves)))))))
+        (when
+          (and indirect? (>= result 0))
+          (normalize-i64s-push!
+            moves
+            (normalize-lender-place (& w.state) (& w.store) index 0))
+          (normalize-i64s-push! moves result)))]
+    [_ unit]))
+
+;; The content of `stored` may go into each place the loans of `receiver`
+;; borrow or, when some such storage is not a local's, outlive the body.
+(define (normalize-lender-moved!
+  [state : (& state NormalizeState)]
+  [stored : i64]
+  [receiver : i64]
+  [moves : (&mut moves NormalizeI64s)]) : unit
+  (let
+    [root : i64
+      (if (>= receiver 0)
+        (normalize-place-root state receiver)
+        -1)]
+    [found? : bool false]
+    (for [at (iterator.range 0 (array-length state.origin-places))]
+      (when
+        (= (array-ref state.origin-places at) root)
+        (let
+          [place : i64
+            (array-ref state.body.loans (array-ref state.origin-loans at)).place.index]
+          [base : i64 (normalize-place-root state place)]
+          (when
+            (and
+              (not
+                (normalize-i64-member?
+                  (& state.global-locals)
+                  (array-ref state.body.places place).local.index))
+              (= (normalize-region-root state place) base))
+            (set! found? true)
+            (normalize-i64s-push! moves stored)
+            (normalize-i64s-push! moves base)))))
+    (unless
+      found?
+      (normalize-i64s-push! moves stored)
+      (normalize-i64s-push! moves -1))))
 
 ;; A stored value goes into the place each loan of its store's receiver
 ;; borrows (through an implicit reborrow, the binder's referent).
@@ -18984,13 +19119,15 @@
             (normalize-clone-i64-array (& (array-ref inputs 0).records))
             (normalize-clone-i64-array (& (array-ref inputs 0).heads))
             (normalize-no-bools)
-            (normalize-no-bools))]
+            (normalize-no-bools)
+            (normalize-clone-i64-array (& (array-ref inputs 0).moves)))]
         [_ (return (Err (normalize-err-resource)))])]
     [lenders : (__tl_dyn-array OwnershipArenaLender)
       (__tl_make-array OwnershipArenaLender 0)]
     [seeds : (__tl_dyn-array i64) (normalize-no-i64s)]
     [seeded : (__tl_dyn-array i64) (normalize-no-i64s)]
     [allocations : NormalizeI64s (normalize-i64s)]
+    [moves : NormalizeI64s (normalize-i64s)]
     [_sites : unit
       (try
         (normalize-lender-sites!
@@ -18999,9 +19136,13 @@
           (&mut lenders)
           (&mut seeds)
           (&mut seeded)
-          (&mut allocations)))]
+          (&mut allocations)
+          (&mut moves)))]
     [loans : i64 (array-length lenders)]
     [words : i64 (shr (+ loans 63) 6)]
+    [owners : (__tl_dyn-array i64) (normalize-lender-owners (& lenders) words)]
+    ;; A body without an arena owner has nothing for a call to move.
+    [_unowned : unit (when (= (array-length owners) 0) (set! moves.len 0))]
     [_notes : unit (normalize-lender-cfg-notes! w.state (& input))]
     [uses : i64 w.state.use-count]
     [alt-start : (__tl_dyn-array i64) (__tl_make-array i64 uses)]
@@ -19060,6 +19201,8 @@
           (& seeds)
           (& seeded)
           (& allocations)
+          (& moves)
+          (& owners)
           uses
           words
           (&mut rows)
@@ -19130,6 +19273,8 @@
             (& seeds)
             (& seeded)
             (& allocations)
+            (& moves)
+            (& owners)
             uses
             words
             (&mut rows)
@@ -19181,6 +19326,24 @@
           demand
           passed
           passed-lender)))))
+
+;; The mask of the arena owners (kind 0) of `lenders`, empty when none.
+(define (normalize-lender-owners
+  [lenders : (& lenders (__tl_dyn-array OwnershipArenaLender))]
+  [words : i64]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 words)]
+    [any? : bool false]
+    (for [id (iterator.range 0 (array-length lenders))]
+      (when
+        (= (array-ref lenders id).kind 0)
+        (set! any? true)
+        (set!
+          (array-ref out (shr id 6))
+          (bit-or (array-ref out (shr id 6)) (shl 1 (bit-and id 63))))))
+    (if any?
+      out
+      (normalize-no-i64s))))
 
 ;; Whether place `place` may hold a lender (`normalize-lender-rows!`).
 (define (normalize-lender-row?
@@ -19818,6 +19981,8 @@
   [seeds : (& seeds (__tl_dyn-array i64))]
   [seeded : (& seeded (__tl_dyn-array i64))]
   [allocations : (& allocations NormalizeI64s)]
+  [moves : (& moves NormalizeI64s)]
+  [owners : (& owners (__tl_dyn-array i64))]
   [uses : i64]
   [words : i64]
   [rows : (&mut rows (__tl_dyn-array i64))]
@@ -19828,20 +19993,13 @@
     [index : i64 0]
     [nodes : NormalizeNodes (normalize-build-nodes (& w.state) shapes true)]
     ;; C4: a bare arena owner (no lifetime position) has a nameless node.
-    [_c4 : unit
-      (while (< index w.state.place-count)
-        (when
-          (and
-            (<
-              (own.ownership-parent (& (array-ref w.state.body.places index)))
-              0)
-            (< (array-ref w.state.region-roots index) 0)
-            (= (array-ref nodes.place-count index) 0)
-            (> (bit-and (normalize-lender-flag (& w.state) input index) 4) 0))
-          (set! (array-ref nodes.place-first index) nodes.keys.len)
-          (set! (array-ref nodes.place-count index) 1)
-          (normalize-node-add! (&mut nodes) index -1))
-        (set! index (+ index 1)))]
+    [_c4 : unit (normalize-nameless-nodes! (& w.state) input (&mut nodes) 4)]
+    [bare : i64 nodes.keys.len]
+    ;; So has a value that can hold what a call moves.
+    [_moved : unit
+      (when
+        (> moves.len 0)
+        (normalize-nameless-nodes! (& w.state) input (&mut nodes) 8))]
     [edges : NormalizeRegionEdges
       (normalize-region-edges
         (& w.state)
@@ -19850,7 +20008,15 @@
         (- w.state.limits.work w.state.work)
         (- w.state.limits.records w.state.records))]
     [_extra : unit
-      (normalize-lender-edges! (& w.state) input shapes (& nodes) (&mut edges))]
+      (begin
+        (set! edges.owners (normalize-clone-i64-array owners))
+        (set! edges.bare bare)
+        (normalize-lender-edges!
+          (& w.state)
+          input
+          shapes
+          (& nodes)
+          (&mut edges)))]
     ;; Selecting an arena lends its storage to the allocation. The
     ;; allocation never lends its contents back to the selecting handle.
     [_allocated : unit
@@ -19882,7 +20048,41 @@
                     true)
                   (set! to (+ to 1))))
               (set! from (+ from 1))))
-          (set! index (+ index 2))))]
+          (set! index (+ index 2)))
+        (set! edges.moved edges.from.len)
+        (when
+          (> moves.len 0)
+          (for [at (iterator.range 0 (shr moves.len 1))]
+            (normalize-moved-edges!
+              (& w.state)
+              shapes
+              (& nodes)
+              (array-ref moves.items (* at 2))
+              (array-ref moves.items (+ (* at 2) 1))
+              (&mut edges)))
+          ;; Moves within the body forward what a nameless node holds.
+          (for [at (iterator.range 0 w.state.flow-count)]
+            (let
+              [from : i64 (array-ref w.state.flow-from at)]
+              [to : i64 (array-ref w.state.flow-to-place at)]
+              (when
+                (and
+                  (>= from 0)
+                  (not (array-ref w.state.flow-contents at))
+                  (or
+                    (normalize-nameless?
+                      (& nodes)
+                      (normalize-region-root (& w.state) from))
+                    (normalize-nameless?
+                      (& nodes)
+                      (normalize-region-root (& w.state) to))))
+                (normalize-moved-edges!
+                  (& w.state)
+                  shapes
+                  (& nodes)
+                  from
+                  to
+                  (&mut edges)))))))]
     [_bound : unit
       (unless
         (and
@@ -19960,6 +20160,64 @@
           (Ok unit))]
       [(Err failure) (NormalizeUnit.Err failure)])))
 
+;; A nameless node for each root of input flag `flag` without a node.
+(define (normalize-nameless-nodes!
+  [state : (& state NormalizeState)]
+  [input : (& input OwnershipNormalizeArena)]
+  [nodes : (&mut nodes NormalizeNodes)]
+  [flag : i64]) : unit
+  (for [index (iterator.range 0 state.place-count)]
+    (when
+      (and
+        (< (own.ownership-parent (& (array-ref state.body.places index))) 0)
+        (< (array-ref state.region-roots index) 0)
+        (= (array-ref nodes.place-count index) 0)
+        (> (bit-and (normalize-lender-flag state input index) flag) 0))
+      (set! (array-ref nodes.place-first index) nodes.keys.len)
+      (set! (array-ref nodes.place-count index) 1)
+      (normalize-node-add! nodes index -1))))
+
+;; Whether root `root` has only a nameless node.
+(define (normalize-nameless? [nodes : (& nodes NormalizeNodes)] [root : i64]) : bool
+  (and
+    (= (array-ref nodes.place-count root) 1)
+    (= (array-ref nodes.names.items (array-ref nodes.place-first root)) -1)))
+
+;; Whatever place `from` holds may be held by place `to` (-1: past the body).
+(define (normalize-moved-edges!
+  [state : (& state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [nodes : (& nodes NormalizeNodes)]
+  [from : i64]
+  [to : i64]
+  [edges : (&mut edges NormalizeRegionEdges)]) : unit
+  (let
+    [sources : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [targets : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [from : i64 (normalize-region-root state from)]
+    (normalize-key-nodes-into!
+      nodes
+      shapes
+      from
+      (array-ref shapes.place-shapes from)
+      (&mut sources))
+    (if (< to 0)
+      (normalize-push-i64! (&mut targets) nodes.program)
+      (let
+        [to : i64 (normalize-region-root state to)]
+        (normalize-key-nodes-into!
+          nodes
+          shapes
+          to
+          (array-ref shapes.place-shapes to)
+          (&mut targets))))
+    (for [source (iterator.range 0 (array-length sources))]
+      (for [target (iterator.range 0 (array-length targets))]
+        (normalize-region-edge!
+          edges
+          (array-ref sources source)
+          (array-ref targets target))))))
+
 ;; Lender-only edges: R4, a borrow of an arena root's interior (a scalar
 ;; read through an allocation) keeps the root's lenders while the reference
 ;; lives; C4, a copy between bare owners relates their nameless nodes both
@@ -19987,7 +20245,9 @@
           (cond
             [(and
                 (array-ref state.flow-contents index)
-                (normalize-lender-arena? state input from)
+                (or
+                  (normalize-lender-arena? state input from)
+                  (normalize-nameless? nodes from))
                 (>= shape 0)
                 (> (array-ref shapes.lens.items shape) 0))
               (let
@@ -20010,16 +20270,11 @@
                     outer
                     true)
                   (set! at (+ at 1))))]
+            [(array-ref state.flow-contents index) unit]
             [(and
-              (not (array-ref state.flow-contents index))
-              (= (array-ref nodes.place-count from) 1)
-              (= (array-ref nodes.place-count to) 1)
-              (=
-                (array-ref nodes.names.items (array-ref nodes.place-first from))
-                -1)
-              (=
-                (array-ref nodes.names.items (array-ref nodes.place-first to))
-                -1))
+              (normalize-nameless? nodes from)
+              (normalize-nameless? nodes to)
+              (> (bit-and (normalize-lender-flag state input to) 4) 0))
               (normalize-region-edge-kind!
                 edges
                 (array-ref nodes.place-first from)
@@ -20361,7 +20616,8 @@
           (normalize-no-i64s)
           (normalize-no-i64s)
           (__tl_make-array bool (array-length w.state.variances.covariant))
-          (normalize-no-bools)))
+          (normalize-no-bools)
+          (normalize-no-i64s)))
       return-type
       false)
       [(Ok (OwnershipNormalizedLenders.Gated arenas))
