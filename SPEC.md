@@ -7749,9 +7749,21 @@ which are static data, of a scalar whose type a declaration, literal or
 operator gives, of a struct, variant or tuple written in place from such values
 alone, or of a value whose type carries a region, which lives in that region,
 is no allocation of the caller's arena; nor is an `if`, `match` or `begin` that
-yields only such values. Any other stored value counts as one, also a `String`
-parameter, a local holding a literal or an empty container, whether a function
-or a lambda stores it into a field or through a box. Inside an `in-arena` whose
+yields only such values. Any other stored value counts as one, whether a
+function or a lambda stores it into a field or through a box. A call rejected
+on that count is accepted all the same when each value that may be stored that
+way (#11706) holds no allocation, or is stored through an argument and holds
+only what the calling function itself allocated outside any arena scope, as
+everything in that function's locals does. Values are followed through assigned
+locals, parameters, moves out of a borrowed argument, results, and calls of
+declared functions and local lambdas; a function that calls its own function
+parameter stores what the function passed to it stores. These always count as
+an allocation of the arena: one made inside any arena scope, content the
+calling function was itself handed, a global's content, a capture, a binding of
+a pattern or a loop, whatever comes from a dependency, foreign code or any
+other function value, and, for a call that passes on the calling function's own
+function parameter, its result, that function's locals, and, inside an arena
+scope, all it may store. Inside an `in-arena` whose
 arena has no region (a bare handle that is neither a tracked owner nor
 branded), a fresh allocation lands in that arena, not the caller's; a value
 brought in from outside it still counts. A call through a function value,

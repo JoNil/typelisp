@@ -6,9 +6,6 @@
 (define leaked : String
   "")
 
-(define (ok-check [n : i64]) : bool
-  (> n 0))
-
 (define (call-check [cb : (-> i64 bool)] [n : i64]) : bool
   (cb n))
 
@@ -19,9 +16,9 @@
 
 (define (main) : i64
   (let
-    [_keep : (-> i64 bool) (make-leaker)]
+    [kept : (-> i64 bool) (make-leaker)]
     (with-arena
       scratch
-      (if (call-check ok-check 1)
+      (if (call-check kept 1)
         42
         0))))

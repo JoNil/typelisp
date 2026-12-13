@@ -785,7 +785,8 @@
         payload.dst
         (tli-ir-enc-value! tables interns st whole-externs (& payload.callee))
         (tli-ir-enc-call-args! tables interns st whole-externs (& payload.args))
-        (tli-compact-type-from-ast pools interns (& payload.ty)))]
+        (tli-compact-type-from-ast pools interns (& payload.ty))
+        (tli-compact-type-from-ast pools interns (& payload.signature)))]
     [(ir.CompilerIrInstr.CallIndirectC payload)
       (set! st.has-call? true)
       (tli.TliCompactInstr.CallIndirectC
@@ -1760,8 +1761,13 @@
     [(UnOp d o v t) (UnOp d (tli-clone-compact-unop o) (tli-cv v) (tli-ct t))]
     [(Call d s a t)
       (Call d (string.copy s) (tli-clone-compact-call-args a) (tli-ct t))]
-    [(CallIndirect d c a t)
-      (CallIndirect d (tli-cv c) (tli-clone-compact-call-args a) (tli-ct t))]
+    [(CallIndirect d c a t s)
+      (CallIndirect
+        d
+        (tli-cv c)
+        (tli-clone-compact-call-args a)
+        (tli-ct t)
+        (tli-ct s))]
     [(CallIndirectC d c a t)
       (CallIndirectC d (tli-cv c) (tli-clone-compact-call-args a) (tli-ct t))]
     [(TailCall s a t)
@@ -2122,12 +2128,13 @@
         (tli-compact-dec-symbol s)
         (tli-compact-dec-call-args a)
         (tli-compact-type-to-ast pools t))]
-    [(tli.TliCompactInstr.CallIndirect d c a t)
+    [(tli.TliCompactInstr.CallIndirect d c a t s)
       (ir.ir-instr-call-indirect
         d
         (tli-compact-dec-value c)
         (tli-compact-dec-call-args a)
-        (tli-compact-type-to-ast pools t))]
+        (tli-compact-type-to-ast pools t)
+        (tli-compact-type-to-ast pools s))]
     [(tli.TliCompactInstr.CallIndirectC d c a t)
       (ir.ir-instr-call-indirect-c
         d
@@ -2435,7 +2442,7 @@
           [(or (tli.TliCompactInstr.Call _ _ args _)
                (tli.TliCompactInstr.TailCall _ args _))
             (tli-compact-scan-wire-call-args! args gl-syms)]
-          [(or (tli.TliCompactInstr.CallIndirect _ c args _)
+          [(or (tli.TliCompactInstr.CallIndirect _ c args _ _)
                (tli.TliCompactInstr.CallIndirectC _ c args _))
             (tli-compact-scan-wire-value! c gl-syms)
             (tli-compact-scan-wire-call-args! args gl-syms)]

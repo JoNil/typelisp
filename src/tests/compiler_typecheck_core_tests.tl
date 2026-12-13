@@ -14070,42 +14070,13 @@
             (ast.ast-expr-child-ids (ast.ast-expr-clone-node (& expr)))]
           [body : i64 (ast.ast-expr-list-get (& children) (- children.len 1) 0)]
           [collector : tc_core.TcGlobalEffectCollector
-            (tc_core.TcGlobalEffectCollector
+            (tc_core.tc-global-effect-collector
               (global_effects.new 0)
               (tc_i64_i64_map.with-capacity 0)
-              (tc_i64_i64_map.with-capacity 0)
               (__tl_make-array i64 1)
-              (effect_words.new)
-              true
-              false
-              (ast.ast-let-binding-list-new)
-              -1
-              0
-              0
-              0
-              false
               (tc_i64_i64_map.with-capacity 0)
-              -1
-              false
-              false
-              false
-              false
-              (effect_words.new)
-              (effect_words.new)
-              0
-              (__tl_make-array i64 256)
-              (effect_words.new)
-              (tc_i64_i64_map.with-capacity 0)
-              (tc_i64_i64_map.with-capacity 0)
-              -1
-              -1
-              false
-              (effect_words.new)
-              0
-              -1
-              (tc_i64_i64_map.with-capacity 0)
-              0
-              -1)]
+              false)]
+          (set! collector.prefix-only true)
           (tc_core.tc-global-effect-bind-push!
             (&mut collector)
             (ci.intern "outer")

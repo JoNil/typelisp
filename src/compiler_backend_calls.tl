@@ -2024,71 +2024,18 @@
         program-index)]
     [_ 0]))
 
-(define (compiler-backend-top-level-structural-source-type?
+;; The argument types of a closure call. The emitter, the outgoing-area planner
+;; and the closure entry adapter all classify the same physical signature.
+(define (compiler-backend-closure-call-param-types
   [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]) : bool
-  (match ty
-    [(Region _ inner)
-      (compiler-backend-top-level-structural-source-type?
-        type-segment-bases
-        (compiler_ast_types.ast-type-segment-bases-get type-segment-bases inner))]
-    [(or (Tuple _) (Array _ _)) true]
-    [_ false]))
+  [signature : (& compiler_ast_types.AstType)]) : compiler_ast_types.AstTypeList
+  (match (be_facts.compiler-backend-program-index-extern-signature
+    type-segment-bases
+    (deref signature))
+    [(Some param-types _) param-types]
+    [(No) (compiler_ast_types.ast-type-list-new)]))
 
-(define (compiler-backend-type-list-has-top-level-structural-source-at?
-  [type-segment-bases : i64]
-  [types : (& types compiler_ast_types.AstTypeList)]) : bool
-  (for [index (iterator.range 0 (compiler_ast_types.ast-type-list-len types))]
-    (when
-      (compiler-backend-top-level-structural-source-type?
-        type-segment-bases
-        (compiler_ast_types.ast-type-segment-bases-get
-          type-segment-bases
-          (compiler_ast_types.ast-type-list-get
-            types
-            index
-            (compiler_ast_types.ast-type-id-fallback))))
-      (return true))
-    unit)
-  false)
-
-;; The argument types a closure call is laid out by. The emitter and the
-;; outgoing-area planner both read them here, so they size the same arguments.
-(define (compiler-backend-effective-normal-indirect-param-types
-  [type-segment-bases : i64]
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [func : (& compiler_ir_types.CompilerIrValue)]
-  [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
-  (let
-    [declared : compiler_ast_types.AstTypeList
-      (compiler-backend-indirect-call-param-types
-        type-segment-bases
-        types
-        func
-        program-index)]
-    (match func
-      ;; A known function's program-index signature is already the physical
-      ;; ABI list (including hidden structural results), so never substitute
-      ;; actual source-var types for it.
-      [(Function _) declared]
-      [_
-        (if (or
-          (!=
-            (compiler_ir_types.compiler-ir-call-args-count args)
-            (be_facts.compiler-backend-type-list-count declared))
-          (compiler-backend-type-list-has-top-level-structural-source-at?
-            type-segment-bases
-            (& declared)))
-          (compiler-backend-call-actual-param-types
-            type-segment-bases
-            types
-            (& (be_state.CompilerBackendGlobalTypeTable.Empty))
-            args)
-          declared)])))
-
-;; Stack words a closure call stores for its arguments. Argument register zero
-;; holds the closure environment.
+;; Register 0 carries the closure environment.
 (define (compiler-backend-closure-call-stack-arg-count
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -2112,9 +2059,8 @@
 (define (compiler-backend-closure-call-stack-arg-space
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [func : (& compiler_ir_types.CompilerIrValue)]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
-  [types : compiler_regalloc.CompilerRegVarTypes]
+  [signature : (& compiler_ast_types.AstType)]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (be_operand.compiler-backend-round-up-16
     (*
@@ -2124,12 +2070,9 @@
         target
         args
         (&
-          (compiler-backend-effective-normal-indirect-param-types
+          (compiler-backend-closure-call-param-types
             type-segment-bases
-            types
-            func
-            args
-            program-index))
+            signature))
         program-index))))
 
 (define (compiler-backend-instr-needs-outgoing-space?
@@ -2229,17 +2172,15 @@
       (compiler-backend-closure-call-stack-arg-space
         type-segment-bases
         target
-        payload.callee
         payload.args
-        types
+        payload.signature
         program-index)]
-    [(compiler_ir_types.CompilerIrInstr.TailCallIndirect func args _)
+    [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ args signature)
       (compiler-backend-closure-call-stack-arg-space
         type-segment-bases
         target
-        func
         args
-        types
+        signature
         program-index)]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC (box payload))
       (compiler-backend-c-abi-indirect-stack-arg-space
