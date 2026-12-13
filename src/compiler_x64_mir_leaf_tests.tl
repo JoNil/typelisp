@@ -1731,8 +1731,8 @@
                         "framed/calling/phi/alloc/tailcall functions must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        0
-                        "-O2 keeps framed/calling functions on the legacy path"))
+                        4
+                        "-O2 routes exactly the cold straight-line functions through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1816,8 +1816,8 @@
                     (test.assert-true
                       (if (= opt-lvl 1)
                         (>= win-cnt 6)
-                        (= win-cnt 0))
-                      "Win64 framed/calling fns route through MIR at -O1 only")
+                        (= win-cnt 4))
+                      "Win64 -O2 routes exactly the cold straight-line functions through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -4210,7 +4210,11 @@
 ;; Small COFF programs admit plain guards in function sections. Located
 ;; ones use MIR above the section limit. Pass the count directly to the
 ;; production policy so both cases need only one fixture function.
-(define (win64-abort-unit [check : (& str)] [caller? : bool] [located? : bool]) : mir_obj.MirObjectUnit
+(define (win64-abort-unit
+  [check : (& str)]
+  [caller? : bool]
+  [located? : bool]
+  [lvl : i64]) : mir_obj.MirObjectUnit
   (let
     [target (be_state.CompilerBackendTarget.Windows)]
     [prog
@@ -4219,7 +4223,7 @@
           "extern @tl_oob_abort symbol \"six\" : (-> u64 u64 u64 u64 u64 u64 u64) abi c
 extern @tl_div_abort symbol \"wrong_div\" : (-> u64) abi c
 extern @tl_shift_abort symbol \"wrong_shift\" : (-> u64) abi c
-function @probe(x=%0:u64, n=%1:u64) -> u64 vars 4 {
+function @probe(x=%0:u64, n=%1:u64) -> u64 vars 4 cold {
 entry:
   "
           (if caller?
@@ -4236,7 +4240,7 @@ entry:
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
     [scratch (arena.make)]
     [sink (mir_obj.mir-data-sink-attach! st target)]
-    (be_state.compiler-backend-state-set-opt-level! st 1)
+    (be_state.compiler-backend-state-set-opt-level! st lvl)
     (be_state.compiler-backend-state-set-emission-target-policy!
       st
       (be_state.compiler-backend-target-policy-new target))
@@ -4324,7 +4328,13 @@ entry:
             (& spans)
             (& idx))
             [(Some _) unit]
-            [(None) (io.panic "Win64 abort probe missed MIR")]))])
+            [(None)
+              (io.panic
+                (str_cat.str-cat
+                  "Win64 abort probe missed MIR at -O"
+                  (string.int->string lvl)
+                  ": "
+                  (string.copy check)))]))])
     (arena.destroy-safe! scratch)
     (mir_obj.mir-data-sink-finish
       sink
@@ -4513,7 +4523,8 @@ entry:
       (win64-abort-unit
         "bounds_check %0, %1 message \"ok\"\n  %3 = div %0, %1 : u64"
         false
-        false)]
+        false
+        1)]
     [calls : i64 0]
     (for [i (iterator.range 0 u.fn-instrs.len)]
       (when
@@ -4534,7 +4545,7 @@ entry:
         "%2 = bit_and %1, 63 : u64\n  %3 = shl %0, %2 : u64")]
     (for [check (& safe)]
       (let
-        [u (win64-abort-unit check false false)]
+        [u (win64-abort-unit check false false 1)]
         (test.assert-i64-eq
           (array-ref u.fn-units.slots 0).seh-push-count
           -1
@@ -4548,12 +4559,25 @@ entry:
         "%3 = shl %0, %1 : u64")]
     [handlers
       (array "tl_oob_abort" "tl_div_abort" "tl_div_abort" "tl_shift_abort")]
+    ;; The probe is cold and straight-line, so -O2 lowers it framed as well; a
+    ;; fallback to legacy text panics in `win64-abort-unit`.
     (for [i (iterator.range 0 (array-length cases))]
-      (for [mode (iterator.range 0 4)]
+      ;; The -O2 plan homes the shifted value in %rcx, which MIR declines.
+      (for [mode
+        (iterator.range
+          0
+          (if (= i 3)
+            4
+            8))]
         (let
-          [caller? (< mode 2)]
+          [caller? (< (% mode 4) 2)]
           [located? (= (% mode 2) 1)]
-          [u (win64-abort-unit (& (array-ref cases i)) caller? located?)]
+          [u
+            (win64-abort-unit
+              (& (array-ref cases i))
+              caller?
+              located?
+              (+ 1 (/ mode 4)))]
           [live (abort-call-depth (& u) caller?)]
           [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
           (test.assert-i64-eq
@@ -4587,9 +4611,10 @@ entry:
         "tailcall guard() : u64"
         "%2 = call guard() : unit\n  jump entry"
         "%2 = call guard() : u64\n  return %2")]
-    (for [f (iterator.range 0 (length forms))]
+    (for [k (iterator.range 0 (* 2 (length forms)))]
       (let
-        [u (win64-abort-unit (array-ref forms f) false false)]
+        [f (/ k 2)]
+        [u (win64-abort-unit (array-ref forms f) false false (+ 1 (% k 2)))]
         [depth : i64 0]
         [i : i64 0]
         (while (!=
@@ -5231,3 +5256,77 @@ entry:
           (test.assert-true
             (string.eq (& mir-out) "47|")
             "absolute address program exit code"))))))
+
+;; Source emitted as one closed executable object.
+(define (src-unit
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]) : mir_obj.MirObjectUnit
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy src)
+    target)
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans lvl)
+        [(Program opt-prog opt-spans)
+          (let
+            [st
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! st lvl)
+            (be_state.compiler-backend-state-set-closed-link! st true)
+            (let
+              [u
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  st
+                  (ast.ast-node-pool-reader-context-current)
+                  opt-prog
+                  target
+                  (be_state.CompilerBackendMode.Scalar)
+                  opt-spans
+                  true
+                  false
+                  (profile_state.compiler-profile-state-new))
+                  [(Ok u) u]
+                  [(Err d) (io.panic (deref d).message)])]
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner))
+              u))])]
+    [(Err d) (io.panic (deref d).message)]))
+
+(test
+  mir-cold-straight-line-functions-are-framed-at-o2
+  ;; A guarded caller, a guarded leaf and a caller with a stack argument must
+  ;; not fall back to legacy text; self-recursion stays there.
+  (let
+    [src
+      "(define (add [x : i64]) (:cold) : i64
+  (if (= x 0) 3 (+ x (add (- x 1)))))
+(define (idx_call [a : (& (Array i64 2))] [i : i64]) (:cold) : i64
+  (let [n (add i)] (+ (array-ref (deref a) i) n)))
+(define (idx_leaf [a : (& (Array i64 2))] [i : i64]) (:cold) : i64
+  (+ (array-ref (deref a) i) 1))
+(define (pick [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
+  (if (= n 0) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
+(define (stack_call [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
+(define (main) : i64
+  (let [a : (Array i64 2) (array 7 11)]
+    (+ (idx_call (& a) 1) (+ (idx_leaf (& a) 0) (stack_call 2)))))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        (for [name (array "idx_call" "idx_leaf" "stack_call")]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) (& name)) 0)
+            (str_cat.str-cat "must emit via -O2 MIR: " (string.copy (& name)))))
+        (for [name (array "_add" "_pick")]
+          (test.assert-i64-eq
+            (unit-fn-frame (& u) (& name))
+            -1
+            "a self-recursive function keeps legacy text"))))))
