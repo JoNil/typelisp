@@ -5470,7 +5470,8 @@
               [alias-logical-id : i64
                 (lower-name-cache-lookup-logical-id
                   cache
-                  (csym.compiler-symbol-module-key-id-by-id
+                  (lower-import-member-key-id
+                    false
                     (ci.intern-compat-state-leading-dot-id
                       intern-state
                       path-source-id)
@@ -6335,6 +6336,21 @@
     logical-id
     symbol-id))
 
+;; A dotted alias is local to the importer's name cache. Its spelling can
+;; also name a different module, whose owner/member pair must stay intact.
+;; Root keys are never prefixed, so no declaration (including an enum
+;; variant) can have a triple with the empty module as its first component.
+(define (lower-import-member-key-id
+  [unqualified? : bool]
+  [alias-id : i64]
+  [member-id : i64]) : i64
+  (if unqualified?
+    (csym.compiler-symbol-module-key-id-by-id alias-id member-id)
+    (csym.compiler-composite-triple-key-id
+      cbi.compiler-builtin-id-fix-empty
+      alias-id
+      member-id)))
+
 (define (lower-name-env-add-decl-import-alias-binding-base-id
   [lower-state : CompilerLowerState]
   [names : LowerNameEnv]
@@ -6384,7 +6400,7 @@
         [direct : bool
           (lower-alias-logical-symbol-direct? logical-id source-id path-aware)]
         [source-key-id : i64
-          (csym.compiler-symbol-module-key-id-by-id alias-id source-id)]
+          (lower-import-member-key-id unqualified? alias-id source-id)]
         [symbol-id : i64
           (lower-logical-symbol-id-select logical-name logical-id direct)]
         (lower-alias-symbol-memo-set! lower-state position symbol-id)
@@ -6408,9 +6424,7 @@
     lower-state
     names
     unqualified?
-    ;; As above: the callee ignores the rendered key (`[_ : String]`); only
-    ;; the composite key ID is consumed.
-    (csym.compiler-symbol-module-key-id-by-id alias-id base-id)
+    (lower-import-member-key-id unqualified? alias-id base-id)
     logical-id
     symbol-id))
 
@@ -6427,8 +6441,7 @@
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache base-cache)]
     [unqualified? : bool (= alias-id cbi.compiler-builtin-id-fix-empty)]
-    [source-id : i64
-      (csym.compiler-symbol-module-key-id-by-id alias-id base-id)]
+    [source-id : i64 (lower-import-member-key-id unqualified? alias-id base-id)]
     (when
       unqualified?
       (let
