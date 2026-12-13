@@ -1,0 +1,5 @@
+# Aggregates passed by value through closure calls (#11737).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+closure_aggregate_params_issue|all|0,1,2|tests/integration/closure_aggregate_params/issue.tl|0|793\n|-|stdlib/io.tl|-
+closure_aggregate_params_shapes|all|0,1,2|tests/integration/closure_aggregate_params/shapes.tl|0|793\n2638\n1564\n35785\n189742\n425\n34565\n43\n53\n2651\n2335\n2534\n5293\n|-|stdlib/io.tl apply.tl|-
+closure_aggregate_params_one_float|all|0,1,2|tests/integration/closure_aggregate_params/one_float.tl|0|30 41 31 29\n|-|stdlib/io.tl|-

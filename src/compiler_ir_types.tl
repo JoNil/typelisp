@@ -1201,11 +1201,16 @@
   (lanes i64)
   (ty ast.AstType))
 
+;; `signature` is the callee's physical function type, the one its closure entry
+;; is emitted from: hidden result pointer first, then one transport type per
+;; argument. It alone decides how the arguments travel. An operand's own type is
+;; not ABI information: a pass may replace an operand by any equal value.
 (defstruct CompilerIrInstrCallIndirectPayload
   (dst i64)
   (callee CompilerIrValue)
   (args CompilerIrCallArgs)
-  (ty ast.AstType))
+  (ty ast.AstType)
+  (signature ast.AstType))
 
 (defstruct CompilerIrInstrCallIndirectCPayload
   (dst i64)
@@ -1424,6 +1429,7 @@
   ;; former without recovering semantics from a label spelling.
   (TotalEnumBranch CompilerIrValue i64 i64)
   (Return CompilerIrMaybeValue)
+  ;; The type is the physical signature, as in CompilerIrInstrCallIndirectPayload.
   (TailCallIndirect CompilerIrValue CompilerIrCallArgs ast.AstType)
   (Switch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64)
   ;; `trap-label = compiler-ir-label-none` is the optimizer's pending
@@ -1457,8 +1463,16 @@
   [dst : i64]
   [callee : CompilerIrValue]
   [args : CompilerIrCallArgs]
-  [ty : ast.AstType]) : CompilerIrInstr
-  (CallIndirect (box (CompilerIrInstrCallIndirectPayload dst callee args ty))))
+  [ty : ast.AstType]
+  [signature : ast.AstType]) : CompilerIrInstr
+  (CallIndirect
+    (box (CompilerIrInstrCallIndirectPayload dst callee args ty signature))))
+
+;; The result type of an indirect call's physical signature.
+(define (compiler-ir-signature-result [signature : ast.AstType]) : ast.AstType
+  (match signature
+    [(Func _ result) (ast.ast-node-pool-reader-type-get result)]
+    [_ signature]))
 
 (define (ir-instr-call-indirect-c
   [dst : i64]
@@ -2580,12 +2594,13 @@
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallIndirect
-          (box (fields dst callee args ty)))
+          (box (fields dst callee args ty signature)))
         (ir-instr-call-indirect
           (compiler-ir-map-field dst ,@def-tail)
           (compiler-ir-map-use value ,address callee ,@use-tail)
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-field ty ,@type-tail))]
+          (compiler-ir-map-field ty ,@type-tail)
+          (compiler-ir-map-field signature ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.CallIndirectC
           (box (fields dst callee args ty)))
         (ir-instr-call-indirect-c
@@ -7984,7 +7999,8 @@
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (deref (& payload.ty)))]
+        (deref (& payload.ty))
+        (deref (& payload.signature)))]
     [(CallIndirectC payload)
       (ir-instr-call-indirect-c
         payload.dst
@@ -9321,7 +9337,7 @@
         (compiler-ir-call-args-render (& args))
         ") : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(CallIndirect (box (fields dst callee args ty)))
+    [(CallIndirect (box (fields dst callee args ty signature)))
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "call* "
@@ -9329,7 +9345,12 @@
         "("
         (compiler-ir-call-args-render (& args))
         ") : "
-        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
+        (compiler-ir-type-render structural-session type-segment-bases (& ty))
+        " abi "
+        (compiler-ir-type-render
+          structural-session
+          type-segment-bases
+          (& signature)))]
     [(CallIndirectC (box (fields dst callee args ty)))
       (str_cat.str-cat
         (compiler-ir-dst-render dst)

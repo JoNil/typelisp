@@ -870,7 +870,15 @@
           [args : ir.CompilerIrCallArgs (ir-text-call-args! cur)]
           [ty : ast.AstType (ir-text-typed! cur)]
           (if (string.eq op "call*")
-            (ir.ir-instr-call-indirect dst callee args ty)
+            (ir.ir-instr-call-indirect
+              dst
+              callee
+              args
+              ty
+              ;; A test that does not reach the emitter may leave this out.
+              (if (ir-text-accept! cur "abi")
+                (ir-text-type! cur)
+                (Unit)))
             (ir.ir-instr-call-indirect-c dst callee args ty)))]
       [(string.eq op "phi")
         (let
@@ -1465,7 +1473,7 @@
   %34 = xgetbv 0
   %35 = syscall(60, %1)
   %36 = call ir_text_helper(%1, @ir_text_g, &@ir_text_g, fn@ir_text_helper) : i64
-  %37 = call* %36() : unit
+  %37 = call* %36() : unit abi (->  unit)
   %38 = call_c* %36(true, false, unit, float-bits:4607182418800017408) : f64
   call_c_store ir_text_helper(%1) -> %3 [i64@0, f64@8]
   call_c_store* %36([sret arg 0] %3, %1) -> %3 [i64@0]
