@@ -120975,27 +120975,44 @@
         (reader.sp-node-pool-truncate! mark)
         (Err diag)])))
 
-(define (macro-parse-decls-from-exprs-at
+;; Append one form's declarations, keeping their parser-origin records reachable.
+(define (macro-decl-list-extend!
+  [out : (&mut out ast.AstDeclList)]
+  [items : (& items ast.AstDeclList)]) : unit
+  (let
+    [len : i64 (ast.ast-decl-list-len out)]
+    [needed : i64 (+ len (ast.ast-decl-list-len items))]
+    (when
+      (> needed (- (array-length out.slots) out.offset))
+      (let
+        [grown : ast.AstDeclList (ast.ast-decl-list-with-capacity (* needed 2))]
+        (macro-decl-list-append-from (&mut grown) out)
+        (parser.compiler-parse-decl-origin-register-list-aliases!
+          (& grown)
+          0
+          out)
+        (set! (deref out) grown)))
+    (macro-decl-list-append-from out items)
+    (parser.compiler-parse-decl-origin-register-list-aliases! out len items)))
+
+(define (macro-parse-decls-from-exprs
   [owner : (& owner MacroSexprOwner)]
   [dispatch : sym_i64_env.SymI64Env]
   [exprs : (& exprs ast.AstExprList)]
-  [index : i64]
   [origin : (& ast.AstExpr)]) : ResultMacroParsedDecls
-  (if (>= index exprs.len)
-    (Ok (ast.ast-decl-list-new))
-    (let
-      [head-id : i64 (ast.ast-expr-list-get exprs index 0)]
-      [head-decls
-        (try (macro-parse-decls-from-expr-id owner dispatch head-id origin))]
-      [rest-decls : ast.AstDeclList
-        (try
-          (macro-parse-decls-from-exprs-at
-            owner
-            dispatch
-            exprs
-            (+ index 1)
-            origin))]
-      (Ok (macro-decl-list-append head-decls rest-decls)))))
+  (let
+    [out : ast.AstDeclList (ast.ast-decl-list-with-capacity exprs.len)]
+    (for [index (iterator.range 0 exprs.len)]
+      (let
+        [decls : ast.AstDeclList
+          (try
+            (macro-parse-decls-from-expr-id
+              owner
+              dispatch
+              (ast.ast-expr-list-get exprs index 0)
+              origin))]
+        (macro-decl-list-extend! (&mut out) (& decls))))
+    (Ok out)))
 
 (define (macro-parse-decls-from-expr-id
   [owner : (& owner MacroSexprOwner)]
@@ -121007,7 +121024,7 @@
       (ast.ast-expr-segment-bases-get owner.expr-bases expr-id)]
     (match (ast.ast-expr-unspan-with-segment-bases owner.expr-bases (& expr))
       [(Begin exprs)
-        (macro-parse-decls-from-exprs-at owner dispatch (& exprs) 0 origin)]
+        (macro-parse-decls-from-exprs owner dispatch (& exprs) origin)]
       [(Call func-box args)
         (let
           [func : ast.AstExpr
@@ -121024,12 +121041,7 @@
                     name
                     "parse-call-head"))
                 (parser.compiler-parse-tag-expr-begin))
-                (macro-parse-decls-from-exprs-at
-                  owner
-                  dispatch
-                  (& args)
-                  0
-                  origin)
+                (macro-parse-decls-from-exprs owner dispatch (& args) origin)
                 (macro-parse-decls-from-one-expr-id
                   owner
                   dispatch
@@ -142207,7 +142219,8 @@
 
 ;; The output scope a settlement walk resolves free names in.
 (defstruct MacroDeclOutputScope
-  (keys effect_words.Vec)
+  (:lifetimes k)
+  (keys (& k effect_words.Vec))
   (imports effect_words.Vec)
   (scope i64)
   (call-key i64)
@@ -142217,17 +142230,13 @@
   [scopes : (& scopes effect_words.Vec)]
   [keys : (& keys effect_words.Vec)]
   [imports : effect_words.Vec]
-  [scope : i64]) : MacroDeclOutputScope
-  (let
-    [copy : effect_words.Vec (effect_words.new)]
-    (for [index (iterator.range 0 (effect_words.len keys))]
-      (effect_words.push-ref! (&mut copy) (effect_words.get keys index -1)))
-    (MacroDeclOutputScope
-      copy
-      imports
-      scope
-      (macro-decl-output-scope-word scopes scope 5)
-      (macro-decl-output-scope-word scopes scope 0))))
+  [scope : i64]) : (MacroDeclOutputScope keys)
+  (MacroDeclOutputScope
+    keys
+    imports
+    scope
+    (macro-decl-output-scope-word scopes scope 5)
+    (macro-decl-output-scope-word scopes scope 0)))
 
 ;; A declaration kind whose names the settlement walk covers.
 (define (macro-decl-output-settled-kind? [decl : (& ast.AstDecl)]) : bool
@@ -142243,7 +142252,7 @@
 ;; `changed` when it rewrites a name.
 (define (macro-decl-output-settle-name
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [id : i64]) : i64
   (if (macro-decl-output-free-name? ctx id)
@@ -142251,7 +142260,7 @@
       [settled : i64
         (macro-decl-output-settle-id
           ctx
-          (& s.keys)
+          s.keys
           s.scope
           s.call-key
           s.module-id
@@ -142263,7 +142272,7 @@
 
 (define (macro-decl-output-settle-type
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [ty : ast.AstType]) : ast.AstType
   (let
@@ -142305,7 +142314,7 @@
 ;; A pooled type with a rewritten name settles into a new row.
 (define (macro-decl-output-settle-type-id
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [id : i64]) : i64
   (let
@@ -142325,7 +142334,7 @@
 ;; A pattern's constructor and binder names; a field name names a struct field.
 (define (macro-decl-output-settle-pattern
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [pattern : ast.AstPattern]) : ast.AstPattern
   (match pattern
@@ -142368,7 +142377,7 @@
 
 (define (macro-decl-output-settle-patterns
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [changed : (&mut bool)]
   [items : ast.AstPatternList]) : ast.AstPatternList
   (let
@@ -142407,7 +142416,7 @@
 ;; embeds, then its children.
 (define (macro-decl-output-settle-expr!
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [id : i64]) : unit
   (let
     [expr : ast.AstExpr (tc-context-expr-get ctx id)]
@@ -142466,7 +142475,7 @@
 ;; field and payload types into the result.
 (define (macro-decl-output-settle-decl
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [decl : ast.AstDecl]) : ast.AstDecl
   (let
     [changed : bool false]
@@ -142534,7 +142543,7 @@
 
 (define (macro-decl-output-settle-fields
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [fields : ast.AstFieldDefList]) : ast.AstFieldDefList
   (let
     [changed : bool false]
@@ -142557,7 +142566,7 @@
 
 (define (macro-decl-output-settle-variants
   [ctx : TcContext]
-  [s : (& s MacroDeclOutputScope)]
+  [s : (& s (MacroDeclOutputScope k))]
   [variants : ast.AstVariantDefList]) : ast.AstVariantDefList
   (let
     [changed : bool false]
@@ -142605,7 +142614,7 @@
         (= (macro-decl-output-scope-word scopes scope 0) module-id)
         (not (macro-decl-output-key-pending? keys key-id)))
       (let
-        [output-scope : MacroDeclOutputScope
+        [output-scope : (MacroDeclOutputScope keys)
           (macro-decl-output-scope-new
             scopes
             keys
@@ -142650,7 +142659,7 @@
           [(DefMacro _ _ _ _ _) true]
           [_ false])
         (let
-          [output-scope : MacroDeclOutputScope
+          [output-scope : (MacroDeclOutputScope keys)
             (macro-decl-output-scope-new
               scopes
               keys
@@ -142713,8 +142722,8 @@
   [cfgs : sym_i64_env.SymI64Env]) : ResultMacroDeclsWithPaths
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
-    [output-scope : MacroDeclOutputScope
-      (MacroDeclOutputScope (effect_words.new) (effect_words.new) -1 -1 -1)]
+    [output-scope : (MacroDeclOutputScope keys)
+      (MacroDeclOutputScope keys (effect_words.new) -1 -1 -1)]
     (for [entry (iterator.range 0 (/ (effect_words.len deferred) 3))]
       (let
         [index : i64 (effect_words.get deferred (* entry 3) -1)]
