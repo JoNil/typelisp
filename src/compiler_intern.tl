@@ -460,12 +460,15 @@
     (&mut (array-ref intern-process-counters 0))))
 
 ;; --- Structural identity table ---
+(defstruct InternStructuralEntry
+  (left i64)
+  (middle i64)
+  (right i64)
+  (kind u8))
+
 (defstruct InternStructuralTable
   (owner i64)
-  (kinds (__tl_dyn-array u8))
-  (lefts (__tl_dyn-array i64))
-  (middles (__tl_dyn-array i64))
-  (rights (__tl_dyn-array i64))
+  (entries (__tl_dyn-array InternStructuralEntry))
   (rendered-names (__tl_dyn-array String))
   (generated-symbol-handles (__tl_dyn-array InternSlotId))
   (map-slots (__tl_dyn-array i64))
@@ -522,7 +525,7 @@
 
 (define (intern-structural-record-slot-bytes) : i64
   (+
-    25
+    (comptime (size-of (type InternStructuralEntry)))
     (+
       (comptime (size-of (type String)))
       (comptime (size-of (type InternSlotId))))))
@@ -554,10 +557,7 @@
 (define (intern-structural-table-new-in-arena [arena-handle : i64]) : InternStructuralTable
   (InternStructuralTable
     (intern-structural-owner-allocate!)
-    (__tl_make-array u8 256)
-    (__tl_make-array i64 256)
-    (__tl_make-array i64 256)
-    (__tl_make-array i64 256)
+    (__tl_make-array InternStructuralEntry 256)
     (__tl_make-array String 256)
     (__tl_make-array InternSlotId 256)
     (__tl_make-array i64 512)
@@ -787,7 +787,7 @@
         structural-table-cell)
       0)
     owner))
-(define intern-active-structural-kinds-address : u64
+(define intern-active-structural-entries-address : u64
   (intern-i64-array-address
     (__tl-project-field
       (array-ref
@@ -795,34 +795,7 @@
           (array-ref intern-active-core 0)
           structural-table-cell)
         0)
-      kinds)))
-(define intern-active-structural-lefts-address : u64
-  (intern-i64-array-address
-    (__tl-project-field
-      (array-ref
-        (__tl-project-field
-          (array-ref intern-active-core 0)
-          structural-table-cell)
-        0)
-      lefts)))
-(define intern-active-structural-middles-address : u64
-  (intern-i64-array-address
-    (__tl-project-field
-      (array-ref
-        (__tl-project-field
-          (array-ref intern-active-core 0)
-          structural-table-cell)
-        0)
-      middles)))
-(define intern-active-structural-rights-address : u64
-  (intern-i64-array-address
-    (__tl-project-field
-      (array-ref
-        (__tl-project-field
-          (array-ref intern-active-core 0)
-          structural-table-cell)
-        0)
-      rights)))
+      entries)))
 
 (define (intern-active-table-id) : i64
   (unsafe
@@ -849,10 +822,7 @@
   [core : (&mut core CompilerInternCore)]
   [owner : i64]
   [len : i64]
-  [kinds-addr : u64]
-  [lefts-addr : u64]
-  [middles-addr : u64]
-  [rights-addr : u64]
+  [entries-addr : u64]
   [raws-addr : u64]
   [fast-addr : u64]) : unit
   (set!
@@ -862,10 +832,7 @@
   (set! core.active-structural-cache-raws-address raws-addr)
   (set! core.active-structural-pair-fast-cache-address fast-addr)
   (set! intern-active-structural-owner owner)
-  (set! intern-active-structural-kinds-address kinds-addr)
-  (set! intern-active-structural-lefts-address lefts-addr)
-  (set! intern-active-structural-middles-address middles-addr)
-  (set! intern-active-structural-rights-address rights-addr))
+  (set! intern-active-structural-entries-address entries-addr))
 
 (define (intern-core-sync-active-structural!
   [core : (&mut core CompilerInternCore)]) : unit
@@ -883,16 +850,7 @@
         (deref table).len)
       (intern-i64-array-address
         (unsafe
-          (deref table).kinds))
-      (intern-i64-array-address
-        (unsafe
-          (deref table).lefts))
-      (intern-i64-array-address
-        (unsafe
-          (deref table).middles))
-      (intern-i64-array-address
-        (unsafe
-          (deref table).rights))
+          (deref table).entries))
       (if (>
         (array-length
           (unsafe
@@ -920,10 +878,7 @@
       (&mut (array-ref intern-active-core 0))
       table.owner
       table.len
-      (intern-i64-array-address table.kinds)
-      (intern-i64-array-address table.lefts)
-      (intern-i64-array-address table.middles)
-      (intern-i64-array-address table.rights)
+      (intern-i64-array-address table.entries)
       (if (> (array-length table.structural-cache-raws) 0)
         (intern-i64-array-address table.structural-cache-raws)
         (cast 0 : u64))
@@ -1056,6 +1011,11 @@
     (intern-active-i64-set! fast-addr (+ fast-base 2) interned)
     interned))
 
+(defmacro (intern-active-structural-entry-ptr [address : Expr] [index : Expr]) : (Ptr
+    InternStructuralEntry)
+  `(unsafe
+    (ptr-offset (int->ptr ,address : (Ptr InternStructuralEntry)) ,index)))
+
 (define (intern-composite-pair-id-slow
   [left-id : i64]
   [right-id : i64]
@@ -1078,16 +1038,18 @@
             (let
               [cached-index : i64
                 (- (bit-and cached-raw (intern-structural-key-index-mask)) 1)]
+              [entry-ptr : (Ptr InternStructuralEntry)
+                (intern-active-structural-entry-ptr
+                  intern-active-structural-entries-address
+                  cached-index)]
               (if (and
                 (=
-                  (intern-active-i64-ref
-                    intern-active-structural-lefts-address
-                    cached-index)
+                  (unsafe
+                    (deref entry-ptr).left)
                   left-id)
                 (=
-                  (intern-active-i64-ref
-                    intern-active-structural-rights-address
-                    cached-index)
+                  (unsafe
+                    (deref entry-ptr).right)
                   right-id))
                 cached-raw
                 (intern-composite-pair-id-cache-miss
@@ -1116,17 +1078,19 @@
       (let
         [cached-index : i64
           (- (bit-and cached-raw (intern-structural-key-index-mask)) 1)]
+        [entry-ptr : (Ptr InternStructuralEntry)
+          (intern-active-structural-entry-ptr
+            intern-active-structural-entries-address
+            cached-index)]
         (when
           (and
             (=
-              (intern-active-i64-ref
-                intern-active-structural-lefts-address
-                cached-index)
+              (unsafe
+                (deref entry-ptr).left)
               left-id)
             (=
-              (intern-active-i64-ref
-                intern-active-structural-rights-address
-                cached-index)
+              (unsafe
+                (deref entry-ptr).right)
               right-id))
           (intern-active-i64-set! raws-addr primary-slot cached-raw)
           (return cached-raw))))
@@ -1187,24 +1151,34 @@
           : u64))
       (=
         (cast
-          (intern-active-u8-ref intern-active-structural-kinds-address idx)
+          (unsafe
+            (deref
+              (intern-active-structural-entry-ptr
+                intern-active-structural-entries-address
+                idx)).kind)
           : i64)
         (intern-structural-kind-pair)))))
 
 (defmacro (intern-composite-left-id-unchecked [id : Expr]) : i64
-  `(intern-active-i64-ref
-    intern-active-structural-lefts-address
-    (- (bit-and ,id (intern-structural-key-index-mask)) 1)))
+  `(unsafe
+    (deref
+      (intern-active-structural-entry-ptr
+        intern-active-structural-entries-address
+        (- (bit-and ,id (intern-structural-key-index-mask)) 1))).left))
 
 (defmacro (intern-composite-middle-id-unchecked [id : Expr]) : i64
-  `(intern-active-i64-ref
-    intern-active-structural-middles-address
-    (- (bit-and ,id (intern-structural-key-index-mask)) 1)))
+  `(unsafe
+    (deref
+      (intern-active-structural-entry-ptr
+        intern-active-structural-entries-address
+        (- (bit-and ,id (intern-structural-key-index-mask)) 1))).middle))
 
 (defmacro (intern-composite-right-id-unchecked [id : Expr]) : i64
-  `(intern-active-i64-ref
-    intern-active-structural-rights-address
-    (- (bit-and ,id (intern-structural-key-index-mask)) 1)))
+  `(unsafe
+    (deref
+      (intern-active-structural-entry-ptr
+        intern-active-structural-entries-address
+        (- (bit-and ,id (intern-structural-key-index-mask)) 1))).right))
 
 (define (intern-composite-triple-id-lazy
   [left-id : i64]
@@ -1235,22 +1209,23 @@
           (let
             [cached-index : i64
               (- (bit-and cached-raw (intern-structural-key-index-mask)) 1)]
+            [entry-ptr : (Ptr InternStructuralEntry)
+              (intern-active-structural-entry-ptr
+                intern-active-structural-entries-address
+                cached-index)]
             (when
               (and
                 (=
-                  (intern-active-i64-ref
-                    intern-active-structural-lefts-address
-                    cached-index)
+                  (unsafe
+                    (deref entry-ptr).left)
                   left-id)
                 (=
-                  (intern-active-i64-ref
-                    intern-active-structural-middles-address
-                    cached-index)
+                  (unsafe
+                    (deref entry-ptr).middle)
                   middle-id)
                 (=
-                  (intern-active-i64-ref
-                    intern-active-structural-rights-address
-                    cached-index)
+                  (unsafe
+                    (deref entry-ptr).right)
                   right-id))
               (return cached-raw))))
         (intern-composite-triple-id-cache-miss
@@ -1276,22 +1251,23 @@
       (let
         [cached-index : i64
           (- (bit-and cached-raw (intern-structural-key-index-mask)) 1)]
+        [entry-ptr : (Ptr InternStructuralEntry)
+          (intern-active-structural-entry-ptr
+            intern-active-structural-entries-address
+            cached-index)]
         (when
           (and
             (=
-              (intern-active-i64-ref
-                intern-active-structural-lefts-address
-                cached-index)
+              (unsafe
+                (deref entry-ptr).left)
               left-id)
             (=
-              (intern-active-i64-ref
-                intern-active-structural-middles-address
-                cached-index)
+              (unsafe
+                (deref entry-ptr).middle)
               middle-id)
             (=
-              (intern-active-i64-ref
-                intern-active-structural-rights-address
-                cached-index)
+              (unsafe
+                (deref entry-ptr).right)
               right-id))
           (intern-active-i64-set! raws-addr primary-slot cached-raw)
           (return cached-raw))))
@@ -1352,7 +1328,11 @@
           : u64))
       (=
         (cast
-          (intern-active-u8-ref intern-active-structural-kinds-address idx)
+          (unsafe
+            (deref
+              (intern-active-structural-entry-ptr
+                intern-active-structural-entries-address
+                idx)).kind)
           : i64)
         (intern-structural-kind-triple)))))
 
@@ -1376,7 +1356,11 @@
           (deref core-ptr).active-structural-len)
         : u64))
       (cast
-        (intern-active-u8-ref intern-active-structural-kinds-address idx)
+        (unsafe
+          (deref
+            (intern-active-structural-entry-ptr
+              intern-active-structural-entries-address
+              idx)).kind)
         : i64)
       ,fallback)))
 
@@ -1465,10 +1449,27 @@
   [table : (&mut table InternStructuralTable)]
   [index : i64]) : unit
   (let
-    [kind : i64 (cast (array-ref table.kinds index) : i64)]
-    [left : i64 (array-ref table.lefts index)]
-    [middle : i64 (array-ref table.middles index)]
-    [right : i64 (array-ref table.rights index)]
+    [entry-ptr : (Ptr InternStructuralEntry)
+      (unsafe
+        (ptr-offset
+          (ptr-cast
+            (__tl_array-data table.entries)
+            : (Ptr InternStructuralEntry))
+          index))]
+    [kind : i64
+      (cast
+        (unsafe
+          (deref entry-ptr).kind)
+        : i64)]
+    [left : i64
+      (unsafe
+        (deref entry-ptr).left)]
+    [middle : i64
+      (unsafe
+        (deref entry-ptr).middle)]
+    [right : i64
+      (unsafe
+        (deref entry-ptr).right)]
     [slots-address : u64 (intern-i64-array-address table.map-slots)]
     [mask : i64 (- (array-length table.map-slots) 1)]
     [slot : i64
@@ -1528,7 +1529,7 @@
   (let
     [table : (&mut cell InternStructuralTable) (&mut (array-ref cell 0))]
     [count : i64 table.len]
-    [old-capacity : i64 (array-length table.kinds)]
+    [old-capacity : i64 (array-length table.entries)]
     [new-capacity : i64 (* old-capacity 2)]
     [retired : i64 table.records-arena]
     [generation : i64 (intern-structural-generation-make!)]
@@ -1536,18 +1537,16 @@
       (unsafe
         (arena.from-raw-handle generation))
       (let
-        [next-kinds : (__tl_dyn-array u8) (__tl_make-array u8 new-capacity)]
-        [next-lefts : (__tl_dyn-array i64) (__tl_make-array i64 new-capacity)]
-        [next-middles : (__tl_dyn-array i64) (__tl_make-array i64 new-capacity)]
-        [next-rights : (__tl_dyn-array i64) (__tl_make-array i64 new-capacity)]
+        [next-entries : (__tl_dyn-array InternStructuralEntry)
+          (__tl_make-array InternStructuralEntry new-capacity)]
         [next-rendered-names : (__tl_dyn-array String)
           (__tl_make-array String new-capacity)]
         [next-generated-symbol-handles : (__tl_dyn-array InternSlotId)
           (__tl_make-array InternSlotId new-capacity)]
-        (intern-structural-copy-array! table.kinds next-kinds count)
-        (intern-structural-copy-array! table.lefts next-lefts (* count 8))
-        (intern-structural-copy-array! table.middles next-middles (* count 8))
-        (intern-structural-copy-array! table.rights next-rights (* count 8))
+        (intern-structural-copy-array!
+          table.entries
+          next-entries
+          (* count (comptime (size-of (type InternStructuralEntry)))))
         (intern-structural-copy-array!
           table.generated-symbol-handles
           next-generated-symbol-handles
@@ -1556,10 +1555,7 @@
           table.rendered-names
           next-rendered-names
           (* count (comptime (size-of (type String)))))
-        (set! table.kinds next-kinds)
-        (set! table.lefts next-lefts)
-        (set! table.middles next-middles)
-        (set! table.rights next-rights)
+        (set! table.entries next-entries)
         (set! table.rendered-names next-rendered-names)
         (set! table.generated-symbol-handles next-generated-symbol-handles)))
     ;; Lazily allocate full structural caches once the structural table grows
@@ -1581,17 +1577,8 @@
     (when
       (= table.owner intern-active-structural-owner)
       (set!
-        intern-active-structural-kinds-address
-        (intern-i64-array-address table.kinds))
-      (set!
-        intern-active-structural-lefts-address
-        (intern-i64-array-address table.lefts))
-      (set!
-        intern-active-structural-middles-address
-        (intern-i64-array-address table.middles))
-      (set!
-        intern-active-structural-rights-address
-        (intern-i64-array-address table.rights))
+        intern-active-structural-entries-address
+        (intern-i64-array-address table.entries))
       (let
         [core-ptr : (MutPtr CompilerInternCore) (intern-active-core-mut-ptr)]
         (unsafe
@@ -1667,6 +1654,11 @@
     [slots-ptr : (Ptr i64)
       (unsafe
         (ptr-cast (__tl_array-data (deref table-ptr).map-slots) : (Ptr i64)))]
+    [entries-ptr : (Ptr InternStructuralEntry)
+      (unsafe
+        (ptr-cast
+          (__tl_array-data (deref table-ptr).entries)
+          : (Ptr InternStructuralEntry)))]
     [mask : i64 (- map-cap 1)]
     [slot : i64
       (bit-and
@@ -1684,43 +1676,25 @@
         (cond
           [(= encoded 0) (set! searching? false)]
           [(let
-            [idx : i64 (- encoded 1)]
+            [entry-ptr : (Ptr InternStructuralEntry)
+              (unsafe
+                (ptr-offset entries-ptr (- encoded 1)))]
             (and
               (=
                 (unsafe
-                  (ptr-read
-                    (ptr-offset
-                      (ptr-cast
-                        (__tl_array-data (deref table-ptr).lefts)
-                        : (Ptr i64))
-                      idx)))
+                  (deref entry-ptr).left)
                 left)
               (=
                 (unsafe
-                  (ptr-read
-                    (ptr-offset
-                      (ptr-cast
-                        (__tl_array-data (deref table-ptr).rights)
-                        : (Ptr i64))
-                      idx)))
+                  (deref entry-ptr).right)
                 right)
               (=
                 (unsafe
-                  (ptr-read
-                    (ptr-offset
-                      (ptr-cast
-                        (__tl_array-data (deref table-ptr).kinds)
-                        : (Ptr u8))
-                      idx)))
+                  (deref entry-ptr).kind)
                 kind-u8)
               (=
                 (unsafe
-                  (ptr-read
-                    (ptr-offset
-                      (ptr-cast
-                        (__tl_array-data (deref table-ptr).middles)
-                        : (Ptr i64))
-                      idx)))
+                  (deref entry-ptr).middle)
                 middle)))
             (set! found (- encoded 1))
             (set! searching? false)]
@@ -1737,7 +1711,7 @@
           tlen
           (array-length
             (unsafe
-              (deref table-ptr).kinds)))
+              (deref table-ptr).entries)))
         (>= (* (+ tlen 1) 4) (* map-cap 3))))))
 
 (define (intern-structural-table-intern
@@ -1762,10 +1736,18 @@
             (>= index (intern-structural-key-index-mask))
             (abort.compiler-abort
               "tl: compiler_intern.intern-structural-table-intern: structural table index exhausted\n"))
-          (intern-flat-write! next-table.kinds u8 index (cast kind : u8))
-          (intern-flat-write! next-table.lefts i64 index left)
-          (intern-flat-write! next-table.middles i64 index middle)
-          (intern-flat-write! next-table.rights i64 index right)
+          (unsafe
+            (let
+              [entry-ptr : (MutPtr InternStructuralEntry)
+                (ptr-offset
+                  (ptr-cast
+                    (__tl_array-data next-table.entries)
+                    : (MutPtr InternStructuralEntry))
+                  index)]
+              (set! (deref entry-ptr).left left)
+              (set! (deref entry-ptr).middle middle)
+              (set! (deref entry-ptr).right right)
+              (set! (deref entry-ptr).kind (cast kind : u8))))
           (intern-flat-write!
             next-table.generated-symbol-handles
             InternSlotId
@@ -1785,10 +1767,27 @@
   [table : (&mut table InternStructuralTable)]
   [index : i64]) : unit
   (let
-    [kind : i64 (cast (array-ref table.kinds index) : i64)]
-    [left : i64 (array-ref table.lefts index)]
-    [middle : i64 (array-ref table.middles index)]
-    [right : i64 (array-ref table.rights index)]
+    [entry-ptr : (Ptr InternStructuralEntry)
+      (unsafe
+        (ptr-offset
+          (ptr-cast
+            (__tl_array-data table.entries)
+            : (Ptr InternStructuralEntry))
+          index))]
+    [kind : i64
+      (cast
+        (unsafe
+          (deref entry-ptr).kind)
+        : i64)]
+    [left : i64
+      (unsafe
+        (deref entry-ptr).left)]
+    [middle : i64
+      (unsafe
+        (deref entry-ptr).middle)]
+    [right : i64
+      (unsafe
+        (deref entry-ptr).right)]
     [slots-address : u64 (intern-i64-array-address table.map-slots)]
     [mask : i64 (- (array-length table.map-slots) 1)]
     [slot : i64
@@ -1832,13 +1831,28 @@
       (when
         by-record?
         (let
-          [kind : i64 (cast (array-ref table.kinds index) : i64)]
+          [entry-ptr : (Ptr InternStructuralEntry)
+            (unsafe
+              (ptr-offset
+                (ptr-cast
+                  (__tl_array-data table.entries)
+                  : (Ptr InternStructuralEntry))
+                index))]
+          [kind : i64
+            (cast
+              (unsafe
+                (deref entry-ptr).kind)
+              : i64)]
           (intern-structural-table-map-clear-index! table index)
           (cond
             [(= kind (intern-structural-kind-pair))
               (let
-                [left : i64 (array-ref table.lefts index)]
-                [right : i64 (array-ref table.rights index)]
+                [left : i64
+                  (unsafe
+                    (deref entry-ptr).left)]
+                [right : i64
+                  (unsafe
+                    (deref entry-ptr).right)]
                 (when
                   (> raws-len 0)
                   (set!
@@ -1861,22 +1875,29 @@
             [(= kind (intern-structural-kind-triple))
               (when
                 (> raws-len 0)
-                (set!
-                  (array-ref
-                    table.structural-cache-raws
-                    (intern-structural-triple-cache-slot
-                      (array-ref table.lefts index)
-                      (array-ref table.middles index)
-                      (array-ref table.rights index)))
-                  0)
-                (set!
-                  (array-ref
-                    table.structural-cache-raws
-                    (intern-structural-triple-cache-secondary-slot
-                      (array-ref table.lefts index)
-                      (array-ref table.middles index)
-                      (array-ref table.rights index)))
-                  0))]
+                (let
+                  [left : i64
+                    (unsafe
+                      (deref entry-ptr).left)]
+                  [middle : i64
+                    (unsafe
+                      (deref entry-ptr).middle)]
+                  [right : i64
+                    (unsafe
+                      (deref entry-ptr).right)]
+                  (set!
+                    (array-ref
+                      table.structural-cache-raws
+                      (intern-structural-triple-cache-slot left middle right))
+                    0)
+                  (set!
+                    (array-ref
+                      table.structural-cache-raws
+                      (intern-structural-triple-cache-secondary-slot
+                        left
+                        middle
+                        right))
+                    0)))]
             [else unit])))
       (set! (array-ref table.rendered-names index) "")
       (set!
@@ -4993,7 +5014,7 @@
       (> encoded-index 0)
       (<= encoded-index table.len)
       (=
-        (cast (array-ref table.kinds (- encoded-index 1)) : i64)
+        (cast (array-ref table.entries (- encoded-index 1)).kind : i64)
         (intern-structural-kind-pair)))))
 
 (define (intern-compat-state-composite-triple-id?
@@ -5008,29 +5029,29 @@
       (> encoded-index 0)
       (<= encoded-index table.len)
       (=
-        (cast (array-ref table.kinds (- encoded-index 1)) : i64)
+        (cast (array-ref table.entries (- encoded-index 1)).kind : i64)
         (intern-structural-kind-triple)))))
 
 (define (intern-compat-state-composite-left-id-unchecked
   [state : (& state InternCompatState)]
   [id : i64]) : i64
   (array-ref
-    (__tl-project-field (array-ref state.structural-table-cell 0) lefts)
-    (- (bit-and id (intern-structural-key-index-mask)) 1)))
+    (__tl-project-field (array-ref state.structural-table-cell 0) entries)
+    (- (bit-and id (intern-structural-key-index-mask)) 1)).left)
 
 (define (intern-compat-state-composite-middle-id-unchecked
   [state : (& state InternCompatState)]
   [id : i64]) : i64
   (array-ref
-    (__tl-project-field (array-ref state.structural-table-cell 0) middles)
-    (- (bit-and id (intern-structural-key-index-mask)) 1)))
+    (__tl-project-field (array-ref state.structural-table-cell 0) entries)
+    (- (bit-and id (intern-structural-key-index-mask)) 1)).middle)
 
 (define (intern-compat-state-composite-right-id-unchecked
   [state : (& state InternCompatState)]
   [id : i64]) : i64
   (array-ref
-    (__tl-project-field (array-ref state.structural-table-cell 0) rights)
-    (- (bit-and id (intern-structural-key-index-mask)) 1)))
+    (__tl-project-field (array-ref state.structural-table-cell 0) entries)
+    (- (bit-and id (intern-structural-key-index-mask)) 1)).right)
 
 (define (intern-compat-state-composite-rendered-name
   [state : (& state InternCompatState)]
@@ -5397,10 +5418,10 @@
       (>= index table.len)
       (intern-id-slot-empty? (array-ref table.generated-symbol-handles index))
       (!=
-        (cast (array-ref table.kinds index) : i64)
+        (cast (array-ref table.entries index).kind : i64)
         (intern-structural-kind-triple)))
       0
-      (array-ref table.lefts index))))
+      (array-ref table.entries index).left)))
 
 (define (intern-compat-state-generated-role-record-qualification-at
   [state : (& state InternCompatState)]
@@ -5410,7 +5431,7 @@
       (& (array-ref state.structural-table-cell 0))]
     (if (or (< index 0) (>= index table.len))
       0
-      (array-ref table.middles index))))
+      (array-ref table.entries index).middle)))
 
 (define (intern-compat-state-generated-role-record-components-at
   [state : (& state InternCompatState)]
@@ -5420,7 +5441,7 @@
       (& (array-ref state.structural-table-cell 0))]
     (if (or (< index 0) (>= index table.len))
       0
-      (array-ref table.rights index))))
+      (array-ref table.entries index).right)))
 
 ;; --- Global generated-symbol APIs ---
 (define (intern-generated-name [name : (& str)]) : i64

@@ -55,21 +55,9 @@
       ci.intern-active-structural-owner
       (array-ref state.structural-table-cell 0).owner)
     (=
-      ci.intern-active-structural-kinds-address
+      ci.intern-active-structural-entries-address
       (ci.intern-i64-array-address
-        (array-ref state.structural-table-cell 0).kinds))
-    (=
-      ci.intern-active-structural-lefts-address
-      (ci.intern-i64-array-address
-        (array-ref state.structural-table-cell 0).lefts))
-    (=
-      ci.intern-active-structural-middles-address
-      (ci.intern-i64-array-address
-        (array-ref state.structural-table-cell 0).middles))
-    (=
-      ci.intern-active-structural-rights-address
-      (ci.intern-i64-array-address
-        (array-ref state.structural-table-cell 0).rights))))
+        (array-ref state.structural-table-cell 0).entries))))
 
 (define (main) : i64
   (tl_arena_poison_enable)

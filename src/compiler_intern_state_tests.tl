@@ -319,9 +319,13 @@
       (>= (intern-structural-session-record-capacity session) limit)
       "record columns grow to retain collision-probed insertions")
     (test.assert-i64-eq
+      (comptime (size-of (type ci.InternStructuralEntry)))
+      32
+      "packed structural entry occupies one half cache line (32 bytes)")
+    (test.assert-i64-eq
       (ci.intern-structural-record-slot-bytes)
-      (+ 29 (comptime (size-of (type String))))
-      "each reserved structural record slot accounts for 29 scalar bytes plus inline String")
+      (+ 36 (comptime (size-of (type String))))
+      "each reserved structural record slot accounts for 36 scalar bytes plus inline String")
     (test.assert-true
       (>=
         (intern-structural-session-record-reserved-bytes session)
@@ -346,7 +350,7 @@
       [session : ci.InternSourceNameSession
         (cis.intern-structural-session-handle-session handle)]
       [table (& (array-ref session.structural-table-cell 0))]
-      (array-ref table.middles (cis.intern-structural-session-key-index key)))
+      (array-ref table.entries (cis.intern-structural-session-key-index key)).middle)
     (ci.tl_oob_abort)))
 
 (define (intern-structural-session-record-count
@@ -367,7 +371,7 @@
       [session : ci.InternSourceNameSession
         (cis.intern-structural-session-handle-session handle)]
       [table (& (array-ref session.structural-table-cell 0))]
-      (array-length table.kinds))))
+      (array-length table.entries))))
 
 (define (intern-structural-session-record-reserved-bytes
   [handle : cis.InternStructuralSessionHandle]) : i64
@@ -405,12 +409,11 @@
       (__tl_make-array
         i64
         (+
-          20
-          22
-          (* (array-length table.kinds) 1)
-          (* (array-length table.lefts) 8)
-          (* (array-length table.middles) 8)
-          (* (array-length table.rights) 8)
+          17
+          16
+          (*
+            (array-length table.entries)
+            (comptime (size-of (type ci.InternStructuralEntry))))
           (*
             (array-length table.rendered-names)
             (comptime (size-of (type String))))
@@ -472,19 +475,7 @@
     (+= cursor 1)
     (set!
       (array-ref image cursor)
-      (cast ci.intern-active-structural-kinds-address : i64))
-    (+= cursor 1)
-    (set!
-      (array-ref image cursor)
-      (cast ci.intern-active-structural-lefts-address : i64))
-    (+= cursor 1)
-    (set!
-      (array-ref image cursor)
-      (cast ci.intern-active-structural-middles-address : i64))
-    (+= cursor 1)
-    (set!
-      (array-ref image cursor)
-      (cast ci.intern-active-structural-rights-address : i64))
+      (cast ci.intern-active-structural-entries-address : i64))
     (+= cursor 1)
     (set!
       (array-ref image cursor)
@@ -494,10 +485,11 @@
           active-structural-cache-raws-address)
         : i64))
     (+= cursor 1)
-    (intern-lookup-image-array! image cursor table.kinds 1)
-    (intern-lookup-image-array! image cursor table.lefts 8)
-    (intern-lookup-image-array! image cursor table.middles 8)
-    (intern-lookup-image-array! image cursor table.rights 8)
+    (intern-lookup-image-array!
+      image
+      cursor
+      table.entries
+      (comptime (size-of (type ci.InternStructuralEntry))))
     (intern-lookup-image-array!
       image
       cursor
