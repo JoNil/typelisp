@@ -46,15 +46,19 @@ in fn _tl_c278_8348_spmd_math_masked_sqrt_f32_map
 contains pand
 contains sqrtps
 not-match call[q]?[[:space:]].*f32_
-# The partial tail runs one masked vector iteration: its only `pand` is the
-# active-mask sanitize and must feed the packed sqrt directly.
+# SSE2 direct-map partial tails take the scalar tail loop directly instead of
+# emulating a masked vector tail; full gangs still use packed sqrt.
 in fn _tl_c278_8348_spmd_math_tail_sqrt_minus_one_f64_map
-after ^[[:space:]]+pand %xmm[0-9]+, %xmm[0-9]+$
-next-line ^[[:space:]]+sqrtpd %xmm[0-9]+, %xmm[0-9]+$
+contains sqrtpd
+contains sqrtsd
+contains foreach_tail_body
+not-contains foreach_tail_mask
 not-match call[q]?[[:space:]].*f64_
 in fn _tl_c278_8348_spmd_math_tail_sqrt_minus_one_f32_map
-after ^[[:space:]]+pand %xmm[0-9]+, %xmm[0-9]+$
-next-line ^[[:space:]]+sqrtps %xmm[0-9]+, %xmm[0-9]+$
+contains sqrtps
+contains sqrtss
+contains foreach_tail_body
+not-contains foreach_tail_mask
 not-match call[q]?[[:space:]].*f32_
 # Lane-compare masks emit no `pand` of their own. The masked-load blend
 # `pand`s into the %xmm0 scratch, so the first `pand` into an allocated
