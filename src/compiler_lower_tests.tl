@@ -3940,6 +3940,15 @@
     (if (ptr-null? p)
       0
       (use-slot slot dst))))
+(define (addr-of-ref-free-cast-keeps-raw-address-free [x : i64] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [bits : u64
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of x) : (Ptr u64))))]
+    (if (= bits 0)
+      0
+      (use-slot slot dst))))
 (define (double-ptr-read-ref-view-keeps-raw-address-free [r : (& u8)] [dst : (MutPtr u8)]) : i64
   (let
     [slot : Slot (Occupied 1 2 3)]
@@ -13381,6 +13390,18 @@
         (=
           (lower-test-count functions "addr-of-ref-pun-snapshots" (CopyBytes))
           1)
+        (=
+          (lower-test-function-call-count
+            functions
+            "addr-of-ref-free-cast-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "addr-of-ref-free-cast-keeps-raw-address-free"
+            (CopyBytes))
+          0)
         (=
           (lower-test-function-call-count
             functions

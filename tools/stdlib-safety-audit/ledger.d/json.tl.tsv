@@ -368,7 +368,6 @@ call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/capacity	
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function:stdlib.checked_size/add
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/allocate-slots
-call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/with-capacity
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	extern:stdlib.vector/tl_oob_abort
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow
@@ -379,7 +378,6 @@ call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function:stdlib.checked_size/add
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/allocate-slots
-call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	extern:stdlib.vector/tl_oob_abort
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow
@@ -943,13 +941,18 @@ operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	surface:ptr-offset
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	surface:ptr-read
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	surface:unsafe
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:+
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:<
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:>
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_array-data
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_array-set!
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:array-length
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:begin
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:if
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:ptr-offset
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:ptr-read
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:unsafe
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:while
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:+
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:<
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:=
@@ -979,13 +982,18 @@ operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMe
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	surface:ptr-offset
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	surface:ptr-read
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	surface:unsafe
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:+
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:<
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:>
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_array-data
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_array-set!
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:array-length
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:begin
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:if
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:ptr-offset
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:ptr-read
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:unsafe
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:while
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:+
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:<
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:=
@@ -3803,7 +3811,6 @@ reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_J
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:-
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:<
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:>
-reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_make-array
@@ -3813,6 +3820,7 @@ reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_J
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:while
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	surface:<
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	surface:if
@@ -3821,7 +3829,6 @@ reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_J
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:=
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:>
-reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:__tl_make-array
@@ -3833,6 +3840,7 @@ reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_J
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:ptr-write!
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:while
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	surface:__tl_array-set!
@@ -3856,7 +3864,6 @@ reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson1
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:-
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:<
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:>
-reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_make-array
@@ -3866,6 +3873,7 @@ reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson1
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:while
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	surface:<
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	surface:if
@@ -3874,7 +3882,6 @@ reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson1
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:=
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:>
-reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:__tl_make-array
@@ -3886,6 +3893,7 @@ reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson1
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:ptr-write!
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:while
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	surface:__tl_array-set!
@@ -4246,11 +4254,7 @@ unsafe-declaration-path	function:stdlib.json/stringify-ref	present
 unsafe-declaration-path	function:stdlib.json/unicode-escape-error	present
 unsafe-declaration-path	function:stdlib.json/vec-to-list	present
 unsafe-declaration-path	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	present
-unsafe-declaration-path	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	present
-unsafe-declaration-path	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	present
 unsafe-declaration-path	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	present
-unsafe-declaration-path	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	present
-unsafe-declaration-path	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	present
 shared	windows
 blocked-call-closure	function:stdlib.json/char-code-at	unknown
 blocked-call-closure	function:stdlib.json/char-code-eq-at	unknown
@@ -4621,7 +4625,6 @@ call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/capacity	
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function:stdlib.checked_size/add
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/allocate-slots
-call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/with-capacity
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	extern:stdlib.vector/tl_oob_abort
 call	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow
@@ -4632,7 +4635,6 @@ call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function:stdlib.checked_size/add
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/allocate-slots
-call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	extern:stdlib.vector/tl_oob_abort
 call	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow
@@ -5196,13 +5198,18 @@ operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	surface:ptr-offset
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	surface:ptr-read
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	surface:unsafe
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:+
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:<
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:>
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_array-data
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_array-set!
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:array-length
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:begin
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:if
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:ptr-offset
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:ptr-read
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:unsafe
+operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:while
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:+
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:<
 operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:=
@@ -5232,13 +5239,18 @@ operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMe
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	surface:ptr-offset
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	surface:ptr-read
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	surface:unsafe
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:+
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:<
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:>
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_array-data
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_array-set!
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:array-length
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:begin
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:if
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:ptr-offset
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:ptr-read
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:unsafe
+operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:while
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:+
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:<
 operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:=
@@ -8197,7 +8209,6 @@ reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_J
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:-
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:<
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:>
-reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:__tl_make-array
@@ -8207,6 +8218,7 @@ reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_J
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	surface:while
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	surface:<
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	surface:if
@@ -8215,7 +8227,6 @@ reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_J
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:=
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:>
-reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:__tl_make-array
@@ -8227,6 +8238,7 @@ reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_J
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:ptr-write!
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	surface:while
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	surface:__tl_array-set!
@@ -8250,7 +8262,6 @@ reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson1
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:-
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:<
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:>
-reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:__tl_make-array
@@ -8260,6 +8271,7 @@ reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson1
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	surface:while
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	surface:<
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	surface:if
@@ -8268,7 +8280,6 @@ reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson1
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:=
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:>
-reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:__tl_make-array
@@ -8280,6 +8291,7 @@ reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson1
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:ptr-write!
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	surface:while
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	surface:__tl_array-set!
@@ -8640,8 +8652,4 @@ unsafe-declaration-path	function:stdlib.json/stringify-ref	present
 unsafe-declaration-path	function:stdlib.json/unicode-escape-error	present
 unsafe-declaration-path	function:stdlib.json/vec-to-list	present
 unsafe-declaration-path	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	present
-unsafe-declaration-path	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	present
-unsafe-declaration-path	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	present
 unsafe-declaration-path	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	present
-unsafe-declaration-path	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	present
-unsafe-declaration-path	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	present

@@ -95,9 +95,6 @@
 ;; lint-allow: unused-import
 (import stdlib.checked_size)
 
-;; lint-allow: unused-import
-(import stdlib.string)
-
 ;: Bounds trap for malformed public vector representations.
 (extern (tl_oob_abort) : never)
 
@@ -174,7 +171,7 @@
       (if core-only
         false
         true)]
-    [copy-agg? : bool false]
+    [grow-agg? : bool false]
     (if copyable?
       (while (< copy-visited copy-type-count)
         (let
@@ -295,15 +292,14 @@
             (set! copy-visited copy-type-count))))
       unit)
     (if copyable?
-      (begin
-        (set! clone-get? false)
-        (match (type-kind T)
-          ["struct" (set! copy-agg? true)]
-          ["enum" (set! copy-agg? true)]
-          ["array" (set! copy-agg? true)]
-          ["tuple" (set! copy-agg? true)]
-          [_ unit]))
+      (set! clone-get? false)
       unit)
+    (match (type-kind T)
+      ["struct" (set! grow-agg? true)]
+      ["enum" (set! grow-agg? true)]
+      ["array" (set! grow-agg? true)]
+      ["tuple" (set! grow-agg? true)]
+      [_ unit])
     (let
       ;; `get` uses a zero-overhead safe read for Copy types and
       ;; `stdlib.clone.deep` for full-mode non-Copy types; core mode omits it
@@ -603,29 +599,18 @@
               (push-ref! (&mut v) value)
               v))
           ,@cleanup-extra-decls)]
-      [copy-range-fast : Expr
-        (if copy-agg?
+      [grow-copy : Expr
+        (if grow-agg?
+          `(let
+            [index : i64 0]
+            (while (< index n)
+              (set!
+                (array-ref bigger index)
+                (unsafe
+                  (ptr-read (ptr-offset (__tl_array-data v.slots) index))))
+              (set! index (+ index 1))))
           `(unsafe
-            (let
-              [sz : i64
-                (cast
-                  (ptr->int (ptr-offset (int->ptr (cast 0 : u64) : (Ptr ,T)) 1))
-                  : i64)]
-              (if (> sz 16)
-                (if (if (< index 0)
-                  true
-                  (> count (array-length dst)))
-                  (stdlib.vector.tl_oob_abort)
-                  (begin
-                    (stdlib.string.string-runtime-copy-bytes!
-                      (ptr-cast
-                        (ptr-offset (__tl_array-data (deref dst)) index)
-                        : (MutPtr u8))
-                      (ptr-cast (ptr-offset src index) : (Ptr u8))
-                      (* (- count index) sz))
-                    true))
-                false)))
-          `false)]
+            (copy-range! (&mut bigger) (__tl_array-data v.slots) 0 n)))]
       ;; Construct the append/read/mutate core once, then splice that exact
       ;; declaration list into the generated module.
       [core-decls : Expr
@@ -680,15 +665,13 @@
               [count : i64]) : unit
               (if (>= index count)
                 unit
-                (if ,copy-range-fast
-                  unit
-                  (begin
-                    (set!
-                      (array-ref dst index)
-                      (unsafe
-                        (ptr-read (ptr-offset src index))))
+                (begin
+                  (set!
+                    (array-ref dst index)
                     (unsafe
-                      (copy-range! dst src (+ index 1) count)))))))
+                      (ptr-read (ptr-offset src index))))
+                  (unsafe
+                    (copy-range! dst src (+ index 1) count))))))
           (define (grow [v : (&mut v Vec)]) : unit
             (let
               [old-cap : i64 (array-length v.slots)]
@@ -703,8 +686,7 @@
                   (stdlib.checked_size.add old-cap old-cap))]
               [bigger : (__tl_dyn-array ,T) (allocate-slots new-cap)]
               (begin
-                (unsafe
-                  (copy-range! (&mut bigger) (__tl_array-data v.slots) 0 n))
+                ,grow-copy
                 (set! v.slots bigger))))
           (define (push-ref! [v : (&mut v Vec)] [value : ,T]) : unit
             (let
