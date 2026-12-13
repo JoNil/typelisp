@@ -249,6 +249,7 @@
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
       false
+      (&mut (opt.opt-use-cache-new))
       (& func))
       [(Result next _) next])
     (match (opt.opt-induction-function-with-context-result
@@ -337,7 +338,8 @@
           (opt.opt-cfg-context-build
             (opt.opt-bool-branch-clone-blocks (& blocks)))
           24
-          8)]
+          8
+          (&mut (opt.opt-use-cache-new)))]
       (match out
         [(Result _ _ _ changed)
           (test.assert-true
@@ -740,7 +742,8 @@
       blocks
       context
       24
-      8)
+      8
+      (&mut (opt.opt-use-cache-new)))
       [(Result staged staged-context _ changed)
         (test.assert-true changed "the fixture synthesizes a preheader")
         (let

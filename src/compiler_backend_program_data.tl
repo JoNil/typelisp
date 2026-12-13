@@ -59,6 +59,10 @@
   [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
   collections.uses-avx2-i64-lane-id)
 
+(define (compiler-backend-program-collections-uses-tail-mask-table?
+  [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
+  collections.uses-tail-mask-table)
+
 (define (compiler-backend-collect-global-collections!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]) : unit
@@ -3765,6 +3769,7 @@
   [floats : be_state.BackendFloatSeq]
   [uses-avx2-i64-lane-id : bool]
   [uses-avx512-i64-lane-id : bool]
+  [uses-tail-mask-table : bool]
   [uses-f64-neg : bool]
   [uses-f32-neg : bool]
   [globals-buf : text_buf.TextBuf]
@@ -3863,6 +3868,7 @@
               (be_facts.compiler-backend-emit-lane-id-rodata-into
                 uses-avx2-i64-lane-id
                 uses-avx512-i64-lane-id
+                uses-tail-mask-table
                 target
                 f32-buf)]
             (begin

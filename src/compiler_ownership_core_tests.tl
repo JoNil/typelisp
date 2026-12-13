@@ -104,14 +104,15 @@
       (ownership-test-block-id 0))))
 
 (define (ownership-test-op [kind : i64] [place : i64] [line : i64]) : own.OwnershipInstruction
-  (own.OwnershipInstruction
+  (let
+    [_line : i64 line]
     (match kind
-      [0 (own.OwnershipOperation.Read (ownership-test-place-id place))]
-      [1 (own.OwnershipOperation.Assign (ownership-test-place-id place))]
-      [2 (own.OwnershipOperation.Consume (ownership-test-place-id place))]
-      [3 (own.OwnershipOperation.Invalidate (ownership-test-place-id place))]
-      [_ (own.OwnershipOperation.Unsupported "unclassified fixture operation")])
-    (ownership-test-source line)))
+      [0 (own.OwnershipInstruction.Read place)]
+      [1 (own.OwnershipInstruction.Assign place)]
+      [2 (own.OwnershipInstruction.Consume place)]
+      [3 (own.OwnershipInstruction.Invalidate place)]
+      [_
+        (own.OwnershipInstruction.Unsupported "unclassified fixture operation")])))
 
 (define (ownership-test-return) : own.OwnershipTerminator
   (own.OwnershipTerminator.Return
@@ -127,7 +128,19 @@
 (define (ownership-test-block
   [instructions : (__tl_dyn-array own.OwnershipInstruction)]
   [terminator : own.OwnershipTerminator]) : own.OwnershipBlock
-  (own.OwnershipBlock instructions terminator (ownership-test-source 40)))
+  (let
+    [count : i64 (array-length instructions)]
+    [sources : (__tl_dyn-array own.OwnershipSource)
+      (__tl_make-array own.OwnershipSource count)]
+    [i : i64 0]
+    (while (< i count)
+      (set! (array-ref sources i) (ownership-test-source (+ 10 i)))
+      (set! i (+ i 1)))
+    (own.OwnershipBlock
+      instructions
+      sources
+      terminator
+      (ownership-test-source 40))))
 
 (define (ownership-test-instructions1 [a : own.OwnershipInstruction]) : (__tl_dyn-array
     own.OwnershipInstruction)
@@ -360,15 +373,9 @@
 (define (ownership-test-transfer-body [copy? : bool] [read-source? : bool]) : own.OwnershipBody
   (ownership-test-single
     (ownership-test-instructions2
-      (own.OwnershipInstruction
-        (if copy?
-          (own.OwnershipOperation.Copy
-            (ownership-test-place-id 3)
-            (ownership-test-place-id 5))
-          (own.OwnershipOperation.Move
-            (ownership-test-place-id 3)
-            (ownership-test-place-id 5)))
-        (ownership-test-source 10))
+      (if copy?
+        (own.OwnershipInstruction.Copy 3 5)
+        (own.OwnershipInstruction.Move 3 5))
       (ownership-test-op
         0
         (if read-source?
@@ -384,12 +391,7 @@
     (ownership-test-error? (ownership-test-transfer-body true false) 0 0 0 -1)
     (ownership-test-error?
       (ownership-test-single
-        (ownership-test-instructions1
-          (own.OwnershipInstruction
-            (own.OwnershipOperation.Move
-              (ownership-test-place-id 0)
-              (ownership-test-place-id 0))
-            (ownership-test-source 10)))
+        (ownership-test-instructions1 (own.OwnershipInstruction.Move 0 0))
         (ownership-test-return))
       0
       0
@@ -401,15 +403,9 @@
     [body : own.OwnershipBody
       (ownership-test-single
         (ownership-test-instructions2
-          (own.OwnershipInstruction
-            (if move?
-              (own.OwnershipOperation.Move
-                (ownership-test-place-id 6)
-                (ownership-test-place-id 5))
-              (own.OwnershipOperation.Copy
-                (ownership-test-place-id 6)
-                (ownership-test-place-id 5)))
-            (ownership-test-source 10))
+          (if move?
+            (own.OwnershipInstruction.Move 6 5)
+            (own.OwnershipInstruction.Copy 6 5))
           (ownership-test-op 0 6 11))
         (ownership-test-return-place 5))]
     (set! (array-ref body.locals 1) (ownership-test-local 1 false))
@@ -706,12 +702,10 @@
         (if terminator?
           (__tl_make-array own.OwnershipInstruction 0)
           (ownership-test-instructions1
-            (own.OwnershipInstruction
-              (own.OwnershipOperation.Unsupported
-                (own.ownership-path-text
-                  (& reason.path)
-                  (& ownership-test-shared-provenance-path)))
-              (ownership-test-source 10))))
+            (own.OwnershipInstruction.Unsupported
+              (own.ownership-path-text
+                (& reason.path)
+                (& ownership-test-shared-provenance-path)))))
         (if terminator?
           (own.OwnershipTerminator.Unsupported
             (own.ownership-path-text
@@ -734,12 +728,7 @@
         (ownership-test-return))]
     [body : own.OwnershipBody
       (ownership-test-single
-        (ownership-test-instructions1
-          (own.OwnershipInstruction
-            (own.OwnershipOperation.Move
-              (ownership-test-place-id 1)
-              (ownership-test-place-id 5))
-            (ownership-test-source 10)))
+        (ownership-test-instructions1 (own.OwnershipInstruction.Move 1 5))
         (ownership-test-return))]
     [need : i64 (ownership-test-validation-work (& baseline) 1000)]
     ;; The move's operand chains (`ownership-overlap?`) cost validation work
@@ -1008,23 +997,18 @@
     [joined : own.OwnershipBody (ownership-test-branch-body 0)]
     (set!
       (array-ref (array-ref joined.blocks 3).instructions 0)
-      (own.OwnershipInstruction
-        (own.OwnershipOperation.Initialize (ownership-test-place-id 3))
-        (ownership-test-source 20)))
+      (own.OwnershipInstruction.Initialize 3))
+    (set!
+      (array-ref (array-ref joined.blocks 3).sources 0)
+      (ownership-test-source 20))
     (and
       (ownership-test-ok?
         (ownership-test-single
-          (__tl_make-array
-            (own.OwnershipInstruction
-              (own.OwnershipOperation.Initialize (ownership-test-place-id 5))
-              (ownership-test-source 10)))
+          (__tl_make-array (own.OwnershipInstruction.Initialize 5))
           (ownership-test-return-place 5)))
       (ownership-test-error?
         (ownership-test-single
-          (__tl_make-array
-            (own.OwnershipInstruction
-              (own.OwnershipOperation.Initialize (ownership-test-place-id 3))
-              (ownership-test-source 10)))
+          (__tl_make-array (own.OwnershipInstruction.Initialize 3))
           (ownership-test-return))
         5
         0
@@ -1034,9 +1018,7 @@
         (ownership-test-single
           (__tl_make-array
             (ownership-test-op 2 3 10)
-            (own.OwnershipInstruction
-              (own.OwnershipOperation.Initialize (ownership-test-place-id 3))
-              (ownership-test-source 11)))
+            (own.OwnershipInstruction.Initialize 3))
           (ownership-test-return-place 0)))
       (ownership-test-error? joined 5 3 0 3))))
 
@@ -1137,6 +1119,118 @@
         1
         0))))
 
+(define (ownership-test-compact-layout-and-boundary?) : bool
+  (let
+    [body-id : own.OwnershipBodyId (ownership-test-id)]
+    [wrong-owner : own.OwnershipBodyId
+      (own.OwnershipBodyId (cast 12 : u64) (cast 3 : u64) (cast 2 : u64))]
+    [wrong-gen : own.OwnershipBodyId
+      (own.OwnershipBodyId (cast 11 : u64) (cast 4 : u64) (cast 2 : u64))]
+    [wrong-rev : own.OwnershipBodyId
+      (own.OwnershipBodyId (cast 11 : u64) (cast 3 : u64) (cast 3 : u64))]
+    [block : own.OwnershipBlock
+      (own.ownership-block-empty
+        (ownership-test-return)
+        (ownership-test-source 40))]
+    [good-op : own.OwnershipOperation
+      (own.OwnershipOperation.Read (ownership-test-place-id 0))]
+    [bad-owner-op : own.OwnershipOperation
+      (own.OwnershipOperation.Read (own.OwnershipPlaceId wrong-owner 0))]
+    [bad-gen-op : own.OwnershipOperation
+      (own.OwnershipOperation.Move
+        (ownership-test-place-id 1)
+        (own.OwnershipPlaceId wrong-gen 5))]
+    [bad-rev-op : own.OwnershipOperation
+      (own.OwnershipOperation.AccessThrough
+        (own.OwnershipLoanId wrong-rev 0)
+        (ownership-test-place-id 0)
+        own.OwnershipAccess.Write)]
+    [pushed-good? : bool
+      (own.ownership-block-push-operation!
+        (& body-id)
+        (&mut block)
+        good-op
+        (ownership-test-source 10))]
+    [pushed-bad-owner? : bool
+      (own.ownership-block-push-operation!
+        (& body-id)
+        (&mut block)
+        bad-owner-op
+        (ownership-test-source 11))]
+    [pushed-bad-gen? : bool
+      (own.ownership-block-push-operation!
+        (& body-id)
+        (&mut block)
+        bad-gen-op
+        (ownership-test-source 12))]
+    [pushed-bad-rev? : bool
+      (own.ownership-block-push-operation!
+        (& body-id)
+        (&mut block)
+        bad-rev-op
+        (ownership-test-source 13))]
+    [set-bad-owner? : bool
+      (own.ownership-block-set-operation!
+        (& body-id)
+        (&mut block)
+        0
+        (own.OwnershipOperation.Read (own.OwnershipPlaceId wrong-owner 0)))]
+    [set-good? : bool
+      (own.ownership-block-set-operation!
+        (& body-id)
+        (&mut block)
+        0
+        (own.OwnershipOperation.Assign (ownership-test-place-id 3)))]
+    ;; Mismatched sources length is rejected structurally by validation.
+    [short-sources : own.OwnershipBody
+      (ownership-test-single
+        (ownership-test-instructions1 (ownership-test-op 0 0 10))
+        (ownership-test-return))]
+    ;; Cross-body ID encoded directly is rejected structurally by validation.
+    [encoded-bad : own.OwnershipBody
+      (ownership-test-single
+        (ownership-test-instructions1
+          (own.ownership-instruction-encode
+            (& body-id)
+            (own.OwnershipOperation.Read (own.OwnershipPlaceId wrong-rev 0))))
+        (ownership-test-return))]
+    (set!
+      (array-ref short-sources.blocks 0).sources
+      (__tl_make-array own.OwnershipSource 0))
+    (and
+      (<= (comptime (size-of (type own.OwnershipInstruction))) 32)
+      (= (comptime (size-of (type own.OwnershipInstruction))) 24)
+      pushed-good?
+      (not pushed-bad-owner?)
+      (not pushed-bad-gen?)
+      (not pushed-bad-rev?)
+      (not set-bad-owner?)
+      set-good?
+      (= (array-length block.instructions) 1)
+      (= (array-length block.sources) 1)
+      (match (own.ownership-instruction-decode
+        (& body-id)
+        (& (array-ref block.instructions 0)))
+        [(own.OwnershipOperation.Assign place)
+          (and
+            (own.ownership-body-id-equal? (& body-id) (& place.body))
+            (= place.index 3))]
+        [_ false])
+      (ownership-test-result-matches?
+        (own.ownership-validate
+          (& short-sources)
+          (own.ownership-default-limits))
+        0
+        0
+        -1
+        -1)
+      (ownership-test-result-matches?
+        (own.ownership-validate (& encoded-bad) (own.ownership-default-limits))
+        0
+        0
+        0
+        -1))))
+
 (define (compiler-ownership-core-self-test) : i64
   (unless (ownership-test-place-transfers?) (return 1))
   (unless (ownership-test-branches?) (return 2))
@@ -1155,6 +1249,7 @@
   (unless (ownership-test-place-scaling?) (return 15))
   (unless (ownership-test-fresh-initialization?) (return 16))
   (unless (ownership-test-validate-gate?) (return 17))
+  (unless (ownership-test-compact-layout-and-boundary?) (return 18))
   42)
 
 (test
@@ -1204,3 +1299,9 @@
       (ownership-test-dump-rejects?)
       (ownership-test-dump-identities?))
     "dumps validate graphs and retain deterministic identities and origins"))
+
+(test
+  ownership-core-compact-layout-and-boundary
+  (test.assert-true
+    (ownership-test-compact-layout-and-boundary?)
+    "compact instruction row is <= 32 bytes (24 B) and rejects cross-body IDs"))

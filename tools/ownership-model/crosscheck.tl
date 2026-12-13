@@ -24,14 +24,12 @@
 
 (define (crosscheck-instruction [code : i64]) : core.OwnershipInstruction
   (let
-    [place : core.OwnershipPlaceId (crosscheck-place (% code 6))]
-    (core.OwnershipInstruction
-      (match (/ code 6)
-        [0 (core.OwnershipOperation.Read place)]
-        [1 (core.OwnershipOperation.Consume place)]
-        [2 (core.OwnershipOperation.Assign place)]
-        [_ (core.OwnershipOperation.Invalidate place)])
-      (crosscheck-source (+ code 1)))))
+    [place : i64 (% code 6)]
+    (match (/ code 6)
+      [0 (core.OwnershipInstruction.Read place)]
+      [1 (core.OwnershipInstruction.Consume place)]
+      [2 (core.OwnershipInstruction.Assign place)]
+      [_ (core.OwnershipInstruction.Invalidate place)])))
 
 (define (crosscheck-place-node
   [local : i64]
@@ -85,6 +83,7 @@
 (define (crosscheck-empty-block) : core.OwnershipBlock
   (core.OwnershipBlock
     (__tl_make-array core.OwnershipInstruction 0)
+    (__tl_make-array core.OwnershipSource 0)
     (core.OwnershipTerminator.Return
       (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0)))
     (crosscheck-source 1)))
@@ -124,11 +123,8 @@
     [instruction : core.OwnershipInstruction
       (if (< destination 0)
         (crosscheck-instruction code)
-        (core.OwnershipInstruction
-          (core.OwnershipOperation.Move
-            (crosscheck-place (% code 6))
-            (crosscheck-place destination))
-          (crosscheck-source (+ code 1))))]
+        (core.OwnershipInstruction.Move (% code 6) destination))]
+    [instr-source : core.OwnershipSource (crosscheck-source (+ code 1))]
     [expected-valid : bool true]
     [expected-readable : (__tl_dyn-array bool)
       (__tl_make-array true true true true true true)]
@@ -164,7 +160,13 @@
                       (model.model-ready? next (model.model-place place))))
                   (+= place 1))))))
         (+= concrete 1))
-      (match (core.ownership-transfer! body (&mut state) (& instruction) 0 0)
+      (match (core.ownership-transfer!
+        body
+        (&mut state)
+        (& instruction)
+        (& instr-source)
+        0
+        0)
         [(core.OwnershipResult.Ok)
           (begin
             (set! ok expected-valid)
@@ -269,22 +271,29 @@
   (let
     [instructions : (__tl_dyn-array core.OwnershipInstruction)
       (__tl_make-array core.OwnershipInstruction 0)]
+    [sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource 0)]
     [value : model.ModelConcrete (model.model-concrete initial)]
     (begin
       (when
         value.head
-        (__tl_array-push! instructions (crosscheck-instruction 13)))
+        (__tl_array-push! instructions (crosscheck-instruction 13))
+        (__tl_array-push! sources (crosscheck-source 14)))
       (when
         value.left
-        (__tl_array-push! instructions (crosscheck-instruction 15)))
+        (__tl_array-push! instructions (crosscheck-instruction 15))
+        (__tl_array-push! sources (crosscheck-source 16)))
       (when
         value.right
-        (__tl_array-push! instructions (crosscheck-instruction 16)))
+        (__tl_array-push! instructions (crosscheck-instruction 16))
+        (__tl_array-push! sources (crosscheck-source 17)))
       (when
         value.shadow
-        (__tl_array-push! instructions (crosscheck-instruction 17)))
+        (__tl_array-push! instructions (crosscheck-instruction 17))
+        (__tl_array-push! sources (crosscheck-source 18)))
       (core.OwnershipBlock
         instructions
+        sources
         (core.OwnershipTerminator.Goto (crosscheck-block 1))
         (crosscheck-source 1)))))
 
@@ -292,14 +301,18 @@
   (let
     [instructions : (__tl_dyn-array core.OwnershipInstruction)
       (__tl_make-array (crosscheck-instruction code))]
+    [sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array (crosscheck-source (+ code 1)))]
     (begin
       ;; Return keeps implicit uses in the terminator; other scope exits read
       ;; retained operands before their explicit jump. Abort has no cleanup.
       (when
         (and cleanup (< exit 3))
-        (__tl_array-push! instructions (crosscheck-instruction 2)))
+        (__tl_array-push! instructions (crosscheck-instruction 2))
+        (__tl_array-push! sources (crosscheck-source 3)))
       (core.OwnershipBlock
         instructions
+        sources
         (match exit
           [4 core.OwnershipTerminator.Abort]
           [3
@@ -401,6 +414,7 @@
           (crosscheck-entry initial)
           (core.OwnershipBlock
             (__tl_make-array core.OwnershipInstruction 0)
+            (__tl_make-array core.OwnershipSource 0)
             (core.OwnershipTerminator.Branch
               (crosscheck-place 6)
               (crosscheck-block 2)
@@ -408,6 +422,7 @@
             (crosscheck-source 2))
           (core.OwnershipBlock
             (__tl_make-array core.OwnershipInstruction 0)
+            (__tl_make-array core.OwnershipSource 0)
             (core.OwnershipTerminator.Branch
               (crosscheck-place 6)
               (crosscheck-block 3)
@@ -417,6 +432,7 @@
           (crosscheck-arm (% right 24) (/ right 24) cleanup)
           (core.OwnershipBlock
             (__tl_make-array core.OwnershipInstruction 0)
+            (__tl_make-array core.OwnershipSource 0)
             (core.OwnershipTerminator.Return
               (core.OwnershipPlaceIds (__tl_make-array (crosscheck-place 0))))
             (crosscheck-source 6))))]
