@@ -25,11 +25,23 @@
     1
     (core.ownership-expansion-none)))
 
-(define (instruction
-  [operation : core.OwnershipOperation]
-  [block : i64]
-  [index : i64]) : core.OwnershipInstruction
-  (core.OwnershipInstruction operation (source block index)))
+(define (instruction [operation : core.OwnershipOperation]) : core.OwnershipInstruction
+  (let
+    [body-id : core.OwnershipBodyId (linear.id)]
+    (core.ownership-instruction-encode (& body-id) operation)))
+
+(define (block-sources [block : i64] [count : i64]) : (__tl_dyn-array
+    core.OwnershipSource)
+  (let
+    [out : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource count)]
+    [i : i64 0]
+    (begin
+      (while (< i count)
+        (begin
+          (set! (array-ref out i) (source block i))
+          (+= i 1)))
+      out)))
 
 (define (modes [family : i64]) : (Array model.Mode 2)
   (array
@@ -82,9 +94,8 @@
         (core.OwnershipBlock
           (__tl_make-array
             (instruction
-              (core.OwnershipOperation.BindFresh (linear.obligation 0))
-              0
-              0))
+              (core.OwnershipOperation.BindFresh (linear.obligation 0))))
+          (block-sources 0 1)
           (if (< family 3)
             (core.OwnershipTerminator.Goto (linear.block 1))
             (core.OwnershipTerminator.Branch
@@ -100,10 +111,8 @@
               ;; An ordinary Copy evaluation supplies a new unknown Boolean
               ;; on each header visit; finite exit choices are actual paths.
               (__tl_make-array
-                (instruction
-                  (core.OwnershipOperation.Assign (linear.place 6))
-                  1
-                  0))
+                (instruction (core.OwnershipOperation.Assign (linear.place 6))))
+              (block-sources 1 1)
               (core.OwnershipTerminator.Branch
                 (linear.place 6)
                 (linear.block 2)
@@ -124,9 +133,7 @@
                     (core.OwnershipOperation.BindFresh (linear.obligation 1))
                     (core.OwnershipOperation.Cleanup
                       (linear.obligation 0)
-                      (linear.cleanup 1)))
-                  2
-                  0))
+                      (linear.cleanup 1)))))
               (unless
                 (= family 1)
                 (set!
@@ -134,19 +141,21 @@
                   (instruction
                     (if (= family 2)
                       (core.OwnershipOperation.Leave (linear.obligation 1))
-                      (core.OwnershipOperation.Initialize (linear.place 0)))
-                    2
-                    1)))
+                      (core.OwnershipOperation.Initialize (linear.place 0))))))
               (set!
                 (array-ref blocks 2)
-                (core.OwnershipBlock
-                  instructions
-                  (core.OwnershipTerminator.Goto (linear.block 1))
-                  (source
-                    2
-                    (if (= family 1)
-                      1
-                      2)))))))
+                (let
+                  [block-src : (__tl_dyn-array core.OwnershipSource)
+                    (block-sources 2 (array-length instructions))]
+                  (core.OwnershipBlock
+                    instructions
+                    block-src
+                    (core.OwnershipTerminator.Goto (linear.block 1))
+                    (source
+                      2
+                      (if (= family 1)
+                        1
+                        2))))))))
         (begin
           (set!
             (array-ref blocks 1)
@@ -155,9 +164,8 @@
                 (instruction
                   (core.OwnershipOperation.Cleanup
                     (linear.obligation 0)
-                    (linear.cleanup 1))
-                  1
-                  0))
+                    (linear.cleanup 1))))
+              (block-sources 1 1)
               (core.OwnershipTerminator.Goto (linear.block 3))
               (source 1 1)))
           (let
@@ -175,23 +183,26 @@
                   (instruction
                     (core.OwnershipOperation.Cleanup
                       (linear.obligation 0)
-                      (linear.cleanup 1))
-                    2
-                    0)))
+                      (linear.cleanup 1)))))
               (set!
                 (array-ref blocks 2)
-                (core.OwnershipBlock
-                  instructions
-                  (core.OwnershipTerminator.Goto (linear.block 3))
-                  (source
-                    2
-                    (if (= family 3)
-                      1
-                      0))))))))
+                (let
+                  [block-src : (__tl_dyn-array core.OwnershipSource)
+                    (block-sources 2 (array-length instructions))]
+                  (core.OwnershipBlock
+                    instructions
+                    block-src
+                    (core.OwnershipTerminator.Goto (linear.block 3))
+                    (source
+                      2
+                      (if (= family 3)
+                        1
+                        0)))))))))
       (set!
         (array-ref blocks 3)
         (core.OwnershipBlock
           (__tl_make-array core.OwnershipInstruction 0)
+          (__tl_make-array core.OwnershipSource 0)
           (core.OwnershipTerminator.Return
             (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0)))
           (source 3 0)))
@@ -563,14 +574,16 @@
             (begin
               (while (< index (array-length node.instructions))
                 (let
-                  [operation : (& body core.OwnershipOperation)
-                    (& (array-ref node.instructions index).operation)]
+                  [operation : core.OwnershipOperation
+                    (core.ownership-instruction-decode
+                      (& body.id)
+                      (& (array-ref node.instructions index)))]
                   [ordinary? : bool
                     (and
                       (< family 3)
                       (= block 1)
                       (= index 0)
-                      (match operation
+                      (match (& operation)
                         [(core.OwnershipOperation.Assign place)
                           (and
                             (= place.index 6)
@@ -592,7 +605,7 @@
                             (event-operation?
                               body
                               (& (array-ref path.events event))
-                              operation))
+                              (& operation)))
                           (return false))
                         (+= event 1)))
                     (+= index 1))))
