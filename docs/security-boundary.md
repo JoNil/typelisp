@@ -316,8 +316,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `enum:stdlib.hashmap.generated.i64.i64/GeneratedHashmapProbe` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
-- `enum:stdlib.hashmap.generated.i64.i64/GeneratedHashmapSlotState` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
-
 - `enum:stdlib.hashmap.generated.i64.i64/Lookup` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `enum:stdlib.hashmap.generated.i64.i64/RemoveResult` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
@@ -1956,7 +1954,11 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.hashmap.generated.i64.i64/insert-ref!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
+- `function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
+
 - `function:stdlib.hashmap.generated.i64.i64/is-empty?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
+
+- `function:stdlib.hashmap.generated.i64.i64/iter-end` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
 - `function:stdlib.hashmap.generated.i64.i64/key-eq?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 

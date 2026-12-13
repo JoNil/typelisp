@@ -2382,25 +2382,10 @@
 
 (cfg
   compiler-surface-selftest
-  (define (surface-typecheck-facts-test-fragment-two) : surface_facts.SurfaceTypecheckFacts
-    (surface_facts.SurfaceTypecheckFacts
-      4
-      5
-      13
-      17
-      19
-      (__tl_make-array 30 31)
-      (__tl_make-array 40 41)
-      (__tl_make-array 0 1))))
-
-(cfg
-  compiler-surface-selftest
   (define (surface-typecheck-facts-tests-ok?) : bool
     (let
       [first : surface_facts.SurfaceTypecheckFacts
         (surface-typecheck-facts-test-fragment-one)]
-      [second : surface_facts.SurfaceTypecheckFacts
-        (surface-typecheck-facts-test-fragment-two)]
       [bad-order : surface_facts.SurfaceTypecheckFacts
         (surface_facts.SurfaceTypecheckFacts
           1
@@ -2421,8 +2406,6 @@
           (__tl_make-array 50 51)
           (__tl_make-array 60 61)
           (__tl_make-array 0 0))]
-      [builder : surface_facts.SurfaceTypecheckFactsBuilder
-        (surface_facts.surface-typecheck-facts-builder-empty)]
       [ok : bool true]
       (if (or
         (not (surface_facts.surface-typecheck-facts-valid? first))
@@ -2463,62 +2446,6 @@
           (surface_facts.surface-facts-shared-view first)))
         unit
         (set! ok false))
-      (surface_facts.surface-typecheck-facts-clear!)
-      (match (surface_facts.surface-typecheck-facts-builder-append
-        (surface_facts.surface-facts-shared-view builder)
-        first)
-        [(Err _) (set! ok false)]
-        [(Ok next) (set! builder next)])
-      ;; A rejected fragment leaves the completed prefix reusable.
-      (match (surface_facts.surface-typecheck-facts-builder-append
-        (surface_facts.surface-facts-shared-view builder)
-        bad-order)
-        [(Err _) unit]
-        [(Ok _) (set! ok false)])
-      (match (surface_facts.surface-typecheck-facts-builder-append
-        (surface_facts.surface-facts-shared-view builder)
-        second)
-        [(Err _) (set! ok false)]
-        [(Ok next) (set! builder next)])
-      (match (surface_facts.surface-typecheck-facts-builder-finish builder)
-        [(Err _) (set! ok false)]
-        [(Ok composed)
-          (if (and
-            (= composed.macro-prefix-decl-count 6)
-            (= composed.prefix-decl-count 8)
-            (= composed.summary-values 18)
-            (= composed.summary-functions 24)
-            (= composed.summary-externs 30)
-            (surface-typecheck-facts-i64-array-eq?
-              (surface_facts.surface-facts-shared-view
-                composed.clone-call-indices)
-              (__tl_make-array 0 0 2 3 4)))
-            unit
-            (set! ok false))
-          (if (surface_facts.surface-typecheck-facts-publish-composite!
-            composed)
-            unit
-            (set! ok false))
-          (if (and
-            (surface_facts.surface-typecheck-facts-rebase-composite-macro-prefix!
-              9)
-            (surface_facts.surface-typecheck-facts-rebase-composite-typecheck-prefix!
-              11
-              20
-              30
-              40)
-            (=
-              (surface_facts.surface-typecheck-facts-current).macro-prefix-decl-count
-              9)
-            (=
-              (surface_facts.surface-typecheck-facts-current).prefix-decl-count
-              11)
-            (=
-              (surface_facts.surface-typecheck-facts-current).summary-values
-              20)
-            (surface_facts.surface-typecheck-facts-composite-active?))
-            unit
-            (set! ok false))])
       (surface_facts.surface-typecheck-facts-clear!)
       ok)))
 

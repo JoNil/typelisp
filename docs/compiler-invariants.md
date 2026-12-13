@@ -2417,8 +2417,7 @@ post-register-allocation form used by the backend. A
 `MachineInstr` states its form, operand width, physical registers (by
 `compiler_abi` register id, which for the general-purpose registers is the
 hardware encoding number) and immediate. `compiler-machine-x64-asm-line` spells
-it and `compiler-machine-x64-encode!` encodes it. Neither chooses a register, a
-width or a form. Construction goes through `compiler-machine-x64-checked`, which
+it and never chooses a register, a width or a form. Construction goes through `compiler-machine-x64-checked`, which
 turns an operand the form cannot encode into a diagnostic.
 
 The pilot family is integer register-to-register `mov` and imm32 `mov`.

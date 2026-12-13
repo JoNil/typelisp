@@ -1,12 +1,11 @@
 ;; compiler_machine_x64.tl - typed post-register-allocation x86-64 machine
-;; instructions, with one assembly serializer and one byte encoder (#7055).
+;; instructions and their assembly serializer (#7055).
 ;;
 ;; A record states its instruction completely: the opcode form, the operand
 ;; width, physical registers by encoding number, and the immediate. Registers
 ;; are `compiler_abi` register ids, whose general-purpose ids 0-15 are the
-;; hardware encoding numbers rax..r15. Both serializers read only the record,
-;; so the assembly text and the object bytes of one record cannot disagree
-;; about a register, a width or a form: neither chooses one.
+;; hardware encoding numbers rax..r15. The serializer reads only the record: it
+;; never chooses a register, a width or a form.
 ;;
 ;; `compiler-machine-x64-check` decides whether a form can encode its operands.
 ;; `compiler-machine-x64-checked` is the construction boundary: an operand its
@@ -14,11 +13,10 @@
 ;; inferred width.
 ;;
 ;; Extension rules. A new instruction enters as a variant with every operand
-;; explicit, with an arm in each of `-check`, `-asm-line`, `-size` and
-;; `-encode!`, and with assembler-derived golden text and bytes in
-;; compiler_machine_x64_tests. No variant carries preformatted text or
-;; preencoded bytes; an instruction that has not migrated stays backend text
-;; until its family does (#7022, #7028-#7031).
+;; explicit, with an arm in each of `-check` and `-asm-line`, and with
+;; assembler-derived golden text in compiler_machine_x64_tests. No variant
+;; carries preformatted text or preencoded bytes; an instruction that has not
+;; migrated stays backend text until its family does (#7022, #7028-#7031).
 (import stdlib.byte_buf_core)
 (import stdlib.io)
 (import stdlib.string)
@@ -146,86 +144,13 @@
         (string.int->string imm)
         (compiler-machine-x64-register-name width dst))]))
 
-;; The instruction's line of TypeLisp assembly, with its indent and newline.
-(define (compiler-machine-x64-asm-line [instr : MachineInstr]) : String
-  (let
-    [parts : MachineAsmParts (compiler-machine-x64-asm-parts instr)]
-    (str_cat.str-cat parts.head parts.source ", " parts.destination "\n")))
-
-(define (compiler-machine-x64-high? [reg : i64]) : bool
-  (>= reg 8))
-
-;; The REX prefix of a register-direct form (0x40 for none needed at W32):
-;; W for 64-bit operands, R for the ModRM reg field, B for its r/m field.
-(define (compiler-machine-x64-rex
-  [width : MachineWidth]
-  [reg-field : i64]
-  [rm-field : i64]) : i64
-  (+
-    (match width
-      [(W32) 0x40]
-      [(W64) 0x48])
-    (+
-      (if (compiler-machine-x64-high? reg-field)
-        4
-        0)
-      (if (compiler-machine-x64-high? rm-field)
-        1
-        0))))
-
-;; Encoded length in bytes.
-(define (compiler-machine-x64-size [instr : MachineInstr]) : i64
-  (match instr
-    [(MovRR width dst src)
-      (if (= (compiler-machine-x64-rex width src dst) 0x40)
-        2
-        3)]
-    [(MovRI width dst _)
-      (match width
-        [(W32)
-          (if (compiler-machine-x64-high? dst)
-            6
-            5)]
-        [(W64) 7])]))
-
 (define (compiler-machine-x64-push!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
   [value : i64]) : unit
   (byte_buf_core.byte-buf-builder-push out (cast (bit-and value 0xff) : u8)))
 
-(define (compiler-machine-x64-push-imm32!
-  [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [value : i64]) : unit
-  (compiler-machine-x64-push! out value)
-  (compiler-machine-x64-push! out (shr value 8))
-  (compiler-machine-x64-push! out (shr value 16))
-  (compiler-machine-x64-push! out (shr value 24)))
-
-;; Appends the instruction's bytes: `89 /r` for a register move, `B8+rd id` for
-;; `movl $imm`, `REX.W C7 /0 id` for `movq $imm`, as GNU as encodes them.
-(define (compiler-machine-x64-encode!
-  [out : (&mut out byte_buf_core.ByteBufBuilder)]
-  [instr : MachineInstr]) : unit
-  (match instr
-    [(MovRR width dst src)
-      (let
-        [rex : i64 (compiler-machine-x64-rex width src dst)]
-        (unless (= rex 0x40) (compiler-machine-x64-push! out rex))
-        (compiler-machine-x64-push! out 0x89)
-        (compiler-machine-x64-push!
-          out
-          (+ 0xc0 (+ (* (bit-and src 7) 8) (bit-and dst 7)))))]
-    [(MovRI width dst imm)
-      (match width
-        [(W32)
-          (when
-            (compiler-machine-x64-high? dst)
-            (compiler-machine-x64-push! out 0x41))
-          (compiler-machine-x64-push! out (+ 0xb8 (bit-and dst 7)))]
-        [(W64)
-          (compiler-machine-x64-push!
-            out
-            (compiler-machine-x64-rex (W64) 0 dst))
-          (compiler-machine-x64-push! out 0xc7)
-          (compiler-machine-x64-push! out (+ 0xc0 (bit-and dst 7)))])
-      (compiler-machine-x64-push-imm32! out imm)]))
+;; The instruction's line of TypeLisp assembly, with its indent and newline.
+(define (compiler-machine-x64-asm-line [instr : MachineInstr]) : String
+  (let
+    [parts : MachineAsmParts (compiler-machine-x64-asm-parts instr)]
+    (str_cat.str-cat parts.head parts.source ", " parts.destination "\n")))

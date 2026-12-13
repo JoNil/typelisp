@@ -22,8 +22,8 @@
         (unless
           (unsafe
             ;; unsafe: publishes global surface facts; cleared before this arena ends
-            (surface_facts.surface-typecheck-facts-publish-composite! facts))
-          (io.panic "source composite facts must be valid"))
+            (surface_facts.surface-typecheck-facts-publish! facts))
+          (io.panic "source facts must be valid"))
         (in-arena
           home
           (unsafe
@@ -39,7 +39,6 @@
       (unless
         (and
           (surface_facts.surface-typecheck-facts-active?)
-          (surface_facts.surface-typecheck-facts-composite-active?)
           (surface_facts.surface-typecheck-facts-valid? facts)
           (= (array-ref facts.clone-decl-keys 0) 7)
           (= (array-ref facts.clone-root-keys 0) 11)

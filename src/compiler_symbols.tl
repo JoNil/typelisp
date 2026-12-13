@@ -2532,18 +2532,6 @@
     macro-modules
     0))
 
-(define (build-compiler-symbol-list
-  [decls : (& ast.AstDeclList)]
-  [symbols : CompilerSymbols]
-  [index : i64]) : ResultCompilerSymbols
-  (build-compiler-symbol-list-in-module
-    decls
-    (& (ast.ast-decl-path-list-new))
-    symbols
-    index
-    (compiler-symbol-root-module-id)
-    cbi.compiler-builtin-id-fix-empty))
-
 (define (compiler-symbol-decl-counts-for-index? [decl : (& ast.AstDecl)]) : bool
   (match decl
     [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
@@ -3058,11 +3046,14 @@
       (let
         [symbols
           (try
-            (build-compiler-symbol-list
+            (build-compiler-symbol-list-in-module
               decls
+              (& (ast.ast-decl-path-list-new))
               (compiler-symbols-empty-with-decls
                 (compiler-decl-list-index-count decls))
-              0))]
+              0
+              (compiler-symbol-root-module-id)
+              cbi.compiler-builtin-id-fix-empty))]
         [macro-modules : sym_i64_env.SymI64Env
           (compiler-symbols-macro-module-set decls)]
         [aliased : CompilerSymbols

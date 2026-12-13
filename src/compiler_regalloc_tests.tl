@@ -50,75 +50,31 @@
       (= (reg.compiler-reg-low-bit-index32 0) 31)
       (= (reg.compiler-reg-low-bit-index32 0x100000000) 31))))
 
-(cfg
-  test
-  (define (compiler-reg-call-word-range-case [index : i64]) : i64
-    (if (= index 0)
-      0
-      (if (= index 1)
-        1
-        (if (= index 2)
-          2
-          (if (= index 3)
-            0x80000000
-            (if (= index 4)
-              0xffffffff
-              (if (= index 5)
-                0x100000000
-                (if (= index 6)
-                  0x100000001
-                  (if (= index 7)
-                    0x300000000
-                    0x80000001))))))))))
+;; Plan one function the way the backend's first scalar pass does. Vars from
+;; `forced-spill-from` up are forced to memory; negative forces none.
+(define (compiler-reg-plan-function-scalar-cold-for-abi
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [func : (& ir.CompilerIrFunction)]
+  [forced-spill-from : i64]) : reg.CompilerRegPlan
+  (reg.compiler-reg-plan-scalar-core-with-defer
+    (ast.ast-node-pool-reader-type-segment-bases)
+    target-abi
+    func
+    forced-spill-from
+    (- 0 1)
+    (>= forced-spill-from 0)
+    (reg.compiler-reg-function-var-types func)
+    (reg.compiler-reg-assignment-table-empty)
+    false
+    false).plan)
 
-(cfg
-  test
-  (define (compiler-reg-call-word-range-base [index : i64]) : i64
-    (if (= index 0)
-      0
-      (if (= index 1)
-        1
-        (if (= index 2)
-          25
-          31)))))
+(define (compiler-reg-plan-function-scalar-for-abi
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [func : (& ir.CompilerIrFunction)]) : reg.CompilerRegPlan
+  (compiler-reg-plan-function-scalar-cold-for-abi target-abi func (- 0 1)))
 
-;; Differential oracle for the mask rewrite of `compiler-reg-call-word-in-range?`.
-;; `compiler-reg-call-word-count-in-range` still has the original shape -- walk
-;; the set bits through `compiler-reg-low-bit-index32` and range-test each one --
-;; so "any bit in range" must equal "the walk counted more than zero" for every
-;; input. A disagreement is a miscompile in interference testing, not a slow
-;; compile.
-;;
-;; The bases reach 31 and the ranges pass 40 on purpose: that is the only way to
-;; exercise the edge case the rewrite folds in, where a word carrying bits above
-;; position 31 reports position 31 because `compiler-reg-low-bit-index32` masks
-;; to `0xffffffff` and answers 31 for an empty low word.
-(cfg
-  test
-  (define (compiler-reg-call-word-in-range-matches-walk?) : bool
-    (let
-      [ok : bool true]
-      (for [case-index (iterator.range 0 9)]
-        (let
-          [bits : i64 (compiler-reg-call-word-range-case case-index)]
-          (for [base-index (iterator.range 0 4)]
-            (let
-              [base : i64 (compiler-reg-call-word-range-base base-index)]
-              (for [start (iterator.range -2 34)]
-                (begin
-                  (for [end (iterator.range start 42)]
-                    (if (=
-                      (reg.compiler-reg-call-word-in-range? bits base start end)
-                      (>
-                        (compiler-reg-call-word-count-in-range
-                          bits
-                          base
-                          start
-                          end)
-                        0))
-                      unit
-                      (set! ok false)))))))))
-      ok)))
+(define (compiler-reg-plan-function-scalar [func : (& ir.CompilerIrFunction)]) : reg.CompilerRegPlan
+  (compiler-reg-plan-function-scalar-for-abi Linux func))
 
 (define (compiler-reg-remat-defn-with-invariant-loads?
   [instr : ir.CompilerIrInstr]
@@ -362,7 +318,7 @@
               (match (ir.compiler-ir-block-seq-ref seq 1)
                 [(Block _ found) found])]
             [plan : reg.CompilerRegPlan
-              (reg.compiler-reg-plan-function-scalar-cold-for-abi
+              (compiler-reg-plan-function-scalar-cold-for-abi
                 Linux
                 (& rewritten)
                 temp-start)]
@@ -1819,10 +1775,7 @@
       [type-info : reg.CompilerRegVarTypes
         (reg.compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-cold-for-abi
-          Linux
-          (& func)
-          (- 0 1))]
+        (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [initial-spilled : i64
         (compiler-reg-call-hole-spilled-value-count (& plan) count)]
       [split-res : reg.CompilerRegCallHoleSplit
@@ -1865,10 +1818,7 @@
       [type-info : reg.CompilerRegVarTypes
         (reg.compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-cold-for-abi
-          Linux
-          (& func)
-          (- 0 1))]
+        (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [split-plan : reg.CompilerRegPlan
         (test-ch-split-plan-function
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -1930,10 +1880,7 @@
       [type-info : reg.CompilerRegVarTypes
         (reg.compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-cold-for-abi
-          Linux
-          (& func)
-          (- 0 1))]
+        (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [assignments : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& plan))]
       [init-ok? : bool
@@ -2080,10 +2027,7 @@
       [type-info : reg.CompilerRegVarTypes
         (reg.compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-cold-for-abi
-          Linux
-          (& func)
-          (- 0 1))]
+        (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       (test-ch-split-plan-function
         (ast.ast-node-pool-reader-type-segment-bases)
         Linux
@@ -2139,10 +2083,7 @@
            }")]
       [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-cold-for-abi
-          Linux
-          (& func)
-          (- 0 1))]
+        (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [init-csrs : i64
         (reg.compiler-reg-call-hole-plan-csr-count Linux 8 (& plan))]
       [init-a : reg.CompilerRegAssignmentTable
@@ -2194,10 +2135,7 @@
            }")]
       [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-cold-for-abi
-          Linux
-          (& func)
-          (- 0 1))]
+        (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) (- 0 1))]
       [pa : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& plan))]
       ;; Force non-call-spanning local %3 into %rdi so reclaiming %rdi for %0 requires 1-hop relocation.
@@ -2333,7 +2271,7 @@
         (reg.compiler-reg-function-var-types (& f-pool))]
       ;; Blocked {r8, r9} -> must NOT move %4 into rax/rsi/rdi/rcx/rdx/r10/r11.
       [i-blk : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& f-pool)
@@ -2342,7 +2280,8 @@
           false
           ti-pool
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [a-blk : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-blk.plan))]
       [_b0 : reg.CompilerRegAssignmentTable
@@ -2382,7 +2321,7 @@
             cabi.compiler-reg-id-r13))]
       ;; Free {r8, r9} -> may evict r12 half of %4 strictly into r8 or r9.
       [i-ok : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& f-pool)
@@ -2391,7 +2330,8 @@
           false
           ti-pool
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [a-ok : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-ok.plan))]
       [_o0 : reg.CompilerRegAssignmentTable
@@ -2444,7 +2384,7 @@
       [ti-cu : reg.CompilerRegVarTypes
         (reg.compiler-reg-function-var-types (& f-cu))]
       [i-cu : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& f-cu)
@@ -2453,7 +2393,8 @@
           false
           ti-cu
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [a-cu : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-cu.plan))]
       [_c0 : reg.CompilerRegAssignmentTable
@@ -2503,7 +2444,7 @@
       [ti-mm : reg.CompilerRegVarTypes
         (reg.compiler-reg-function-var-types (& f-mm))]
       [i-mm : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& f-mm)
@@ -2512,7 +2453,8 @@
           false
           ti-mm
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [a-mm : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-mm.plan))]
       [_m0 : reg.CompilerRegAssignmentTable
@@ -2571,7 +2513,7 @@
            }")]
       [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
       [init : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& func)
@@ -2580,7 +2522,8 @@
           false
           ti
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [init-a : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& init.plan))]
       [init-ok? : bool
@@ -2649,7 +2592,7 @@
            }")]
       [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
       [init : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& func)
@@ -2658,7 +2601,8 @@
           false
           ti
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [pa : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& init.plan))]
       ;; Occupy every caller-saved GP reg EXCEPT %rsi across %0's hot uses, and
@@ -2768,7 +2712,7 @@
       [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
       ;; Control: empty esplit -> P7 evicts %0 from CSR %r12 into %rdi.
       [i-ctl : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& func)
@@ -2777,7 +2721,8 @@
           false
           ti
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [a-ctl : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-ctl.plan))]
       [_c0 : reg.CompilerRegAssignmentTable
@@ -2796,7 +2741,7 @@
             cabi.compiler-reg-id-rdi))]
       ;; With an eager P11b shadow region referencing CSR %r12 -> P7 must skip.
       [i-sh : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& func)
@@ -2805,7 +2750,8 @@
           false
           ti
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [a-sh : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-sh.plan))]
       [_s0 : reg.CompilerRegAssignmentTable
@@ -2916,7 +2862,7 @@
           s)]
       ;; Case A: shadow starts at lo == end(%0) on %rax (only free caller-saved reg).
       [i-at : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& func)
@@ -2925,7 +2871,8 @@
           false
           ti
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [p-end : i64 (array-ref i-at.base.interval-index.ends 0)]
       [a-at : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-at.plan))]
@@ -2991,7 +2938,7 @@
             cabi.compiler-reg-id-r12))]
       ;; Case B (control): shadow starts at lo == end(%0) + 2 on %rax -> allowed.
       [i-after : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& func)
@@ -3000,7 +2947,8 @@
           false
           ti
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [a-after : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& i-after.plan))]
       [_b0 : reg.CompilerRegAssignmentTable
@@ -3090,7 +3038,7 @@
            }")]
       [ti : reg.CompilerRegVarTypes (reg.compiler-reg-function-var-types func)]
       [init : reg.CompilerRegScalarInitial
-        (reg.compiler-reg-plan-scalar-core
+        (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
           Linux
           (& func)
@@ -3099,7 +3047,8 @@
           false
           ti
           (reg.compiler-reg-assignment-table-empty)
-          true)]
+          true
+          false)]
       [pa : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& init.plan))]
       [_p0 : reg.CompilerRegAssignmentTable
@@ -3316,7 +3265,7 @@
           [ti : reg.CompilerRegVarTypes
             (reg.compiler-reg-function-var-types func)]
           [init : reg.CompilerRegScalarInitial
-            (reg.compiler-reg-plan-scalar-core
+            (reg.compiler-reg-plan-scalar-core-with-defer
               tsb
               Linux
               func
@@ -3325,7 +3274,8 @@
               false
               ti
               (reg.compiler-reg-assignment-table-empty)
-              true)]
+              true
+              false)]
           [asgn : reg.CompilerRegAssignmentTable
             (reg.compiler-reg-assignment-table-merge
               base-asgn
@@ -3606,75 +3556,6 @@
             ;; and defined after it, so not live into it either
             (not (= (array-ref stamp 7) 1))
             (> (array-ref cursor 1) 0)))])))
-
-;; Through-value eligibility: a REGISTER home admits, a spill home declines (it
-;; has no register to give up), a missing home declines, and the planner's
-;; ineligible set declines even a register-homed value.
-(cfg
-  test
-  (define (compiler-reg-loop-park-eligible-ok?) : bool
-    (let
-      [assignments : reg.CompilerRegAssignmentTable
-        (reg.compiler-reg-assignments-prepend
-          (& (reg.CompilerRegAssignment 0 (Register cabi.compiler-reg-id-r12)))
-          (reg.compiler-reg-assignments-prepend
-            (&
-              (reg.CompilerRegAssignment
-                1
-                (Spill (reg.compiler-reg-stack-slot-offset 1))))
-            (reg.compiler-reg-assignments-prepend
-              (&
-                (reg.CompilerRegAssignment
-                  3
-                  (Register cabi.compiler-reg-id-r13)))
-              (reg.compiler-reg-assignment-table-empty))))]
-      [type-info : reg.CompilerRegVarTypes
-        (let
-          [func (compiler-reg-loop-park-direct-function)]
-          (reg.compiler-reg-function-var-types func))]
-      [ineligible : live.CompilerLiveI64Set
-        (live.compiler-live-set-insert (live.compiler-live-set-empty) 3)]
-      [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      (and
-        (let
-          [type-info-copy type-info]
-          [assignments-copy assignments]
-          [set-empty (live.compiler-live-set-empty)]
-          (reg.compiler-reg-loop-park-through-eligible?
-            bases
-            type-info-copy
-            assignments-copy
-            set-empty
-            0))
-        (not
-          (let
-            [type-info-copy type-info]
-            [assignments-copy assignments]
-            [set-empty (live.compiler-live-set-empty)]
-            (reg.compiler-reg-loop-park-through-eligible?
-              bases
-              type-info-copy
-              assignments-copy
-              set-empty
-              1)))
-        (not
-          (let
-            [type-info-copy type-info]
-            [assignments-copy assignments]
-            [set-empty (live.compiler-live-set-empty)]
-            (reg.compiler-reg-loop-park-through-eligible?
-              bases
-              type-info-copy
-              assignments-copy
-              set-empty
-              2)))
-        (not
-          (reg.compiler-reg-loop-park-through-eligible?
-            bases
-            type-info
-            assignments
-            ineligible
-            3))))))
 
 ;; Reload SITES. The plain fixture's single exit target has no predecessor
 ;; outside the loop and no phi, so the reload goes at its head; the splice
@@ -6260,10 +6141,10 @@
 (cfg
   test
   (define (compiler-reg-low-xmm-vector-boundaries-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar
+    (match (compiler-reg-plan-function-scalar
       (& (compiler-reg-low-xmm-splat-boundary-function)))
       [(Plan splat-assignments _ _ _ _ _)
-        (match (reg.compiler-reg-plan-function-scalar
+        (match (compiler-reg-plan-function-scalar
           (& (compiler-reg-low-xmm-vector-clobber-function)))
           [(Plan clobber-assignments _ _ _ _ _)
             (and
@@ -6400,7 +6281,7 @@
   ;; sees a clobber-free function and both params keep their incoming ABI
   ;; registers (%rdi/%rsi) -- the crc_update shape.
   (define (compiler-reg-scalar-param-const-shift-pin-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-const-shift-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -6423,7 +6304,7 @@
   ;; greedy CSR homes; the %rcx narrowing is asserted by
   ;; compiler-reg-scalar-param-rcx-shift-span-ok? below.)
   (define (compiler-reg-scalar-param-var-shift-pin-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-var-shift-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -6456,7 +6337,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-param-dead-before-call-pin-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-dead-before-call-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -6496,7 +6377,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-param-rdx-div-span-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-rdx-div-span-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -6538,7 +6419,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-param-rcx-shift-span-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-rcx-shift-span-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -6580,7 +6461,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-param-pin-coalesce-demote-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-pin-coalesce-demote-function)))
       [(Plan assignments _ _ _ _ _)
@@ -6625,7 +6506,7 @@
 ;; `lea ; cmp ; jge exit ; mov ; jmp top` into `add ; cmp ; jl top`. The
 ;; accumulator web (v0/v3) keeps the home it already had.
 (define (compiler-reg-self-loop-counter-coalesce-plan-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar-for-abi
+  (match (compiler-reg-plan-function-scalar-for-abi
     Linux
     (& (compiler-reg-self-loop-exit-live-phi-function true)))
     [(Plan assignments _ _ _ _ _)
@@ -6660,10 +6541,10 @@
       (= (array-ref exit-read-mask 1) 0)
       (= (array-ref late-read-mask 0) 0)
       (= (array-ref late-read-mask 1) 0)
-      (match (reg.compiler-reg-plan-function-scalar-for-abi Linux (& exit-read))
+      (match (compiler-reg-plan-function-scalar-for-abi Linux (& exit-read))
         [(Plan assignments _ _ _ _ _)
           (compiler-reg-different-location? assignments 0 1)])
-      (match (reg.compiler-reg-plan-function-scalar-for-abi Linux (& late-read))
+      (match (compiler-reg-plan-function-scalar-for-abi Linux (& late-read))
         [(Plan assignments _ _ _ _ _)
           (compiler-reg-different-location? assignments 0 1)]))))
 
@@ -6700,7 +6581,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-linux-param-registers-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-register-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -6725,7 +6606,7 @@
   ;; param-entry scheduling lets greedy place this non-call-spanning param in
   ;; a caller-saved non-REX home instead of forcing a callee-saved register.
   (define (compiler-reg-scalar-windows-param-registers-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Windows
       (& (compiler-reg-param-register-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -7082,7 +6963,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-float-param-registers-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-float-param-register-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -7110,7 +6991,7 @@
   ;; (%xmm3/%xmm4) instead of forcing callee-saved %xmm6/%xmm7 saves, while
   ;; avoiding later incoming arg register %xmm2.
   (define (compiler-reg-scalar-win64-float-param-registers-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Windows
       (& (compiler-reg-float-param-register-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -7131,7 +7012,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-mixed-float-call-args-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-mixed-float-call-arg-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -7151,7 +7032,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-win64-mixed-float-call-args-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Windows
       (& (compiler-reg-mixed-float-call-arg-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -7172,7 +7053,7 @@
 (cfg
   test
   (define (compiler-reg-scalar-windows-rsi-rdi-pool-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Windows
       (& (compiler-reg-win64-rsi-rdi-pressure-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -7273,7 +7154,7 @@
   ;; first callee-saved register and is copied there once at entry instead of
   ;; being reloaded from the stack at every use.
   (define (compiler-reg-scalar-param-clobber-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-clobber-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -7290,7 +7171,7 @@
   ;; register-eligible), so in this zero-clobber function it keeps its
   ;; incoming %rdi instead of taking a greedy callee-saved home.
   (define (compiler-reg-scalar-aggregate-param-pinned-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-param-aggregate-function)))
       [(Plan assignments ineligible _ _ _ _)
@@ -7312,7 +7193,7 @@
   ;; order -- %rax/%rsi/%rdi with the current pool ordering -- skipping the
   ;; pinned %r9; nothing spills.
   (define (compiler-reg-scalar-zero-call-param-conflict-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar-for-abi
+    (match (compiler-reg-plan-function-scalar-for-abi
       Linux
       (& (compiler-reg-zero-call-param-conflict-function)))
       [(Plan assignments _ _ _ _ _)
@@ -7859,7 +7740,7 @@
         (reg.compiler-reg-function-spill-weights (& func))]
       [discounted : (__tl_dyn-array i64)
         (compiler-reg-function-spill-weights-remat (& func) empty-coalesce)]
-      (match (reg.compiler-reg-plan-function-scalar (& func))
+      (match (compiler-reg-plan-function-scalar (& func))
         [(Plan assignments _ _ _ _ _)
           (and
             (> (array-ref raw 0) (array-ref raw 1))
@@ -7918,7 +7799,7 @@
 (cfg
   test
   (define (compiler-reg-spill-weight-eviction-ok?) : bool
-    (match (reg.compiler-reg-plan-function-scalar
+    (match (compiler-reg-plan-function-scalar
       (& (compiler-reg-spill-weight-eviction-function)))
       [(Plan assignments _ _ _ _ _)
         (and
@@ -7973,7 +7854,7 @@
         (compiler-reg-function-ref-counts (& func))]
       [weighted-counts : (__tl_dyn-array i64)
         (reg.compiler-reg-function-spill-weights (& func))]
-      (match (reg.compiler-reg-plan-function-scalar (& func))
+      (match (compiler-reg-plan-function-scalar (& func))
         [(Plan assignments _ _ _ _ _)
           (and
             (= (array-ref static-counts 0) (array-ref static-counts 1))
@@ -8199,7 +8080,7 @@
     (let
       [func : ir.CompilerIrFunction
         (compiler-reg-foldable-rebate-function true)]
-      (match (reg.compiler-reg-plan-function-scalar (& func))
+      (match (compiler-reg-plan-function-scalar (& func))
         [(Plan assignments _ _ _ _ _)
           (and
             (compiler-reg-location-any-register?
@@ -8216,7 +8097,7 @@
     (let
       [func : ir.CompilerIrFunction
         (compiler-reg-foldable-rebate-function-mentions true 4)]
-      (match (reg.compiler-reg-plan-function-scalar (& func))
+      (match (compiler-reg-plan-function-scalar (& func))
         [(Plan assignments _ _ _ _ _)
           (and
             (compiler-reg-location-any-register?
@@ -8233,7 +8114,7 @@
     (let
       [func : ir.CompilerIrFunction
         (compiler-reg-foldable-rebate-function false)]
-      (match (reg.compiler-reg-plan-function-scalar (& func))
+      (match (compiler-reg-plan-function-scalar (& func))
         [(Plan assignments _ _ _ _ _)
           (and
             (compiler-reg-location-spill-offset?
@@ -8402,8 +8283,7 @@
     (let
       [func : ir.CompilerIrFunction
         (compiler-reg-call-spanning-multiblock-local-function)]
-      [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar (& func))]
+      [plan : reg.CompilerRegPlan (compiler-reg-plan-function-scalar (& func))]
       (match plan
         [(Plan assignments _ _ _ split-vars _)
           (and
@@ -8432,7 +8312,7 @@
   (define (compiler-reg-scalar-call-spanning-multiblock-boundary-ok?) : bool
     (let
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar
+        (compiler-reg-plan-function-scalar
           (& (compiler-reg-call-spanning-multiblock-boundary-function)))]
       (match plan
         [(Plan _ _ _ _ split-vars _)
@@ -9715,14 +9595,6 @@
 (cfg
   test
   (test
-    regalloc-call-word-in-range-matches-walk
-    (test.assert-true
-      (compiler-reg-call-word-in-range-matches-walk?)
-      "mask range test agrees with the bit walk it replaced, high bits included")))
-
-(cfg
-  test
-  (test
     regalloc-canonical-register-ids
     (test.assert-true
       (compiler-reg-canonical-register-ids-ok?)
@@ -10730,45 +10602,6 @@
             (reg.compiler-reg-greedy-reg-free? occupancy index ref-counts 1 0))))
       (and resident-0-ok? emptied-ok? multi-ok? coarse-resident-ok?))))
 
-(define (compiler-reg-scratch-borrow-masks-ok?) : bool
-  (let
-    [ok : bool true]
-    (for [target (iterator.range 0 2)]
-      (let
-        [abi : cabi.CompilerRegTargetAbi
-          (if (= target 0)
-            (Linux)
-            (Windows))]
-        (for [reg-index (iterator.range 0 3)]
-          (let
-            [id : i64
-              (cond
-                [(= reg-index 0) cabi.compiler-reg-id-rsi]
-                [(= reg-index 1) cabi.compiler-reg-id-rdi]
-                [else cabi.compiler-reg-id-rbx])]
-            [bit : i64 (reg.compiler-reg-scratch-reg-bit id)]
-            (set!
-              ok
-              (and
-                ok
-                (=
-                  (not
-                    (=
-                      (bit-and
-                        (reg.compiler-reg-scratch-borrow-volatile-mask abi)
-                        bit)
-                      0))
-                  (< reg-index 2))
-                (=
-                  (not
-                    (=
-                      (bit-and
-                        (reg.compiler-reg-scratch-borrow-csr-mask abi)
-                        bit)
-                      0))
-                  (= reg-index 2))))))))
-    ok))
-
 (define (compiler-reg-early-scratch-never-spills-ok?) : bool
   (let
     [intervals : reg.CompilerRegIntervalSeq
@@ -11193,16 +11026,6 @@
        return %2
      }"))
 
-(define (compiler-reg-same-value-multi-def-census-function) : ir.CompilerIrFunction
-  (irt.func
-    "function @same_value_multi_def_census() -> i64 vars 2 {
-     entry:
-       %0 = alloc i64
-       %0 = mov 7 : i64
-       %1 = mov %0 : i64
-       return %1
-     }"))
-
 (define (compiler-reg-phi-join-function) : ir.CompilerIrFunction
   (irt.func
     "function @phi_join() -> i64 vars 2 {
@@ -11390,7 +11213,7 @@
       (compiler-reg-function-moves-with-destructive-and-casts
         (& (compiler-reg-destructive-div-exclusion-function))
         false)]
-    (match (reg.compiler-reg-plan-function-scalar (& straight))
+    (match (compiler-reg-plan-function-scalar (& straight))
       [(Plan assignments _ _ _ _ _)
         (and
           (compiler-reg-move-list-contains-undirected? straight-moves 0 1)
@@ -11613,7 +11436,7 @@
      }"))
 
 (define (compiler-reg-p22-nested-same-home? [func : ir.CompilerIrFunction]) : bool
-  (match (reg.compiler-reg-plan-function-scalar (& func))
+  (match (compiler-reg-plan-function-scalar (& func))
     [(Plan assignments _ _ _ _ _) (compiler-reg-same-location? assignments 0 1)]))
 
 (define (compiler-reg-p22-nested-copy-ok?) : bool
@@ -11906,7 +11729,7 @@
 ;; call now keeps a callee-saved register home (the integer pool is call-safe),
 ;; while the unit call result stays ineligible.
 (define (compiler-reg-scalar-call-live-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-call-live-function)))
     [(Plan assignments ineligible _ _ _ _)
       (and
@@ -11920,7 +11743,7 @@
 ;; but has no legal nonvolatile XMM home, so it spills without being structurally
 ;; ineligible.
 (define (compiler-reg-scalar-f64-call-live-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-f64-call-live-function)))
     [(Plan assignments ineligible _ _ _ _)
       (and
@@ -11930,7 +11753,7 @@
             (reg.compiler-reg-assignment-lookup assignments 0))))]))
 
 (define (compiler-reg-scalar-win64-f64-call-live-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar-for-abi
+  (match (compiler-reg-plan-function-scalar-for-abi
     Windows
     (& (compiler-reg-f64-call-live-function)))
     [(Plan assignments ineligible _ _ _ _)
@@ -12003,7 +11826,7 @@
 ;; (var 6), and clobber-free integer params (var 0) are register-eligible
 ;; 8-byte values; address-taken values (var 3 via the AddrOf) stay ineligible.
 (define (compiler-reg-scalar-handle-eligible-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-ineligible-function)))
     [(Plan assignments ineligible _ _ _ _)
       (and
@@ -12022,7 +11845,7 @@
 ;; call) is register-homed instead of being kept memory-sourced; the scalar arg
 ;; (var 1) stays eligible as before.
 (define (compiler-reg-scalar-handle-call-arg-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-handle-call-arg-function)))
     [(Plan assignments ineligible _ _ _ _)
       (and
@@ -12032,7 +11855,7 @@
           (reg.compiler-reg-assignment-lookup assignments 0)))]))
 
 (define (compiler-reg-scalar-indirect-call-arg-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar-for-abi
+  (match (compiler-reg-plan-function-scalar-for-abi
     Linux
     (& (compiler-reg-indirect-call-arg-function)))
     [(Plan assignments ineligible _ _ _ _)
@@ -12048,7 +11871,7 @@
           cabi.compiler-reg-id-rdx))]))
 
 (define (compiler-reg-scalar-c-abi-store-result-call-arg-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar-for-abi
+  (match (compiler-reg-plan-function-scalar-for-abi
     Linux
     (& (compiler-reg-c-abi-store-result-arg-function)))
     [(Plan assignments ineligible _ _ _ _)
@@ -12068,7 +11891,7 @@
     [ok : bool true]
     ;; The hidden closure environment consumes one of six Internal positions.
     (for [count (iterator.range 4 7)]
-      (match (reg.compiler-reg-plan-function-scalar-for-abi
+      (match (compiler-reg-plan-function-scalar-for-abi
         Windows
         (& (compiler-reg-indirect-call-args-function count)))
         [(Plan _ ineligible _ _ _ _)
@@ -12082,13 +11905,13 @@
     ok))
 
 (define (compiler-reg-scalar-function-intervals-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-param-livein-gap-function)))
     [(Plan _ _ intervals _ _ _)
       (compiler-reg-interval-range? (& intervals) 0 0 4)]))
 
 (define (compiler-reg-scalar-interval-guardrail-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-single-block-livein-gap-function)))
     [(Plan _ _ intervals _ _ _)
       (compiler-reg-interval-range? (& intervals) 0 0 2)]))
@@ -12098,7 +11921,7 @@
 ;; whole function (0..11) and the back-edge input back to entry (1..12). Exact
 ;; predecessor-edge uses instead produce the three ranges asserted below.
 (define (compiler-reg-scalar-edge-precise-allocation-intervals-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-loop-backedge-function)))
     [(Plan _ _ intervals _ _ _)
       (and
@@ -12108,7 +11931,7 @@
         (compiler-reg-interval-range? (& intervals) 2 4 12))]))
 
 (define (compiler-reg-scalar-loop-backedge-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-loop-backedge-function)))
     [(Plan assignments _ _ _ _ _)
       (and
@@ -12163,8 +11986,7 @@
      }"))
 
 (define (compiler-reg-scalar-zero-call-caller-saved-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
-    (& (compiler-reg-overlap-function)))
+  (match (compiler-reg-plan-function-scalar (& (compiler-reg-overlap-function)))
     [(Plan assignments _ _ _ _ _)
       (and
         (= (compiler-reg-test-assignment-table-count assignments) 7)
@@ -12185,7 +12007,7 @@
           cabi.compiler-reg-id-rdi))]))
 
 (define (compiler-reg-scalar-caller-saved-clobber-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-syscall-clobber-overlap-function)))
     [(Plan assignments _ _ _ _ _)
       (and
@@ -12202,8 +12024,7 @@
   (let
     [func : ir.CompilerIrFunction
       (compiler-reg-call-spanning-caller-saved-function)]
-    [plan : reg.CompilerRegPlan
-      (reg.compiler-reg-plan-function-scalar (& func))]
+    [plan : reg.CompilerRegPlan (compiler-reg-plan-function-scalar (& func))]
     (match plan
       [(Plan assignments _ _ _ split-vars _)
         (and
@@ -13571,45 +13392,18 @@
             (compiler-reg-root-segments-eq? (& again) (& want)))
           "sorted and unsorted unions preserve endpoint, gap and i64 rules")))))
 
-(define (compiler-reg-same-value-multi-def-census-ok?) : bool
-  (let
-    [parents : (__tl_dyn-array i64)
-      (compiler-reg-function-same-value-parents
-        (compiler-reg-same-value-multi-def-census-function))]
-    (not (reg.compiler-reg-same-value-class? (&mut parents) 0 1))))
-
 (define (compiler-reg-same-value-phi-census-ok?) : bool
   (let
     [parents : (__tl_dyn-array i64)
-      (compiler-reg-function-same-value-parents
-        (compiler-reg-loop-backedge-function))]
+      (compiler-reg-sv-multi-parents-for (compiler-reg-loop-backedge-function))]
     (not (reg.compiler-reg-same-value-class? (&mut parents) 1 2))))
 
 (define (compiler-reg-same-value-clobber-census-ok?) : bool
   (let
-    [func : ir.CompilerIrFunction (compiler-reg-same-value-clobber-function)]
-    [selection : reg.CompilerRegIntervalSelection
-      (reg.compiler-reg-live-interval-selection
-        (& func)
-        (& (live.compiler-live-analyze-function (& func))))]
-    (match selection
-      [(Selection _ interval-index)
-        (let
-          [parents : (__tl_dyn-array i64)
-            (reg.compiler-reg-function-same-value-parents-filtered
-              (& func)
-              (&
-                (let
-                  [clobber-kind-points
-                    (reg.compiler-reg-clobber-kind-points
-                      (ast.ast-node-pool-reader-type-segment-bases)
-                      func
-                      0)]
-                  (reg.compiler-reg-same-value-eligible-vars-excluding
-                    interval-index
-                    (& clobber-kind-points)
-                    (& (live.compiler-live-set-empty))))))]
-          (not (reg.compiler-reg-same-value-class? (&mut parents) 0 2)))])))
+    [parents : (__tl_dyn-array i64)
+      (compiler-reg-sv-multi-parents-for
+        (compiler-reg-same-value-clobber-function))]
+    (not (reg.compiler-reg-same-value-class? (&mut parents) 0 2))))
 
 ;; M-C (part 1): build the extended relation the way plan-from does (precise
 ;; selection index + kind-0 eligibility + var types).
@@ -13709,7 +13503,6 @@
                         (compiler-reg-coalesce-segmented-map-ok?)
                         (compiler-reg-coalesce-strict-segmented-reject-ok?)
                         (compiler-reg-merged-root-overlap-segments-ok?)
-                        (compiler-reg-same-value-multi-def-census-ok?)
                         (compiler-reg-same-value-phi-census-ok?)
                         (compiler-reg-same-value-clobber-census-ok?)
                         (compiler-reg-sv-multi-ok?))])])])])]))
@@ -13862,7 +13655,7 @@
         true))))
 
 (define (compiler-reg-tail-dispatch-pins-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-tail-dispatch-function)))
     [(Plan assignments _ _ _ _ _)
       (and
@@ -13878,7 +13671,7 @@
           cabi.compiler-reg-id-rsi))]))
 
 (define (compiler-reg-tail-dispatch-real-call-pins-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-tail-dispatch-real-call-function)))
     [(Plan assignments _ _ _ _ _)
       ;; Both params are live across a resuming call, so neither may keep a
@@ -13894,7 +13687,7 @@
             cabi.compiler-reg-id-rsi)))]))
 
 (define (compiler-reg-tail-dispatch-mixed-pins-ok?) : bool
-  (match (reg.compiler-reg-plan-function-scalar
+  (match (compiler-reg-plan-function-scalar
     (& (compiler-reg-tail-dispatch-mixed-function)))
     [(Plan assignments _ _ _ _ _)
       (and
@@ -13950,11 +13743,11 @@
           (Linux)
           (Windows))]
       [tail-plan
-        (reg.compiler-reg-plan-function-scalar-for-abi
+        (compiler-reg-plan-function-scalar-for-abi
           target
           (& (compiler-reg-tail-stack-forward-function true)))]
       [call-plan
-        (reg.compiler-reg-plan-function-scalar-for-abi
+        (compiler-reg-plan-function-scalar-for-abi
           target
           (& (compiler-reg-tail-stack-forward-function false)))]
       (match tail-plan
@@ -14026,7 +13819,7 @@
       [limit : i64
         (* 2 (cabi.compiler-abi-gp-arg-register-count target (Internal)))]
       (for [extra (iterator.range 0 2)]
-        (match (reg.compiler-reg-plan-function-scalar-for-abi
+        (match (compiler-reg-plan-function-scalar-for-abi
           target
           (& (compiler-reg-tail-overflow-function (+ limit extra))))
           [(Plan _ blocked _ _ _ _)
@@ -14049,7 +13842,7 @@
              %1 = add %0, 1 : i64
              tailcall leaf(%0, %1, 0, 0, 0, 0, 0) : i64
            }")]
-      (match (reg.compiler-reg-plan-function-scalar-for-abi target (& func))
+      (match (compiler-reg-plan-function-scalar-for-abi target (& func))
         [(Plan _ blocked _ _ _ _)
           (test.assert-true
             (and
@@ -14070,11 +13863,11 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [first : i64]
   [second : i64]) : bool
-  (match (reg.compiler-reg-plan-function-scalar-for-abi
+  (match (compiler-reg-plan-function-scalar-for-abi
     target-abi
     (& (compiler-reg-coalesced-tail-args-function "%4, %3, 0, 1, 2, 3, 4")))
     [(Plan blocked _ _ _ _ _)
-      (match (reg.compiler-reg-plan-function-scalar-for-abi
+      (match (compiler-reg-plan-function-scalar-for-abi
         target-abi
         (& (compiler-reg-coalesced-tail-args-function "%4, %3")))
         [(Plan parallel _ _ _ _ _)
@@ -14209,7 +14002,7 @@
 (define (compiler-reg-noreturn-pins-ok?
   [func : ir.CompilerIrFunction]
   [kept? : bool]) : bool
-  (match (reg.compiler-reg-plan-function-scalar (& func))
+  (match (compiler-reg-plan-function-scalar (& func))
     [(Plan assignments _ _ _ _ _)
       (and
         (=
@@ -17476,109 +17269,6 @@
       (not (reg.compiler-reg-loop-nest-member? nest 0 3))
       (not (reg.compiler-reg-loop-nest-member? nest 5 3)))))
 
-;; --- CFG loop nest: the layout span, and the preheader spliced on it --------
-;;
-;; Some readers still have to speak in SPANS: the call region's loop rows and
-;; its loop-scope eviction. What those want is not "the highest block with an
-;; edge into h from at or below it" but "the block range h's loop actually
-;; occupies" -- the same numbers only for a layout that keeps every loop
-;; contiguous and header-first, and an answer at all for blocks that head no
-;; loop whatever.
-;;
-;; The span is anchored on the loop's lowest MEMBER, so a ROTATED loop -- one
-;; whose header is laid out below the body it dominates -- gets a span too;
-;; only the assumption "the header is the span's first block" is gone.
-(define (compiler-reg-loop-nest-span-lo
-  [spans : (& spans (__tl_dyn-array i64))]
-  [index : i64]) : i64
-  (if (and (>= index 0) (< (+ (* 2 index) 1) (array-length spans)))
-    (array-ref spans (* 2 index))
-    (- 0 2)))
-
-(define (compiler-reg-loop-nest-span-hi
-  [spans : (& spans (__tl_dyn-array i64))]
-  [index : i64]) : i64
-  (if (and (>= index 0) (< (+ (* 2 index) 1) (array-length spans)))
-    (array-ref spans (+ (* 2 index) 1))
-    (- 0 2)))
-
-(define (compiler-reg-loop-nest-spans-of [blocks : ir.CompilerIrBlockList]) : (__tl_dyn-array
-    i64)
-  (let
-    [seq : ir.CompilerIrBlockSeq
-      (live.compiler-live-ir-block-list-to-seq (& blocks))]
-    (reg.compiler-reg-loop-nest-spans-seq
-      seq
-      (ir.compiler-ir-block-seq-count seq))))
-
-(define (compiler-reg-loop-nest-spans-ok?) : bool
-  (let
-    [nested : (__tl_dyn-array i64)
-      (compiler-reg-loop-nest-spans-of (compiler-reg-loop-nest-nested-blocks))]
-    [early : (__tl_dyn-array i64)
-      (compiler-reg-loop-nest-spans-of
-        (compiler-reg-loop-nest-early-exit-blocks))]
-    [sunk : (__tl_dyn-array i64)
-      (compiler-reg-loop-nest-spans-of
-        (compiler-reg-loop-nest-sunk-cold-blocks))]
-    [rotated : (__tl_dyn-array i64)
-      (compiler-reg-loop-nest-spans-of (compiler-reg-loop-nest-rotated-blocks))]
-    (and
-      ;; A nest: each loop's span is recorded on its OWN header, and the outer
-      ;; span contains the inner one rather than being merged with it.
-      (= (compiler-reg-loop-nest-span-lo nested 1) 1)
-      (= (compiler-reg-loop-nest-span-hi nested 1) 4)
-      (= (compiler-reg-loop-nest-span-lo nested 2) 2)
-      (= (compiler-reg-loop-nest-span-hi nested 2) 3)
-      (= (compiler-reg-loop-nest-span-hi nested 0) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi nested 3) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi nested 4) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi nested 5) (- 0 1))
-      ;; The break arm is laid out inside the span and is not a member. The
-      ;; span stays the overapproximation it always was -- which is why every
-      ;; consumer of it still re-proves single entry over the range it uses.
-      (= (compiler-reg-loop-nest-span-lo early 1) 1)
-      (= (compiler-reg-loop-nest-span-hi early 1) 4)
-      (= (compiler-reg-loop-nest-span-hi early 3) (- 0 1))
-      ;; The sunk cold block's backward-in-layout jump closes no cycle, so no
-      ;; block is given a span at all.
-      (= (compiler-reg-loop-nest-span-hi sunk 0) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi sunk 1) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi sunk 2) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi sunk 3) (- 0 1))
-      ;; A ROTATED loop is contiguous but does not START at its header: the
-      ;; span is [body..header] and it is published under the header, block 3.
-      ;; A hull anchored on the header could only answer -1 here, which would
-      ;; cost every rotated loop its rescue. No other block heads anything --
-      ;; in particular block 1, which a back-edge index range reads as a header
-      ;; with no out-of-loop predecessor at all.
-      (= (compiler-reg-loop-nest-span-lo rotated 3) 1)
-      (= (compiler-reg-loop-nest-span-hi rotated 3) 3)
-      (= (compiler-reg-loop-nest-span-hi rotated 0) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi rotated 1) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi rotated 2) (- 0 1))
-      (= (compiler-reg-loop-nest-span-hi rotated 4) (- 0 1)))))
-
-;; The span array owns no state across calls either: the same block list asked
-;; twice gives the same spans, and another shape asked in between must not leak
-;; a stamp generation into the second answer.
-(define (compiler-reg-loop-nest-spans-deterministic-ok?) : bool
-  (let
-    [first : (__tl_dyn-array i64)
-      (compiler-reg-loop-nest-spans-of (compiler-reg-loop-nest-nested-blocks))]
-    [_other : (__tl_dyn-array i64)
-      (compiler-reg-loop-nest-spans-of
-        (compiler-reg-loop-nest-two-latch-blocks))]
-    [second : (__tl_dyn-array i64)
-      (compiler-reg-loop-nest-spans-of (compiler-reg-loop-nest-nested-blocks))]
-    [count : i64 (array-length first)]
-    [ok : bool (= count (array-length second))]
-    (for [index (iterator.range 0 count)]
-      (if (= (array-ref first index) (array-ref second index))
-        unit
-        (set! ok false)))
-    ok))
-
 ;; --- live-in bridge at a block that opens with a call -----------------------
 ;;
 ;; A segment's START is read as the value's own definition, so a clobber AT the
@@ -17660,8 +17350,6 @@
     (compiler-reg-loop-nest-non-member-ok?)
     (compiler-reg-loop-nest-consumer-ok?)
     (compiler-reg-loop-nest-regeneration-ok?)
-    (compiler-reg-loop-nest-spans-ok?)
-    (compiler-reg-loop-nest-spans-deterministic-ok?)
     (compiler-reg-live-in-call-ok?)
     (compiler-reg-program-maps-suppression-ok?)
     (cfg test (compiler-reg-low-bit-index32-powers-ok? 1) true)
@@ -17731,7 +17419,6 @@
     (cfg test (compiler-reg-call-hole-loop-arm-self-call-ok?) true)
     (cfg test (compiler-reg-coalesce-crossing-guard-ok?) true)
     (cfg test (compiler-reg-loop-park-detect-ok?) true)
-    (cfg test (compiler-reg-loop-park-eligible-ok?) true)
     (cfg test (compiler-reg-loop-park-sites-ok?) true)
     (cfg test (compiler-reg-loop-park-redirectable-ok?) true)
     (cfg test (compiler-reg-loop-park-direct-rewrite-ok?) true)
@@ -17820,7 +17507,6 @@
     (cfg test (compiler-reg-group-pair-widening-ok?) true)
     (compiler-reg-early-scratch-model-ok?)
     (compiler-reg-greedy-live-union-invariant-ok?)
-    (compiler-reg-scratch-borrow-masks-ok?)
     (compiler-reg-early-scratch-never-spills-ok?)
     (compiler-reg-early-scratch-exclusion-rehomes-ok?)
     (compiler-reg-dense-lookups-ok?)
@@ -17876,7 +17562,7 @@
     (let
       [_on : unit (reg.compiler-reg-debug-set-trace-homes! true)]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi
+        (compiler-reg-plan-function-scalar-for-abi
           Linux
           (& (compiler-reg-trace-fixture-function)))]
       [homed : i64 (reg.compiler-reg-trace-reason-at 0)]
@@ -18529,7 +18215,7 @@
           (& (ir.compiler-ir-representation-index-empty))
           (profile_state.compiler-profile-state-metrics state))]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-forced-spill-with-types
+        (reg.compiler-reg-plan-scalar-core-with-defer
           (ast.ast-node-pool-reader-type-segment-bases)
           Linux
           (& func)
@@ -18537,7 +18223,9 @@
           (- 0 1)
           false
           types
-          (reg.compiler-reg-assignment-table-make 0))]
+          (reg.compiler-reg-assignment-table-make 0)
+          false
+          false).plan]
       (test.assert-i64-eq
         (compiler-reg-liveness-census-baseline-count metrics)
         1
@@ -18579,7 +18267,7 @@
     compiler-reg-retained-plan-survives-later-planning
     (let
       [first : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi
+        (compiler-reg-plan-function-scalar-for-abi
           Linux
           (& (compiler-reg-trace-fixture-function)))]
       [saved : reg.CompilerRegAssignmentTable
@@ -18596,7 +18284,7 @@
       (for [round (iterator.range 0 32)]
         (let
           [_later : reg.CompilerRegPlan
-            (reg.compiler-reg-plan-function-scalar-for-abi
+            (compiler-reg-plan-function-scalar-for-abi
               Windows
               (& (compiler-reg-trace-fixture-function)))]
           unit))
@@ -18626,22 +18314,22 @@
     (let
       [_trace-on : unit (reg.compiler-reg-debug-set-trace-homes! true)]
       [small : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi
+        (compiler-reg-plan-function-scalar-for-abi
           abi
           (& (compiler-reg-analysis-owner-fixture 9)))]
       [first-reason : i64 (reg.compiler-reg-trace-reason-at 0)]
       [sixth-reason : i64 (reg.compiler-reg-trace-reason-at 5)]
       [below : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi
+        (compiler-reg-plan-function-scalar-for-abi
           abi
           (& (compiler-reg-analysis-owner-fixture 87359)))]
       [above : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi
+        (compiler-reg-plan-function-scalar-for-abi
           abi
           (& (compiler-reg-analysis-owner-fixture 87360)))]
       ;; Force another scratch lifetime before reading the first escaped plan.
       [again : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi
+        (compiler-reg-plan-function-scalar-for-abi
           abi
           (& (compiler-reg-analysis-owner-fixture 87360)))]
       [_trace-off : unit (reg.compiler-reg-debug-set-trace-homes! false)]
@@ -19117,12 +18805,6 @@
     ignore-var
     location
     0))
-
-(define (compiler-reg-function-same-value-parents
-  [func : ir.CompilerIrFunction]) : (__tl_dyn-array i64)
-  (reg.compiler-reg-function-same-value-parents-filtered
-    (& func)
-    (& (__tl_make-array i64 0))))
 
 (define (compiler-reg-coalesce-location-from-class-from
   [coalesce : (& coalesce reg.CompilerRegCoalesceMap)]
@@ -20164,7 +19846,7 @@
            return %9
          }")]
     [plan : reg.CompilerRegPlan
-      (reg.compiler-reg-plan-function-scalar-for-abi
+      (compiler-reg-plan-function-scalar-for-abi
         (cabi.CompilerRegTargetAbi.Linux)
         (& func))]
     [direct : (__tl_dyn-array i64) (__tl_make-array i64 10)]
@@ -20243,7 +19925,7 @@
         ir.CompilerIrFunctionAbi.Ordinary
         false)]
     [plan : reg.CompilerRegPlan
-      (reg.compiler-reg-plan-function-scalar-for-abi
+      (compiler-reg-plan-function-scalar-for-abi
         (cabi.CompilerRegTargetAbi.Linux)
         (& func))]
     [direct : (__tl_dyn-array i64) (__tl_make-array i64 18)]
@@ -20435,7 +20117,7 @@
         ir.CompilerIrFunctionAbi.Ordinary
         false)]
     [const-plan : reg.CompilerRegPlan
-      (reg.compiler-reg-plan-function-scalar-for-abi
+      (compiler-reg-plan-function-scalar-for-abi
         (cabi.CompilerRegTargetAbi.Linux)
         (& const-func))]
     (match disjoint-coloring
@@ -20584,7 +20266,7 @@
         ir.CompilerIrFunctionAbi.Ordinary
         false)]
     [plan : reg.CompilerRegPlan
-      (reg.compiler-reg-plan-function-scalar-for-abi
+      (compiler-reg-plan-function-scalar-for-abi
         (cabi.CompilerRegTargetAbi.Linux)
         (& func))]
     [gvars : live.CompilerLiveI64Set
@@ -20670,11 +20352,11 @@
         ir.CompilerIrFunctionAbi.Ordinary
         false)]
     [linux-plan : reg.CompilerRegPlan
-      (reg.compiler-reg-plan-function-scalar-for-abi
+      (compiler-reg-plan-function-scalar-for-abi
         (cabi.CompilerRegTargetAbi.Linux)
         (& func))]
     [win-plan : reg.CompilerRegPlan
-      (reg.compiler-reg-plan-function-scalar-for-abi
+      (compiler-reg-plan-function-scalar-for-abi
         (cabi.CompilerRegTargetAbi.Windows)
         (& func))]
     (test.assert-true
@@ -20824,7 +20506,7 @@
         ir.CompilerIrFunctionAbi.Ordinary
         false)]
     [win-plan : reg.CompilerRegPlan
-      (reg.compiler-reg-plan-function-scalar-for-abi win-abi (& func))]
+      (compiler-reg-plan-function-scalar-for-abi win-abi (& func))]
     (test.assert-true
       (and
         (= (reg.compiler-reg-group-pair-candidate-count win-abi true false) 9)
@@ -21431,7 +21113,7 @@
 (define (compiler-reg-group-call-scalar-arg-csr?) : bool
   (let
     [func : ir.CompilerIrFunction (compiler-reg-group-call-scalar-arg-function)]
-    (match (reg.compiler-reg-plan-function-scalar (& func))
+    (match (compiler-reg-plan-function-scalar (& func))
       [(Plan assignments _ _ _ _ _)
         (match (reg.compiler-reg-assignment-lookup assignments 2)
           [(Some location)
@@ -21488,7 +21170,7 @@
   (let
     [func : ir.CompilerIrFunction
       (compiler-reg-pack-word-redefined-dst-function)]
-    (match (reg.compiler-reg-plan-function-scalar (& func))
+    (match (compiler-reg-plan-function-scalar (& func))
       [(Plan assignments _ _ _ _ _)
         (match (reg.compiler-reg-assignment-lookup assignments 3)
           [(Some pair)
@@ -22299,7 +21981,7 @@
     (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
     (let
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
       (reg.compiler-reg-ipra-clear!)
       (match plan
         [(Plan assignments _ _ _ _ _)
@@ -22332,7 +22014,7 @@
     (reg.compiler-reg-ipra-record! callee-id 1 0 129 0 2)
     (let
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
       (reg.compiler-reg-ipra-clear!)
       (match plan
         [(Plan assignments _ _ _ _ _)
@@ -22362,17 +22044,17 @@
     (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
     (let
       [plan-int : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
       ;; Partial-XMM leaf: body-xmm={xmm0..xmm3}=15, site-xmm=0.
       (reg.compiler-reg-ipra-record! callee-id 1 15 site-gp 0 1)
       (let
         [plan-part : reg.CompilerRegPlan
-          (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+          (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
         ;; Win64 full caller-saved XMM clobber ({xmm0..xmm5}=63) must use CSR xmm6..15.
         (reg.compiler-reg-ipra-record! callee-id 1 63 site-gp 0 1)
         (let
           [plan-full : reg.CompilerRegPlan
-            (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+            (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
           (reg.compiler-reg-ipra-clear!)
           (and
             ;; Int-only callee: %2 (non-param float spanning call) takes caller-saved XMM
@@ -22470,7 +22152,7 @@
     (reg.compiler-reg-ipra-record! callee-id 1 0 site-gp 0 1)
     (let
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
       (reg.compiler-reg-ipra-clear!)
       (match plan
         [(Plan assignments _ _ _ _ _)
@@ -22598,7 +22280,7 @@
           (& ep-liveness)
           (& mask))]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
       [merge-entry : i64 12]
       [hull-ok? : bool
         (and
@@ -22672,7 +22354,7 @@
       [func : ir.CompilerIrFunction
         (compiler-reg-parallel-phi-backedge-swap-func)]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
+        (compiler-reg-plan-function-scalar-for-abi target-abi (& func))]
       (match plan
         [(Plan assignments _ _ _ _ _)
           (match (reg.compiler-reg-assignment-lookup assignments 3)
@@ -23220,7 +22902,7 @@
            return %3
          }")]
       [plan : reg.CompilerRegPlan
-        (reg.compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) 4)]
+        (compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) 4)]
       (match (& plan)
         [(Plan assignments _ _ _ _ _)
           (let

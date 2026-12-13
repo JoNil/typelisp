@@ -247,7 +247,7 @@ Extend shared code instead of adding another copy, flag, wrapper or narrative:
 - **No hand-written full-variant walkers.** Walk AST children through
   `ast-expr-child-ids`/`ast-expr-children` in `compiler_ast_types.tl` and IR
   operands through the operand API in `compiler_ir_types.tl`
-  (`compiler-ir-instr-visit-uses`, `compiler-ir-instr-map`, ...). A full
+  (`compiler-ir-instr-uses-into!`, `compiler-ir-instr-map`, ...). A full
   `match` over every variant needs a comment naming its per-variant semantics.
 - **Optimizations must be general.** An optimization PR shows that the
   transformation fires outside its target benchmark (self-compile, stdlib, the
