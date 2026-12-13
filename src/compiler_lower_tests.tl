@@ -3897,6 +3897,81 @@
 (define (copy-slot [dst : (MutPtr Slot)] [src : (Ptr Slot)]) : unit
   (unsafe
     (ptr-write! dst (ptr-read src))))
+(define (copy-fixed-array-data) : i64
+  (let
+    [slots : (Array Slot 2) (array (Occupied 1 2 3) (Empty))]
+    (unsafe
+      (let
+        [p (ptr-cast (__tl_array-data slots) : (MutPtr i64))]
+        (ptr-write!
+          (ptr-cast (ptr-offset p 1) : (MutPtr Slot))
+          (array-ref slots 0))))
+    0))
+(define (use-slot [s : Slot] [dst : (MutPtr u8)]) : i64
+  (match s
+    [(Occupied a _ _)
+      (unsafe
+        (ptr-write! dst (cast a : u8)))
+      a]
+    [_ 0]))
+(define (dyn-array-data-keeps-raw-address-free) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 4)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (__tl_array-data out))]
+    (use-slot slot dst)))
+(define (array-literal-ref-pun-snapshots [r : (& u8)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [addr : u64
+      (unsafe
+        (ptr-read (ptr-cast (__tl_array-data (array r)) : (Ptr u64))))]
+    (if (= addr 0)
+      0
+      (use-slot slot dst))))
+(define (addr-of-ref-pun-snapshots [r : (& u8)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [p : (MutPtr u8)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of r) : (Ptr (MutPtr u8)))))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (double-ptr-read-ref-view-keeps-raw-address-free [r : (& u8)] [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [v : u8
+      (unsafe
+        (ptr-read (ptr-read (ptr-cast (__tl_array-data (array r)) : (Ptr (Ptr u8))))))]
+    (if (= v 0)
+      0
+      (use-slot slot dst))))
+(define (ref-free-array-literal-keeps-raw-address-free [dst : (MutPtr u8)]) : i64
+  (let
+    [slot : Slot (Occupied 1 2 3)]
+    [p : (MutPtr u8)
+      (unsafe
+        (__tl_array-data (array (cast 1 : u8))))]
+    (if (ptr-null? p)
+      0
+      (use-slot slot dst))))
+(define (array-set-raw-overlap) : i64
+  (let
+    [slots : (Array Slot 2) (array (Occupied 1 2 3) (Empty))]
+    [raw : (MutPtr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data slots) : (MutPtr i64)))]
+    (set!
+      (array-ref slots 1)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-offset raw 1) : (Ptr Slot)))))
+    0))
+(define (fresh-slot [dst : (MutPtr Slot)]) : unit
+  (unsafe
+    (ptr-write! dst (Occupied 1 2 3))))
 (define (copy-pair [dst : (MutPtr Pair)] [src : (Ptr Pair)]) : unit
   (unsafe
     (ptr-write! dst (ptr-read src))))
@@ -13274,8 +13349,74 @@
       (compiler-lower-raw-pointer-aggregate-copy-source)))
     [(Some functions)
       (and
-        (= (lower-test-count functions "copy-slot" (CopyBytes)) 1)
+        ;; The two pointers can overlap. A freshly constructed Slot cannot.
+        (= (lower-test-function-call-count functions "copy-slot" "tl_memcpy") 1)
+        (= (lower-test-count functions "copy-slot" (CopyBytes)) 0)
         (= (lower-test-count functions "copy-slot" (StorePtr)) 0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "copy-fixed-array-data"
+            "tl_memcpy")
+          1)
+        (= (lower-test-count functions "copy-fixed-array-data" (CopyBytes)) 0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "dyn-array-data-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "dyn-array-data-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-count
+            functions
+            "array-literal-ref-pun-snapshots"
+            (CopyBytes))
+          1)
+        (=
+          (lower-test-count functions "addr-of-ref-pun-snapshots" (CopyBytes))
+          1)
+        (=
+          (lower-test-function-call-count
+            functions
+            "double-ptr-read-ref-view-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "double-ptr-read-ref-view-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "ref-free-array-literal-keeps-raw-address-free"
+            "tl_memcpy")
+          0)
+        (=
+          (lower-test-count
+            functions
+            "ref-free-array-literal-keeps-raw-address-free"
+            (CopyBytes))
+          0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "array-set-raw-overlap"
+            "tl_memcpy")
+          1)
+        (= (lower-test-count functions "array-set-raw-overlap" (CopyBytes)) 0)
+        (=
+          (lower-test-function-call-count functions "fresh-slot" "tl_memcpy")
+          0)
+        (= (lower-test-count functions "fresh-slot" (CopyBytes)) 1)
+        (= (lower-test-function-call-count functions "copy-pair" "tl_memcpy") 0)
         (= (lower-test-count functions "copy-pair" (CopyBytes)) 0)
         (= (lower-test-count functions "copy-pair" (StorePtr)) 2))]
     [_ false]))

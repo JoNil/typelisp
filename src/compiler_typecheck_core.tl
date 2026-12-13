@@ -19401,7 +19401,13 @@
             (Two ptr len 2 3))]
         [(ArrayData array)
           (TcIntrinsic
-            (tc-array-data-type ctx env (tc-context-expr-get ctx array))
+            (tc-array-data-type
+              ctx
+              env
+              array
+              (match (& sink)
+                [(TcSelectedSink.Query) false]
+                [_ (> tc-checked-expr-type-fact-recording-jobs 0)]))
             101
             (One array 0))]
         [(ProgramArgc) (TcIntrinsic (Ok (I64)) 122 (None))]
@@ -63576,11 +63582,29 @@
                       (< inline 0)
                       (!= (bit-and slot (tc-checked-expr-type-fact-overflow)) 0)
                       (let
-                        [overflow (deref data).expr-type-overflow]
-                        (ast.ast-type-eq-with-pools?
-                          pools
-                          (& (array-ref overflow (shr slot 3)))
-                          result)))
+                        [oi : i64 (shr slot 3)]
+                        [ov (deref data).expr-type-overflow]
+                        (or
+                          (ast.ast-type-eq-with-pools?
+                            pools
+                            (& (array-ref ov oi))
+                            result)
+                          (and
+                            (ast.ast-type-eq-with-pools?
+                              pools
+                              (&
+                                (tc-type-strip-region-ref (& (array-ref ov oi))))
+                              (& (tc-type-strip-region-ref result)))
+                            (begin
+                              (unless
+                                lifetime-free?
+                                (set! (array-ref ov oi) (deref result))
+                                (set!
+                                  (array-ref
+                                    (deref data).expr-type-slots
+                                    expr-id)
+                                  (bit-and slot (bit-not 2))))
+                              true)))))
                     (set! (array-ref (deref data).expr-type-slots expr-id) -1))]
                 [(>= inline 0)
                   (set!
@@ -95419,14 +95443,28 @@
 (define (tc-array-data-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [array : ast.AstExpr]) : ResultTcType
+  [array : i64]
+  [record-operand? : bool]) : ResultTcType
   (let
     [_ (try (tc-require-unsafe ctx env "__tl_array-data"))]
-    [array-ty : ast.AstType (try (tc-expr ctx env array))]
-    (match (tc-type-strip-region (tc-resolve-type ctx array-ty))
-      [(Array elem-ty _)
-        (Ok (ast.ast-ty-mut-ptr (& (ast.ty-node-get elem-ty))))]
-      [(DynArray elem-ty)
+    [array-ty : ast.AstType
+      (try (tc-expr ctx env (tc-context-expr-get ctx array)))]
+    [resolved : ast.AstType (tc-resolve-type-ref ctx (& array-ty))]
+    (match (tc-type-strip-region resolved)
+      [(or (Array elem-ty _) (DynArray elem-ty))
+        (when
+          record-operand?
+          (let
+            [sem : i64 (tc-context-semantic-id (& ctx) array)]
+            (when
+              (>= sem 0)
+              (tc-checked-expr-type-fact-store!
+                ctx
+                sem
+                false
+                (& array-ty)
+                -1
+                (not (tc-checked-expr-type-fact-has-region? (& resolved) true))))))
         (Ok (ast.ast-ty-mut-ptr (& (ast.ty-node-get elem-ty))))]
       [_ (Err "typecheck: __tl_array-data requires an array")])))
 
