@@ -35,8 +35,19 @@ file lib/wr.tl
 (define (ap [f : (-> arena.Arena unit)] [a : arena.Arena]) : unit
   (f a))
 end-file
+file lib/holder.tl
+(import stdlib.arena)
+
+(defstruct Holder (a arena.Arena) (n i64))
+
+(define kept : Holder (Holder (arena.make) 0))
+
+(define (keep [h : Holder]) : unit
+  (set! kept h))
+end-file
 file lib/root.tl
 (import wr)
+(import holder)
 (define (main) : i64 0)
 end-file
 file use/ok.tl
@@ -65,6 +76,26 @@ file use/ended.tl
       (arena.destroy-safe! s)
       (string.string-length (in-arena t (string.concat "a" "b"))))))
 end-file
+file use/imported.tl
+(import stdlib.arena)
+(import holder)
+
+(define saved : arena.Arena (arena.make))
+
+(define (lend [a : arena.Arena]) : unit
+  (let [h (holder.Holder a 1)] (set! saved h.a)))
+
+(define (main) : i64 0)
+end-file
+file use/callee.tl
+(import stdlib.arena)
+(import holder)
+
+(define (lend [a : arena.Arena]) : unit
+  (holder.keep (holder.Holder a 1)))
+
+(define (main) : i64 0)
+end-file
 step reject-global-store-at-emit
 run compile "{{dir}}/invalid/stash.tl" --emit-tli --target {{host-target}} -o "{{dir}}/stash.tli"
 exit nonzero
@@ -87,6 +118,20 @@ step prebuilt-ended-owner
 run compile "{{dir}}/use/ended.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/prebuilt-ended.s"
 exit nonzero
 stderr contains error[E0208]: typecheck: use of moved value `t`
+step prebuilt-imported-constructor
+sh mv "{{dir}}/lib/holder.tl" "{{dir}}/holder.saved"
+run compile "{{dir}}/use/imported.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/imported.s"
+exit nonzero
+stderr contains error[E0205]: typecheck: cannot store region-tagged value into
+step prebuilt-storing-callee
+run compile "{{dir}}/use/callee.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/callee.s"
+exit nonzero
+stderr contains it may store an arena handle this argument lends it into a global
+step source-storing-callee
+sh mv "{{dir}}/holder.saved" "{{dir}}/use/holder.tl"
+run compile "{{dir}}/use/callee.tl" --target {{host-target}} -o "{{dir}}/callee.s"
+exit nonzero
+stderr contains it may store an arena handle this argument lends it into a global
 step source-live-owner
 sh mv "{{dir}}/wr.saved" "{{dir}}/use/wr.tl"
 run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/source.s"

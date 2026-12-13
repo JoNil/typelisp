@@ -14,4 +14,9 @@ arena_bare_handle_ref_deref_reject|check-fail|tests/safety/arena_bare_handle_ref
 arena_bare_handle_ref_element_reject|check-fail|tests/safety/arena_bare_handle_ref_element_reject.tl|-|cannot store region-tagged value into
 arena_bare_handle_ref_pattern_reject|check-fail|tests/safety/arena_bare_handle_ref_pattern_reject.tl|-|cannot store region-tagged value into
 arena_bare_handle_replace_after_write_reject|check-fail|tests/safety/arena_bare_handle_replace_after_write_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_ref_call_result_reject|check-fail|tests/safety/arena_bare_handle_ref_call_result_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_ref_rebuild_reject|check-fail|tests/safety/arena_bare_handle_ref_rebuild_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_ref_branch_reject|check-fail|tests/safety/arena_bare_handle_ref_branch_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_shared_lifetime_copy_reject|check-fail|tests/safety/arena_bare_handle_shared_lifetime_copy_reject.tl|-|it may store an arena handle this argument lends it
+arena_bare_handle_shared_lifetime_result_reject|check-fail|tests/safety/arena_bare_handle_shared_lifetime_result_reject.tl|-|use of moved value `b`
 arena_bare_handle_lend_ok|run-exit|tests/safety/arena_bare_handle_lend_ok.tl|42|-

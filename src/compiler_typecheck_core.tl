@@ -10306,7 +10306,7 @@
         [(TcInferredTypeMatch.Compatible _)
           (if (tc-mut-ref-join-referent-disagrees? ctx env want (& got))
             (ResultTcType.Err "typecheck: match arm result type mismatch")
-            (ResultTcType.Ok (tc-type-join-regions env want (& got))))]
+            (ResultTcType.Ok (tc-type-join-regions ctx env want (& got))))]
         [(TcInferredTypeMatch.Mismatch actual)
           (ResultTcType.Err
             (tc-type-mismatch-message-in-context
@@ -10722,6 +10722,7 @@
               [else
                 (TcMatchJoin.Ok
                   (tc-type-join-regions
+                    (deref (& walk.ctx))
                     (deref (& walk.env))
                     merged
                     (& current.joined))
@@ -11691,7 +11692,11 @@
         1
         (match (& walk.expected)
           [(ast.AstMaybeType.Some want)
-            (tc-type-join-regions (deref (& walk.env)) want (& first.joined))]
+            (tc-type-join-regions
+              (deref (& walk.ctx))
+              (deref (& walk.env))
+              want
+              (& first.joined))]
           [(ast.AstMaybeType.No) first.joined])
         first
         rows
@@ -16718,9 +16723,13 @@
                       (tc-type-outer-regions (& operand-ty))]
                     [error-ty : ast.AstType
                       (tc-result-info-err-type operand-info)]
-                    (if (tc-early-exit-allocated-payload? (& error-ty))
-                      (tc-type-collect-regions-into error-ty carrier-regions)
-                      (tc-type-collect-regions (& error-ty))))]
+                    (tc-returned-regions
+                      ctx
+                      env
+                      (& error-ty)
+                      (if (tc-early-exit-allocated-payload? (& error-ty))
+                        (tc-type-collect-regions-into error-ty carrier-regions)
+                        (tc-type-collect-regions (& error-ty)))))]
                 (match (let
                   [inner : ast.AstExpr (tc-context-expr-get ctx inner-id)]
                   [regions : TcNameIdList exit-regions]
@@ -17916,6 +17925,7 @@
                 (ResultTcType.Err (string.copy message))]
               [(TcSelectedClosedResult.Ok body-ty _)
                 (tc-lambda-return-type
+                  ctx
                   inner-env
                   ret
                   (owned_view.compiler-owned-reference-shared-view body-ty))])]
@@ -20754,7 +20764,14 @@
         ;; Struct constructors, and variants also through an import alias or
         ;; a hygienic name.
         (let
-          [handle : i64 (tc-move-value-symbol-handle-id ctx raw-name)]
+          [direct : i64 (tc-move-value-symbol-handle-id ctx raw-name)]
+          [handle : i64
+            (if (csym.compiler-symbols-handle-found? direct)
+              direct
+              (csym.compiler-symbols-lookup-value-id-or
+                (tc-context-symbols ctx)
+                info.lookup-id
+                (csym.compiler-symbols-missing-handle)))]
           (and
             (csym.compiler-symbols-handle-found? handle)
             (or
@@ -23207,6 +23224,7 @@
   [callee-key : i64]
   [args : (& args ast.AstExprList)]
   [params : (& params ast.AstTypeList)]
+  [declared : (& declared ast.AstTypeList)]
   [allow-region-args : bool]
   [constructor? : bool]
   [constructed : (&mut constructed ast.AstType)]
@@ -23408,6 +23426,7 @@
               env
               arena-region
               params
+              declared
               (& (deref constructed))
               true
               func
@@ -23422,6 +23441,7 @@
                 (not (tc-type-contains-any-region (& want)))
                 (not (tc-type-regions-all-atomic-arena-owners? env got))
                 (not (tc-type-regions-all-scratch? (& got)))
+                (not (tc-type-only-lent? ctx env (& got)))
                 (not (tc-active-region-by-value-arg? ctx env spawn? (& got)))
                 (not (tc-type-contains-reference? (& got)))
                 (not
@@ -23466,16 +23486,16 @@
                   [(Err message)
                     (return (TcSelectedCallArgsResult.Err message sink))]
                   [_ unit]))
-              (tc-type-join-regions-into! env constructed (& got)))
+              (tc-type-join-regions-into! ctx env constructed (& got)))
             (when
               join-operands?
-              (tc-type-join-regions-into! env constructed (& got)))
+              (tc-type-join-regions-into! ctx env constructed (& got)))
             (when
               (and
                 collect-owners?
                 (or
                   (tc-formal-reaches-bare-arena? ctx want)
-                  (tc-type-lends-arena-handle? ctx (& got))))
+                  (tc-type-lends-arena-handle? ctx env (& got))))
               (tc-call-collect-owners! ctx env arg-id (& got) summary))
             (when
               (= index send-index)
@@ -23575,6 +23595,7 @@
           env
           arena-region
           params
+          declared
           (& (deref constructed))
           true
           func
@@ -24218,6 +24239,10 @@
                 constructor?
                 (or
                   (tc-lifetime-constructor-ret? (deref (& ret)))
+                  ;; Also through an import alias, which names no constructor.
+                  (match (& ret)
+                    [(ast.AstType.Struct _) true]
+                    [_ false])
                   (tc-constructor-name-id?
                     ctx
                     (tc-expr-var-name-id
@@ -24837,13 +24862,16 @@
                 key)
               args
               (& params)
+              (& declared-params)
               allow-region?
               constructor?
               (&mut result)
               (and
                 (not constructor?)
                 (not region-function?)
-                (tc-type-can-hold-arena-handle? ctx (deref (& result))))
+                (or
+                  (tc-type-can-hold-arena-handle? ctx (deref (& result)))
+                  (tc-reference-to-handle? ctx (& result))))
               (&mut summary)
               send-index
               invalidates?
@@ -45931,8 +45959,11 @@
     [cursor : TcNameIdList lifetimes]
     [visible : bool true]
     (while (and visible (not (tc-name-id-list-empty? cursor)))
-      (if (tc-lifetime-visible-id? env (tc-name-id-list-head cursor))
-        unit
+      (unless
+        (or
+          (tc-lifetime-visible-id? env (tc-name-id-list-head cursor))
+          ;; A lent handle's region names no storage a scope ends.
+          (tc-arena-lent-region? (tc-name-id-list-head cursor)))
         (set! visible false))
       (set! cursor (tc-name-id-list-rest cursor)))
     visible))
@@ -46082,10 +46113,12 @@
     [cursor : TcNameIdList lifetimes]
     (while (not (tc-name-id-list-empty? cursor))
       (unless
-        (tc-lifetime-outlives-binding-id?
-          env
-          (tc-name-id-list-head cursor)
-          target-id)
+        (or
+          (tc-lifetime-outlives-binding-id?
+            env
+            (tc-name-id-list-head cursor)
+            target-id)
+          (tc-arena-lent-region? (tc-name-id-list-head cursor)))
         (return (Some (tc-name-id-list-head cursor))))
       (set! cursor (tc-name-id-list-rest cursor))))
   (No))
@@ -46358,6 +46391,8 @@
         ;; every other lifetime outlives it and it outlives none of them.
         [(= target-lifetime-id temporary) true]
         [(= value-lifetime-id temporary) false]
+        ;; A lent handle's region names no storage a scope ends.
+        [(tc-arena-lent-region? value-lifetime-id) true]
         ;; The reserved `program` lifetime outlives every other lifetime unless
         ;; a self-named carrier parameter binds `program` as its caller region
         ;; (SPEC 3.10, #8998); ordinary locals named `program` use shadow ids.
@@ -47529,18 +47564,21 @@
 ;; not already name. A join never drops arena provenance (SPEC 3.9): a value
 ;; derived from arena region `r` keeps a type naming `r`, even on a type
 ;; `tc-region-taggable-type?` would not tag. A reference lifetime's view tag is
-;; not provenance (the loan checker tracks the borrow) and is not carried.
+;; not provenance (the loan checker tracks the borrow) and is not carried, except
+;; that a handle read through the reference was lent with it (#11558).
 (define (tc-type-join-regions
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [base : ast.AstType]
   [from : (& from ast.AstType)]) : ast.AstType
   (let
     [joined : ast.AstType base]
-    (tc-type-join-regions-into! env (&mut joined) from)
+    (tc-type-join-regions-into! ctx env (&mut joined) from)
     joined))
 
 ;; The same, onto BASE in place. Untouched when FROM carries no region tag.
 (define (tc-type-join-regions-into!
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [base : (&mut base ast.AstType)]
   [from : (& from ast.AstType)]) : unit
@@ -47555,11 +47593,17 @@
         (while (not (tc-name-id-list-empty? cursor))
           (let
             [region : i64 (tc-name-id-list-head cursor)]
-            (when
-              (and
-                (not (tc-name-id-list-contains present region))
-                (tc-selected-arena-region? env region))
-              (set! (deref base) (ast.ast-ty-region region (& (deref base))))))
+            (cond
+              [(tc-name-id-list-contains present region) unit]
+              [(tc-selected-arena-region? env region)
+                (set! (deref base) (ast.ast-ty-region region (& (deref base))))]
+              [(tc-type-declares-arena-handle? ctx (deref from))
+                (set!
+                  (deref base)
+                  (ast.ast-ty-region
+                    (tc-view-lent-region region)
+                    (& (deref base))))]
+              [else unit]))
           (set! cursor (tc-name-id-list-rest cursor)))))))
 
 ;; Nominal aggregate types have no lifetime-argument surface yet. Until they do,
@@ -47624,6 +47668,7 @@
 ;; borrow of an arena value has the arena as its lifetime). Without ENV it
 ;; keeps the view tag, which over-approximates.
 (define (tc-reference-read-type
+  [ctx : TcContext]
   [env : TcMaybeTypeEnv]
   [lifetime : i64]
   [referent-ty : ast.AstType]
@@ -47633,7 +47678,7 @@
       (if (tc-type-func-shaped? (& read-ty))
         (let
           [joined : ast.AstType
-            (tc-type-join-regions type-env read-ty (& referent-ty))]
+            (tc-type-join-regions ctx type-env read-ty (& referent-ty))]
           (if (tc-selected-arena-region? type-env lifetime)
             (tc-tag-region lifetime joined)
             joined))
@@ -47742,11 +47787,17 @@
     (let
       [cursor : TcNameIdList target-regions]
       [found : bool false]
+      [lent? : bool (tc-arena-lent-region? value-region)]
       (while (and (not found) (not (tc-name-id-list-empty? cursor)))
-        (if (tc-region-outlives-or-matches
-          env
-          value-region
-          (tc-name-id-list-head cursor))
+        (if (if lent?
+          ;; A handle may go back behind the reference it was read through.
+          (or
+            (= value-region (tc-name-id-list-head cursor))
+            (= value-region (tc-view-lent-region (tc-name-id-list-head cursor))))
+          (tc-region-outlives-or-matches
+            env
+            value-region
+            (tc-name-id-list-head cursor)))
           (set! found true)
           unit)
         (set! cursor (tc-name-id-list-rest cursor)))
@@ -57672,20 +57723,20 @@
         [b-lifetimes : TcNameIdList
           (tc-type-collect-regions (& (tc-type-without-regions-ref (& b))))]
         (if (tc-name-id-list-eq a-lifetimes b-lifetimes)
-          (Ok (tc-type-join-regions env a (& b)))
+          (Ok (tc-type-join-regions ctx env a (& b)))
           (match a-lifetimes
-            [(Nil) (Ok (tc-type-join-regions env b (& a)))]
+            [(Nil) (Ok (tc-type-join-regions ctx env b (& a)))]
             [_
               (match b-lifetimes
-                [(Nil) (Ok (tc-type-join-regions env a (& b)))]
+                [(Nil) (Ok (tc-type-join-regions ctx env a (& b)))]
                 [_
                   (tc-err-type
                     (TypeMismatch)
                     "typecheck: if branches must match")])])))]
     [(tc-type-coercible? ctx env (& a) (& b))
-      (Ok (tc-type-join-regions env a (& b)))]
+      (Ok (tc-type-join-regions ctx env a (& b)))]
     [(tc-type-coercible? ctx env (& b) (& a))
-      (Ok (tc-type-join-regions env b (& a)))]
+      (Ok (tc-type-join-regions ctx env b (& a)))]
     [else (tc-err-type (TypeMismatch) "typecheck: if branches must match")]))
 
 (define (tc-merge-branch-type
@@ -58342,6 +58393,11 @@
     [visited : effect_words.Vec (effect_words.new)]
     (tc-nominal-arena-handle? ctx name (&mut visited) 1)))
 
+(define (tc-type-reaches-arena-handle? [ctx : TcContext] [ty : ast.AstType]) : bool
+  (let
+    [visited : effect_words.Vec (effect_words.new)]
+    (tc-type-arena-handle? ctx ty (&mut visited) 1)))
+
 (define (tc-type-declares-arena-handle? [ctx : TcContext] [ty : ast.AstType]) : bool
   (let
     [visited : effect_words.Vec (effect_words.new)]
@@ -58507,6 +58563,16 @@
   (invalidate-types ast.AstTypeList)
   (lost-thread-owners TcNameIdList))
 
+;; The regions of place `id`'s own type, Nil when it is no place. Checked against
+;; a parameter that shares its lifetime with another, an argument's type names
+;; only the shortest of them.
+(define (tc-place-own-regions [ctx : TcContext] [env : TcTypeEnv] [id : i64]) : TcNameIdList
+  (if (tc-selected-place-expression? ctx (tc-context-expr-get ctx id))
+    (match (tc-semantic-unobserved ctx (tc-expr-id ctx env id))
+      [(Ok ty) (tc-type-collect-regions (& ty))]
+      [(Err _) Nil])
+    Nil))
+
 (define (tc-call-collect-owners!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -58516,22 +58582,31 @@
   (let
     [found : TcNameIdList
       (let
-        [cursor : TcNameIdList (tc-type-collect-regions actual)]
         [out : TcNameIdList Nil]
         [place-id : i64
           (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx arg-id)))
             [(ast.AstExpr.Borrow _ _ place) place]
             [_ arg-id])]
         [root : i64 (tc-selected-place-root-name ctx place-id)]
+        [cursor : TcNameIdList
+          (tc-name-id-list-add-all
+            (tc-type-collect-regions actual)
+            (tc-place-own-regions ctx env place-id))]
         (while (not (tc-name-id-list-empty? cursor))
           (let
             [region : i64 (tc-name-id-list-head cursor)]
             [current : i64 (tc-current-arena-owner-region env region)]
             (when
               (and
-                (tc-selected-arena-region? env region)
+                (not (tc-program-lifetime-id? region))
                 (not (tc-name-id-list-contains out region)))
-              (set! out (tc-name-id-list-add out region)))
+              (set!
+                out
+                (tc-name-id-list-add
+                  out
+                  (if (tc-selected-arena-region? env region)
+                    region
+                    (tc-view-lent-region region)))))
             (when
               (and
                 (!= current region)
@@ -58561,39 +58636,77 @@
           (tc-clone-name-id-list (& owners.regions))
           found)))))
 
-(define (tc-arena-lent-regions [regions : TcNameIdList]) : TcNameIdList
+;; The regions a result of type TY takes from the owners passed. A handle read
+;; through a reference reaches only a result that declares one: no function value
+;; captures it.
+(define (tc-arena-lent-regions
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [regions : TcNameIdList]) : TcNameIdList
   (let
+    [declares? : bool (tc-type-declares-arena-handle? ctx (deref ty))]
     [cursor : TcNameIdList regions]
     [out : TcNameIdList Nil]
     (while (not (tc-name-id-list-empty? cursor))
-      (set!
-        out
-        (tc-name-id-list-add
-          out
-          (tc-arena-lent-region (tc-name-id-list-head cursor))))
+      (let
+        [region : i64 (tc-name-id-list-head cursor)]
+        (when
+          (or declares? (not (tc-arena-lent-region? region)))
+          (set! out (tc-name-id-list-add out (tc-arena-lent-region region)))))
       (set! cursor (tc-name-id-list-rest cursor)))
     out))
+
+(define (tc-reference-to-handle? [ctx : TcContext] [ty : (& ty ast.AstType)]) : bool
+  (match (tc-type-strip-region-ref ty)
+    [(or (Ref _ inner) (MutRef _ inner))
+      (tc-type-declares-arena-handle? ctx (ast.ty-node-get inner))]
+    [_ false]))
 
 (define (tc-call-erased-owner-result
   [ctx : TcContext]
   [owners : (& owners TcCallArgumentSummary)]
   [ty : ast.AstType]) : ResultTcType
-  (if (< owners.first-arg 0)
-    (Ok ty)
-    (if (tc-region-taggable-type? (& ty))
-      (Ok
-        (tc-tag-regions
-          (tc-name-id-list-difference
-            (tc-arena-lent-regions (tc-clone-name-id-list (& owners.regions)))
-            (tc-type-outer-regions (& ty)))
-          ty))
-      (Err
-        (tc-ctx-locate-error
+  (let
+    [lent : TcNameIdList
+      (if (< owners.first-arg 0)
+        Nil
+        (tc-arena-lent-regions
           ctx
-          (& (tc-context-expr-get ctx owners.first-arg))
-          (tc-kind-message
-            (ArenaOwnership)
-            "typecheck: this call's result type cannot carry the region of the arena owner passed to it (a function or fixed-array result cannot), so a copy of the owner's handle could outlive the owner's end; take the parameter as `(arena.Arena r)`"))))))
+          (& ty)
+          (tc-clone-name-id-list (& owners.regions))))]
+    (cond
+      [(tc-name-id-list-empty? lent) (Ok ty)]
+      ;; A reference to a handle takes its owner's region as its lifetime, not
+      ;; the shorter one of another argument: the graph keeps that borrow.
+      [(tc-reference-to-handle? ctx (& ty))
+        (let
+          [cursor : TcNameIdList lent]
+          (while (not (tc-name-id-list-empty? cursor))
+            (let
+              [owner : i64 (tc-name-id-list-head cursor)]
+              (when
+                (not (tc-scratch-region-id? owner))
+                (return
+                  (Ok
+                    (match (tc-type-strip-region-ref (& ty))
+                      [(Ref _ inner)
+                        (ast.ast-ty-ref owner (& (ast.ty-node-get inner)))]
+                      [_ ty])))))
+            (set! cursor (tc-name-id-list-rest cursor)))
+          (Ok ty))]
+      [(tc-region-taggable-type? (& ty))
+        (Ok
+          (tc-tag-regions
+            (tc-name-id-list-difference lent (tc-type-outer-regions (& ty)))
+            ty))]
+      [else
+        (Err
+          (tc-ctx-locate-error
+            ctx
+            (& (tc-context-expr-get ctx owners.first-arg))
+            (tc-kind-message
+              (ArenaOwnership)
+              "typecheck: this call's result type cannot carry the region of the arena owner passed to it (a function or fixed-array result cannot), so a copy of the owner's handle could outlive the owner's end; take the parameter as `(arena.Arena r)`")))])))
 
 ;; Each argument's type in argument order, typed only where the formal reaches
 ;; a bare `arena.Arena` handle: the identity walk never looks at the others, and
@@ -59468,15 +59581,30 @@
     region
     (tc-arena-parameter-brand-prefix)))
 
+;; The region of a handle copied out through a reference of lifetime `region`.
+(define (tc-view-lent-region [region : i64]) : i64
+  (tc-generated-name-id
+    (str_cat.str-cat
+      (tc-arena-lent-region-prefix)
+      "&"
+      (tc-env-key-name-text region))))
+
+;; A reference's lifetime, as opposed to an arena's region or `program`.
+(define (tc-view-region? [env : TcTypeEnv] [region : i64]) : bool
+  (not
+    (or (tc-program-lifetime-id? region) (tc-selected-arena-region? env region))))
+
 (define (tc-arena-lent-region? [region : i64]) : bool
   (tc-generated-arena-brand-with-prefix-id?
     region
     (tc-arena-lent-region-prefix)))
 
 ;; Whether by-value `ty` holds a handle the function was lent: a copy of a bare
-;; arena parameter, or the parameter itself under a brand it is passed for.
+;; arena parameter, the parameter itself under a brand it is passed for, or a
+;; value read through a reference.
 (define (tc-type-lends-arena-handle?
   [ctx : TcContext]
+  [env : TcTypeEnv]
   [ty : (& ty ast.AstType)]) : bool
   (let
     [cursor : TcNameIdList (tc-type-collect-regions ty)]
@@ -59488,11 +59616,32 @@
           (or
             (tc-arena-lent-region? region)
             (and
-              (tc-arena-parameter-brand? region)
+              (or
+                (tc-arena-parameter-brand? region)
+                (tc-view-region? env region))
               (tc-type-declares-arena-handle? ctx (deref ty))))
           (set! found true)))
       (set! cursor (tc-name-id-list-rest cursor)))
     found))
+
+;; A Copy value whose only regions say its handle was lent: a callee that keeps
+;; no handle may take it by value.
+(define (tc-type-only-lent?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]) : bool
+  (let
+    [cursor : TcNameIdList (tc-type-collect-regions ty)]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [region : i64 (tc-name-id-list-head cursor)]
+        (unless
+          (or (tc-arena-lent-region? region) (tc-view-region? env region))
+          (return false)))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    (and
+      (tc-type-copyable-ref? ctx ty)
+      (tc-type-declares-arena-handle? ctx (deref ty)))))
 
 (define (tc-param-binding-type [name : i64] [resolved : ast.AstType]) : ast.AstType
   (let
@@ -59542,11 +59691,7 @@
                 [_ -1])]
             (when
               (>= brand 0)
-              (set!
-                lifetimes
-                (tc-name-id-list-add
-                  (tc-name-id-list-add lifetimes brand)
-                  (tc-arena-lent-region brand)))))
+              (set! lifetimes (tc-name-id-list-add lifetimes brand))))
           (set! tc-collect-saw-func? false)
           (set!
             lifetimes
@@ -64367,7 +64512,7 @@
         exprs
         (+ index 1)
         elem-ty
-        (tc-type-join-regions env joined (& got))))))
+        (tc-type-join-regions ctx env joined (& got))))))
 
 ;; The hint a later element of an inferred array literal takes from the
 ;; candidate element type CANDIDATE, or No to take CANDIDATE itself. An
@@ -64490,7 +64635,7 @@
                   (tc-err-type
                     (TypeMismatch)
                     "typecheck: array elements must have same type")])))
-          (set! joined (tc-type-join-regions env joined (& got))))
+          (set! joined (tc-type-join-regions ctx env joined (& got))))
         (+= index 1))
       (ResultTcType.Ok joined))))
 
@@ -64768,8 +64913,9 @@
                             ;; branches give the regions.
                             (ResultTcType.Ok
                               (tc-type-join-regions
+                                ctx
                                 env
-                                (tc-type-join-regions env want (& then-ty))
+                                (tc-type-join-regions ctx env want (& then-ty))
                                 (& else-ty)))
                             (tc-merge-branch-type ctx env then-ty else-ty))])]
                     ;; A branch of another type needs a coercion occurrence.
@@ -87643,6 +87789,51 @@
     (tc-lifetime-name-render region)
     "'"))
 
+;; The regions an exit of a value must answer for, of the REGIONS a value for
+;; type RET holds. A lent handle's is not one when RET can hold the handle: the
+;; caller ties such a result to the owner it passed
+;; (`tc-call-erased-owner-result`). Nor is the lifetime of the reference a Copy
+;; value declaring a handle was read through.
+(define (tc-returned-regions
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ret : (& ret ast.AstType)]
+  [regions : TcNameIdList]) : TcNameIdList
+  (if (or
+    (tc-name-id-list-empty? regions)
+    (not (tc-type-can-hold-arena-handle? ctx (deref ret))))
+    regions
+    (let
+      [copy? : bool
+        (and
+          (tc-type-copyable-ref? ctx ret)
+          (tc-type-declares-arena-handle? ctx (deref ret)))]
+      [cursor : TcNameIdList regions]
+      [out : TcNameIdList Nil]
+      (while (not (tc-name-id-list-empty? cursor))
+        (let
+          [region : i64 (tc-name-id-list-head cursor)]
+          (unless
+            (or
+              (tc-arena-lent-region? region)
+              (and copy? (tc-view-region? env region)))
+            (set! out (tc-name-id-list-add out region))))
+        (set! cursor (tc-name-id-list-rest cursor)))
+      out)))
+
+;; Exit value type GOT without region tags when its exit answers for none.
+(define (tc-returned-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ret : (& ret ast.AstType)]
+  [got : ast.AstType]) : ast.AstType
+  (if (and
+    (tc-type-contains-region-tag-ref? (& got))
+    (tc-name-id-list-empty?
+      (tc-returned-regions ctx env ret (tc-type-collect-regions (& got)))))
+    (tc-type-without-regions-ref (& got))
+    got))
+
 ;; An early exit crosses every arena introduced after this function's return
 ;; marker, including outer arenas around a nested scope. Input-tied arenas and
 ;; arenas surrounding a lambda's invocation outlive that return boundary.
@@ -87699,15 +87890,7 @@
       TcSelectedSink.Query]
     [(TcSelectedSink.Capture store lease bindings)
       (let
-        [value-regions : TcNameIdList
-          (match (tc-current-return-type env)
-            [(Ok ret)
-              (tc-returned-regions
-                ctx
-                env
-                (& ret)
-                (tc-name-id-list-without-program regions))]
-            [(Err _) (tc-name-id-list-without-program regions)])]
+        [value-regions : TcNameIdList (tc-name-id-list-without-program regions)]
         (when
           (tc-name-id-list-empty? value-regions)
           (return (TcSelectedSink.Capture store lease bindings)))
@@ -87935,15 +88118,17 @@
         sink)
         [(TcSelectedResult.Err message next)
           (TcSelectedResult.Err message next)]
-        [(TcSelectedResult.Ok value-ty child next)
+        [(TcSelectedResult.Ok inferred-ty child next)
           (match (tc-expect-noting-shadow
             env
-            (& value-ty)
+            (& inferred-ty)
             (& return-ty)
             "typecheck: return type mismatch")
             [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
             [(ResultTcUnit.Ok)
               (let
+                [value-ty : ast.AstType
+                  (tc-returned-type ctx env (& return-ty) inferred-ty)]
                 [regions : TcNameIdList
                   (if (tc-type-contains-region-tag-ref? (& value-ty))
                     (tc-type-collect-regions (& value-ty))
@@ -88340,6 +88525,7 @@
           (ResultTcField.Ok
             (TcResolvedField
               (tc-reference-read-type
+                ctx
                 env
                 lifetime
                 (tc-context-type-get ctx referent-ty)
@@ -88356,6 +88542,7 @@
           (ResultTcField.Ok
             (TcResolvedField
               (tc-reference-read-type
+                ctx
                 env
                 lifetime
                 (tc-context-type-get ctx referent-ty)
@@ -95808,6 +95995,7 @@
         (if (tc-clone-out-copy-value? ctx (ast.ty-node-get referent-ty))
           (ast.ty-node-get referent-ty)
           (tc-reference-read-type
+            ctx
             env
             lifetime
             (ast.ty-node-get referent-ty)
@@ -97870,39 +98058,46 @@
         [(Err message) (TcLambdaSignature.Err message)])]))
 
 (define (tc-lambda-return-type
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [declared : ast.AstMaybeType]
-  [body-ty : ast.AstType]) : ResultTcType
-  (if (and
-    (tc-type-contains-any-region (& body-ty))
-    (not (tc-type-regions-all-atomic-arena-owners? env body-ty))
-    ;; A reference result tied to an input is already governed by its
-    ;; signature and the ordinary return-lifetime checks.
-    (not
+  [inferred-ty : ast.AstType]) : ResultTcType
+  (let
+    [body-ty : ast.AstType
       (match (& declared)
-        [(ast.AstMaybeType.Some ret) (tc-type-contains-reference? (& ret))]
-        [(ast.AstMaybeType.No) false])))
-    (ResultTcType.Err
-      (tc-kind-message
-        (RegionEscape)
-        "typecheck: lambda return value has region-tagged type; region value would escape"))
-    (match declared
-      [(ast.AstMaybeType.Some ret)
-        (match (tc-expect-noting-shadow
-          env
-          (& body-ty)
-          (& ret)
-          "typecheck: lambda return type mismatch")
-          [(ResultTcUnit.Ok)
-            (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
-          [(ResultTcUnit.Err text)
-            (ResultTcType.Err
-              (if (tc-type-names-lambda-own-lifetime? (& ret))
-                (str_cat.str-cat
-                  text
-                  "; an elided lifetime in a lambda signature is the lambda's own, so a captured reference cannot be returned under it")
-                text))])]
-      [(ast.AstMaybeType.No) (ResultTcType.Ok body-ty)])))
+        [(ast.AstMaybeType.Some ret) (tc-returned-type ctx env ret inferred-ty)]
+        [(ast.AstMaybeType.No)
+          (tc-returned-type ctx env (& inferred-ty) inferred-ty)])]
+    (if (and
+      (tc-type-contains-any-region (& body-ty))
+      (not (tc-type-regions-all-atomic-arena-owners? env body-ty))
+      ;; A reference result tied to an input is already governed by its
+      ;; signature and the ordinary return-lifetime checks.
+      (not
+        (match (& declared)
+          [(ast.AstMaybeType.Some ret) (tc-type-contains-reference? (& ret))]
+          [(ast.AstMaybeType.No) false])))
+      (ResultTcType.Err
+        (tc-kind-message
+          (RegionEscape)
+          "typecheck: lambda return value has region-tagged type; region value would escape"))
+      (match declared
+        [(ast.AstMaybeType.Some ret)
+          (match (tc-expect-noting-shadow
+            env
+            (& body-ty)
+            (& ret)
+            "typecheck: lambda return type mismatch")
+            [(ResultTcUnit.Ok)
+              (ResultTcType.Ok (tc-contextual-result-type ret body-ty))]
+            [(ResultTcUnit.Err text)
+              (ResultTcType.Err
+                (if (tc-type-names-lambda-own-lifetime? (& ret))
+                  (str_cat.str-cat
+                    text
+                    "; an elided lifetime in a lambda signature is the lambda's own, so a captured reference cannot be returned under it")
+                  text))])]
+        [(ast.AstMaybeType.No) (ResultTcType.Ok body-ty)]))))
 
 (define (tc-lambda-function-type
   [ctx : TcContext]
@@ -97980,7 +98175,11 @@
         [return-ty
           (tc-preserve-region-tags
             (try
-              (tc-lambda-return-type lambda-env (deref (& input.ret)) result))
+              (tc-lambda-return-type
+                ctx
+                lambda-env
+                (deref (& input.ret))
+                result))
             exit-atomic-regions)]
         (tc-infer-adapt-result
           ctx
@@ -110529,6 +110728,7 @@
         env
         arena-region
         (& params)
+        (& params)
         (& (ast.AstType.Unit))
         false
         (& (tc-context-expr-get ctx cleanup-box))
@@ -110540,6 +110740,7 @@
         ctx
         env
         arena-region
+        (& params)
         (& params)
         (& (ast.AstType.Unit))
         false
@@ -110630,6 +110831,8 @@
   [env : TcTypeEnv]
   [region : i64]
   [params : (& params ast.AstTypeList)]
+  ;; `params` as the callee declares them, so a shared lifetime is one name.
+  [declared : (& declared ast.AstTypeList)]
   [ret : (& ret ast.AstType)]
   [has-ret? : bool]
   [func : (& ast.AstExpr)]
@@ -110655,7 +110858,7 @@
         [(No) false])]
     [lent : i64
       (match arg
-        [(Some ty) (tc-argument-lent-handle ctx env (& ty) params)]
+        [(Some ty) (tc-argument-lent-handle ctx env (& ty) declared index at)]
         [(No) 0])]
     ;; Only a by-value argument's region can be a foreign scratch region.
     [tagged? : bool
@@ -110739,17 +110942,19 @@
                   (if (and function? (or foreign? (< callee indirect)))
                     (tc-arena-store-value-node ctx env at (& ty) indirect)
                     -1)]
-                (for [kind (iterator.range 3 (+ 3 lent))]
-                  (tc-arena-store-record!
-                    ctx
-                    kind
-                    callee
-                    head
-                    -1
-                    -1
-                    false
-                    exempt
-                    primary))
+                (for [bit (iterator.range 0 2)]
+                  (when
+                    (!= (bit-and lent (shl 1 bit)) 0)
+                    (tc-arena-store-record!
+                      ctx
+                      (+ 3 bit)
+                      callee
+                      head
+                      -1
+                      -1
+                      false
+                      exempt
+                      primary)))
                 (when
                   foreign
                   (tc-arena-store-record!
@@ -110819,56 +111024,78 @@
                             primary)))]
                     [_ unit])))]))))))
 
-;; Where a callee could keep an arena handle that argument `ty` lends it: 0
-;; nowhere, 1 in a global, 2 also behind a `&mut` parameter. A by-value
+;; Where a callee could keep an arena handle that argument `index` of type `ty`
+;; lends it, as bits: 1 in a global, 2 behind a `&mut` parameter. A by-value
 ;; argument lends the handles it holds. Out of a `&mut` argument to an arena's
-;; storage a handle can be moved, but back into that argument it is no escape.
-;; A result that holds it is tied to the arena by the call, and a read through a
-;; `&` keeps the reference's lifetime.
+;; storage a handle can be moved into a global. Out of any reference it can go
+;; behind a `&mut` parameter of the same lifetime; behind another one the body
+;; is rejected. A result that holds it is tied to the arena by the call.
 (define (tc-argument-lent-handle
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : (& ty ast.AstType)]
-  [params : (& params ast.AstTypeList)]) : i64
+  [params : (& params ast.AstTypeList)]
+  [index : i64]
+  [at : (& ast.AstExpr)]) : i64
   (match (tc-type-strip-region-ref ty)
-    [(MutRef _ inner)
-      (let
-        ;; A borrow of an arena's value has the arena as its lifetime.
-        [tags : TcNameIdList (tc-type-collect-regions ty)]
-        [arena? : bool false]
-        [writable : i64 0]
-        (when
-          (or
-            (tc-name-id-list-empty? tags)
-            (not (tc-type-declares-arena-handle? ctx (ast.ty-node-get inner))))
-          (return 0))
-        (while (not (tc-name-id-list-empty? tags))
-          (when
-            (tc-selected-arena-region? env (tc-name-id-list-head tags))
-            (set! arena? true))
-          (set! tags (tc-name-id-list-rest tags)))
-        (for [index (iterator.range 0 params.len)]
-          (match (tc-type-strip-region
-            (ast.ty-node-get
-              (ast.ast-type-list-get params index (ast.ast-type-id-fallback))))
-            [(MutRef _ formal)
-              (when
-                (tc-type-declares-arena-handle? ctx (ast.ty-node-get formal))
-                (set! writable (+ writable 1)))]
-            [_ unit]))
-        (cond [(not arena?) 0] [(> writable 1) 2] [else 1]))]
-    [(Ref _ _) 0]
     ;; The body of a bare arena parameter's function checks its handle.
-    [(Struct name)
-      (if (and
-        (not (tc-arena-nominal-name-id? name))
-        (tc-type-lends-arena-handle? ctx ty))
-        2
-        0)]
-    [_
-      (if (tc-type-lends-arena-handle? ctx ty)
-        2
-        0)]))
+    [(Struct name) (when (tc-arena-nominal-name-id? name) (return 0))]
+    [_ unit])
+  (when
+    (and
+      (match (tc-type-strip-region-ref ty)
+        [(or (Ref _ _) (MutRef _ _)) false]
+        [_ true])
+      (tc-type-lends-arena-handle? ctx env ty))
+    (return 3))
+  (when (not (tc-type-reaches-arena-handle? ctx (deref ty))) (return 0))
+  (let
+    [own : TcNameIdList
+      (tc-type-collect-regions
+        (& (ast.ty-node-get (ast.ast-type-list-get params index -1))))]
+    [shared? : bool false]
+    (for [other (iterator.range 0 params.len)]
+      (let
+        [formal : ast.AstType
+          (ast.ty-node-get (ast.ast-type-list-get params other -1))]
+        (match (tc-type-strip-region-ref (& formal))
+          [(MutRef lifetime inner)
+            (when
+              (and
+                (!= other index)
+                (tc-name-id-list-contains own lifetime)
+                (tc-type-declares-arena-handle? ctx (ast.ty-node-get inner)))
+              (set! shared? true))]
+          [_ unit])))
+    (let
+      [place-id : i64
+        (match (ast.ast-expr-unspan-with-segment-bases
+          (tc-context-expr-segment-bases ctx)
+          at)
+          [(ast.AstExpr.Borrow _ _ place) place]
+          [_ -1])]
+      [tags : TcNameIdList
+        (tc-name-id-list-add-all
+          (tc-type-collect-regions ty)
+          (if (and shared? (>= place-id 0))
+            (tc-place-own-regions ctx env place-id)
+            Nil))]
+      ;; Nothing says what a computed reference was shortened from.
+      [arena? : bool (and shared? (< place-id 0))]
+      (while (not (tc-name-id-list-empty? tags))
+        (when
+          (tc-selected-arena-region? env (tc-name-id-list-head tags))
+          (set! arena? true))
+        (set! tags (tc-name-id-list-rest tags)))
+      (if arena?
+        (+
+          (match (tc-type-strip-region-ref ty)
+            [(MutRef _ _) 1]
+            [_ 0])
+          (if shared?
+            2
+            0))
+        0))))
 
 ;; The effect node of function value argument `at` of function type `ty`: its
 ;; declaration, or the bucket of every function or lambda of that type.
@@ -151166,49 +151393,6 @@
           (tc-body-state-data-set! state data)
           (TcSelectedBodyLeaseResult.Ok lease))])))
 
-;; The regions of a returned value that its declared type RET must name. A
-;; lent handle's is not one when RET can hold the handle: the caller ties such a
-;; result to the owner it passed (`tc-call-erased-owner-result`). Nor is the
-;; lifetime of a reference the handle was read through, when RET is the handle.
-(define (tc-returned-regions
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [ret : (& ret ast.AstType)]
-  [regions : TcNameIdList]) : TcNameIdList
-  (if (or
-    (tc-name-id-list-empty? regions)
-    (not (tc-type-can-hold-arena-handle? ctx (deref ret))))
-    regions
-    (let
-      [handle? : bool (tc-arena-type? ctx ret)]
-      [cursor : TcNameIdList regions]
-      [out : TcNameIdList Nil]
-      (while (not (tc-name-id-list-empty? cursor))
-        (let
-          [region : i64 (tc-name-id-list-head cursor)]
-          (unless
-            (or
-              (tc-arena-lent-region? region)
-              (and
-                handle?
-                (not (tc-scratch-region-id? region))
-                (not (tc-region-explicitly-endable? env region))))
-            (set! out (tc-name-id-list-add out region))))
-        (set! cursor (tc-name-id-list-rest cursor)))
-      out)))
-
-(define (tc-ensure-returned-value-can-flow-into
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [ret : (& ret ast.AstType)]
-  [got : (& got ast.AstType)]) : ResultTcUnit
-  (tc-ensure-regions-can-flow-into
-    env
-    ret
-    (tc-returned-regions ctx env ret (tc-type-collect-regions got))
-    "return value"
-    true))
-
 ;: Check one function declaration's body against its registered signature.
 ;; The return value's region flow is a type-level check that precedes the
 ;; ownership graph; the certified graph does not replace it. A non-Copy value
@@ -151220,7 +151404,11 @@
   [resolved-ret : (& resolved-ret ast.AstType)]
   [got : (& got ast.AstType)]
   [body : ast.AstExpr]) : ResultTcUnit
-  (match (tc-ensure-returned-value-can-flow-into ctx env resolved-ret got)
+  (match (tc-ensure-region-value-can-flow-into
+    env
+    resolved-ret
+    got
+    "return value")
     [(ResultTcUnit.Ok) ResultTcUnit.Ok]
     [(ResultTcUnit.Err message)
       (ResultTcUnit.Err
@@ -151238,7 +151426,11 @@
   [resolved-ret : (& resolved-ret ast.AstType)]
   [got : ast.AstType]
   [body : ast.AstExpr]) : ResultTcUnit
-  (match (tc-ensure-returned-value-can-flow-into ctx env resolved-ret (& got))
+  (match (tc-ensure-region-value-can-flow-into
+    env
+    resolved-ret
+    (& got)
+    "return value")
     [(ResultTcUnit.Err message)
       (ResultTcUnit.Err
         (tc-rich-escape-at-expr
@@ -151523,7 +151715,7 @@
                 (tc-match-inferred-type-for-expected
                   ctx
                   env
-                  inferred
+                  (tc-returned-type ctx env (& resolved-ret) inferred)
                   resolved-ret)]
               [got : ast.AstType
                 (match matched-got

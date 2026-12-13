@@ -58,6 +58,36 @@
 (define (keep [a : (arena.Arena r)]) : unit
   (set! saved a))
 
+;; Every exit may return the handle, and so may a lambda.
+(define (early [a : arena.Arena] [now? : bool]) : Holder
+  (when now? (return (Holder a 1)))
+  (Holder a 2))
+
+(define (copied [h : (& Holder)]) : Holder
+  (deref h))
+
+(define (count [h : Holder]) : i64
+  h.n)
+
+;; A lent and an owned holder may share a lifetime.
+(define (larger [x : (& r Holder)] [y : (& r Holder)]) : (& r Holder)
+  (if (> x.n y.n)
+    x
+    y))
+
+(define (returned [a : arena.Arena]) : i64
+  (let
+    [h (early a true)]
+    [owned (Holder (arena.make) 0)]
+    [same
+      (lambda ([b : arena.Arena]) : arena.Arena
+        b)]
+    (+
+      (count (copied (& h)))
+      (larger (& h) (& owned)).n
+      (- (use (same a)) 4)
+      -2)))
+
 (define (lend [a : arena.Arena]) : i64
   (let
     [h (Holder a 1)]
@@ -71,8 +101,9 @@
   (let
     [o (arena.make)]
     [n (lend o)]
+    [r (returned o)]
     [h (hold o)]
     [m (use h.a)]
     (arena.destroy-safe! o)
     (keep (arena.make))
-    (+ n m (use saved) 9)))
+    (+ n r m (use saved) 9)))
