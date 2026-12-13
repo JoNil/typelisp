@@ -1998,12 +1998,12 @@ The package follows the standard layout: `typelisp build` resolves the default
   `compiler_backend_tests.tl` or `compiler_surface_tests.tl` (the latter runs
   only through `tools/compiler-surface-ast-smoke.tl` with
   `--cfg compiler-surface-selftest`);
-- test-only infrastructure, such as the `compiler_ir_text.tl` IR text reader;
+- test-only infrastructure, such as the `compiler_ir_text.tl` IR text reader
+  and the x64 executable template evidence modules, which check the production
+  template catalog;
 - modules only a tool imports (`compiler_embedded_stdlib_tlci_encoder.tl`);
 - groundwork that an open issue chain builds on and that, until then, only its
-  own tests reach: the SFrame v3 codec, the COFF import-member writer, the x64
-  executable template evidence modules, the git client cores and
-  `lint_fix_plan_core.tl`.
+  own tests reach: the git client cores.
 
 ### Inline tests
 
