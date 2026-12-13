@@ -39958,6 +39958,20 @@ entry:
   (let [x (cast (value) : i64)] (tl_div_abort) (+ x 31)))
 (define (main) : i64 (sum))"))
 
+;; A `tl_` spelling must not select the runtime's internal convention: the
+;; struct result and argument follow each target's C ABI (#11646).
+(test
+  backend-returning-extern-struct
+  (check-returning-extern-calls
+    "(defstruct Wide (:repr c) (a u64) (b u64))
+(defstruct Large (:repr c) (a i64) (b i64) (c i64))
+(extern (value [arg : Large]) : Wide (:symbol \"first_value\"))
+(extern (tl_div_abort [arg : Large]) : Wide (:symbol \"second_value\"))
+(define (sum [arg : Large]) (:cold) : i64
+  (let [p : Wide (value arg)] [q : Wide (tl_div_abort arg)]
+    (+ (cast p.a : i64) (cast q.b : i64))))
+(define (main) : i64 (sum (Large 1 2 3)))"))
+
 ;; (1) The `table_invalidate_var` shape: the early exit is guarded by a GLOBAL
 ;; load, so form (a) -- which admits only compares on parameters and constants --
 ;; cannot fire.  The general placement must: the entry block returns bare and
