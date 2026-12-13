@@ -4802,19 +4802,22 @@
             [else 48])))
       (return 0))
     (let
-      [da : MirAddr (copy-addr! b ctx pi dv ctx.s1)]
+      ;; No value lives in the cold pair: addresses are formed right there.
+      [pair? : bool (and o2? ctx.cold? (= (bit-and ctx.used 0xc00) 0))]
+      [s1 : i64 (pick pair? 11 ctx.s1)]
+      [da : MirAddr (copy-addr! b ctx pi dv s1)]
       ;; A thunk reads no %rsp base: its call moves %rsp.
       [plain? : bool (and da.ok (= da.idx no-reg) (!= da.base r-rsp))]
       [dr : i64
         (cond
           [(not da.ok) -1]
           [plain? da.base]
-          [(< ctx.s1 0) -1]
+          [(< s1 0) -1]
           [else
-            (lea-addr! b ctx.s1 da)
-            ctx.s1])]
+            (lea-addr! b s1 da)
+            s1])]
       [bias : i64 (pick plain? da.disp 0)]
-      [s2 : i64 (pick (= dr ctx.s1) ctx.s2 ctx.s1)]
+      [s2 : i64 (cond [pair? 10] [(= dr s1) ctx.s2] [else s1])]
       [sa : MirAddr
         (if (>= dr 0)
           (copy-addr! b ctx pi sv s2)
@@ -4828,23 +4831,17 @@
             (lea-addr! b s2 sa)
             s2])]
       (when (< sr 0) (return -1))
-      (let
-        [canon? : bool
-          (and
-            ctx.cold?
-            (= (bit-and ctx.used 0xc00) 0)
-            (not (and (= sr 11) (= dr 10)))
-            (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))]
-        (when
-          canon?
-          (when (!= dr 10) (rr! b 10 sr))
-          (if (= bias 0)
-            (rr! b 11 dr)
-            (lea-addr! b 11 (MirAddr true dr no-reg 0 bias)))
-          (when (= dr 10) (rr! b 10 sr))
-          (set! sr 10)
-          (set! dr 11)
-          (set! bias 0)))
+      (when
+        (and
+          pair?
+          (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))
+        (when (!= sr 10) (rr! b 10 sr))
+        (if (!= bias 0)
+          (lea-addr! b 11 (MirAddr true dr no-reg 0 bias))
+          (when (!= dr 11) (rr! b 11 dr)))
+        (set! sr 10)
+        (set! dr 11)
+        (set! bias 0))
       (let
         [srcs : String (abi.compiler-abi-register-spelling sr)]
         [dsts : String (abi.compiler-abi-register-spelling dr)]

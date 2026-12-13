@@ -4,7 +4,8 @@
 ;; into one helper. It is a leaf without unwind data, called from functions
 ;; that have some. With an argument, `sum1` reads an unmapped address there:
 ;; the exception handler must find no unwind row at the fault, and the rows of
-;; `sum1` must lead to `fault`.
+;; `sum1` must lead to `fault`. The sums have larger frames, addressed off
+;; %rbp, so the unwind must also give `fault` its %rbp back.
 (import stdlib.io)
 
 (defstruct Words
@@ -21,13 +22,19 @@
     3
     (+ x (add (- x 1)))))
 
+(define (last-word [words : (& (Array i64 12))])
+  (:cold) : i64
+  (array-ref (deref words) (add 3)))
+
 (define (sum1 [w : (MutPtr Words)])
   (:cold) : i64
   (let
+    [pad : (Array i64 12) (array 0 0 0 0 0 0 0 0 0 0 0 0)]
+    [zero (last-word (& pad))]
     [n (add 1001)]
     (unsafe
       (+
-        n
+        (+ n zero)
         (+
           (deref w).a
           (*
@@ -43,10 +50,12 @@
 (define (sum2 [w : (MutPtr Words)])
   (:cold) : i64
   (let
+    [pad : (Array i64 12) (array 0 0 0 0 0 0 0 0 0 0 0 0)]
+    [zero (last-word (& pad))]
     [n (add 1002)]
     (unsafe
       (+
-        n
+        (+ n zero)
         (+
           (deref w).a
           (*
@@ -62,10 +71,12 @@
 (define (sum3 [w : (MutPtr Words)])
   (:cold) : i64
   (let
+    [pad : (Array i64 12) (array 0 0 0 0 0 0 0 0 0 0 0 0)]
+    [zero (last-word (& pad))]
     [n (add 1003)]
     (unsafe
       (+
-        n
+        (+ n zero)
         (+
           (deref w).a
           (*
@@ -128,7 +139,7 @@
 (define before : i64
   0)
 
-;; CONTEXT offsets: Rsp 0x98, Rip 0xF8.
+;; CONTEXT offsets: Rsp 0x98, Rbp 0xA0, Rip 0xF8.
 (define (unwind-fault [context : i64]) : i64
   (unsafe
     (let
@@ -164,6 +175,9 @@
       (when
         (!= (read-word (+ context 0x98)) (read-word (+ before 0x98)))
         (return 5))
+      (when
+        (!= (read-word (+ context 0xa0)) (read-word (+ before 0xa0)))
+        (return 7))
       (let
         [entry (lookup (read-word (+ context 0xf8)) scratch 0)]
         (if (and

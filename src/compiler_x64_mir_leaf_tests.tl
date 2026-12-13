@@ -6463,3 +6463,81 @@ entry:
           (unit-fn-frame (& u) "halves")
           (array-ref frames k)
           "the second half takes the first half's slots")))))
+
+;; Cold copies whose addresses are spilled reload them right into the pair
+;; every cold thunk takes, and share its one body.
+(test
+  mir-cold-copy-thunks-take-one-register-pair
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64) abi c
+function @out(p=%0:(Ptr i64), q=%1:(Ptr i64)) -> i64 vars 18 cold {
+entry:
+  %2 = call g() : i64
+  %3 = call g() : i64
+  %4 = call g() : i64
+  %5 = call g() : i64
+  %6 = call g() : i64
+  %7 = call g() : i64
+  %8 = call g() : i64
+  copy_bytes %0, %1, 64
+  %9 = add %2, %3 : i64
+  %10 = add %9, %4 : i64
+  %11 = add %10, %5 : i64
+  %12 = add %11, %6 : i64
+  %13 = add %12, %7 : i64
+  %14 = add %13, %8 : i64
+  return %14
+}
+function @back(p=%0:(Ptr i64), q=%1:(Ptr i64)) -> i64 vars 18 cold {
+entry:
+  %2 = call g() : i64
+  %3 = call g() : i64
+  %4 = call g() : i64
+  %5 = call g() : i64
+  %6 = call g() : i64
+  %7 = call g() : i64
+  %8 = call g() : i64
+  copy_bytes %1, %0, 64
+  %9 = add %2, %3 : i64
+  %10 = add %9, %4 : i64
+  %11 = add %10, %5 : i64
+  %12 = add %11, %6 : i64
+  %13 = add %12, %7 : i64
+  %14 = add %13, %8 : i64
+  return %14
+}"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2
+            true)]
+        [thunks : i64 0]
+        (for [i (iterator.range 0 u.fn-instrs.len)]
+          (let
+            [call : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+            (when
+              (and
+                (= (cast call.op : i64) mir_obj.mir-op-call-sym)
+                (string.eq
+                  (& (array-ref u.fn-syms.slots call.imm))
+                  "tl_copy_chunks_0"))
+              (+= thunks 1)
+              (for [back (iterator.range 1 3)]
+                (let
+                  [arg : mir_obj.MirInstr
+                    (array-ref u.fn-instrs.slots (- i back))]
+                  (test.assert-true
+                    (and
+                      (= (cast arg.op : i64) mir_obj.mir-op-load)
+                      (or
+                        (= (cast arg.dst : i64) 10)
+                        (= (cast arg.dst : i64) 11)))
+                    "an address is reloaded into the thunk's own register"))))))
+        (test.assert-i64-eq thunks 2 "both copies call one thunk body")))))

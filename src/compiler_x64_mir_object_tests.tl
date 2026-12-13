@@ -1400,3 +1400,126 @@ entry_fn:
         "fb's 24-byte body jumps into fa's")
       (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
       unit)))
+
+(define (tail-test-push!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [op : i64]
+  [dst : i64]
+  [imm : i64]) : unit
+  (mir_obj.mir-fn-builder-push-instr! b op 8 0 dst 0 0 0 0 imm))
+
+;; A framed function: three blocks end alike and go on to one return, the last
+;; by falling into it; two blocks return. The last of them leaves another frame size, so
+;; only the pops match.
+(define (tail-test-commit!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [seed : i64]
+  [cold? : bool]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [callee (mir_obj.mir-fn-builder-intern-sym! (&mut b) "callee")]
+    (for [k (iterator.range 0 5)]
+      ;; The last of the three reaches the return through an empty block.
+      (when (= k 3) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (when
+        (= k 0)
+        ;; subq $40, %rsp
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          40)
+        (mir_obj.mir-fn-builder-set-seh! (&mut b) 0 40 1))
+      (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 (+ seed k))
+      (if (< k 3)
+        (begin
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 77)
+          (tail-test-push! (&mut b) mir_obj.mir-op-call-sym 0 callee)
+          (when (< k 2) (tail-test-push! (&mut b) mir_obj.mir-op-jmp 0 4)))
+        (begin
+          (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 4 (+ 37 k))
+          (for [r (iterator.range 8 16)]
+            (tail-test-push! (&mut b) mir_obj.mir-op-pop-r r 0))
+          (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0))))
+    (mir_obj.mir-fn-builder-commit! sink name false cold? 1 (& b))))
+
+(test
+  mir-shrink-shares-cold-tails-inside-a-function
+  (for [mode (iterator.range 0 4)]
+    (let
+      [coff? : bool (= (% mode 2) 1)]
+      [cold? : bool (< mode 2)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        ;; An empty block may start the sink.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit! sink "f0" false cold? 1 (& b)))
+      (tail-test-commit! sink "fa" 10 cold?)
+      (tail-test-commit! sink "fb" 20 cold?)
+      (mir_shrink.merge-tails! sink.address false)
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [cuts : i64 0]
+        (for [f (iterator.range 1 3)]
+          (let
+            [fu (& (array-ref ou.fn-units.slots f))]
+            (for [k
+              (iterator.range
+                fu.instr-start
+                (if (= ou.fn-tail.len 0)
+                  fu.instr-start
+                  (+ fu.instr-start fu.instr-len)))]
+              (let
+                [anchor : i64 (- -2 (array-ref ou.fn-tail.slots k))]
+                (when
+                  (>= anchor 0)
+                  (+= cuts 1)
+                  (test.assert-true
+                    (or
+                      (not coff?)
+                      (and
+                        (>= anchor fu.instr-start)
+                        (<
+                          anchor
+                          (array-ref
+                            ou.fn-block-starts.slots
+                            (+ fu.block-start 3)))))
+                    "a Win64 jump stays under its function's unwind row and off its epilogues"))))))
+        (test.assert-i64-eq
+          cuts
+          (if cold?
+            (if coff?
+              4
+              7)
+            0)
+          "arms share within a cold function; only ELF shares returns")
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+        unit))))
+
+;; The line and call-frame rows of a debug build describe each function's own
+;; code, on Linux as `.debug_frame` deltas from its start.
+(test
+  mir-shrink-keeps-the-tails-of-debug-functions
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (tail-test-commit! sink "fa" 10 true)
+    (unsafe
+      (set!
+        (array-ref (deref (mir_obj.mir-data-sink-ptr sink)).fn-units.slots 0).debug-fn
+        0))
+    (mir_shrink.merge-tails! sink.address true)
+    (test.assert-i64-eq
+      (mir_obj.mir-data-sink-finish sink (text_buf.empty)).fn-tail.len
+      0
+      "a function with call-frame rows keeps every instruction")))

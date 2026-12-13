@@ -7,8 +7,9 @@
 ;;   alias of it (`fn-fold`), unless the image can observe its address;
 ;; - outlining (`-O2`): repeated straight-line runs of cold functions call
 ;;   one helper, selected by the legacy text outliner over MIR tokens.
-;; - cross-function identical tails (`fn-tail`, ELF): a block suffix ending in
-;;   `ret` or a tail `jmp` jumps into an earlier copy.
+;; - identical tails (`fn-tail`): a block suffix ending in `ret` or a tail `jmp`,
+;;   shared across ELF functions, or one of a cold function that goes on to the
+;;   same block, shared only inside it, jumps into an earlier copy.
 ;; compiler_x64_mir_object applies the fold and tail plans while encoding.
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_outline_miner as miner)
@@ -371,6 +372,35 @@
         found]
       [else -1])))
 
+;; Trie roots of suffixes only their own function may share, above every node.
+(define tail-local-root : i64
+  0x40000000)
+
+;; Block `b` of `fu`, or the first one after it that is not empty.
+(define (full-block
+  [blocks : (& mir_i64s.Vec)]
+  [fu : (& mir_obj.MirFunctionUnit)]
+  [b : i64]) : i64
+  (let
+    [at : i64 (+ fu.block-start b)]
+    (while (and
+      (< (+ at 1) (+ fu.block-start fu.block-count))
+      (= (array-ref blocks.slots at) (array-ref blocks.slots (+ at 1))))
+      (+= at 1))
+    (- at fu.block-start)))
+
+;; Win64 unwinds a return address or fault inside an epilogue by running the
+;; rest of it, so no jump may enter or leave one after its first instruction.
+(define (inside-epilogue? [instrs : (& mir_instrs.Vec)] [lo : i64] [k : i64]) : bool
+  (and
+    (> k lo)
+    (let
+      [ins : mir_obj.MirInstr (array-ref instrs.slots (- k 1))]
+      [op : i64 (cast ins.op : i64)]
+      (or
+        (= op mir_obj.mir-op-pop-r)
+        (and (= op mir_obj.mir-op-alu-ri) (= (cast ins.dst : i64) rsp))))))
+
 ;; Cross-function identical tails (the size-mode legacy text pass
 ;; compiler-backend-outline-tails!, ELF only): a block ending in `ret` or a
 ;; tail `jmp` jumps into the first earlier block with the same straight-line
@@ -381,6 +411,10 @@
 ;; (-2 - anchor instruction). At -O2 (not `size?`) a warm function shares only
 ;; long suffixes containing a call or tail call. Sharing a call-free return
 ;; adds a taken branch to every execution of a warm leaf.
+;;
+;; A cold function also shares, with itself alone, the suffixes of blocks that
+;; go on to one block of it. That is all a COFF function may share: %rsp stands at one
+;; depth throughout its body, so either copy unwinds by the same rows.
 (define (merge-tails! [sink-address : i64] [size? : bool]) : unit
   (when (= sink-address 0) (return unit))
   (let
@@ -397,6 +431,9 @@
     [tokens : shrink_map.Map (shrink_map.with-capacity 4096)]
     [reps : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [trie : shrink_map.Map (shrink_map.with-capacity 4096)]
+    [coff? : bool
+      (unsafe
+        (deref ptr).coff)]
     [node-instr : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [cuts : mir_i64s.Vec (mir_i64s.new)]
     [code : mir_obj.MirCode (mir_obj.mir-code-new)]
@@ -404,8 +441,10 @@
       (let
         [fu (& (array-ref units.slots f))]
         (when
+          ;; A debug function owns the line and call-frame rows of its code.
           (and
             (not fu.function-section)
+            (< fu.debug-fn 0)
             (or (= fold.len 0) (< (array-ref fold.slots f) 0)))
           (for [b (iterator.range 0 fu.block-count)]
             (let
@@ -414,9 +453,37 @@
                 (if (< (+ b 1) fu.block-count)
                   (array-ref view.blocks.slots (+ fu.block-start (+ b 1)))
                   (+ fu.instr-start fu.instr-len))]
-              [node : i64 0]
+              [k : i64 (- hi 1)]
+              [end : i64
+                (if (> hi lo)
+                  (cast (array-ref view.instrs.slots k).op : i64)
+                  -1)]
+              ;; The block of its function a cold block goes on to, past empty
+              ;; ones, or -1.
+              [next : i64
+                (cond
+                  [(or (not fu.cold?) (< end 0)) -1]
+                  [(= end mir_obj.mir-op-jmp)
+                    (full-block
+                      (& view.blocks)
+                      fu
+                      (array-ref view.instrs.slots k).imm)]
+                  [(or
+                      (tail-end? (array-ref view.instrs.slots k))
+                      (= (+ b 1) fu.block-count))
+                    -1]
+                  [else (full-block (& view.blocks) fu (+ b 1))])]
+              [node : i64
+                (cond
+                  [(>= next 0)
+                    (+ tail-local-root (* 2 (+ fu.block-start next)))]
+                  [coff? (+ tail-local-root (+ 1 (* 2 fu.block-start)))]
+                  [else 0])]
               [depth : i64 0]
-              [bytes : i64 0]
+              [bytes : i64
+                (if (= end mir_obj.mir-op-jmp)
+                  2
+                  0)]
               [share? : bool (or size? fu.cold?)]
               [minimum : i64
                 (if share?
@@ -424,9 +491,17 @@
                   19)]
               [best-at : i64 -1]
               [best-anchor : i64 -1]
-              [k : i64 (- hi 1)]
               (when
-                (and (> hi lo) (tail-end? (array-ref view.instrs.slots k)))
+                (and
+                  (> hi lo)
+                  (or
+                    (>= next 0)
+                    (and
+                      (tail-end? (array-ref view.instrs.slots k))
+                      ;; A COFF function keeps its own epilogue and its
+                      ;; prologue block; only a cold one shares inside.
+                      (or (not coff?) (and fu.cold? (> b 0))))))
+                (when (= end mir_obj.mir-op-jmp) (-= k 1))
                 (while (and (>= k lo) (< depth tail-max-depth))
                   (let
                     [ins (array-ref view.instrs.slots k)]
@@ -453,7 +528,18 @@
                         (begin
                           (set! node child)
                           (when
-                            (and share? (>= bytes minimum))
+                            (and
+                              share?
+                              (>= bytes minimum)
+                              (or
+                                (not coff?)
+                                (not
+                                  (or
+                                    (inside-epilogue? (& view.instrs) lo k)
+                                    (inside-epilogue?
+                                      (& view.instrs)
+                                      fu.instr-start
+                                      (array-ref node-instr.slots (- child 1)))))))
                             (set! best-at k)
                             (set!
                               best-anchor

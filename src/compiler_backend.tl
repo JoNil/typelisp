@@ -29649,8 +29649,7 @@ tl_shared_object_init:
                   backend-state)
                 (compiler-backend-fold-mir-functions!
                   backend-state
-                  (& export-hashes)
-                  (be_state.compiler-backend-target-elf? target))
+                  (& export-hashes))
                 (cond
                   [(be_state.compiler-backend-state-emission-target-policy
                     backend-state).shared-object
@@ -29835,8 +29834,7 @@ tl_shared_object_init:
 ;; every complete native link without debug info, -O1 included.
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
-  [export-hashes : (& (__tl_dyn-array i64))]
-  [elf? : bool]) : unit
+  [export-hashes : (& (__tl_dyn-array i64))]) : unit
   (when
     (be_state.compiler-backend-state-closed-link? backend-state)
     (let
@@ -29851,7 +29849,7 @@ tl_shared_object_init:
           (not
             (be_state.compiler-backend-state-optimize-for-size? backend-state)))
         (mir_shrink.outline-runs! sink)
-        (when elf? (mir_shrink.merge-tails! sink false))))))
+        (mir_shrink.merge-tails! sink false)))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
