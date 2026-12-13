@@ -1,0 +1,2 @@
+(define (clear) : unit
+  unit)

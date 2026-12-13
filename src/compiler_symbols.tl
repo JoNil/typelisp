@@ -1138,15 +1138,24 @@
     [(Some key-id) key-id]
     [(None) fallback]))
 
+;; Bind a value alias that MODULE-ID publishes: an import under its importer, or a
+;; declaration's tentative bare alias. The entry module's keys are bare, so its
+;; import replaces another module's tentative alias there.
 (define (compiler-symbols-add-value-alias-key-id
   [symbols : (& CompilerSymbols)]
+  [module-id : i64]
   [key-id : i64]
   [handle : i64]) : CompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (let
         [_ : bool
-          (compiler-symbol-map-put-if-absent! (&mut values) key-id handle)]
+          (compiler-symbols-bind-declaration!
+            symbols
+            (&mut values)
+            module-id
+            key-id
+            handle)]
         (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-add-type-alias-key-id
@@ -1353,6 +1362,7 @@
       (Ok
         (compiler-symbols-add-value-alias-key-id
           (& next)
+          module-id
           (compiler-symbol-name-id-key name-id)
           handle)))))
 
@@ -1474,6 +1484,7 @@
         (Ok
           (compiler-symbols-add-value-alias-key-id
             (& with-flat)
+            module-id
             (compiler-symbol-name-id-key name-id)
             handle))))))
 
@@ -1804,8 +1815,10 @@
               (&
                 (compiler-symbols-add-value-alias-key-id
                   (& symbols)
+                  alias-id
                   (compiler-symbol-module-key-id-by-id alias-id name)
                   handle))
+              alias-id
               (compiler-symbol-module-key-id-by-id alias-id qualified-name-id)
               handle)
             alias-id
@@ -1824,6 +1837,7 @@
     [(Fn cleanup-name)
       (compiler-symbols-add-value-alias-key-id
         (& symbols)
+        alias-id
         (compiler-symbol-module-key-id-by-id
           alias-id
           (ci.intern-syntax-id-value cleanup-name))
@@ -1841,6 +1855,7 @@
     [(Fn cleanup-name)
       (compiler-symbols-add-value-alias-key-id
         (& symbols)
+        alias-id
         (compiler-symbol-module-key-id-by-id
           alias-id
           (ci.intern-syntax-id-value cleanup-name))
@@ -1855,11 +1870,13 @@
     [(Def decl-meta name _ _)
       (compiler-symbols-add-value-alias-key-id
         (& symbols)
+        alias-id
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle (compiler-symbol-kind-value-define) index))]
     [(DefFn decl-meta name _ _ _ _)
       (compiler-symbols-add-value-alias-key-id
         (& symbols)
+        alias-id
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle
           (compiler-symbol-kind-function-define)
@@ -1872,11 +1889,13 @@
     [(Extern decl-meta name _ _ _)
       (compiler-symbols-add-value-alias-key-id
         (& symbols)
+        alias-id
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle (compiler-symbol-kind-extern) index))]
     [(DefDispatch decl-meta name _)
       (compiler-symbols-add-value-alias-key-id
         (& symbols)
+        alias-id
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle (compiler-symbol-kind-defdispatch) index))]
     [(or (DefEnum _ name cleanup variants)
@@ -1906,6 +1925,7 @@
               (compiler-symbol-make-handle
                 (compiler-symbol-kind-defstruct)
                 index)))
+          alias-id
           (compiler-symbol-module-key-id-by-id alias-id name)
           (compiler-symbol-make-handle (compiler-symbol-kind-defstruct) index))
         alias-id
