@@ -77244,9 +77244,12 @@
                                     global-symbol
                                     (deref (& global-ty))
                                     value
-                                    (lower-runtime-global-storage
-                                      decl-ctx
-                                      global-ty)))
+                                    (match (& value)
+                                      [(RuntimeGlobal _)
+                                        (lower-runtime-global-storage
+                                          decl-ctx
+                                          global-ty)]
+                                      [_ (Word)])))
                                 (lower-module-ownership-record-global-id!
                                   lower-state
                                   global-symbol
