@@ -22070,7 +22070,7 @@
                   (Mov
                     var-id
                     (Global (lower-resolve-name-symbol-id allocated name-id))
-                    (deref (& ty))))
+                    (lower-one-word-register-storage-type ctx (& ty))))
                 (Var var-id)
                 ty))])]
       [(and
@@ -28859,8 +28859,9 @@
 ;; A register-group GLOBAL stores its two words inline at the symbol; a
 ;; read of it yields `CompilerIrValue.Global name` (the storage), which must be
 ;; materialized into a register-group VALUE by loading both words from the
-;; symbol's address. Local group vars (CompilerIrValue.Var) and non-group values pass
-;; through unchanged.
+;; symbol's address. A struct of one SSE word is read as the f64 it is stored as,
+;; since a struct-typed `Global` operand is an integer word. Local group vars
+;; (CompilerIrValue.Var) and other values pass through unchanged.
 (define (lower-materialize-group-global
   [ctx : tc_core.TcContext]
   [result : ResultLowerExpr]) : ResultLowerExpr
@@ -28868,10 +28869,26 @@
     [(Expr s v t)
       (match v
         [(Global name)
-          (if (lower-type-register-group? ctx (& t))
-            (match (lower-load-group-from-ptr ctx s (GlobalAddr name) (& t))
-              [(Expr ls lv _) (Ok (Expr ls lv t))])
-            (Ok (Expr s (Global name) t)))]
+          (let
+            [words : i64 (lower-type-register-words-borrowed ctx (& t))]
+            (cond
+              [(> words 1)
+                (match (lower-load-group-from-ptr ctx s (GlobalAddr name) (& t))
+                  [(Expr ls lv _) (Ok (Expr ls lv t))])]
+              [(and
+                  (= words 1)
+                  (lower-register-word-sse-type?
+                    (& (lower-register-word-type ctx (& t) 0))))
+                (match (lower-state-alloc-var s)
+                  [(Alloc allocated var-id)
+                    (Ok
+                      (Expr
+                        (lower-state-emit
+                          allocated
+                          (Mov var-id (Global name) (F64)))
+                        (Var var-id)
+                        t))])]
+              [else (Ok (Expr s (Global name) t))]))]
         [_ (Ok (Expr s v t))])]))
 
 (define (lower-var-or-nullary-variant-id
@@ -76954,7 +76971,13 @@
                                             (&mut cur-globals)
                                             (ir.CompilerIrGlobal.Global
                                               global-symbol
-                                              (deref (& global-ty))
+                                              (if (lower-type-register-resident?
+                                                decl-ctx
+                                                global-ty)
+                                                (lower-one-word-register-storage-type
+                                                  decl-ctx
+                                                  (& global-ty))
+                                                (deref (& global-ty)))
                                               (RuntimeGlobal init-symbol)
                                               (lower-runtime-global-storage
                                                 decl-ctx

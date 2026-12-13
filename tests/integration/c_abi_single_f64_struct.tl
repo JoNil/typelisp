@@ -27,6 +27,8 @@
 (extern (pair32-next [x : Pair32]) : Pair32 (:symbol "tl_cabi_f1_pair32_next"))
 (extern int-ptr (:symbol "tl_cabi_f1_int_ptr") : (CFunc non-null (-> F1 i64)))
 (extern next-ptr (:symbol "tl_cabi_f1_next_ptr") : (CFunc non-null (-> F1 F1)))
+(extern extern-f1 (:symbol "tl_cabi_f1_extern") : F1)
+(extern extern-pair32 (:symbol "tl_cabi_f1_pair32_extern") : Pair32)
 (extern (call-export [d : f64]) : i64 (:symbol "tl_cabi_f1_call_export"))
 (extern export-ptr (:symbol "tl_cabi_f1_export_ptr") : (CFunc
   non-null
@@ -175,6 +177,72 @@
     (lambda () : i64
       (f1-int x))))
 
+;; A global's startup value and every read of it are the same f64 word. Each
+;; check calls C with another value first, so a register the read failed to set
+;; holds that value.
+(define first-global : F1
+  (F1 1.0))
+(define global : F1
+  (F1 42.0))
+(define global-pair32 : Pair32
+  (Pair32 (cast 3.0 : f32) (cast 4.0 : f32)))
+
+(define (global-direct)
+  (:cold) : i64
+  (f1-int (F1 7.0))
+  (f1-int global))
+
+(define (global-pointer)
+  (:cold) : i64
+  (f1-int (F1 7.0))
+  (int-ptr global))
+
+(define (global-bound)
+  (:cold) : i64
+  (f1-int (F1 7.0))
+  (match global
+    [x (f1-int x)]))
+
+(define (global-scratch)
+  (:cold) : i64
+  (f1-int (F1 7.0))
+  (f1-int (with-scratch global)))
+
+(define (global-two32)
+  (:cold) : i64
+  (f1-int (F1 7.0))
+  (pair32-int global-pair32))
+
+;; The first argument keeps the value from before the last argument's write.
+(define (global-snapshot)
+  (:cold) : i64
+  (two
+    global
+    2
+    3.0
+    (begin
+      (set! global (F1 4.0))
+      global)))
+
+(define (extern-direct)
+  (:cold) : i64
+  (f1-int (F1 9.0))
+  (f1-int extern-f1))
+
+(define (extern-written)
+  (:cold) : i64
+  (unsafe
+    (set! extern-f1 (F1 42.0)))
+  (f1-int (F1 9.0))
+  (let
+    [x : F1 extern-f1]
+    (f1-int x)))
+
+(define (extern-two32)
+  (:cold) : i64
+  (f1-int (F1 9.0))
+  (pair32-int extern-pair32))
+
 (define (exported [x : F1])
   (:export-symbol "tl_cabi_f1_export") : F1
   (set! x.d (+ x.d 41.0))
@@ -206,4 +274,15 @@
       [(!= (boxed (F1 1.0)) 42) 19]
       [(!= (raw-pointer (F1 1.0)) 42) 20]
       [(!= (captured (F1 1.0)) 42) 21]
+      [(!= (cast first-global.d : i64) 1) 22]
+      [(!= (cast global.d : i64) 42) 23]
+      [(!= (global-direct) 42) 24]
+      [(!= (global-pointer) 42) 25]
+      [(!= (global-bound) 42) 26]
+      [(!= (global-scratch) 42) 27]
+      [(!= (global-two32) 304) 28]
+      [(!= (global-snapshot) 42234) 29]
+      [(!= (extern-direct) 7) 30]
+      [(!= (extern-written) 42) 31]
+      [(!= (extern-two32) 102) 32]
       [else 42])))

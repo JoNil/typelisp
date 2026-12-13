@@ -50,6 +50,10 @@ Pair32 tl_cabi_f1_pair32_next(Pair32 x) {
 int64_t (*tl_cabi_f1_int_ptr)(F1) = tl_cabi_f1_int;
 F1 (*tl_cabi_f1_next_ptr)(F1) = tl_cabi_f1_next;
 
+/* Storage the TypeLisp side reads and writes. */
+F1 tl_cabi_f1_extern = {7.0};
+Pair32 tl_cabi_f1_pair32_extern = {1.0f, 2.0f};
+
 /* Exported by the TypeLisp side. */
 F1 tl_cabi_f1_export(F1 x);
 F1 (*tl_cabi_f1_export_ptr)(F1) = tl_cabi_f1_export;
