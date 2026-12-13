@@ -113425,12 +113425,8 @@
 (defstruct OptInlineArgStaging
   (all? bool)
   (sret-index i64)
-  (globals (__tl_dyn-array bool))
+  (args (__tl_dyn-array bool))
   (count i64))
-
-(defenum OptInlineMaybeArgStaging
-  (Unstaged)
-  (Staging OptInlineArgStaging))
 
 (define (opt-inline-call-args-has-global?
   [args : (& args ir.CompilerIrCallArgs)]) : bool
@@ -113450,46 +113446,40 @@
             (return true)))
         false)]))
 
-(define (opt-inline-arg-global-killed?
+(define (opt-inline-arg-killed?
   [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : i64]
-  [value : (& value ir.CompilerIrValue)]) : bool
-  (match value
-    [(Global name)
-      (opt-blocks-any?
-        blocks
-        opt-global-snapshot-global-killed?
-        (& opt-summary-addr-taken-none)
-        (& compiler-opt-owned-state.inline-state.global-mod-ref)
-        (& opt-pure-call-inline-memory)
-        name
-        (match (ir.compiler-ir-param-seq-borrow params index)
-          [(Param _ ty _) (opt-global-cell-word-type? (& ty))])
-        true)]
-    [_ false]))
-
-(define (opt-inline-arg-at-global-killed?
-  [params : (& ir.CompilerIrParamSeq)]
-  [args : (& args ir.CompilerIrCallArgs)]
+  [args : (& ir.CompilerIrCallArgs)]
   [blocks : (& ir.CompilerIrBlockList)]
   [index : i64]) : bool
-  (match args
-    [(Nil) false]
-    [(One a) (opt-inline-arg-global-killed? params blocks index (& a))]
-    [(Two pair)
-      (if (= index 0)
-        (opt-inline-arg-global-killed? params blocks 0 (& pair.first))
-        (opt-inline-arg-global-killed? params blocks 1 (& pair.second)))]
-    [(or (Array arr) (Sret arr _))
-      (opt-inline-arg-global-killed?
-        params
-        blocks
-        index
-        (& (array-ref arr index)))]))
+  (let
+    [value : ir.CompilerIrValue (opt-inline-clone-arg-at args index)]
+    [name : i64
+      (match (& value)
+        [(Global name) name]
+        ;; No cell has this name, so only calls and pointer writes kill.
+        [(Var _)
+          (if (opt-addr-taken-operand? (& value))
+            -1
+            (return false))]
+        [_ (return false)])]
+    [cell? : bool (>= name 0)]
+    (opt-blocks-any?
+      blocks
+      opt-global-snapshot-global-killed?
+      (& opt-summary-addr-taken-none)
+      (& compiler-opt-owned-state.inline-state.global-mod-ref)
+      (& opt-pure-call-inline-memory)
+      name
+      (and
+        cell?
+        (match (ir.compiler-ir-param-seq-borrow params index)
+          [(Param _ ty _) (opt-global-cell-word-type? (& ty))]))
+      cell?)))
 
-;; Substituting a Global into the body would reload the cell at each use.
-;; Save only actuals the callee can overwrite; GlobalAddr still names storage.
+;; Substituting a Global, or a caller local whose address is taken, into the
+;; body would reload that storage at each use. Save only actuals the callee can
+;; overwrite; GlobalAddr still names storage, and a local without an address is
+;; out of the callee's reach. The caller's address-taken set must be installed.
 ;; Missing call facts and pointer/unknown writes retain the value conservatively.
 (define (opt-inline-arg-staging
   [params : (& ir.CompilerIrParamSeq)]
@@ -113499,11 +113489,7 @@
   [sret-index : i64]) : OptInlineArgStaging
   (let
     [np : i64 (opt-inline-param-count params)]
-    (if (or
-      all?
-      (>= sret-index 0)
-      (not (opt-inline-arity-ok? args np))
-      (not (opt-inline-call-args-has-global? args)))
+    (if (or all? (>= sret-index 0) (not (opt-inline-arity-ok? args np)))
       (OptInlineArgStaging
         all?
         sret-index
@@ -113517,28 +113503,20 @@
         [first : i64 0]
         (while (and
           (< first np)
-          (not (opt-inline-arg-at-global-killed? params args blocks first)))
+          (not (opt-inline-arg-killed? params args blocks first)))
           (+= first 1))
         (if (= first np)
           (OptInlineArgStaging false -1 (__tl_make-array bool 0) 0)
           (let
-            [globals : (__tl_dyn-array bool) (__tl_make-array bool np)]
+            [staged : (__tl_dyn-array bool) (__tl_make-array bool np)]
             [count : i64 1]
-            (set! (array-ref globals first) true)
+            (set! (array-ref staged first) true)
             (for [index (iterator.range (+ first 1) np)]
               (when
-                (opt-inline-arg-at-global-killed? params args blocks index)
-                (set! (array-ref globals index) true)
+                (opt-inline-arg-killed? params args blocks index)
+                (set! (array-ref staged index) true)
                 (+= count 1)))
-            (OptInlineArgStaging false -1 globals count)))))))
-
-(define (opt-inline-call-staging
-  [params : (& ir.CompilerIrParamSeq)]
-  [args : (& ir.CompilerIrCallArgs)]
-  [blocks : (& ir.CompilerIrBlockList)]) : OptInlineMaybeArgStaging
-  (if (opt-inline-call-args-has-global? args)
-    (Staging (opt-inline-arg-staging params args blocks false -1))
-    (Unstaged)))
+            (OptInlineArgStaging false -1 staged count)))))))
 
 ;; Caller-owned result-place invariant (#7144): never stage the hidden `sret`
 ;; parameter into a local copy. Every use of `sret-index` remaps directly to
@@ -113552,9 +113530,7 @@
     (or
       staging.all?
       (>= staging.sret-index 0)
-      (and
-        (< index (array-length staging.globals))
-        (array-ref staging.globals index)))))
+      (and (< index (array-length staging.args)) (array-ref staging.args index)))))
 
 (define (opt-inline-sret-arg-conflicts?
   [sret-arg : (& ir.CompilerIrValue)]
@@ -113990,37 +113966,34 @@
   [expansion : (OptInlineExpansion ret prefix source-spans site)]
   [args : (& ir.CompilerIrCallArgs)]
   [params : (& ir.CompilerIrParamSeq)]
-  [staging : (& OptInlineMaybeArgStaging)]
+  [staging : (& OptInlineArgStaging)]
   [spans : (&mut OptInlineSpanEdits)]
   [builder : (&mut ir.CompilerIrInstrBuilder)]) : i64
-  (match staging
-    [(Staging plan)
-      (when
-        (> plan.count 0)
-        (let
-          [staged : ir.CompilerIrCallArgs
-            (opt-inline-staged-args
-              args
-              expansion.ctx.np
-              expansion.ctx.base
-              plan)]
-          (opt-inline-stage-param-instrs-into!
-            params
-            args
-            expansion.ctx.base
-            plan
-            0
-            builder)
-          (+= expansion.ctx.base expansion.ctx.np)
-          (opt-inline-expand-instrs-with-spans-into!
-            instrs
-            exit
-            expansion
-            (& staged)
-            spans
-            builder)
-          (return expansion.ctx.base)))]
-    [(Unstaged) unit])
+  (when
+    (> staging.count 0)
+    (let
+      [staged : ir.CompilerIrCallArgs
+        (opt-inline-staged-args
+          args
+          expansion.ctx.np
+          expansion.ctx.base
+          staging)]
+      (opt-inline-stage-param-instrs-into!
+        params
+        args
+        expansion.ctx.base
+        staging
+        0
+        builder)
+      (+= expansion.ctx.base expansion.ctx.np)
+      (opt-inline-expand-instrs-with-spans-into!
+        instrs
+        exit
+        expansion
+        (& staged)
+        spans
+        builder)
+      (return expansion.ctx.base)))
   (opt-inline-expand-instrs-with-spans-into!
     instrs
     exit
@@ -119271,12 +119244,8 @@
                   (opt-exclusive-sret-index callee))
                 (return false))
               (let
-                [staging : OptInlineMaybeArgStaging
-                  (opt-inline-call-staging params args blocks)]
-                [staged-count : i64
-                  (match (& staging)
-                    [(Staging plan) plan.count]
-                    [(Unstaged) 0])]
+                [staging : OptInlineArgStaging
+                  (opt-inline-arg-staging params args blocks false -1)]
                 (unless
                   (opt-inline-single-block-site-admitted?
                     inputs
@@ -119285,7 +119254,7 @@
                     callee-name
                     args
                     np
-                    staged-count
+                    staging.count
                     vars
                     blocks
                     callee-ret
@@ -121523,6 +121492,7 @@
       blocks
       cold?)
     (opt-inline-checked-literal-table-arm! vars)
+    (opt-function-addr-taken-install! vars blocks)
     (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil))
     (let
       [block-mb : (__tl_dyn-array bool) (__tl_make-array bool caller-blocks)]
@@ -121641,6 +121611,8 @@
               (+= total-extra extra)
               (set! cur-spans next-spans)]
             [(Unchanged kept-spans) (set! cur-spans kept-spans)]))
+        ;; The walk's set describes the body before the rewrite.
+        (opt-function-addr-taken-invalidate!)
         (set! opt-inline-caller-rewrote? rewrote?)
         (let
           [next : ir.CompilerIrFunction
@@ -121863,8 +121835,8 @@
                         (opt-exclusive-sret-index
                           (& (array-ref index.values slot))))))
                   (let
-                    [staging : OptInlineMaybeArgStaging
-                      (opt-inline-call-staging cparams cargs cblocks)]
+                    [staging : OptInlineArgStaging
+                      (opt-inline-arg-staging cparams cargs cblocks false -1)]
                     [prefix : String (opt-inline-site-prefix)]
                     (+= opt-inline-caller-site-count 1)
                     (let
@@ -121986,6 +121958,7 @@
         (set!
           opt-inline-caller-next-site
           (opt-inline-seed-next-site (& blocks)))
+        (opt-function-addr-taken-install! vars (& blocks))
         (let
           [rewritten : OptInlineSpanBlocks
             (opt-inline-tiny-leaf-blocks-with-spans
@@ -121997,6 +121970,7 @@
               source-spans
               (compiler-opt-global-shared-view out-spans))]
           (set! opt-inline-caller-next-site -1)
+          (opt-function-addr-taken-invalidate!)
           (match rewritten
             [(Blocks new-blocks new-vars _ next-spans)
               (when
