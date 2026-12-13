@@ -16,6 +16,7 @@
 (extern (scale-i16 [a : i64]) : i16 (:symbol "cabi_value_dirty"))
 (extern (triple-i16 [t : Triple]) : i16 (:symbol "cabi_value_dirty_triple"))
 (extern (scale-i32 [a : i64]) : i32 (:symbol "cabi_value_dirty"))
+(extern (varargs-i32 [a : i64] ...) : i32 (:symbol "cabi_value_dirty_varargs"))
 (extern (triple-i32 [t : Triple]) : i32 (:symbol "cabi_value_dirty_triple"))
 (extern (scale-u8 [a : i64]) : u8 (:symbol "cabi_value_dirty"))
 (extern (triple-u8 [t : Triple]) : u8 (:symbol "cabi_value_dirty_triple"))
@@ -47,6 +48,10 @@
 (define (return-i32 [a : i64])
   (:cold) : i32
   (scale-i32 a))
+
+(define (return-varargs-i32 [a : i64])
+  (:cold) : i32
+  (varargs-i32 a 1.5))
 
 ;; The conversion to f64 reads the whole register of an integer result.
 (define (call-i8 [f : (-> i64 i8)] [a : i64])
@@ -120,4 +125,5 @@
     [(!= (call-u32 scale-u32 2000000000) 1705032704.0) 19]
     [(!= (call-triple-u32 triple-u32 2000000000) 1705032704.0) 20]
     [(!= (call-i32 return-i32 2000000000) 1705032704.0) 21]
+    [(!= (call-i32 return-varargs-i32 2000000000) 1705032704.0) 22]
     [else 42]))

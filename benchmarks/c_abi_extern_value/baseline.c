@@ -91,6 +91,8 @@ int64_t cabi_value_bytes_score(int64_t k, Bytes p, int64_t m) {
    declares the narrow result type. */
 int64_t cabi_value_dirty(int64_t a) { return a * 3; }
 
+int64_t cabi_value_dirty_varargs(int64_t a, ...) { return a * 3; }
+
 int64_t cabi_value_dirty_equal(int64_t a, int64_t b) {
   return ((a + 1) << 8) | (a == b);
 }
