@@ -187,14 +187,15 @@
 (define (sym-i64-contains-id [e : (& e SymI64Env)] [k : i64]) : bool
   (!= (sym-i64-find-slot e k) 0))
 
-; The key of the innermost binding in `e` whose value is `v`, or `missing`.
-; `e` is left at that binding's parent, so repeated calls visit every such key,
-; shadowed ones included.
+; The key of the innermost binding of `e` from slot `cursor` out whose value is
+; `v`, or `missing`. `cursor` starts at `e.head` and is left at that binding's
+; parent, so repeated calls visit every such key, shadowed ones included.
 (define (sym-i64-next-key-of!
-  [e : (&mut e SymI64Env)]
+  [e : (& e SymI64Env)]
+  [cursor : (&mut i64)]
   [v : i64]
   [missing : i64]) : i64
-  (if (< e.head 0)
+  (if (< (deref cursor) 0)
     missing
     (unsafe
       (let
@@ -203,14 +204,9 @@
             (__tl_array-data
               (deref (int->ptr e.store-address : (Ptr SymI64Store))).slots)
             : (Ptr SymI64Binding))]
-        [cursor : i64 e.head]
-        (while (>= cursor 0)
+        (while (>= (deref cursor) 0)
           (let
-            [slot : (Ptr SymI64Binding) (ptr-offset bindings cursor)]
-            (set! cursor (deref slot).parent)
-            (when
-              (= (deref slot).value v)
-              (set! e.head cursor)
-              (return (deref slot).key))))
-        (set! e.head -1)
+            [slot : (Ptr SymI64Binding) (ptr-offset bindings (deref cursor))]
+            (set! (deref cursor) (deref slot).parent)
+            (when (= (deref slot).value v) (return (deref slot).key))))
         missing))))

@@ -170,15 +170,24 @@
     [e1 : env.SymI64Env (env.sym-i64-bind-id (env.sym-i64-empty) 5 70)]
     [e2 : env.SymI64Env (env.sym-i64-bind-id e1 6 71)]
     [e3 : env.SymI64Env (env.sym-i64-bind-id e2 7 70)]
-    [rest : env.SymI64Env (env.sym-i64-bind-id e3 5 72)]
-    (check-equal (env.sym-i64-next-key-of! (&mut rest) 70 -1) 7 "key-of-inner")
+    [e4 : env.SymI64Env (env.sym-i64-bind-id e3 5 72)]
+    [at : i64 e4.head]
     (check-equal
-      (env.sym-i64-next-key-of! (&mut rest) 70 -1)
+      (env.sym-i64-next-key-of! (& e4) (&mut at) 70 -1)
+      7
+      "key-of-inner")
+    (check-equal
+      (env.sym-i64-next-key-of! (& e4) (&mut at) 70 -1)
       5
       "key-of-shadowed")
-    (check-equal (env.sym-i64-next-key-of! (&mut rest) 70 -1) -1 "key-of-end")
-    (check-equal (env.sym-i64-next-key-of! (&mut rest) 70 -1) -1 "key-of-empty")
-    (check-equal (env.sym-i64-lookup-id-or e3 5 -1) 70 "key-of-keeps-source"))
+    (check-equal
+      (env.sym-i64-next-key-of! (& e4) (&mut at) 70 -1)
+      -1
+      "key-of-end")
+    (check-equal
+      (env.sym-i64-next-key-of! (& e4) (&mut at) 70 -1)
+      -1
+      "key-of-done"))
   ; Exercise growth beyond the largest observed self-host member set (26,863).
   (let
     [e : env.SymI64Env (bind-range (env.sym-i64-empty) 32768)]

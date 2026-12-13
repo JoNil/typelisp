@@ -66009,15 +66009,17 @@
   (let
     [function-state : CompilerLowerFunctionState
       (lower-state-function-state state)]
-    [rest : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-shared-view env)]
-    [owner : i64 (sym_i64_env.sym-i64-next-key-of! (&mut rest) var-id -1)]
+    [cursor : i64 env.head]
+    [owner : i64 (sym_i64_env.sym-i64-next-key-of! env (&mut cursor) var-id -1)]
     (while (>= owner 0)
       (when
         (or
           (compiler-lower-function-state-name-written? function-state owner)
           (compiler-lower-function-state-name-written? function-state name))
         (return true))
-      (set! owner (sym_i64_env.sym-i64-next-key-of! (&mut rest) var-id -1)))
+      (set!
+        owner
+        (sym_i64_env.sym-i64-next-key-of! env (&mut cursor) var-id -1)))
     false))
 
 (define (lower-bind-owned-pattern-name
