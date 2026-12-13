@@ -5067,6 +5067,19 @@
                 (and (!= t label) (total-trap? ctx seq t trap (- fuel 1)))]
               [_ false])))])))
 
+;; Block `bi` computes `id` itself, and not as a copy: nothing that runs the
+;; block again reads it, and no other value has its register.
+(define (fresh-def? [seq : (& ir.CompilerIrBlockSeq)] [bi : i64] [id : i64]) : bool
+  (when (< bi 0) (return false))
+  (match (& (array-ref seq.slots bi))
+    [(Block _ instrs)
+      (for [i (it.range 0 instrs.len)]
+        (match (& (array-ref instrs.slots i))
+          [(or (BinOp d _ _ _ _) (UnOp d _ _ _) (Load d _ _))
+            (when (= d id) (return true))]
+          [_ unit]))])
+  false)
+
 ;; Dense-table dispatch through the legacy prefix table
 ;; (`compiler-backend-emit-switch-tables-functions-into`): its entries name
 ;; the legacy case labels, which the MIR blocks (or Phi edge blocks) take.
@@ -5110,14 +5123,18 @@
         (switch-join-dup? ctx seq cases))
       (return false))
     (let
-      ;; A wide index whose only use is this dispatch is rebased, indexed and
-      ;; jumped through in place, as the legacy dying-index form does.
+      ;; A wide index that this block computes for the dispatch alone is rebased,
+      ;; indexed and jumped through in place, as the legacy dying-index form
+      ;; does. One use is not enough: the block may run again for one index.
       [own? : bool
         (and
           (>= vr 0)
           (= (ty-w t) 8)
           (match rv
-            [(Var id) (= (array-ref ctx.uses id) 1)]
+            [(Var id)
+              (and
+                (= (array-ref ctx.uses id) 1)
+                (fresh-def? seq (lbl-blk ctx from-lbl) id))]
             [_ false]))]
       [ir : i64
         (pick (and (>= vr 0) (= (ty-w t) 8) (or own? (= base 0))) vr s1)]

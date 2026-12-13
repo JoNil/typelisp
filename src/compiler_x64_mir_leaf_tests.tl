@@ -6710,3 +6710,40 @@ out:
       (test.assert-true
         (string.eq (& mir-out) (& txt-out))
         "entries must match the legacy exit code"))))
+
+(test
+  mir-switch-in-a-loop-keeps-its-index
+  ;; `outer` and `tagged` compute the index before the loop: its one use runs
+  ;; several times. `fresh` computes it in the block and may overwrite it.
+  (let
+    [src
+      "(defenum Op (A) (B) (C) (D) (E) (F))
+(define (outer [k : i64] [n : i64]) (:cold) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (match k [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1])))
+      (set! i (+ i 1)))
+    s))
+(define (tagged [k : (& Op)] [n : i64]) (:cold) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (match k [(A) 5] [(B) 7] [(C) 11] [(D) 13] [(E) 17] [(F) 19])))
+      (set! i (+ i 1)))
+    s))
+(define (fresh [k : i64] [n : i64]) (:cold) : i64
+  (let [i : i64 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (match (bit-and (+ k i) 7) [0 5] [1 7] [2 11] [3 13] [4 17] [5 19] [_ 1])))
+      (set! i (+ i 1)))
+    s))
+(define (main) : i64
+  (let [d : Op (D)]
+    (% (+ (outer 4 3) (+ (* 5 (tagged (& d) 3)) (* 7 (fresh 2 4)))) 251)))
+"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [mir-out (checked-ops-build-run (& src) lvl true 3)]
+        [txt-out (checked-ops-build-run (& src) lvl false 0)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "a switch in a loop must match the legacy exit code")))))
