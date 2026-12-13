@@ -4318,20 +4318,26 @@
                                 (diag.compiler-diagnostic-list-box-single
                                   diag-box))]
                             [(Ok specialized specialized-paths)
-                              (tc.tc-typecheck-specialized-program-with-selected-lowering
-                                load-state
-                                prefix-cache
-                                job-state
-                                specialized
-                                specialized-paths
-                                stdlib-roots
-                                cache-scope
-                                pools
-                                (intern.intern-source-name-session-handle-from-state
-                                  (& intern-state))
-                                (intern.intern-compat-state-capture-active)
-                                true
-                                retain-global-call-effects)]))]))]))))])))
+                              (let
+                                [_begin : unit
+                                  (tc.tc-checked-expr-type-fact-recording-begin!)]
+                                [checked : tc.ResultCompilerTypecheckChecked
+                                  (tc.tc-typecheck-specialized-program-with-selected-lowering
+                                    load-state
+                                    prefix-cache
+                                    job-state
+                                    specialized
+                                    specialized-paths
+                                    stdlib-roots
+                                    cache-scope
+                                    pools
+                                    (intern.intern-source-name-session-handle-from-state
+                                      (& intern-state))
+                                    (intern.intern-compat-state-capture-active)
+                                    true
+                                    retain-global-call-effects)]
+                                (tc.tc-checked-expr-type-fact-recording-end!)
+                                checked)]))]))]))))])))
 
 (define (tli-typecheck-for-extract-and-lower [request : api.TypecheckRequest])
   (:cold) : tc.ResultCompilerTypecheckChecked

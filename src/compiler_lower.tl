@@ -2335,7 +2335,7 @@
   (storage-roots lower_i64_i64_map.Map)
   (storage-root-kinds lower_i64_i64_map.Map)
   (storage-root-names lower_i64_i64_map.Map)
-  ;; Vars holding a `ptr-read` view of memory-class storage.
+  ;; Vars holding a `ptr-read` view (> 0) or fresh unnamed Phi join (< 0: -(min_root + 1)).
   (storage-raw-views lower_i64_i64_map.Map)
   ;; Binding var -> how many store places captured into its home are pending
   ;; while their values are lowered (`lower-state-home-pinned?`).
@@ -14170,40 +14170,56 @@
       kind)
     state))
 
+(define (lower-state-map-get
+  [m : (& lower_i64_i64_map.Map)]
+  [k : i64]
+  [def : i64]) : i64
+  (if (= (lower_i64_i64_map.len m) 0)
+    def
+    (lower_i64_i64_map.get-value-or m k def)))
+
 ;; The root var `var-id` points into, or -1 when it has none.
-(define (lower-state-storage-root [state : LowerState] [var-id : i64]) : i64
+(define (lower-state-storage-root [s : LowerState] [v : i64]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.get-value-or
-      (& (__tl-project-field (__tl-box-place data) storage-roots))
-      var-id
+    [d (lower-state-box s)]
+    (lower-state-map-get
+      (& (__tl-project-field (__tl-box-place d) storage-roots))
+      v
       -1)))
 
-(define (lower-state-storage-root-kind [state : LowerState] [root : i64]) : i64
+(define (lower-state-storage-root-kind [s : LowerState] [r : i64]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.get-value-or
-      (& (__tl-project-field (__tl-box-place data) storage-root-kinds))
-      root
+    [d (lower-state-box s)]
+    (lower-state-map-get
+      (& (__tl-project-field (__tl-box-place d) storage-root-kinds))
+      r
       0)))
 
-;; `derived` points into the same storage as `source`, if that has a root.
 (define (lower-state-storage-derive!
-  [state : LowerState]
+  [s : LowerState]
   [derived : i64]
-  [source : (& ir.CompilerIrValue)]) : unit
-  (match source
-    [(ir.CompilerIrValue.Var source-var)
+  [src : (& ir.CompilerIrValue)]) : unit
+  (match src
+    [(Var sv)
       (let
-        [root : i64 (lower-state-storage-root state source-var)]
-        (if (< root 0)
-          unit
-          (let
-            [data : (Box LowerStateData) (lower-state-box state)]
-            (lower_i64_i64_map.insert-ref!
-              (&mut (__tl-project-field (__tl-box-place data) storage-roots))
-              derived
-              root))))]
+        [d (lower-state-box s)]
+        [r : i64
+          (lower-state-map-get
+            (& (__tl-project-field (__tl-box-place d) storage-roots))
+            sv
+            -1)]
+        [rk : i64
+          (lower-state-map-get
+            (& (__tl-project-field (__tl-box-place d) storage-raw-views))
+            sv
+            0)]
+        (when
+          (>= r 0)
+          (lower_i64_i64_map.insert-ref!
+            (&mut (__tl-project-field (__tl-box-place d) storage-roots))
+            derived
+            r))
+        (when (> rk 0) (lower-state-storage-raw-view-note-kind! s derived rk)))]
     [_ unit]))
 
 (define (lower-state-storage-root-name-note!
@@ -14217,38 +14233,32 @@
       root
       name)))
 
-;; The binding that owns `root`, or -1 for an unnamed root.
-(define (lower-state-storage-root-name [state : LowerState] [root : i64]) : i64
+(define (lower-state-storage-root-name [s : LowerState] [r : i64]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.get-value-or
-      (& (__tl-project-field (__tl-box-place data) storage-root-names))
-      root
+    [d (lower-state-box s)]
+    (lower-state-map-get
+      (& (__tl-project-field (__tl-box-place d) storage-root-names))
+      r
       -1)))
 
-;; A `ptr-read` of a memory-class value is lowered as a view of the storage
-;; the pointer designates, not as a copy. The borrow checker does not track the
-;; raw read, so the same call may also carry a `&mut` path to that storage
-;; (`(f (&mut x) (unsafe (ptr-read (ptr-addr-of x))))`). Views are recorded so
-;; argument stability can require that nothing writes their root.
-(define (lower-state-storage-raw-view-note! [state : LowerState] [var-id : i64]) : unit
+(define (lower-state-storage-raw-view-note-kind!
+  [s : LowerState]
+  [v : i64]
+  [k : i64]) : unit
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
+    [d (lower-state-box s)]
     (lower_i64_i64_map.insert-ref!
-      (&mut (__tl-project-field (__tl-box-place data) storage-raw-views))
-      var-id
-      1)))
+      (&mut (__tl-project-field (__tl-box-place d) storage-raw-views))
+      v
+      k)))
 
-;; A store place captured before its value points into its receiver's home.
-;; While the value is lowered that binding is pinned: assigning it must write
-;; the home in place, as SPEC 5.10 states for a by-value receiver, instead of
-;; repointing the binding to fresh storage the captured place cannot see.
-(define (lower-state-home-pin-count [state : LowerState] [var-id : i64]) : i64
+;; Pinned store-place bindings write in place while their RHS lowers (SPEC 5.10).
+(define (lower-state-home-pin-count [s : LowerState] [v : i64]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.get-value-or
-      (& (__tl-project-field (__tl-box-place data) pinned-homes))
-      var-id
+    [d (lower-state-box s)]
+    (lower-state-map-get
+      (& (__tl-project-field (__tl-box-place d) pinned-homes))
+      v
       0)))
 
 (define (lower-state-home-pin-set!
@@ -14288,12 +14298,72 @@
           -1))]
     [(No) -1]))
 
-(define (lower-state-storage-raw-view? [state : LowerState] [var-id : i64]) : bool
+(define (lower-state-storage-raw-view-kind [s : LowerState] [v : i64]) : i64
   (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (lower_i64_i64_map.contains?
-      (& (__tl-project-field (__tl-box-place data) storage-raw-views))
-      var-id)))
+    [d (lower-state-box s)]
+    [k
+      (lower-state-map-get
+        (& (__tl-project-field (__tl-box-place d) storage-raw-views))
+        v
+        0)]
+    (if (> k 0)
+      k
+      0)))
+
+(define (lower-fresh-root-min
+  [s : LowerState]
+  [val : (& ir.CompilerIrValue)]
+  [named? : bool]) : i64
+  (match val
+    [(Var id)
+      (let
+        [d (lower-state-box s)]
+        [tag
+          (lower-state-map-get
+            (& (__tl-project-field (__tl-box-place d) storage-raw-views))
+            id
+            0)]
+        (when (> tag 0) (return -1))
+        (let
+          [r : i64 (lower-state-storage-root s id)]
+          (if (and
+            (>= r 0)
+            (= (lower-state-storage-root-kind s r) lower-storage-kind-fresh)
+            (or named? (< (lower-state-storage-root-name s r) 0)))
+            r
+            (if (< tag 0)
+              (- (- 0 tag) 1)
+              -1))))]
+    [_ -1]))
+
+(define (lower-state-storage-note-phi!
+  [s : LowerState]
+  [var-id : i64]
+  [inputs : (& ir.CompilerIrPhiInputSeq)]) : unit
+  (when
+    (> inputs.len 0)
+    (let
+      [min-r : i64 -2]
+      [raw-k : i64 0]
+      (for [i (iterator.range 0 inputs.len)]
+        (let
+          [v (array-ref inputs.slots (+ inputs.start i)).value]
+          (match (& v)
+            [(Var vid)
+              (let
+                [k (lower-state-storage-raw-view-kind s vid)]
+                (when (> k raw-k) (set! raw-k k)))]
+            [_ unit])
+          (when
+            (and (= raw-k 0) (!= min-r -1))
+            (let
+              [r (lower-fresh-root-min s (& v) false)]
+              (when (or (< r 0) (= min-r -2) (< r min-r)) (set! min-r r))))))
+      (if (> raw-k 0)
+        (lower-state-storage-raw-view-note-kind! s var-id raw-k)
+        (when
+          (>= min-r 0)
+          (lower-state-storage-raw-view-note-kind! s var-id (- 0 (+ min-r 1))))))))
 
 ;; True when `var-id` is bound to `name` as the owner of its own storage: the
 ;; var points into a root whose owning binding is exactly `name`.
@@ -14832,6 +14902,293 @@
           (ast.ast-expr-unspan-with-pools pools (& expr)))])
     (set! scan.loop? previous-loop?)))
 
+(define (lower-ty-erased [c : tc_core.TcContext] [id : i64]) : ast.AstType
+  (tc_core.tc-type-without-regions
+    (tc_core.tc-resolve-type c (tc_core.tc-context-type-get c id))))
+
+(define (lower-checked-ty [c : tc_core.TcContext] [sem : i64]) : ast.AstMaybeType
+  (when (< sem 0) (return (No)))
+  (let
+    [none : ast.AstMaybeType (No)]
+    (match (tc_core.tc-checked-expr-type-fact-erased c sem (& none) false)
+      [(Hit ty)
+        (Some (tc_core.tc-type-strip-region (tc_core.tc-resolve-type c ty)))]
+      [(Miss) (No)])))
+
+(define (lower-ref-free-walk-id?
+  [c : tc_core.TcContext]
+  [id : i64]
+  [d : i64]
+  [seen : (&mut seen (__tl_dyn-array i64))]) : bool
+  (let
+    [t (tc_core.tc-context-type-get c id)]
+    (lower-ref-free-walk? c (& t) d seen)))
+
+(define (lower-ref-free-walk?
+  [c : tc_core.TcContext]
+  [ty : (& ast.AstType)]
+  [depth : i64]
+  [seen : (&mut seen (__tl_dyn-array i64))]) : bool
+  (when (<= depth 0) (return false))
+  (when (> (lower-leaf-type-tag ty) 0) (return true))
+  (let
+    [d : i64 (- depth 1)]
+    [r : ast.AstType
+      (match ty
+        [(or (Var _) (VarArgs _ _)) (tc_core.tc-resolve-type-ref c ty)]
+        [_ (deref ty)])]
+    (when (> (lower-leaf-type-tag (& r)) 0) (return true))
+    (match (& r)
+      [(or (Expr) (ExprList)) true]
+      [(or (Region _ e) (Invalidate _ e) (Array e _) (DynArray e) (Box e)
+           (Ptr e) (MutPtr e))
+        (lower-ref-free-walk-id? c e d seen)]
+      [(Tuple es)
+        (for [i (iterator.range 0 (tc_core.tc-context-type-list-len c es))]
+          (let
+            [id (tc_core.tc-context-type-list-get c es i)]
+            (unless (lower-ref-free-walk-id? c id d seen) (return false))))
+        true]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (let
+          [ns
+            (tc_core.tc-job-state-nominal-cache
+              (tc_core.tc-context-job-state c))]
+          [syms (tc_core.tc-context-symbols-ref (& c))]
+          [hit (tc_core.tc-type-handle-cache-bits ns syms name 768)]
+          (when (= hit 256) (return true))
+          (when (= hit 512) (return false))
+          (when
+            (lower-body-proof-borrow-vars-contains?
+              seen
+              0
+              (array-length seen)
+              name)
+            (return true))
+          (let
+            [root? (and (= (array-length seen) 0) (>= depth 32))]
+            [oc (tc_core.tc-context-with-nominal-owner-module-id c name)]
+            (__tl_array-push! seen name)
+            (let
+              [ok
+                (match (& r)
+                  [(or (Struct _) (StructArgs _ _))
+                    (match (tc_core.tc-struct-decl-id c name)
+                      [(Ok (TcStructDecl _ _ fields))
+                        (let
+                          [good true]
+                          (for [i (iterator.range 0 fields.len)]
+                            (match (& (array-ref fields.slots i))
+                              [(Def _ fty _ _)
+                                (unless
+                                  (lower-ref-free-walk? oc (& fty) d seen)
+                                  (set! good false)
+                                  (break))]))
+                          good)]
+                      [(Err _) false])]
+                  [_
+                    (match (tc_core.tc-context-enum-variants-id
+                      c
+                      name
+                      (& (tc_core.tc-nominal-name-id-display name)))
+                      [(Ok vs)
+                        (let
+                          [good true]
+                          (for [vi (iterator.range 0 vs.len)]
+                            (unless good (break))
+                            (match (& (array-ref vs.slots vi))
+                              [(Def _ fs _)
+                                (for [fi (iterator.range 0 fs.len)]
+                                  (let
+                                    [fid (array-ref fs.slots fi)]
+                                    (unless
+                                      (lower-ref-free-walk-id? oc fid d seen)
+                                      (set! good false)
+                                      (break))))]))
+                          good)]
+                      [(Err _) false])])]
+              (when
+                root?
+                (let
+                  [_h
+                    (tc_core.tc-type-handle-lookup-id
+                      ns
+                      syms
+                      name
+                      tc_core.tc-type-handle-lookup-caller-aggregate-layout)]
+                  (tc_core.tc-type-handle-cache-bits-set!
+                    ns
+                    syms
+                    name
+                    (bit-not 768)
+                    (if ok
+                      256
+                      512))))
+              ok)))]
+      [_ false])))
+
+(define (lower-ref-free? [c : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
+  (when (> (lower-leaf-type-tag ty) 0) (return true))
+  (let
+    [seen : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (lower-ref-free-walk? c ty 32 (&mut seen))))
+
+(define (lower-ref-free-id? [c : tc_core.TcContext] [id : i64]) : bool
+  (lower-ref-free? c (& (tc_core.tc-context-type-get c id))))
+
+(define (lower-ptr-target-ref-free? [c : tc_core.TcContext] [tid : i64]) : bool
+  (and
+    (>= tid 0)
+    (match (lower-ty-erased c tid)
+      [(or (Ptr p) (MutPtr p)) (lower-ref-free-id? c p)]
+      [_ false])))
+
+(define (lower-val-ref-free? [c : tc_core.TcContext] [val : i64]) : bool
+  (match (lower-checked-ty c (lower-context-semantic-id (& c) val))
+    [(Some ty) (lower-ref-free? c (& ty))]
+    [(No) false]))
+
+(define (lower-ptr-write-ref-free?
+  [c : tc_core.TcContext]
+  [ptr : i64]
+  [val : i64]) : bool
+  (and
+    (lower-val-ref-free? c val)
+    (match (lower-checked-ty c (lower-context-semantic-id (& c) ptr))
+      [(Some (or (Ptr p) (MutPtr p))) (lower-ref-free-id? c p)]
+      [_ false])))
+
+(define (lower-store-place-exposes?
+  [c : tc_core.TcContext]
+  [target : i64]
+  [val : i64]
+  [check-ptr? : bool]) : bool
+  (let
+    [cur : i64 target]
+    [fuel : i64 64]
+    (while (and (>= cur 0) (> fuel 0))
+      (-= fuel 1)
+      (set! cur (lower-context-semantic-id (& c) cur))
+      (when (< cur 0) (return false))
+      (when
+        check-ptr?
+        (set! check-ptr? false)
+        (match (lower-checked-ty c cur)
+          [(Some (or (Box _) (MutRef _ _) (Ref _ _))) unit]
+          [_ (return (not (lower-val-ref-free? c val)))]))
+      (match (tc_core.tc-context-expr-get c cur)
+        [(or (ast.AstExpr.StructGet i _) (ast.AstExpr.TupleRef i _)
+             (ast.AstExpr.ArrayRef i _) (ast.AstExpr.Ann i _))
+          (set! cur i)]
+        [(or (ast.AstExpr.BoxTake p) (ast.AstExpr.BoxGet p))
+          (set! check-ptr? true)
+          (set! cur p)]
+        [_ (return false)]))
+    (>= cur 0)))
+
+(define (lower-ref-view-elem [ctx : (& tc_core.TcContext)] [ptr : i64]) : i64
+  (let
+    [c (deref ctx)]
+    [s (lower-context-semantic-id ctx ptr)]
+    [tid : i64 -1]
+    (when (< s 0) (return -1))
+    (match (tc_core.tc-context-expr-get c s)
+      [(PtrRead x) (set! s (lower-context-semantic-id ctx x))]
+      [_ (return -1)])
+    (when (< s 0) (return -1))
+    (match (tc_core.tc-context-expr-get c s)
+      [(PtrCast d1 t)
+        (set! tid t)
+        (set! s (lower-context-semantic-id ctx d1))]
+      [_ (return -1)])
+    (when (< s 0) (return -1))
+    (match (tc_core.tc-context-expr-get c s)
+      [(ArrayData x) (set! s (lower-context-semantic-id ctx x))]
+      [_ (return -1)])
+    (when (< s 0) (return -1))
+    (let
+      [el
+        (match (tc_core.tc-context-expr-get c s)
+          [(ast.AstExpr.Array es)
+            (if (= es.len 1)
+              (ast.ast-expr-list-get (& es) 0 -1)
+              -1)]
+          [_ -1])]
+      [rid
+        (match (lower-checked-ty c s)
+          [(Some (Array ae 1))
+            (match (lower-ty-erased c ae)
+              [(or (Ref _ id) (MutRef _ id)) id]
+              [_ -1])]
+          [_ -1])]
+      [target
+        (match (lower-ty-erased c tid)
+          [(Ptr o)
+            (match (lower-ty-erased c o)
+              [(Ptr id) id]
+              [_ -1])]
+          [_ -1])]
+      (when (or (< el 0) (< rid 0) (< target 0)) (return -1))
+      (let
+        [r (lower-ty-erased c rid)]
+        (if (and
+          (match (& r)
+            [(or (Var _) (VarArgs _ _)) false]
+            [_ true])
+          (tc_core.tc-type-eq-ref (& r) (& (lower-ty-erased c target))))
+          el
+          -1)))))
+
+(define (lower-dyn-array-elem-ptr? [ctx : (& tc_core.TcContext)] [ptr : i64]) : bool
+  (let
+    [c (deref ctx)]
+    [b (lower-context-semantic-id ctx ptr)]
+    (when (< b 0) (return false))
+    (match (tc_core.tc-context-expr-get c b)
+      [(PtrOffset x _) (set! b (lower-context-semantic-id ctx x))]
+      [_ unit])
+    (and
+      (>= b 0)
+      (match (tc_core.tc-context-expr-get c b)
+        [(ArrayData a)
+          (match (lower-checked-ty c (lower-context-semantic-id ctx a))
+            [(Some (DynArray _)) true]
+            [_ false])]
+        [_ false]))))
+
+(define (lower-ptr-read-target [ctx : (& tc_core.TcContext)] [p : i64]) : i64
+  (let
+    [e (lower-ref-view-elem ctx p)]
+    (if (>= e 0)
+      e
+      p)))
+
+(define (lower-array-data-no-local-address?
+  [ctx : (& tc_core.TcContext)]
+  [arr : i64]) : bool
+  (let
+    [c (deref ctx)]
+    [sem (lower-context-semantic-id ctx arr)]
+    (match (lower-checked-ty c sem)
+      [(Some (DynArray eid)) (lower-ref-free-id? c eid)]
+      [(Some (Array eid _))
+        (match (tc_core.tc-context-expr-get c sem)
+          [(ast.AstExpr.Array _) (lower-ref-free-id? c eid)]
+          [_ false])]
+      [_ false])))
+
+(define (lower-raw-ptr-op-exposes?
+  [c : tc_core.TcContext]
+  [e : (& ast.AstExpr)]) : bool
+  (match e
+    [(or (PtrCast _ tid) (IntToPtr _ tid))
+      (not (lower-ptr-target-ref-free? c tid))]
+    [(PtrWrite p v) (not (lower-ptr-write-ref-free? c p v))]
+    [(or (StructSet target _ val) (ArraySet target _ val) (Replace target val))
+      (lower-store-place-exposes? c target val false)]
+    [(BoxSet target val) (lower-store-place-exposes? c target val true)]
+    [_ false]))
+
 (define (lower-exposure-walk-structural!
   [scan : (&mut scan LowerExposureScan)]
   [env : sym_i64_env.SymI64Env]
@@ -14839,22 +15196,29 @@
   [expr : ast.AstExpr]) : unit
   (let
     [ctx : tc_core.TcContext (lower-clone-tc-context (& scan.ctx))]
+    (when
+      (and scan.loop? (lower-raw-ptr-op-exposes? ctx (& expr)))
+      (set! scan.facts.complete false))
     (match (& expr)
-      [(PtrAddrOf place)
-        (when
-          scan.loop?
-          (lower-exposure-place!
-            scan
-            env
-            type-env
-            (lower-context-expr-get ctx place)))]
-      [(Borrow false _ place)
+      [(PtrRead p)
+        (lower-exposure-walk-id!
+          scan
+          env
+          type-env
+          (lower-ptr-read-target (& ctx) p))
+        (return unit)]
+      [(or (PtrAddrOf place) (ArrayData place) (Borrow false _ place))
         (when
           (and
             scan.loop?
-            (lower-shared-borrow-needs-home?
-              ctx
-              (lower-exposure-type scan env type-env place)))
+            (match (& expr)
+              [(ArrayData _)
+                (not (lower-array-data-no-local-address? (& ctx) place))]
+              [(Borrow _ _ _)
+                (lower-shared-borrow-needs-home?
+                  ctx
+                  (lower-exposure-type scan env type-env place))]
+              [_ true]))
           (lower-exposure-place!
             scan
             env
@@ -14885,16 +15249,23 @@
   [budget : (&mut budget i64)]) : bool
   (when (<= (deref budget) 0) (return true))
   (set! (deref budget) (- (deref budget) 1))
-  (match (& expr)
-    [(PtrAddrOf place)
+  (when
+    (and
+      loop?
       (or
+        (lower-raw-ptr-op-exposes? ctx (& expr))
+        (match (& expr)
+          [(ArrayData p) (not (lower-array-data-no-local-address? (& ctx) p))]
+          [_ false])))
+    (return true))
+  (match (& expr)
+    [(PtrRead p)
+      (lower-exposure-has-address?
+        ctx
+        (lower-context-expr-get ctx (lower-ptr-read-target (& ctx) p))
         loop?
-        (lower-exposure-has-address?
-          ctx
-          (lower-context-expr-get ctx place)
-          false
-          budget))]
-    [(Borrow false _ place)
+        budget)]
+    [(or (PtrAddrOf place) (Borrow false _ place))
       (or
         loop?
         (lower-exposure-has-address?
@@ -16739,8 +17110,8 @@
 ;; word copies (`movq ...,%r10 ; movq off(%r10),%rax ; movq %rax,SLOT`); one
 ;; call collapses each run to a few
 ;; instructions. tl_memcpy takes (dst, src, len) and is emitted unconditionally in
-;; the runtime. Only used for copies large enough that the call beats the inline
-;; chunks (see lower-copy-bytes threshold).
+;; the runtime. It also handles overlap when an inline store could overwrite
+;; bytes that a later chunk still needs to read.
 (define (lower-emit-memcpy
   [state : LowerState]
   [dst : ir.CompilerIrValue]
@@ -17898,17 +18269,68 @@
     (lower-copy-inline-aggregate-to-inline ctx state value ty)
     (ResultLowerExpr.Ok (LowerExpr.Expr state value (deref ty)))))
 
-;; A memory-class `set!` of a local whose value sits in fresh storage that
-;; this assignment's right-hand side produced may make that storage the
-;; binding's new home (the binding var takes its address) instead of copying.
-;; Sound when the old home cannot be observed afterwards and the new one
-;; cannot be overwritten while the binding uses it:
-;;   * no raw address escapes in the body (no unnamed alias of either home);
-;;   * borrows of the binding cannot straddle the assignment (the borrow
-;;     checker), and aliases of a written name are always copies;
-;;   * this `set!` is outside every loop, so it runs at most once per
-;;     activation and its fresh slot is not reused while the binding points
-;;     at it (sites inside loops copy into whatever the current home is).
+(define (lower-state-raw-address-free? [s : LowerState]) : bool
+  (compiler-lower-function-state-raw-address-free?
+    (lower-state-function-state s)))
+
+(define (lower-snapshot-before-scope-exit
+  [c : tc_core.TcContext]
+  [expr : LowerExpr]
+  [mode : (& LowerResultMode)]
+  [mark : i64]) : ResultLowerExpr
+  (match expr
+    [(Expr s val ty)
+      (when
+        (match mode
+          [(Value) (lower-never-type? (& ty))]
+          [_ true])
+        (return (Ok (Expr s val ty))))
+      (if (lower-inline-aggregate-abi-copy-needed? c (& ty))
+        (if (if (< mark 0)
+          (or
+            (match (& val)
+              [(Var v) (>= (lower-state-storage-root s v) 0)]
+              [_ false])
+            (>= (lower-fresh-root-min s (& val) false) 0))
+          (>=
+            (lower-fresh-root-min s (& val) (lower-state-raw-address-free? s))
+            mark))
+          (Ok (Expr s val ty))
+          (lower-copy-inline-aggregate-to-inline c s val (& ty)))
+        (Ok
+          (match (& val)
+            [(or (Global _) (RuntimeGlobal _))
+              (if (< mark 0)
+                (Expr s val ty)
+                (lower-snapshot-one-word c s (& val) (& ty)))]
+            [_ (Expr s val ty)])))]))
+
+(define (lower-store-aggregate-bytes
+  [c : tc_core.TcContext]
+  [s : LowerState]
+  [dst : (& ir.CompilerIrValue)]
+  [src : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]
+  [mark : i64]
+  [raw? : bool]) : LowerState
+  (let
+    [sz : i64 (lower-type-size c ty)]
+    (if (or
+      (> sz lower-inline-copy-threshold)
+      (<= sz (lower-copy-chunk-size sz))
+      (= sz 16)
+      (and (>= mark 0) (>= (lower-fresh-root-min s (& src) true) mark))
+      (lower-operand-storage-immutable? c s (& src) ty)
+      (and
+        (not raw?)
+        (lower-state-raw-address-free? s)
+        (match (& src)
+          [(Var v) (< (lower-state-storage-raw-view-kind s v) 2)]
+          [_ true])))
+      (lower-copy-bytes s dst 0 src 0 sz)
+      (lower-emit-memcpy s (deref dst) 0 src 0 sz))))
+
+;; Rebind a non-loop local to fresh RHS storage when raw-address-free.
 (define (lower-local-assignment-rebind?
   [state : LowerState]
   [value-id : i64]
@@ -17920,22 +18342,8 @@
     (and
       (compiler-lower-function-state-raw-address-free? function-state)
       (not (compiler-lower-function-state-set-in-loop? function-state value-id))
-      (match value
-        [(ir.CompilerIrValue.Var var-id)
-          (let
-            [root : i64 (lower-state-storage-root state var-id)]
-            (and
-              (>= root rhs-mark)
-              (=
-                (lower-state-storage-root-kind state root)
-                lower-storage-kind-fresh)))]
-        [_ false]))))
+      (>= (lower-fresh-root-min state value true) rhs-mark))))
 
-;; A memory-class `set!` of a local may copy its value straight into the
-;; binding's home when the value cannot partially overlap it: any complete value
-;; of the type, unless it may come from a raw address (a raw view, or a body
-;; with escaping raw addresses), which could designate a misaligned part of the
-;; home.
 (define (lower-local-assignment-direct?
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -17943,11 +18351,9 @@
   [ty : (& ast.AstType)]) : bool
   (and
     (lower-inline-aggregate-abi-copy-needed? ctx ty)
-    (compiler-lower-function-state-raw-address-free?
-      (lower-state-function-state state))
+    (lower-state-raw-address-free? state)
     (match value
-      [(ir.CompilerIrValue.Var var-id)
-        (not (lower-state-storage-raw-view? state var-id))]
+      [(Var v) (= (lower-state-storage-raw-view-kind state v) 0)]
       [_ false])))
 
 (define (lower-global-storage-assignment
@@ -17956,6 +18362,7 @@
   [name-id : i64]
   [value : ir.CompilerIrValue]
   [ty : ast.AstType]
+  [rhs-mark : i64]
   [origin : i64]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (let
@@ -17963,20 +18370,14 @@
     (ResultLowerExpr.Ok
       (LowerExpr.Expr
         (if (lower-inline-aggregate-abi-copy-needed? ctx ty)
-          ;; Declaration initialization establishes this home; a later write
-          ;; keeps it, so an already selected field still names the same
-          ;; binding. The right-hand side is complete and nothing runs before
-          ;; this store, so its bytes move straight into the home. Two distinct
-          ;; values of one aggregate type cannot partially overlap, and a
-          ;; self-assignment copies each word onto itself. Resolve aliases
-          ;; through the canonical symbol API used by ordinary global stores.
-          (lower-copy-bytes-compact
+          (lower-store-aggregate-bytes
+            ctx
             state
             (& (ir.CompilerIrValue.Global symbol-id))
-            0
             value
-            0
-            (lower-type-size ctx ty))
+            (& ty)
+            rhs-mark
+            false)
           (lower-state-emit-at-id
             ctx
             state
@@ -25444,8 +25845,7 @@
     (lower-inline-aggregate-abi-copy-needed? ctx ty)
     (not
       (and
-        (compiler-lower-function-state-raw-address-free?
-          (lower-state-function-state state))
+        (lower-state-raw-address-free? state)
         (match value
           [(ir.CompilerIrValue.Var var-id)
             (let
@@ -25457,7 +25857,7 @@
                 ;; the root's owner, so a view is stable only if that name is
                 ;; never written in this body (an unnamed root cannot be).
                 (or
-                  (not (lower-state-storage-raw-view? state var-id))
+                  (= (lower-state-storage-raw-view-kind state var-id) 0)
                   (let
                     [owner : i64 (lower-state-storage-root-name state root)]
                     (or
@@ -25547,8 +25947,7 @@
   [ty : (& ast.AstType)]) : bool
   (and
     (lower-inline-aggregate-abi-copy-needed? ctx ty)
-    (compiler-lower-function-state-raw-address-free?
-      (lower-state-function-state state))
+    (lower-state-raw-address-free? state)
     (match value
       [(ir.CompilerIrValue.Var var-id)
         (let
@@ -25745,6 +26144,19 @@
                   0
                   root
                   budget))]
+            [(ast.AstExpr.PtrRead p)
+              (lower-snapshot-writes-root?
+                ctx
+                type-env
+                (lower-ptr-read-target (& ctx) p)
+                root
+                budget)]
+            [(ast.AstExpr.ArrayData p)
+              (or
+                (and
+                  (not (lower-array-data-no-local-address? (& ctx) p))
+                  (lower-snapshot-place-roots-at? ctx type-env p root))
+                (lower-snapshot-writes-root? ctx type-env p root budget))]
             [(ast.AstExpr.Borrow mutable? _ place-box)
               (or
                 (and
@@ -25982,8 +26394,7 @@
         [(tc_core.ResultTcType.Ok root-ty)
           (if (lower-inline-aggregate-abi-copy-needed? scope.ctx root-ty)
             (if (and
-              (compiler-lower-function-state-raw-address-free?
-                (lower-state-function-state state))
+              (lower-state-raw-address-free? state)
               (lower-state-storage-owned-by?
                 state
                 (sym_i64_env.sym-i64-lookup-id-or
@@ -25994,8 +26405,7 @@
               root
               -1)
             (if (or
-              (compiler-lower-function-state-raw-address-free?
-                (lower-state-function-state state))
+              (lower-state-raw-address-free? state)
               (not
                 (lower-state-address-taken-var?
                   state
@@ -26134,28 +26544,46 @@
     (set! scan.incomplete true)
     (set! scan.incomplete-address scan.address-found)))
 
-;; Proof 2's shared-view idiom: the `ptr-addr-of` that ends this pointer
-;; operand (through spans, expansions, `ann`, `ptr-cast` and `ptr-offset`
-;; bases) is the next one the walk reaches, and it does not escape.
+;; Proof 2's non-escaping `ptr-addr-of` idiom; `ptr-cast`/`ptr-offset` require
+;; a ref-free root container.
 (define (lower-body-proof-pointer-address!
+  [ctx : tc_core.TcContext]
   [scan : (&mut scan LowerBodyProofScan)]
   [pointer : i64]) : unit
   (let
-    [cur : i64 pointer]
+    [cur : i64 (lower-context-semantic-id (& ctx) pointer)]
+    [cast? : bool false]
     (while (>= cur 0)
-      (let
-        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
-        (if (>= spanned 0)
-          (set! cur spanned)
-          (match (ast.ast-expr-segment-bases-get scan.bases cur)
-            [(or (ast.AstExpr.MacroExpansion inner _ _)
-                 (ast.AstExpr.Ann inner _) (ast.AstExpr.PtrCast inner _)
-                 (ast.AstExpr.PtrOffset inner _))
-              (set! cur inner)]
-            [(ast.AstExpr.PtrAddrOf _)
-              (set! scan.pointer-address true)
-              (return unit)]
-            [_ (return unit)]))))))
+      (match (ast.ast-expr-segment-bases-get scan.bases cur)
+        [(ast.AstExpr.Ann inner _)
+          (set! cur (lower-context-semantic-id (& ctx) inner))]
+        [(ast.AstExpr.PtrCast inner tid)
+          (unless (lower-ptr-target-ref-free? ctx tid) (return unit))
+          (set! cast? true)
+          (set! cur (lower-context-semantic-id (& ctx) inner))]
+        [(ast.AstExpr.PtrOffset inner _)
+          (set! cast? true)
+          (set! cur (lower-context-semantic-id (& ctx) inner))]
+        [(ast.AstExpr.PtrAddrOf place)
+          (when
+            (or
+              (not cast?)
+              (let
+                [root : i64 (lower-context-semantic-id (& ctx) place)]
+                (while (>= root 0)
+                  (match (ast.ast-expr-segment-bases-get scan.bases root)
+                    [(or (ast.AstExpr.Ann inner _)
+                         (ast.AstExpr.StructGet inner _)
+                         (ast.AstExpr.TupleRef inner _)
+                         (ast.AstExpr.ArrayRef inner _))
+                      (set! root (lower-context-semantic-id (& ctx) inner))]
+                    [_ (break)]))
+                (match (lower-checked-ty ctx root)
+                  [(Some ty) (lower-ref-free? ctx (& ty))]
+                  [_ false])))
+            (set! scan.pointer-address true))
+          (return unit)]
+        [_ (return unit)]))))
 
 ;; A write place contributes all names, including from a computed place.
 (define (lower-written-roots-note-mentions-id!
@@ -26306,49 +26734,35 @@
       (match write-mode
         [(ReadPointer) true]
         [_ false])]
-    [child-exposure : i64 exposure]
-    [child-loop? : bool inside-loop?]
-    [child-writes : LowerBodyWriteMode
+    [ce : i64 exposure]
+    [cl : bool inside-loop?]
+    [cw : LowerBodyWriteMode
       (if count-mentions?
         (CountMentions)
         (ScanWrites))]
     [write-place : i64 -1]
+    (when
+      (and
+        read-pointer?
+        (match expr
+          [(or (ast.AstExpr.PtrAddrOf _) (ast.AstExpr.Ann _ _)
+               (ast.AstExpr.PtrOffset _ _))
+            false]
+          [(ast.AstExpr.PtrCast _ _) (not scan.pointer-address)]
+          [_ true]))
+      (when (<= scan.write-budget 0) (return false))
+      (-= scan.write-budget 1))
     (match expr
-      [(ast.AstExpr.Literal _)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
-        (return true)]
+      [(ast.AstExpr.Literal _) (return true)]
       [(ast.AstExpr.Var name)
-        (when
-          count-mentions?
-          (lower-body-proof-note-name! ctx name scan)
-          (return true))
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
+        (when count-mentions? (lower-body-proof-note-name! ctx name scan))
         (return true)]
       [(ast.AstExpr.Set name value)
         (when
           inside-loop?
           (lower_i64_i64_map.insert-ref! (&mut scan.loop-set-values) value 1))
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (lower-body-proof-note-name! ctx name scan)
-        (return
-          (or
-            (< value 0)
-            (lower-body-proof-node-id!
-              ctx
-              value
-              child-exposure
-              child-loop?
-              child-writes
-              scan)))]
+        (return (lower-body-proof-node-id! ctx value ce cl cw scan))]
       [(ast.AstExpr.PtrAddrOf target)
         (if scan.pointer-address
           (set! scan.pointer-address false)
@@ -26361,21 +26775,14 @@
             (>= target 0)
             (not (lower-written-roots-note-mentions-id! ctx target scan)))
           (return false))
-        (return
-          (or
-            (< target 0)
-            (lower-body-proof-node-id!
-              ctx
-              target
-              child-exposure
-              child-loop?
-              child-writes
-              scan)))]
+        (return (lower-body-proof-node-id! ctx target ce cl cw scan))]
+      [(ast.AstExpr.ArrayData target)
+        (unless
+          (lower-array-data-no-local-address? (& ctx) target)
+          (set! scan.raw-address true)
+          (when (= exposure 1) (set! scan.address-found true))
+          (unless count-mentions? (set! write-place target)))]
       [(ast.AstExpr.Borrow mutable _ place)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (if mutable
           (when
             (and
@@ -26400,246 +26807,145 @@
                 (if (>= len 128)
                   (set! scan.address-found true)
                   (__tl_array-push! scan.loop-borrow-vars name))))))
-        (return
-          (or
-            (< place 0)
-            (lower-body-proof-node-id!
-              ctx
-              place
-              child-exposure
-              child-loop?
-              child-writes
-              scan)))]
+        (return (lower-body-proof-node-id! ctx place ce cl cw scan))]
       [(ast.AstExpr.PtrRead pointer)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
-        (unless root? (lower-body-proof-pointer-address! scan pointer))
-        (return
-          (or
-            (< pointer 0)
+        (let
+          [elem : i64 (lower-ref-view-elem (& ctx) pointer)]
+          [next : i64
+            (if (>= elem 0)
+              elem
+              pointer)]
+          (when
+            (and (< elem 0) (not root?))
+            (lower-body-proof-pointer-address! ctx scan pointer))
+          (return
             (lower-body-proof-node-id!
               ctx
-              pointer
-              child-exposure
-              child-loop?
-              (if count-mentions?
-                (CountMentions)
-                (ReadPointer))
+              next
+              ce
+              cl
+              (cond
+                [count-mentions? (CountMentions)]
+                [(>= elem 0) cw]
+                [else (ReadPointer)])
               scan)))]
-      [(or (ast.AstExpr.Ann inner _) (ast.AstExpr.PtrCast inner _))
+      [(or (ast.AstExpr.StructGet inner _) (ast.AstExpr.TupleRef inner _)
+           (ast.AstExpr.Unary _ inner) (ast.AstExpr.Cast inner _))
+        (return (lower-body-proof-node-id! ctx inner ce cl cw scan))]
+      [(ast.AstExpr.Ann inner _)
         (return
-          (or
-            (< inner 0)
-            (lower-body-proof-node-id!
-              ctx
-              inner
-              child-exposure
-              child-loop?
-              (if read-pointer?
-                (ReadPointer)
-                child-writes)
-              scan)))]
+          (lower-body-proof-node-id!
+            ctx
+            inner
+            ce
+            cl
+            (if read-pointer?
+              (ReadPointer)
+              cw)
+            scan))]
+      [(or (ast.AstExpr.PtrCast inner tid) (ast.AstExpr.IntToPtr inner tid))
+        (unless
+          (lower-ptr-target-ref-free? ctx tid)
+          (set! scan.raw-address true)
+          (when (= exposure 1) (set! scan.address-found true)))
+        (return
+          (lower-body-proof-node-id!
+            ctx
+            inner
+            ce
+            cl
+            (if (and read-pointer? scan.pointer-address)
+              (ReadPointer)
+              cw)
+            scan))]
       [(ast.AstExpr.PtrOffset base offset)
         (return
           (and
-            (or
-              (< base 0)
-              (lower-body-proof-node-id!
-                ctx
-                base
-                child-exposure
-                child-loop?
-                (if read-pointer?
-                  (ReadPointer)
-                  child-writes)
-                scan))
-            (or
-              (< offset 0)
-              (lower-body-proof-node-id!
-                ctx
-                offset
-                child-exposure
-                child-loop?
-                child-writes
-                scan))))]
-      [(or (ast.AstExpr.StructGet inner _) (ast.AstExpr.TupleRef inner _)
-           (ast.AstExpr.Unary _ inner) (ast.AstExpr.Cast inner _))
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
-        (return
-          (or
-            (< inner 0)
             (lower-body-proof-node-id!
               ctx
-              inner
-              child-exposure
-              child-loop?
-              child-writes
-              scan)))]
+              base
+              ce
+              cl
+              (if (and read-pointer? scan.pointer-address)
+                (ReadPointer)
+                cw)
+              scan)
+            (lower-body-proof-node-id! ctx offset ce cl cw scan)))]
       [(ast.AstExpr.Binary _ left right)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (return
           (and
-            (or
-              (< left 0)
-              (lower-body-proof-node-id!
-                ctx
-                left
-                child-exposure
-                child-loop?
-                child-writes
-                scan))
-            (or
-              (< right 0)
-              (lower-body-proof-node-id!
-                ctx
-                right
-                child-exposure
-                child-loop?
-                child-writes
-                scan))))]
+            (lower-body-proof-node-id! ctx left ce cl cw scan)
+            (lower-body-proof-node-id! ctx right ce cl cw scan)))]
       [(ast.AstExpr.If cond left right)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (return
           (and
-            (or
-              (< cond 0)
-              (lower-body-proof-node-id!
-                ctx
-                cond
-                child-exposure
-                child-loop?
-                child-writes
-                scan))
-            (or
-              (< left 0)
-              (lower-body-proof-node-id!
-                ctx
-                left
-                child-exposure
-                child-loop?
-                child-writes
-                scan))
-            (or
-              (< right 0)
-              (lower-body-proof-node-id!
-                ctx
-                right
-                child-exposure
-                child-loop?
-                child-writes
-                scan))))]
+            (lower-body-proof-node-id! ctx cond ce cl cw scan)
+            (lower-body-proof-node-id! ctx left ce cl cw scan)
+            (lower-body-proof-node-id! ctx right ce cl cw scan)))]
       [(ast.AstExpr.Call callee args)
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
-        (when
-          (and
-            (>= callee 0)
-            (not
-              (lower-body-proof-node-id!
-                ctx
-                callee
-                child-exposure
-                child-loop?
-                child-writes
-                scan)))
+        (unless
+          (lower-body-proof-node-id! ctx callee ce cl cw scan)
           (return false))
         (for [index (iterator.range 0 args.len)]
           (let
-            [id : i64 (ast.ast-expr-list-get args index -1)]
-            (when
-              (and
-                (>= id 0)
-                (not
-                  (lower-body-proof-node-id!
-                    ctx
-                    id
-                    child-exposure
-                    child-loop?
-                    child-writes
-                    scan)))
+            [id (ast.ast-expr-list-get args index -1)]
+            (unless
+              (lower-body-proof-node-id! ctx id ce cl cw scan)
               (return false))))
         (return true)]
       [(or (ast.AstExpr.Begin items) (ast.AstExpr.Unsafe items))
-        (when
-          read-pointer?
-          (when (<= scan.write-budget 0) (return false))
-          (-= scan.write-budget 1))
         (for [index (iterator.range 0 items.len)]
           (let
-            [id : i64 (ast.ast-expr-list-get items index -1)]
-            (when
-              (and
-                (>= id 0)
-                (not
-                  (lower-body-proof-node-id!
-                    ctx
-                    id
-                    child-exposure
-                    child-loop?
-                    child-writes
-                    scan)))
+            [id (ast.ast-expr-list-get items index -1)]
+            (unless
+              (lower-body-proof-node-id! ctx id ce cl cw scan)
               (return false))))
         (return true)]
-      [(ast.AstExpr.PtrWrite pointer _)
-        (unless root? (lower-body-proof-pointer-address! scan pointer))]
+      [(ast.AstExpr.PtrWrite pointer value)
+        (unless root? (lower-body-proof-pointer-address! ctx scan pointer))
+        (unless
+          (lower-ptr-write-ref-free? ctx pointer value)
+          (set! scan.raw-address true)
+          (when (= exposure 1) (set! scan.address-found true)))]
       [(or (ast.AstExpr.StructSet target _ _) (ast.AstExpr.ArraySet target _ _)
            (ast.AstExpr.ArrayTake target _ _) (ast.AstExpr.ArrayPush target _)
            (ast.AstExpr.BoxSet target _) (ast.AstExpr.BoxTake target)
            (ast.AstExpr.Replace target _))
+        (when
+          (lower-raw-ptr-op-exposes? ctx expr)
+          (set! scan.raw-address true)
+          (when (= exposure 1) (set! scan.address-found true)))
         (unless count-mentions? (set! write-place target))]
       [(or (ast.AstExpr.Lambda _) (ast.AstExpr.Quote _)
            (ast.AstExpr.Quasiquote _) (ast.AstExpr.Comptime _))
-        (set! child-exposure -1)]
+        (set! ce -1)]
       [(ast.AstExpr.While _ _)
-        (when (>= exposure 0) (set! child-exposure 1))
-        (set! child-loop? true)]
+        (when (>= exposure 0) (set! ce 1))
+        (set! cl true)]
       [(ast.AstExpr.Foreach _)
-        (when
-          (>= exposure 0)
-          (set! scan.has-spmd? true)
-          (set! child-exposure 1))
-        (set! child-loop? true)
-        (set! child-writes (CountMentions))]
+        (when (>= exposure 0) (set! scan.has-spmd? true) (set! ce 1))
+        (set! cl true)
+        (set! cw (CountMentions))]
       [(or (ast.AstExpr.ForeachActive _ _) (ast.AstExpr.ForOwnedState _)
            (ast.AstExpr.ForOwnedStep _))
-        (when (>= exposure 0) (set! child-exposure 1))
-        (set! child-loop? true)
-        (set! child-writes (CountMentions))]
+        (when (>= exposure 0) (set! ce 1))
+        (set! cl true)
+        (set! cw (CountMentions))]
       [(or (ast.AstExpr.SpmdReduce _) (ast.AstExpr.SpmdScan _)
            (ast.AstExpr.SpmdCompact _))
-        (when
-          (>= exposure 0)
-          (set! scan.has-spmd? true)
-          (set! child-exposure 1))
-        (set! child-writes (CountMentions))]
+        (when (>= exposure 0) (set! scan.has-spmd? true) (set! ce 1))
+        (set! cw (CountMentions))]
       [(or (ast.AstExpr.SpmdBroadcast _ _) (ast.AstExpr.SpmdShuffle _ _))
         (when (>= exposure 0) (set! scan.has-spmd? true))
-        (set! child-writes (CountMentions))]
+        (set! cw (CountMentions))]
       ;; These forms normally disappear before lowering. Count everything
       ;; they mention as written if they remain.
       [(or (ast.AstExpr.LaneValue _) (ast.AstExpr.Syscall _)
            (ast.AstExpr.CpuIdEax _ _) (ast.AstExpr.CpuIdEbx _ _)
            (ast.AstExpr.CpuIdEcx _ _) (ast.AstExpr.CpuIdEdx _ _)
            (ast.AstExpr.Xgetbv _) (ast.AstExpr.WithResource _))
-        (set! child-writes (CountMentions))]
+        (set! cw (CountMentions))]
       [_ unit])
-    (when
-      read-pointer?
-      (when (<= scan.write-budget 0) (return false))
-      (-= scan.write-budget 1))
     (when
       (and
         (>= write-place 0)
@@ -26650,18 +26956,9 @@
       (ast.ast-expr-ref-child-ids-into! expr (&mut scan.child-ids))
       (for [index (iterator.range start scan.child-ids.len)]
         (let
-          [id : i64 (ast.ast-expr-list-get (& scan.child-ids) index -1)]
-          (when
-            (and
-              (>= id 0)
-              (not
-                (lower-body-proof-node-id!
-                  ctx
-                  id
-                  child-exposure
-                  child-loop?
-                  child-writes
-                  scan)))
+          [id (ast.ast-expr-list-get (& scan.child-ids) index -1)]
+          (unless
+            (lower-body-proof-node-id! ctx id ce cl cw scan)
             (ast.ast-expr-list-truncate! (&mut scan.child-ids) start)
             (return false))))
       (ast.ast-expr-list-truncate! (&mut scan.child-ids) start))
@@ -27854,6 +28151,11 @@
         (tc_core.tc-context-expr-get ctx semantic))]
     (match (& expr)
       [(or (Literal _) (Var _) (Lambda _)) 0]
+      [(PtrRead p)
+        (lower-call-arg-expr-write-code
+          ctx
+          name
+          (lower-ptr-read-target (& ctx) p))]
       [_
         (let
           [own : i64
@@ -27864,6 +28166,10 @@
                    (ArraySet place-box _ _) (ArrayPush place-box _)
                    (ArrayTake place-box _ _) (PtrAddrOf place-box))
                 (lower-call-arg-place-write-code ctx name place-box)]
+              [(ArrayData place-box)
+                (if (lower-array-data-no-local-address? (& ctx) place-box)
+                  0
+                  (lower-call-arg-place-write-code ctx name place-box))]
               [(Borrow mutable _ place-box)
                 (if mutable
                   (lower-call-arg-place-write-code ctx name place-box)
@@ -31749,6 +32055,7 @@
                           name-id
                           value-ir
                           target-ty
+                          rhs-mark
                           origin
                           expr-ty)))]))]
             [(Err _)
@@ -32016,7 +32323,14 @@
                       allocated
                       view-var
                       (& ptr-value))
-                    (lower-state-storage-raw-view-note! allocated view-var)
+                    (lower-state-storage-raw-view-note-kind!
+                      allocated
+                      view-var
+                      (if (or
+                        (>= (lower-ref-view-elem (& scope.ctx) ptr-box) 0)
+                        (lower-dyn-array-elem-ptr? (& scope.ctx) ptr-box))
+                        1
+                        2))
                     (ResultLowerExpr.Ok
                       (LowerExpr.Expr
                         (lower-state-emit
@@ -32050,6 +32364,7 @@
                       ptr-var
                       ptr-value
                       (lower-raw-pointer-ir-type (& ptr-ty))))]
+                [rhs-mark : i64 (lower-state-next-var ptr-home-state)]
                 (match (tc_core.tc-mut-pointer-elem
                   (tc_core.tc-resolve-type scope.ctx ptr-ty)
                   "lower: ptr-write! requires MutPtr pointer operand")
@@ -32064,27 +32379,18 @@
                       [(Expr value-state value-ir value-ty)
                         (Ok
                           (Expr
-                            ;; Raw-pointer writes use the same storage
-                            ;; contract as array element writes.
-                            ;; Memory aggregates are represented by
-                            ;; an address and must copy their complete
-                            ;; inline representation; StorePtr would
-                            ;; otherwise write that address into only
-                            ;; the first word. Two-word register
-                            ;; groups likewise need both words.
-                            (if (and
-                              (lower-type-inline-storage? scope.ctx value-ty)
-                              (not
-                                (lower-type-register-resident?
-                                  scope.ctx
-                                  value-ty)))
-                              (lower-copy-bytes
+                            ;; Copy the pointee's bytes, not its address.
+                            (if (lower-inline-aggregate-abi-copy-needed?
+                              scope.ctx
+                              value-ty)
+                              (lower-store-aggregate-bytes
+                                scope.ctx
                                 value-state
                                 (& (Var ptr-var))
-                                0
                                 value-ir
-                                0
-                                (lower-type-size scope.ctx value-ty))
+                                (& value-ty)
+                                rhs-mark
+                                true)
                               (if (lower-type-register-group?
                                 scope.ctx
                                 value-ty)
@@ -32665,7 +32971,7 @@
   [result-ty : ast.AstType]) : ResultLowerExpr
   (let
     [receiver : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx receiver-id)]
-    (if (lower-raw-deref-place? scope state (& receiver))
+    (if (lower-raw-deref-place? scope state (& receiver) false)
       (match (try (lower-raw-deref-place-address scope state receiver-id))
         [(Expr place-state base receiver-ty)
           (match (tc_core.tc-type-strip-region
@@ -32684,26 +32990,38 @@
 ;; Whether `place` is a struct-field place rooted at `(deref p)` over a raw
 ;; pointer `p`. The typechecker admits such a deref only as a struct-field
 ;; projection receiver (`tc-raw-deref-whole-message`).
+(define (lower-raw-ptr-ty? [ctx : tc_core.TcContext] [ty : ast.AstType]) : bool
+  (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))
+    [(or (Ptr _) (MutPtr _)) true]
+    [_ false]))
+
 (define (lower-raw-deref-place?
   [scope : LowerExprScope]
   [state : LowerState]
-  [place : (& ast.AstExpr)]) : bool
+  [place : (& ast.AstExpr)]
+  [all-proj? : bool]) : bool
   (match (lower-context-unspan (& scope.ctx) place)
-    [(StructGet inner-box _)
+    [(StructGet inner _)
       (lower-raw-deref-place?
         scope
         state
-        (& (lower-context-expr-get scope.ctx inner-box)))]
-    [(BoxTake pointer-box)
-      (let
-        [pointer : ast.AstExpr (lower-context-expr-get scope.ctx pointer-box)]
-        (match (lower-expr-result-type-or-check scope state pointer)
-          [(Ok pointer-ty)
-            (match (tc_core.tc-type-strip-region
-              (tc_core.tc-resolve-type scope.ctx pointer-ty))
-              [(or (Ptr _) (MutPtr _)) true]
-              [_ false])]
-          [(Err _) false]))]
+        (& (lower-context-expr-get scope.ctx inner))
+        all-proj?)]
+    [(or (TupleRef inner _) (ArrayRef inner _) (Ann inner _))
+      (and
+        all-proj?
+        (lower-raw-deref-place?
+          scope
+          state
+          (& (lower-context-expr-get scope.ctx inner))
+          all-proj?))]
+    [(or (BoxTake ptr-box) (BoxGet ptr-box))
+      (match (lower-expr-result-type-or-check
+        scope
+        state
+        (& (lower-context-expr-get scope.ctx ptr-box)))
+        [(Ok ty) (lower-raw-ptr-ty? scope.ctx ty)]
+        [(Err _) false])]
     [_ false]))
 
 ;; The address of a field place rooted at a raw-pointer `deref`
@@ -32768,14 +33086,23 @@
       (& (tc_core.tc-nominal-name-id-display struct-id))
       field))
     [(Info offset field-ty)
-      (lower-struct-field-load-at-offset
-        ctx
-        state
-        base
-        struct-id
-        offset
-        field-ty
-        result-ty)]))
+      (match (try
+        (lower-struct-field-load-at-offset
+          ctx
+          state
+          base
+          struct-id
+          offset
+          field-ty
+          result-ty))
+        [(Expr s v ty)
+          (match (& v)
+            [(Var vid)
+              (when
+                (lower-inline-aggregate-abi-copy-needed? ctx (& ty))
+                (lower-state-storage-raw-view-note-kind! s vid 2))]
+            [_ unit])
+          (Ok (Expr s v ty))])]))
 
 (define (lower-struct-get-through-reference
   [ctx : tc_core.TcContext]
@@ -43597,7 +43924,7 @@
           index-box
           origin
           source)]
-      [(BoxGet box-box)
+      [(or (BoxGet box-box) (BoxTake box-box))
         (match (lower-expr-result-type-or-check-id scope state box-box)
           [(Ok box-ty)
             (let
@@ -43624,33 +43951,6 @@
                     raw-ptr-read?)]
                 [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
           [(Err message) (Err (lower-err-at-id scope.ctx box-box message))])]
-      [(BoxTake receiver-box)
-        (match (lower-expr-result-type-or-check-id scope state receiver-box)
-          [(Ok receiver-ty)
-            (let
-              [resolved-receiver-ty : ast.AstType
-                (lower-resolve-strip-region-borrowed scope.ctx (& receiver-ty))]
-              [raw-ptr-read? : bool
-                (match (& resolved-receiver-ty)
-                  [(Ptr _) true]
-                  [_ false])]
-              (match (match (& resolved-receiver-ty)
-                ;; A field projection through a raw pointer addresses the field at
-                ;; its offset from the pointer (`tc-raw-deref-whole-message`).
-                [(or (MutPtr elem-ty) (Ptr elem-ty))
-                  (tc_core.ResultTcType.Ok
-                    (tc_core.tc-context-type-get scope.ctx elem-ty))]
-                [_ (tc_core.tc-box-set-inner-type scope.ctx receiver-ty)])
-                [(Ok inner-ty)
-                  (lower-box-storage-address
-                    scope
-                    state
-                    receiver-box
-                    origin
-                    (& (tc_core.tc-type-without-regions inner-ty))
-                    raw-ptr-read?)]
-                [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
-          [(Err message) (Err (lower-err-at-id scope.ctx receiver-box message))])]
       [_
         ;; An implicit-deref `&mut`-returning expression (such as a call under
         ;; `.field` or `tuple-ref`, #9051) evaluates directly to the referent's
@@ -43680,48 +43980,36 @@
                 origin
                 "lower: set! target must be a storage place"))])])))
 
-(define (lower-struct-field-store-result
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [field-ptr : ir.CompilerIrValue]
-  [value-ir : ir.CompilerIrValue]
-  [field-ir-ty : ast.AstType]) : ResultLowerExpr
-  (if (= (lower-type-size ctx field-ir-ty) 0)
-    (Ok (Expr state Unit (Unit)))
-    (Ok
-      (Expr
-        (lower-store-inline-value-at-offset
-          ctx
-          state
-          field-ptr
-          0
-          value-ir
-          (& field-ir-ty)
-          (lower-type-size ctx field-ir-ty))
-        Unit
-        (Unit)))))
-
 (defstruct LowerStoreContext
-  (ctx tc_core.TcContext)
-  (env sym_i64_env.SymI64Env)
-  (type-env tc_core.TcTypeEnv)
-  (array-slot? bool))
+  (scope LowerExprScope)
+  (array-slot? bool)
+  (raw-dst? bool))
 
 (define (lower-store-value-at-address
   [store : LowerStoreContext]
   [state : LowerState]
   [pointer : ir.CompilerIrValue]
   [rhs : ir.CompilerIrValue]
-  [ty : ast.AstType]) : ResultLowerExpr
-  (if store.array-slot?
-    (Ok
-      (Expr
-        (if (= (lower-type-size store.ctx ty) 0)
+  [ty : ast.AstType]
+  [rhs-mark : i64]) : LowerState
+  (let
+    [ctx : tc_core.TcContext store.scope.ctx]
+    [size : i64 (lower-type-size ctx ty)]
+    (cond
+      [(= size 0) state]
+      [(lower-inline-aggregate-abi-copy-needed? ctx (& ty))
+        (lower-store-aggregate-bytes
+          ctx
           state
-          (lower-array-elem-store-state store.ctx state pointer rhs ty))
-        Unit
-        (Unit)))
-    (lower-struct-field-store-result store.ctx state pointer rhs ty)))
+          (& pointer)
+          rhs
+          (& ty)
+          rhs-mark
+          store.raw-dst?)]
+      [store.array-slot?
+        (lower-array-elem-store-state ctx state pointer rhs ty)]
+      [else
+        (lower-store-inline-value-at-offset ctx state pointer 0 rhs (& ty) size)])))
 
 ;; Deferred places resolve the live buffer and pending checks after the RHS.
 ;; Fixed scalar elements also lower the RHS first: their address is pure
@@ -43732,39 +44020,45 @@
   [place : LowerStorePlace]
   [value-id : i64]
   [origin : i64]) : ResultLowerExpr
-  (match (try
-    (lower-expr-expected-id
-      (LowerExprScope store.ctx store.env store.type-env)
-      state
-      value-id
-      (& place.ty)
-      value-id))
-    [(Expr evaluated rhs rhs-ty)
-      (if (tc_core.tc-never-type? rhs-ty)
-        (Ok (Expr evaluated Unit (Never)))
-        (match (lower-store-place-address store.ctx evaluated place origin)
-          [(Expr addressed pointer ty)
-            (lower-store-value-at-address store addressed pointer rhs ty)]))]))
+  (let
+    [mark : i64 (lower-state-next-var state)]
+    (match (try
+      (lower-expr-expected-id store.scope state value-id (& place.ty) value-id))
+      [(Expr evaluated rhs rhs-ty)
+        (if (tc_core.tc-never-type? rhs-ty)
+          (Ok (Expr evaluated Unit (Never)))
+          (match (lower-store-place-address
+            store.scope.ctx
+            evaluated
+            place
+            origin)
+            [(Expr s ptr ty)
+              (Ok
+                (Expr
+                  (lower-store-value-at-address store s ptr rhs ty mark)
+                  Unit
+                  (Unit)))]))])))
 
 (define (lower-store-expr-into-place-result
-  [scope : LowerExprScope]
+  [sc : LowerExprScope]
   [state : LowerState]
   [place : LowerStorePlace]
   [value : ast.AstExpr]
   [value-id : i64]
   [origin : i64]
-  [array-slot? : bool]) : ResultLowerExpr
+  [arr? : bool]
+  [raw? : bool]) : ResultLowerExpr
   (let
     [store : LowerStoreContext
-      (LowerStoreContext scope.ctx scope.env scope.type-env array-slot?)]
+      (LowerStoreContext sc arr? (and raw? (not place.dynamic?)))]
     (cond
       [(lower-never-type? (& place.ty)) (Ok (Expr state Unit (Never)))]
       [(or place.dynamic? (lower-store-place-pending? (& place)))
         ;; The constructor evaluates its operands before resolving the place.
         ;; If it cannot build in place, evaluate the RHS before addressing it.
-        (match (if (> (lower-type-size scope.ctx place.ty) 0)
+        (match (if (> (lower-type-size sc.ctx place.ty) 0)
           (lower-direct-store-rhs-into
-            scope
+            sc
             (lower-state-clone state)
             (LowerStoreDestination.Place
               (box (LowerDeferredStore place origin)))
@@ -43777,12 +44071,12 @@
           [(No)
             (lower-store-rhs-before-address store state place value-id origin)])]
       [(and
-          array-slot?
+          arr?
           (lower-clone-scalar-type?
-            (& (lower-resolve-strip-region-borrowed scope.ctx (& place.ty)))))
+            (& (lower-resolve-strip-region-borrowed sc.ctx (& place.ty)))))
         (lower-store-rhs-before-address store state place value-id origin)]
       [else
-        (match (lower-store-place-address scope.ctx state place origin)
+        (match (lower-store-place-address sc.ctx state place origin)
           [(Expr addressed pointer ty)
             (lower-store-expr-into-address-result
               store
@@ -43796,18 +44090,18 @@
 (define (lower-store-expr-into-address-result
   [store : LowerStoreContext]
   [state : LowerState]
-  [pointer : ir.CompilerIrValue]
+  [ptr : ir.CompilerIrValue]
   [value : (& ast.AstExpr)]
   [value-id : i64]
   [ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (match (if (> (lower-type-size store.ctx ty) 0)
+  (match (if (> (lower-type-size store.scope.ctx ty) 0)
     (lower-direct-store-rhs-into
-      (LowerExprScope store.ctx store.env store.type-env)
+      store.scope
       (if store.array-slot?
         (lower-state-clone state)
         state)
-      (LowerStoreDestination.FixedAddress pointer)
+      (LowerStoreDestination.FixedAddress ptr)
       value
       ty
       origin)
@@ -43815,15 +44109,16 @@
     [(Store stored) (Ok (Expr stored Unit (Unit)))]
     [(Err error) (Err error)]
     [(No)
-      (match (try
-        (lower-expr-expected-id
-          (LowerExprScope store.ctx store.env store.type-env)
-          state
-          value-id
-          (& ty)
-          value-id))
-        [(Expr evaluated rhs _)
-          (lower-store-value-at-address store evaluated pointer rhs ty)])]))
+      (let
+        [mark : i64 (lower-state-next-var state)]
+        (match (try
+          (lower-expr-expected-id store.scope state value-id (& ty) value-id))
+          [(Expr s rhs _)
+            (Ok
+              (Expr
+                (lower-store-value-at-address store s ptr rhs ty mark)
+                Unit
+                (Unit)))]))]))
 
 (define (lower-box-set
   [scope : LowerExprScope]
@@ -43840,6 +44135,7 @@
       (match (tc_core.tc-box-set-inner-type scope.ctx box-ty)
         [(Ok inner-ty)
           (let
+            [raw-dst? : bool (lower-raw-ptr-ty? scope.ctx box-ty)]
             [inner-ir-ty : ast.AstType
               (tc_core.tc-type-without-regions inner-ty)]
             [first-var : i64 (lower-state-next-var state)]
@@ -43865,11 +44161,7 @@
                   (& (U64)))
                   [(Snapshot captured-state captured-ptr _)
                     (lower-store-expr-into-address-result
-                      (LowerStoreContext
-                        scope.ctx
-                        scope.env
-                        scope.type-env
-                        false)
+                      (LowerStoreContext scope false raw-dst?)
                       captured-state
                       captured-ptr
                       (& value)
@@ -44283,6 +44575,9 @@
   (match (try (lower-mutable-place-address scope state place-id origin))
     [(Expr place-state place-ptr place-ty)
       (let
+        [rhs-mark : i64 (lower-state-next-var place-state)]
+        [raw-dst? : bool
+          (lower-raw-deref-place? scope place-state (& place) true)]
         [value-ty : ast.AstType
           (tc_core.tc-type-without-regions
             (tc_core.tc-resolve-type scope.ctx place-ty))]
@@ -44305,14 +44600,13 @@
               [(Expr old-state old-value _)
                 (let
                   [stored-state : LowerState
-                    (if (= (lower-type-size scope.ctx value-ty) 0)
+                    (lower-store-value-at-address
+                      (LowerStoreContext scope true raw-dst?)
                       old-state
-                      (lower-array-elem-store-state
-                        scope.ctx
-                        old-state
-                        place-ptr
-                        replacement-value
-                        value-ty))]
+                      place-ptr
+                      replacement-value
+                      value-ty
+                      rhs-mark)]
                   [refreshed : LowerState
                     (try
                       (lower-refresh-register-resident-root-after-store
@@ -44336,6 +44630,7 @@
   [origin : i64]
   [array-slot? : bool]) : ResultLowerExpr
   (let
+    [raw-dst? : bool (lower-raw-deref-place? scope state (& receiver) true)]
     [home : i64 (lower-store-receiver-home-var scope.ctx scope.env receiver)]
     [pins : i64 (lower-state-home-pin-count state home)]
     (lower-state-home-pin-set! state home (+ pins 1))
@@ -44347,7 +44642,8 @@
         value
         value-id
         origin
-        array-slot?))
+        array-slot?
+        raw-dst?))
       [(LowerExpr.Expr stored stored-value stored-ty)
         (lower-state-home-pin-set! stored home pins)
         (ResultLowerExpr.Ok (LowerExpr.Expr stored stored-value stored-ty))])))
@@ -44511,7 +44807,7 @@
   [origin : i64]) : ResultLowerExpr
   ;; A store through a raw pointer's pointee writes at the pointer's address
   ;; (#8564); every other place is captured in evaluation order.
-  (if (lower-raw-deref-place? scope state (& receiver))
+  (if (lower-raw-deref-place? scope state (& receiver) false)
     (lower-struct-set-through-raw-pointer
       scope
       state
@@ -44650,11 +44946,7 @@
                     [(Expr field-state field-ptr _)
                       (match (try
                         (lower-store-expr-into-address-result
-                          (LowerStoreContext
-                            scope.ctx
-                            scope.env
-                            scope.type-env
-                            false)
+                          (LowerStoreContext scope false true)
                           field-state
                           field-ptr
                           (& value)
@@ -45407,6 +45699,10 @@
               (ast.ast-expr-segment-bases-get proof.bases cur)]
             (match (& expr)
               [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
+              [(ast.AstExpr.PtrRead p)
+                (when (<= (deref budget) 0) (return -1))
+                (set! (deref budget) (- (deref budget) 1))
+                (set! cur (lower-ptr-read-target (& proof.ctx) p))]
               [_
                 (when (<= (deref budget) 0) (return -1))
                 (set! (deref budget) (- (deref budget) 1))
@@ -45483,6 +45779,13 @@
                         (lower-alias-place-roots-at? proof place)
                         (return -1))
                       (set! writes? true)]
+                    [(ast.AstExpr.ArrayData place)
+                      (unless
+                        (lower-array-data-no-local-address? (& proof.ctx) place)
+                        (when
+                          (lower-alias-place-roots-at? proof place)
+                          (return -1))
+                        (set! writes? true))]
                     [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
                          (ast.AstExpr.Syscall _))
                       (set! children-in-call? true)
@@ -46274,22 +46577,10 @@
                                 allocated
                                 root
                                 name-id))
-                            (if (>= root 0)
-                              (begin
-                                (lower-state-storage-derive!
-                                  allocated
-                                  var-id
-                                  (& init-value))
-                                (if (lower-state-storage-raw-view?
-                                  allocated
-                                  (match (& init-value)
-                                    [(ir.CompilerIrValue.Var init-var) init-var]
-                                    [_ -1]))
-                                  (lower-state-storage-raw-view-note!
-                                    allocated
-                                    var-id)
-                                  unit))
-                              unit)))
+                            (lower-state-storage-derive!
+                              allocated
+                              var-id
+                              (& init-value))))
                         unit)
                       (let
                         [argument-state : LowerState
@@ -46568,24 +46859,23 @@
         body-env
         body-type-env
         cleanups)
-      (match (try
-        (lower-begin-mode
-          (LowerExprScope scope.ctx body-env body-type-env)
-          binding-state
-          body
-          expected
-          mode))
-        [(LowerExpr.Expr body-state value body-ty)
-          (if (lower-never-type? (& body-ty))
-            (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
-            (let
-              [cleanup-state : LowerState
-                (try
-                  (lower-emit-cleanup-stack
-                    (LowerExprScope scope.ctx body-env body-type-env)
-                    body-state
-                    cleanups))]
-              (ResultLowerExpr.Ok (LowerExpr.Expr cleanup-state value body-ty))))])]
+      (let
+        [bscope : LowerExprScope
+          (LowerExprScope scope.ctx body-env body-type-env)]
+        [mark : i64 (lower-state-next-var binding-state)]
+        [raw : LowerExpr
+          (try (lower-begin-mode bscope binding-state body expected mode))]
+        (match (if (> cleanups.count 0)
+          (try (lower-snapshot-before-scope-exit scope.ctx raw (& mode) mark))
+          raw)
+          [(Expr body-state value body-ty)
+            (if (lower-never-type? (& body-ty))
+              (Ok (Expr body-state value body-ty))
+              (Ok
+                (Expr
+                  (try (lower-emit-cleanup-stack bscope body-state cleanups))
+                  value
+                  body-ty)))]))]
     [(LowerResourceBindings.Diverged diverged-state)
       (ResultLowerExpr.Ok
         (LowerExpr.Expr
@@ -46961,7 +47251,12 @@
                         body
                         expected
                         mode))]
-                  (match lowered
+                  (match (try
+                    (lower-snapshot-before-scope-exit
+                      scope.ctx
+                      lowered
+                      (& mode)
+                      -1))
                     [(LowerExpr.Expr body-state value body-ty)
                       (if (lower-never-type? (& body-ty))
                         (ResultLowerExpr.Ok
@@ -47019,7 +47314,8 @@
                 body
                 expected
                 mode))]
-          (match lowered
+          (match (try
+            (lower-snapshot-before-scope-exit scope.ctx lowered (& mode) -1))
             [(LowerExpr.Expr body-state value body-ty)
               (if (lower-never-type? (& body-ty))
                 (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
@@ -47402,20 +47698,25 @@
                 (& (Unit))))
               [(Expr restore-state _ _)
                 (match (try
-                  (lower-clone-out-step
-                    (LowerExprScope
-                      scope.ctx
-                      scope.env
-                      (tc_core.tc-bind-id
-                        scope.type-env
-                        result-region
-                        ast.AstType.Unit))
-                    restore-state
-                    result-name
-                    step
-                    body-value
-                    body-ty
-                    expected-ty))
+                  (lower-snapshot-before-scope-exit
+                    scope.ctx
+                    (try
+                      (lower-clone-out-step
+                        (LowerExprScope
+                          scope.ctx
+                          scope.env
+                          (tc_core.tc-bind-id
+                            scope.type-env
+                            result-region
+                            ast.AstType.Unit))
+                        restore-state
+                        result-name
+                        step
+                        body-value
+                        body-ty
+                        expected-ty))
+                    (& (LowerResultMode.Value))
+                    -1))
                   [(Expr escaped-state escaped-value escaped-ty)
                     (lower-with-scratch-or-escape-cleanup
                       escaped-state
@@ -47634,23 +47935,24 @@
         merge-label)]
     (match (lower-state-alloc-var merge-start)
       [(Alloc allocated var-id)
-        (Ok
-          (Expr
-            (lower-state-emit
-              allocated
-              (Phi
-                var-id
+        (let
+          [phi-inputs : ir.CompilerIrPhiInputSeq
+            (ir.compiler-ir-phi-input-seq-prepend
+              then-value
+              then-end-label
+              (&
                 (ir.compiler-ir-phi-input-seq-prepend
-                  then-value
-                  then-end-label
-                  (&
-                    (ir.compiler-ir-phi-input-seq-prepend
-                      else-value
-                      else-end-label
-                      (& (ir.compiler-ir-phi-input-seq-empty)))))
-                expr-ir-ty))
-            (Var var-id)
-            expr-ty))])))
+                  else-value
+                  else-end-label
+                  (& (ir.compiler-ir-phi-input-seq-empty)))))]
+          (when
+            (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+            (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
+          (Ok
+            (Expr
+              (lower-state-emit allocated (Phi var-id phi-inputs expr-ir-ty))
+              (Var var-id)
+              expr-ty)))])))
 
 (define (lower-if-single-merge
   [state : LowerState]
@@ -67063,6 +67365,9 @@
         [_
           (match (lower-state-alloc-var merge-start)
             [(Alloc allocated var-id)
+              (when
+                (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+                (lower-state-storage-note-phi! allocated var-id (& phi-inputs)))
               (Ok
                 (Expr
                   (lower-state-emit
