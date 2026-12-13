@@ -1,0 +1,39 @@
+# The atomic and volatile pointer helpers are inlined by link symbol, never by
+# source name (#11658). tests/integration/inline_memory_identity runs the same
+# program on both hosts.
+do compile
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+
+file defined.tl
+(define (mine [p : (MutPtr i64)]) (:cold) (:export-symbol "tl_volatile_i64_load_ptr") : i64
+  (+ 77 (unsafe (volatile-load p))))
+(define (tl_atomic_i64_load_ptr [p : (MutPtr i64)]) (:cold) : i64
+  (+ 78 (unsafe (atomic-load p))))
+(define (use [p : (MutPtr i64)]) (:cold) : i64 (+ (mine p) (tl_atomic_i64_load_ptr p)))
+(define (main) : i64 (use (unsafe (int->ptr 8 : (MutPtr i64)))))
+end-file
+
+case inline-memory-identity-link
+source {{root}}/tests/integration/inline_memory_identity/main.tl
+in fn _tl_main_direct
+count = 14 ^[[:space:]]+call my_(atomic|volatile)_i(32|64)_[a-z_]+$
+in fn _tl_main_qualified
+count = 14 ^[[:space:]]+call my_(atomic|volatile)_i(32|64)_[a-z_]+$
+in fn _tl_main_helpers
+not-match ^[[:space:]]+(call|jmp) (my_|tl_atomic|tl_volatile)
+count = 1 lock cmpxchgq
+count = 1 lock xaddq
+count = 1 lock xaddl
+
+# A definition with a helper's name keeps its own body and callers.
+case inline-memory-identity-definition
+source {{work}}/defined.tl
+opt 0 1
+in fn _tl_defined_use
+count = 1 ^[[:space:]]+call tl_volatile_i64_load_ptr([$]typelisp)?$
+count = 1 ^[[:space:]]+call _tl_defined_tl_atomic_i64_load_ptr$
+in fn _tl_defined_tl_atomic_i64_load_ptr
+match 78
+not-match ^[[:space:]]+(call|jmp) 

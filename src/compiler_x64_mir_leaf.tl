@@ -651,14 +651,9 @@
         (and (not tail?) (!= name cbi.compiler-builtin-id-tl-alloc-global))))
     (let
       [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
-      [raw : String (bs.compiler-backend-symbol-text-index pi name)]
       [conv : abi.CompilerCallConvention
         (regalloc.compiler-reg-direct-call-convention name)]
       (let
-        [imem : String
-          (if (and tp.windows (bo.compiler-backend-index-c-export? pi name))
-            (bo.compiler-backend-index-extern-link-symbol pi name)
-            (bc.compiler-backend-inline-memory-call-target raw (& csym)))]
         [zf : String
           (bc.compiler-backend-fixed-zero-fill-asm
             tp.windows
@@ -669,7 +664,7 @@
             (& csym))]
         (when
           (or
-            (bf.compiler-backend-inline-memory-call-name? (& imem))
+            (not (str.eq (bf.compiler-backend-inline-memory-helper pi name) ""))
             (> (str.string-length (& zf)) 0))
           (return false)))
       (let
@@ -1042,7 +1037,7 @@
               name
               "__tl_spmd_ret_uniform_")
             (bsc.compiler-backend-optional-runtime-function? st name)
-            (bf.compiler-backend-inline-memory-call-name? sym)
+            (not (str.eq (bf.compiler-backend-inline-memory-helper pi name) ""))
             (str.eq (& raw) "main")
             (crypto-sym? sym (& raw)))))]))
 

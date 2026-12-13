@@ -79333,42 +79333,39 @@
             (TcMaybeString.No)
             (let
               [symbols (tc-context-symbols ctx)]
-              [direct : TcMaybeString
-                (let
-                  [lookup-id : i64 name-id]
-                  [handle : i64
-                    (csym.compiler-symbols-lookup-value-id-or
-                      symbols
-                      lookup-id
-                      (csym.compiler-symbols-missing-handle))]
-                  (if (csym.compiler-symbols-handle-found? handle)
-                    (if (=
-                      (csym.compiler-symbol-handle-kind handle)
-                      (csym.compiler-symbol-kind-extern))
-                      (match (csym.compiler-symbols-decl-at-index
-                        symbols
-                        (csym.compiler-symbol-handle-index handle))
-                        [(Ok decl)
-                          (match decl
-                            [(Extern decl-meta _ kind metadata _)
-                              (match kind
-                                [(Function)
-                                  (let
-                                    [symbol : String
-                                      (ast.ast-extern-metadata-symbol
-                                        (& (deref metadata)))]
-                                    (if (tc-spmd-atomic-public-symbol? symbol)
-                                      (Some symbol)
-                                      (No)))]
-                                [(Value) (No)])]
-                            [_ (No)])]
-                        [(Err _) (No)])
-                      (No))
-                    (No)))]
-              [source-name : String (tc-hygiene-global-symbol-name name)]
-              (match direct
-                [(Some symbol) (TcMaybeString.Some symbol)]
-                [(No) (tc-spmd-atomic-imported-symbol-for-name ctx source-name)]))))
+              [handle : i64
+                (csym.compiler-symbols-lookup-value-id-or
+                  symbols
+                  name-id
+                  (csym.compiler-symbols-missing-handle))]
+              (cond
+                [(not (csym.compiler-symbols-handle-found? handle))
+                  (tc-spmd-atomic-imported-symbol-for-name
+                    ctx
+                    (tc-hygiene-global-symbol-name name))]
+                ;; A declaration is the helper only if it links to it.
+                [(=
+                    (csym.compiler-symbol-handle-kind handle)
+                    (csym.compiler-symbol-kind-extern))
+                  (match (csym.compiler-symbols-decl-at-index
+                    symbols
+                    (csym.compiler-symbol-handle-index handle))
+                    [(Ok decl)
+                      (match decl
+                        [(Extern decl-meta _ kind metadata _)
+                          (match kind
+                            [(Function)
+                              (let
+                                [symbol : String
+                                  (ast.ast-extern-metadata-symbol
+                                    (& (deref metadata)))]
+                                (if (tc-spmd-atomic-public-symbol? symbol)
+                                  (TcMaybeString.Some symbol)
+                                  (TcMaybeString.No)))]
+                            [(Value) (TcMaybeString.No)])]
+                        [_ (TcMaybeString.No)])]
+                    [(Err _) (TcMaybeString.No)])]
+                [else (TcMaybeString.No)]))))
           [(Some symbol) (Ok symbol)]
           [(No) (Ok "")]))]
     [(Err message)
