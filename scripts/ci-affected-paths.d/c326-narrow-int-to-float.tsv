@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/narrow_int_to_float_casts.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c326-narrow-int-to-float assembly-shape cases build this fixture at -Os.

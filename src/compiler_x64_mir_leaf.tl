@@ -6334,11 +6334,12 @@
   [win? : bool]
   [saved-regs : (& (Array i64 8))]
   [saved-cnt : i64]
+  [fp? : bool]
   [sub-bytes : i64]
   [has-calls? : bool]) : unit
   (for [ci (it.range 0 saved-cnt)]
     (push-reg! b (array-ref saved-regs ci))
-    (when (= (array-ref saved-regs ci) r-rbp) (rr! b r-rbp r-rsp)))
+    (when (and fp? (= ci 0)) (rr! b r-rbp r-rsp)))
   (cond
     [(<= sub-bytes 0) unit]
     [(and win? (>= sub-bytes 4096))
@@ -6750,6 +6751,34 @@
         (set! (array-ref b.block-starts.slots bi) wp)
         (+= bi 1))
       (set! b.instrs.len wp))))
+
+;; A larger cold frame saves %rbp and sets it to %rsp + `frame-anchor`: an
+;; operand off it needs no SIB byte, and disp8 reaches %rsp - 16 up to
+;; %rsp + 240. Hot frames stay on %rsp: it costs three instructions per call.
+(define frame-anchor : i64
+  112)
+
+(define (anchor-lea? [ins : (& mo.MirInstr)]) : bool
+  (and (= (cast ins.op : i64) mo.mir-op-lea-idx) (= (cast ins.dst : i64) r-rbp)))
+
+;; Address an anchored frame off %rbp after the instruction that sets it. Last:
+;; the other passes know the frame by its %rsp operands.
+(define (anchor-frame! [b : (&mut mo.MirFnBuilder)]) : unit
+  (let
+    [set? : bool false]
+    (for [i (it.range 0 b.instrs.len)]
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        (cond
+          [(anchor-lea? (& ins)) (set! set? true)]
+          [(and
+              set?
+              (= (cast ins.src1 : i64) r-rsp)
+              (mo.mir-op-mem? (cast ins.op : i64)))
+            (set!
+              (array-ref b.instrs.slots i)
+              (mo.mir-instr-rebase ins r-rbp (- 0 frame-anchor)))]
+          [else unit])))))
 
 ;; ---------------------------------------------------------------------------
 ;; Tail merging (cross-jumping): straight-line runs that end alike in `ret`
@@ -7446,6 +7475,12 @@
     (drop-dead-spill-stores! b dse (&mut tails))
     (when ctx.framed? (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b ctx))
+    (when
+      (and
+        (not dbg?)
+        (> ctx.saved-cnt 0)
+        (= (array-ref ctx.saved-regs (- ctx.saved-cnt 1)) r-rbp))
+      (anchor-frame! b))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
     ;; `ud2`, keeping the return address inside the function's unwind range.
     (when
@@ -7591,6 +7626,13 @@
               (and (bs.compiler-backend-state-debug-info? st) (not tp.windows))]
             [saved-regs : (Array i64 8) (array (pick fp r-rbp 0) 0 0 0 0 0 0 0)]
             [saved-cnt : i64 (pick fp 1 0)]
+            [anchor? : bool
+              (and
+                framed?
+                cold?
+                scan.has-calls?
+                (>= local-bytes 80)
+                (not (bs.compiler-backend-state-debug-info? st)))]
             (when
               (and (< s1 0) need-scr?)
               (let
@@ -7624,6 +7666,10 @@
                   (!= (bit-and saved-mask (shl 1 cr)) 0)
                   (set! (array-ref saved-regs saved-cnt) cr)
                   (+= saved-cnt 1))))
+            (when
+              anchor?
+              (set! (array-ref saved-regs saved-cnt) r-rbp)
+              (+= saved-cnt 1))
             (unless
               (or
                 framed?
@@ -7713,8 +7759,15 @@
                 tp.windows
                 (& saved-regs)
                 saved-cnt
+                fp
                 sub-bytes
                 scan.has-calls?)
+              (when
+                anchor?
+                (lea-addr!
+                  (&mut b)
+                  r-rbp
+                  (MirAddr true r-rsp no-reg 0 frame-anchor)))
               (unless
                 (emit-entry-moves!
                   (&mut b)
@@ -7883,8 +7936,8 @@
 
 ;; Drop spill stores to a candidate word nothing reads back: their reload became
 ;; a register copy in `compact-block!`, or the value was used only in place.
-;; Any rsp/rbp use this does not model as a plain access keeps every store (so
-;; a Linux --debug %rbp frame skips this); --debug line rows move with the code.
+;; Any %rsp use this does not model as a plain access keeps every store (so a
+;; Linux --debug %rbp frame skips this); --debug line rows move with the code.
 (define (drop-dead-spill-stores!
   [b : (&mut mo.MirFnBuilder)]
   [ds : (& DseSlots)]
@@ -7913,10 +7966,7 @@
           (when
             (or
               (= op mo.mir-op-leave)
-              (= d r-rbp)
-              (= s1 r-rbp)
               (= s2 r-rsp)
-              (= s2 r-rbp)
               (and (= d r-rsp) (!= op mo.mir-op-alu-ri)))
             (return unit))
           (when
