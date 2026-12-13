@@ -148,6 +148,16 @@ file matcher.tl
 (defmacro (wrong [scrutinee : Expr]) : Expr
   `(match ,scrutinee
     [(other.E.A n) n]))
+
+;; Without the module, the first arm would take `matcher`'s own 42.
+(defmacro (wrong-short [scrutinee : Expr]) : Expr
+  `(match ,scrutinee
+    [(other.A 42) 1]
+    [(matcher.A _) 2]))
+
+(defmacro (right-short [scrutinee : Expr]) : Expr
+  `(match ,scrutinee
+    [(matcher.A n) n]))
 end-file
 file unimported_reject.tl
 (import other)
@@ -177,6 +187,18 @@ file macro_pattern_reject.tl
 (define (main) : i64
   (matcher.wrong (matcher.value)))
 end-file
+file macro_short_pattern_reject.tl
+(import matcher)
+
+(define (main) : i64
+  (matcher.wrong-short (matcher.value)))
+end-file
+file macro_short_pattern.tl
+(import matcher)
+
+(define (main) : i64
+  (matcher.right-short (matcher.value)))
+end-file
 step unimported
 run check "{{dir}}/unimported_reject.tl"
 exit 1
@@ -193,3 +215,10 @@ step macro-pattern
 run check "{{dir}}/macro_pattern_reject.tl"
 exit 1
 stderr contains variant E.A belongs to enum other/E, not matcher/E
+step macro-short-pattern-reject
+run check "{{dir}}/macro_short_pattern_reject.tl"
+exit 1
+stderr contains variant other.A belongs to enum other/E, not matcher/E
+step macro-short-pattern
+run run "{{dir}}/macro_short_pattern.tl"
+exit 42

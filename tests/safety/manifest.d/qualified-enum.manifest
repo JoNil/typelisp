@@ -6,4 +6,3 @@ qualified_enum_self_missing_reject|check-fail|tests/safety/qualified_enum/self_m
 qualified_enum_alias_missing_reject|check-fail|tests/safety/qualified_enum/alias_missing_reject.tl|tests/safety/qualified_enum/alias_missing_reject.tl:5:11|error[E0201]: typecheck: unbound name l.E.A
 qualified_enum_entry_enum_reject|check-fail|tests/safety/qualified_enum/entry_enum_reject.tl|tests/safety/qualified_enum/entry_enum_reject.tl:7:11|error[E0201]: typecheck: unbound name lone.E.A
 qualified_enum_wrong_enum_reject|check-fail|tests/safety/qualified_enum/wrong_enum_reject.tl|tests/safety/qualified_enum/wrong_enum_reject.tl:4:11|error[E0201]: typecheck: unbound name other.Missing.A
-qualified_enum_macro_short_reject|check-fail|tests/safety/qualified_enum/macro_short_reject.tl|tests/safety/qualified_enum/macro_short.tl:6:6|error[E0200]: typecheck: variant lone_variant.A belongs to enum lone_variant/E, not other/E
