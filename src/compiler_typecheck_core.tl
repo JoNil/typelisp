@@ -110741,7 +110741,12 @@
                 (bit-and (tc-flow-get c function tc-flow-called) (shl 1 index))
                 0))
             unit]
-          [(!= param 0) (tc-flow-add! c c.function tc-flow-called param)]
+          [(!= param 0)
+            (tc-flow-add! c c.function tc-flow-called param)
+            ;; The callers check what it stores itself, as if it ran outside any
+            ;; arena scope, but not what it changes in this function's locals.
+            (tc-flow-add! c c.function tc-flow-locals tc-flow-unknown)
+            (when (> c.scoped 0) (tc-flow-opaque! c at))]
           ;; The function passed runs here, with unknown arguments.
           [(and
               (= (tc-flow-kind! ctx c passed) 1)

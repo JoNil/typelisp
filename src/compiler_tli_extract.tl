@@ -1181,7 +1181,7 @@
 
 ;; Add to `out` an arena-store scan of declaration `index` with no arena
 ;; operand tagged: its calls reach their buckets, and every call inside an
-;; explicit `in-arena` stays (see `tc-arena-store-direct-mask`).
+;; explicit `in-arena` stays (see `tc-arena-store-invokes?`).
 (define (tli-extract-untagged-scan!
   [ctx : tc.TcContext]
   [state : (MutPtr tc.TcGlobalCallEffects)]

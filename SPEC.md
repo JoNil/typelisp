@@ -7757,8 +7757,10 @@ declared functions and local lambdas; a function that calls its own function
 parameter stores what the function passed to it stores. These always count as
 an allocation of the arena: one made inside any arena scope, content the
 calling function was itself handed, a global's content, a capture, a binding of
-a pattern or a loop, and whatever comes from a dependency, foreign code or any
-other function value. Inside an `in-arena` whose
+a pattern or a loop, whatever comes from a dependency, foreign code or any
+other function value, and, for a call that passes on the calling function's own
+function parameter, its result, that function's locals, and, inside an arena
+scope, all it may store. Inside an `in-arena` whose
 arena has no region (a bare handle that is neither a tracked owner nor
 branded), a fresh allocation lands in that arena, not the caller's; a value
 brought in from outside it still counts. A call through a function value,
