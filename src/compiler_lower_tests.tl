@@ -15189,7 +15189,7 @@
         (unless
           (=
             (ci.intern-structural-record-slot-bytes)
-            (+ 29 (comptime (size-of (type String)))))
+            (+ 36 (comptime (size-of (type String)))))
           (set! ok false)))
       (let
         [reset-to-state : ci.InternCompatState (ci.intern-compat-state-new)]

@@ -713,7 +713,7 @@
       (intern-structural-generation-table (& state))]
     [first-records : i64 first.records-arena]
     [first-map : i64 first.map-arena]
-    [first-capacity : i64 (array-length first.kinds)]
+    [first-capacity : i64 (array-length first.entries)]
     [first-live : i64 (ci.intern-structural-generations-live)]
     [_more : i64 (intern-structural-generation-fill! (&mut state) 5000000 6000)]
     ;; The other state grows over the same record indices in between.
@@ -734,8 +734,9 @@
         (not (= first-map 0))
         ;; A released generation's address can be reused by a later one, so
         ;; growth shows in the capacity, not in the handle.
-        (> (array-length second.kinds) first-capacity)
-        (>= (array-length second.kinds) 8192)
+        (= (comptime (size-of (type ci.InternStructuralEntry))) 32)
+        (> (array-length second.entries) first-capacity)
+        (>= (array-length second.entries) 8192)
         (=
           (ci.intern-compat-state-composite-pair-id (&mut state) left right)
           pair)
@@ -750,7 +751,7 @@
             7
             right)
           wide)
-        (= (cast (array-ref second.kinds wide-index) : i64) 255)
+        (= (cast (array-ref second.entries wide-index).kind : i64) 255)
         (=
           (ci.intern-compat-state-generated-role-symbol-id
             (&mut state)
@@ -958,7 +959,7 @@
           ok
           (and
             ok
-            (>= (array-length grown-structural-table.kinds) 512)
+            (>= (array-length grown-structural-table.entries) 512)
             (>= (array-length grown-structural-table.map-slots) 1024))))
       (set!
         ok
