@@ -13144,79 +13144,77 @@
           ;; holds no more than the locals it names do (`ar`, `st` for
           ;; `st.arena`, `ar` for `(same ar)`), so each of them is ended;
           ;; a `with` exit ends its binder, the slot at `limit`. A rewind
-          ;; ends a phase, which has no lender.
-          (when
-            (!= kind 1)
-            (let
-              [ending : (__tl_dyn-array typed.TypedBinderId)
-                (tc-selected-no-binders)]
-              [params : ast.AstParamList (ast.ast-param-list-new)]
-              [cursor : TcNameIdList origins]
-              [at : i64 0]
-              ;; How many of `ending` are a `with` binder ended by its own
-              ;; cleanup.
-              [own : i64 0]
+          ;; ends the phase its token holds.
+          (let
+            [ending : (__tl_dyn-array typed.TypedBinderId)
+              (tc-selected-no-binders)]
+            [params : ast.AstParamList (ast.ast-param-list-new)]
+            [cursor : TcNameIdList origins]
+            [at : i64 0]
+            ;; How many of `ending` are a `with` binder ended by its own
+            ;; cleanup.
+            [own : i64 0]
+            (when
+              (and
+                (>= limit 0)
+                (< limit (array-length carrier.sidecar.stack.slots))
+                (< limit (array-length bindings.entries)))
+              (set! own 1)
+              (match (tc-selected-slot-binder
+                (& bindings)
+                limit
+                (array-ref carrier.sidecar.stack.slots limit).generation)
+                [(TcSelectedBinder.Found binder)
+                  (tc-selected-binders-push! (&mut ending) binder)]
+                [(TcSelectedBinder.Unrepresented)
+                  (return
+                    (tc-selected-unrepresented
+                      (ResultTcType.Ok result-ty)
+                      (TcSelectedSink.Capture store lease bindings)))]))
+            (while (not (tc-name-id-list-empty? cursor))
               (when
-                (and
-                  (>= limit 0)
-                  (< limit (array-length carrier.sidecar.stack.slots))
-                  (< limit (array-length bindings.entries)))
-                (set! own 1)
-                (match (tc-selected-slot-binder
+                (>= (tc-name-id-list-head cursor) 0)
+                (match (tc-selected-lambda-captures
+                  ctx
+                  env
                   (& bindings)
-                  limit
-                  (array-ref carrier.sidecar.stack.slots limit).generation)
-                  [(TcSelectedBinder.Found binder)
-                    (tc-selected-binders-push! (&mut ending) binder)]
-                  [(TcSelectedBinder.Unrepresented)
+                  (& params)
+                  (tc-context-expr-get ctx (tc-name-id-list-head cursor)))
+                  [(TcSelectedCaptures.Ok captures)
+                    (while (< at (array-length captures))
+                      (tc-selected-binders-push!
+                        (&mut ending)
+                        (typed.TypedBinderId
+                          (typed.typed-handle-copy
+                            (& (array-ref captures at).binder.handle))))
+                      (set! at (+ at 1)))
+                    (set! at 0)]
+                  [(TcSelectedCaptures.Unrepresented)
                     (return
                       (tc-selected-unrepresented
                         (ResultTcType.Ok result-ty)
                         (TcSelectedSink.Capture store lease bindings)))]))
-              (while (not (tc-name-id-list-empty? cursor))
-                (when
-                  (>= (tc-name-id-list-head cursor) 0)
-                  (match (tc-selected-lambda-captures
-                    ctx
-                    env
-                    (& bindings)
-                    (& params)
-                    (tc-context-expr-get ctx (tc-name-id-list-head cursor)))
-                    [(TcSelectedCaptures.Ok captures)
-                      (while (< at (array-length captures))
-                        (tc-selected-binders-push!
-                          (&mut ending)
-                          (typed.TypedBinderId
-                            (typed.typed-handle-copy
-                              (& (array-ref captures at).binder.handle))))
-                        (set! at (+ at 1)))
-                      (set! at 0)]
-                    [(TcSelectedCaptures.Unrepresented)
-                      (return
-                        (tc-selected-unrepresented
-                          (ResultTcType.Ok result-ty)
-                          (TcSelectedSink.Capture store lease bindings)))]))
-                (set! cursor (tc-name-id-list-rest cursor)))
-              (while (< at (array-length ending))
-                (match (tc-selected-op!
-                  store
-                  lease
-                  (& (ast.AstType.Unit))
-                  (typed.TypedOperation.ArenaEnd
-                    (typed.TypedBinderId
-                      (typed.typed-handle-copy (& (array-ref ending at).handle)))
-                    (< at own))
-                  (tc-selected-no-occurrences)
-                  source)
-                  [(TcSelectedPatternResult.Ok id)
-                    (tc-selected-occurrences-push! (&mut children) id)]
-                  [(TcSelectedPatternResult.Unsupported) unit]
-                  [(TcSelectedPatternResult.Err message)
-                    (return
-                      (TcSelectedResult.Err
-                        message
-                        (TcSelectedSink.Capture store lease bindings)))])
-                (set! at (+ at 1)))))
+              (set! cursor (tc-name-id-list-rest cursor)))
+            (while (< at (array-length ending))
+              (match (tc-selected-op!
+                store
+                lease
+                (& (ast.AstType.Unit))
+                (typed.TypedOperation.ArenaEnd
+                  (typed.TypedBinderId
+                    (typed.typed-handle-copy (& (array-ref ending at).handle)))
+                  (< at own))
+                (tc-selected-no-occurrences)
+                source)
+                [(TcSelectedPatternResult.Ok id)
+                  (tc-selected-occurrences-push! (&mut children) id)]
+                [(TcSelectedPatternResult.Unsupported) unit]
+                [(TcSelectedPatternResult.Err message)
+                  (return
+                    (TcSelectedResult.Err
+                      message
+                      (TcSelectedSink.Capture store lease bindings)))])
+              (set! at (+ at 1))))
           (set! index 0)
           (while (< index (array-length ended))
             (begin
@@ -16251,15 +16249,16 @@
                               [(= arm 10)
                                 (match operand
                                   [(TcSelectedOccurrence.Selected child)
-                                    (tc-selected-publish-call
-                                      (Ok ty)
-                                      (typed.TypedCallKind.Declared key)
-                                      fn-ty
-                                      syntax
-                                      (& source)
-                                      (__tl_make-array child)
-                                      true
-                                      next)]
+                                    (tc-selected-lender-site
+                                      (tc-selected-publish-call
+                                        (Ok ty)
+                                        (typed.TypedCallKind.ArenaOwner key)
+                                        fn-ty
+                                        syntax
+                                        (& source)
+                                        (__tl_make-array child)
+                                        true
+                                        next))]
                                   [_ (tc-selected-unrepresented (Ok ty) next)])]
                               [else
                                 (tc-infer-selected-arena-invalidate
@@ -150708,7 +150707,7 @@
         [(typed.TypedCallKind.ArenaOwner _) (set! owner? true)]
         [_ unit]))
     (when (or (= mode 1) (not owner?)) (return out))
-    (set! out (__tl_make-array i64 (* 4 store.call-count)))
+    (set! out (__tl_make-array i64 (* 5 store.call-count)))
     (let
       [facts : TcGlobalEffectCollector
         (unsafe
@@ -150754,8 +150753,8 @@
               ;; arena-store queries.
               (when
                 (array-ref vouched at)
-                (set! (array-ref out (+ (* 4 id.handle.index) 1)) 0)
-                (set! (array-ref out (+ (* 4 id.handle.index) 2)) 0))]
+                (set! (array-ref out (+ (* 5 id.handle.index) 1)) 0)
+                (set! (array-ref out (+ (* 5 id.handle.index) 2)) 0))]
             [_ unit]))))
     out))
 
@@ -150823,6 +150822,7 @@
           [held : i64 0]
           [fits : i64 0]
           [written : i64 0]
+          [handles : i64 0]
           [functions : i64 0]
           ;; The scan follows each call that is given content of an arena.
           [kind : i64
@@ -150842,31 +150842,38 @@
               (when
                 (tc-call-flow-takes? ctx (& param))
                 (set! functions (bit-or functions bit)))
-              ;; A parameter that names its arena says where its content goes.
+              (when
+                (!= (bit-and parts 14) 0)
+                (set! handles (bit-or handles bit)))
+              ;; A parameter that names its arena says where its content goes,
+              ;; but not which phase of it that was allocated in.
               (when
                 (and (!= parts 0) (not (tc-call-flow-branded? (& param))))
-                (set! held (bit-or held bit))
-                ;; Anything can be allocated through a handle.
-                (when
-                  (and
-                    (!= result 0)
-                    (or
-                      (!= (bit-and (bit-or parts result) 8) 0)
-                      (!= (bit-and parts 4) 0)
-                      (!= (bit-and (bit-and parts result) (bit-not 16)) 0)))
-                  (set! fits (bit-or fits bit))))))
+                (set! held (bit-or held bit)))
+              ;; Anything can be allocated through a handle.
+              (when
+                (and
+                  (!= result 0)
+                  (or
+                    (!= (bit-and parts 4) 0)
+                    (and
+                      (!= (bit-and held bit) 0)
+                      (or
+                        (!= (bit-and (bit-or parts result) 8) 0)
+                        (!= (bit-and (bit-and parts result) (bit-not 16)) 0)))))
+                (set! fits (bit-or fits bit)))))
           (when
             construct?
-            (set! (array-ref out (* 4 record)) held)
+            (set! (array-ref out (* 5 record)) held)
             (return unit))
           (when (= kind 0) (return unit))
           (set!
-            (array-ref out (* 4 record))
+            (array-ref out (* 5 record))
             (if known?
-              (bit-and fits (tc-call-flow-fact c callee tc-flow-result held))
+              (bit-and fits (tc-call-flow-fact c callee tc-flow-result -1))
               fits))
           (set!
-            (array-ref out (+ (* 4 record) 1))
+            (array-ref out (+ (* 5 record) 1))
             (cond
               [known?
                 (if (tc-call-flow-passes? ctx c store node callee functions)
@@ -150879,11 +150886,12 @@
                 0]
               [else held]))
           (set!
-            (array-ref out (+ (* 4 record) 2))
+            (array-ref out (+ (* 5 record) 2))
             (if known?
               (tc-call-flow-fact c callee 1 held)
               held))
-          (set! (array-ref out (+ (* 4 record) 3)) written))]
+          (set! (array-ref out (+ (* 5 record) 3)) written)
+          (set! (array-ref out (+ (* 5 record) 4)) handles))]
       [_ unit])))
 
 ;; Whether the scan found that the call at occurrence `node`, of a function value,
