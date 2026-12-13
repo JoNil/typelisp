@@ -5624,7 +5624,9 @@
 (define (intern-reset-to! [mark : i64]) : unit
   (intern-core-reset-to! (&mut (array-ref intern-active-core 0)) mark))
 
-(define (intern [name : String]) : i64
+;; Interns a borrowed name. A repeat of the last name interned returns its id
+;; without hashing, which `intern-slice` does not do.
+(define (intern-borrowed [name : (& str)]) : i64
   (unless
     (unsafe
       (deref (intern-active-core-ptr)).map-ready)
@@ -5649,7 +5651,7 @@
             [cached-str : String
               (intern-source-fast-read core-ptr source-slots String cached-id)]
             (when
-              (intern-private-string-eq (& cached-str) (& name))
+              (intern-private-string-eq (& cached-str) name)
               (return cached-id))))))
     (cfg
       compile-profile
@@ -5658,15 +5660,16 @@
           (deref core-ptr).profile-metrics-address)))
     (let
       [id : i64
-        (intern-core-intern-ready!
-          (&mut (array-ref intern-active-core 0))
-          (& name))]
+        (intern-core-intern-ready! (&mut (array-ref intern-active-core 0)) name)]
       (let
         [mut-ptr : (MutPtr CompilerInternCore) (intern-active-core-mut-ptr)]
         (unsafe
           (set! (deref mut-ptr).name-cache-id id)
           (set! (deref mut-ptr).name-cache-ready true)))
       id)))
+
+(define (intern [name : String]) : i64
+  (intern-borrowed (& name)))
 
 (define (intern-slice [text : (& text str)] [start : i64] [len : i64]) : i64
   (unless

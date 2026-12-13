@@ -10706,10 +10706,10 @@
       state
       (tc_core.macro-decl-list-reverse-into prefix (ast.ast-decl-list-new))
       (tc_core.macro-decl-path-list-reverse-into
-        (tc_core.macro-paths-for-decls macro-state prefix "prefix")
+        (tc_core.macro-paths-for-decls macro-state prefix (ci.intern "prefix"))
         (ast.ast-decl-path-list-new))
       (ast.clone-ast-decl-list (& source))
-      (tc_core.macro-paths-for-decls macro-state source "source"))
+      (tc_core.macro-paths-for-decls macro-state source (ci.intern "source")))
     (let
       [initial-ok : bool (macro-segmented-events-match-flat? state)]
       [initial-alias-ok : bool
@@ -10732,7 +10732,7 @@
         (tc_core.macro-segmented-program-splice-current!
           state
           (ast.clone-ast-decl-list (& delta))
-          (tc_core.macro-paths-for-decls macro-state delta "delta")
+          (tc_core.macro-paths-for-decls macro-state delta (ci.intern "delta"))
           false)]
       [split-ok : bool (macro-segmented-events-match-flat? state)]
       [split-alias-ok : bool
@@ -10744,7 +10744,7 @@
         (tc_core.macro-segmented-program-splice-current!
           state
           (ast.clone-ast-decl-list (& plain))
-          (tc_core.macro-paths-for-decls macro-state plain "plain")
+          (tc_core.macro-paths-for-decls macro-state plain (ci.intern "plain"))
           false)]
       [boundary-ok : bool (macro-segmented-events-match-flat? state)]
       [boundary-alias-ok : bool
@@ -10801,7 +10801,10 @@
           (set! source (str_cat.str-cat source "\n(generate)")))]
       [decls : ast.AstDeclList (tc-module-carry-test-decls pools (& source))]
       [paths : ast.AstDeclPathList
-        (tc_core.macro-paths-for-decls state (& decls) "alias-retain")]
+        (tc_core.macro-paths-for-decls
+          state
+          (& decls)
+          (ci.intern "alias-retain"))]
       [program : ast.AstProgram
         (ast.ast-program (tc-test-copy-decl-list (& decls)))]
       [symbols : csym.CompilerSymbols
@@ -10830,7 +10833,10 @@
       [delta : ast.AstDeclList
         (tc-module-carry-test-decls pools "(define (fresh) : i64 42)")]
       [delta-paths : ast.AstDeclPathList
-        (tc_core.macro-paths-for-decls state (& delta) "alias-retain")]
+        (tc_core.macro-paths-for-decls
+          state
+          (& delta)
+          (ci.intern "alias-retain"))]
       [base : tc_core.TcTypeEnv (tc_core.tc-empty-env-with-job-state job)]
       [missing : i64 (ci.intern "alias-retain-missing")]
       [pairs : (__tl_dyn-array i64) (__tl_make-array i64 4)]
@@ -10863,7 +10869,10 @@
                 ") : bool true))"))))
         (set!
           delta-paths
-          (tc_core.macro-paths-for-decls state (& delta) "alias-retain"))
+          (tc_core.macro-paths-for-decls
+            state
+            (& delta)
+            (ci.intern "alias-retain")))
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
           (& (ast.ast-decl-list-new))

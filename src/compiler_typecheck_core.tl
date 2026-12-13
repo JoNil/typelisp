@@ -3303,9 +3303,7 @@
     [data : (MutPtr TcMacroCallSiteStateData)
       (tc-macro-call-site-state-ptr state)]
     (unsafe
-      (set!
-        (deref data).active-path-id
-        (ci.intern-slice path 0 (string.string-length path)))
+      (set! (deref data).active-path-id (ci.intern-borrowed path))
       (match meta
         [(No)
           (set! (deref data).active-editable true)
@@ -3329,6 +3327,15 @@
         (deref data).active-generator-id
         (deref data).active-item-id
         (deref data).active-key-id))))
+
+;; Path id of the declaration being expanded. `macro-expand-decl-with-path`
+;; interns it once; everything the expansion emits reads it back.
+(define (tc-macro-call-site-state-active-path-id [state : TcMacroCallSiteState]) : i64
+  (let
+    [data : (Ptr TcMacroCallSiteStateData)
+      (tc-macro-call-site-state-view state)]
+    (unsafe
+      (deref data).active-path-id)))
 
 (define (tc-macro-call-site-state-restore-active-decl!
   [state : TcMacroCallSiteState]
@@ -115439,7 +115446,7 @@
                 (&mut data.definition-paths)
                 (ci.intern display)
                 (if (< origin-id 0)
-                  (ci.intern-slice path 0 (string.string-length path))
+                  (ci.intern-borrowed path)
                   origin-id))
               ;; Hash-table growth must remain owned by the job state. Indexing also
               ;; runs inside per-declaration generations, which are destroyed after
@@ -117092,12 +117099,11 @@
 (define (macro-paths-for-decls
   [state : TcMacroState]
   [decls : (& decls ast.AstDeclList)]
-  [path : (& str)]) : ast.AstDeclPathList
+  [path-id : i64]) : ast.AstDeclPathList
   (let
     [out : ast.AstDeclPathList
       (ast.ast-decl-path-list-with-capacity (ast.ast-decl-list-len decls))]
     [count : i64 (ast.ast-decl-list-len decls)]
-    [path-id : i64 (ci.intern-slice path 0 (string.string-length path))]
     (for [index (iterator.range 0 count)]
       (ast.ast-decl-path-list-push-with-owner-and-provenance-id
         (&mut out)
@@ -117827,9 +117833,8 @@
     [count : i64 (ast.ast-decl-list-len (& decls))]
     [cursor : ast.AstDeclList decls]
     [out : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
-    [path-id : i64 (ci.intern-slice path 0 (string.string-length path))]
-    [macro-name-id : i64
-      (ci.intern-slice generator 0 (string.string-length generator))]
+    [path-id : i64 (ci.intern-borrowed path)]
+    [macro-name-id : i64 (ci.intern-borrowed generator)]
     [done : bool false]
     [shared-key : String (string.copy key)]
     (while (not done)
@@ -118591,7 +118596,6 @@
   [module-id : i64]
   [identity : String]
   [wrapped : ast.AstDeclList]
-  [decl-path : (& str)]
   [call-id : i64]) : ResultMacroDeclExpansion
   (let
     [state : TcMacroState (tc-job-state-macro-state job)]
@@ -118670,7 +118674,11 @@
                 (+ wrapped.offset i))))))
       (let
         [paths : ast.AstDeclPathList
-          (macro-paths-for-decls state (& out) decl-path)]
+          (macro-paths-for-decls
+            state
+            (& out)
+            (tc-macro-call-site-state-active-path-id
+              (tc-job-state-macro-call-sites job)))]
         (Ok out paths)))))
 
 (define (macro-decls-splice-with-memo
@@ -118679,7 +118687,6 @@
   [module-id : i64]
   [identity : String]
   [wrapped : ast.AstDeclList]
-  [decl-path : (& str)]
   [call-id : i64]) : ResultMacroDeclExpansion
   (for [i (iterator.range 0 (ast.ast-decl-list-len (& wrapped)))]
     (when
@@ -118691,7 +118698,6 @@
           module-id
           identity
           wrapped
-          decl-path
           call-id))))
   (match (macro-decls-splice-admit
     pools
@@ -118725,7 +118731,8 @@
           (macro-paths-for-decls
             (tc-job-state-macro-state job)
             (& out)
-            decl-path)]
+            (tc-macro-call-site-state-active-path-id
+              (tc-job-state-macro-call-sites job)))]
         (Ok out paths))]))
 
 (define (macro-decl-generated? [decl : (& ast.AstDecl)]) : bool
@@ -130142,9 +130149,7 @@
   (let
     [ids : sym_i64_env.SymI64Env
       (tc-macro-walk-field state macro-expand-stdlib-tlci-module-ids)]
-    (sym_i64_env.sym-i64-contains-id
-      ids
-      (ci.intern-slice module 0 (string.string-length module)))))
+    (sym_i64_env.sym-i64-contains-id ids (ci.intern-borrowed module))))
 
 ;; Both embedded stdlib and dependency catalogs enter through this selection
 ;; contract after ordinary macro lookup has chosen the defining declaration.
@@ -133965,9 +133970,7 @@
         [definition-path-id : i64
           (if private-bridge?
             -1
-            (macro-definition-path-id
-              ctx
-              (ci.intern-slice macro-name 0 (string.string-length macro-name))))]
+            (macro-definition-path-id ctx (ci.intern-borrowed macro-name)))]
         [_counted : unit
           (cfg
             test
@@ -134121,8 +134124,7 @@
             ;; preserves nested place operands in the caller pool.
             expanded
             (let
-              [display-id : i64
-                (ci.intern-slice macro-name 0 (string.string-length macro-name))]
+              [display-id : i64 (ci.intern-borrowed macro-name)]
               (ast.ast-expr-macro-expansion
                 expanded
                 (ast.ast-checked-syntax-origin
@@ -137911,12 +137913,12 @@
 (define (macro-single-decl-expansion
   [state : TcMacroState]
   [decl : (& ast.AstDecl)]
-  [path : (& str)]) : ResultMacroDeclExpansion
+  [path-id : i64]) : ResultMacroDeclExpansion
   (let
     [expanded : ast.AstDeclList
       (ast.ast-decl-cons decl (& (ast.ast-decl-list-new)))]
     [paths : ast.AstDeclPathList
-      (macro-paths-for-decls state (& expanded) path)]
+      (macro-paths-for-decls state (& expanded) path-id)]
     (Ok expanded paths)))
 
 (define (tc-macro-module-env-cache-storage-ensure! [state : TcMacroState]) : unit
@@ -138535,16 +138537,14 @@
           (ast.ast-decl-module-id owner-module-id)
           marker-decls)))))
 
-(define (macro-expand-module-ok
-  [ctx : TcContext]
-  [expanded : ast.AstDeclList]
-  [decl-path : (& str)]) : ResultMacroDeclExpansion
+(define (macro-expand-module-ok [ctx : TcContext] [expanded : ast.AstDeclList]) : ResultMacroDeclExpansion
   (let
     [paths : ast.AstDeclPathList
       (macro-paths-for-decls
         (tc-context-macro-state ctx)
         (& expanded)
-        decl-path)]
+        (tc-macro-call-site-state-active-path-id
+          (tc-job-state-macro-call-sites (tc-context-job-state ctx))))]
     (Ok expanded paths)))
 
 (define (macro-expand-module-materialized
@@ -138628,8 +138628,7 @@
                   alias
                   span
                   generated-body
-                  (& existing-body))
-                decl-path)]
+                  (& existing-body)))]
             [else
               (let
                 [has-key? : bool
@@ -138659,8 +138658,7 @@
                           alias
                           span
                           generated-body
-                          existing-body)
-                        decl-path)
+                          existing-body))
                       (macro-expand-module-ok
                         ctx
                         (macro-decl-list-append
@@ -138670,8 +138668,7 @@
                             (macro-module-import-marker-decls
                               target-module-id
                               alias
-                              span)))
-                        decl-path))]
+                              span)))))]
                   [_
                     (macro-expand-module-ok
                       ctx
@@ -138681,8 +138678,7 @@
                         alias
                         span
                         generated-body
-                        existing-body)
-                      decl-path)]))])]
+                        existing-body))]))])]
         [(No)
           (macro-expand-module-ok
             ctx
@@ -138690,8 +138686,7 @@
               materialized
               (ast.ast-decl-list-prepend-builder
                 (ast.ast-decl-module-id module-id)
-                (macro-module-import-marker-decls target-module-id alias span)))
-            decl-path)]))))
+                (macro-module-import-marker-decls target-module-id alias span))))]))))
 
 (define (macro-expand-module-generated-decls
   [ctx : TcContext]
@@ -138959,7 +138954,9 @@
                                       (macro-paths-for-decls
                                         (tc-context-macro-state call-ctx)
                                         expanded
-                                        decl-path)]
+                                        (tc-macro-call-site-state-active-path-id
+                                          (tc-job-state-macro-call-sites
+                                            (tc-context-job-state call-ctx))))]
                                     (return (Ok expanded expanded-paths)))]
                                 [(Empty) unit]))
                             (macro-decl-expansion-with-frame
@@ -139079,10 +139076,7 @@
                                     [def-path-id : i64
                                       (macro-definition-path-id
                                         call-ctx
-                                        (ci.intern-slice
-                                          (& macro-display)
-                                          0
-                                          (string.string-length macro-display)))]
+                                        (ci.intern-borrowed (& macro-display)))]
                                     (if is-module
                                       (let
                                         [generated
@@ -139153,7 +139147,6 @@
                                             module-id
                                             identity
                                             wrapped
-                                            decl-path
                                             call-id)))))]
                                 [(Err diag) (Err diag)]))]
                           [(Err diag) (Err diag)]))
@@ -139340,6 +139333,7 @@
         site-state
         decl-path
         (ast.ast-decl-generated-meta decl))]
+    [active-path-id : i64 (tc-macro-call-site-state-active-path-id site-state)]
     [result : ResultMacroDeclExpansion
       (match (& decl)
         [(Import decl-meta (Spec kind _ _ alias span))
@@ -139380,7 +139374,7 @@
               (macro-single-decl-expansion
                 (tc-context-macro-state ctx)
                 decl
-                decl-path)])]
+                active-path-id)])]
         [_
           (let
             [decl-ctx : TcContext
@@ -139395,7 +139389,7 @@
               (macro-single-decl-expansion
                 (tc-context-macro-state ctx)
                 decl
-                decl-path)
+                active-path-id)
               (let
                 [decl-meta : ast.AstDeclMeta (ast.ast-decl-meta decl)]
                 (if (macro-decl-expansion-can-change-program? (& decl))
@@ -139414,7 +139408,7 @@
                     (macro-single-decl-expansion
                       (tc-context-macro-state ctx)
                       (& (ast.ast-decl-with-meta decl-meta expanded))
-                      decl-path)]
+                      active-path-id)]
                   [(Err diag)
                     (let
                       [diagnostic : cdiag.CompilerDiagnostic (deref diag)]
