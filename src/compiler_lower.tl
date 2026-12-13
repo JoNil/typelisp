@@ -18259,6 +18259,16 @@
       (lower-type-align ctx (& ty)))
     (ir.CompilerIrGlobalStorage.Word)))
 
+;; The IR type of a global's cell, defined here or by another object. A struct of
+;; one SSE word is an f64, as in every read of it: a read that is forwarded into a
+;; call leaves this type to pick the argument register.
+(define (lower-global-cell-type
+  [ctx : tc_core.TcContext]
+  [ty : (& ty ast.AstType)]) : ast.AstType
+  (if (lower-type-register-resident? ctx ty)
+    (lower-one-word-register-storage-type ctx ty)
+    (deref ty)))
+
 (define (lower-local-storage-value
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -76495,6 +76505,10 @@
               decl-ctx
               (tc_core.tc-type-without-regions (deref (& resolved-ty))))
             (ir.CompilerIrGlobalStorage.Word))]
+        [ir-ty : ast.AstType
+          (if c-abi?
+            (tc_core.tc-type-without-regions resolved-ty)
+            (lower-internal-extern-type decl-ctx mode resolved-ty))]
         (ir.compiler-ir-extern-builder-push!
           cur-externs
           (ir.CompilerIrExtern.Extern
@@ -76506,9 +76520,9 @@
               (& (deref metadata)))
             name
             logical-name
-            (if c-abi?
-              (tc_core.tc-type-without-regions resolved-ty)
-              (lower-internal-extern-type decl-ctx mode resolved-ty))
+            (match (& kind)
+              [(Value) (lower-global-cell-type decl-ctx (& ir-ty))]
+              [(Function) ir-ty])
             abi
             (ci.intern-id-value
               (ast.ast-extern-metadata-symbol-id (& (deref metadata))))
@@ -77312,13 +77326,9 @@
                                             (&mut cur-globals)
                                             (ir.CompilerIrGlobal.Global
                                               global-symbol
-                                              (if (lower-type-register-resident?
+                                              (lower-global-cell-type
                                                 decl-ctx
-                                                global-ty)
-                                                (lower-one-word-register-storage-type
-                                                  decl-ctx
-                                                  (& global-ty))
-                                                (deref (& global-ty)))
+                                                (& global-ty))
                                               (RuntimeGlobal init-symbol)
                                               (lower-runtime-global-storage
                                                 decl-ctx
