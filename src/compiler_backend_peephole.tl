@@ -2638,7 +2638,7 @@
               (set! (deref data).sweep-lo-arr (__tl_make-array i64 cap))
               (set! (deref data).sweep-hi-arr (__tl_make-array i64 cap))
               (set! (deref data).sweep-disp-arr (__tl_make-array i64 cap))
-              (set! (deref data).sweep-win64-arr (__tl_make-array i64 cap))
+              (set! (deref data).sweep-abi-arr (__tl_make-array i64 cap))
               (set! (deref data).sweep-em-lo-arr (__tl_make-array i64 cap))
               (set! (deref data).sweep-em-hi-arr (__tl_make-array i64 cap))
               (set!
@@ -3632,9 +3632,11 @@
 ;; Owner map after a normal call returns. Preserve only load-made stack owners in
 ;; tracked registers that both SysV and Win64 Internal calls keep; RBP is
 ;; intentionally untracked. The slot of a store-made owner may be an outgoing
-;; argument, which the callee may overwrite; nothing loads from that area.
+;; argument, which the callee may overwrite; nothing loads from that area. The
+;; callee may also write a slot whose address the function takes.
 (define (compiler-backend-peephole-owners-clear-call-clobbers!
-  [owners : (&mut owners be_state.CompilerBackendPeepholeOwners)]) : unit
+  [owners : (&mut owners be_state.CompilerBackendPeepholeOwners)]
+  [frames : (& frame.Facts)]) : unit
   (let
     [m : i64 owners.mask]
     (when (= m 0) (return unit))
@@ -3663,7 +3665,14 @@
           (unless
             (and
               (compiler-backend-peephole-owner-key-stack? owner)
-              (not (compiler-backend-peephole-owner-key-from-store? owner)))
+              (not (compiler-backend-peephole-owner-key-from-store? owner))
+              (not
+                (frame.callee-writes?
+                  frames
+                  (-
+                    (shr (- owner 1) 2)
+                    be_state.compiler-backend-peephole-owner-key-stack-bias)
+                  (has-bits? (- owner 1) 2))))
             (unsafe
               (ptr-write! (ptr-offset data idx) 0))
             (set! keep (bit-xor keep lsb)))
@@ -5391,7 +5400,8 @@
   4294967295)
 
 ;; `meta` packs line kind, flags, render and boundary bits in the low half.
-;; The high half holds the count of `(%rsp)` memory references.
+;; The high half holds the count of `(%rsp)` memory references, or on the
+;; entry label of a committed function the high half of its `sweep-abi-arr`.
 (define compiler-backend-peephole-record-kind-mask : i64
   3)
 (define compiler-backend-peephole-record-flags-shift : i64
@@ -6672,6 +6682,11 @@
             data
             ls
             (- (- le ls) 1)))
+        (set!
+          (array-ref walk.lines walk.len).meta
+          (bit-or
+            (array-ref walk.lines walk.len).meta
+            (bit-and (array-ref (deref s).sweep-abi-arr i) -4294967296)))
         (frame.begin!
           (&mut walk.frames)
           (be_state.CompilerBackendState walk.backend-state-address))))))
@@ -7182,6 +7197,7 @@
 
 (define (compiler-backend-peephole-line-clobber-owners-desc!
   [carry-safe : (& carry-safe be_state.CompilerBackendPeepholeCarrySafeView)]
+  [frames : (& frame.Facts)]
   [owners : (&mut owners be_state.CompilerBackendPeepholeOwners)]
   [line : (& line be_state.CompilerBackendPeepholeLine)]
   [prev-abort? : bool]) : unit
@@ -7205,7 +7221,7 @@
         (compiler-backend-peephole-owners-clear-all! owners))]
     [(not (compiler-backend-peephole-desc-clears-owners? line)) unit]
     [(compiler-backend-peephole-desc-call? line)
-      (compiler-backend-peephole-owners-clear-call-clobbers! owners)]
+      (compiler-backend-peephole-owners-clear-call-clobbers! owners frames)]
     [(compiler-backend-peephole-desc-single-dest? line)
       (let
         [dreg : i64 (compiler-backend-peephole-desc-last-reg line)]
@@ -7966,6 +7982,7 @@
         (!= (__tl-project-field-name ,owners "mask") 0)
         (compiler-backend-peephole-line-clobber-owners-desc!
           (& (__tl-project-field-name ,walk "carry-safe"))
+          (& (__tl-project-field-name ,walk "frames"))
           (&mut ,owners)
           ,line-ref
           ,prev-abort))
@@ -18325,15 +18342,12 @@
       (set! i (peephole-scan-byte-swar data (+ i 1) e 37 2676586395008836901)))
     mask))
 
-(define (compiler-backend-zero-pick-xmm
-  [used-mask : i64]
-  [linux? : bool]
-  [has-tail-jmp? : bool]) : i64
+(define (compiler-backend-zero-pick-xmm [used-mask : i64] [linux? : bool]) : i64
   (cond
-    [(and (not has-tail-jmp?) (not (has-bits? used-mask 16))) 4]
-    [(and (not has-tail-jmp?) (not (has-bits? used-mask 32))) 5]
-    [(and (not has-tail-jmp?) (not (has-bits? used-mask 4))) 2]
-    [(and (not has-tail-jmp?) (not (has-bits? used-mask 8))) 3]
+    [(not (has-bits? used-mask 16)) 4]
+    [(not (has-bits? used-mask 32)) 5]
+    [(not (has-bits? used-mask 4)) 2]
+    [(not (has-bits? used-mask 8)) 3]
     [linux?
       (for [k (iterator.range 8 16)]
         (when (not (has-bits? used-mask (shl 1 k))) (return k)))
@@ -18558,7 +18572,10 @@
   (when (or (< body-lo 0) (>= (+ body-lo 1) hi)) (return unit))
   (let
     [used-xmm : i64 0]
-    [has-tail-jmp? : bool false]
+    ;; The text need not name a value that stays in its home register, such as
+    ;; an argument this function only forwards. Without a committed plan, every
+    ;; argument register may hold one.
+    [homes : i64 255]
     [has-unsafe? : bool false]
     [zero-count : i64 0]
     [imm-count : i64 0]
@@ -18646,35 +18663,7 @@
                         span.end)
                       0))
                   (set! has-src? true)]
-                [else unit]))
-            (when
-              (and
-                (not has-tail-jmp?)
-                (or
-                  (!= (bit-and rec.tokens 255) 5)
-                  (has-bits? rec.tokens compiler-backend-peephole-token-branch)))
-              (let
-                [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
-                (when
-                  (and (< ms span.end) (asm-byte-is? span.data ms 106))
-                  (let
-                    [ops : i64
-                      (+
-                        (compiler-backend-peephole-record-mnemonic-end
-                          rec
-                          span.data
-                          ms
-                          span.end)
-                        1)]
-                    (when
-                      (or
-                        (>= ops span.end)
-                        (not
-                          (compiler-backend-layout-local-label?
-                            span.data
-                            ops
-                            span.end)))
-                      (set! has-tail-jmp? true))))))))))
+                [else unit]))))))
     (when (or has-unsafe? (= (+ zero-count imm-count) 0)) (return unit))
     ;; Only a run of two or more zero stores borrows an XMM register, so
     ;; only then does the function's XMM usage matter.
@@ -18686,26 +18675,30 @@
           (let
             [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
               (& (array-ref v.lines i))]
-            (unless
-              (or
-                (label-record? rec)
-                (has-bits?
+            (cond
+              [(label-record? rec)
+                (when
+                  (> (compiler-backend-peephole-record-mem-count rec) 0)
+                  (set! homes (compiler-backend-peephole-record-mem-count rec)))]
+              [(has-bits?
                   rec.tokens
-                  compiler-backend-peephole-token-reg-mask-known))
-              (let
-                [span : AsmSpan (record-span rec)]
-                (set!
-                  used-xmm
-                  (bit-or
+                  compiler-backend-peephole-token-reg-mask-known)
+                unit]
+              [else
+                (let
+                  [span : AsmSpan (record-span rec)]
+                  (set!
                     used-xmm
-                    (compiler-backend-zero-scan-xmm-mask
-                      span.data
-                      span.start
-                      span.end)))))))))
+                    (bit-or
+                      used-xmm
+                      (compiler-backend-zero-scan-xmm-mask
+                        span.data
+                        span.start
+                        span.end))))])))))
     (let
       [xmm-id : i64
         (if (>= zero-count 2)
-          (compiler-backend-zero-pick-xmm used-xmm linux? has-tail-jmp?)
+          (compiler-backend-zero-pick-xmm (bit-or used-xmm homes) linux?)
           -1)]
       (when
         (or (>= xmm-id 0) has-src?)

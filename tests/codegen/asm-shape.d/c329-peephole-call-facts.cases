@@ -1,0 +1,28 @@
+# A zero-store run must not borrow the XMM register of an argument the function
+# only forwards (#11769), and a call may write a local whose address was taken
+# (#11774). The integration row of the same fixture runs it at -O0, -O1 and
+# -O2; these cases add -Os and read the Win64 code.
+
+args --stdlib-root {{root}}/stdlib
+source tests/integration/peephole_call_facts.tl
+
+# %xmm1..%xmm4 hold the forwarded floats, so the two stack zeros use %xmm5.
+case peephole-call-facts-forwarded-xmm-win64
+target windows-x86_64
+opt 2 s
+in fn _tl_peephole_call_facts_forward_win64
+match ^[[:space:]]+movups %xmm5, \(%rsp\)$
+not-match , %xmm4$
+
+case peephole-call-facts-forwarded-xmm-linux
+target linux-x86_64
+opt 2 s
+in fn _tl_peephole_call_facts_forward_linux
+match ^[[:space:]]+movups %xmm5, 8\(%rsp\)$
+not-match , %xmm4$
+
+case peephole-call-facts-run
+target -
+opt s
+do build-run
+exit 42

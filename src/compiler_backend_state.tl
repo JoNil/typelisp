@@ -508,7 +508,9 @@
   (sweep-lo-arr (__tl_dyn-array i64))
   (sweep-hi-arr (__tl_dyn-array i64))
   (sweep-disp-arr (__tl_dyn-array i64))
-  (sweep-win64-arr (__tl_dyn-array i64))
+  ;; Bit 0: a Win64 frame. Bits 32..47: the XMM registers the plan homes a
+  ;; value in. Bit 48 is always set.
+  (sweep-abi-arr (__tl_dyn-array i64))
   (sweep-em-lo-arr (__tl_dyn-array i64))
   (sweep-em-hi-arr (__tl_dyn-array i64))
   (sweep-sym-bytes (__tl_dyn-array u8))
