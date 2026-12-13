@@ -124,6 +124,17 @@
 (define global-make : (-> i64 Doubles)
   doubles-make)
 
+;; `early` runs at startup and calls through a global declared after it, which is
+;; only safe because `late`, a C extern's function value, is static data.
+(define (call-late)
+  (:cold) : i64
+  (late 3 (Pair (cast 4 : u64) (cast 5 : u64)) 2))
+
+(define early : i64
+  (call-late))
+(define late : (-> i64 Pair i64 i64)
+  pair-score)
+
 (define (choose [wide : bool])
   (:cold) : (-> i64 dep.Triple i64 i64)
   (if wide
@@ -185,4 +196,5 @@
       [(!= (score-pair held.score (Pair (cast 4 : u64) (cast 5 : u64))) 3047)
         17]
       [(or (!= global.a 7.5) (!= global.b 14.0)) 18]
+      [(!= early 3047) 19]
       [else 42])))

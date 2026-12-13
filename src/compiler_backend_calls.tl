@@ -8573,6 +8573,26 @@
         (& edges)
         branch-asm))))
 
+;; Internal code reads a scalar result from the whole of %rax, but a C function
+;; leaves the bits above a narrow one undefined. Extends the result of a call to
+;; `extern-call-info`'s function that goes back to internal code unstored.
+(define (compiler-backend-c-result-extend
+  [type-segment-bases : i64]
+  [extern-call-info : i64]
+  [ty : (& compiler_ast_types.AstType)]) : String
+  (let
+    [size : i64 (be_operand.compiler-backend-type-size type-segment-bases ty)]
+    (if (and
+      (be_operand.compiler-backend-extern-call-info-c-abi? extern-call-info)
+      (be_operand.compiler-backend-intlike-scalar-type? ty)
+      (< size 8))
+      (be_scalar.compiler-backend-emit-load-memory-to-reg
+        type-segment-bases
+        (be_scalar.compiler-backend-register-part "%rax" size)
+        ty
+        "%rax")
+      "")))
+
 (define (compiler-backend-tail-call-return-normalize
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]) : String
@@ -9017,7 +9037,12 @@
     [target-symbol : String
       (be_operand.compiler-backend-call-symbol-index name plan program-index)]
     [return-normalize : String
-      (compiler-backend-tail-call-return-normalize type-segment-bases ty)]
+      (str_cat.str-cat
+        (compiler-backend-c-result-extend
+          type-segment-bases
+          extern-call-info
+          (& ty))
+        (compiler-backend-tail-call-return-normalize type-segment-bases ty))]
     [varargs-pre-call : String
       (compiler-backend-varargs-pre-call
         type-segment-bases

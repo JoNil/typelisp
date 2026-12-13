@@ -84,3 +84,19 @@ int64_t cabi_value_words_score(int64_t k, Words p, int64_t m) {
 int64_t cabi_value_bytes_score(int64_t k, Bytes p, int64_t m) {
   return k * 1000 + p.a * 100 + p.b * 10 + p.c + m;
 }
+
+/* A C function defines only the low bits of a narrow result; optimized C often
+   leaves the rest of the return register dirty. Returning the whole register
+   does so on every target and at every C optimization level. The TypeLisp side
+   declares the narrow result type. */
+int64_t cabi_value_dirty(int64_t a) { return a * 3; }
+
+int64_t cabi_value_dirty_equal(int64_t a, int64_t b) {
+  return ((a + 1) << 8) | (a == b);
+}
+
+int64_t cabi_value_dirty_triple(Triple t) { return t.a * 3; }
+
+int64_t cabi_value_dirty_triple_equal(Triple t, int64_t b) {
+  return ((t.a + 1) << 8) | (t.a == b);
+}

@@ -22252,48 +22252,50 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [name-id : i64]
-  [param-types : i64]
-  [ret-id : i64]
   [fn-ty : ast.AstType]) : ResultLowerExpr
-  (let
-    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools scope.ctx)]
-    [count : i64 (tc_core.tc-context-type-list-len scope.ctx param-types)]
-    [params : (__tl_dyn-array ast.AstParam)
-      (__tl_make-array ast.AstParam count)]
-    [args : ast.AstExprList (ast.ast-expr-list-with-capacity count)]
-    (for [index (iterator.range 0 count)]
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type scope.ctx fn-ty))
+    [(Func param-types ret)
       (let
-        [param-id : i64
-          (compiler-lower-function-state-fresh-local-id!
-            (lower-state-function-state state)
-            name-id)]
-        (set!
-          (array-ref params index)
-          (Param
-            param-id
-            (tc_core.tc-context-type-get
-              scope.ctx
-              (tc_core.tc-context-type-list-get scope.ctx param-types index))
-            false))
-        (ast.ast-expr-list-push
-          (&mut args)
-          (lower-context-expr-push scope.ctx (Var param-id)))))
-    (let
-      [body-id : i64
-        (ast.ast-expr-call-with-pools
-          pools
-          (lower-context-expr-push scope.ctx (Var name-id))
-          args)]
-      (lower-lambda-noncapturing
-        scope.ctx
-        state
-        scope.type-env
-        (ast.AstParamList params count)
-        (Some (tc_core.tc-context-type-get scope.ctx ret-id))
-        (lower-context-expr-get scope.ctx body-id)
-        body-id
-        -1
-        fn-ty))))
+        [count : i64 (tc_core.tc-context-type-list-len scope.ctx param-types)]
+        [params : (__tl_dyn-array ast.AstParam)
+          (__tl_make-array ast.AstParam count)]
+        [args : ast.AstExprList (ast.ast-expr-list-with-capacity count)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [param-id : i64
+              (compiler-lower-function-state-fresh-local-id!
+                (lower-state-function-state state)
+                name-id)]
+            (set!
+              (array-ref params index)
+              (Param
+                param-id
+                (tc_core.tc-context-type-get
+                  scope.ctx
+                  (tc_core.tc-context-type-list-get scope.ctx param-types index))
+                false))
+            (ast.ast-expr-list-push
+              (&mut args)
+              (lower-context-expr-push scope.ctx (Var param-id)))))
+        (let
+          [body-id : i64
+            (ast.ast-expr-call-with-pools
+              (tc_core.tc-context-pools scope.ctx)
+              (lower-context-expr-push scope.ctx (Var name-id))
+              args)]
+          (lower-lambda-noncapturing
+            scope.ctx
+            state
+            scope.type-env
+            (ast.AstParamList params count)
+            (Some (tc_core.tc-context-type-get scope.ctx ret))
+            (lower-context-expr-get scope.ctx body-id)
+            body-id
+            -1
+            fn-ty)))]
+    [_
+      (Err (lower-err "lower: a C extern function value needs a function type"))]))
 
 (define (lower-function-value-or-var-id
   [scope : LowerExprScope]
@@ -22325,21 +22327,8 @@
                     (deref (& ty))))
                 (Var var-id)
                 ty))])]
-      [(and
-          (lower-mode-c-abi? (lower-state-mode state))
-          (lower-c-extern-value-needs-wrapper? ctx root-id (& ty)))
-        (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))
-          [(Func param-types ret)
-            (lower-c-extern-function-value
-              scope
-              state
-              raw-name-id
-              param-types
-              ret
-              ty)]
-          [_
-            (Err
-              (lower-err "lower: extern function value needs a function type"))])]
+      [(lower-c-extern-value-needs-wrapper? ctx root-id (& ty))
+        (lower-c-extern-function-value scope state raw-name-id ty)]
       [(and
           (lower-function-type? ty)
           (lower-symbol-function-value-id? ctx root-id))
@@ -73052,10 +73041,11 @@
     [(Var name)
       (let
         [logical-id : i64 (lower-name-cache-resolve-logical-id names name name)]
-        (if (and
-          (lower-symbol-function-value-id? ctx logical-id)
-          ;; The runtime initializer builds a lowered wrapper's closure.
-          (not (lower-c-extern-value-needs-wrapper? ctx logical-id (& ty))))
+        ;; The caller lowers the wrapper this C extern's value names.
+        (when
+          (lower-c-extern-value-needs-wrapper? ctx logical-id (& ty))
+          (return (Ok (RuntimeGlobal logical-id))))
+        (if (lower-symbol-function-value-id? ctx logical-id)
           (let
             [display-name : String
               (match (lower-name-cache-resolve-id-display-ref names name)
@@ -77173,80 +77163,94 @@
                                     global-id
                                     name
                                     global-name)]
-                                (match (lower-global-value-ref
-                                  decl-ctx
-                                  (& decl-name-cache)
-                                  (lower-global-shared-view expr)
-                                  (deref (& global-ty)))
-                                  [(Ok value)
-                                    (ir.compiler-ir-global-builder-push!
-                                      (&mut cur-globals)
-                                      (ir.CompilerIrGlobal.Global
-                                        global-symbol
-                                        global-ty
-                                        value
-                                        (ir.CompilerIrGlobalStorage.Word)))
-                                    (lower-module-ownership-record-global-id!
-                                      lower-state
-                                      global-symbol
-                                      logical-module-id)]
-                                  ;; A global whose initializer is not a compile-time
-                                  ;; constant is evaluated at startup by a hidden
-                                  ;; `__global_init_<name>` function whose return
-                                  ;; value the backend stores into the global before
-                                  ;; `main`. This applies to any non-unit type
-                                  ;; (scalars as well as aggregates), mirroring the
-                                  ;; former Rust lowerer, which emits an init function
-                                  ;; whenever `extract_const` yields no constant.
-                                  [(Err _)
-                                    (let
-                                      [init-symbol : i64
-                                        (lower-global-init-function-name
-                                          lower-state
-                                          global-symbol)]
-                                      ;; Startup global initializers run at most once
-                                      ;; before `main`; mark them cold so `-O2` keeps
-                                      ;; their size compact and enables cold outlining.
-                                      (match (lower-function-escaping-with-context
-                                        (LowerDeclPassContext
-                                          decl-ctx
-                                          cur-local-top-env
-                                          pass.mode)
-                                        (lower-global-shared-view
-                                          cur-type-cache)
-                                        init-symbol
-                                        true
-                                        (ast.ast-param-list-new)
-                                        (& global-ty)
-                                        expr
-                                        expr-box
-                                        -1
-                                        (lower-global-shared-view cur-spans)
-                                        decl-name-cache)
-                                        [(Ok init-funcs init-spans)
-                                          (ir.compiler-ir-global-builder-push!
-                                            (&mut cur-globals)
-                                            (ir.CompilerIrGlobal.Global
-                                              global-symbol
-                                              (deref (& global-ty))
-                                              (RuntimeGlobal init-symbol)
-                                              (lower-runtime-global-storage
-                                                decl-ctx
-                                                global-ty)))
-                                          (lower-module-ownership-record-global-id!
+                                [static-value : ResultLowerValue
+                                  (lower-global-value-ref
+                                    decl-ctx
+                                    (& decl-name-cache)
+                                    (lower-global-shared-view expr)
+                                    (deref (& global-ty)))]
+                                [extern-wrapper? : bool
+                                  (match (& static-value)
+                                    [(Ok (RuntimeGlobal _)) true]
+                                    [_ false])]
+                                [value : ir.CompilerIrValue
+                                  (match static-value
+                                    ;; A global whose initializer is not a compile-time
+                                    ;; constant is evaluated at startup by a hidden
+                                    ;; `__global_init_<name>` function whose return
+                                    ;; value the backend stores into the global before
+                                    ;; `main`. This applies to any non-unit type
+                                    ;; (scalars as well as aggregates), mirroring the
+                                    ;; former Rust lowerer, which emits an init function
+                                    ;; whenever `extract_const` yields no constant.
+                                    [(or (Err _) (Ok (RuntimeGlobal _)))
+                                      (let
+                                        [init-symbol : i64
+                                          (lower-global-init-function-name
                                             lower-state
-                                            global-symbol
-                                            logical-module-id)
-                                          (lower-module-ownership-record-functions!
-                                            lower-state
-                                            (& init-funcs)
-                                            logical-module-id)
-                                          (ir.compiler-ir-function-builder-append-seq!
-                                            (&mut cur-functions)
-                                            (& init-funcs))
-                                          (set! cur-spans init-spans)]
-                                        [(Err init-message)
-                                          (return (Err init-message))]))]))]
+                                            global-symbol)]
+                                        ;; Startup global initializers run at most once
+                                        ;; before `main`; mark them cold so `-O2` keeps
+                                        ;; their size compact and enables cold outlining.
+                                        (match (lower-function-escaping-with-context
+                                          (LowerDeclPassContext
+                                            decl-ctx
+                                            cur-local-top-env
+                                            pass.mode)
+                                          (lower-global-shared-view
+                                            cur-type-cache)
+                                          init-symbol
+                                          true
+                                          (ast.ast-param-list-new)
+                                          (& global-ty)
+                                          expr
+                                          expr-box
+                                          -1
+                                          (lower-global-shared-view cur-spans)
+                                          decl-name-cache)
+                                          [(Ok lowered-funcs init-spans)
+                                            (let
+                                              ;; A C extern's initializer only returns
+                                              ;; the wrapper lowered before it, so the
+                                              ;; global is static and the wrapper stays.
+                                              [init-funcs : ir.CompilerIrFunctionSeq
+                                                (if extern-wrapper?
+                                                  (ir.compiler-ir-function-seq1
+                                                    (ir.compiler-ir-function-seq-borrow
+                                                      (& lowered-funcs)
+                                                      0))
+                                                  lowered-funcs)]
+                                              (lower-module-ownership-record-functions!
+                                                lower-state
+                                                (& init-funcs)
+                                                logical-module-id)
+                                              (ir.compiler-ir-function-builder-append-seq!
+                                                (&mut cur-functions)
+                                                (& init-funcs))
+                                              (set! cur-spans init-spans)
+                                              (match (ir.compiler-ir-function-seq-borrow
+                                                (& init-funcs)
+                                                0)
+                                                [(Function name _ _ _ _ _ _)
+                                                  (if extern-wrapper?
+                                                    (Function name)
+                                                    (RuntimeGlobal init-symbol))]))]
+                                          [(Err init-message)
+                                            (return (Err init-message))]))]
+                                    [(Ok value) value])]
+                                (ir.compiler-ir-global-builder-push!
+                                  (&mut cur-globals)
+                                  (ir.CompilerIrGlobal.Global
+                                    global-symbol
+                                    (deref (& global-ty))
+                                    value
+                                    (lower-runtime-global-storage
+                                      decl-ctx
+                                      global-ty)))
+                                (lower-module-ownership-record-global-id!
+                                  lower-state
+                                  global-symbol
+                                  logical-module-id))]
                             [(Err message) (return (Err (lower-err message)))]))]
                       [(Extern decl-meta name kind metadata ty)
                         (let

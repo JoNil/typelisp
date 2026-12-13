@@ -2,3 +2,4 @@
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
 c_abi_extern_value|all|0,1,2|tests/integration/c_abi_extern_value.tl|42|-|-|c_abi_extern_value_dep.tl benchmarks/c_abi_extern_value/baseline.c|-
+c_abi_extern_value_result|all|0,1,2|tests/integration/c_abi_extern_value_result.tl|42|-|-|benchmarks/c_abi_extern_value/baseline.c|-

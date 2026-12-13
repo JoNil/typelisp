@@ -8412,6 +8412,7 @@
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [name : i64]
   [args : compiler_ir_types.CompilerIrCallArgs]
+  [ty : (& compiler_ast_types.AstType)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
@@ -8554,6 +8555,10 @@
                       "    call "
                       call-symbol
                       "\n"
+                      (be_calls.compiler-backend-c-result-extend
+                        type-segment-bases
+                        extern-call-info
+                        ty)
                       (be_operand.compiler-backend-emit-call-space-add
                         call-space)
                       (be_scalar.compiler-backend-return-tail
@@ -11717,6 +11722,7 @@
                           ctx.blocks
                           name
                           args
+                          (& ty)
                           ctx.assignments
                           ctx.types
                           ctx.global-types
@@ -28033,6 +28039,7 @@
   [target : be_state.CompilerBackendTarget]
   [name : i64]
   [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (let
@@ -28170,6 +28177,10 @@
               plan
               program-index)
             "\n"
+            (be_calls.compiler-backend-c-result-extend
+              type-segment-bases
+              extern-call-info
+              ret-type)
             (be_operand.compiler-backend-emit-call-space-add call-space)
             "    movq %rbp, %rsp\n    popq %rbp\n"
             (if (and
@@ -28193,6 +28204,7 @@
   [target : be_state.CompilerBackendTarget]
   [name : i64]
   [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (let
@@ -28215,6 +28227,7 @@
         target
         name
         param-types
+        ret-type
         plan
         program-index)]
     [wrapped : be_state.ResultCompilerBackend
@@ -28243,7 +28256,7 @@
       (let
         [name (array-ref names.slots index)]
         (match (be_facts.compiler-backend-index-signature program-index name)
-          [(Some param-types _)
+          [(Some param-types ret-type)
             (let
               [caller-arena (arena.current)]
               (when
@@ -28256,6 +28269,7 @@
                 target
                 name
                 param-types
+                (& ret-type)
                 plan
                 program-index)
                 [(Ok head)
