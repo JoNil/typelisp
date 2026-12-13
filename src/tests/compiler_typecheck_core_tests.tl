@@ -8108,20 +8108,19 @@
     [ctx : tc_core.TcContext
       (tc_core.tc-context-new
         (ast.ast-program (ast.ast-decl-list-new))
-        (csym.compiler-symbols-empty)
-        (csym.compiler-registries-add-variant-alias-key-id
+        (csym.compiler-symbols-add-value-alias-key-id
           (&
-            (csym.compiler-registries-add-variant-alias-key-id
-              ;; A declared variant also binds its bare name.
-              (&
-                (csym.compiler-registries-add-variant-alias-key-id
-                  (& (csym.compiler-registries-empty))
-                  (ci.intern "Some")
-                  definition-handle))
+            (csym.compiler-symbols-add-value-alias-key-id
+              (& (csym.compiler-symbols-empty))
               definition-key
               definition-handle))
           use-key
           use-handle)
+        ;; The registry binds a declared variant's bare name.
+        (csym.compiler-registries-add-variant-alias-key-id
+          (& (csym.compiler-registries-empty))
+          (ci.intern "Some")
+          definition-handle)
         "use"
         use-module
         pools)]

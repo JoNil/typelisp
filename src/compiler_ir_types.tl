@@ -914,11 +914,7 @@
   (slots (__tl_dyn-array CompilerIrSpmdCallArg))
   (len i64))
 
-;; Storage and sequence constructors for the macro templates in this file. A
-;; template names nothing of this module by type: a module-qualified type
-;; (`CompilerIrValueSeq`) does not resolve when this module
-;; is the compilation root, and an unqualified one does not resolve where the
-;; macro expands in another module.
+;; Storage and sequence constructors for the macro templates in this file.
 (define (compiler-ir-value-storage [count : i64]) : (__tl_dyn-array
     CompilerIrValue)
   (__tl_make-array CompilerIrValue count))
@@ -1881,11 +1877,7 @@
   ;; A branch condition or switch index.
   (Condition))
 
-;; The macro templates below name roles through these functions. A
-;; module-qualified nullary variant written in a template,
-;; `(CompilerIrOperandRole.Scalar)`, misresolves when this
-;; module is the compilation root: the checker takes the first enum of the
-;; module with a variant of that name (CompilerIrSpmdBackend.Scalar).
+;; The macro templates below name roles through these functions.
 (define (compiler-ir-role-scalar) : CompilerIrOperandRole
   (Scalar))
 

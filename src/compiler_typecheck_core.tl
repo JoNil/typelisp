@@ -51434,73 +51434,139 @@
               (csym.compiler-enum-qualified-variant-name-id enum-id variant-id))
             -1)
           -1)]
-      ;; A module alias of the same name comes first.
+      ;; In the root module that key is also module `E`'s variant `V`. A module
+      ;; alias of the same name comes first.
       (when
         (and
           (>= local-handle 0)
+          (tc-current-module-handle?
+            ctx
+            (csym.compiler-registry-variant-owner-handle local-handle))
           (< (tc-source-alias-target-id-or ctx enum-id -1) 0))
         (return local-handle)))
     (let
+      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+      ;; The symbol table, unlike the registry, keeps the root module's own
+      ;; variant under a bare name that another module declares too.
       [item-handle : i64
-        (csym.compiler-registries-lookup-variant-key-id-or
-          registries
+        (csym.compiler-symbols-lookup-value-id-or
+          symbols
           (tc-source-dotted-item-key-id ctx name-id)
           -1)]
-      [module-enum-id : i64
-        (if (or (>= item-handle 0) (< (ci.intern-first-dot enum-id) 0))
-          -1
-          (tc-source-dotted-item-key-id ctx enum-id))]
-      (cond
-        [(>= item-handle 0) item-handle]
-        [(>= module-enum-id 0)
-          (csym.compiler-registries-lookup-variant-key-id-or
-            registries
-            (tc-qualified-variant-key-id-by-id module-enum-id variant-id)
-            -1)]
-        ;; The syntax types need no import; any other module path does.
-        [(and
-            (>= (ci.intern-first-dot enum-id) 0)
-            (match (tc-stdlib-comptime-syntax-alias-type
-              (ci.intern-str enum-id))
-              [(Some _) false]
-              [(No) true]))
-          -1]
-        [else
-          (csym.compiler-registries-lookup-variant-key-id-or
-            registries
-            (match (tc-selected-layout-type ctx (& (ast.AstType.Var enum-id)))
-              [(or (Enum enum-name) (EnumArgs enum-name _))
-                (tc-qualified-variant-key-id-by-id enum-name variant-id)]
-              [_
-                ;; A generated module names an entry-module enum bare: the entry
-                ;; module has no path to qualify it with.
-                (if (ci.intern-generated-id-active? (tc-context-module-id ctx))
-                  (csym.compiler-enum-qualified-variant-name-id
-                    enum-id
-                    variant-id)
-                  -1)])
-            -1)]))))
-
-;; The key an item name `m.x` spells: the module that `m` names, and `x`.
-(define (tc-source-dotted-item-key-id [ctx : TcContext] [name-id : i64]) : i64
-  (match (tc-dotted-type-name-lookup-from-id
-    ctx
-    (ci.intern-str name-id)
-    name-id)
-    [(TcNameLookup.Ok _ key-id) key-id]
-    [(TcNameLookup.Err _)
-      ;; A generated module's import can still be only a lazy stub.
+      (when
+        (and
+          (>= item-handle 0)
+          (=
+            (csym.compiler-symbol-handle-kind item-handle)
+            (csym.compiler-symbol-kind-enum-variant)))
+        (return item-handle))
       (let
-        [target-module-id : i64
-          (tc-source-alias-target-id-or
-            ctx
-            (ci.intern-leading-dot-id name-id)
-            -1)]
-        (if (< target-module-id 0)
-          -1
-          (tc-qualified-name-key-id
-            target-module-id
-            (ci.intern-dotted-tail-id name-id))))]))
+        [enum-key-id : i64
+          (if (< (ci.intern-first-dot enum-id) 0)
+            (match (tc-selected-layout-type ctx (& (ast.AstType.Var enum-id)))
+              [(or (Enum enum-name) (EnumArgs enum-name _)) enum-name]
+              [(Var _) -1]
+              [_ (return -1)])
+            (let
+              [key-id : i64 (tc-source-dotted-item-key-id ctx enum-id)]
+              ;; The named module can import the enum rather than declare it.
+              (if (< key-id 0)
+                -1
+                (tc-nominal-owner-id-or
+                  ctx
+                  (csym.compiler-symbols-lookup-type-id-or symbols key-id -1)
+                  key-id))))]
+        (csym.compiler-registries-lookup-variant-key-id-or
+          registries
+          (cond
+            [(>= enum-key-id 0)
+              (tc-qualified-variant-key-id-by-id enum-key-id variant-id)]
+            ;; A generated module names an entry-module enum bare: the entry
+            ;; module has no path to qualify it with.
+            [(and
+                (ci.intern-generated-id-active? (tc-context-module-id ctx))
+                (>=
+                  (csym.compiler-symbols-lookup-type-id-or symbols enum-id -1)
+                  0))
+              (csym.compiler-enum-qualified-variant-name-id enum-id variant-id)]
+            ;; `stdlib.comptime` is in scope of every macro without an import.
+            [(let
+                [module-id : i64 (ci.intern-dotted-prefix-id enum-id)]
+                (or
+                  (< module-id 0)
+                  (= module-id cbi.compiler-builtin-id-fix-comptime)
+                  (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)))
+              (tc-qualified-variant-key-id-by-id
+                (tc-stdlib-comptime-type-key-id
+                  ""
+                  (if (< (ci.intern-first-dot enum-id) 0)
+                    enum-id
+                    (ci.intern-dotted-final-id enum-id)))
+                variant-id)]
+            [else -1])
+          -1)))))
+
+;; The name by which the root module declares the enum or variant that `name-id`
+;; spells through the path of the root file, or -1. A root file without a
+;; `(module ...)` header has no module id, so only its path spells it.
+(define (tc-root-path-item-id [ctx : TcContext] [name-id : i64]) : i64
+  (when
+    (not (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx)))
+    (return -1))
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [item-id : i64 (ci.intern-dotted-final-id name-id)]
+    [value : i64 (csym.compiler-symbols-lookup-value-id-or symbols item-id -1)]
+    [handle : i64
+      (if (and
+        (>= value 0)
+        (=
+          (csym.compiler-symbol-handle-kind value)
+          (csym.compiler-symbol-kind-enum-variant)))
+        value
+        (csym.compiler-symbols-lookup-type-id-or symbols item-id -1))]
+    [index : i64
+      (if (< handle 0)
+        -1
+        (csym.compiler-symbols-handle-decl-index handle))]
+    [path-id : i64
+      (csym.compiler-symbols-provenance-id-at-index-or symbols index -1)]
+    [module-path-id : i64 (ci.intern-dotted-prefix-id name-id)]
+    (if (and
+      (>= path-id 0)
+      (csym.compiler-symbol-root-module-id?
+        (csym.compiler-symbols-owner-module-id-at-index-or symbols index 0))
+      (cload.compiler-load-module-path-suffix?
+        (& (cload.compiler-load-canonical-path (& (ci.intern-str path-id))))
+        module-path-id
+        (& (ci.intern-str module-path-id))))
+      item-id
+      -1)))
+
+;; The key an item name `m.x` spells: the module that `m` names, and `x`. An
+;; import alias comes first, then the root file's own path.
+(define (tc-source-dotted-item-key-id [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [alias-module-id : i64
+      (tc-source-alias-target-id-or ctx (ci.intern-leading-dot-id name-id) -1)]
+    [root-item-id : i64
+      (if (< alias-module-id 0)
+        (tc-root-path-item-id ctx name-id)
+        -1)]
+    (if (>= root-item-id 0)
+      root-item-id
+      (match (tc-dotted-type-name-lookup-from-id
+        ctx
+        (ci.intern-str name-id)
+        name-id)
+        [(TcNameLookup.Ok _ key-id) key-id]
+        [(TcNameLookup.Err _)
+          ;; A generated module's import can still be only a lazy stub.
+          (if (< alias-module-id 0)
+            -1
+            (tc-qualified-name-key-id
+              alias-module-id
+              (ci.intern-dotted-tail-id name-id)))]))))
 
 ;; The module that the current module's import alias `alias-id` names.
 (define (tc-source-alias-target-id-or
@@ -51575,6 +51641,13 @@
                           path-key-id
                           -1))
                       path-key-id]
+                    ;; The root file's path is not part of any key.
+                    [(tc-current-module-handle?
+                        ctx
+                        (csym.compiler-registry-variant-owner-handle handle))
+                      (tc-qualified-variant-key-id-by-id
+                        (tc-variant-owner-id-or ctx handle -1)
+                        (ci.intern-dotted-final-id name-id))]
                     [else -1]))])]
           [resolved-handle : i64
             (csym.compiler-registries-lookup-variant-key-id-or
@@ -122483,43 +122556,48 @@
         false)
       source-name-id)))
 
-;; Whether `module-id` binds `name-id` to an enum variant.
-(define (macro-hygiene-module-variant?
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [module-id : i64]
-  [name-id : i64]) : bool
+;; The global identity of the variant a template's dotted name spells, or -1:
+;; `Enum.Variant` in the enum's own module. It needs none of the definition
+;; module's imports, which a `.tli` does not carry past the expansion. A name
+;; that an import of the enum's module shadows there keeps its own spelling.
+(define (macro-hygiene-variant-name-id
+  [session : cis.InternStructuralSessionHandle]
+  [hygiene : MacroHygieneContext]
+  [source-name-id : i64]) : i64
   (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-in-module-id-or
-        symbols
-        module-id
-        name-id
-        (csym.compiler-symbols-missing-handle))]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-enum-variant)))))
-
-;; Whether a dotted name spells a variant in `module-id`: its own `E.V`, or `m.V`
-;; or `m.E.V` by module path.
-(define (macro-hygiene-dotted-variant?
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [module-id : i64]
-  [name-id : i64]) : bool
-  (or
-    (csym.compiler-symbols-handle-found?
-      (csym.compiler-symbols-lookup-value-id-or
-        symbols
-        (csym.compiler-symbol-dotted-variant-key-id-in-module-or
-          name-id
+    [ctx : TcContext
+      (macro-hygiene-definition-context
+        hygiene.use-context
+        hygiene.definition-module-id)]
+    [handle : i64 (tc-source-dotted-variant-handle ctx source-name-id)]
+    (when (< handle 0) (return -1))
+    (let
+      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+      [index : i64 (csym.compiler-symbols-handle-decl-index handle)]
+      [module-id : i64
+        (csym.compiler-symbols-owner-module-id-at-index-or symbols index -1)]
+      [name-id : i64
+        (ci.intern
+          (str_cat.str-cat
+            (ci.intern-str
+              (csym.compiler-symbols-decl-name-id-at-index symbols index))
+            "."
+            (ci.intern-str (ci.intern-dotted-final-id source-name-id))))]
+      [own? : bool
+        (=
+          handle
+          (tc-source-dotted-variant-handle
+            (macro-hygiene-definition-context ctx module-id)
+            name-id))]
+      (macro-hygiene-global-id
+        session
+        (if own?
           module-id
-          -1)
-        (csym.compiler-symbols-missing-handle)))
-    (macro-hygiene-module-variant?
-      symbols
-      (ci.intern-dotted-prefix-id name-id)
-      (ci.intern-dotted-final-id name-id))))
+          hygiene.definition-module-id)
+        (if own?
+          name-id
+          source-name-id)
+        false))))
 
 (define (macro-hygiene-global-name-id
   [state : TcMacroState]
@@ -122564,8 +122642,11 @@
         [session : cis.InternStructuralSessionHandle
           (tc-macro-state-structural-session state)]
         [lookup-module-id : i64 (macro-source-module-id definition-module-id)]
-        (if (or (< alias-id 0) (< tail-id 0))
-          source-name-id
+        (when (or (< alias-id 0) (< tail-id 0)) (return source-name-id))
+        (let
+          [variant-id : i64
+            (macro-hygiene-variant-name-id session hygiene source-name-id)]
+          (when (>= variant-id 0) (return variant-id))
           (match (tc-lazy-import-stub-target-id-for-state
             state
             lookup-module-id
@@ -122580,17 +122661,6 @@
                       tail-id
                       -2)]
                   (cond
-                    ;; A bare variant means whichever enum is expected, so the
-                    ;; name keeps its qualifier.
-                    [(macro-hygiene-module-variant?
-                        (macro-hygiene-symbols hygiene)
-                        target-module-id
-                        tail-id)
-                      (macro-hygiene-global-id
-                        session
-                        definition-module-id
-                        source-name-id
-                        false)]
                     [(>= resolved-owner-module-id -1)
                       (macro-hygiene-global-id
                         session
@@ -122626,17 +122696,6 @@
                       final-id
                       -2))]
                 (cond
-                  ;; It resolves where the macro is defined, whatever module
-                  ;; owns a value that shares the enum's name.
-                  [(macro-hygiene-dotted-variant?
-                      (macro-hygiene-symbols hygiene)
-                      definition-module-id
-                      source-name-id)
-                    (macro-hygiene-global-id
-                      session
-                      definition-module-id
-                      source-name-id
-                      false)]
                   [(and
                       (>= full-owner-id -1)
                       (or
