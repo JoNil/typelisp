@@ -2963,10 +2963,10 @@
 
 ;; Provenance bit carried ABOVE every key an owner slot holds: set when the
 ;; mirror was established by a STORE `movq %reg, SLOT`, clear when a LOAD
-;; established it. Only a call reads it (see call-preserved-owner); every other
-;; consumer compares keys through `owner-key-eq?`, which strips it, so a mirror
-;; behaves identically either way inside a call-free run. Keys parsed from a
-;; line never carry it. Stack keys are small positives and global keys are
+;; established it. Only a call reads it (see owners-clear-call-clobbers!); every
+;; other consumer compares keys through `owner-key-eq?`, which strips it, so a
+;; mirror behaves identically either way inside a call-free run. Keys parsed from
+;; a line never carry it. Stack keys are small positives and global keys are
 ;; negative, so bit 62 is free and setting it on a stack key keeps it positive.
 (define compiler-backend-peephole-owner-key-store-bit : i64
   4611686018427387904)
@@ -3629,10 +3629,10 @@
           (set! m (bit-xor m lsb))))
       (set! owners.mask keep))))
 
-;; Owner map after a normal call returns. Preserve only stack-slot owners in the
-;; tracked registers whose values are guaranteed across both SysV and Win64
-;; Internal calls; RSI/RDI are volatile under both, and RBP is intentionally
-;; untracked.
+;; Owner map after a normal call returns. Preserve only load-made stack owners in
+;; tracked registers that both SysV and Win64 Internal calls keep; RBP is
+;; intentionally untracked. The slot of a store-made owner may be an outgoing
+;; argument, which the callee may overwrite; nothing loads from that area.
 (define (compiler-backend-peephole-owners-clear-call-clobbers!
   [owners : (&mut owners be_state.CompilerBackendPeepholeOwners)]) : unit
   (let
