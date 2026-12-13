@@ -37,9 +37,42 @@
   (f (-> i32))
   (pad i64))
 
+(defstruct FnArrWrap
+  (arr (Array (-> i32) 1))
+  (pad i64))
+
+(defstruct TagRefWrap
+  (:lifetimes a)
+  (tr (TagRef a))
+  (pad i64))
+
+(defstruct TagRefArrWrap
+  (:lifetimes a)
+  (arr (Array (TagRef a) 1))
+  (pad i64))
+
 (defenum FnChoice
   (Closure (-> i32))
   (Empty))
+
+(define r3-scratch-buf : (Array u64 8)
+  (array 0 0 0 0 0 0 0 0))
+
+(define (r3-scratch-fn-ptr) : (MutPtr (-> i32))
+  (unsafe
+    (ptr-cast (ptr-addr-of r3-scratch-buf) : (MutPtr (-> i32)))))
+
+(define (r3-scratch-fnwrap-ptr) : (MutPtr FnWrap)
+  (unsafe
+    (ptr-cast (ptr-addr-of r3-scratch-buf) : (MutPtr FnWrap))))
+
+(define (r3-scratch-fnarr-ptr) : (MutPtr FnArrWrap)
+  (unsafe
+    (ptr-cast (ptr-addr-of r3-scratch-buf) : (MutPtr FnArrWrap))))
+
+(define (r3-scratch-raw-ptr) : (Ptr u64)
+  (unsafe
+    (ptr-cast (ptr-addr-of r3-scratch-buf) : (Ptr u64))))
 
 (define global-pair5 : Pair5
   (Pair5 (Big5 1 2 3 4 5) (Big5 6 7 8 9 10)))
@@ -646,6 +679,88 @@
       (= (f) 7)
       (= words.a 10))))
 
+;; Round-3 review findings 1 & 2: aliased `MutPtr`/`Ptr u64` scratch helpers
+;; with `Var` closure `f` through `ptr-write!`, `(set! (deref dst).f f)`, and
+;; `(set! (array-ref (deref dst).arr 0) f)`, plus raw-deref `TagRef` stores and
+;; safe `(replace! (deref m).f f)`.
+(define (r3-f1-var-ptr-write-fn [f : (-> i32)]) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [dst : (MutPtr (-> i32)) (r3-scratch-fn-ptr)]
+    [raw : (Ptr u64) (r3-scratch-raw-ptr)]
+    (unsafe
+      (ptr-write! dst f))
+    (let
+      [cptr : u64
+        (unsafe
+          (ptr-read raw))]
+      (and (!= cptr (cast 0 : u64)) (= (f) 7) (= words.a 10)))))
+
+(define (r3-f2-raw-struct-set-fn [f : (-> i32)]) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [dst : (MutPtr FnWrap) (r3-scratch-fnwrap-ptr)]
+    [raw : (Ptr u64) (r3-scratch-raw-ptr)]
+    (unsafe
+      (set! (deref dst).f f))
+    (let
+      [cptr : u64
+        (unsafe
+          (ptr-read raw))]
+      (and (!= cptr (cast 0 : u64)) (= (f) 7) (= words.a 10)))))
+
+(define (r3-f2-raw-array-set-fn [f : (-> i32)]) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [dst : (MutPtr FnArrWrap) (r3-scratch-fnarr-ptr)]
+    [raw : (Ptr u64) (r3-scratch-raw-ptr)]
+    (unsafe
+      (set! (array-ref (deref dst).arr 0) f))
+    (let
+      [cptr : u64
+        (unsafe
+          (ptr-read raw))]
+      (and (!= cptr (cast 0 : u64)) (= (f) 7) (= words.a 10)))))
+
+(define (r3-f2-raw-struct-set-tagref) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    [tr : (TagRef words) (TagRef 0 (& words))]
+    [dst : (MutPtr (TagRefWrap words))
+      (unsafe
+        (ptr-cast (__tl_array-data buf) : (MutPtr (TagRefWrap words))))]
+    (unsafe
+      (set! (deref dst).tr tr))
+    (let
+      [p : (MutPtr Big5)
+        (unsafe
+          (int->ptr (array-ref buf 1) : (MutPtr Big5)))]
+      (= (clobber-and-read-big5 p words) 10))))
+
+(define (r3-f2-raw-array-set-tagref) : bool
+  (let
+    [words : Big5 (Big5 10 20 30 40 50)]
+    [buf : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    [tr : (TagRef words) (TagRef 0 (& words))]
+    [dst : (MutPtr (TagRefArrWrap words))
+      (unsafe
+        (ptr-cast (__tl_array-data buf) : (MutPtr (TagRefArrWrap words))))]
+    (unsafe
+      (set! (array-ref (deref dst).arr 0) tr))
+    (let
+      [p : (MutPtr Big5)
+        (unsafe
+          (int->ptr (array-ref buf 1) : (MutPtr Big5)))]
+      (= (clobber-and-read-big5 p words) 10))))
+
+(define (r3-f2-safe-replace-deref [f : (-> i32)]) : bool
+  (let
+    [w : FnWrap (FnWrap f 0)]
+    [m (&mut w)]
+    [old : (-> i32) (replace! (deref m).f f)]
+    (and (= (old) 7) (= (w.f) 7))))
+
 (define (main) : i64
   (let
     [sizes : (Array i64 8) (array 2 3 4 5 6 16 44 45)]
@@ -695,4 +810,14 @@
         (lambda () : i32
           7))
       (return 30))
+    (let
+      [f : (-> i32)
+        (lambda () : i32
+          7)]
+      (unless (r3-f1-var-ptr-write-fn f) (return 31))
+      (unless (r3-f2-raw-struct-set-fn f) (return 32))
+      (unless (r3-f2-raw-array-set-fn f) (return 33))
+      (unless (r3-f2-raw-struct-set-tagref) (return 34))
+      (unless (r3-f2-raw-array-set-tagref) (return 35))
+      (unless (r3-f2-safe-replace-deref f) (return 36)))
     42))

@@ -14923,20 +14923,18 @@
         (Some (tc_core.tc-type-strip-region (tc_core.tc-resolve-type c ty)))]
       [(Miss) (No)])))
 
-(define (lower-type-free-walk-id?
+(define (lower-ref-free-walk-id?
   [c : tc_core.TcContext]
   [id : i64]
-  [rp? : bool]
   [d : i64]
   [seen : (&mut seen (__tl_dyn-array i64))]) : bool
   (let
     [t (tc_core.tc-context-type-get c id)]
-    (lower-type-free-walk? c (& t) rp? d seen)))
+    (lower-ref-free-walk? c (& t) d seen)))
 
-(define (lower-type-free-walk?
+(define (lower-ref-free-walk?
   [c : tc_core.TcContext]
   [ty : (& ast.AstType)]
-  [rp? : bool]
   [depth : i64]
   [seen : (&mut seen (__tl_dyn-array i64))]) : bool
   (when (<= depth 0) (return false))
@@ -14950,15 +14948,14 @@
     (when (> (lower-leaf-type-tag (& r)) 0) (return true))
     (match (& r)
       [(or (Expr) (ExprList)) true]
-      [(or (Region _ e) (Invalidate _ e) (Array e _) (DynArray e) (Box e))
-        (lower-type-free-walk-id? c e rp? d seen)]
-      [(or (Ptr e) (MutPtr e))
-        (and (not rp?) (lower-type-free-walk-id? c e rp? d seen))]
+      [(or (Region _ e) (Invalidate _ e) (Array e _) (DynArray e) (Box e)
+           (Ptr e) (MutPtr e))
+        (lower-ref-free-walk-id? c e d seen)]
       [(Tuple es)
         (for [i (iterator.range 0 (tc_core.tc-context-type-list-len c es))]
           (let
             [id (tc_core.tc-context-type-list-get c es i)]
-            (unless (lower-type-free-walk-id? c id rp? d seen) (return false))))
+            (unless (lower-ref-free-walk-id? c id d seen) (return false))))
         true]
       [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
         (let
@@ -14966,14 +14963,9 @@
             (tc_core.tc-job-state-nominal-cache
               (tc_core.tc-context-job-state c))]
           [syms (tc_core.tc-context-symbols-ref (& c))]
-          [yes : i64
-            (if rp?
-              1024
-              256)]
-          [mask : i64 (* yes 3)]
-          [hit (tc_core.tc-type-handle-cache-bits ns syms name mask)]
-          (when (= hit yes) (return true))
-          (when (= hit (* yes 2)) (return false))
+          [hit (tc_core.tc-type-handle-cache-bits ns syms name 768)]
+          (when (= hit 256) (return true))
+          (when (= hit 512) (return false))
           (when
             (lower-body-proof-borrow-vars-contains?
               seen
@@ -14997,7 +14989,7 @@
                             (match (& (array-ref fields.slots i))
                               [(Def _ fty _ _)
                                 (unless
-                                  (lower-type-free-walk? oc (& fty) rp? d seen)
+                                  (lower-ref-free-walk? oc (& fty) d seen)
                                   (set! good false)
                                   (break))]))
                           good)]
@@ -15018,12 +15010,7 @@
                                   (let
                                     [fid (array-ref fs.slots fi)]
                                     (unless
-                                      (lower-type-free-walk-id?
-                                        oc
-                                        fid
-                                        rp?
-                                        d
-                                        seen)
+                                      (lower-ref-free-walk-id? oc fid d seen)
                                       (set! good false)
                                       (break))))]))
                           good)]
@@ -15041,59 +15028,71 @@
                     ns
                     syms
                     name
-                    (bit-not mask)
+                    (bit-not 768)
                     (if ok
-                      yes
-                      (* yes 2)))))
+                      256
+                      512))))
               ok)))]
       [_ false])))
 
-(define (lower-type-free?
-  [c : tc_core.TcContext]
-  [ty : (& ast.AstType)]
-  [reject-ptr? : bool]
-  [depth : i64]) : bool
+(define (lower-ref-free? [c : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
   (when (> (lower-leaf-type-tag ty) 0) (return true))
   (let
     [seen : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (lower-type-free-walk? c ty reject-ptr? depth (&mut seen))))
-
-(define (lower-ref-free? [c : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
-  (lower-type-free? c ty false 32))
+    (lower-ref-free-walk? c ty 32 (&mut seen))))
 
 (define (lower-ref-free-id? [c : tc_core.TcContext] [id : i64]) : bool
   (lower-ref-free? c (& (tc_core.tc-context-type-get c id))))
 
 (define (lower-ptr-target-ref-free? [c : tc_core.TcContext] [tid : i64]) : bool
-  (when (< tid 0) (return false))
-  (let
-    [t (tc_core.tc-context-type-get c tid)]
-    (match (& t)
+  (and
+    (>= tid 0)
+    (match (lower-ty-erased c tid)
       [(or (Ptr p) (MutPtr p)) (lower-ref-free-id? c p)]
-      [_
-        (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type c t))
-          [(or (Ptr p) (MutPtr p)) (lower-ref-free-id? c p)]
-          [_ false])])))
+      [_ false])))
+
+(define (lower-val-ref-free? [c : tc_core.TcContext] [val : i64]) : bool
+  (match (lower-checked-ty c (lower-context-semantic-id (& c) val))
+    [(Some ty) (lower-ref-free? c (& ty))]
+    [(No) false]))
 
 (define (lower-ptr-write-ref-free?
   [c : tc_core.TcContext]
   [ptr : i64]
   [val : i64]) : bool
+  (and
+    (lower-val-ref-free? c val)
+    (match (lower-checked-ty c (lower-context-semantic-id (& c) ptr))
+      [(Some (or (Ptr p) (MutPtr p))) (lower-ref-free-id? c p)]
+      [_ false])))
+
+(define (lower-store-place-exposes?
+  [c : tc_core.TcContext]
+  [target : i64]
+  [val : i64]
+  [check-ptr? : bool]) : bool
   (let
-    [vs (lower-context-semantic-id (& c) val)]
-    (and
-      (match (lower-checked-ty c vs)
-        [(Some ty) (lower-ref-free? c (& ty))]
-        [(No)
-          (or
-            (< vs 0)
-            (match (tc_core.tc-context-expr-get c vs)
-              [(or (Borrow _ _ _) (Lambda _)) false]
-              [_ true]))])
-      (match (lower-checked-ty c (lower-context-semantic-id (& c) ptr))
-        [(Some (or (Ptr p) (MutPtr p))) (lower-ref-free-id? c p)]
-        [(Some _) false]
-        [(No) true]))))
+    [cur : i64 target]
+    [fuel : i64 64]
+    (while (and (>= cur 0) (> fuel 0))
+      (-= fuel 1)
+      (set! cur (lower-context-semantic-id (& c) cur))
+      (when (< cur 0) (return false))
+      (when
+        check-ptr?
+        (set! check-ptr? false)
+        (match (lower-checked-ty c cur)
+          [(Some (or (Box _) (MutRef _ _) (Ref _ _))) unit]
+          [_ (return (not (lower-val-ref-free? c val)))]))
+      (match (tc_core.tc-context-expr-get c cur)
+        [(or (ast.AstExpr.StructGet i _) (ast.AstExpr.TupleRef i _)
+             (ast.AstExpr.ArrayRef i _) (ast.AstExpr.Ann i _))
+          (set! cur i)]
+        [(or (ast.AstExpr.BoxTake p) (ast.AstExpr.BoxGet p))
+          (set! check-ptr? true)
+          (set! cur p)]
+        [_ (return false)]))
+    (>= cur 0)))
 
 (define (lower-ref-view-elem [ctx : (& tc_core.TcContext)] [ptr : i64]) : i64
   (let
@@ -15193,6 +15192,9 @@
     [(or (PtrCast _ tid) (IntToPtr _ tid))
       (not (lower-ptr-target-ref-free? c tid))]
     [(PtrWrite p v) (not (lower-ptr-write-ref-free? c p v))]
+    [(or (StructSet target _ val) (ArraySet target _ val) (Replace target val))
+      (lower-store-place-exposes? c target val false)]
+    [(BoxSet target val) (lower-store-place-exposes? c target val true)]
     [_ false]))
 
 (define (lower-exposure-walk-structural!
@@ -26957,6 +26959,10 @@
            (ast.AstExpr.ArrayTake target _ _) (ast.AstExpr.ArrayPush target _)
            (ast.AstExpr.BoxSet target _) (ast.AstExpr.BoxTake target)
            (ast.AstExpr.Replace target _))
+        (when
+          (lower-raw-ptr-op-exposes? ctx expr)
+          (set! scan.raw-address true)
+          (when (= exposure 1) (set! scan.address-found true)))
         (unless count-mentions? (set! write-place target))]
       [(or (ast.AstExpr.Lambda _) (ast.AstExpr.Quote _)
            (ast.AstExpr.Quasiquote _) (ast.AstExpr.Comptime _))

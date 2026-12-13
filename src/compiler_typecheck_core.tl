@@ -6585,20 +6585,22 @@
         (tc-selected-ids1 inner)
         (tc-selected-ids1 7))]
     [(ast.AstExpr.BoxSet box-id value-id)
-      (tc-infer-selected-typed-form
-        ctx
-        env
-        syntax
-        source
-        sink
-        (tc-aggregate-contextual-type
+      (let
+        [rec? : bool (not (tc-selected-query? (& sink)))]
+        (tc-infer-selected-typed-form
           ctx
           env
-          expected
-          (tc-box-mutation-value ctx env box-id value-id))
-        (tc-selected-form-code-box-set)
-        (tc-selected-ids2 box-id value-id)
-        (tc-selected-ids2 8 6))]
+          syntax
+          source
+          sink
+          (tc-aggregate-contextual-type
+            ctx
+            env
+            expected
+            (tc-box-mutation-value ctx env box-id value-id rec?))
+          (tc-selected-form-code-box-set)
+          (tc-selected-ids2 box-id value-id)
+          (tc-selected-ids2 8 6)))]
     [(or (ast.AstExpr.MakeArray elem-id len-id)
          (ast.AstExpr.FixedMakeArray elem-id len-id))
       (let
@@ -7746,6 +7748,10 @@
                           [(ResultTcUnit.Err message)
                             (TcSelectedResult.Err message after)]
                           [(ResultTcUnit.Ok)
+                            (unless
+                              (tc-selected-query? (& after))
+                              (tc-fact! ctx ptr-id (& ptr-ty))
+                              (tc-fact! ctx value-id (& value-ty)))
                             (tc-selected-publish-primitive
                               (ResultTcType.Ok (ast.AstType.Unit))
                               syntax
@@ -7987,27 +7993,26 @@
             [_ false])
           (return (tc-selected-unrepresented result sink)))
         (when
-          (and
-            (> tc-checked-expr-type-fact-recording-jobs 0)
-            (match (& result)
-              [(Ok _) true]
-              [_ false]))
-          (let
-            [root : i64 (tc-context-semantic-id (& ctx) place-id)]
-            (while (>= root 0)
-              (match (tc-context-expr-get ctx root)
-                [(or (StructGet inner _) (TupleRef inner _) (ArrayRef inner _))
-                  (set! root (tc-context-semantic-id (& ctx) inner))]
-                [_ (break)]))
-            (when
-              (>= root 0)
-              (match (tc-ptr-addr-of-place
-                ctx
-                env
-                (& (tc-context-expr-get ctx root)))
-                [(Ok rty)
-                  (tc-checked-expr-type-fact-store-intrinsic! ctx root (& rty))]
-                [_ unit]))))
+          (> tc-checked-expr-type-fact-recording-jobs 0)
+          (match (& result)
+            [(Ok _)
+              (let
+                [root : i64 (tc-context-semantic-id (& ctx) place-id)]
+                (while (>= root 0)
+                  (match (tc-context-expr-get ctx root)
+                    [(or (StructGet inner _) (TupleRef inner _)
+                         (ArrayRef inner _))
+                      (set! root (tc-context-semantic-id (& ctx) inner))]
+                    [_ (break)]))
+                (when
+                  (>= root 0)
+                  (match (tc-ptr-addr-of-place
+                    ctx
+                    env
+                    (& (tc-context-expr-get ctx root)))
+                    [(Ok rty) (tc-fact! ctx root (& rty))]
+                    [_ unit])))]
+            [_ unit]))
         (let
           [indices : (__tl_dyn-array i64) (tc-selected-no-i64s)]
           (if (not (tc-selected-addressable-place? ctx (& place)))
@@ -17432,6 +17437,16 @@
                   (not raw?)
                   (not (tc-selected-place-expression? ctx array))
                   (= (tc-selected-receiver-mode ctx array-id) 2))]
+              (when
+                (and slice? (> tc-checked-expr-type-fact-recording-jobs 0))
+                (match (tc-context-expr-get
+                  ctx
+                  (tc-context-semantic-id (& ctx) array-id))
+                  [(or (ast.AstExpr.BoxTake p) (ast.AstExpr.BoxGet p))
+                    (match (tc-expr-id ctx env p)
+                      [(ResultTcType.Ok t) (tc-fact! ctx p (& t))]
+                      [_ unit])]
+                  [_ unit]))
               (cond
                 [raw?
                   (tc-infer-selected-raw-store
@@ -19443,9 +19458,7 @@
               ctx
               env
               array
-              (match (& sink)
-                [(TcSelectedSink.Query) false]
-                [_ (> tc-checked-expr-type-fact-recording-jobs 0)]))
+              (not (tc-selected-query? (& sink))))
             101
             (One array 0))]
         [(ProgramArgc) (TcIntrinsic (Ok (I64)) 122 (None))]
@@ -26254,10 +26267,13 @@
             (tc-macro-unsafe-leave! ctx unsafe-save)
             result)])]
     [(ast.AstExpr.BoxTake pointer-id)
-      (tc-selected-raw-operand-push
-        children
-        represented?
-        (tc-infer-selected-pointer-operand ctx env pointer-id source sink))]
+      (let
+        [r (tc-infer-selected-pointer-operand ctx env pointer-id source sink)]
+        (match (& r)
+          [(TcSelectedResult.Ok t _ s)
+            (unless (tc-selected-query? s) (tc-fact! ctx pointer-id t))]
+          [_ unit])
+        (tc-selected-raw-operand-push children represented? r))]
     [(or (ast.AstExpr.StructGet receiver-id _)
          (ast.AstExpr.TupleRef receiver-id _))
       (tc-infer-selected-raw-place-operands
@@ -26424,6 +26440,7 @@
         [(TcSelectedArgsResult.Err message done)
           (TcSelectedResult.Err message done)]
         [(TcSelectedArgsResult.Ok children all? done)
+          (tc-fact! ctx value-id (& value-ty))
           (if all?
             (tc-selected-publish
               (ResultTcType.Ok ast.AstType.Unit)
@@ -26759,30 +26776,24 @@
                 index
                 (& source)
                 sink)]
-            [(ast.AstExpr.BoxTake receiver)
-              (tc-selected-place-box
-                ctx
-                (TcMaybeTypeEnv.Some env)
-                (& source)
-                (tc-infer-selected-receiver-place
+            [(or (ast.AstExpr.BoxTake receiver) (ast.AstExpr.BoxGet receiver))
+              (let
+                [r
+                  (tc-infer-selected-receiver-place
+                    ctx
+                    env
+                    receiver
+                    (& source)
+                    sink)]
+                (match (& r)
+                  [(TcSelectedPlaceResult.Ok t _ s)
+                    (unless (tc-selected-query? s) (tc-fact! ctx receiver t))]
+                  [_ unit])
+                (tc-selected-place-box
                   ctx
-                  env
-                  receiver
+                  (TcMaybeTypeEnv.Some env)
                   (& source)
-                  sink))]
-            ;; `(box-get b)` names the same contents place as `box-take`; only the
-            ;; access (a read, a borrow) differs, and the consumer decides it.
-            [(ast.AstExpr.BoxGet receiver)
-              (tc-selected-place-box
-                ctx
-                (TcMaybeTypeEnv.Some env)
-                (& source)
-                (tc-infer-selected-receiver-place
-                  ctx
-                  env
-                  receiver
-                  (& source)
-                  sink))]
+                  r))]
             [_ (tc-selected-place-unrepresented (tc-expr-id ctx env id) sink)])]
         (set! tc-expr-typecheck-depth saved-depth)
         result))))
@@ -52295,7 +52306,12 @@
   [symbols : (& symbols csym.CompilerSymbols)]
   [lookup-id : i64]
   [kind : i64]) : unit
-  (tc-type-handle-cache-bits-set! nominal-state symbols lookup-id 252 kind))
+  (tc-type-handle-cache-bits-set!
+    nominal-state
+    symbols
+    lookup-id
+    (bit-not 3)
+    kind))
 
 (define (tc-type-handle-cache-lookup-id
   [nominal-state : TcNominalCacheState]
@@ -58413,7 +58429,7 @@
               nominal-state
               (tc-context-symbols-ref (& ctx))
               name-id
-              243
+              (bit-not 12)
               (if answer
                 4
                 8)))
@@ -95080,15 +95096,20 @@
           (Err "typecheck: string-from-bytes pointer must point at u8"))]
       [_ (Err "typecheck: string-from-bytes requires a raw u8 pointer")])))
 
+(define (tc-fact! [ctx : TcContext] [id : i64] [ty : (& ast.AstType)]) : unit
+  (tc-checked-expr-type-fact-store-intrinsic! ctx id ty))
+
 (define (tc-checked-expr-type-fact-store-intrinsic!
   [ctx : TcContext]
   [id : i64]
   [ty : (& ast.AstType)]) : unit
+  (when (<= tc-checked-expr-type-fact-recording-jobs 0) (return unit))
   (let
+    [sem : i64 (tc-context-semantic-id (& ctx) id)]
     [inl : i64 (tc-checked-expr-type-fact-inline-code ty)]
     (tc-checked-expr-type-fact-store!
       ctx
-      id
+      sem
       false
       ty
       inl
@@ -95110,12 +95131,7 @@
     [array-ty : ast.AstType (try (tc-expr ctx env array-expr))]
     (match (tc-type-strip-region (tc-resolve-type-ref ctx (& array-ty)))
       [(or (Array elem-ty _) (DynArray elem-ty))
-        (when
-          record-operand?
-          (tc-checked-expr-type-fact-store-intrinsic!
-            ctx
-            (tc-context-semantic-id (& ctx) array)
-            (& array-ty)))
+        (when record-operand? (tc-fact! ctx array (& array-ty)))
         (Ok (ast.ast-ty-mut-ptr (& (ast.ty-node-get elem-ty))))]
       [_ (Err "typecheck: __tl_array-data requires an array")])))
 
@@ -95468,7 +95484,8 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [box-id : i64]
-  [value-id : i64]) : ResultTcType
+  [value-id : i64]
+  [record? : bool]) : ResultTcType
   (let
     [box-ty (try (tc-expr ctx env (& (tc-context-expr-get ctx box-id))))]
     ;; The written place `(deref box)`: a box's contents in the box's own
@@ -95527,6 +95544,10 @@
             target
             (& value-ty)
             (& target-context)))]
+      (when
+        record?
+        (tc-fact! ctx box-id (& box-ty))
+        (tc-fact! ctx value-id (& value-ty)))
       (Ok (Unit)))))
 
 ;; Why a storage shape has no zero value, as the ZII classifier below reports
@@ -96345,7 +96366,7 @@
         nominal-state
         (tc-context-symbols-ref (& ctx))
         name-id
-        63
+        (bit-not 192)
         (if answer
           64
           128))))
@@ -102510,7 +102531,7 @@
       nominal-state
       (tc-context-symbols-ref (& ctx))
       name-id
-      207
+      (bit-not 48)
       fact)))
 
 (define (tc-sealed-handle-fields?
