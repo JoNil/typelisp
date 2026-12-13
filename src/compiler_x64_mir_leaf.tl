@@ -2297,6 +2297,84 @@
           (not (reg-skip? (array-ref regs v))))
         (set! (array-ref regs v) reg-remat)))))
 
+;; Word of two-word call result `d` that `ins` reads alone (a `Word`, whose
+;; home must not be `keep`), 2 when it takes both, or -1.
+(define (pair-use
+  [ins : (& ir.CompilerIrInstr)]
+  [d : i64]
+  [regs : (& (__tl_dyn-array i64))]
+  [keep : i64]) : i64
+  (match ins
+    [(or (Mov _ (Var v) _) (Return (Some (Var v)))) (pick (= v d) 2 -1)]
+    [(Word w (Var v) k _)
+      (pick (and (= v d) (!= (array-ref regs w) keep)) k -1)]
+    [_ -1]))
+
+;; A two-word call result that the next instructions take whole, or word by
+;; word, stays in %rax, %rdx: no var lives in them across the call, and those
+;; instructions only move the words out. A second def of the result would
+;; write the two registers where another var may hold them.
+(define (call-pair-homes!
+  [params : (& ir.CompilerIrParamSeq)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [scan : (& ScanInfo)]
+  [regs : (&mut (__tl_dyn-array i64))]
+  [regs1 : (&mut (__tl_dyn-array i64))]) : unit
+  (let
+    [vars : i64 (array-length (deref regs))]
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    (for [v (it.range 0 vars)]
+      (set! (array-ref defs v) 0))
+    (for [p (it.range 0 params.len)]
+      (match (& (array-ref params.slots p))
+        [(Param _ _ pid) (+= (array-ref defs pid) 1)]))
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block _ ins)
+          (for [i (it.range 0 ins.len)]
+            (let
+              [d : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots i)))]
+              (when (var-ok? d vars) (+= (array-ref defs d) 1))))]))
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block _ ins)
+          (for [i (it.range 0 (- ins.len 1))]
+            (match (& (array-ref ins.slots i))
+              [(Call d _ _ _)
+                (when
+                  (and
+                    (grp? (array-ref scan.var-tys d))
+                    (= (array-ref defs d) 1)
+                    (not (reg-skip? (array-ref regs d)))
+                    (not (array-ref scan.force-stack d)))
+                  (let
+                    [n : i64 (array-ref scan.use-counts d)]
+                    [k : i64
+                      (pair-use (& (array-ref ins.slots (+ i 1))) d regs no-reg)]
+                    (when
+                      (or
+                        (and (= n 1) (>= k 0))
+                        (and
+                          (= n 2)
+                          (=
+                            (pair-use
+                              (& (array-ref ins.slots (+ i 1)))
+                              d
+                              regs
+                              abi.compiler-reg-id-rdx)
+                            0)
+                          (< (+ i 2) ins.len)
+                          (=
+                            (pair-use
+                              (& (array-ref ins.slots (+ i 2)))
+                              d
+                              regs
+                              no-reg)
+                            1)))
+                      (set! (array-ref regs d) r-rax)
+                      (set! (array-ref regs1 d) abi.compiler-reg-id-rdx))))]
+              [_ unit]))]))))
+
 ;; Home kind of group var `id`: 0 register pair, 1 slot, -1 dead.
 (define (gdk [ctx : (& LeafCtx)] [id : i64]) : i64
   (let
@@ -7373,6 +7451,10 @@
           (let
             [in-reg-cnt : i64
               (abi.compiler-abi-gp-arg-register-count tp.abi (Internal))]
+            [_pairs : unit
+              (when
+                framed?
+                (call-pair-homes! params seq (& scan) (&mut regs) (&mut regs1)))]
             [in-stack-args : i64
               (pick (> scan.in-words in-reg-cnt) (- scan.in-words in-reg-cnt) 0)]
             [local-bytes : i64
