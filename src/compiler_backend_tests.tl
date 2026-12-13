@@ -22773,6 +22773,26 @@ entry:
     (cdiag.compiler-diagnostic-at-start "" "")
     (compiler-backend-simd-staging-state 32)))
 
+(define (compiler-backend-sse2-tail-mask-emits [lanes : i64]) : be_state.ResultCompilerBackend
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-set-current-mode!
+      (be_state.compiler-backend-state-function-state state)
+      (Sse2))
+    (be_simd.compiler-backend-emit-avx2-tail-mask
+      (ast.ast-node-pool-reader-type-segment-bases)
+      "_tl_tail"
+      (ir.compiler-ir-label "entry")
+      (compiler-backend-avx2-tail-mask-assignments)
+      0
+      (Var 1)
+      (Var 2)
+      lanes
+      (cdiag.compiler-diagnostic-at-start "" "")
+      state)))
+
 (define (compiler-backend-avx2-tail-mask-ok?) : bool
   (and
     (match (compiler-backend-avx2-tail-mask-emits 4)
@@ -22797,16 +22817,34 @@ entry:
           (be_state.backend-and4
             (asm-has?
               asm
-              "    vmovdqu %ymm0, -224(%rbp)\n"
-              "    movl $-1, -220(%rbp)\n"
-              "    vmovdqu -224(%rbp), %ymm6\n")
-            (asm-has? asm "_tail_skip_0")
-            (asm-lacks? asm "%rsp")
+              "    cmovle "
+              "    cmova "
+              (str_cat.str-cat
+                "    leaq "
+                (be_facts.compiler-backend-tail-mask-table-label)
+                "(%rip), ")
+              ",4), %ymm6\n")
+            (asm-lacks? asm "_tail_skip_")
+            (asm-lacks? asm "%rsp" "-224(%rbp)")
             (not
               (let
                 [needle (be_facts.compiler-backend-avx2-i64-lane-id-label)]
                 (asm-has? asm needle))))
           (asm-lacks? asm "    vpcmpgtq "))]
+      [(Err _) false])
+    (match (compiler-backend-avx2-tail-mask-emits 16)
+      [(Ok asm)
+        (and (asm-has? asm ",2), %ymm6\n") (asm-lacks? asm "_tail_skip_"))]
+      [(Err _) false])
+    (match (compiler-backend-avx2-tail-mask-emits 32)
+      [(Ok asm)
+        (and (asm-has? asm ",1), %ymm6\n") (asm-lacks? asm "_tail_skip_"))]
+      [(Err _) false])
+    (match (compiler-backend-sse2-tail-mask-emits 4)
+      [(Ok asm)
+        (and
+          (asm-has? asm "    movdqu 32(" ",4), %xmm6\n")
+          (asm-lacks? asm "vmovdqu" "_tail_skip_"))]
       [(Err _) false])
     (let
       [qword : be_state.CompilerBackendProgramCollections
@@ -22822,7 +22860,11 @@ entry:
           qword)
         (not
           (be_data.compiler-backend-program-collections-uses-avx2-i64-lane-id?
-            dword))))))
+            dword))
+        (be_data.compiler-backend-program-collections-uses-tail-mask-table?
+          qword)
+        (be_data.compiler-backend-program-collections-uses-tail-mask-table?
+          dword)))))
 
 (define (compiler-backend-avx512-mask-not-assignments) : regalloc.CompilerRegAssignmentTable
   (reg-homes "%0=%k1 %1=%k2"))
@@ -23766,7 +23808,7 @@ entry:
         (be_scalar.compiler-backend-simd-scratch-request
           (compiler-backend-simd-scratch-tail-mask 8)
           true)
-        32))
+        0))
     (=
       (be_scalar.compiler-backend-simd-scratch-request
         (compiler-backend-simd-scratch-tail-mask 4)

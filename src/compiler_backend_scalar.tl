@@ -1986,18 +1986,6 @@
                 2
                 1))
             0))]
-      [(TailMask _ _ _ lanes)
-        (cond
-          [(and
-              sse2-function
-              (be_operand.compiler-backend-sse2-mask-shape-ok? lanes))
-            16]
-          [(and
-              avx2-function
-              (be_operand.compiler-backend-avx2-mask-shape-ok? lanes)
-              (not (= lanes 4)))
-            be_operand.compiler-backend-simd-scratch-lane-staging-bytes]
-          [else 0])]
       [_ 0])))
 
 (define (compiler-backend-simd-scratch-request

@@ -28584,6 +28584,7 @@ tl_shared_object_init:
     [floats : be_state.BackendFloatSeq collections.floats.items]
     [uses-avx2-i64-lane-id : bool collections.uses-avx2-i64-lane-id]
     [uses-avx512-i64-lane-id : bool collections.uses-avx512-i64-lane-id]
+    [uses-tail-mask-table : bool collections.uses-tail-mask-table]
     [uses-f64-neg : bool collections.uses-f64-neg]
     [uses-f32-neg : bool collections.uses-f32-neg]
     [span-index : be_state.CompilerBackendSourceSpanIndex
@@ -28669,6 +28670,7 @@ tl_shared_object_init:
             floats
             uses-avx2-i64-lane-id
             uses-avx512-i64-lane-id
+            uses-tail-mask-table
             uses-f64-neg
             uses-f32-neg
             globals-buf

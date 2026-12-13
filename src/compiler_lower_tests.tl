@@ -5342,6 +5342,22 @@
     [(Select _) 1]
     [_ 0]))
 
+(define (lower-test-instr-vector-select-count [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(Select payload)
+      (if (> payload.lanes 0)
+        1
+        0)]
+    [_ 0]))
+
+(define (lower-test-instr-scalar-select-count [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(Select payload)
+      (if (= payload.lanes 0)
+        1
+        0)]
+    [_ 0]))
+
 (define (lower-test-instr-tail-mask-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(TailMask _ _ _ _) 1]
@@ -5655,6 +5671,7 @@
   (PredicatedLoad)
   (PredicatedStore)
   (Return)
+  (ScalarSelect)
   (Select)
   (StorePtr)
   (TailMask)
@@ -5663,6 +5680,7 @@
   (VectorBinop)
   (VectorLoad)
   (VectorReduce)
+  (VectorSelect)
   (VectorStore)
   (Word)
   (Xgetbv))
@@ -5697,6 +5715,7 @@
     [(PredicatedLoad) (lower-test-instr-predicated-load-count instr)]
     [(PredicatedStore) (lower-test-instr-predicated-store-count instr)]
     [(Return) (lower-test-instr-return-count instr)]
+    [(ScalarSelect) (lower-test-instr-scalar-select-count instr)]
     [(Select) (lower-test-instr-select-count instr)]
     [(StorePtr) (lower-test-instr-store-ptr-count instr)]
     [(TailMask) (lower-test-instr-tail-mask-count instr)]
@@ -5705,6 +5724,7 @@
     [(VectorBinop) (lower-test-instr-vector-binop-count instr)]
     [(VectorLoad) (lower-test-instr-vector-load-count instr)]
     [(VectorReduce) (lower-test-instr-vector-reduce-count instr)]
+    [(VectorSelect) (lower-test-instr-vector-select-count instr)]
     [(VectorStore) (lower-test-instr-vector-store-count instr)]
     [(Word)
       (match instr
@@ -11572,7 +11592,7 @@
           (lower-test-count functions "fill" (PredicatedLoad))]
         [pred-store-count : i64
           (lower-test-count functions "fill" (PredicatedStore))]
-        [select-count : i64 (lower-test-count functions "fill" (Select))]
+        [select-count : i64 (lower-test-count functions "fill" (VectorSelect))]
         [tail-mask-count : i64 (lower-test-count functions "fill" (TailMask))]
         [shape-count : i64
           (lower-test-function-vector-shape-count functions "fill" 8 (I64))]
@@ -11604,7 +11624,7 @@
           (lower-test-count functions "fill" (PredicatedLoad))]
         [pred-store-count : i64
           (lower-test-count functions "fill" (PredicatedStore))]
-        [select-count : i64 (lower-test-count functions "fill" (Select))]
+        [select-count : i64 (lower-test-count functions "fill" (VectorSelect))]
         [tail-mask-count : i64 (lower-test-count functions "fill" (TailMask))]
         [shape-count : i64
           (lower-test-function-vector-shape-count functions "fill" lanes (I64))]
@@ -11639,7 +11659,7 @@
           (lower-test-count functions "fill" (PredicatedLoad))]
         [pred-store-count : i64
           (lower-test-count functions "fill" (PredicatedStore))]
-        [select-count : i64 (lower-test-count functions "fill" (Select))]
+        [select-count : i64 (lower-test-count functions "fill" (VectorSelect))]
         [shape-count : i64
           (lower-test-function-vector-shape-count functions "fill" lanes (I64))]
         (and
@@ -11820,7 +11840,7 @@
           (lower-test-count functions "fill" (PredicatedLoad))]
         [pred-store-count : i64
           (lower-test-count functions "fill" (PredicatedStore))]
-        [select-count : i64 (lower-test-count functions "fill" (Select))]
+        [select-count : i64 (lower-test-count functions "fill" (VectorSelect))]
         [tail-mask-count : i64 (lower-test-count functions "fill" (TailMask))]
         (and
           (>
@@ -23457,3 +23477,49 @@
       (tuple-ref control 1)
       0
       "unrelated deferred stdlib extern stays deferred on non-colliding package export")))
+
+(test
+  compiler-lower-vector-loop-select-and-sse2-scalar-tail
+  (let
+    [src : String
+      "(define (fill [a : (& a (Slice f32))] [out : (&mut out (Slice f32))] [n : i64]) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i) (+ (array-ref a i) (ann 1.0 : f32)))))
+(define (main) : i64 0)"]
+    (match (lower-test-functions
+      (lower.lower-compiler-source-with-mode
+        (string.copy (& src))
+        (lower.CompilerLowerMode.Sse2)))
+      [(Some functions)
+        (test.assert-i64-eq
+          (lower-test-count functions "fill" (TailMask))
+          0
+          "SSE2 direct-map foreach skips software-emulated TailMask")
+        (test.assert-i64-eq
+          (lower-test-count functions "fill" (PredicatedLoad))
+          0
+          "SSE2 direct-map foreach skips PredicatedLoad")
+        (test.assert-i64-eq
+          (lower-test-count functions "fill" (PredicatedStore))
+          0
+          "SSE2 direct-map foreach skips PredicatedStore")
+        (test.assert-i64-eq
+          (lower-test-count functions "fill" (ScalarSelect))
+          3
+          "vector loop limit uses scalar Select instead of bit-hack")
+        (test.assert-true
+          (> (lower-test-count functions "fill" (StorePtr)) 0)
+          "SSE2 direct-map foreach retains scalar tail loop")]
+      [_ (io.panic "SSE2 direct-map lowering failed")])
+    (match (lower-test-functions
+      (lower.lower-compiler-source-with-mode src (lower.CompilerLowerMode.Avx2)))
+      [(Some functions)
+        (test.assert-i64-eq
+          (lower-test-count functions "fill" (TailMask))
+          1
+          "AVX2 direct-map foreach keeps predicated TailMask")
+        (test.assert-i64-eq
+          (lower-test-count functions "fill" (ScalarSelect))
+          3
+          "AVX2 vector loop limit uses scalar Select instead of bit-hack")]
+      [_ (io.panic "AVX2 direct-map lowering failed")])))

@@ -30301,6 +30301,21 @@
           (& cfg.loop.loop-defs)
           hoisted
           (& payload.c)))]
+    [(Select payload)
+      (and
+        (= payload.lanes 0)
+        (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
+        (opt-licm-global-value-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& payload.mask))
+        (opt-licm-global-values-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& payload.on-true)
+          (& payload.on-false)))]
     [(VectorBinOp payload)
       (and
         (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
@@ -30523,7 +30538,8 @@
 (define (opt-licm-header-check-prefix-safe? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Phi _ _ _) (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (Word _ _ _ _)
-         (Gep _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Splat _ _ _ _))
+         (Gep _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Splat _ _ _ _)
+         (Select _))
       true]
     [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
     [_ false]))
@@ -31576,6 +31592,22 @@
           index
           cell-writes
           (& (deref payload-box).rhs)))]
+    [(Select payload-box)
+      (and
+        (= (deref payload-box).lanes 0)
+        (or
+          (opt-licm-cell-operand-free?
+            index
+            cell-writes
+            (& (deref payload-box).mask))
+          (opt-licm-cell-operand-free?
+            index
+            cell-writes
+            (& (deref payload-box).on-true))
+          (opt-licm-cell-operand-free?
+            index
+            cell-writes
+            (& (deref payload-box).on-false))))]
     [_ false]))
 
 (define (opt-licm-cell-arith-body?
@@ -32785,6 +32817,14 @@
         (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs)))]
     [(VectorCompare payload)
       (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs))]
+    [(Select payload)
+      (and
+        (= payload.lanes 0)
+        (opt-licm-seed-value? loop-defs (& payload.mask))
+        (opt-licm-seed-values?
+          loop-defs
+          (& payload.on-true)
+          (& payload.on-false)))]
     [(AddrOf _ _ words) (= words 0)]
     [(Gep _ base offset _)
       (opt-licm-seed-values? loop-defs (& base) (& offset))]
