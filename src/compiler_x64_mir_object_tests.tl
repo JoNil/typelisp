@@ -1299,6 +1299,84 @@ entry_fn:
         3
         "COFF leaf unwind coverage stays unchanged"))))
 
+;; A Win64 function with unwind data may call a helper, one without may not.
+;; The helper is a leaf and gets no unwind data itself.
+(test
+  mir-shrink-outlines-coff-callers-with-unwind-data
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [names (array "fa" "fb" "fc")]
+    (for [i (iterator.range 0 3)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        ;; subq $40, %rsp
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          40)
+        (mir_obj.mir-fn-builder-set-seh! (&mut b) 0 40 1)
+        (for [k (iterator.range 0 4)]
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-load
+            8
+            0
+            k
+            4
+            mir_obj.mir-no-reg
+            0
+            0
+            (+ 32 (* k 8))))
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-ud2
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (array-ref names i))
+          false
+          true
+          1
+          (& b))))
+    (mir_shrink.outline-runs! sink.address)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq ou.fn-units.len 4 "three callers share one helper")
+      (for [f (iterator.range 0 3)]
+        (let
+          [fu (& (array-ref ou.fn-units.slots f))]
+          (test.assert-i64-eq
+            (cast (array-ref ou.fn-instrs.slots (+ fu.instr-start 1)).op : i64)
+            mir_obj.mir-op-call-helper
+            "the run after the prologue becomes a call")))
+      (let
+        [helper (& (array-ref ou.fn-units.slots 3))]
+        (test.assert-i64-eq
+          helper.seh-push-count
+          -1
+          "the helper has no unwind data")
+        (test.assert-i64-eq
+          (array-ref ou.fn-instrs.slots helper.instr-start).imm
+          40
+          "the helper reads past its return address"))
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+      unit)))
+
 (test
   mir-shrink-shares-only-long-warm-tails-at-o2
   (let

@@ -1,0 +1,4 @@
+# A register is reused for a frame slot only where every emitted path agrees (#11687).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+carry_safe_forwarded_jump|all|0,1,2|tests/integration/carry_safe_forwarded_jump.tl|0|4\n|-|stdlib/io.tl|-

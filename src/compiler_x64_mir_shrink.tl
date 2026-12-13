@@ -520,7 +520,6 @@
   (and
     (not fu.function-section)
     (< fu.debug-fn 0)
-    (< fu.seh-push-count 0)
     (not
       (any? [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
         (let
@@ -545,22 +544,20 @@
               (< (mir_obj.mir-instr-disp ins) 0)
               (> (mir_obj.mir-instr-disp ins) 2147483639))))))))
 
-;; Outline repeated straight-line runs of cold functions. Each helper is a MIR function
-;; (its run, then `ret`), each occurrence a `call` to it.
+;; Outline repeated straight-line runs of cold functions. Each helper is a MIR
+;; function (its run, then `ret`), each occurrence a `call` to it. To Win64 a
+;; helper is a leaf: it calls nothing and keeps %rsp, so it has no unwind data.
+;; Its callers need some: a function that calls is no leaf. Their prologues and
+;; epilogues move %rsp, which no run does.
 (define (outline-runs! [sink-address : i64]) : unit
   (when (= sink-address 0) (return unit))
   (let
     [ptr
       (mir_obj.mir-data-sink-ptr
         (mir_obj.mir-data-sink-from-address sink-address))]
-    (when
+    [coff? : bool
       (unsafe
-        (deref ptr).coff)
-      (return unit))
-    (outline-elf-runs! ptr)))
-
-(define (outline-elf-runs! [ptr : (MutPtr mir_obj.MirDataSinkData)]) : unit
-  (let
+        (deref ptr).coff)]
     [view : MirShrinkView (shrink-view ptr)]
     [units : mir_fn_units.Vec
       (unsafe
@@ -582,6 +579,7 @@
           (and
             (or (= fold.len 0) (< (array-ref fold.slots f) 0))
             fu.cold?
+            (or (not coff?) (>= fu.seh-push-count 0))
             (outline-unit? (& view.instrs) fu))
           (let
             [b : i64 0]
