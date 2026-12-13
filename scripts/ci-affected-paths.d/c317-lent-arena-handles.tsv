@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-c317-lent-arena-handles.cases	stage2-public-tool-cli-transcripts-4	@corpus	Lent arena handle rejection at --emit-tli and source vs --extra-tli consumer parity (#11558).

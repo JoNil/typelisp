@@ -7766,6 +7766,20 @@ passed by value inside the call, but returning it or storing it where it would
 outlive the call is rejected (E0205). A helper that returns a value allocated
 in a caller's arena takes `(arena.Arena r)` and returns `(in r T)`.
 
+The handle itself is lent for the call (#11558). A copy of it, or a value
+holding one, may be used, passed, held in a new value, and returned when the
+result type can hold an `arena.Arena` handle, since the caller ties that result
+to the owner (see **Owner moves**). Storing it in a global, through a mutable
+reference, in an existing binding or field, or in a capturing closure is
+rejected (E0205). A handle read through a reference keeps the reference's
+lifetime in the same way. A call that passes a lent handle inside a by-value
+argument, under a named brand, or behind a `&mut`, and a `with` cleanup that
+takes one, is rejected when the callee may store a handle, or a function value
+that can capture one, in a global or behind another mutable argument. An owner
+passed by value to an `(arena.Arena r)` parameter is moved, not lent, so that
+callee may keep it. Code that keeps a lent handle on purpose rebuilds it with
+`arena.from-raw-handle` in `unsafe`.
+
 **First-class arena target:** `(in-arena arena-expr body ...)` is the safe
 dynamic allocation-target form for first-class arena handles. `arena-expr` must
 typecheck as bare `arena.Arena` or branded `(arena.Arena r)` from

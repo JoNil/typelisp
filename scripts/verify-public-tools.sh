@@ -113,6 +113,7 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-array-lifetime-join.cases \
                 tests/cli/public-c292-untracked-arena-tli.cases \
                 tests/cli/public-c292-worker-rewind-tli.cases \
+                tests/cli/public-c317-lent-arena-handles.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-extra-tli-generated.cases \

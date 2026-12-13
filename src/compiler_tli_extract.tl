@@ -734,6 +734,8 @@
   (indirect (__tl_dyn-array i64))
   (global-arena (__tl_dyn-array i64))
   (param-arena (__tl_dyn-array i64))
+  (global-handle (__tl_dyn-array i64))
+  (param-handle (__tl_dyn-array i64))
   (impure (__tl_dyn-array i64))
   (arena-graph effects.Graph)
   ;; Per declaration: nonzero when the arena-store graph reaches the whole
@@ -934,6 +936,12 @@
             (effects.summary!
               (&mut arena-graph)
               (tc.tc-arena-store-argument-key count))
+            (effects.summary!
+              (&mut arena-graph)
+              (tc.tc-arena-handle-global-key count))
+            (effects.summary!
+              (&mut arena-graph)
+              (tc.tc-arena-handle-argument-key count))
             (effects.summary! (&mut graph) (+ count 1))
             arena-graph
             any
@@ -1497,6 +1505,12 @@
           (!= (array-ref facts.param-arena index) 0)
           tli.tli-fn-stores-ambient-arena-arg)
         (tli-extract-flag
+          (!= (array-ref facts.global-handle index) 0)
+          tli.tli-fn-keeps-handle-global)
+        (tli-extract-flag
+          (!= (array-ref facts.param-handle index) 0)
+          tli.tli-fn-keeps-handle-argument)
+        (tli-extract-flag
           (!= (array-ref facts.arena-any index) 0)
           tli.tli-fn-arena-calls-any)
         (tli-extract-flag
@@ -1588,6 +1602,12 @@
         (tli-extract-flag
           (tli-extract-node-fact? facts.param-arena node)
           tli.tli-fn-stores-ambient-arena-arg)
+        (tli-extract-flag
+          (tli-extract-node-fact? facts.global-handle node)
+          tli.tli-fn-keeps-handle-global)
+        (tli-extract-flag
+          (tli-extract-node-fact? facts.param-handle node)
+          tli.tli-fn-keeps-handle-argument)
         (tli-extract-flag
           (or (not known) (!= (array-ref facts.arena-any node) 0))
           tli.tli-fn-arena-calls-any)

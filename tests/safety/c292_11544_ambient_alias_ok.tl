@@ -16,7 +16,11 @@
       2)))
 
 (define (put [d : (&mut arena.Arena)] [s : arena.Arena]) : unit
-  (set! (deref d) s))
+  ;; unsafe: aliases the atomic arena on purpose; it outlives every use here.
+  (set!
+    (deref d)
+    (unsafe
+      (arena.from-raw-handle (arena.raw-handle s)))))
 
 (define (mk) : arena.Arena
   (arena.make))

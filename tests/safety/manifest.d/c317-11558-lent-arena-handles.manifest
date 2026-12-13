@@ -1,0 +1,17 @@
+# A bare Arena parameter is lent for the call: no copy of its handle may outlive it (#11558).
+arena_bare_handle_alias_store_reject|check-fail|tests/safety/arena_bare_handle_alias_store_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_cleanup_store_reject|check-fail|tests/safety/arena_bare_handle_cleanup_store_reject.tl|-|it may store an arena handle this argument lends it
+arena_bare_handle_closure_store_reject|check-fail|tests/safety/arena_bare_handle_closure_store_reject.tl|-|it may store an arena handle this argument lends it
+arena_bare_handle_copy_field_reject|check-fail|tests/safety/arena_bare_handle_copy_field_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_ctor_field_reject|check-fail|tests/safety/arena_bare_handle_ctor_field_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_global_store_reject|check-fail|tests/safety/arena_bare_handle_global_store_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_loop_carried_reject|check-fail|tests/safety/arena_bare_handle_loop_carried_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_mut_move_reject|check-fail|tests/safety/arena_bare_handle_mut_move_reject.tl|-|it may store an arena handle this argument lends it
+arena_bare_handle_mut_store_reject|check-fail|tests/safety/arena_bare_handle_mut_store_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_other_mut_param_reject|check-fail|tests/safety/arena_bare_handle_other_mut_param_reject.tl|-|it may store an arena handle this argument lends it
+arena_bare_handle_rebrand_reject|check-fail|tests/safety/arena_bare_handle_rebrand_reject.tl|-|it may store an arena handle this argument lends it
+arena_bare_handle_ref_deref_reject|check-fail|tests/safety/arena_bare_handle_ref_deref_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_ref_element_reject|check-fail|tests/safety/arena_bare_handle_ref_element_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_ref_pattern_reject|check-fail|tests/safety/arena_bare_handle_ref_pattern_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_replace_after_write_reject|check-fail|tests/safety/arena_bare_handle_replace_after_write_reject.tl|-|cannot store region-tagged value into
+arena_bare_handle_lend_ok|run-exit|tests/safety/arena_bare_handle_lend_ok.tl|42|-

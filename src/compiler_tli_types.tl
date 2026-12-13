@@ -273,8 +273,15 @@
 ;; call through a function value of its signature may reach it (#11283).
 (define tli-fn-spawn-callback : i64
   131072)
+
+;; The function may store an arena handle, or a function value that can capture
+;; one, into a global or through a writable argument (#11558).
+(define tli-fn-keeps-handle-global : i64
+  262144)
+(define tli-fn-keeps-handle-argument : i64
+  524288)
 (define tli-fn-effect-flags-mask : i64
-  262143)
+  1048575)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64

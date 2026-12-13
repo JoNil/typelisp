@@ -29232,10 +29232,11 @@ tl_shared_object_init:
   [home-arena : arena.Arena]) : unit
   ;; Rendering/appending the retained group can grow `home-arena`; its stable
   ;; root remains the owner used by every later flush.
+  ;; unsafe: the caller keeps `home-arena` live while the stream holds it.
   (unsafe
     (set!
       (deref (be_state.compiler-backend-stream-state-ptr stream)).assembly-home-arena
-      home-arena)))
+      (arena.from-raw-handle (arena.raw-handle home-arena)))))
 
 ;; Flush one raw function group through the record pipeline. `scratch` is active
 ;; on entry and rewound before return: the chunk index, the line records and
@@ -29392,8 +29393,9 @@ tl_shared_object_init:
   [peephole-mark : arena.ArenaMark]
   [home-arena : arena.Arena]) : unit
   (let
-    ;; unsafe: the stream state keeps these buffers while raw-arena and
-    ;; home-arena live; a bare arena parameter's allocation cannot leave the call.
+    ;; unsafe: the stream state keeps these buffers and handles while the
+    ;; arenas live; neither a bare arena parameter nor its allocation can leave
+    ;; the call.
     [batch : text_buf.TextBuf
       (unsafe
         (in-arena
@@ -29402,9 +29404,13 @@ tl_shared_object_init:
     [data : (MutPtr be_state.CompilerBackendStreamStateData)
       (be_state.compiler-backend-stream-state-ptr stream)]
     (unsafe
-      (set! (deref data).assembly-raw-arena raw-arena)
+      (set!
+        (deref data).assembly-raw-arena
+        (arena.from-raw-handle (arena.raw-handle raw-arena)))
       (set! (deref data).assembly-raw-mark raw-mark)
-      (set! (deref data).assembly-peephole-arena peephole-arena)
+      (set!
+        (deref data).assembly-peephole-arena
+        (arena.from-raw-handle (arena.raw-handle peephole-arena)))
       (set! (deref data).assembly-peephole-mark peephole-mark)
       (set!
         (deref data).assembly-out
@@ -29423,7 +29429,9 @@ tl_shared_object_init:
         (in-arena
           (arena.from-raw-handle (arena.raw-handle home-arena))
           (backend_string_i64_map.with-capacity 16)))
-      (set! (deref data).assembly-home-arena home-arena)
+      (set!
+        (deref data).assembly-home-arena
+        (arena.from-raw-handle (arena.raw-handle home-arena)))
       (set! (deref data).assembly-sweep-cursor 0)
       (set! (deref data).assembly-batch batch)
       (set! (deref data).assembly-batch-count 0)
