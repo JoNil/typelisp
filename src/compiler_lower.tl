@@ -34346,21 +34346,14 @@
       (lower-direct-call-id scope state source-id name args result-ty origin)
       (lower-string-concat-exprs scope state exprs))))
 
-(define (lower-c-abi-runtime-handle-extern? [name : (& str)]) : bool
-  (or
-    (lower-string-prefix-at? name "tl_" 0)
-    (lower-string-prefix-at? name ".L_tl_" 0)))
-
 (define (lower-c-abi-extern-call?
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [name-id : i64]
-  [name : (& str)]) : bool
+  [name-id : i64]) : bool
   (cond
     [(not (lower-mode-c-abi? (lower-state-mode state))) false]
     [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [(lower-c-abi-runtime-handle-extern? name) false]
     [else
       (let
         [handle : i64
@@ -34382,12 +34375,10 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [name-id : i64]
-  [name : (& str)]) : bool
+  [name-id : i64]) : bool
   (cond
     [(not (lower-mode-c-abi? (lower-state-mode state))) false]
     [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [(lower-c-abi-runtime-handle-extern? name) false]
     [else (lower-extern-value-decl-id? ctx name-id)]))
 
 (define (lower-c-abi-integer-field-type?
@@ -37737,8 +37728,7 @@
                     scope.env
                     (if (>= names.lookup-id 0)
                       names.lookup-id
-                      names.source-id)
-                    (& name))
+                      names.source-id))
                     (lower-direct-c-abi-call
                       scope
                       state
@@ -37757,8 +37747,7 @@
                       scope.env
                       (if (>= names.lookup-id 0)
                         names.lookup-id
-                        names.source-id)
-                      (& name))
+                        names.source-id))
                       (lower-extern-value-c-abi-call
                         scope
                         state
@@ -70298,8 +70287,8 @@
         (lower-symbol-function-define-id? scope.ctx name-id)
         (lower-symbol-typelisp-extern-function-id? scope.ctx name-id)))
     (lower-bytes-view-from-parts-name? (& name))
-    (lower-c-abi-extern-call? scope.ctx state scope.env name-id (& name))
-    (lower-c-abi-extern-value-call? scope.ctx state scope.env name-id (& name)))
+    (lower-c-abi-extern-call? scope.ctx state scope.env name-id)
+    (lower-c-abi-extern-value-call? scope.ctx state scope.env name-id))
     (LowerSlotStore.No state)
     (match (lower-scope-lookup-type-id scope state name-id)
       [(tc_core.ResultTcType.Ok fn-ty)
