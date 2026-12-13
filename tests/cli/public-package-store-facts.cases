@@ -1,0 +1,79 @@
+# #11678: a call into a package dependency that stores an allocation of the active
+# arena is checked as the same call inside one package is.
+do none
+target -
+opt -
+
+case package-dependency-store-facts
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(import stdlib.string)
+
+(defstruct Slot (text String))
+
+(define kept : Slot (Slot ""))
+
+(define (keep) : unit (set! kept.text (string.append "safe" "-text")))
+
+(define (put [out : (&mut Slot)]) : unit
+  (set! out.text (string.append "safe" "-text")))
+
+(define (measure) : i64
+  (let [t (string.append "safe" "-text")] (string.string-length (& t))))
+
+(define (count! [out : (&mut i64)]) : unit (set! (deref out) (measure)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import stdlib.arena)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let [a (arena.make)] (in-arena a (dep.keep)) (arena.destroy-safe! a) 0))
+end-file
+file variants/argument.tl
+(import stdlib.arena)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    [out (dep.Slot "")]
+    (in-arena a (dep.put (&mut out)))
+    (arena.destroy-safe! a)
+    0))
+end-file
+file variants/ok.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as dep)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    [n : i64 0]
+    (dep.keep)
+    (in-arena a (dep.count! (&mut n)))
+    (set! n (+ n (in-arena a (dep.measure))))
+    (arena.destroy-safe! a)
+    (+ n (string.string-length (& dep.kept.text)))))
+end-file
+step global
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit nonzero
+stderr contains cannot call `keep` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via keep)
+step argument
+sh cp "{{dir}}/variants/argument.tl" "{{dir}}/app/src/main.tl"
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit nonzero
+stderr contains cannot call `put` here: it allocates in the active arena and may store an allocation through this argument, which would outlive the arena (via put)
+step ok
+sh cp "{{dir}}/variants/ok.tl" "{{dir}}/app/src/main.tl"
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+stderr empty

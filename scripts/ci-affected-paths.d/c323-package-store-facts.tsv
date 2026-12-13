@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-package-store-facts.cases	stage2-public-tool-cli-transcripts-2	@corpus	Callee-store checking of a call into a package dependency.

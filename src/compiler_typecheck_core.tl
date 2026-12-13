@@ -108162,6 +108162,27 @@
                             (&mut collector.graph)
                             index
                             global))))))))
+            (when
+              collector.arena
+              (when
+                (!= (bit-and row.effect-flags 16) 0)
+                (global_effects.add-write!
+                  (&mut collector.graph)
+                  index
+                  (tc-arena-store-global-key collector.graph.indirect)))
+              (when
+                (!= (bit-and row.effect-flags 256) 0)
+                (global_effects.add-write!
+                  (&mut collector.graph)
+                  index
+                  (tc-arena-store-argument-key collector.graph.indirect)))
+              (for [p (iterator.range 0 63)]
+                (when
+                  (tli_hydrate.tli-hydrated-fn-summary-arena-arg-store? row p)
+                  (global_effects.add-write!
+                    (&mut collector.graph)
+                    index
+                    (tc-arena-store-parameter-key collector.graph.indirect p)))))
             ;; The package path already connected the whole callable union.
             (when package? (return true))
             ;; The arena graph reaches the union only through what the
@@ -108277,28 +108298,7 @@
                       [_ wild])]
                   (set! collector.contributes true)
                   (tc-global-effect-record! collector bucket 0 index)
-                  (tc-global-effect-insert-call! collector bucket index))))
-            (when
-              collector.arena
-              (when
-                (!= (bit-and row.effect-flags 16) 0)
-                (global_effects.add-write!
-                  (&mut collector.graph)
-                  index
-                  (tc-arena-store-global-key collector.graph.indirect)))
-              (when
-                (!= (bit-and row.effect-flags 256) 0)
-                (global_effects.add-write!
-                  (&mut collector.graph)
-                  index
-                  (tc-arena-store-argument-key collector.graph.indirect)))
-              (for [p (iterator.range 0 63)]
-                (when
-                  (tli_hydrate.tli-hydrated-fn-summary-arena-arg-store? row p)
-                  (global_effects.add-write!
-                    (&mut collector.graph)
-                    index
-                    (tc-arena-store-parameter-key collector.graph.indirect p))))))
+                  (tc-global-effect-insert-call! collector bucket index)))))
           true)))))
 
 (define (tc-global-effect-scan-declaration!
@@ -108453,13 +108453,13 @@
                         (Package _ _ _ _))
                         ;; Package bodies may invoke a consumer callback retained
                         ;; by an earlier call. Keep the whole callable union in
-                        ;; addition to the summary's writes to exported globals.
+                        ;; addition to the summary's writes and stores.
                         (tc-global-effect-add-call!
                           collector
                           index
                           collector.graph.indirect)
                         (unless
-                          (or collector.arena (!= collector.spawn-state 0))
+                          (!= collector.spawn-state 0)
                           (let
                             [_ : bool
                               (tc-tli-hydrated-seed-global-effects!
