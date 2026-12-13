@@ -29931,15 +29931,6 @@ tl_shared_object_init:
     (cond
       [cold-outline?
         (let
-          [cold-hashes : backend_label_i64_map.Map
-            (if (and (not coff?) tail-merge?)
-              (runtime_prune.collect-cold-fn-hashes
-                (& kept)
-                compiler-backend-cold-outline-count
-                (& compiler-backend-cold-outline-starts)
-                (& compiler-backend-cold-outline-ends)
-                (& compiler-backend-cold-outline-modes))
-              (backend_label_i64_map.with-capacity 0))]
           [outlined : String
             (be_peephole.compiler-backend-machine-outline-ranges
               kept
@@ -29950,23 +29941,16 @@ tl_shared_object_init:
               (& compiler-backend-cold-outline-modes)
               (& (array-ref compiler-backend-cold-outline-labels 0)))]
           (compiler-backend-cold-outline-reset!)
-          (let
-            [merged : String
-              (if tail-merge?
-                (be_peephole.compiler-backend-machine-outline
-                  outlined
-                  coff?
-                  false)
-                outlined)]
-            [folded : String
-              (compiler-backend-fold-closed-image
-                backend-state
-                target
-                export-hashes
-                merged)]
-            (if (and (not coff?) tail-merge?)
-              (runtime_prune.intern-epilogues-cold folded (& cold-hashes))
-              folded)))]
+          (compiler-backend-fold-closed-image
+            backend-state
+            target
+            export-hashes
+            (if tail-merge?
+              (be_peephole.compiler-backend-machine-outline
+                outlined
+                coff?
+                false)
+              outlined)))]
       [(or (not opt-size?) debug-info?)
         (compiler-backend-cold-outline-reset!)
         (compiler-backend-fold-closed-image
