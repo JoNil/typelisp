@@ -64520,9 +64520,7 @@ done:
   (first-root i64)
   (last-root i64)
   (poison-root i64)
-  (needs-roots bool)
-  (writes-memory bool)
-  (candidate i64))
+  (verdict i64))
 
 (define (opt-call-block-scan-same?
   [a : OptCallBlockScanSnapshot]
@@ -64533,9 +64531,7 @@ done:
     (= a.first-root b.first-root)
     (= a.last-root b.last-root)
     (= a.poison-root b.poison-root)
-    (= a.needs-roots b.needs-roots)
-    (= a.writes-memory b.writes-memory)
-    (= a.candidate b.candidate)))
+    (= a.verdict b.verdict)))
 
 (define (opt-call-block-scan-params) : ir.CompilerIrParamSeq
   (ir.compiler-ir-param-seq-prepend
@@ -64639,6 +64635,7 @@ done:
     [roots : opt.OptLicmRootEnv
       (opt.opt-licm-root-env-with-capacity 1 (opt_i64_i64_map.with-capacity 1))]
     [summaries : opt_i64_i64_map.Map (opt-call-memory-test-map known 1)]
+    [descriptor-globals : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (opt.opt-licm-root-env-seed-params!
       type-segment-bases
@@ -64649,22 +64646,31 @@ done:
     (let
       [first : i64 (opt-call-block-scan-root-code (& roots) 10)]
       (opt.opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
-      (OptCallBlockScanSnapshot
-        (opt-call-block-scan-root-code (& roots) 0)
-        first
-        (opt-call-block-scan-root-code (& roots) 10)
-        (opt-call-block-scan-root-code (& roots) (+ 9 count))
-        (opt-call-block-scan-root-code (& roots) 999)
-        (opt.opt-call-memory-blocks-need-roots? summaries blocks)
-        (opt.opt-call-memory-blocks-write-memory? blocks)
-        (opt.opt-call-memory-candidate-blocks
-          type-segment-bases
-          8
-          summaries
-          (& params)
-          roots
-          (opt_i64_i64_map.with-capacity 1)
-          (& blocks))))))
+      (let
+        [param-root : i64 (opt-call-block-scan-root-code (& roots) 0)]
+        [first-root : i64 (opt-call-block-scan-root-code (& roots) 10)]
+        [last-root : i64 (opt-call-block-scan-root-code (& roots) (+ 9 count))]
+        [poison-root : i64 (opt-call-block-scan-root-code (& roots) 999)]
+        [func : ir.CompilerIrFunction
+          (Function
+            (opt-test-symbol "dense_call_memory_fn")
+            params
+            (Unit)
+            16
+            blocks
+            Ordinary
+            false)]
+        (OptCallBlockScanSnapshot
+          param-root
+          first
+          first-root
+          last-root
+          poison-root
+          (opt.opt-call-memory-acyclic-verdict
+            type-segment-bases
+            (& descriptor-globals)
+            (& summaries)
+            (& func)))))))
 
 (define (opt-call-block-scan-case?
   [count : i64]
@@ -64684,15 +64690,11 @@ done:
     [writes? : bool (and (> count 0) (or (= mode 1) (= mode 4) (= mode 6)))]
     [needs? : bool (or writes? (and (> count 0) (= mode 2)))]
     [summary : i64
-      (if (and (> count 0) (= mode 3))
-        (bit-or 8 (opt.opt-call-memory-unknown-bit))
-        (bit-or
-          8
-          (if (and (> count 0) (= mode 5))
-            (opt.opt-call-memory-global-bit)
-            (if needs?
-              1
-              0))))]
+      (cond
+        [(and (> count 0) (= mode 3)) (opt.opt-call-memory-unknown-bit)]
+        [(and (> count 0) (= mode 5)) (opt.opt-call-memory-global-bit)]
+        [needs? 1]
+        [else 0])]
     (and
       (= expected.param-root 1)
       (= expected.first-pass -1)
@@ -64707,13 +64709,11 @@ done:
           1
           -1))
       (= expected.poison-root -1)
-      (= expected.needs-roots needs?)
-      (= expected.writes-memory writes?)
-      (= expected.candidate summary)
+      (= expected.verdict summary)
       (opt-call-block-scan-same? expected again))))
 
-;; Later writes cannot replace a true predicate, and they still add their bits
-;; after a call to a name with no row (an extern: `unknown`).
+;; Later writes still accumulate after a pointer write switches to the
+;; with-roots path, and after an extern call sets `unknown` in the fast scan.
 (define (opt-call-block-scan-tail-block) : ir.CompilerIrBlock
   (Block
     999
@@ -64735,18 +64735,27 @@ done:
       (opt-call-block-scan-tail-block))
     (Array (ir.CompilerIrBlockSeq builder.slots builder.len))))
 
-(define (opt-call-block-scan-early-candidate [blocks : ir.CompilerIrBlockList]) : i64
+(define (opt-call-block-scan-early-verdict
+  [params : ir.CompilerIrParamSeq]
+  [blocks : ir.CompilerIrBlockList]) : i64
   (let
     [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [descriptor-globals (opt_i64_i64_map.with-capacity 1)]
     [summaries (opt_i64_i64_map.with-capacity 1)]
-    (opt.opt-call-memory-candidate-blocks
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "dense_call_memory_early")
+        params
+        (Unit)
+        16
+        blocks
+        Ordinary
+        false)]
+    (opt.opt-call-memory-acyclic-verdict
       type-segment-bases
-      0
-      summaries
-      (& (ir.compiler-ir-param-seq-empty))
-      (opt.opt-licm-root-env-with-capacity 1 (opt_i64_i64_map.with-capacity 1))
-      (opt_i64_i64_map.with-capacity 1)
-      (& blocks))))
+      (& descriptor-globals)
+      (& summaries)
+      (& func))))
 
 (define (opt-call-block-scan-early-exits? [unresolved : i64]) : bool
   (let
@@ -64755,12 +64764,13 @@ done:
     [call : ir.CompilerIrBlockList
       (opt-call-block-scan-early-blocks (TailCall unresolved (Nil) (Unit)))]
     (and
-      (let
-        [summaries (opt_i64_i64_map.with-capacity 1)]
-        (opt.opt-call-memory-blocks-need-roots? summaries writes))
-      (opt.opt-call-memory-blocks-write-memory? writes)
       (=
-        (opt-call-block-scan-early-candidate call)
+        (opt-call-block-scan-early-verdict (opt-call-block-scan-params) writes)
+        (bit-or 1 (opt.opt-call-memory-global-bit)))
+      (=
+        (opt-call-block-scan-early-verdict
+          (ir.compiler-ir-param-seq-empty)
+          call)
         (bit-or
           (opt.opt-call-memory-unknown-bit)
           (opt.opt-call-memory-global-bit))))))
@@ -105709,3 +105719,332 @@ i0.cont:
               (ir.compiler-ir-symbol-id stored))
             (= (opt_i64_i64_map.len (& state.reads)) 0))
           "a store of a constant still names its global, as a store only")))))
+
+;; Regression tests for extracted call-memory fixpoint propagation and
+;; stamped-scratch global-obj summaries.
+(define (opt-c316-two-mut-params) : ir.CompilerIrParamSeq
+  (let
+    [ty : ast.AstType (ast.ast-ty-mut-ref 0 (& (I64)))]
+    (ir.compiler-ir-param-seq-prepend
+      (Param "a" ty 0)
+      (ir.compiler-ir-param-seq-prepend
+        (Param "b" ty 1)
+        (ir.compiler-ir-param-seq-empty)))))
+
+(test
+  call-memory-cyclic-multihop-param-propagation
+  (let
+    [f0 : i64 (opt-test-symbol "c316_cm_f0")]
+    [f1 : i64 (opt-test-symbol "c316_cm_f1")]
+    [f2 : i64 (opt-test-symbol "c316_cm_f2")]
+    [f3 : i64 (opt-test-symbol "c316_cm_f3")]
+    ;; f0(a, b) calls f1(b, a) (no direct stores: deferred root resolution)
+    [fn0 : ir.CompilerIrFunction
+      (Function
+        f0
+        (opt-c316-two-mut-params)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (Call
+                2
+                f1
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 1) (Var 0))))
+                (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    ;; f1(a, b) calls f2(a, b) (no direct stores: deferred root resolution)
+    [fn1 : ir.CompilerIrFunction
+      (Function
+        f1
+        (opt-c316-two-mut-params)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (Call
+                2
+                f2
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 0) (Var 1))))
+                (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    ;; f2(a, b) writes *a and calls f0(b, a) -> preserves exact bit swap:
+    ;; f2 writes param 0, f1 writes param 0, f0 writes param 1.
+    [fn2 : ir.CompilerIrFunction
+      (Function
+        f2
+        (opt-c316-two-mut-params)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (StorePtr (Var 0) (I64 1) (I64))
+              (Call
+                2
+                f0
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 1) (Var 0))))
+                (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    ;; f3(a, b) allocates fresh storage and passes it to f1(fresh, a), so
+    ;; writing f1's param 0 lands in fresh storage (writes nothing observable!).
+    [fn3 : ir.CompilerIrFunction
+      (Function
+        f3
+        (opt-c316-two-mut-params)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (Alloc 2 (I64))
+              (Call
+                3
+                f1
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 2) (Var 0))))
+                (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& fn3)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& fn0)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& fn1)
+                (&
+                  (ir.compiler-ir-function-seq-prepend
+                    (& fn2)
+                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+    [summaries : opt_i64_i64_map.Map
+      (opt-call-memory-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& functions)
+        16)]
+    (test.assert-true
+      (opt-call-memory-summary-is? (& summaries) f0 2)
+      "f0 must summarize as writing param 1 only")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& summaries) f1 1)
+      "f1 must summarize as writing param 0 only")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& summaries) f2 1)
+      "f2 must summarize as writing param 0 only")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& summaries) f3 0)
+      "passing fresh alloc to param-writing cycle must summarize as 0")))
+
+(test
+  call-memory-cyclic-descriptor-global
+  (let
+    [caller : i64 (opt-test-symbol "c316_cm_desc_caller")]
+    [writer : i64 (opt-test-symbol "c316_cm_desc_writer")]
+    [arr : i64 (opt-test-symbol "c316_cm_desc_arr")]
+    [scalar : i64 (opt-test-symbol "c316_cm_desc_scalar")]
+    [fn-caller : ir.CompilerIrFunction
+      (Function
+        caller
+        (ir.compiler-ir-param-seq-empty)
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs (Call 1 writer (Nil) (Unit)) (Return (No)))))
+        Ordinary
+        false)]
+    [fn-writer : ir.CompilerIrFunction
+      (Function
+        writer
+        (ir.compiler-ir-param-seq-empty)
+        (Unit)
+        16
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            0
+            (opt-test-instrs
+              (Gep 1 (Global arr) (I64 0) (I64))
+              (Load 2 (Var 1) (I64))
+              (Gep 3 (Var 2) (I64 8) (U64))
+              (StorePtr (Var 3) (I64 7) (U64))
+              (Call 4 caller (Nil) (Unit))
+              (Return (No)))))
+        Ordinary
+        false)]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& fn-caller)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& fn-writer)
+            (& (ir.compiler-ir-function-seq-empty)))))]
+    [descriptors : opt_i64_i64_map.Map
+      (opt.opt-call-memory-descriptor-globals
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (opt-call-memory-global-element-globals arr scalar))
+        (opt_i64_i64_map.with-capacity 8))]
+    [index : opt.OptProgramIndex (opt.opt-program-index-build (& functions))]
+    [with-desc : opt_i64_i64_map.Map
+      (opt.opt-call-memory-build-with-descriptor-globals
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& descriptors)
+        (& index)
+        8)]
+    [without-desc : opt_i64_i64_map.Map
+      (opt.opt-call-memory-build-with-descriptor-globals
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (opt_i64_i64_map.with-capacity 1))
+        (& index)
+        8)]
+    [u64-class : i64
+      (opt.opt-load-type-alias-class
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (U64)))]
+    [expected-elem : i64
+      (opt.opt-call-memory-summary-add-element-class 0 u64-class)]
+    (test.assert-true
+      (opt-call-memory-summary-is? (& with-desc) writer expected-elem)
+      "cyclic descriptor-global writer must summarize as element class")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& with-desc) caller expected-elem)
+      "cyclic caller must inherit descriptor-global element class")
+    (test.assert-true
+      (opt-call-memory-summary-has?
+        (& without-desc)
+        caller
+        (opt.opt-call-memory-unknown-bit))
+      "without descriptor-globals, cyclic caller must summarize as unknown")))
+
+(test
+  global-obj-stamped-reuse-and-reverse-chain
+  (let
+    [g1 : i64 (opt-test-symbol "c316_go_g1")]
+    [g2 : i64 (opt-test-symbol "c316_go_g2")]
+    [fn-a : i64 (opt-test-symbol "c316_go_writer_a")]
+    [fn-b : i64 (opt-test-symbol "c316_go_clean_b")]
+    [fn-c : i64 (opt-test-symbol "c316_go_escape_c")]
+    [g-ty : ast.AstType (DynArray 0)]
+    [gb : ir.CompilerIrGlobalBuilder
+      (ir.compiler-ir-global-builder-with-capacity 2)]
+    [_g1 : unit (opt-test-global-builder-push! (&mut gb) g1 g-ty (I64 0))]
+    [_g2 : unit (opt-test-global-builder-push! (&mut gb) g2 g-ty (I64 0))]
+    [globals : ir.CompilerIrGlobalSeq (ir.CompilerIrGlobalSeq gb.slots gb.len)]
+    ;; fn-a propagates g1 backwards across 3 reverse-ordered blocks (requires
+    ;; >1 fixpoint rounds over recorded propagators) and writes through %3.
+    [blocks-a : ir.CompilerIrBlockList
+      (let
+        [bb : ir.CompilerIrBlockBuilder
+          (ir.compiler-ir-block-builder-with-capacity 3)]
+        (ir.compiler-ir-block-builder-push!
+          (&mut bb)
+          (Block
+            0
+            (opt-test-instrs
+              (Mov 3 (Var 2) (I64))
+              (StorePtr (Var 3) (I64 9) (I64))
+              (Return (No)))))
+        (ir.compiler-ir-block-builder-push!
+          (&mut bb)
+          (Block 1 (opt-test-instrs (Mov 2 (Var 1) (I64)) (Jump 0))))
+        (ir.compiler-ir-block-builder-push!
+          (&mut bb)
+          (Block 2 (opt-test-instrs (Gep 1 (Global g1) (I64 0) (I64)) (Jump 1))))
+        (Array (ir.CompilerIrBlockSeq bb.slots bb.len)))]
+    ;; fn-b reuses the EXACT same var ids (%1, %2, %3) with no global owner,
+    ;; verifying stamped-slot clear does not leak fn-a's owners into fn-b.
+    [blocks-b : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          0
+          (opt-test-instrs
+            (Alloc 1 (I64))
+            (Mov 2 (Var 1) (I64))
+            (Mov 3 (Var 2) (I64))
+            (StorePtr (Var 3) (I64 4) (I64))
+            (Return (No)))))]
+    ;; fn-c escapes g2 via BinOp (not an allowed address use), leaving g1 unescaped.
+    [blocks-c : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          0
+          (opt-test-instrs
+            (Gep 1 (Global g2) (I64 0) (I64))
+            (BinOp 2 (Add) (Var 1) (I64 8) (I64))
+            (Return (Some (Var 2))))))]
+    [functions-clean : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (Function
+            fn-a
+            (ir.compiler-ir-param-seq-empty)
+            (Unit)
+            8
+            blocks-a
+            Ordinary
+            false))
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (&
+              (Function
+                fn-b
+                (ir.compiler-ir-param-seq-empty)
+                (Unit)
+                8
+                blocks-b
+                Ordinary
+                false))
+            (& (ir.compiler-ir-function-seq-empty)))))]
+    [functions-esc : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (Function
+            fn-c
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            8
+            blocks-c
+            Ordinary
+            false))
+        (& functions-clean))]
+    [obj-clean : opt.OptGlobalModRef
+      (opt-test-global-obj-build
+        (ir.clone-compiler-ir-global-seq (& globals))
+        (& functions-clean)
+        (& (opt_i64_i64_map.with-capacity 1))
+        16)]
+    [obj-esc : opt.OptGlobalModRef
+      (opt-test-global-obj-build
+        globals
+        (& functions-esc)
+        (& (opt_i64_i64_map.with-capacity 1))
+        16)]
+    (test.assert-true
+      (opt-og-writes? (& obj-clean) fn-a g1)
+      "reverse-order multi-round chain must attribute write to g1")
+    (test.assert-true
+      (not (opt-og-writes? (& obj-clean) fn-a g2))
+      "fn-a must not attribute write to unrelated g2")
+    (test.assert-true
+      (not (opt-og-writes? (& obj-clean) fn-b g1))
+      "stamped slot reuse must not leak fn-a var owners into fn-b")
+    (test.assert-true
+      (opt-og-writes? (& obj-esc) fn-b g2)
+      "escaped g2 must appear writable in every function")
+    (test.assert-true
+      (not (opt-og-writes? (& obj-esc) fn-b g1))
+      "escaping g2 must not mark unescaped g1 writable in fn-b")))
