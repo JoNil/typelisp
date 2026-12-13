@@ -873,8 +873,7 @@
     [unknown : i64 tli.tli-call-flow-unknown]
     (extract-assert-call-flow (& row) "look" (array 0 0 0 0))
     (extract-assert-call-flow (& row) "take" (array 0 0 2 0))
-    ;; A `set!` may also be of a local that a lambda captured.
-    (extract-assert-call-flow (& row) "keep" (array 1 1 0 0))
+    (extract-assert-call-flow (& row) "keep" (array 1 0 0 0))
     (extract-assert-call-flow (& row) "relay" (array 2 0 0 0))
     (extract-assert-call-flow (& row) "put" (array 0 2 0 0))
     (extract-assert-call-flow

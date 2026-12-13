@@ -1,0 +1,2 @@
+# Call flow through prebuilt stdlib functions (#11653).
+call_flow_prebuilt_stdlib|all|0,1,2|tests/integration/call_flow_prebuilt_stdlib.tl|42|-|-|-|-
