@@ -14811,11 +14811,7 @@
       unless-id
       Nil)
     (or
-      (tc_core.tc-expr-uses-free-name?
-        expr-bases
-        (ast.ast-global-shared-view tree)
-        "when"
-        Nil)
+      (tc_core.tc-expr-uses-free-name? expr-bases (& tree) "when" Nil)
       (tc_core.tc-expr-uses-free-name? expr-bases tree "unless" Nil))))
 
 (define (compiler-lower-compat-prescan-test-let
