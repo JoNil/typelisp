@@ -11753,13 +11753,6 @@
     [(or (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
     [_ false]))
 
-;; A call after which control comes back here: the call family minus the tail
-;; calls.
-(define (compiler-reg-returning-call-instr? [instr : (& ir.CompilerIrInstr)]) : bool
-  (and
-    (compiler-reg-call-instr? instr)
-    (not (compiler-reg-tail-call-instr? instr))))
-
 ;; A resuming-form call that never returns: a direct call to a runtime abort,
 ;; the IR effect model's ControlFlow builtins (tl_oob_abort, tl_div_abort,
 ;; tl_shift_abort, the abort label; compiler-ir-runtime-control-flow-id?). Most
@@ -14961,29 +14954,6 @@
     [found : bool false]
     (while (and (< index count) (not found))
       (set! found (compiler-reg-call-instr? (& (array-ref slots index))))
-      (+= index 1))
-    found))
-
-;; The same scan restricted to calls that RETURN to this function. A
-;; `TailCall`/`TailCallIndirect` transfers with the entry %rsp already restored
-;; by the epilogue, so it needs neither an outgoing area of its own (the
-;; separate outgoing-frame-space query sizes what it does need) nor a frame slot
-;; region nor any alignment duty -- the tail target simply inherits our caller's
-;; alignment. `Syscall` stays counted: it clobbers caller-saved registers like a
-;; call and costs nothing to keep conservative here.
-;; The clobber-freeness question above must keep using the FULL predicate: a
-;; tail call clobbers the caller-saved set exactly like an ordinary one.
-(define (compiler-reg-seq-has-returning-call-or-syscall?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
-  (let
-    [slots (& instrs.slots)]
-    [count : i64 instrs.len]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (< index count) (not found))
-      (set!
-        found
-        (compiler-reg-returning-call-instr? (& (array-ref slots index))))
       (+= index 1))
     found))
 
