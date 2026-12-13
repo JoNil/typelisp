@@ -28,16 +28,19 @@ not-match ^[[:space:]]+cmpq -?[0-9]+\(%rsp\), %
 not-match ^[[:space:]]+cmpq \$1, %[a-z0-9]+$
 count >= 3 ^[[:space:]]+cmpq [0-9]+\(%r[a-z0-9]+\), %r[a-z0-9]+$
 
-# UNR-1: the word-then-tail piece copy inlined into copy-fill!: the unsigned
-# `n / 8` is one shift, the word loop's guard is `lea; test; jg`, and the byte
-# tail is not versioned (one guard, one byte copy).
+# UNR-1 + C319: the word-then-tail piece copy inlined into copy-fill!:
+# str_view_scalarize removes the tl_str_view allocation and exposes
+# copy-piece-len's [1, 16] range (words <= 2), so `n / 8` is one unsigned shift,
+# the dead 4x word-loop unroll body and its `lea -3; test` guard fold away, and
+# the byte tail is not versioned (one byte copy). The unknown-length UNR-1
+# `lea -3; test` unroll-guard pin lives in c319-str-view-scalarize.cases.
 case short-trip-copy
 source tests/integration/short_trip_copy.tl
 in fn _tl_short_trip_copy_copy_fill_bang
+not-contains tl_str_view
 match ^[[:space:]]+shrq \$3, %r
 not-match ^[[:space:]]+sarq \$63, %r
-after ^[[:space:]]+leaq -3[(]%r[a-z0-9]+[)], %r
-next-line ^[[:space:]]+testq %r[a-z0-9]+, %r
+not-contains __unroll_body:
 not-match ^[[:space:]]+leaq -2\(%r[a-z0-9]+\), %r
 count = 1 __unroll_guard:$
 count = 1 ^[[:space:]]+movzbl[ ]
