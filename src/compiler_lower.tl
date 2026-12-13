@@ -5104,11 +5104,15 @@
 ;; Build a small overlay name cache from `names` (the module-local names
 ;; only). On a miss it falls through to the shared global cache
 ;; `lower-active-global-name-cache` (see lower-name-cache-resolve-logical-id).
+;; The root module's import aliases are in the global cache, so it needs no
+;; overlay: every module's dotted aliases are then in its own cache alone.
 (define (lower-name-cache-overlay-ref
   [lower-state : CompilerLowerState]
   [names : (& LowerNameEnv)]
   [module-id : i64]) : LowerNameCache
-  (lower-name-cache-build-ref lower-state names module-id (Global)))
+  (if (csym.compiler-symbol-root-module-id? module-id)
+    (compiler-lower-state-active-global-name-cache lower-state)
+    (lower-name-cache-build-ref lower-state names module-id (Global))))
 
 (define (lower-name-cache-overlay
   [lower-state : CompilerLowerState]
@@ -5277,9 +5281,6 @@
             (lower-name-cache-lookup-id-ref
               (& (__tl-box-place global-cache))
               source-id))]))))
-
-(define (lower-name-cache-lookup-id [cache : LowerNameCache] [source-id : i64]) : tc_core.TcMaybeString
-  (lower-name-cache-lookup-id-ref (& cache) source-id))
 
 (define (lower-name-cache-lookup-logical-id
   [cache : (& cache LowerNameCache)]
@@ -5474,19 +5475,20 @@
             (tc_core.tc-env-key-has-name-id? path-source-id)
             (ci.intern-compat-state-dotted? intern-state path-source-id))
             (let
-              [alias-logical-id : i64
-                (lower-name-cache-lookup-logical-id
+              ;; Never ask the parent: it holds the root module's aliases.
+              [alias-index : i64
+                (lower-name-cache-lookup-index
                   cache
-                  (csym.compiler-symbol-module-key-id-by-id
+                  (lower-import-member-key-id
+                    false
                     (ci.intern-compat-state-leading-dot-id
                       intern-state
                       path-source-id)
                     (ci.intern-compat-state-dotted-tail-id
                       intern-state
-                      path-source-id))
-                  -1)]
-              (if (>= alias-logical-id 0)
-                alias-logical-id
+                      path-source-id)))]
+              (if (>= alias-index 0)
+                (array-ref cache.logical-ids alias-index)
                 (let
                   [path-logical-id : i64
                     (lower-module-path-index-resolve-logical-id
@@ -5642,7 +5644,7 @@
 ;; Build a small overlay type cache from `env` (the module-local type
 ;; bindings only). On a miss it falls through to the shared global cache
 ;; in the lower state's `decls-global-type-cache` cell (see
-;; lower-type-cache-lookup-id).
+;; lower-type-cache-lookup-id-ref).
 (define (lower-type-cache-overlay
   [lower-state : CompilerLowerState]
   [env : tc_core.TcTypeEnv]) : LowerTypeCache
@@ -5676,12 +5678,6 @@
                   (& (__tl-box-place global-cache))
                   name-id
                   display-name))])))]))
-
-(define (lower-type-cache-lookup-id
-  [cache : LowerTypeCache]
-  [name-id : i64]
-  [display-name : String]) : tc_core.ResultTcType
-  (lower-type-cache-lookup-id-ref (& cache) name-id (& display-name)))
 
 (define (lower-hygiene-source-name [name : String]) : String
   (if (tc_core.tc-hygiene-global-name? name)
@@ -6342,6 +6338,21 @@
     logical-id
     symbol-id))
 
+;; A dotted alias is local to the importer's name cache. Its spelling can
+;; also name a different module, whose owner/member pair must stay intact.
+;; Root keys are never prefixed, so no declaration (including an enum
+;; variant) can have a triple with the empty module as its first component.
+(define (lower-import-member-key-id
+  [unqualified? : bool]
+  [alias-id : i64]
+  [member-id : i64]) : i64
+  (if unqualified?
+    (csym.compiler-symbol-module-key-id-by-id alias-id member-id)
+    (csym.compiler-composite-triple-key-id
+      cbi.compiler-builtin-id-fix-empty
+      alias-id
+      member-id)))
+
 (define (lower-name-env-add-decl-import-alias-binding-base-id
   [lower-state : CompilerLowerState]
   [names : LowerNameEnv]
@@ -6391,7 +6402,7 @@
         [direct : bool
           (lower-alias-logical-symbol-direct? logical-id source-id path-aware)]
         [source-key-id : i64
-          (csym.compiler-symbol-module-key-id-by-id alias-id source-id)]
+          (lower-import-member-key-id unqualified? alias-id source-id)]
         [symbol-id : i64
           (lower-logical-symbol-id-select logical-name logical-id direct)]
         (lower-alias-symbol-memo-set! lower-state position symbol-id)
@@ -6415,9 +6426,7 @@
     lower-state
     names
     unqualified?
-    ;; As above: the callee ignores the rendered key (`[_ : String]`); only
-    ;; the composite key ID is consumed.
-    (csym.compiler-symbol-module-key-id-by-id alias-id base-id)
+    (lower-import-member-key-id unqualified? alias-id base-id)
     logical-id
     symbol-id))
 
@@ -6434,8 +6443,7 @@
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache base-cache)]
     [unqualified? : bool (= alias-id cbi.compiler-builtin-id-fix-empty)]
-    [source-id : i64
-      (csym.compiler-symbol-module-key-id-by-id alias-id base-id)]
+    [source-id : i64 (lower-import-member-key-id unqualified? alias-id base-id)]
     (when
       unqualified?
       (let
@@ -6647,26 +6655,23 @@
   [metadata : (& ast.AstExternMetadata)]) : LowerNameEnv
   (let
     [logical-id : i64 (lower-module-name-key-id-by-id module-id source-id)]
+    ;; Derive the IR symbol from the owning module's key, never the bare
+    ;; parser spelling shared by unrelated externs.
     [symbol-id : i64
       (lower-extern-logical-symbol-id
         state
         logical-id
-        source-name
+        (if (= logical-id source-id)
+          source-name
+          (lower-name-id-text state logical-id))
         source-id
         metadata)]
-    [bound-id : i64
-      (if (csym.compiler-symbol-root-module-id? module-id)
-        source-id
-        logical-id)]
-    (cfg
-      (any compile-profile test)
-      (lower-name-env-bind-ids-profile
-        state
-        bound-id
-        logical-id
-        symbol-id
-        names)
-      (lower-name-env-bind-ids bound-id logical-id symbol-id names))))
+    (lower-name-env-bind-logical-symbol-id-owned
+      state
+      logical-id
+      logical-id
+      symbol-id
+      names)))
 
 (define (lower-resolve-name-id [state : LowerState] [source-id : i64]) : String
   (let
@@ -7548,17 +7553,13 @@
   [decl : (& ast.AstDecl)]) : LowerNameEnv
   (match (ast.ast-decl-unwrapped decl)
     [(Extern decl-meta name _ metadata _)
-      ;; Calls resolve through the local declaration name; backend metadata owns
-      ;; the exact external linker symbol.
-      (let
-        [name-str : String (lower-name-id-text lower-state name)]
-        (lower-name-env-add-module-extern-binding-id
-          lower-state
-          names
-          module-id
-          name-str
-          name
-          (& (deref metadata))))]
+      (lower-name-env-add-module-extern-binding-id
+        lower-state
+        names
+        module-id
+        (lower-name-id-text lower-state name)
+        name
+        (& (deref metadata)))]
     [_
       (match (lower-decl-lexical-binding-id decl)
         [(No) names]
@@ -7750,7 +7751,6 @@
     (match (ast.ast-decl-unwrapped decl)
       [(Extern decl-meta name _ metadata _)
         (let
-          [name-str : String (lower-name-id-text lower-state name)]
           [logical-id : i64 (lower-module-name-key-id-by-id module-id name)]
           (lower-name-env-add-import-alias-binding-base-symbol-id
             lower-state
@@ -7762,7 +7762,7 @@
             (lower-extern-logical-symbol-id
               lower-state
               logical-id
-              name-str
+              (lower-name-id-text lower-state logical-id)
               name
               (& (deref metadata)))))]
       [_
@@ -7795,50 +7795,22 @@
   [module : String]
   [module-id : i64]
   [decl : (& ast.AstDecl)]) : LowerNameEnv
-  (let
-    [binding : LowerNameCacheMaybeId (lower-decl-lexical-binding-id decl)]
-    (match (ast.ast-decl-unwrapped decl)
-      [(Extern decl-meta name _ metadata _)
-        (let
-          [name-str : String
-            (lower-name-id-text
-              (compiler-lower-state-from-name-cache base-cache)
-              name)]
-          [logical-id : i64 (lower-module-name-key-id-by-id module-id name)]
-          (lower-name-env-add-import-alias-binding-base-cache-symbol-id
-            names
-            base-cache
-            dedup-base
-            importer-module-id
-            alias-id
-            name
-            logical-id
-            (lower-extern-logical-symbol-id
-              (compiler-lower-state-from-name-cache (& base-cache))
-              logical-id
-              name-str
-              name
-              (& (deref metadata)))))]
-      [_
-        (match binding
-          [(No) names]
-          [(Some name)
-            (let
-              [name-str : String
-                (lower-name-id-text
-                  (compiler-lower-state-from-name-cache base-cache)
-                  name)]
-              (lower-name-env-add-import-alias-binding-base-cache-id
-                names
-                base-cache
-                dedup-base
-                importer-module-id
-                alias-id
-                name
-                (lower-module-name-key-id-by-id module-id name)
-                module
-                name-str
-                name))])])))
+  (match (lower-decl-lexical-binding-id decl)
+    [(No) names]
+    [(Some name)
+      (lower-name-env-add-import-alias-binding-base-cache-id
+        names
+        base-cache
+        dedup-base
+        importer-module-id
+        alias-id
+        name
+        (lower-module-name-key-id-by-id module-id name)
+        module
+        (lower-name-id-text
+          (compiler-lower-state-from-name-cache base-cache)
+          name)
+        name)]))
 
 (define (lower-name-env-add-module-aliases
   [lower-state : CompilerLowerState]
@@ -12755,9 +12727,6 @@
       true]
     [(Unsafe inner-box) (lower-type-decl-ref? (& inner-box))]
     [_ false]))
-
-(define (lower-type-decl? [decl : ast.AstDecl]) : bool
-  (lower-type-decl-ref? (& decl)))
 
 (define (lower-type-decl-used?
   [session : cis.InternStructuralSessionHandle]
@@ -34334,119 +34303,6 @@
           (Var var-id)
           (String)))]))
 
-(define (lower-substring-finish-after-len-check
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [len-ok-var : i64]
-  [fail-label : i64]
-  [copy-label : i64]) : ResultLowerExpr
-  (let
-    [fail-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit state (Branch (Var len-ok-var) copy-label fail-label))
-        fail-label)]
-    [copy-start : LowerState
-      (lower-state-finish-block (lower-oob-abort fail-start) copy-label)]
-    (lower-substring-call-runtime copy-start src-ptr start-value len-value)))
-
-(define (lower-substring-check-len
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : (& ir.CompilerIrValue)]
-  [len-value : ir.CompilerIrValue]
-  [fail-label : i64]
-  [copy-label : i64]) : ResultLowerExpr
-  (match (lower-state-alloc-var state)
-    [(Alloc rem-alloc rem-var)
-      (let
-        [rem-state : LowerState
-          (lower-state-emit
-            rem-alloc
-            (BinOp rem-var Sub src-len (deref start-value) (I64)))]
-        (match (lower-cast-value rem-state (& (Var rem-var)) (& (I64)) (U64))
-          [(Expr rem-u-state rem-u _)
-            (match (lower-cast-value rem-u-state (& len-value) (& (I64)) (U64))
-              [(Expr len-u-state len-u _)
-                (match (lower-state-alloc-var len-u-state)
-                  [(Alloc len-ok-alloc len-ok-var)
-                    (let
-                      [len-ok-state : LowerState
-                        (lower-state-emit
-                          len-ok-alloc
-                          (BinOp len-ok-var Le len-u rem-u (U64)))]
-                      (lower-substring-finish-after-len-check
-                        len-ok-state
-                        src-ptr
-                        (deref start-value)
-                        len-value
-                        len-ok-var
-                        fail-label
-                        copy-label))])])]))]))
-
-(define (lower-substring-bounds-checked
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]) : ResultLowerExpr
-  (match (lower-range-start-checked state (& src-len) (& start-value) "substr")
-    [(Checked rem-start fail-label copy-label)
-      (lower-substring-check-len
-        rem-start
-        src-ptr
-        src-len
-        (& start-value)
-        len-value
-        fail-label
-        copy-label)]))
-
-(define (lower-substring
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [str-id : i64]
-  [start-id : i64]
-  [len-id : i64]) : ResultLowerExpr
-  (match (try (lower-expr-id scope state str-id))
-    [(Expr str-state str-value str-ty)
-      (if (lower-string-handle-type? scope.ctx (& str-ty))
-        (match (lower-string-fields-for-type
-          scope.ctx
-          str-state
-          str-value
-          (& str-ty))
-          [(Fields fields-state src-ptr src-len)
-            (match (try
-              (lower-integer-expr-with-expected-or-actual
-                scope
-                fields-state
-                start-id
-                (& (I64))
-                "lower: substring start must be integer"))
-              [(Expr start-state start-raw start-ty)
-                (match (lower-cast-value start-state start-raw start-ty (I64))
-                  [(Expr start-i-state start-value _)
-                    (match (try
-                      (lower-integer-expr-with-expected-or-actual
-                        scope
-                        start-i-state
-                        len-id
-                        (& (I64))
-                        "lower: substring length must be integer"))
-                      [(Expr len-state len-raw len-ty)
-                        (match (lower-cast-value len-state len-raw len-ty (I64))
-                          [(Expr len-i-state len-value _)
-                            (lower-substring-bounds-checked
-                              len-i-state
-                              src-ptr
-                              src-len
-                              start-value
-                              len-value)])])])])])
-        (Err
-          (lower-err-at-id scope.ctx str-id "lower: substring requires String")))]))
-
 (define (lower-string-concat
   [scope : LowerExprScope]
   [state : LowerState]
@@ -34471,21 +34327,14 @@
       (lower-direct-call-id scope state source-id name args result-ty origin)
       (lower-string-concat-exprs scope state exprs))))
 
-(define (lower-c-abi-runtime-handle-extern? [name : (& str)]) : bool
-  (or
-    (lower-string-prefix-at? name "tl_" 0)
-    (lower-string-prefix-at? name ".L_tl_" 0)))
-
 (define (lower-c-abi-extern-call?
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [name-id : i64]
-  [name : (& str)]) : bool
+  [name-id : i64]) : bool
   (cond
     [(not (lower-mode-c-abi? (lower-state-mode state))) false]
     [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [(lower-c-abi-runtime-handle-extern? name) false]
     [else
       (let
         [handle : i64
@@ -34507,12 +34356,10 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [name-id : i64]
-  [name : (& str)]) : bool
+  [name-id : i64]) : bool
   (cond
     [(not (lower-mode-c-abi? (lower-state-mode state))) false]
     [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [(lower-c-abi-runtime-handle-extern? name) false]
     [else (lower-extern-value-decl-id? ctx name-id)]))
 
 (define (lower-c-abi-integer-field-type?
@@ -37862,8 +37709,7 @@
                     scope.env
                     (if (>= names.lookup-id 0)
                       names.lookup-id
-                      names.source-id)
-                    (& name))
+                      names.source-id))
                     (lower-direct-c-abi-call
                       scope
                       state
@@ -37882,8 +37728,7 @@
                       scope.env
                       (if (>= names.lookup-id 0)
                         names.lookup-id
-                        names.source-id)
-                      (& name))
+                        names.source-id))
                       (lower-extern-value-c-abi-call
                         scope
                         state
@@ -38205,23 +38050,6 @@
         result-ty
         origin)]))
 
-(define (lower-substring-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [source-id : i64]
-  [name : String]
-  [args : ast.AstExprList]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (if (= args.len 3)
-    (lower-substring
-      scope
-      state
-      (ast.ast-expr-list-get (& args) 0 0)
-      (ast.ast-expr-list-get (& args) 1 0)
-      (ast.ast-expr-list-get (& args) 2 0))
-    (lower-direct-call-id scope state source-id name args result-ty origin)))
-
 (define (lower-string-concat-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -38233,18 +38061,6 @@
   (if (= args.len 2)
     (lower-string-concat scope state source-id name args result-ty origin)
     (lower-direct-call-id scope state source-id name args result-ty origin)))
-
-(define (lower-string-runtime-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [source-id : i64]
-  [name : String]
-  [args : ast.AstExprList]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (if (or (string.eq name "substring") (string.eq name "string-slice"))
-    (lower-substring-call scope state source-id name args result-ty origin)
-    (lower-string-concat-call scope state source-id name args result-ty origin)))
 
 (define (lower-runtime-call-values
   [state : LowerState]
@@ -64170,7 +63986,7 @@
     (let
       [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
       [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) body)]
-      [capacity : i64 (lower_i64_i64_map.capacity (& flags))]
+      [capacity : i64 (lower_i64_i64_map.iter-end (& flags))]
       [slot : i64 (lower_i64_i64_map.next-occupied (& flags) 0)]
       [views : LowerSpmdArrayViews (Views state env type-env)]
       [failed : ResultLowerSpmdArrayViews (Ok (Views state env type-env))]
@@ -70452,8 +70268,8 @@
         (lower-symbol-function-define-id? scope.ctx name-id)
         (lower-symbol-typelisp-extern-function-id? scope.ctx name-id)))
     (lower-bytes-view-from-parts-name? (& name))
-    (lower-c-abi-extern-call? scope.ctx state scope.env name-id (& name))
-    (lower-c-abi-extern-value-call? scope.ctx state scope.env name-id (& name)))
+    (lower-c-abi-extern-call? scope.ctx state scope.env name-id)
+    (lower-c-abi-extern-value-call? scope.ctx state scope.env name-id))
     (LowerSlotStore.No state)
     (match (lower-scope-lookup-type-id scope state name-id)
       [(tc_core.ResultTcType.Ok fn-ty)
@@ -79874,7 +79690,7 @@
         tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-source [src : (& str)]) : ResultCompilerLower
-  (lower-compiler-source-with-path "<source>" src))
+  (lower-compiler-source-with-path-mode "<source>" src (Scalar)))
 
 (define (lower-compiler-source-with-mode
   [src : String]
@@ -80218,9 +80034,6 @@
     (lower-standalone-result
       owner
       (lower-compiler-source-with-path-mode-and-state owner path src mode))))
-
-(define (lower-compiler-source-with-path [path : String] [src : (& str)]) : ResultCompilerLower
-  (lower-compiler-source-with-path-mode path src (CompilerLowerMode.Scalar)))
 
 (define (lower-compiler-source-with-request
   [path : String]

@@ -191,6 +191,8 @@
           (str_cat.str-cat "mov" (suffix sw))
           (imm-text val)
           (mem-text src1 dst scale disp))]
+      [(and (= opcode mir_obj.mir-op-lea-sym) (= width 4))
+        (line2 "movl" "$sym" (reg-name dst 4))]
       [(= opcode mir_obj.mir-op-lea-sym)
         (line2 "leaq" (string.copy (& rip)) (reg-name dst 8))]
       [(= opcode mir_obj.mir-op-lea-idx)
@@ -356,6 +358,13 @@
     (= opcode mir_obj.mir-op-jcc-local)
     (= opcode mir_obj.mir-op-local)))
 
+(define (intent-tag [intent : (& enc.X64RelocationIntent)]) : i64
+  (match intent
+    [(Absolute) 0]
+    [(SignedAbsolute) 1]
+    [(PcRelative) 2]
+    [(BranchRelative) 3]))
+
 (define (pack [disp : i64] [val : i64]) : i64
   (+ (shl disp 32) (bit-and val 0xffffffff)))
 
@@ -390,10 +399,8 @@
                   (= code.fixup-at (array-ref encoded.fixups 0).field-offset)
                   (= (array-ref encoded.fixups 0).instruction-end code.len)
                   (=
-                    code.fixup-pc
-                    (match (array-ref encoded.fixups 0).intent
-                      [(PcRelative) true]
-                      [_ false]))))))
+                    (intent-tag (& code.fixup))
+                    (intent-tag (& (array-ref encoded.fixups 0).intent)))))))
           (let
             [i : i64 0]
             (while (and same (< i code.len))

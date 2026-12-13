@@ -2643,16 +2643,24 @@
 ;; separate arm. The consumed var must be captured in that arm before the
 ;; effect, rather than merely being copied somewhere in the function.
 (define (lower-test-captured-use?
-  [captured : (& captured (__tl_dyn-array bool))]
-  [_role : ir.CompilerIrOperandRole]
-  [found : bool]
-  [value : ir.CompilerIrValue]) : bool
-  (or
-    found
-    (match value
-      [(Var id)
-        (and (>= id 0) (< id (array-length captured)) (array-ref captured id))]
-      [_ false])))
+  [instr : (& instr ir.CompilerIrInstr)]
+  [captured : (& captured (__tl_dyn-array bool))]) : bool
+  (let
+    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    (ir.compiler-ir-instr-uses-into! instr (&mut uses))
+    (for [index (iterator.range 0 uses.len)]
+      (let
+        [use : ir.CompilerIrUse (array-ref uses.slots index)]
+        (match use.kind
+          [(VarUse)
+            (when
+              (and
+                (>= use.id 0)
+                (< use.id (array-length captured))
+                (array-ref captured use.id))
+              (return true))]
+          [_ unit])))
+    false))
 
 (define (lower-test-snapshot-before-effect
   [functions : (& ir.CompilerIrFunctionSeq)]
@@ -2715,10 +2723,8 @@
                               (> (lower-test-instr-load-count (& instr)) 0)
                               (match (ir.compiler-ir-instr-effect (& instr))
                                 [(Pure)
-                                  (ir.compiler-ir-instr-fold-uses
-                                    (ir.clone-compiler-ir-instr (& instr))
-                                    false
-                                    lower-test-captured-use?
+                                  (lower-test-captured-use?
+                                    (& instr)
                                     (& captured))]
                                 [_ false])))
                           (let
@@ -5016,10 +5022,11 @@
   [spans : (& ir.CompilerSourceSpans)]
   [name : String]
   [want-line : i64]) : bool
-  (match (ir.compiler-source-spans-lookup
+  (match (ir.compiler-source-spans-lookup-location
     spans
     (ir.compiler-ir-symbol-typed-id (ci.intern name)))
-    [(Some span) (= (ast.ast-source-span-start-line span) want-line)]
+    [(Some location)
+      (= (ast.ast-source-span-start-line location.span) want-line)]
     [(No) false]))
 
 (define (compiler-lower-spans-ok? [src : String]) : bool
@@ -15189,7 +15196,7 @@
         (unless
           (=
             (ci.intern-structural-record-slot-bytes)
-            (+ 29 (comptime (size-of (type String)))))
+            (+ 36 (comptime (size-of (type String)))))
           (set! ok false)))
       (let
         [reset-to-state : ci.InternCompatState (ci.intern-compat-state-new)]

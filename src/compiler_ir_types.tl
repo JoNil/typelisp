@@ -50,9 +50,6 @@
         ,(comptime.box-element-type value-ty))
       value)))
 
-(defmacro (compiler-ir-box-field-shared-view [value : Expr] [field : Expr]) : Expr
-  `(owned_view.compiler-owned-box-field-shared-view ,value ,field))
-
 (defmacro (compiler-ir-typed-box-shared-view
   [value : Expr]
   ;; Spliced into the generated pointer element type.
@@ -1002,22 +999,6 @@
       (set! index (+ index 1)))
     (compiler-ir-value-seq-of out count)))
 
-(defmacro (compiler-ir-value-seq-visit
-  [values : Expr]
-  [visitor : Expr]
-  [contexts : Expr ...]) : unit
-  `(let
-    [value-seq ,values]
-    [count : i64 value-seq.len]
-    [source value-seq.slots]
-    [index : i64 0]
-    (while (< index count)
-      (,visitor
-        ,@contexts
-        (unsafe
-          (ptr-read (ptr-offset (__tl_array-data source) index))))
-      (set! index (+ index 1)))))
-
 (defmacro (compiler-ir-call-args-map
   [args : Expr]
   [mapper : Expr]
@@ -1062,31 +1043,6 @@
             (set! index (+ index 1)))
           (compiler_ir_types.CompilerIrCallArgs.Sret out sret-index))])))
 
-(defmacro (compiler-ir-call-args-visit
-  [args : Expr]
-  [visitor : Expr]
-  [contexts : Expr ...]) : unit
-  `(let
-    [call-args ,args]
-    (match call-args
-      [(compiler_ir_types.CompilerIrCallArgs.Nil) unit]
-      [(compiler_ir_types.CompilerIrCallArgs.One value)
-        (,visitor ,@contexts value)]
-      [(compiler_ir_types.CompilerIrCallArgs.Two (box (fields first second)))
-        (,visitor ,@contexts first)
-        (,visitor ,@contexts second)]
-      [(or (compiler_ir_types.CompilerIrCallArgs.Array values)
-           (compiler_ir_types.CompilerIrCallArgs.Sret values _))
-        (let
-          [count : i64 (array-length values)]
-          [index : i64 0]
-          (while (< index count)
-            (,visitor
-              ,@contexts
-              (unsafe
-                (ptr-read (ptr-offset (__tl_array-data values) index))))
-            (set! index (+ index 1))))])))
-
 ;; SPMD mapping changes only each value. The IR-owned mechanics preserve the
 ;; value class and type metadata, visit exactly logical [0, len), and allocate
 ;; one exact-size result array. The mapper and visitor receive extra contexts
@@ -1113,22 +1069,6 @@
               ty))])
       (set! index (+ index 1)))
     (compiler-ir-spmd-call-arg-seq-of out count)))
-
-(defmacro (compiler-ir-spmd-call-args-visit
-  [args : Expr]
-  [visitor : Expr]
-  [contexts : Expr ...]) : unit
-  `(let
-    [spmd-args ,args]
-    [count : i64 spmd-args.len]
-    [source spmd-args.slots]
-    [index : i64 0]
-    (while (< index count)
-      (match (unsafe
-        (ptr-read (ptr-offset (__tl_array-data source) index)))
-        [(compiler_ir_types.CompilerIrSpmdCallArg.Arg class value _)
-          (,visitor ,@contexts class value)])
-      (set! index (+ index 1)))))
 
 (defenum CompilerIrSpmdCallResult
   (Unit)
@@ -2057,144 +1997,6 @@
          (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       (No)]))
 
-;; Folds beside compiler-ir-value-seq-visit and compiler-ir-call-args-visit:
-;; `(folder ctx... acc value)` returns the next accumulator.
-;; The folds below update an accumulator PLACE in place (the `-into!` forms):
-;; an aggregate accumulator is never copied into a fresh binding and back. The
-;; expression forms bind one accumulator and fold into it.
-(defmacro (compiler-ir-value-seq-fold-into!
-  [values : Expr]
-  [acc : Expr]
-  [folder : Expr]
-  [contexts : Expr ...]) : unit
-  `(let
-    [value-seq ,values]
-    [source value-seq.slots]
-    [index : i64 0]
-    (while (< index value-seq.len)
-      (set!
-        ,acc
-        (,folder
-          ,@contexts
-          ,acc
-          (unsafe
-            (ptr-read (ptr-offset (__tl_array-data source) index)))))
-      (set! index (+ index 1)))))
-
-(defmacro (compiler-ir-value-seq-fold
-  [values : Expr]
-  [acc : Expr]
-  [folder : Expr]
-  [contexts : Expr ...]) : Expr
-  `(let
-    [fold-acc ,acc]
-    (compiler-ir-value-seq-fold-into! ,values fold-acc ,folder ,@contexts)
-    fold-acc))
-
-(defmacro (compiler-ir-call-args-fold-into!
-  [args : Expr]
-  [acc : Expr]
-  [folder : Expr]
-  [contexts : Expr ...]) : unit
-  `(match ,args
-    [(compiler_ir_types.CompilerIrCallArgs.Nil) unit]
-    [(compiler_ir_types.CompilerIrCallArgs.One value)
-      (set! ,acc (,folder ,@contexts ,acc value))]
-    [(compiler_ir_types.CompilerIrCallArgs.Two (box (fields first second)))
-      (set! ,acc (,folder ,@contexts ,acc first))
-      (set! ,acc (,folder ,@contexts ,acc second))]
-    [(compiler_ir_types.CompilerIrCallArgs.Array values)
-      (compiler-ir-value-array-fold-into! values ,acc ,folder ,@contexts)]
-    [(compiler_ir_types.CompilerIrCallArgs.Sret values _)
-      (compiler-ir-value-array-fold-into! values ,acc ,folder ,@contexts)]))
-
-(defmacro (compiler-ir-call-args-fold
-  [args : Expr]
-  [acc : Expr]
-  [folder : Expr]
-  [contexts : Expr ...]) : Expr
-  `(let
-    [fold-acc ,acc]
-    (compiler-ir-call-args-fold-into! ,args fold-acc ,folder ,@contexts)
-    fold-acc))
-
-(defmacro (compiler-ir-value-array-fold-into!
-  [values : Expr]
-  [acc : Expr]
-  [folder : Expr]
-  [contexts : Expr ...]) : unit
-  `(let
-    [source ,values]
-    [count : i64 (array-length source)]
-    [index : i64 0]
-    (while (< index count)
-      (set!
-        ,acc
-        (,folder
-          ,@contexts
-          ,acc
-          (unsafe
-            (ptr-read (ptr-offset (__tl_array-data source) index)))))
-      (set! index (+ index 1)))))
-
-(defmacro (compiler-ir-value-array-fold
-  [values : Expr]
-  [acc : Expr]
-  [folder : Expr]
-  [contexts : Expr ...]) : Expr
-  `(let
-    [fold-acc ,acc]
-    (compiler-ir-value-array-fold-into! ,values fold-acc ,folder ,@contexts)
-    fold-acc))
-
-;; Shared loop of the phi-input visit and fold. `acc` is `_` to visit, or the
-;; accumulator variable to fold. With `role` `_` the callback receives the
-;; value and label; with a role it receives the role and value (the operand
-;; walk of compiler-ir-instr-fold-uses).
-(defmacro (compiler-ir-phi-inputs-walk
-  [inputs : Expr]
-  [acc : Expr]
-  [role : Expr]
-  [f : Expr]
-  [contexts : Expr ...]) : unit
-  (let
-    [visit? : bool
-      (match acc
-        [(Expr.Var name)
-          (match name
-            ["_" true]
-            [_ false])]
-        [_ false])]
-    [no-role? : bool
-      (match role
-        [(Expr.Var name)
-          (match name
-            ["_" true]
-            [_ false])]
-        [_ false])]
-    [step : Expr
-      (if visit?
-        (if no-role?
-          `(,f ,@contexts input.value input.label)
-          `(,f ,@contexts ,role input.value))
-        (if no-role?
-          `(set! ,acc (,f ,@contexts ,acc input.value input.label))
-          `(set! ,acc (,f ,@contexts ,role ,acc input.value))))]
-    `(let
-      [phi-inputs ,inputs]
-      [phi-slots phi-inputs.slots]
-      [phi-index : i64 0]
-      (while (< phi-index phi-inputs.len)
-        (let
-          [input
-            (unsafe
-              (ptr-read
-                (ptr-offset
-                  (__tl_array-data phi-slots)
-                  (+ phi-inputs.start phi-index))))]
-          ,step
-          (set! phi-index (+ phi-index 1)))))))
-
 ;; phi-inputs-map with an optional operand role passed to the value mapper
 ;; before the value (`_` passes none).
 (defmacro (compiler-ir-phi-inputs-rebuild
@@ -2273,85 +2075,6 @@
         [(compiler_ir_types.CompilerIrSwitchCase.Case _ case-label)
           (,visitor ,@contexts case-label)])
       (set! case-index (+ case-index 1)))))
-
-;; Per-operand steps of the instruction macros below. `shape` is a bare name:
-;; `value`, `maybe` (a CompilerIrMaybeValue), `values` (a CompilerIrValueSeq),
-;; `args` (CompilerIrCallArgs), `spmd-args` or `phi-inputs` (whose roles come
-;; from the SPMD value class and PhiInput; pass `_` as their role).
-;; A use step visits `(f ctx... role value)`, or with an accumulator variable
-;; `acc` (not `_`) folds `(set! acc (f ctx... role acc value))`.
-(defmacro (compiler-ir-use-step
-  [shape : Expr]
-  [role : Expr]
-  [operand : Expr]
-  [acc : Expr]
-  [f : Expr]
-  [contexts : Expr ...]) : unit
-  (let
-    [visit? : bool
-      (match acc
-        [(Expr.Var name)
-          (match name
-            ["_" true]
-            [_ false])]
-        [_ false])]
-    [shape-name : String
-      (match shape
-        [(Expr.Var name) name]
-        [_ (comptime-error "compiler-ir-use-step: shape must be a bare name")])]
-    [value-step : Expr
-      (if visit?
-        `(,f ,@contexts ,role use-value)
-        `(set! ,acc (,f ,@contexts ,role ,acc use-value)))]
-    [spmd-step : Expr
-      (if visit?
-        `(,f ,@contexts (compiler-ir-spmd-value-class-role use-class) use-value)
-        `(set!
-          ,acc
-          (,f
-            ,@contexts
-            (compiler-ir-spmd-value-class-role use-class)
-            ,acc
-            use-value)))]
-    (match shape-name
-      ["value"
-        `(let
-          [use-value ,operand]
-          ,value-step)]
-      ["maybe"
-        `(match ,operand
-          [(compiler_ir_types.CompilerIrMaybeValue.No) unit]
-          [(compiler_ir_types.CompilerIrMaybeValue.Some use-value) ,value-step])]
-      ["values"
-        (if visit?
-          `(compiler-ir-value-seq-visit ,operand ,f ,@contexts ,role)
-          `(compiler-ir-value-seq-fold-into! ,operand ,acc ,f ,@contexts ,role))]
-      ["args"
-        (if visit?
-          `(compiler-ir-call-args-visit ,operand ,f ,@contexts ,role)
-          `(compiler-ir-call-args-fold-into! ,operand ,acc ,f ,@contexts ,role))]
-      ["spmd-args"
-        `(let
-          [spmd-args ,operand]
-          [spmd-slots spmd-args.slots]
-          [spmd-index : i64 0]
-          (while (< spmd-index spmd-args.len)
-            (match (unsafe
-              (ptr-read (ptr-offset (__tl_array-data spmd-slots) spmd-index)))
-              [(compiler_ir_types.CompilerIrSpmdCallArg.Arg
-                  use-class
-                  use-value
-                  _)
-                ,spmd-step])
-            (set! spmd-index (+ spmd-index 1))))]
-      ["phi-inputs"
-        `(compiler-ir-phi-inputs-walk
-          ,operand
-          ,acc
-          (compiler-ir-role-phi-input)
-          ,f
-          ,@contexts)]
-      [_ 'compiler-ir-unknown-operand-shape])))
 
 ;; A mapped use: `(mapper ctx... role value)` per value of the shape (`value`,
 ;; `maybe`, `values` or `args`); `_` keeps the operand as is.
@@ -2559,200 +2282,6 @@
               offset))])
       (set! slot-index (+ slot-index 1)))
     (compiler-ir-c-abi-return-slot-seq-of slot-out return-slots.len)))
-
-;; Shared body of visit-uses and fold-uses; `acc` is `_` to visit.
-(defmacro (compiler-ir-instr-walk-uses
-  [instr : Expr]
-  [acc : Expr]
-  [f : Expr]
-  [contexts : Expr ...]) : unit
-  (let
-    [tail : ExprList
-      (match `(begin
-        ,acc
-        ,f
-        ,@contexts)
-        [(Expr.Begin items) items]
-        [_ (expr-list-empty)])]
-    [scalar : Expr '(compiler-ir-role-scalar)]
-    [address : Expr '(compiler-ir-role-address)]
-    [vector : Expr '(compiler-ir-role-vector)]
-    [mask : Expr '(compiler-ir-role-mask)]
-    [call-arg : Expr '(compiler-ir-role-call-arg)]
-    [condition : Expr '(compiler-ir-role-condition)]
-    `(match ,instr
-      [(compiler_ir_types.CompilerIrInstr.Mov _ src _)
-        (compiler-ir-use-step value ,scalar src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Alloc _ _) unit]
-      [(compiler_ir_types.CompilerIrInstr.AddrOf _ _ _storage-words) unit]
-      [(compiler_ir_types.CompilerIrInstr.Gep _ base offset _)
-        (compiler-ir-use-step value ,address base ,@tail)
-        (compiler-ir-use-step value ,scalar offset ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Load _ src _)
-        (compiler-ir-use-step value ,address src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.StoreOwned ptr value _)
-        (compiler-ir-use-step value ,address ptr ,@tail)
-        (compiler-ir-use-step value ,scalar value ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.StorePtr ptr value _)
-        (compiler-ir-use-step value ,address ptr ,@tail)
-        (compiler-ir-use-step value ,scalar value ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.CopyBytes ptr src _)
-        (compiler-ir-use-step value ,address ptr ,@tail)
-        (compiler-ir-use-step value ,address src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.BoundsCheck index length _)
-        (compiler-ir-use-step value ,scalar index ,@tail)
-        (compiler-ir-use-step value ,scalar length ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Cast _ src _ _)
-        (compiler-ir-use-step value ,scalar src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Bitcast _ src _ _)
-        (compiler-ir-use-step value ,scalar src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.BinOp _ _ lhs rhs _)
-        (compiler-ir-use-step value ,scalar lhs ,@tail)
-        (compiler-ir-use-step value ,scalar rhs ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.UnOp _ _ src _)
-        (compiler-ir-use-step value ,scalar src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.LaneId _ _ _) unit]
-      [(compiler_ir_types.CompilerIrInstr.Splat _ value _ _)
-        (compiler-ir-use-step value ,scalar value ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorBinOp (box (fields lhs rhs)))
-        (compiler-ir-use-step value ,vector lhs ,@tail)
-        (compiler-ir-use-step value ,vector rhs ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorUnOp (box (fields src mask)))
-        (compiler-ir-use-step value ,vector src ,@tail)
-        (compiler-ir-use-step maybe ,mask mask ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorPrefix (box (fields src carry)))
-        (compiler-ir-use-step value ,vector src ,@tail)
-        (compiler-ir-use-step value ,scalar carry ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorReduce _ _ src _ _)
-        (compiler-ir-use-step value ,vector src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorCompare (box (fields lhs rhs)))
-        (compiler-ir-use-step value ,vector lhs ,@tail)
-        (compiler-ir-use-step value ,vector rhs ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.MaskBinOp _ _ lhs rhs _)
-        (compiler-ir-use-step value ,mask lhs ,@tail)
-        (compiler-ir-use-step value ,mask rhs ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.MaskNot _ src _)
-        (compiler-ir-use-step value ,mask src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.MaskReduce _ _ src _)
-        (compiler-ir-use-step value ,mask src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Select
-        (box (fields mask on-true on-false)))
-        (compiler-ir-use-step value ,mask mask ,@tail)
-        (compiler-ir-use-step value ,vector on-true ,@tail)
-        (compiler-ir-use-step value ,vector on-false ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.FloatMulAdd (box (fields a b c)))
-        (compiler-ir-use-step value ,scalar a ,@tail)
-        (compiler-ir-use-step value ,scalar b ,@tail)
-        (compiler-ir-use-step value ,scalar c ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorLoad _ base index _ _)
-        (compiler-ir-use-step value ,address base ,@tail)
-        (compiler-ir-use-step value ,scalar index ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorStore
-        (box (fields base index value)))
-        (compiler-ir-use-step value ,address base ,@tail)
-        (compiler-ir-use-step value ,scalar index ,@tail)
-        (compiler-ir-use-step value ,vector value ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.PredicatedStore
-        (box (fields base index value mask)))
-        (compiler-ir-use-step value ,address base ,@tail)
-        (compiler-ir-use-step value ,scalar index ,@tail)
-        (compiler-ir-use-step value ,vector value ,@tail)
-        (compiler-ir-use-step value ,mask mask ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.PredicatedLoad
-        (box (fields base index mask)))
-        (compiler-ir-use-step value ,address base ,@tail)
-        (compiler-ir-use-step value ,scalar index ,@tail)
-        (compiler-ir-use-step value ,mask mask ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.GatherLoad
-        (box (fields base index-base index)))
-        (compiler-ir-use-step value ,address base ,@tail)
-        (compiler-ir-use-step value ,address index-base ,@tail)
-        (compiler-ir-use-step value ,scalar index ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorShuffle
-        (box (fields source selector-low selector-high active-lanes)))
-        (compiler-ir-use-step value ,vector source ,@tail)
-        (compiler-ir-use-step value ,vector selector-low ,@tail)
-        (compiler-ir-use-step maybe ,vector selector-high ,@tail)
-        (compiler-ir-use-step value ,scalar active-lanes ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.TailMask _ index len _)
-        (compiler-ir-use-step value ,scalar index ,@tail)
-        (compiler-ir-use-step value ,scalar len ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.EntryArgc _) unit]
-      [(compiler_ir_types.CompilerIrInstr.EntryArgv _) unit]
-      [(compiler_ir_types.CompilerIrInstr.EntryEnvp _) unit]
-      [(compiler_ir_types.CompilerIrInstr.CpuId _ leaf subleaf _)
-        (compiler-ir-use-step value ,scalar leaf ,@tail)
-        (compiler-ir-use-step value ,scalar subleaf ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Xgetbv _ index)
-        (compiler-ir-use-step value ,scalar index ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Syscall _ args)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Call _ _ args _)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirect
-        (box (fields callee args)))
-        (compiler-ir-use-step value ,address callee ,@tail)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirectC
-        (box (fields callee args)))
-        (compiler-ir-use-step value ,address callee ,@tail)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult
-        (box (fields base args)))
-        (compiler-ir-use-step value ,address base ,@tail)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult
-        (box (fields base callee args)))
-        (compiler-ir-use-step value ,address base ,@tail)
-        (compiler-ir-use-step value ,address callee ,@tail)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.SpmdCall
-        (box (fields active-mask args)))
-        (compiler-ir-use-step value ,mask active-mask ,@tail)
-        (compiler-ir-use-step spmd-args _ args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.TailCall _ args _)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Store _ value _)
-        (compiler-ir-use-step value ,scalar value ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Jump _) unit]
-      [(compiler_ir_types.CompilerIrInstr.Branch cond _ _)
-        (compiler-ir-use-step value ,condition cond ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.TotalEnumBranch cond _ _)
-        (compiler-ir-use-step value ,condition cond ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Return value)
-        (compiler-ir-use-step maybe ,scalar value ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Phi _ inputs _)
-        (compiler-ir-use-step phi-inputs _ inputs ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Pack _ words _)
-        (compiler-ir-use-step values ,scalar words ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Word _ src _ _)
-        (compiler-ir-use-step value ,scalar src ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.TailCallIndirect callee args _)
-        (compiler-ir-use-step value ,address callee ,@tail)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.Switch index _ _ _)
-        (compiler-ir-use-step value ,condition index ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.TotalEnumSwitch index _ _ _ _)
-        (compiler-ir-use-step value ,condition index ,@tail)])))
-
-;: Every use of `instr` in operand order: `(visitor ctx... role value)`.
-(defmacro (compiler-ir-instr-visit-uses
-  [instr : Expr]
-  [visitor : Expr]
-  [contexts : Expr ...]) : unit
-  `(compiler-ir-instr-walk-uses ,instr _ ,visitor ,@contexts))
-
-;: Fold every use of `instr` in operand order:
-;: `(folder ctx... role acc value)` returns the next accumulator.
-(defmacro (compiler-ir-instr-fold-uses
-  [instr : Expr]
-  [acc : Expr]
-  [folder : Expr]
-  [contexts : Expr ...]) : Expr
-  `(let
-    [fold-acc ,acc]
-    (compiler-ir-instr-walk-uses ,instr fold-acc ,folder ,@contexts)
-    fold-acc))
 
 ;: Rebuild `instr` with each use, def, type and label passed through its
 ;: mapper; slots and fixed fields are copied. A mapper given as `_` is the
@@ -3166,13 +2695,6 @@
           (compiler-ir-map-field default-label ,@label-tail)
           (compiler-ir-map-trap-label trap-label ,@label-tail))])))
 
-;: `compiler-ir-instr-map` with only a use mapper.
-(defmacro (compiler-ir-instr-map-uses
-  [instr : Expr]
-  [use-mapper : Expr]
-  [contexts : Expr ...]) : CompilerIrInstr
-  `(compiler-ir-instr-map ,instr ,use-mapper _ _ _ ,@contexts))
-
 (define (compiler-ir-dst-replace [dst : i64] [_old : i64]) : i64
   dst)
 
@@ -3183,7 +2705,7 @@
 
 ;; --- Compiled-once use walks and rewrites -----------------------------------
 ;;
-;; These helpers hold the single expansion of compiler-ir-instr-visit-uses and
+;; These helpers hold the single use walk over instructions and the expansion of
 ;; compiler-ir-instr-map that every pass shares, the way
 ;; ast-expr-child-ids-into! / ast-expr-with-child-ids-from hold the AstExpr
 ;; walk: a pass collects an instruction's uses into a buffer it owns and walks
@@ -6200,88 +5722,6 @@
           old
           next
           authority))]))
-
-;; Whether `next`, an independently owned intern table, mirrors `old`: the same
-;; source and generated ids name the same spellings in both.
-(define (compiler-ir-interns-mirror?
-  [old : (& old ci.InternCompatState)]
-  [next : (& next ci.InternCompatState)]) : bool
-  (let
-    [source-count : i64 (ci.intern-compat-state-pool-len old)]
-    [generated-count : i64 (ci.intern-compat-state-generated-count old)]
-    [ok : bool
-      (and
-        (= source-count (ci.intern-compat-state-pool-len next))
-        (= generated-count (ci.intern-compat-state-generated-count next)))]
-    [index : i64 0]
-    (while (and ok (< index source-count))
-      (set!
-        ok
-        (string.eq
-          (ci.intern-compat-state-str old index)
-          (ci.intern-compat-state-str next index)))
-      (set! index (+ index 1)))
-    (set! index 0)
-    (while (and ok (< index generated-count))
-      (let
-        [id : i64 (- (- (ci.intern-capacity) 1) index)]
-        (set!
-          ok
-          (string.eq
-            (ci.intern-compat-state-str old id)
-            (ci.intern-compat-state-str next id)))
-        (set! index (+ index 1))))
-    ok))
-
-;; Move return-storage authority captured against `old` to `next`, an
-;; independently owned intern table. The handoff is checked: the authority must
-;; belong to `old`, and `next` must mirror it id for id; anything else
-;; invalidates the authority instead of carrying evidence across tables.
-(define (compiler-ir-program-after-intern-mirror
-  [pools : ast.AstNodePoolContext]
-  [old : (& old ci.InternCompatState)]
-  [next : (& next ci.InternCompatState)]
-  [program : CompilerIrProgram]) : CompilerIrProgram
-  (match program
-    [(CompilerIrProgram.Program globals functions externs authority)
-      (CompilerIrProgram.Program
-        globals
-        functions
-        externs
-        (match authority
-          [(CompilerIrReturnStorageAuthority.Captured boxed)
-            (let
-              [data : CompilerIrReturnStorageAuthorityData
-                (compiler-ir-box-shared-view boxed)]
-              (cond
-                [(not
-                    (and
-                      (=
-                        data.intern-table
-                        (ci.intern-compat-state-table-id old))
-                      (=
-                        data.intern-generation
-                        (ci.intern-compat-state-generation old))))
-                  (CompilerIrReturnStorageAuthority.Invalid
-                    "stale return-storage source-name authority")]
-                [(not (compiler-ir-interns-mirror? old next))
-                  (CompilerIrReturnStorageAuthority.Invalid
-                    "return-storage intern handoff to a non-mirroring table")]
-                [else
-                  (CompilerIrReturnStorageAuthority.Captured
-                    (box
-                      (CompilerIrReturnStorageAuthorityData
-                        data.stamp
-                        (ci.intern-compat-state-table-id next)
-                        (ci.intern-compat-state-generation next)
-                        data.target
-                        (compiler-ir-clone-return-storage-index
-                          pools
-                          data.catalog))))]))]
-          [(CompilerIrReturnStorageAuthority.None)
-            (CompilerIrReturnStorageAuthority.None)]
-          [(CompilerIrReturnStorageAuthority.Invalid problem)
-            (CompilerIrReturnStorageAuthority.Invalid problem)]))]))
 
 ;; Missing evidence preserves declaration shape for diagnostics but strips the
 ;; storage-reuse permission. Matching a current name alone is never sufficient.
@@ -11360,20 +10800,6 @@
         instr-count
         spmd)]))
 
-(define (compiler-source-spans-entry-array-lookup
-  [slots : (& (__tl_dyn-array CompilerSourceSpansEntry))]
-  [index : i64]
-  [name : CompilerIrSymbolId]) : CompilerMaybeSourceSpan
-  (if (< index 0)
-    (No)
-    (let
-      [span-entry : CompilerSourceSpansEntry (array-ref slots index)]
-      [entry-name : CompilerIrSymbolId span-entry.name]
-      [span : ast.AstSourceSpan span-entry.span]
-      (if (compiler-ir-symbol-id-eq? entry-name name)
-        (Some span)
-        (compiler-source-spans-entry-array-lookup slots (- index 1) name)))))
-
 (define (compiler-source-spans-entry-array-lookup-location
   [slots : (& (__tl_dyn-array CompilerSourceSpansEntry))]
   [index : i64]
@@ -11392,14 +10818,6 @@
           (- index 1)
           name)))))
 
-(define (compiler-source-spans-entry-list-lookup
-  [entries : (& CompilerSourceSpansEntryList)]
-  [name : CompilerIrSymbolId]) : CompilerMaybeSourceSpan
-  (compiler-source-spans-entry-array-lookup
-    (& entries.slots)
-    (- entries.len 1)
-    name))
-
 (define (compiler-source-spans-lookup-location
   [spans : (& CompilerSourceSpans)]
   [name : CompilerIrSymbolId]) : CompilerMaybeSourceLocation
@@ -11409,13 +10827,6 @@
         (& entries.slots)
         (- entries.len 1)
         name)]))
-
-(define (compiler-source-spans-lookup
-  [spans : (& CompilerSourceSpans)]
-  [name : CompilerIrSymbolId]) : CompilerMaybeSourceSpan
-  (match spans
-    [(Spans entries _ _ spmd)
-      (compiler-source-spans-entry-list-lookup (& entries) name)]))
 
 (define (compiler-source-spans-insert-instr-entry-located
   [spans : CompilerSourceSpans]
@@ -11437,7 +10848,7 @@
   [function : CompilerIrSymbolId]
   [instr : (& CompilerIrInstr)]
   [span : ast.AstSourceSpan]) : CompilerSourceSpans
-  (compiler-source-spans-insert-instr-unlocated spans function instr span))
+  (compiler-source-spans-insert-instr-located spans function instr 0 span))
 
 (defenum CompilerSourceSpansMaybeInstrKey
   (No)
@@ -11458,13 +10869,6 @@
         (if (< dst 0)
           (No)
           (Some (Value function dst))))]))
-
-(define (compiler-source-spans-insert-instr-unlocated
-  [spans : CompilerSourceSpans]
-  [function : CompilerIrSymbolId]
-  [instr : (& CompilerIrInstr)]
-  [span : ast.AstSourceSpan]) : CompilerSourceSpans
-  (compiler-source-spans-insert-instr-located spans function instr 0 span))
 
 (define (compiler-source-spans-insert-instr-located
   [spans : CompilerSourceSpans]
@@ -13716,8 +13120,12 @@
               (when cold? (ir_i64_i64_map.insert-ref! (&mut out) name 1))]))
         (for [i (iterator.range 0 ecount)]
           (match (compiler-ir-extern-seq-borrow externs i)
-            [(Extern name _ _ _ _ _ _ _ _ _ _ cold?)
-              (when cold? (ir_i64_i64_map.insert-ref! (&mut out) name 1))]))
+            [(Extern name _ _ _ _ link _ _ _ _ _ cold?)
+              ;; A module's own declaration of a runtime trap has its own
+              ;; callee identity; only its link says that it is the trap.
+              (when
+                (or cold? (compiler-ir-runtime-control-flow-id? link))
+                (ir_i64_i64_map.insert-ref! (&mut out) name 1))]))
         out))))
 
 (define (compiler-ir-cold-abort-callee? [cname : i64]) : bool

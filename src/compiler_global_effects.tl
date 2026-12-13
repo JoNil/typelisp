@@ -83,7 +83,7 @@
           [edge : Edge (link-at (& source.links) (- head 1))]
           (add-call! out edge.node callee)
           (set! head edge.next)))))
-  (for [index (iterator.range 0 (ids.capacity (& source.writers)))]
+  (for [index (iterator.range 0 (ids.iter-end (& source.writers)))]
     (match (ids.entry-at (& source.writers) index)
       [(EntrySome global head)
         (while (!= head 0)
@@ -264,7 +264,7 @@
 (define (written-keys [graph : (& graph Graph)]) : words.Vec
   (let
     [out : words.Vec (words.new)]
-    (for [index (iterator.range 0 (ids.capacity (& graph.writers)))]
+    (for [index (iterator.range 0 (ids.iter-end (& graph.writers)))]
       (match (ids.entry-at (& graph.writers) index)
         [(EntrySome key head)
           (when (!= head 0) (words.push-ref! (&mut out) key))]

@@ -47,19 +47,13 @@
 (import (stdlib.vector.vector CompilerBackendLiteralKey) as literal_vec)
 (import (stdlib.sort.vec CompilerBackendLiteralKey) as literal_sort)
 
-(define (compiler-backend-string-set-list [set : be_state.BackendStringSet]) : be_state.BackendStringSeq
-  set.items)
-
-(define (compiler-backend-float-set-list [set : be_state.BackendFloatSet]) : be_state.BackendFloatSeq
-  set.items)
-
 (define (compiler-backend-program-collections-floats
   [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendFloatSeq
-  (compiler-backend-float-set-list collections.floats))
+  collections.floats.items)
 
 (define (compiler-backend-program-collections-bytes
   [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendStringSeq
-  (compiler-backend-string-set-list collections.bytes))
+  collections.bytes.items)
 
 (define (compiler-backend-program-collections-uses-avx2-i64-lane-id?
   [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
@@ -2745,7 +2739,7 @@
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : i64
   (let
     [mask : i64 0]
-    [capacity : i64 (backend_i64_i64_map.capacity (& runtime-index.calls))]
+    [capacity : i64 (backend_i64_i64_map.iter-end (& runtime-index.calls))]
     (for [i (iterator.range 0 capacity)]
       (match (backend_i64_i64_map.entry-at (& runtime-index.calls) i)
         [(EntrySome name _)

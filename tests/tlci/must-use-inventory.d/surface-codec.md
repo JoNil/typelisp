@@ -6,7 +6,7 @@ declarations are marked, removed, or replaced by a marked carrier.
 | Module | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |
 | `compiler_surface_ast` | 3 | `ResultSurfaceAstBytes`, `ResultSelectedSurfaceAstBytes`, `ResultSurfaceAstHydration` | Preserve encoding, limit and hydration errors. |
-| `compiler_surface_facts` | 3 | `ResultSurfaceTypecheckFactBytes`, `ResultSurfaceTypecheckFacts`, `ResultSurfaceTypecheckFactsBuilder` | Preserve fact encoding, decoding and build errors. |
+| `compiler_surface_facts` | 2 | `ResultSurfaceTypecheckFactBytes`, `ResultSurfaceTypecheckFacts` | Preserve fact encoding, decoding and build errors. |
 | `compiler_surface_hydrate` | 2 | `ResultCompilerSurfaceKey`, `ResultCompilerSurfaceHydration` | `Missing` and `KeyMismatch` are handled outcomes, not permission to discard the value. |
 | `compiler_surface_identity` | 3 | `ResultSurfaceIdentityBytes`, `ResultSurfaceIdentityPayload`, `ResultSurfaceIdentityHydration` | Preserve identity encoding and mismatch errors. |
 | `compiler_embedded_stdlib_tlci_codec` | 1 | `ResultCompilerEmbeddedStdlibTlciCodecModel` | Preserve malformed model errors. |
