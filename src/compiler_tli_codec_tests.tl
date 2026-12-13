@@ -166,6 +166,7 @@
         -1
         -1
         -1
+        (tli.tli-call-flow-opaque)
         -1
         (cast 0 : u8)
         0
@@ -282,6 +283,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
           0
@@ -307,6 +309,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
           0
@@ -672,6 +675,17 @@
       (tli.TliDecodeError.OffsetOutOfRange))))
 
 (test
+  tli-rejects-reserved-call-flow-bits
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    (let
+      [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
+      (set! (array-ref row.summary.call-flow 3) (+ tli.tli-call-flow-mask 1)))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& bundle)))
+      (tli.TliDecodeError.Flags))))
+
+(test
   tli-rejects-empty-global-write-set
   (let
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -963,7 +977,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v11-wire-tags-and-digests
+  tli-v12-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -973,7 +987,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 423 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 11 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 12 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -986,7 +1000,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "18062a87846f86a13f95f2a55ec2b451217422305d26e6a701a065b9ecac5294"
+            "cf23e6ab9bc34b84aabad94ed59de890d23f95bc3a74972e23aacc6df741e016"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -996,7 +1010,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "f7d63330889caaba7fe66414d61d1b5a8e49be8994a06e4c71a81d784f0651b1"
+              "831d87d109c38688a959657c4d27483a33c5106e5d653f8bdd36144e426289d4"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1261,6 +1275,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           0
           (cast 3 : u8)
           1
@@ -1290,6 +1305,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           5
           (cast 0 : u8)
           0
@@ -1319,6 +1335,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
           0

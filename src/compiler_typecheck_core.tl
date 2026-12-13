@@ -102988,7 +102988,8 @@
   ;; nested in.
   (reads effect_words.Vec)
   (depth i64)
-  ;; Call flow: the declaration whose calls are asked about.
+  ;; Call flow: the declaration whose calls are asked about; -2 when what is
+  ;; found holds in every program, whose functions are not all known.
   (subject i64)
   ;; Per pending function, the flow's clock at its last scan (0: none) and
   ;; where what that scan read starts and ends in `log`.
@@ -108817,7 +108818,7 @@
     (unsafe
       (int->ptr (cast address : u64) : (MutPtr TcGlobalCallEffects)))))
 
-(define (tc-call-flow-new [storage : i64] [count : i64]) : i64
+(define (tc-call-flow-collector [count : i64]) : TcGlobalEffectCollector
   (let
     [facts : TcGlobalEffectCollector
       (tc-global-effect-collector
@@ -108826,8 +108827,12 @@
         (__tl_make-array i64 (+ count 1))
         (tc_i64_i64_map.with-capacity 0)
         true)]
-    [cell : (__tl_dyn-array TcCallFlow) (__tl_make-array TcCallFlow 1)]
     (set! facts.outside 0)
+    facts))
+
+(define (tc-call-flow-new [storage : i64] [count : i64]) : i64
+  (let
+    [cell : (__tl_dyn-array TcCallFlow) (__tl_make-array TcCallFlow 1)]
     (set!
       (array-ref cell 0)
       (TcCallFlow
@@ -108836,7 +108841,7 @@
         0
         false
         (__tl_make-array TcAssumedDecl 0)
-        facts))
+        (tc-call-flow-collector count)))
     (unsafe
       (cast (ptr->int (__tl_array-data cell)) : i64))))
 
@@ -110925,8 +110930,64 @@
     (> c.flowing 0)
     (tc-flow-add! c c.function role (tc-arena-store-origin! ctx c id))))
 
-;; How calls of function `index` (-1: unknown) are followed: 1, its body is scanned; 2, a
-;; stdlib function, whose stores the arena-store summary knows; 3, not at all.
+;; Call flow: take what the interface row of declaration `index` says it does.
+;; Returns 0, or 3 when it says nothing.
+(define (tc-flow-read-row!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [index : i64]) : i64
+  (tc-with-tli-facts
+    [facts ctx]
+    3
+    (let
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-fn-summary-slot
+          (& facts)
+          (tc-tli-hydrated-decl-canonical-id ctx index))]
+      [row : (Array i64 4)
+        (if (or (< slot 0) (!= c.outside 0))
+          (tli.tli-call-flow-opaque)
+          (array-ref facts.fn-summaries.slots slot).call-flow)]
+      [known? : bool false]
+      (for [role (iterator.range 0 4)]
+        (when
+          (!= (array-ref row role) tli.tli-call-flow-unknown)
+          (set! known? true)))
+      (if known?
+        (begin
+          (for [role (iterator.range 0 4)]
+            (tc-flow-add! c index role (array-ref row role)))
+          0)
+        3))))
+
+;; What calls of each of the first `count` declarations do in any program, for
+;; its interface row.
+(define (tc-call-flow-rows [ctx : TcContext] [count : i64]) : (__tl_dyn-array
+    (Array i64 4))
+  (let
+    [rows : (__tl_dyn-array (Array i64 4))
+      (__tl_make-array (Array i64 4) count)]
+    [c : TcGlobalEffectCollector (tc-call-flow-collector count)]
+    [none : effect_words.Vec (effect_words.new)]
+    (set! c.subject -2)
+    (for [index (iterator.range 0 count)]
+      (let
+        [kind : i64 (tc-flow-kind! ctx (&mut c) index)]
+        (when (= kind 1) (tc-flow-want! (&mut c) index (& none) -1))))
+    (tc-flow-settle! ctx (&mut c))
+    (for [index (iterator.range 0 count)]
+      (set! (array-ref rows index) (tli.tli-call-flow-opaque))
+      (when
+        (!= (tc-flow-kind! ctx (&mut c) index) 3)
+        (for [role (iterator.range 0 4)]
+          (set!
+            (array-ref (array-ref rows index) role)
+            (bit-and (tc-flow-get (& c) index role) tli.tli-call-flow-mask)))))
+    rows))
+
+;; How calls of function `index` (-1: unknown) are followed: 1, its body is
+;; scanned or its interface row says what it does; 2, a stdlib function, whose
+;; stores the arena-store summary knows; 3, not at all.
 ;; Call flow scans stdlib, generated and wrapped functions too.
 (define (tc-flow-kind!
   [ctx : TcContext]
@@ -110975,14 +111036,18 @@
                   3
                   (match (ast.ast-decl-unwrapped (& decl))
                     [(DefFn _ _ _ _ _ _) 1]
+                    [(Extern _ _ _ _ _) (tc-flow-read-row! ctx c index)]
                     [_ 3]))]
               [_ 3])))
-        (when
-          (= (array-ref c.collected index) 1)
-          (effect_words.push-ref! (&mut c.pending) index)
-          (for [_ (iterator.range 0 3)]
-            (effect_words.push-ref! (&mut c.scanned) 0))
-          (when (< c.depth 32) (tc-flow-nest! ctx c))))])
+        (cond
+          [(= (array-ref c.collected index) 0)
+            (set! (array-ref c.collected index) 1)]
+          [(= (array-ref c.collected index) 1)
+            (effect_words.push-ref! (&mut c.pending) index)
+            (for [_ (iterator.range 0 3)]
+              (effect_words.push-ref! (&mut c.scanned) 0))
+            (when (< c.depth 32) (tc-flow-nest! ctx c))]
+          [else unit]))])
   (array-ref c.collected index))
 
 ;; The key of the lambda or declared function that `id` is or names, or -1.
@@ -111174,6 +111239,7 @@
               [(not calls?) true]
               [(>= function 0) true]
               [builtin? false]
+              [(= c.subject -2) true]
               [else
                 (tc-flow-value-keeps?
                   ctx
@@ -111456,6 +111522,7 @@
         (replace! c.tagged (tc_i64_i64_map.with-capacity 0))
         true)]
     (set! inner.outside c.outside)
+    (set! inner.subject c.subject)
     (set! inner.depth (+ c.depth 1))
     (set! inner.clock c.clock)
     (set! inner.flow (replace! c.flow (tc_i64_i64_map.with-capacity 0)))

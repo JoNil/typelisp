@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  11)
+  12)
 (define tli-header-size : i64
   144)
 
@@ -288,6 +288,25 @@
 (define tli-max-spmd-expr-depth : i64
   64)
 
+;; `TliFnSummary.call-flow`: the bit of a parameter `i` below 59 is `1 << i`.
+;; What the function allocates where its caller allocates.
+(define tli-call-flow-own : i64
+  1152921504606846976)
+
+;; Anything: nothing is known of the fact.
+(define tli-call-flow-unknown : i64
+  2305843009213693952)
+(define tli-call-flow-mask : i64
+  4035225266123964415)
+
+;; The `call-flow` of a function nothing is known of.
+(define (tli-call-flow-opaque) : (Array i64 4)
+  (let
+    [facts : (Array i64 4) (make-array i64 4)]
+    (for [role (iterator.range 0 4)]
+      (set! (array-ref facts role) tli-call-flow-unknown))
+    facts))
+
 (defstruct TliFnSummary
   (effect-flags i64)
   (arena-arg-store-mask i64)
@@ -307,6 +326,10 @@
   ;; signatures of the calls through function values the function's safe
   ;; code reaches, transitively, else -1 (#11168).
   (spawn-call-set i64)
+  ;; Whose content (`tli-call-flow-own`) the function may store into a global,
+  ;; store through an argument and return, and which parameters it calls
+  ;; (#11653).
+  (call-flow (Array i64 4))
   (call-memory i64)
   (call-clean u8)
   (return-alias i64)

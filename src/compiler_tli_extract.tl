@@ -748,7 +748,9 @@
   (arena-set-bucket indices.Vec)
   ;; Per arena-store bucket: the distinct `(-> params unit)` type ids of the
   ;; call signatures that reached it (`tc-arena-store-call-node`).
-  (arena-bucket-calls (__tl_dyn-array indices.Vec)))
+  (arena-bucket-calls (__tl_dyn-array indices.Vec))
+  ;; Per declaration: its row's `call-flow`.
+  (call-flow (__tl_dyn-array (Array i64 4))))
 
 ;; A declaration is impure on its own when comptime code may not run it: it is
 ;; unsafe or extern, or its body fails the comptime-purity walk.
@@ -941,7 +943,8 @@
             sets
             parent
             bucket-of
-            calls))))))
+            calls
+            (tc.tc-call-flow-rows ctx count)))))))
 
 ;; Per node of `graph`, the globals it reaches through key `base + global`:
 ;; writes at base 0, reads past `tc-global-effect-read-key`. Each entry packs
@@ -1484,6 +1487,7 @@
       spawn-write-set
       spawn-read-set
       spawn-call-set
+      (array-ref facts.call-flow index)
       -1
       (cast 0 : u8)
       0
@@ -1578,6 +1582,7 @@
       spawn-write-set
       spawn-read-set
       spawn-call-set
+      (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
       0
@@ -1890,6 +1895,8 @@
       (tli-extract-write-set! out facts (& spawn-writes-out))
       (tli-extract-write-set! out facts (& spawn-reads-out))
       (tli-extract-spawn-call-set! out ctx roots (& spawn-calls-out))
+      ;; A call of a dispatch is not followed.
+      (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
       0

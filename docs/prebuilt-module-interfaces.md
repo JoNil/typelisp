@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `11` and there is no compatibility reader, so a newer
+  `schema_version` is `12` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -87,7 +87,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v8 wire format
+## `.tli` v12 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `11` |
+| `[4..8]` | `schema_version: u32` | `12` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -294,6 +294,15 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    spawned-task check routes the function to its own buckets of those
    signatures, so a consumer callback reaches it as from source
    ([#11168](https://github.com/JoNil-Botta/typelisp/issues/11168))),
+   `u64 call_flow[4]` (whose content the function may store into a global,
+   store through an argument and return, and which parameters it calls: bit
+   `i` below 59 is parameter `i`, bit 60 what it allocates where its caller
+   allocates, and bit 61 anything. The producer reads them off the same scan
+   a source caller does, `tc-call-flow-rows`, except that a function value
+   which is no parameter may belong to another program, so it may keep all it
+   is given. Extern, dispatch and lambda rows say nothing, bit 61 four times,
+   and a call of one may do all that its types allow
+   ([#11653](https://github.com/JoNil-Botta/typelisp/issues/11653))),
    `i64 call_memory` (`-1` when absent, otherwise packed optimizer call-memory
    bits), `u8 call_clean` (bits 0..3: memory/global/unconditional-global/header
    cleanliness; bits 4..7 reserved `0`), `i64 return_alias` (`0` = none,
