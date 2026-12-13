@@ -2113,8 +2113,12 @@ holding one, or, for a function value, which is copied out, any function type.
 The tie is by type alone: a result such as an `i64`, or of a type that shares no
 owned part with the storage, stays plain, but a callee that returns a fresh value
 of a matching type is tied too, such as a new `String` from a callee lent a
-struct with a `String` field. A tied value follows the rules above: it may not be
-passed by value to a plain parameter, returned, or used after its arena ends.
+struct with a `String` field. A lifetime argument ties only the parts whose
+fields are declared `(in r T)`, so a result `(R o)` with a plain `String` field
+is tied as a whole. A tied value follows the rules above: it may not be passed by
+value to a plain parameter, returned, or used after its arena ends. Under a
+`with-arena` nested in the lent storage's `with-arena`, a result tagged with the
+inner region gets no second tag: no safe call ends the outer arena early.
 
 A `&mut` whose lifetime is an arena region converts to no other lifetime, except
 for the length of one call. Two parameters that share a lifetime, `(&mut r T)`
@@ -2125,8 +2129,10 @@ storage, whatever the result type (E0206); give them separate lifetimes. Section
 A value from an arena that an explicit end can reclaim (an `arena.make` owner's
 brand or phase) may be stored only into storage whose type names that arena:
 outliving the target lexically is not enough, since a safe destroy, rewind or
-`:invalidate` call can end the arena first. Such a store is rejected with
-`E0205` even when the program never ends the arena early.
+`:invalidate` call can end the arena first. The type must name it for every part
+the storage owns: a lifetime argument that bounds only a reference does not
+count. Such a store is rejected with `E0205` even when the program never ends the
+arena early.
 
 **Implementation note (non-normative).** The current checker can give a plain
 type to a *scalar* of type `(in r T)` when it is an operand of `+` or `-` whose
@@ -7791,9 +7797,14 @@ out of a place and
 - store through an argument that refers to other storage with room for such a
   part, or through what a called closure captures.
 
-Storing into storage of the same region is no escape. A function value is copied
-out rather than taken, so lending one needs no take. A `with` cleanup is checked
-as a call with the binding's value.
+Storing into storage of the same region is no escape: the `&mut`, and every one
+reachable through it, must have that region as its lifetime. A frame tuple with
+one part from the arena is other storage. A function value is copied out rather
+than taken, so lending one needs no take.
+
+A `with` cleanup is checked as a call that lends the binding's value. It is also
+rejected when the value owns arena storage, other than behind raw pointers, and
+the cleanup may store anything that can hold an allocation into a global.
 
 **Bare arena parameters (#8173):** inside a function, a bare `arena.Arena`
 parameter is an arena with an elided brand of its own: allocating through it
