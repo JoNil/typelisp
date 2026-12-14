@@ -78,10 +78,6 @@
       (let
         [arms : comptime.MatchArmList (comptime.match-arm-list-empty)]
         [i : i64 (- (enum-variant-count T) 1)]
-        [owner : String
-          (comptime.string-append
-            (type-nominal-module T)
-            (comptime.string-append "." (type-nominal-name T)))]
         (while (>= i 0)
           (let
             [prefix : String
@@ -111,9 +107,7 @@
               (comptime.match-arm-list-cons
                 (comptime.match-arm
                   (comptime.pattern-variant
-                    (comptime.string-append
-                      owner
-                      (comptime.string-append "." (enum-variant-name T i)))
+                    (enum-variant-name T i)
                     (comptime.pattern-list-bindings prefix count))
                   (comptime.expr-begin-unit items))
                 arms)))

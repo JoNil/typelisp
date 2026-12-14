@@ -1,0 +1,46 @@
+# A large by-value struct reaches a C callee as bytes after a hidden result
+# pointer (#11725), after a 12-byte struct (#11726) and in a variadic call. The
+# integration rows run the same fixtures at -O0, -O1 and -O2; that manifest
+# cannot select -Os.
+
+args --stdlib-root {{root}}/stdlib
+
+case c326-sret-struct-args-size-linux
+source tests/integration/c_abi_sret_struct_args.tl
+target linux-x86_64
+opt s
+# 24 bytes go to the outgoing area, the last 8 of them to 16(%rsp).
+in fn _tl_c_abi_sret_struct_args_call_literal
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_sret_struct_args_call_let
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+# Once per call.
+in fn _tl_c_abi_sret_struct_args_call_twice_inlined
+count = 2 ^[[:space:]]+call tl_cabi_sret_scale$
+count = 2 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_sret_struct_args_call_pointer
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+
+# Win64 passes the address of a fresh copy for each call.
+case c326-sret-struct-args-size-win64
+source tests/integration/c_abi_sret_struct_args.tl
+target windows-x86_64
+opt s
+in fn _tl_c_abi_sret_struct_args_call_clobber
+count = 2 ^[[:space:]]+call tl_cabi_sret_clobber$
+count = 2 ^[[:space:]]+movups %xmm[0-9]+, [0-9]*\(%r[a-z0-9]+\)$
+
+case c326-memory-struct-args-size-linux
+source tests/integration/c_abi_memory_struct_args.tl
+target linux-x86_64
+opt s
+in fn _tl_c_abi_memory_struct_args_forward_words12
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_memory_struct_args_forward_floats12
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_memory_struct_args_local_words12
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+in fn _tl_c_abi_memory_struct_args_call_variadic
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 16\(%rsp\)$
+# Two double arguments.
+count = 1 ^[[:space:]]+movb \$2, %al$

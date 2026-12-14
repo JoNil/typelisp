@@ -73,9 +73,4 @@ startup gates, Win64 SEH procedure anchors, and data-only byte directive sites. 
 closed parsing, payload drift, target/ABI and anchor completeness, all
 profile/debug runtime variants, and Windows context/callback semantics.
 
-Final executable ranges, generated-function frame facts, native-link evidence,
-and compatibility decisions belong to the later certification layers. Those
-consumers must bind this exact semantic identity to their final range facts and
-invalidate the result whenever it changes.
-
 Linux executable assembly emission selects memchr, the TLCI image bridge, forward byte/word copy loops, and word fill only when the program references the corresponding symbol. Direct calls, external symbol aliases and address-taken symbols all retain the helper. The two forward-copy leaves retain their dependency on the always-selected memcpy recipe. Emission without a program entry, and Windows recipes retain their existing full runtime selection.

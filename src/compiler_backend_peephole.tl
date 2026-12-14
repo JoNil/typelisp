@@ -4,6 +4,7 @@
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_state as be_state)
+(import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_outline_miner.*)
 (import stdlib.comptime)
 (import stdlib.iterator)
@@ -2963,10 +2964,10 @@
 
 ;; Provenance bit carried ABOVE every key an owner slot holds: set when the
 ;; mirror was established by a STORE `movq %reg, SLOT`, clear when a LOAD
-;; established it. Only a call reads it (see call-preserved-owner); every other
-;; consumer compares keys through `owner-key-eq?`, which strips it, so a mirror
-;; behaves identically either way inside a call-free run. Keys parsed from a
-;; line never carry it. Stack keys are small positives and global keys are
+;; established it. Only a call reads it (see owners-clear-call-clobbers!); every
+;; other consumer compares keys through `owner-key-eq?`, which strips it, so a
+;; mirror behaves identically either way inside a call-free run. Keys parsed from
+;; a line never carry it. Stack keys are small positives and global keys are
 ;; negative, so bit 62 is free and setting it on a stack key keeps it positive.
 (define compiler-backend-peephole-owner-key-store-bit : i64
   4611686018427387904)
@@ -3629,10 +3630,10 @@
           (set! m (bit-xor m lsb))))
       (set! owners.mask keep))))
 
-;; Owner map after a normal call returns. Preserve only stack-slot owners in the
-;; tracked registers whose values are guaranteed across both SysV and Win64
-;; Internal calls; RSI/RDI are volatile under both, and RBP is intentionally
-;; untracked.
+;; Owner map after a normal call returns. Preserve only load-made stack owners in
+;; tracked registers that both SysV and Win64 Internal calls keep; RBP is
+;; intentionally untracked. The slot of a store-made owner may be an outgoing
+;; argument, which the callee may overwrite; nothing loads from that area.
 (define (compiler-backend-peephole-owners-clear-call-clobbers!
   [owners : (&mut owners be_state.CompilerBackendPeepholeOwners)]) : unit
   (let
@@ -23490,23 +23491,7 @@
                               (if (< dst 3)
                                 1
                                 2)))]
-                        [row : i64 (* callee 30)]
-                        [cell : i64 (+ row pair)]
-                        [previous : u16 (array-ref counts cell)]
-                        ;; Saturation keeps very large programs eligible.
-                        [count : u16
-                          (if (= previous 65535)
-                            previous
-                            (+ previous 1))]
-                        [winner : i64 (array-ref best callee)]
-                        (set! (array-ref counts cell) count)
-                        (when
-                          (or
-                            (> count (array-ref counts (+ row winner)))
-                            (and
-                              (= count (array-ref counts (+ row winner)))
-                              (< pair winner)))
-                          (set! (array-ref best callee) pair))
+                        (mir_shrink.count-arg-entry! counts best callee pair)
                         (arg_entry_events.push-ref!
                           events
                           (CompilerBackendArgEntryEvent
@@ -23526,12 +23511,6 @@
                     reads
                     (compiler-backend-swb-reg-mask-range data src-start comma)))
                 (set! end (- start 1))))))))))
-
-;; A quoted ELF-local name contains ':' which cannot occur in the backend's
-;; assembler identifiers. Keep it in the symbol table with a three-byte range
-;; so the public entry's address and size still describe only the original body.
-(define (compiler-backend-arg-entry-symbol [callee : i64]) : String
-  (str_cat.str-cat "\"__tl_arg_entry:" (string.int->string callee) "\""))
 
 ;; The assembly chunks and their replacement buffer share the same home
 ;; arena. The String header can therefore point directly into the immutable
@@ -23570,7 +23549,7 @@
             (>= (array-ref counts (+ (* event.callee 30) pair)) 2)
             (or (< event.pair 0) (= event.pair pair)))
           (let
-            [entry : String (compiler-backend-arg-entry-symbol event.callee)]
+            [entry : String (mir_shrink.arg-entry-symbol event.callee)]
             (set!
               result
               (compiler-backend-arg-entry-append-range
@@ -23579,9 +23558,7 @@
                 copied
                 event.move-start))
             (if (< event.pair 0)
-              (let
-                [src : i64 (/ pair 6)]
-                [dst : i64 (% pair 6)]
+              (begin
                 (text_buf.append!
                   result
                   (str_cat.str-cat
@@ -23594,16 +23571,10 @@
                     entry
                     ":\n    movq "
                     (compiler_abi.compiler-abi-register-spelling
-                      (if (= src 0)
-                        compiler_abi.compiler-reg-id-rbx
-                        (+ compiler_abi.compiler-reg-id-r12 (- src 1))))
+                      (mir_shrink.arg-entry-source pair))
                     ", "
                     (compiler_abi.compiler-abi-register-spelling
-                      (+
-                        dst
-                        (if (< dst 2)
-                          1
-                          4)))
+                      (mir_shrink.arg-entry-destination pair))
                     "\n"
                     (be_operand.compiler-backend-emit-function-size-directive
                       (Linux)
@@ -23746,6 +23717,7 @@
 
 (define (compiler-backend-arg-entry-optimize-with-ranges
   [final : text_buf.TextBuf]
+  [sink-address : i64]
   [metadata : be_state.CompilerBackendArgEntries]
   [home : arena.Arena]
   [range-count : i64]
@@ -23777,6 +23749,12 @@
         (&mut defined)
         (&mut events))
       (set! (array-ref event-ends i) events.len))
+    (mir_shrink.take-arg-entries!
+      sink-address
+      (& metadata.symbols)
+      (&mut counts)
+      (&mut best)
+      (&mut defined))
     (unsafe
       (in-arena
         (arena.from-raw-handle (arena.raw-handle home))
@@ -23814,6 +23792,7 @@
 
 (define (compiler-backend-arg-entry-optimize
   [final : text_buf.TextBuf]
+  [sink-address : i64]
   [metadata : be_state.CompilerBackendArgEntries]
   [home : arena.Arena]) : text_buf.TextBuf
   (let
@@ -23822,6 +23801,7 @@
     [ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     (compiler-backend-arg-entry-optimize-with-ranges
       final
+      sink-address
       metadata
       home
       0

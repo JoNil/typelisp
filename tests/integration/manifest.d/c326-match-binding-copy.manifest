@@ -1,0 +1,5 @@
+# A match binding of a copyable value is not changed by a later write of the
+# matched variable, nor the other way round (#11763).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+match_binding_value|all|0,1,2|tests/integration/match_binding_value.tl|42|-|-|-|-
