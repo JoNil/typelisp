@@ -61,7 +61,7 @@ stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*function.tl:1:1$
 step test-function
 run test "{{dir}}/function.tl" --opt-level {{opt}}
-exit 1
+exit 2
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*function.tl:1:1$
@@ -79,7 +79,7 @@ stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*template.tl:1:1$
 step test-template
 run test "{{dir}}/template.tl" --opt-level {{opt}}
-exit 1
+exit 2
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*template.tl:1:1$
@@ -97,7 +97,7 @@ stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*extern.tl:1:1$
 step test-extern
 run test "{{dir}}/extern.tl" --opt-level {{opt}}
-exit 1
+exit 2
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*extern.tl:1:1$
@@ -115,7 +115,7 @@ stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*global.tl:2:1$
 step test-global
 run test "{{dir}}/global.tl" --opt-level {{opt}}
-exit 1
+exit 2
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*global.tl:2:1$
@@ -133,7 +133,7 @@ stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*struct.tl:1:1$
 step test-struct
 run test "{{dir}}/struct.tl" --opt-level {{opt}}
-exit 1
+exit 2
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*struct.tl:1:1$
@@ -151,7 +151,7 @@ stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*dispatch.tl:2:1$
 step test-dispatch
 run test "{{dir}}/dispatch.tl" --opt-level {{opt}}
-exit 1
+exit 2
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*dispatch.tl:2:1$
@@ -169,7 +169,7 @@ stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*variant.tl:1:1$
 step test-variant
 run test "{{dir}}/variant.tl" --opt-level {{opt}}
-exit 1
+exit 2
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*variant.tl:1:1$
