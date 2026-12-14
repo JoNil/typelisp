@@ -279,35 +279,26 @@
   [cnt : i64]
   [free-mask : i64]) : bool
   (let
-    [dk (__tl_make-array i64 cnt)]
-    [dv (__tl_make-array i64 cnt)]
-    [sk (__tl_make-array i64 cnt)]
+    [loc (__tl_make-array i64 (shl cnt 2))]
     [sk0 (__tl_make-array i64 cnt)]
-    [sv (__tl_make-array i64 cnt)]
     [regs (__tl_make-array i64 16)]
     [slots (__tl_make-array i64 64)]
     [b (mir_obj.mir-fn-builder-new)]
     (for [i (iterator.range 0 cnt)]
       (let
         [m : i64 (array-ref moves i)]
-        (set! (array-ref dk i) (shr m 30))
-        (set! (array-ref dv i) (bit-and (shr m 20) 1023))
-        (set! (array-ref sk i) (bit-and (shr m 10) 1023))
-        (set! (array-ref sk0 i) (array-ref sk i))
-        (set! (array-ref sv i) (bit-and m 1023))))
+        [bi : i64 (shl i 2)]
+        (set! (array-ref loc bi) (shr m 30))
+        (set! (array-ref loc (+ bi 1)) (bit-and (shr m 20) 1023))
+        (set! (array-ref loc (+ bi 2)) (bit-and (shr m 10) 1023))
+        (set! (array-ref sk0 i) (array-ref loc (+ bi 2)))
+        (set! (array-ref loc (+ bi 3)) (bit-and m 1023))))
     (for [r (iterator.range 0 16)]
       (set! (array-ref regs r) (+ 1000 r)))
     (for [o (iterator.range 0 64)]
       (set! (array-ref slots o) (+ 2000 (* o 8))))
     (unless
-      (mir_leaf.emit-par-loc-moves!
-        (&mut b)
-        cnt
-        (& dk)
-        (& dv)
-        (&mut sk)
-        (& sv)
-        free-mask)
+      (mir_leaf.emit-par-loc-moves! (&mut b) cnt (&mut loc) free-mask)
       (return false))
     (for [k (iterator.range 0 b.instrs.len)]
       (let
@@ -326,14 +317,15 @@
           [else (return false)])))
     (for [i (iterator.range 0 cnt)]
       (let
+        [bi : i64 (shl i 2)]
         [want : i64
           (if (= (array-ref sk0 i) 0)
-            (+ 1000 (array-ref sv i))
-            (+ 2000 (array-ref sv i)))]
+            (+ 1000 (array-ref loc (+ bi 3)))
+            (+ 2000 (array-ref loc (+ bi 3))))]
         [got : i64
-          (if (= (array-ref dk i) 0)
-            (array-ref regs (array-ref dv i))
-            (array-ref slots (/ (array-ref dv i) 8)))]
+          (if (= (array-ref loc bi) 0)
+            (array-ref regs (array-ref loc (+ bi 1)))
+            (array-ref slots (/ (array-ref loc (+ bi 1)) 8)))]
         (when (!= want got) (return false))))
     true))
 
@@ -3481,10 +3473,8 @@
       0)
     (let
       [ends (mir_leaf.tail-ends-new)]
-      (mir_leaf.drop-dead-spill-stores!
-        (&mut b)
-        (& (mir_leaf.DseSlots 16 cand))
-        (&mut ends)))
+      [ds (mir_leaf.DseSlots 16 cand)]
+      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends)))
     (test.assert-i64-eq b.instrs.len 9 "only the two unread stores go")
     (for [d (iterator.range 0 4)]
       (test.assert-i64-eq
@@ -3542,10 +3532,8 @@
       (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
       (let
         [ends (mir_leaf.tail-ends-new)]
-        (mir_leaf.drop-dead-spill-stores!
-          (&mut b)
-          (& (mir_leaf.DseSlots 0 cand))
-          (&mut ends)))
+        [ds (mir_leaf.DseSlots 0 cand)]
+        (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends)))
       (for [w (iterator.range 0 3)]
         (test.assert-i64-eq
           (rsp-stores-at (& b) (* w 8))
@@ -3744,10 +3732,8 @@
     (push-ins! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0)
     (let
       [ends (tail-ends-of (& b))]
-      (mir_leaf.drop-dead-spill-stores!
-        (&mut b)
-        (& (mir_leaf.DseSlots 0 cand))
-        (&mut ends))
+      [ds (mir_leaf.DseSlots 0 cand)]
+      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends))
       (mir_leaf.merge-tails! (&mut b) (& ends)))
     (test.assert-i64-eq
       (count-ops (& b) mir_obj.mir-op-ret)
@@ -3838,10 +3824,9 @@
           8
           9)]
       (set! (array-ref cand 0) true)
-      (mir_leaf.drop-dead-spill-stores!
-        (&mut b)
-        (& (mir_leaf.DseSlots 0 cand))
-        (&mut ends))
+      (let
+        [ds (mir_leaf.DseSlots 0 cand)]
+        (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends)))
       (test.assert-i64-eq (rsp-stores-at (& b) 0) 0 "the dead stores go")
       (mir_leaf.merge-tails! (&mut b) (& ends))
       (test.assert-i64-eq
@@ -3912,10 +3897,9 @@
       (count-ops (& b) mir_obj.mir-op-cmp-rr)
       1
       "the prologue probes its pages in a loop")
-    (mir_leaf.drop-dead-spill-stores!
-      (&mut b)
-      (& (mir_leaf.DseSlots 0 cand))
-      (&mut ends))
+    (let
+      [ds (mir_leaf.DseSlots 0 cand)]
+      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends)))
     (test.assert-i64-eq (rsp-stores-at (& b) 8) 0 "the dead stores go")
     (mir_leaf.merge-tails! (&mut b) (& ends))
     (test.assert-i64-eq
@@ -5824,26 +5808,17 @@ entry:
     [b (mir_obj.mir-fn-builder-new)]
     [rax : i64 mir_leaf.r-rax]
     [rdx : i64 abi.compiler-reg-id-rdx]
-    [kind : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [from-kind : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [to : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [from : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [loc : (__tl_dyn-array i64) (__tl_make-array i64 8)]
     [val : (Array i64 16) (array 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)]
-    (for [i (iterator.range 0 2)]
-      (set! (array-ref kind i) 0)
-      (set! (array-ref from-kind i) 0))
-    (set! (array-ref to 0) rdx)
-    (set! (array-ref from 0) rax)
-    (set! (array-ref to 1) rax)
-    (set! (array-ref from 1) rdx)
+    (set! (array-ref loc 1) rdx)
+    (set! (array-ref loc 3) rax)
+    (set! (array-ref loc 5) rax)
+    (set! (array-ref loc 7) rdx)
     (test.assert-true
       (mir_leaf.emit-par-loc-moves!
         (&mut b)
         2
-        (& kind)
-        (& to)
-        (&mut from-kind)
-        (& from)
+        (&mut loc)
         mir_leaf.caller-gp-mask)
       "a free scratch breaks the cycle")
     (for [i (iterator.range 0 b.instrs.len)]
