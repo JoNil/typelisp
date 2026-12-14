@@ -16501,13 +16501,7 @@
       (set! index (+ index 1)))
     (try
       (normalize-close-regions! state (&mut bits) edges count words outlives?))
-    (while (normalize-close-phases!
-      (& state)
-      shapes
-      nodes
-      edges
-      words
-      (&mut bits))
+    (while (normalize-close-phases! state shapes nodes edges words (&mut bits))
       (try
         (normalize-close-regions! state (&mut bits) edges count words outlives?)))
     (Ok bits)))

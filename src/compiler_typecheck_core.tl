@@ -24270,7 +24270,6 @@
                 shadow
                 allow-region?
                 spawn?
-                region-function?
                 foreign?
                 specialized?
                 open-start
@@ -24307,7 +24306,6 @@
                             shadow
                             allow-region?
                             spawn?
-                            region-function?
                             foreign?
                             specialized?
                             open-start
@@ -24465,7 +24463,6 @@
   [shadow : i64]
   [allow-region? : bool]
   [spawn? : bool]
-  [region-function? : bool]
   [foreign? : bool]
   [specialized? : bool]
   [open-start : i64]
@@ -104681,21 +104678,16 @@
       [chosen? : bool
         (and
           (!= collector.outside 0)
-          (and
-            (>= value 0)
-            (or
-              (tc_i64_i64_map.contains?
-                (& collector.tagged)
-                (tc-arena-store-node ctx value))
-              (tc-arena-store-explicit-result? ctx collector value)
-              (and
-                (>= collector.inarena 0)
-                (tc-arena-store-fresh?
-                  ctx
-                  collector
-                  value
-                  collector.bindings.len))
-              (tc-arena-store-copy? ctx slot))))]
+          (>= value 0)
+          (or
+            (tc_i64_i64_map.contains?
+              (& collector.tagged)
+              (tc-arena-store-node ctx value))
+            (tc-arena-store-explicit-result? ctx collector value)
+            (and
+              (>= collector.inarena 0)
+              (tc-arena-store-fresh? ctx collector value collector.bindings.len))
+            (tc-arena-store-copy? ctx slot)))]
       (cond
         [(> collector.flowing 0)
           (unless
@@ -150443,7 +150435,8 @@
                   named)))]
           (when
             (and
-              (and (!= cleanup -2) (not (tc-call-flow-end? ctx cleanup)))
+              (!= cleanup -2)
+              (not (tc-call-flow-end? ctx cleanup))
               (or
                 (= mode 0)
                 (tc-call-flow-keeps? ctx (&mut facts) cleanup (No) 0)))
@@ -150577,11 +150570,10 @@
                       (tc-type-contains-reference? (& (ast.ty-node-get ret)))))
                   (and
                     (!= result 0)
-                    (and
-                      (!= (bit-and held bit) 0)
-                      (or
-                        (!= (bit-and (bit-or parts result) 8) 0)
-                        (!= (bit-and (bit-and parts result) (bit-not 16)) 0)))))
+                    (!= (bit-and held bit) 0)
+                    (or
+                      (!= (bit-and (bit-or parts result) 8) 0)
+                      (!= (bit-and (bit-and parts result) (bit-not 16)) 0))))
                 (set! fits (bit-or fits bit)))))
           (when
             construct?

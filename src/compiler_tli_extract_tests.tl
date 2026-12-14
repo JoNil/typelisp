@@ -848,7 +848,7 @@
       (test.assert-i64-eq
         (array-ref fn.summary.call-flow role)
         (array-ref expected role)
-        (string.append name (string.int->string role))))))
+        (string.copy name)))))
 
 (test
   tli-call-flow-rows
