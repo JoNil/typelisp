@@ -189,6 +189,23 @@
     (arena.destroy-safe! o)
     n))
 
+;; A callee that allocates in an arena of its own choice, not the selected one.
+(define pool : arena.Arena
+  (arena.make))
+
+(define (pool-arena) : arena.Arena
+  pool)
+
+(define (grow) : unit
+  (set! kept.s (in-arena (pool-arena) (string.append "ab" "cd"))))
+
+(define (pool-grown) : i64
+  (let
+    [o (arena.make)]
+    (in-arena o (grow))
+    (arena.destroy-safe! o)
+    (size (& kept.s))))
+
 (define (main) : i64
   (+
     (handle-unkept)
@@ -202,4 +219,5 @@
     (phase-around)
     (with-counted)
     (finish (arena.make))
-    (hook-counted)))
+    (hook-counted)
+    (pool-grown)))

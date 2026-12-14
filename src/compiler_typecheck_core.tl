@@ -110851,14 +110851,21 @@
       (if (and calls? (>= function 0))
         (tc-flow-takes ctx function)
         -1)]
+    [arena? : bool
+      (and
+        calls?
+        (match (tc-global-effect-declared-type ctx name true)
+          [(Some ty) (tc-arena-type? ctx (& ty))]
+          [(No) false]))]
     (when (tc-constructor-handle? handle) (return 0))
     (when
       (and
-        calls?
-        (= args.len 0)
-        (match (tc-global-effect-declared-type ctx name true)
-          [(Some ty) (tc-arena-type? ctx (& ty))]
-          [(No) false]))
+        arena?
+        (or
+          (= function -1)
+          (tc-sync-stdlib-function? ctx function "stdlib.arena/current")
+          (tc-sync-stdlib-function? ctx function "stdlib.arena/make")
+          (tc-sync-stdlib-function? ctx function "stdlib.arena/make-atomic")))
       ;; It may also be the arena selected here.
       (return (bit-or tc-flow-owner c.selected)))
     (for [index (iterator.range 0 args.len)]
@@ -110878,9 +110885,10 @@
       (and
         calls?
         (>= function -1)
+        (not arena?)
         (= (bit-and (bit-or held c.selected) (bit-not tc-flow-own)) 0))
       ;; It moves no content of a parameter's and allocates none, so nothing need
-      ;; be known of it.
+      ;; be known of it, unless it picks an arena to allocate in.
       (return (tc-flow-allocated c)))
     (tc-flow-want! c function (& values) 0)
     (let
