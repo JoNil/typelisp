@@ -36099,6 +36099,7 @@ entry:
 
 (define (compiler-backend-direct-tail-call-stack-slot
   [target : be_state.CompilerBackendTarget]) : String
+  ;; lint-allow: identical-if-branches -- both targets emit the same FPO-relative tail slot
   (if (be_facts.compiler-backend-target-windows? target)
     ;; Win64 FPO rebases the outgoing tail stack-arg store (no Internal shadow).
     "    movq %r10, 96(%rsp)\n"

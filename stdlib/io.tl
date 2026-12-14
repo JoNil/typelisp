@@ -3114,8 +3114,8 @@
   io-core-macros-prelude
   (let
     [zero : i64
-      (if (> (stdlib.io.arg-count) 0)
-        0
+      (begin
+        (> (stdlib.io.arg-count) 0)
         0)]
     [value : i64 0]
     (begin
