@@ -1,0 +1,2 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+regalloc_call_hole_moved_home|all|0,1,2|tests/integration/regalloc_call_hole_moved_home.tl|42|-|-|-|-

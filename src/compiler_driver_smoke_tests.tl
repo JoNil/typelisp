@@ -2480,9 +2480,9 @@
     (compiler_cfg_core.compiler-cfg-enable
       (compiler_cfg_core.compiler-cfg-empty)
       "__typelisp_pic_image"))
-    [(ResultCompilerLoadWithPaths.Ok _ paths _ _)
+    [(Ok _ paths _ _)
       (compiler-driver-pic-smoke-paths-contain? paths "stdlib/runtime.tl")]
-    [(ResultCompilerLoadWithPaths.Err _) false]))
+    [(Err _) false]))
 
 (define (compiler-driver-advisory-fixture [message : String]) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-with-level

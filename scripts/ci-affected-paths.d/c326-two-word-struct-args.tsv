@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/c_abi_two_word_struct_args.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The calls are pinned at every level and mode through asm-shape.d/c326-two-word-struct-args.cases.
+tests/integration/c_abi_two_word_struct_export.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os and AVX2 runs are asm-shape.d/c326-two-word-struct-args.cases.

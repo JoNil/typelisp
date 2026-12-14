@@ -1426,6 +1426,29 @@
         No
         (Some (owned_view.compiler-owned-element-view items var))))))
 
+;; The type of an operand: a variable's definition, a global's declaration, or
+;; what a literal is.
+(define (compiler-reg-value-type
+  [types : CompilerRegVarTypes]
+  [value : (& ir.CompilerIrValue)]) : CompilerRegMaybeType
+  (match value
+    [(Var id) (compiler-reg-var-types-lookup types id)]
+    [(Global name)
+      (match (ir.compiler-ir-representation-index-global-type
+        (& (compiler-reg-var-types-representations types))
+        name)
+        [(Some ty) (Some ty)]
+        [(No) (No)])]
+    [(or (GlobalAddr _) (Function _)) (Some (U64))]
+    [(I64 _) (Some (I64))]
+    [(Bool _) (Some (Bool))]
+    [(Char _) (Some (Char))]
+    [(F64 _) (Some (F64))]
+    [(String _) (Some (String))]
+    [(StrDesc _) (Some (Str))]
+    [(Bytes _) (Some (ast.ast-ty-dyn-array (& (U8))))]
+    [_ (No)]))
+
 ;; Dense builder update. Callers use this only for uniquely owned fixture or
 ;; rewrite accumulators; published plans are combined by
 ;; compiler-reg-var-types-merge, which copies its inputs. Synthetic IDs are
@@ -7578,6 +7601,7 @@
                 (& (compiler-reg-var-types-representations types))
                 (& ty))))]
         [(No) false])]
+    [(Global _) (not (compiler-reg-call-arg-float? value types))]
     [(or (F64 _) (Unit)) false]
     [_ true]))
 
@@ -7681,13 +7705,9 @@
 (define (compiler-reg-call-arg-float?
   [value : (& ir.CompilerIrValue)]
   [types : CompilerRegVarTypes]) : bool
-  (match value
-    [(Var id)
-      (match (compiler-reg-var-types-lookup types id)
-        [(Some ty) (compiler-reg-float-type? ty)]
-        [(No) false])]
-    [(F64 _) true]
-    [_ false]))
+  (match (compiler-reg-value-type types value)
+    [(Some ty) (compiler-reg-float-type? ty)]
+    [(No) false]))
 
 (define (compiler-reg-call-arg-group?
   [type-segment-bases : i64]
@@ -17814,7 +17834,7 @@
   (vf (__tl_dyn-array i64))
   (sel-of (__tl_dyn-array i64))
   (acc (__tl_dyn-array bool))
-  (any-acc? bool)
+  (homes-changed? bool)
   (pf-mask (__tl_dyn-array i64))
   (m-head (__tl_dyn-array i64))
   (m-next (__tl_dyn-array i64))
@@ -18392,6 +18412,9 @@
   [ch : (&mut ch CompilerRegCallHoleOcc)]
   [mk : i64]
   [deff : (&mut deff CompilerRegIntervalIndex)]) : unit
+  ;; A class can move without any of its values needing a save, so the commit,
+  ;; not the save, makes the occupancy carried in from the greedy stale.
+  (when (< mk ch.u-len) (set! ch.homes-changed? true))
   (for [i (iterator.range mk ch.u-len)]
     (let
       [v : i64 (array-ref ch.u-var i)]
@@ -18458,10 +18481,7 @@
       (set! (array-ref no-ev m) true)
       (let
         [sj : i64 (array-ref ch.sel-of m)]
-        (when
-          (>= sj 0)
-          (set! (array-ref ch.acc sj) true)
-          (set! ch.any-acc? true)))
+        (when (>= sj 0) (set! (array-ref ch.acc sj) true)))
       (set! m (array-ref ch.c-next m)))))
 
 (define (reg-ch-prep!
@@ -19330,7 +19350,7 @@
           (for [ci (iterator.range ch.cs-n ch.rcount)]
             (reg-ch-evict-one! (&mut ch) abi b ci spill-cs? deff no-ev)))
         (when
-          (and ch.any-acc? (> ch.m-len 0))
+          (and ch.homes-changed? (> ch.m-len 0))
           (let
             [moved-n : i64 ch.u-len]
             (for [ui (iterator.range 0 moved-n)]
@@ -19355,7 +19375,7 @@
                           vpi
                           (array-ref ch.m-peer e)))
                       (set! e (array-ref ch.m-next e)))))))))
-        (if ch.any-acc?
+        (if ch.homes-changed?
           (CompilerRegCallHoleOccResult
             (compiler-reg-call-hole-plan-append-evicts
               (& ch.hp)
@@ -30550,6 +30570,10 @@
     [(CallIndirect payload)
       (compiler-reg-group-pair-add-call-args set (& payload.args))]
     [(CallIndirectC payload)
+      (compiler-reg-group-pair-add-call-args set (& payload.args))]
+    [(CallCAbiStoreResult payload)
+      (compiler-reg-group-pair-add-call-args set (& payload.args))]
+    [(CallIndirectCAbiStoreResult payload)
       (compiler-reg-group-pair-add-call-args set (& payload.args))]
     [_ set]))
 

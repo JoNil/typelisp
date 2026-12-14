@@ -417,74 +417,6 @@
       (deref (be_state.compiler-backend-state-ptr state)).emission-symbols
       symbols)))
 
-(define (compiler-backend-global-type-lookup
-  [types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [name : i64]) : compiler_regalloc.CompilerRegMaybeType
-  (match types
-    [(Empty) (No)]
-    [(Dense ids values)
-      (match (backend_i64_i64_map.get
-        ids
-        (compiler_ir_types.compiler-ir-symbol-id name))
-        [(LookupFound index)
-          (Some (owned_view.compiler-owned-element-view values index))]
-        [(LookupMissing) (No)])]))
-
-(define (compiler-backend-global-types-fill
-  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
-  [ids : backend_i64_i64_map.Map]
-  [values : (&mut values (__tl_dyn-array compiler_ast_types.AstType))]
-  [index : i64]) : backend_i64_i64_map.Map
-  (if (>= index globals.len)
-    ids
-    (match (compiler_ir_types.compiler-ir-global-seq-ref globals index)
-      [(Global name ty _ _)
-        (let
-          [next-ids : backend_i64_i64_map.Map ids]
-          (set! (array-ref values index) ty)
-          (backend_i64_i64_map.insert-ref!
-            (&mut next-ids)
-            (compiler_ir_types.compiler-ir-symbol-id name)
-            index)
-          (compiler-backend-global-types-fill
-            globals
-            next-ids
-            values
-            (+ index 1)))])))
-
-(define (compiler-backend-global-types
-  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]) : be_state.CompilerBackendGlobalTypeTable
-  (let
-    [count : i64 (compiler_ir_types.compiler-ir-global-seq-count (& globals))]
-    [values : (__tl_dyn-array compiler_ast_types.AstType)
-      (__tl_make-array compiler_ast_types.AstType count)]
-    (if (= count 0)
-      Empty
-      (Dense
-        (compiler-backend-global-types-fill
-          globals
-          (backend_i64_i64_map.with-capacity (+ (* count 2) 16))
-          (&mut values)
-          0)
-        values))))
-
-(define (compiler-backend-value-type
-  [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [value : (& compiler_ir_types.CompilerIrValue)]) : compiler_regalloc.CompilerRegMaybeType
-  (match value
-    [(Var id) (compiler_regalloc.compiler-reg-var-types-lookup types id)]
-    [(Global name) (compiler-backend-global-type-lookup global-types name)]
-    [(or (GlobalAddr _) (Function _)) (Some (U64))]
-    [(I64 _) (Some (I64))]
-    [(Bool _) (Some (Bool))]
-    [(Char _) (Some (Char))]
-    [(F64 _) (Some (F64))]
-    [(String _) (Some (String))]
-    [(StrDesc _) (Some (Str))]
-    [(Bytes _) (Some (compiler_ast_types.ast-ty-dyn-array (& (U8))))]
-    [_ (No)]))
-
 (define (compiler-backend-bit-test-op?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
   (match op
@@ -986,6 +918,7 @@
 (define (compiler-backend-program-index-build-with-backend-state-and-profile-state
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [externs : compiler_ir_types.CompilerIrExternSeq]
   [profile-state : profile_state.CompilerProfileState]) : be_state.CompilerBackendProgramIndex
@@ -1062,6 +995,7 @@
       (be_state.compiler-backend-state-representations
         backend-state
         type-segment-bases
+        globals
         (be_state.compiler-backend-global-shared-view functions)
         externs)]
     [tables : (Box be_state.CompilerBackendProgramTables)
@@ -1672,6 +1606,12 @@
 
 (define (compiler-backend-extern-call-info-aggregate-params? [info : i64]) : bool
   (>= (% info 4) 2))
+
+;; May a C call pass a struct in memory? A declared parameter says so; a
+;; variadic call may also pass one after its declared parameters. Bits 2 and up
+;; hold the fixed argument count plus one, and are zero otherwise.
+(define (compiler-backend-extern-call-info-memory-args? [info : i64]) : bool
+  (>= info 2))
 
 (define (compiler-backend-index-function-signature
   [index : be_state.CompilerBackendProgramIndex]
