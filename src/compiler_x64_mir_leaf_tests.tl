@@ -4346,6 +4346,7 @@ entry:
             (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
               st
               bases
+              (& (ir.compiler-ir-global-seq-empty))
               fns
               exts
               (profile_state.compiler-profile-state-new))]
@@ -4722,6 +4723,7 @@ entry:
             (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
               st
               bases
+              (& (ir.compiler-ir-global-seq-empty))
               fns
               exts
               (profile_state.compiler-profile-state-new))]
@@ -5356,6 +5358,7 @@ join:
                 (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
                   st
                   bases
+                  (& (ir.compiler-ir-global-seq-empty))
                   (ir.clone-compiler-ir-function-seq fns)
                   (ir.clone-compiler-ir-extern-seq exts)
                   (profile_state.compiler-profile-state-new))]
@@ -5616,6 +5619,7 @@ entry:
             (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
               st
               bases
+              (& (ir.compiler-ir-global-seq-empty))
               (ir.clone-compiler-ir-function-seq fns)
               (ir.clone-compiler-ir-extern-seq exts)
               (profile_state.compiler-profile-state-new))]

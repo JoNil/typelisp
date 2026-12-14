@@ -574,10 +574,6 @@
   (No)
   (Some compiler_ast_types.AstTypeList compiler_ast_types.AstType))
 
-(defenum CompilerBackendGlobalTypeTable
-  (Empty)
-  (Dense backend_i64_i64_map.Map (__tl_dyn-array compiler_ast_types.AstType)))
-
 (defenum ResultCompilerBackend
   (Ok String)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
@@ -1716,10 +1712,13 @@
 (define (compiler-backend-state-representations
   [state : CompilerBackendState]
   [type-segment-bases : i64]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [externs : compiler_ir_types.CompilerIrExternSeq]) : compiler_ir_types.CompilerIrRepresentationIndex
   (let
     [data : (Ptr CompilerBackendStateData) (compiler-backend-state-view state)]
+    [global-types : compiler_ir_types.CompilerIrGlobalTypes
+      (compiler_ir_types.compiler-ir-global-types-build globals (& externs))]
     (if (unsafe
       (deref data).has-representations)
       ;; Nominal representation facts survive optimizer rewrites, but a
@@ -1743,16 +1742,21 @@
               retained.return-storage.type-count
               functions
               externs)
-            retained.return-storage)))
-      (compiler_ir_types.compiler-ir-representation-index-build
-        type-segment-bases
-        (&
-          (Program
-            (compiler_ir_types.compiler-ir-global-seq-empty)
-            functions
-            externs
-            (compiler_ir_types.CompilerIrReturnStorageAuthority.None)))
-        (compiler_ir_types.compiler-ir-representation-index-empty)))))
+            retained.return-storage)
+          global-types))
+      (let
+        [built : compiler_ir_types.CompilerIrRepresentationIndex
+          (compiler_ir_types.compiler-ir-representation-index-build
+            type-segment-bases
+            (&
+              (Program
+                (compiler_ir_types.compiler-ir-global-seq-empty)
+                functions
+                externs
+                (compiler_ir_types.CompilerIrReturnStorageAuthority.None)))
+            (compiler_ir_types.compiler-ir-representation-index-empty))]
+        (set! built.global-types global-types)
+        built))))
 
 (define (compiler-backend-return-storage-authority-diagnostic
   [problem : String]) : (Box compiler_diagnostic.CompilerDiagnostic)
@@ -2863,7 +2867,6 @@
   (assignments compiler_regalloc.CompilerRegAssignmentTable)
   (vars i64)
   (types compiler_regalloc.CompilerRegVarTypes)
-  (global-types CompilerBackendGlobalTypeTable)
   (ret-ty compiler_ast_types.AstType)
   (plan CompilerBackendRuntimePlan)
   (functions compiler_ir_types.CompilerIrFunctionSeq)
