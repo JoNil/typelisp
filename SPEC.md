@@ -3915,7 +3915,9 @@ callee's contract.
 For function-head varargs declarations, the backend emits the extra platform
 call setup needed by the C ABI: SysV x86_64 sets `%al` to the vector-register
 argument count, and Windows x64 duplicates variadic floating-point register
-arguments into the corresponding integer argument registers.
+arguments into the corresponding integer argument registers. An 8- or 16-bit
+integer, `bool` or `char` in the tail is promoted to a 32-bit integer, which C
+code reads back as `int`.
 
 Example:
 ```lisp test=check name=extern-declaration
@@ -11695,6 +11697,13 @@ loaded file's own path, line and column for `.load`.
   `%rdi`/`%rsi`; a Slice return uses `%rax`/`%rdx` in that order. This is an
   internal TypeLisp rule only and does not authorize borrowed Slice parameters
   in C `extern` declarations.
+- **Narrow integers in C calls.** A C call extends an 8- or 16-bit integer
+  argument to 32 bits, in a register or on the stack: `i8` and `i16` by sign,
+  `u8`, `u16` and `bool` by zeros. `char` is C's `char`, which is signed, so it
+  is extended by sign. Bits 32 to 63 are unspecified. A C export accepts any
+  bits above the parameter's width. The bits above a narrow result are
+  unspecified in both directions, and the caller extends it. Internal calls
+  leave the bits above a narrow integer argument unspecified.
 - Callee-saved: `%rbx`, `%rbp`, `%r12-%r15`.
 - Stack aligned to 16 bytes before `call`.
 
@@ -11732,6 +11741,9 @@ slots, with the fifth and later arguments on the stack after shadow space.
 - Scalar `f64` and `f32` both use the float (`%xmm`) registers: `f64` moves with
   `movsd`, `f32` with single-precision `movss`.
 - Return value: `%rax` (integer), `%xmm0` (float, `f64` or `f32`).
+- **Narrow integers in C calls.** The bits above an 8- or 16-bit integer
+  argument or result are unspecified, and the side that reads it extends it. A
+  variadic argument is promoted to 32 bits as under System V.
 - **Internal structural values.** Non-empty finite Tuple and fixed
   `(Array T N)` values use the same recursive, naturally aligned inline layout
   described above. A structural value of size 1, 2, 4, or 8 bytes is passed by

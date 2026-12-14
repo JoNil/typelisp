@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/c_abi_narrow_args.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The runs against an assembly callee and the Win64 code are asm-shape.d/c330-narrow-args.cases.
