@@ -21,6 +21,7 @@
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_wrap as wrap)
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
@@ -2627,7 +2628,8 @@
       (__tl_make-array mir_leaf.MirAddr 2)
       false
       (no-vars)
-      (no-vars))))
+      (no-vars)
+      (wrap.wrap-new 0))))
 
 ;; Every home of the dividend and the result, shared ones included, against
 ;; every divisor shape: the result is exact, the dividend is read before its

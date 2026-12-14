@@ -2390,7 +2390,9 @@
                   codeview
                   image
                   (& object-unit.debug)
-                  (- k fn-unit.instr-start)))
+                  (- k fn-unit.instr-start)
+                  dkind
+                  (cast ins.src1 : i64)))
               (when
                 (and
                   (= (cast ins.op : i64) mir-op-jmp)
