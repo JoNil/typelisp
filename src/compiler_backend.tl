@@ -13765,7 +13765,8 @@
       ;; A fused emission never reaches compiler-backend-emit-instr, so install
       ;; the reserved homes here: the previous instruction's mask can refuse every
       ;; candidate, and the pick then falls back to an excluded register. A fused
-      ;; gep never writes its result, so only its operands are reserved.
+      ;; gep reserves only its operands: it writes its result only before another
+      ;; gep, and every pick there is given `dst` and so excludes its home.
       (compiler-backend-set-current-instr-reserved-mask!
         function-state
         (match instr
