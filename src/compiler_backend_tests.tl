@@ -10602,7 +10602,7 @@ entry:
     movq %r8, 16(%rbp)
     movq -88(%rbp), %r12
     call _tl_side
-    movq %r12, %rax
+    movq -88(%rbp), %rax
     movq -96(%rbp), %r8
     call _tl_side
     movq -96(%rbp), %r10
@@ -10747,10 +10747,12 @@ entry:
       (string.eq unsafe-label-got unsafe-label-input))))
 
 ;; Across a call, a callee-saved register's mirror survives only when a load made
-;; it. The slot of a store may be an outgoing argument, which the callee owns and
-;; may overwrite, so the second identical argument store must stay.
+;; it and the frame shows that no callee can write the slot (see the next test).
+;; The slot of a store may be an outgoing argument, which the callee owns and may
+;; overwrite, so the second identical argument store must stay. Text without an
+;; audited frame, as --pic compiles it, could hold an address-taken slot.
 (test
-  backend-peephole-call-keeps-only-load-made-mirrors
+  backend-peephole-call-drops-store-made-and-unaudited-mirrors
   (test.assert-string-eq
     (compiler-backend-peephole-asm
       "    movq %r14, (%rsp)
@@ -10773,9 +10775,46 @@ entry:
 ")
     "    movq 8(%rsp), %r14
     call _tl_side
+    movq %r14, 8(%rsp)
     call _tl_side
 "
-    "a call keeps a load-made mirror"))
+    "a call drops a load-made mirror without an audited frame"))
+
+;; The recorded two-word object covers 24(%rsp) and 32(%rsp), so a callee may
+;; write both. 16(%rsp) is a private slot, and a slot above the local region
+;; could belong to any recorded object. The address is taken only after the
+;; calls: a loop can reach it first, so its place in the text proves nothing.
+(test
+  backend-peephole-call-drops-mirror-of-address-taken-slot
+  (let
+    [reload : (-> (& str) i64 String)
+      (lambda ([slot : (& str)] [words : i64]) : String
+        (compiler-backend-peephole-test-fpo-asm-with-addr
+          "main"
+          48
+          0
+          5
+          0
+          0
+          0
+          words
+          (str_cat.str-cat
+            "main:\n    subq $56, %rsp\n    movq "
+            slot
+            "(%rsp), %rbx\n    call _tl_side\n    movq "
+            slot
+            "(%rsp), %rcx\n    leaq 24(%rsp), %rdi\n    call _tl_side\n    addq $56, %rsp\n    ret\n")))]
+    (test.assert-true
+      (and
+        (asm-has? (reload "24" 2) "    movq 24(%rsp), %rcx\n")
+        (asm-has? (reload "32" 2) "    movq 32(%rsp), %rcx\n")
+        (asm-has? (reload "72" 2) "    movq 72(%rsp), %rcx\n"))
+      "a call drops the mirror of a slot it may write")
+    (test.assert-true
+      (and
+        (asm-has? (reload "16" 2) "    movq %rbx, %rcx\n")
+        (asm-has? (reload "32" 1) "    movq %rbx, %rcx\n"))
+      "a call keeps the mirror of a slot outside every recorded object")))
 
 ;; P22-A2: `movq SRC, %rX` immediately followed by a movq that rewrites the whole
 ;; of %rX without reading it drops the first line. The negatives pin the two
@@ -45448,7 +45487,7 @@ entry:
                     (array-length (deref data).sweep-hi-arr)))
                 (+
                   (array-length (deref data).sweep-disp-arr)
-                  (array-length (deref data).sweep-win64-arr)))
+                  (array-length (deref data).sweep-abi-arr)))
               (+
                 (+
                   (array-length (deref data).sweep-em-lo-arr)
@@ -51758,6 +51797,75 @@ entry:
           "    imulq %r8\n"))
       "indirect/direct %r10 calls, 2-op/3-op base-modifying insns, and 1-op imulq block folding")))
 
+;; The opt2 pipeline over the text of a committed function whose plan homes
+;; values in the XMM registers of `homes`.
+(define (compiler-backend-peephole-committed-asm
+  [symbol : (& str)]
+  [homes : i64]
+  [target : be_state.CompilerBackendTarget]
+  [asm : String]) : String
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-emission-target-policy!
+      state
+      (be_state.compiler-backend-target-policy-new target))
+    (be_state.compiler-backend-state-set-tail-merging-enabled! state true)
+    (be_state.compiler-backend-function-state-set-i64!
+      (be_state.compiler-backend-state-function-state state)
+      be_state.compiler-backend-function-i64-emit-plan-reg-mask
+      (shl homes cabi.compiler-reg-id-xmm-base))
+    (backend.compiler-backend-sweep-record-unswept! state symbol)
+    (text_buf.render
+      (backend.compiler-backend-peephole-asm-buffer-with-state
+        state
+        (be_state.compiler-backend-state-stream-state state)
+        asm
+        true
+        true))))
+
+;; `call sink` and `jmp sink` may read an argument this function only forwards,
+;; which no line names.
+(test
+  peephole-zero-store-run-avoids-plan-xmm-homes
+  (let
+    [linux : be_state.CompilerBackendTarget
+      (be_state.CompilerBackendTarget.Linux)]
+    [win : be_state.CompilerBackendTarget
+      (be_state.CompilerBackendTarget.Windows)]
+    [run : (-> i64 be_state.CompilerBackendTarget (& str) String)
+      (lambda ([homes : i64]
+        [target : be_state.CompilerBackendTarget]
+        [transfer : (& str)]) : String
+        (compiler-backend-peephole-committed-asm
+          "z7"
+          homes
+          target
+          (str_cat.str-cat
+            "z7:\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    "
+            transfer
+            " sink\n    ret\n")))]
+    (test.assert-true
+      (and
+        (asm-has? (run 0 linux "call") "    xorps %xmm4, %xmm4\n")
+        (asm-has? (run 31 linux "call") "    xorps %xmm5, %xmm5\n")
+        (asm-has? (run 31 win "call") "    xorps %xmm5, %xmm5\n")
+        (asm-has? (run 31 linux "jmp") "    xorps %xmm5, %xmm5\n")
+        (asm-has? (run 63 linux "call") "    xorps %xmm8, %xmm8\n"))
+      "a zero-store run borrows a register that homes no value")
+    (test.assert-true
+      (asm-lacks? (run 63 win "call") "xorps")
+      "Win64 has no volatile XMM register past the arguments")
+    (test.assert-true
+      (asm-has?
+        (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+          "z8:\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    call sink\n    ret\n"
+          linux
+          true)
+        "    xorps %xmm8, %xmm8\n")
+      "text without a committed plan may forward any argument register")))
+
 (test
   peephole-compact-zero-store-coalescing-and-xmm-liveness
   (let
@@ -51768,10 +51876,11 @@ entry:
     [basic-in : String
       "z1:\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    movq $0, 16(%rsp)\n    movb $0, 25(%rsp)\n    movq $0, 32(%rdi)\n    movq $0, 40(%rdi)\n    call sink\n    movq $0, 48(%rsp)\n    movq $0, 56(%rsp)\n.Lz_gp:\n    xorl %eax, %eax\n    movq $0, 72(%rsp)\n    ret\n"]
     [basic-out : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
-        (str_cat.str-cat basic-in "")
+      (compiler-backend-peephole-committed-asm
+        "z1"
+        0
         linux
-        true)]
+        (str_cat.str-cat basic-in ""))]
     [basic-opt1 : String
       (backend.compiler-backend-peephole-asm-drop-fallthrough-target
         basic-in
@@ -51780,10 +51889,7 @@ entry:
     [live-xmm4-in : String
       "z2:\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    jmp .L2\n.L2:\n    movaps %xmm4, (%rdi)\n    ret\n"]
     [live-xmm4-out : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
-        live-xmm4-in
-        linux
-        true)]
+      (compiler-backend-peephole-committed-asm "z2" 0 linux live-xmm4-in)]
     [tail-linux-in : String
       "z3:\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    jmp external_tail\n"]
     [tail-linux-out : String
@@ -51801,10 +51907,7 @@ entry:
     [win-seh-in : String
       "z5:\n    .seh_proc z5\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    addq $40, %rsp\n    ret\n    .seh_endproc\n"]
     [win-seh-out : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
-        win-seh-in
-        win
-        true)]
+      (compiler-backend-peephole-committed-asm "z5" 0 win win-seh-in)]
     [asm-in : String
       "z6:\n    #APP\n    nop\n    #NO_APP\n    movq $0, 0(%rsp)\n    movq $0, 8(%rsp)\n    ret\n"]
     [asm-out : String
