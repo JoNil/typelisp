@@ -54575,7 +54575,7 @@
     expr-bases
     (ast.ast-expr-segment-bases-get
       expr-bases
-      (ast.ast-expr-segment-bases-peel-id expr-bases expr-id false))
+      (ast.ast-expr-segment-bases-unwrapped-id expr-bases expr-id))
     allow))
 
 (define (tc-source-expr-spmd-broadcast-scope-ok
@@ -61082,7 +61082,7 @@
   [importer-module : i64]
   [module : i64]
   [decl : (& ast.AstDecl)]) : ResultTcEnv
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (DefDispatch _ name _)
          (Extern _ name _ _ _))
       (let
@@ -61117,7 +61117,7 @@
               true
               scoped-name-id
               (ast.ast-lifetime-list-new)
-              (& variants)
+              variants
               0)
             alias
             importer-module
@@ -61125,45 +61125,51 @@
             true
             (tc-enum-cleanup-name-id cleanup)
             (Enum scoped-name-id))))]
-    [(DefEnumLifetimes _ name lifetimes cleanup variants)
-      (let
-        [scoped-name-id : i64 (tc-module-name-id-by-id module name)]
-        [enum-ty : ast.AstType
-          (ast.ast-ty-enum-args
-            scoped-name-id
-            (tc-global-shared-view lifetimes))]
-        (Ok
-          (tc-bind-aggregate-cleanup-import-alias
-            ctx
-            (tc-bind-enum-variant-aliases-at
-              (tc-context-with-module-id
+    [(DefEnumLifetimes _ name _ cleanup variants)
+      (match (ast.ast-decl-unwrapped decl)
+        [(DefEnumLifetimes _ _ lifetimes _ _)
+          (let
+            [scoped-name-id : i64 (tc-module-name-id-by-id module name)]
+            [enum-ty : ast.AstType
+              (ast.ast-ty-enum-args
+                scoped-name-id
+                (tc-global-shared-view lifetimes))]
+            (Ok
+              (tc-bind-aggregate-cleanup-import-alias
                 ctx
-                (tc-env-key-name-text module)
-                module)
-              env
-              alias
-              importer-module
-              module
-              true
-              scoped-name-id
-              lifetimes
-              (& variants)
-              0)
-            alias
-            importer-module
-            module
-            true
-            (tc-enum-cleanup-name-id cleanup)
-            enum-ty)))]
+                (tc-bind-enum-variant-aliases-at
+                  (tc-context-with-module-id
+                    ctx
+                    (tc-env-key-name-text module)
+                    module)
+                  env
+                  alias
+                  importer-module
+                  module
+                  true
+                  scoped-name-id
+                  lifetimes
+                  variants
+                  0)
+                alias
+                importer-module
+                module
+                true
+                (tc-enum-cleanup-name-id cleanup)
+                enum-ty)))]
+        [_ (Ok env)])]
     [(or (DefStruct _ name _ cleanup _)
          (DefStructLifetimes _ name _ _ cleanup _))
       (let
         [struct-ty : ast.AstType
-          (match (ast.ast-decl-unwrapped decl)
-            [(DefStructLifetimes _ _ lifetimes _ _ _)
-              (ast.ast-ty-struct-args
-                (tc-module-name-id-by-id module name)
-                lifetimes)]
+          (match (ast.ast-decl-unwrapped-ref decl)
+            [(DefStructLifetimes _ _ _ _ _ _)
+              (match (ast.ast-decl-unwrapped decl)
+                [(DefStructLifetimes _ _ lifetimes _ _ _)
+                  (ast.ast-ty-struct-args
+                    (tc-module-name-id-by-id module name)
+                    lifetimes)]
+                [_ (Struct (tc-module-name-id-by-id module name))])]
             [_ (Struct (tc-module-name-id-by-id module name))])]
         [constructor-ty : ast.AstType
           (try (tc-import-alias-source-value-type env module name))]
@@ -61293,8 +61299,7 @@
     [count : i64 (ast.ast-decl-list-len decls)]
     [index : i64 0]
     (while (and ok (< index count))
-      (match (ast.ast-decl-unwrapped
-        (& (array-ref decls.slots (+ decls.offset index))))
+      (match (ast.ast-decl-list-unwrapped-ref-at decls index)
         [(Module next-module) (set! cur-module-id next-module)]
         [(Import
             decl-meta
@@ -91829,8 +91834,7 @@
 (define (tc-bare-variant-star-target-at
   [decls : (& decls ast.AstDeclList)]
   [position : i64]) : i64
-  (match (ast.ast-decl-unwrapped
-    (& (array-ref decls.slots (+ decls.offset position))))
+  (match (ast.ast-decl-list-unwrapped-ref-at decls position)
     [(Import _ (Spec (ModuleAll) _ (Some target-module) _ _)) target-module]
     [_ -1]))
 
@@ -92003,14 +92007,17 @@
           cbi.compiler-builtin-id-runtime-module)))))
 
 (define (tc-bare-variant-enum-name-id [ctx : TcContext] [handle : i64]) : i64
-  (match (csym.compiler-symbols-decl-at-index
-    (tc-context-symbols ctx)
-    (csym.compiler-registry-handle-owner-index handle))
-    [(Ok decl)
-      (match (ast.ast-decl-unwrapped (& decl))
+  (let
+    [owner-index : i64 (csym.compiler-registry-handle-owner-index handle)]
+    (if (csym.compiler-symbols-decl-valid-index?
+      (tc-context-symbols ctx)
+      owner-index)
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+        (tc-context-symbols ctx)
+        owner-index)
         [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)) name]
-        [_ -1])]
-    [(Err _) -1]))
+        [_ -1])
+      -1)))
 
 (define (tc-bare-variant-ambiguous-message [ctx : TcContext] [name-id : i64])
   (:cold) : String
@@ -92122,8 +92129,9 @@
       [positions : (__tl_dyn-array i64) (deref index).positions]
       [out : String prefix]
       (for [j (iterator.range start end)]
-        (match (ast.ast-decl-unwrapped
-          (& (array-ref decls.slots (+ decls.offset (array-ref positions j)))))
+        (match (ast.ast-decl-list-unwrapped-ref-at
+          decls
+          (array-ref positions j))
           [(or (DefEnum _ enum-name _ variants)
                (DefEnumLifetimes _ enum-name _ _ variants))
             (set!
@@ -92132,7 +92140,7 @@
                 session
                 out
                 enum-name
-                (& variants)
+                variants
                 name-id))]
           [_ unit]))
       out)))
@@ -98813,14 +98821,17 @@
                 [(not (csym.compiler-symbols-handle-found? handle)) false]
                 [(= kind (csym.compiler-symbol-kind-function-define)) true]
                 [(= kind (csym.compiler-symbol-kind-extern))
-                  (match (csym.compiler-symbols-decl-at-index
-                    (tc-context-symbols ctx)
-                    (csym.compiler-symbol-handle-index handle))
-                    [(Ok decl)
-                      (match (ast.ast-decl-unwrapped (& decl))
+                  (let
+                    [idx : i64 (csym.compiler-symbol-handle-index handle)]
+                    (if (csym.compiler-symbols-decl-valid-index?
+                      (tc-context-symbols ctx)
+                      idx)
+                      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+                        (tc-context-symbols ctx)
+                        idx)
                         [(Extern _ _ (Function) _ _) true]
-                        [_ false])]
-                    [(Err _) false])]
+                        [_ false])
+                      false))]
                 [else false]))])])))
 
 (define (tc-set-function-declaration-message [ctx : TcContext] [name : i64])
@@ -104533,30 +104544,33 @@
   [indirect : i64]) : i64
   (let
     [wild : i64 (tc-plain-effect-wild-node indirect)]
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) target)
-      [(Ok decl)
-        (let
-          [mid : i64
-            (csym.compiler-symbols-owner-module-id-at-index-or
-              (tc-context-symbols ctx)
-              target
-              cbi.compiler-builtin-id-fix-empty)]
-          [owner : TcContext
-            (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
-          (match (ast.ast-decl-unwrapped (& decl))
-            [(DefFn _ _ params ret _ _)
-              (let
-                [some-ret : ast.AstMaybeType (Some ret)]
-                (tc-plain-effect-param-bucket!
-                  owner
-                  (& params)
-                  (& some-ret)
-                  false
-                  wild))]
-            [(Extern _ _ (Function) _ ty)
-              (tc-plain-effect-func-node! owner (& ty) false wild)]
-            [_ wild]))]
-      [_ wild])))
+    (if (csym.compiler-symbols-decl-valid-index?
+      (tc-context-symbols ctx)
+      target)
+      (let
+        [mid : i64
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            (tc-context-symbols ctx)
+            target
+            cbi.compiler-builtin-id-fix-empty)]
+        [owner : TcContext
+          (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+          (tc-context-symbols ctx)
+          target)
+          [(DefFn _ _ params ret _ _)
+            (let
+              [some-ret : ast.AstMaybeType (Some ret)]
+              (tc-plain-effect-param-bucket!
+                owner
+                params
+                (& some-ret)
+                false
+                wild))]
+          [(Extern _ _ (Function) _ ty)
+            (tc-plain-effect-func-node! owner (& ty) false wild)]
+          [_ wild]))
+      wild)))
 
 (define (tc-plain-effect-local-call-node!
   [ctx : TcContext]
@@ -105056,31 +105070,34 @@
   (let
     [wild : i64 (tc-arena-store-wild-node indirect)]
     [dag? : bool (tc-arena-store-use-dag? (tc-global-call-effects-ensure! ctx))]
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) target)
-      [(Ok decl)
-        (let
-          [mid : i64
-            (csym.compiler-symbols-owner-module-id-at-index-or
-              (tc-context-symbols ctx)
-              target
-              cbi.compiler-builtin-id-fix-empty)]
-          [owner : TcContext
-            (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
-          (match (ast.ast-decl-unwrapped (& decl))
-            [(DefFn _ _ params ret _ _)
-              (let
-                [some-ret : ast.AstMaybeType (Some ret)]
-                (tc-arena-store-param-bucket!
-                  owner
-                  indirect
-                  (& params)
-                  (& some-ret)
-                  false
-                  dag?))]
-            [(Extern _ _ (Function) _ ty)
-              (tc-arena-store-func-node! owner indirect (& ty) false dag?)]
-            [_ wild]))]
-      [_ wild])))
+    (if (csym.compiler-symbols-decl-valid-index?
+      (tc-context-symbols ctx)
+      target)
+      (let
+        [mid : i64
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            (tc-context-symbols ctx)
+            target
+            cbi.compiler-builtin-id-fix-empty)]
+        [owner : TcContext
+          (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+          (tc-context-symbols ctx)
+          target)
+          [(DefFn _ _ params ret _ _)
+            (let
+              [some-ret : ast.AstMaybeType (Some ret)]
+              (tc-arena-store-param-bucket!
+                owner
+                indirect
+                params
+                (& some-ret)
+                false
+                dag?))]
+          [(Extern _ _ (Function) _ ty)
+            (tc-arena-store-func-node! owner indirect (& ty) false dag?)]
+          [_ wild]))
+      wild)))
 
 ;; The union node a call through the function value `func` reaches: its
 ;; declared type's bucket when known, else the whole union.
@@ -105495,43 +105512,44 @@
       [(= kind (csym.compiler-symbol-kind-extern))
         (let
           [extern-index : i64 (csym.compiler-symbol-handle-index handle)]
-          (match (csym.compiler-symbols-decl-at-index
+          (if (csym.compiler-symbols-decl-valid-index?
             (tc-context-symbols ctx)
             extern-index)
-            [(Ok decl)
-              (match (ast.ast-decl-unwrapped (& decl))
-                [(Extern _ _ extern-kind metadata ty)
-                  (match (& (deref metadata))
-                    [(ast.AstExternMetadata.Metadata (TypeLisp) _ _ _ _)
-                      (match extern-kind
-                        [(Function) extern-index]
-                        [(Value) indirect])]
-                    [_
-                      (if (match extern-kind
-                        [(Function) true]
-                        [_ false])
-                        (let
-                          [mod-id : i64
-                            (csym.compiler-symbols-owner-module-id-at-index-or
-                              (tc-context-symbols ctx)
-                              extern-index
-                              cbi.compiler-builtin-id-fix-empty)]
-                          [owner : TcContext
-                            (tc-context-with-module-id
-                              ctx
-                              (tc-env-key-name-text mod-id)
-                              mod-id)]
-                          (if (tc-global-effect-extern-takes-callback?
-                            owner
-                            (& (deref metadata))
-                            (& ty))
+            (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+              (tc-context-symbols ctx)
+              extern-index)
+              [(Extern _ _ extern-kind metadata ty)
+                (match metadata
+                  [(ast.AstExternMetadata.Metadata (TypeLisp) _ _ _ _)
+                    (match extern-kind
+                      [(Function) extern-index]
+                      [(Value) indirect])]
+                  [_
+                    (if (match extern-kind
+                      [(Function) true]
+                      [_ false])
+                      (let
+                        [mod-id : i64
+                          (csym.compiler-symbols-owner-module-id-at-index-or
+                            (tc-context-symbols ctx)
                             extern-index
-                            -1))
-                        ;; Calling extern data calls the C function pointer
-                        ;; it holds, through its type (C277).
-                        indirect)])]
-                [_ -1])]
-            [_ -1]))]
+                            cbi.compiler-builtin-id-fix-empty)]
+                        [owner : TcContext
+                          (tc-context-with-module-id
+                            ctx
+                            (tc-env-key-name-text mod-id)
+                            mod-id)]
+                        (if (tc-global-effect-extern-takes-callback?
+                          owner
+                          metadata
+                          (& ty))
+                          extern-index
+                          -1))
+                      ;; Calling extern data calls the C function pointer
+                      ;; it holds, through its type (C277).
+                      indirect)])]
+              [_ -1])
+            -1))]
       [else indirect])))
 
 (define (tc-global-effect-callee
@@ -105837,42 +105855,43 @@
           (csym.compiler-symbol-handle-kind handle)
           (csym.compiler-symbol-kind-enum-variant))
           (Some (ast.AstType.Enum (tc-variant-owner-id-or ctx handle -1)))
-          (match (csym.compiler-symbols-decl-at-index
+          (if (csym.compiler-symbols-decl-valid-index?
             (tc-context-symbols ctx)
             index)
-            [(Ok decl)
-              (match (ast.ast-decl-unwrapped (& decl))
-                [(DefFn _ _ _ ret _ _)
-                  (if called
-                    (Some (tc-resolve-type owner ret))
-                    (No))]
-                [(DefStruct _ _ _ _ _)
-                  (if called
-                    (Some
-                      (ast.AstType.Struct
-                        (tc-nominal-owner-id-or owner handle name)))
-                    (No))]
-                [(Def _ _ annotation _)
-                  (if called
-                    (No)
-                    (match annotation
-                      [(Some ty) (Some (tc-resolve-type owner ty))]
-                      [(No) (No)]))]
-                [(Extern _ _ extern-kind _ ty)
-                  (match extern-kind
-                    [(Function)
-                      (if called
-                        (match (tc-type-strip-region (tc-resolve-type owner ty))
-                          [(Func _ ret)
-                            (Some (tc-resolve-type owner (ast.ty-node-get ret)))]
-                          [_ (No)])
-                        (No))]
-                    [(Value)
-                      (if called
-                        (No)
-                        (Some (tc-resolve-type owner ty)))])]
-                [_ (No)])]
-            [_ (No)]))))))
+            (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+              (tc-context-symbols ctx)
+              index)
+              [(DefFn _ _ _ ret _ _)
+                (if called
+                  (Some (tc-resolve-type owner ret))
+                  (No))]
+              [(DefStruct _ _ _ _ _)
+                (if called
+                  (Some
+                    (ast.AstType.Struct
+                      (tc-nominal-owner-id-or owner handle name)))
+                  (No))]
+              [(Def _ _ annotation _)
+                (if called
+                  (No)
+                  (match annotation
+                    [(Some ty) (Some (tc-resolve-type owner ty))]
+                    [(No) (No)]))]
+              [(Extern _ _ extern-kind _ ty)
+                (match extern-kind
+                  [(Function)
+                    (if called
+                      (match (tc-type-strip-region (tc-resolve-type owner ty))
+                        [(Func _ ret)
+                          (Some (tc-resolve-type owner (ast.ty-node-get ret)))]
+                        [_ (No)])
+                      (No))]
+                  [(Value)
+                    (if called
+                      (No)
+                      (Some (tc-resolve-type owner ty)))])]
+              [_ (No)])
+            (No)))))))
 
 (define (tc-global-effect-nullary-pattern? [pattern : ast.AstPattern]) : bool
   (match pattern
@@ -106035,16 +106054,17 @@
           ;; retain their provenance even when the referent itself is Copy.
           (or
             explicit-borrow
-            (match (csym.compiler-symbols-decl-at-index
-              (tc-context-symbols ctx)
-              (csym.compiler-symbol-handle-index handle))
-              [(Ok decl)
+            (let
+              [decl-idx : i64 (csym.compiler-symbol-handle-index handle)]
+              (if (csym.compiler-symbols-decl-valid-index?
+                (tc-context-symbols ctx)
+                decl-idx)
                 (let
                   [owner : TcContext
-                    (tc-context-with-nominal-owner-index-module
-                      ctx
-                      (csym.compiler-symbol-handle-index handle))]
-                  (match (ast.ast-decl-unwrapped (& decl))
+                    (tc-context-with-nominal-owner-index-module ctx decl-idx)]
+                  (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+                    (tc-context-symbols ctx)
+                    decl-idx)
                     [(Def _ _ (Some ty) _)
                       (not (tc-move-global-copyable-type? owner ty 0))]
                     [(Def _ _ (No) init)
@@ -106060,8 +106080,8 @@
                                 (tc-literal-type lit)
                                 0))]
                           [_ true]))]
-                    [_ true]))]
-              [_ true]))))]
+                    [_ true]))
+                true)))))]
     [(No) false]))
 
 (define (tc-global-effect-contextual!
@@ -106803,27 +106823,10 @@
         (* id (ast.ast-expr-node-bytes)))
       : (Ptr i64))))
 
-;; `id` under its `Spanned` / `MacroExpansion` wrappers, read through each
-;; row's tag and inner-id words without copying a row.
+;; `id` under its `Spanned` / `MacroExpansion` wrappers, using the O(1)
+;; pool unwrap memo sidecar.
 (define (tc-global-effect-unwrapped-id [expr-bases : i64] [id : i64]) : i64
-  (let
-    [cur : i64 id]
-    (while true
-      (let
-        [row : (Ptr i64) (tc-global-effect-row expr-bases cur)]
-        [tag : i64
-          (unsafe
-            (ptr-read row))]
-        (unless
-          (or
-            (= tag ast.ast-expr-spanned-storage-tag)
-            (= tag ast.ast-expr-macro-expansion-storage-tag))
-          (return cur))
-        (set!
-          cur
-          (unsafe
-            (ptr-read (ptr-offset row 1))))))
-    cur))
+  (ast.ast-expr-segment-bases-unwrapped-id expr-bases id))
 
 ;; `id` is the operand of a raw-pointer derivation (`ptr-addr-of`,
 ;; `__tl_array-data`): see `raw-operand`.
@@ -107757,30 +107760,28 @@
   [collector : (&mut collector TcGlobalEffectCollector)]
   [index : i64]) : unit
   (tc-arena-store-foreign-add! collector index)
-  (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) index)
-    [(Ok decl)
-      (let
-        [mid : i64
-          (csym.compiler-symbols-owner-module-id-at-index-or
-            (tc-context-symbols ctx)
-            index
-            cbi.compiler-builtin-id-fix-empty)]
-        [owner : TcContext
-          (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
-        (match (ast.ast-decl-unwrapped (& decl))
-          [(DefFn _ _ params ret _ _)
-            (for [i (iterator.range 0 (ast.ast-param-list-len (& params)))]
-              (match (ast.ast-param-list-get
-                (& params)
-                i
-                (ast.ast-param-fallback))
-                [(Param _ ty _)
-                  (tc-arena-store-foreign-known! owner collector (& ty))]))
-            (tc-arena-store-foreign-known! owner collector (& ret))]
-          [(Extern _ _ (Function) _ ty)
-            (tc-arena-store-foreign-known! owner collector (& ty))]
-          [_ unit]))]
-    [_ unit]))
+  (when
+    (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) index)
+    (let
+      [mid : i64
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          (tc-context-symbols ctx)
+          index
+          cbi.compiler-builtin-id-fix-empty)]
+      [owner : TcContext
+        (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+        (tc-context-symbols ctx)
+        index)
+        [(DefFn _ _ params ret _ _)
+          (for [i (iterator.range 0 (ast.ast-param-list-len params))]
+            (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
+              [(Param _ ty _)
+                (tc-arena-store-foreign-known! owner collector (& ty))]))
+          (tc-arena-store-foreign-known! owner collector (& ret))]
+        [(Extern _ _ (Function) _ ty)
+          (tc-arena-store-foreign-known! owner collector (& ty))]
+        [_ unit]))))
 
 ;; The declaration of extern data that name `name` resolves to, else -1.
 (define (tc-arena-store-extern-value
@@ -107796,14 +107797,15 @@
         (csym.compiler-symbol-kind-extern)))
       (let
         [index : i64 (csym.compiler-symbol-handle-index handle)]
-        (match (csym.compiler-symbols-decl-at-index
+        (if (csym.compiler-symbols-decl-valid-index?
           (tc-context-symbols ctx)
           index)
-          [(Ok decl)
-            (match (ast.ast-decl-unwrapped (& decl))
-              [(Extern _ _ (Value) _ _) index]
-              [_ -1])]
-          [_ -1]))
+          (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+            (tc-context-symbols ctx)
+            index)
+            [(Extern _ _ (Value) _ _) index]
+            [_ -1])
+          -1))
       -1)))
 
 ;; Whether `symbol` is the symbol of a C export, or of a hydrated export's
@@ -107818,24 +107820,23 @@
     [body : String
       (str_cat.str-cat (ci.intern-str (ci.intern-id-value symbol)) "$typelisp")]
     (for [index (iterator.range 0 count)]
-      (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols ctx)
-        index)
-        [(Ok decl)
-          (match (ast.ast-decl-unwrapped (& decl))
-            [(DefFn _ _ _ _ _ (Export export))
-              (when (ci.intern-id-eq? export symbol) (return true))]
-            [(Extern _ _ (Function) metadata _)
-              (match (& (deref metadata))
-                [(ast.AstExternMetadata.Metadata (TypeLisp) link _ _ _)
-                  (when
-                    (string.eq
-                      (& (ci.intern-str (ci.intern-id-value link)))
-                      (& body))
-                    (return true))]
-                [_ unit])]
-            [_ unit])]
-        [_ unit]))
+      (when
+        (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) index)
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+          (tc-context-symbols ctx)
+          index)
+          [(DefFn _ _ _ _ _ (Export export))
+            (when (ci.intern-id-eq? export symbol) (return true))]
+          [(Extern _ _ (Function) metadata _)
+            (match metadata
+              [(ast.AstExternMetadata.Metadata (TypeLisp) link _ _ _)
+                (when
+                  (string.eq
+                    (& (ci.intern-str (ci.intern-id-value link)))
+                    (& body))
+                  (return true))]
+              [_ unit])]
+          [_ unit])))
     false))
 
 ;; `ty` without its region and any reference layers.
@@ -108188,37 +108189,37 @@
               cbi.compiler-builtin-id-fix-empty)]
           [owner : TcContext
             (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
-          (match (csym.compiler-symbols-decl-at-index
-            (tc-context-symbols ctx)
-            index)
-            [(Ok decl)
-              (match (ast.ast-decl-unwrapped (& decl))
-                [(Extern _ _ (Function) _ ty)
-                  (tc-arena-store-foreign-arguments!
-                    ctx
-                    owner
-                    collector
-                    (& ty)
-                    args)]
-                [(Extern _ _ (Value) _ ty)
-                  (match (tc-type-strip-region
-                    (tc-resolve-type-ref owner (& ty)))
-                    [(CFunc signature _)
-                      (tc-arena-store-foreign-arguments!
-                        ctx
-                        owner
-                        collector
-                        (& (ast.ty-node-get signature))
-                        args)]
-                    [_
-                      (tc-arena-store-foreign-arguments!
-                        ctx
-                        ctx
-                        collector
-                        (& (ast.AstType.Unit))
-                        args)])]
-                [_ unit])]
-            [_ unit]))]
+          (when
+            (csym.compiler-symbols-decl-valid-index?
+              (tc-context-symbols ctx)
+              index)
+            (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+              (tc-context-symbols ctx)
+              index)
+              [(Extern _ _ (Function) _ ty)
+                (tc-arena-store-foreign-arguments!
+                  ctx
+                  owner
+                  collector
+                  (& ty)
+                  args)]
+              [(Extern _ _ (Value) _ ty)
+                (match (tc-type-strip-region (tc-resolve-type-ref owner (& ty)))
+                  [(CFunc signature _)
+                    (tc-arena-store-foreign-arguments!
+                      ctx
+                      owner
+                      collector
+                      (& (ast.ty-node-get signature))
+                      args)]
+                  [_
+                    (tc-arena-store-foreign-arguments!
+                      ctx
+                      ctx
+                      collector
+                      (& (ast.AstType.Unit))
+                      args)])]
+              [_ unit])))]
       [(and (>= kind 0) (!= kind (csym.compiler-symbol-kind-value-define)))
         unit]
       [(and
@@ -108289,24 +108290,25 @@
             [(Var name) (tc-arena-store-extern-value ctx collector name)]
             [_ -1])]
         (when
-          (>= extern 0)
-          (match (csym.compiler-symbols-decl-at-index
+          (and
+            (>= extern 0)
+            (csym.compiler-symbols-decl-valid-index?
+              (tc-context-symbols ctx)
+              extern))
+          (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
             (tc-context-symbols ctx)
             extern)
-            [(Ok decl)
-              (match (ast.ast-decl-unwrapped (& decl))
-                [(Extern _ _ _ metadata _)
-                  (match (& (deref metadata))
-                    [(ast.AstExternMetadata.Metadata _ symbol _ _ _)
-                      (unless
-                        (tc-arena-store-export-symbol?
-                          ctx
-                          collector.graph.indirect
-                          symbol)
-                        (tc-arena-store-foreign-add!
-                          collector
-                          collector.graph.indirect))])]
-                [_ unit])]
+            [(Extern _ _ _ metadata _)
+              (match metadata
+                [(ast.AstExternMetadata.Metadata _ symbol _ _ _)
+                  (unless
+                    (tc-arena-store-export-symbol?
+                      ctx
+                      collector.graph.indirect
+                      symbol)
+                    (tc-arena-store-foreign-add!
+                      collector
+                      collector.graph.indirect))])]
             [_ unit])))]
     [(PtrWrite ptr value)
       (match (tc-global-effect-ptr-referent-type
@@ -108679,12 +108681,17 @@
       (tc-context-with-module-id ctx (tc-env-key-name-text module-id) module-id)]
     (tc-context-set-provenance-id! owner provenance-id)
     (tc-global-effect-sync-cache! owner collector)
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) index)
-      [(Ok decl)
+    (when
+      (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) index)
+      (let
+        [decl
+          (csym.compiler-symbols-decl-ref-at-index
+            (tc-context-symbols ctx)
+            index)]
         ;; An `unsafe` declaration's body is an unsafe context.
         (set!
           collector.foreign-unsafe
-          (if (tc-spawn-global-decl-unsafe? (& decl))
+          (if (tc-spawn-global-decl-unsafe? decl)
             1
             0))
         (unless
@@ -108693,13 +108700,13 @@
           (or
             (and
               (!= collector.spawn-state 0)
-              (tc-spawn-global-decl-unsafe? (& decl)))
+              (tc-spawn-global-decl-unsafe? decl))
             (and
               (ast.ast-decl-comptime-only? decl)
               (match (ast.ast-decl-generated-meta decl)
                 [(No) true]
                 [_ false])))
-          (match (ast.ast-decl-unwrapped (& decl))
+          (match (ast.ast-decl-unwrapped-ref decl)
             [(DefFn _ _ params _ body metadata)
               ;; Foreign code calls a C export (C277).
               (when
@@ -108712,7 +108719,7 @@
               (set! collector.params params.len)
               (set! collector.scoped 0)
               (set! collector.arena-pure true)
-              (tc-global-effect-bind-params! collector (& params))
+              (tc-global-effect-bind-params! collector params)
               (if (> collector.flowing 0)
                 (tc-flow-function! (& owner) collector index params.len body)
                 (tc-global-effect-scan! (& owner) collector index body false))
@@ -108726,7 +108733,7 @@
                 (ast.ast-struct-cleanup? cleanup)
                 (for [field (iterator.range 0 fields.len)]
                   (match (ast.ast-field-def-list-get
-                    (& fields)
+                    fields
                     field
                     (ast.ast-field-def-fallback))
                     [(Def _ ty hook _)
@@ -108750,7 +108757,7 @@
                 (ast.ast-enum-cleanup? cleanup)
                 (for [variant (iterator.range 0 variants.len)]
                   (match (ast.ast-variant-def-list-get
-                    (& variants)
+                    variants
                     variant
                     (ast.ast-variant-def-fallback))
                     [(Def _ types hooks)
@@ -108778,7 +108785,7 @@
                           [_ unit]))])))]
             [(Extern _ name kind metadata ty)
               (let
-                [meta (& (deref metadata))]
+                [meta metadata]
                 (if (>= collector.foreign 0)
                   (when
                     (and
@@ -108801,7 +108808,7 @@
                         module-id
                         name
                         (& ty)))
-                    (match (& meta)
+                    (match meta
                       [(ast.AstExternMetadata.Metadata
                         _
                         _
@@ -108857,7 +108864,7 @@
             [(DefDispatch _ _ variants)
               (for [variant (iterator.range 0 variants.len)]
                 (match (ast.ast-dispatch-variant-list-get
-                  (& variants)
+                  variants
                   variant
                   (ast.ast-dispatch-variant-fallback))
                   [(Variant _ name)
@@ -108870,8 +108877,7 @@
                       (when
                         (>= callee 0)
                         (tc-global-effect-add-call! collector index callee)))]))]
-            [_ unit]))]
-      [_ unit])
+            [_ unit]))))
     (tc-context-restore-provider! ctx prev-provider prev-provenance)))
 
 (define (tc-global-call-effects-ensure! [ctx : TcContext]) : (MutPtr
@@ -109650,7 +109656,7 @@
               (deref state).arena-pending)]
           [owner : i64
             (match (csym.compiler-symbol-owner-decl-name-id
-              (& (ast.ast-decl-unwrapped decl)))
+              (ast.ast-decl-unwrapped-ref decl))
               [(Some name)
                 (csym.compiler-symbol-handle-index
                   (tc-selected-value-symbol-handle ctx name))]
@@ -109695,27 +109701,28 @@
   (tc-spawn-global-bind-query-path! ctx path))
 
 (define (tc-global-effect-node-name [ctx : TcContext] [node : i64]) : String
-  (if (>= node (csym.compiler-symbols-decl-count (tc-context-symbols ctx)))
-    "<indirect call/lambda>"
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) node)
-      [(Ok decl)
-        (tc-env-key-name-text
-          (match (ast.ast-decl-unwrapped (& decl))
-            [(or (DefStruct _ name _ cleanup _)
-                 (DefStructLifetimes _ name _ _ cleanup _))
-              (match cleanup
-                [(Fn hook) (ci.intern-syntax-id-value hook)]
-                [_ name])]
-            [(or (DefEnum _ name cleanup _)
-                 (DefEnumLifetimes _ name _ cleanup _))
-              (match cleanup
-                [(Fn hook) (ci.intern-syntax-id-value hook)]
-                [_ name])]
-            [_
-              (csym.compiler-symbols-decl-name-id-at-index
-                (tc-context-symbols ctx)
-                node)]))]
-      [_ "<unknown callee>"])))
+  (if (not
+    (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) node))
+    (if (>= node (csym.compiler-symbols-decl-count (tc-context-symbols ctx)))
+      "<indirect call/lambda>"
+      "<unknown callee>")
+    (tc-env-key-name-text
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+        (tc-context-symbols ctx)
+        node)
+        [(or (DefStruct _ name _ cleanup _)
+             (DefStructLifetimes _ name _ _ cleanup _))
+          (match cleanup
+            [(Fn hook) (ci.intern-syntax-id-value hook)]
+            [_ name])]
+        [(or (DefEnum _ name cleanup _) (DefEnumLifetimes _ name _ cleanup _))
+          (match cleanup
+            [(Fn hook) (ci.intern-syntax-id-value hook)]
+            [_ name])]
+        [_
+          (csym.compiler-symbols-decl-name-id-at-index
+            (tc-context-symbols ctx)
+            node)]))))
 
 (define (tc-global-effect-message
   [ctx : TcContext]
@@ -111485,14 +111492,17 @@
       (cond
         [(= kind (csym.compiler-symbol-kind-value-define)) true]
         [(= kind (csym.compiler-symbol-kind-extern))
-          (match (csym.compiler-symbols-decl-at-index
-            (tc-context-symbols ctx)
-            (csym.compiler-symbol-handle-index handle))
-            [(Ok decl)
-              (match (ast.ast-decl-unwrapped (& decl))
+          (let
+            [idx : i64 (csym.compiler-symbol-handle-index handle)]
+            (if (csym.compiler-symbols-decl-valid-index?
+              (tc-context-symbols ctx)
+              idx)
+              (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+                (tc-context-symbols ctx)
+                idx)
                 [(ast.AstDecl.Extern _ _ (ast.AstExternKind.Value) _ _) true]
-                [_ false])]
-            [_ false])]
+                [_ false])
+              false))]
         [else false]))))
 
 (define (tc-spawn-global-bucket-node!
@@ -111604,30 +111614,33 @@
   [target : i64]) : i64
   (let
     [wild : i64 (tc-spawn-scan-wild collector.spawn-state)]
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) target)
-      [(Ok decl)
-        (let
-          [mid : i64
-            (csym.compiler-symbols-owner-module-id-at-index-or
-              (tc-context-symbols ctx)
-              target
-              cbi.compiler-builtin-id-fix-empty)]
-          [owner : TcContext
-            (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
-          (match (ast.ast-decl-unwrapped (& decl))
-            [(DefFn _ _ params ret _ _)
-              (let
-                [some-ret : ast.AstMaybeType (Some ret)]
-                (tc-spawn-global-param-bucket!
-                  owner
-                  collector
-                  (& params)
-                  (& some-ret)
-                  wild))]
-            [(Extern _ _ (Function) _ ty)
-              (tc-spawn-global-func-node! owner collector (& ty) wild)]
-            [_ wild]))]
-      [_ wild])))
+    (if (csym.compiler-symbols-decl-valid-index?
+      (tc-context-symbols ctx)
+      target)
+      (let
+        [mid : i64
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            (tc-context-symbols ctx)
+            target
+            cbi.compiler-builtin-id-fix-empty)]
+        [owner : TcContext
+          (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
+        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+          (tc-context-symbols ctx)
+          target)
+          [(DefFn _ _ params ret _ _)
+            (let
+              [some-ret : ast.AstMaybeType (Some ret)]
+              (tc-spawn-global-param-bucket!
+                owner
+                collector
+                params
+                (& some-ret)
+                wild))]
+          [(Extern _ _ (Function) _ ty)
+            (tc-spawn-global-func-node! owner collector (& ty) wild)]
+          [_ wild]))
+      wild)))
 
 (define (tc-spawn-global-var-type
   [ctx : TcContext]
@@ -112169,28 +112182,31 @@
         cbi.compiler-builtin-id-fix-empty)]
     [owner : TcContext
       (tc-context-with-module-id ctx (tc-env-key-name-text mid) mid)]
-    (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) global)
-      [(Ok decl)
-        (match (ast.ast-decl-unwrapped (& decl))
-          [(Def _ _ annotation _)
-            (match annotation
-              [(Some ty) (Some (tc-resolve-type owner ty))]
-              [(No)
-                (let
-                  [nid : i64
-                    (csym.compiler-symbols-decl-name-id-at-index
-                      (tc-context-symbols ctx)
-                      global)]
-                  [key : i64
-                    (if (= mid cbi.compiler-builtin-id-fix-empty)
-                      nid
-                      (tc-module-name-id-by-id mid nid))]
-                  (match (tc-lookup-unsafe-key-id top-env key)
-                    [(Ok ty _) (Some (tc-resolve-type owner ty))]
-                    [_ (No)]))])]
-          [(Extern _ _ (Value) _ ty) (Some (tc-resolve-type owner ty))]
-          [_ (No)])]
-      [_ (No)])))
+    (if (csym.compiler-symbols-decl-valid-index?
+      (tc-context-symbols ctx)
+      global)
+      (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+        (tc-context-symbols ctx)
+        global)
+        [(Def _ _ annotation _)
+          (match annotation
+            [(Some ty) (Some (tc-resolve-type owner ty))]
+            [(No)
+              (let
+                [nid : i64
+                  (csym.compiler-symbols-decl-name-id-at-index
+                    (tc-context-symbols ctx)
+                    global)]
+                [key : i64
+                  (if (= mid cbi.compiler-builtin-id-fix-empty)
+                    nid
+                    (tc-module-name-id-by-id mid nid))]
+                (match (tc-lookup-unsafe-key-id top-env key)
+                  [(Ok ty _) (Some (tc-resolve-type owner ty))]
+                  [_ (No)]))])]
+        [(Extern _ _ (Value) _ ty) (Some (tc-resolve-type owner ty))]
+        [_ (No)])
+      (No))))
 
 (define (tc-spawn-global-format-diag
   [ctx : TcContext]
@@ -115727,16 +115743,17 @@
   [decls : (& decls ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]) : unit
   (let
-    [count : i64 (ast.ast-decl-list-len (& decls))]
+    [count : i64 (ast.ast-decl-list-len decls)]
     [module-id : i64 cbi.compiler-builtin-id-fix-empty]
     (for [index (iterator.range 0 count)]
-      (let
-        [decl : ast.AstDecl
-          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
-        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
-        (match (ast.ast-decl-unwrapped (& decl))
-          [(Module name) (set! module-id name)]
-          [_ (macro-definition-path-note-decl! ctx module-id decl path)])))))
+      (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+        [(Module name) (set! module-id name)]
+        [_
+          (macro-definition-path-note-decl!
+            ctx
+            module-id
+            (ast.ast-decl-list-ref-borrowed decls index)
+            (ast.ast-decl-path-list-get paths index ""))]))))
 
 (define (macro-decl-expansion-with-frame
   [ctx : TcContext]
@@ -123665,7 +123682,7 @@
   [symbols : (& symbols csym.CompilerSymbols)]
   [decl : (& ast.AstDecl)]
   [name : i64]) : bool
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(Import _ (Spec kind _ (Some target) alias _))
       (match kind
         [(ModuleItem item)
@@ -126186,9 +126203,9 @@
 (define (macro-import-alias-target-from-wrapped-decl
   [decl : (& decl ast.AstDecl)]
   [alias-id : i64]) : TcMaybeNameId
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(Import decl-meta spec)
-      (macro-import-alias-target-from-spec (& spec) alias-id)]
+      (macro-import-alias-target-from-spec spec alias-id)]
     [_ (No)]))
 
 (define (macro-import-alias-target-ids
@@ -126765,90 +126782,80 @@
   [decls : (& ast.AstDeclList)]) : unit
   (let
     [count : i64 (ast.ast-decl-list-len decls)]
-    [decl-offset : i64 decls.offset]
     [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [truncated : bool false]
     (for [i (iterator.range 0 count)]
-      ;; Classify through a borrow first: only module markers and imports
-      ;; carry a payload this index reads, so every other declaration is
-      ;; skipped without the two 104 B rows `ast-decl-unwrapped` copies.
-      (if (ast.ast-decl-list-unwrapped-module-or-import-at? decls i)
-        (match (ast.ast-decl-unwrapped
-          (& (array-ref decls.slots (+ decl-offset i))))
-          [(Module next-module) (set! cur-module-id next-module)]
-          [(Import decl-meta (Spec _ _ expected maybe-alias _))
-            (match maybe-alias
-              [(Some alias)
-                (if (= alias cbi.compiler-builtin-id-fix-empty)
-                  (match expected
-                    [(Some target-module)
-                      (if (= target-module cur-module-id)
-                        unit
-                        (match (macro-flat-import-target-cache-get
-                          state
-                          cur-module-id)
-                          [(Hit existing)
-                            (let
-                              [module-id : i64 cur-module-id]
-                              [targets : MacroFlatImportTargetList
-                                (macro-flat-import-target-list-add
-                                  existing
-                                  target-module)]
-                              [cursor : i64
-                                (macro-flat-import-target-cache-bucket
-                                  module-id)]
-                              [module-key : i64 (+ module-id 1)]
-                              [steps : i64 0]
-                              [done : bool false]
-                              [found : i64 -1]
-                              (while (if done
-                                false
-                                (< steps 1024))
-                                (let
-                                  [slot : i64
-                                    (array-ref
-                                      (tc-macro-import-index-array
-                                        state
-                                        flat-module-keys)
-                                      cursor)]
-                                  (if (= slot module-key)
-                                    (begin
-                                      (set! found cursor)
-                                      (set! done true))
-                                    (if (= slot 0)
-                                      (set! done true)
-                                      (begin
-                                        (set!
-                                          cursor
-                                          (bit-and (+ cursor 1) 1023))
-                                        (set! steps (+ steps 1)))))))
-                              ;; The found slot takes the list once, after the probe.
-                              (when
-                                (>= found 0)
-                                (set!
+      (match (ast.ast-decl-list-unwrapped-ref-at decls i)
+        [(Module next-module) (set! cur-module-id next-module)]
+        [(Import decl-meta (Spec _ _ expected maybe-alias _))
+          (match maybe-alias
+            [(Some alias)
+              (if (= alias cbi.compiler-builtin-id-fix-empty)
+                (match expected
+                  [(Some target-module)
+                    (if (= target-module cur-module-id)
+                      unit
+                      (match (macro-flat-import-target-cache-get
+                        state
+                        cur-module-id)
+                        [(Hit existing)
+                          (let
+                            [module-id : i64 cur-module-id]
+                            [targets : MacroFlatImportTargetList
+                              (macro-flat-import-target-list-add
+                                existing
+                                target-module)]
+                            [cursor : i64
+                              (macro-flat-import-target-cache-bucket module-id)]
+                            [module-key : i64 (+ module-id 1)]
+                            [steps : i64 0]
+                            [done : bool false]
+                            [found : i64 -1]
+                            (while (if done
+                              false
+                              (< steps 1024))
+                              (let
+                                [slot : i64
                                   (array-ref
                                     (tc-macro-import-index-array
                                       state
-                                      flat-values)
-                                    found)
-                                  targets))
-                              unit)]
-                          [(Missing)
-                            (if (>=
-                              (* (tc-macro-import-index-control state 15) 2)
-                              1024)
-                              (set! truncated true)
-                              (macro-flat-import-target-cache-put!
-                                state
-                                cur-module-id
-                                (macro-flat-import-target-list-add
-                                  (macro-flat-import-target-list-empty)
-                                  target-module)))]))]
-                    [(No) unit])
-                  unit)]
-              [(No) unit])]
-          [_ unit])
-        unit))
+                                      flat-module-keys)
+                                    cursor)]
+                                (if (= slot module-key)
+                                  (begin
+                                    (set! found cursor)
+                                    (set! done true))
+                                  (if (= slot 0)
+                                    (set! done true)
+                                    (begin
+                                      (set! cursor (bit-and (+ cursor 1) 1023))
+                                      (set! steps (+ steps 1)))))))
+                            ;; The found slot takes the list once, after the probe.
+                            (when
+                              (>= found 0)
+                              (set!
+                                (array-ref
+                                  (tc-macro-import-index-array
+                                    state
+                                    flat-values)
+                                  found)
+                                targets))
+                            unit)]
+                        [(Missing)
+                          (if (>=
+                            (* (tc-macro-import-index-control state 15) 2)
+                            1024)
+                            (set! truncated true)
+                            (macro-flat-import-target-cache-put!
+                              state
+                              cur-module-id
+                              (macro-flat-import-target-list-add
+                                (macro-flat-import-target-list-empty)
+                                target-module)))]))]
+                  [(No) unit])
+                unit)]
+            [(No) unit])]
+        [_ unit]))
     (tc-macro-import-index-control-set! state 19 1)
     (tc-macro-import-index-control-set! state 21 (ast.ast-decl-list-len decls))
     (tc-macro-import-index-control-set! state 22 decls.offset)
@@ -126865,34 +126872,31 @@
   [current-module-id : i64]) : MacroFlatImportTargetList
   (let
     [count : i64 (ast.ast-decl-list-len decls)]
-    [decl-offset : i64 decls.offset]
     [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [cur-targets : MacroFlatImportTargetList
       (macro-flat-import-target-list-empty)]
     (for [index (iterator.range 0 count)]
-      (let
-        [decl (& (array-ref decls.slots (+ decl-offset index)))]
-        (match (ast.ast-decl-unwrapped decl)
-          [(Module next-module) (set! cur-module-id next-module)]
-          [(Import decl-meta (Spec _ _ expected maybe-alias _))
-            (match maybe-alias
-              [(Some alias)
-                (if (and
-                  (= cur-module-id current-module-id)
-                  (= alias cbi.compiler-builtin-id-fix-empty))
-                  (match expected
-                    [(Some target-module)
-                      (if (= target-module current-module-id)
-                        unit
-                        (set!
+      (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+        [(Module next-module) (set! cur-module-id next-module)]
+        [(Import decl-meta (Spec _ _ expected maybe-alias _))
+          (match maybe-alias
+            [(Some alias)
+              (if (and
+                (= cur-module-id current-module-id)
+                (= alias cbi.compiler-builtin-id-fix-empty))
+                (match expected
+                  [(Some target-module)
+                    (if (= target-module current-module-id)
+                      unit
+                      (set!
+                        cur-targets
+                        (macro-flat-import-target-list-add
                           cur-targets
-                          (macro-flat-import-target-list-add
-                            cur-targets
-                            target-module)))]
-                    [(No) unit])
-                  unit)]
-              [(No) unit])]
-          [_ unit])))
+                          target-module)))]
+                  [(No) unit])
+                unit)]
+            [(No) unit])]
+        [_ unit]))
     (macro-flat-import-target-cache-put!
       state
       current-module-id
@@ -127098,48 +127102,41 @@
   [index : i64]
   [cur-module-id : i64]
   [remove-bare? : bool]) : i64
-  (match (ast.ast-decl-list-ref-borrowed decls index)
-    [(Module _) (ast.ast-decl-list-module-id-at decls index cur-module-id)]
-    [(or (Import _ _) (Unsafe _))
-      ;; Peel wrappers and read nested import payloads through the existing
-      ;; owned accessor; ordinary module markers need only their scalar id.
-      (match (ast.ast-decl-unwrapped
-        (& (array-ref decls.slots (+ decls.offset index))))
-        [(Module next-module) next-module]
-        [(Import _ (Spec (ModuleItem item) _ (Some target) (Some alias) _))
-          (when
-            (and
-              (not remove-bare?)
-              (csym.compiler-symbols-handle-found?
-                (csym.compiler-symbols-lookup-macro-in-module-id-or
-                  (& (tc-macro-walk-field state macro-live-symbols-value))
-                  target
-                  item
-                  (csym.compiler-symbols-missing-handle))))
-            (tc-macro-walk-set!
-              state
-              macro-live-symbols-value
-              (csym.compiler-symbols-add-selected-item-alias
-                (& (tc-macro-walk-field state macro-live-symbols-value))
-                target
-                item
-                cur-module-id
-                alias)))
-          cur-module-id]
-        [(Import _ (Spec _ _ (Some target) (Some alias) _))
-          (when
-            (or remove-bare? (= alias cbi.compiler-builtin-id-fix-empty))
-            (tc-macro-walk-set!
-              state
-              macro-live-symbols-value
-              (csym.compiler-symbols-replay-module-macro-import
-                (tc-macro-walk-field state macro-live-symbols-value)
-                (tc-macro-walk-field state macro-live-symbols-last-insert-index)
-                target
-                cur-module-id
-                remove-bare?)))
-          cur-module-id]
-        [_ cur-module-id])]
+  (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+    [(Module next-module) next-module]
+    [(Import _ (Spec (ModuleItem item) _ (Some target) (Some alias) _))
+      (when
+        (and
+          (not remove-bare?)
+          (csym.compiler-symbols-handle-found?
+            (csym.compiler-symbols-lookup-macro-in-module-id-or
+              (& (tc-macro-walk-field state macro-live-symbols-value))
+              target
+              item
+              (csym.compiler-symbols-missing-handle))))
+        (tc-macro-walk-set!
+          state
+          macro-live-symbols-value
+          (csym.compiler-symbols-add-selected-item-alias
+            (& (tc-macro-walk-field state macro-live-symbols-value))
+            target
+            item
+            cur-module-id
+            alias)))
+      cur-module-id]
+    [(Import _ (Spec _ _ (Some target) (Some alias) _))
+      (when
+        (or remove-bare? (= alias cbi.compiler-builtin-id-fix-empty))
+        (tc-macro-walk-set!
+          state
+          macro-live-symbols-value
+          (csym.compiler-symbols-replay-module-macro-import
+            (tc-macro-walk-field state macro-live-symbols-value)
+            (tc-macro-walk-field state macro-live-symbols-last-insert-index)
+            target
+            cur-module-id
+            remove-bare?)))
+      cur-module-id]
     [_ cur-module-id]))
 
 (define (macro-alias-cache-index-at!
@@ -127147,8 +127144,7 @@
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
   [cur-module-id : i64]) : i64
-  (match (ast.ast-decl-unwrapped
-    (& (array-ref decls.slots (+ decls.offset index))))
+  (match (ast.ast-decl-list-unwrapped-ref-at decls index)
     [(Module next-module) next-module]
     [(Import _decl-meta (Spec kind _ expected maybe-alias _))
       (if (macro-import-kind-module-alias? kind)
@@ -129277,20 +129273,21 @@
                           idx
                           -1)
                         module-id)
-                      (match (csym.compiler-symbols-decl-at-index
+                      (if (csym.compiler-symbols-decl-valid-index?
                         (tc-context-symbols ctx)
                         idx)
-                        [(Ok decl)
-                          (match (ast.ast-decl-unwrapped (& decl))
-                            [(DefFn _ decl-name _ _ _ _) (= decl-name base-id)]
-                            [(Extern _ decl-name (Function) extern-meta _)
-                              (and
-                                (= decl-name base-id)
-                                (match (__tl-box-place extern-meta)
-                                  [(Metadata (TypeLisp) _ _ _ _) true]
-                                  [_ false]))]
-                            [_ false])]
-                        [(Err _) false])
+                        (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+                          (tc-context-symbols ctx)
+                          idx)
+                          [(DefFn _ decl-name _ _ _ _) (= decl-name base-id)]
+                          [(Extern _ decl-name (Function) extern-meta _)
+                            (and
+                              (= decl-name base-id)
+                              (match extern-meta
+                                [(Metadata (TypeLisp) _ _ _ _) true]
+                                [_ false]))]
+                          [_ false])
+                        false)
                       ;; The checked call reads the head's type from this
                       ;; binding; without it the call does not resolve here.
                       (match (tc-lookup-unsafe-key-id
@@ -131923,14 +131920,14 @@
             (when
               (and
                 (= current module-id)
-                (match (ast.ast-decl-unwrapped (& decl))
+                (match (ast.ast-decl-unwrapped-ref (& decl))
                   [(DefMacro _ name _ _ _) (= name macro-name-id)]
                   [_ false]))
               (return decl))])))
     (ast.ast-decl-fallback)))
 
 (define (macro-defmacro-body-id [decl : (& ast.AstDecl)]) : i64
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(DefMacro _ _ _ _ id) id]
     [_ -1]))
 
@@ -131989,7 +131986,7 @@
           [_
             (when
               (and (>= current 0) (= current target-module-id))
-              (match (ast.ast-decl-unwrapped (& decl))
+              (match (ast.ast-decl-unwrapped-ref (& decl))
                 [(DefMacro _ name _ _ body-id)
                   (when
                     (>= body-id 0)
@@ -132181,14 +132178,14 @@
         [_
           (when
             (tc-module-identity-id-eq? session current target-module)
-            (let
-              [decl : ast.AstDecl
-                (ast.ast-decl-unwrapped
-                  (ast.ast-decl-list-ref-borrowed decls index))]
-              (match (& decl)
-                [(DefMacro _ name _ _ _)
-                  (when (= name macro-name) (return decl))]
-                [_ unit])))]))
+            (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+              [(DefMacro _ name _ _ _)
+                (when
+                  (= name macro-name)
+                  (return
+                    (ast.ast-decl-unwrapped
+                      (ast.ast-decl-list-ref-borrowed decls index))))]
+              [_ unit]))]))
     (ast.ast-decl-fallback)))
 
 (define (macro-replay-tli-decl-once
@@ -141367,21 +141364,19 @@
   [ctx : TcContext]
   [seen : (& seen tc_i64_i64_map.Map)]
   [decls : (& decls ast.AstDeclList)]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) true]
-    [(Cons decl rest)
-      (let
-        [inner : ast.AstDecl (ast.ast-decl-unwrapped (& decl))]
-        (match inner
-          [(DefFn _ name _ _ _ _)
-            (and
-              (not (ci.intern-dotted? name))
-              (not
-                (tc_i64_i64_map.contains?
-                  seen
-                  (tc-env-name-key-id (tc-context-structural-session ctx) name)))
-              (macro-module-env-splice-fresh? ctx seen (& rest)))]
-          [_ false]))]))
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (unless
+      (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+        [(DefFn _ name _ _ _ _)
+          (and
+            (not (ci.intern-dotted? name))
+            (not
+              (tc_i64_i64_map.contains?
+                seen
+                (tc-env-name-key-id (tc-context-structural-session ctx) name))))]
+        [_ false])
+      (return false)))
+  true)
 
 (define (macro-module-env-add-rows
   [ctx : TcContext]
@@ -141631,8 +141626,7 @@
       (return false))
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (unless
-        (match (ast.ast-decl-unwrapped
-          (ast.ast-decl-list-ref-borrowed decls index))
+        (match (ast.ast-decl-list-unwrapped-ref-at decls index)
           [(DefFn _ name _ _ _ _)
             (and
               (not (ci.intern-dotted? name))
@@ -141982,12 +141976,11 @@
           (ast.ast-decl-list-len decls)))]
     (for [index
       (iterator.range (macro-decl-output-scope-word scopes scope 1) end)]
-      (match (ast.ast-decl-unwrapped
-        (ast.ast-decl-list-ref-borrowed
-          decls
-          (if reversed?
-            (- (- (ast.ast-decl-list-len decls) 1) index)
-            index)))
+      (match (ast.ast-decl-list-unwrapped-ref-at
+        decls
+        (if reversed?
+          (- (- (ast.ast-decl-list-len decls) 1) index)
+          index))
         [(Module next) (set! current next)]
         [(Import _ (Spec kind _ expected alias _))
           (match expected
@@ -142139,7 +142132,7 @@
 
 ;; A declaration kind whose names the settlement walk covers.
 (define (macro-decl-output-settled-kind? [decl : (& ast.AstDecl)]) : bool
-  (match (ast.ast-decl-unwrapped decl)
+  (match (ast.ast-decl-unwrapped-ref decl)
     [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _) (DefMacro _ _ _ _ _)
          (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
          (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
@@ -142554,7 +142547,7 @@
           (not (macro-decl-output-key-pending? keys key-id))
           (not (macro-decl-output-settled-kind? decl)))
         false]
-      [(match (ast.ast-decl-unwrapped decl)
+      [(match (ast.ast-decl-unwrapped-ref decl)
           [(DefMacro _ _ _ _ _) true]
           [_ false])
         (let
@@ -143771,14 +143764,12 @@
 (define (macro-cycle-import-target-at
   [decls : (& decls ast.AstDeclList)]
   [index : i64]) : i64
-  (if (ast.ast-decl-list-unwrapped-import-at? decls index)
-    (match (ast.ast-decl-unwrapped (ast.ast-decl-list-ref-borrowed decls index))
-      [(Import _ (Spec kind _ (Some target) _ _))
-        (if (macro-import-placeholder-kind? kind)
-          -1
-          target)]
-      [_ -1])
-    -1))
+  (match (ast.ast-decl-list-unwrapped-ref-at decls index)
+    [(Import _ (Spec kind _ (Some target) _ _))
+      (if (macro-import-placeholder-kind? kind)
+        -1
+        target)]
+    [_ -1]))
 
 (define (macro-cycle-generator-at?
   [decls : (& decls ast.AstDeclList)]
@@ -149010,24 +149001,25 @@
   [index : i64]
   [cleanup? : bool]
   [indirect : i64]) : i64
-  (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) index)
-    [(Ok decl)
-      (match (ast.ast-decl-unwrapped (& decl))
-        [(or (DefFn _ _ _ _ _ _) (DefDispatch _ _ _)) index]
-        [(Extern _ _ extern-kind metadata _)
-          (match (ast.ast-extern-metadata-abi (deref metadata))
-            [(TypeLisp)
-              (match extern-kind
-                [(Function) index]
-                [(Value) indirect])]
-            [_ -1])]
-        [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
-             (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
-          (if cleanup?
-            index
-            -1)]
-        [_ indirect])]
-    [(Err _) indirect]))
+  (if (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) index)
+    (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+      (tc-context-symbols ctx)
+      index)
+      [(or (DefFn _ _ _ _ _ _) (DefDispatch _ _ _)) index]
+      [(Extern _ _ extern-kind metadata _)
+        (match metadata
+          [(ast.AstExternMetadata.Metadata (TypeLisp) _ _ _ _)
+            (match extern-kind
+              [(Function) index]
+              [(Value) indirect])]
+          [_ -1])]
+      [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
+           (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
+        (if cleanup?
+          index
+          -1)]
+      [_ indirect])
+    indirect))
 
 ;; Map a typed call's signature to its signature-bucket caller node (#11159),
 ;; falling back to `indirect` when the type is unresolved or generic.
