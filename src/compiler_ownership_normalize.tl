@@ -1106,94 +1106,17 @@
     (< ,count (array-length ,cells))
     (set! ,cells (normalize-trimmed ,cells ,count ,item-ty))))
 
-;; `normalize-trimmed` of an i64 or bool array, shared out of line across
-;; the many columns `normalize-trim!` cuts (each is taken out with `replace!`
-;; and its trimmed copy stored back).
-(define (normalize-trimmed-i64s [cells : (__tl_dyn-array i64)] [count : i64]) : (__tl_dyn-array
-    i64)
-  (normalize-trimmed cells count i64))
-
-;; Cuts every growing array but the blocks' instructions to its live length.
+;; Cuts every growing array whose length is observed directly to its live
+;; length; internal scratch columns (`field-names`, `use-*`, `flow-*`,
+;; `origin-*`) are read through their explicit `*-count` fields instead.
 (define (normalize-trim! [state : (&mut state NormalizeState)]) : unit
   (normalize-cut! state.body.types state.type-count own.OwnershipType)
   (normalize-cut! state.body.places state.place-count own.OwnershipPlace)
-  (when
-    (< state.place-count (array-length state.field-names))
-    (set!
-      state.field-names
-      (normalize-trimmed-i64s
-        (replace! state.field-names (normalize-no-i64s))
-        state.place-count)))
   (normalize-cut! state.body.locals state.local-count own.OwnershipLocal)
   (normalize-cut! state.body.blocks state.block-count own.OwnershipBlock)
   (normalize-cut! state.body.loans state.loan-count own.OwnershipLoan)
   (normalize-cut! state.nodes state.node-count NormalizeNode)
-  (normalize-cut! state.binders state.binder-count NormalizeBinder)
-  (when
-    (< state.use-count (array-length state.use-blocks))
-    (set!
-      state.use-blocks
-      (normalize-trimmed-i64s
-        (replace! state.use-blocks (normalize-no-i64s))
-        state.use-count)))
-  (when
-    (< state.use-count (array-length state.use-indices))
-    (set!
-      state.use-indices
-      (normalize-trimmed-i64s
-        (replace! state.use-indices (normalize-no-i64s))
-        state.use-count)))
-  (when
-    (< state.use-count (array-length state.use-places))
-    (set!
-      state.use-places
-      (normalize-trimmed-i64s
-        (replace! state.use-places (normalize-no-i64s))
-        state.use-count)))
-  (when
-    (< state.flow-count (array-length state.flow-from))
-    (set!
-      state.flow-from
-      (normalize-trimmed-i64s
-        (replace! state.flow-from (normalize-no-i64s))
-        state.flow-count)))
-  (when
-    (< state.flow-count (array-length state.flow-to))
-    (set!
-      state.flow-to
-      (normalize-trimmed-i64s
-        (replace! state.flow-to (normalize-no-i64s))
-        state.flow-count)))
-  (when
-    (< state.flow-count (array-length state.flow-outlives))
-    (set!
-      state.flow-outlives
-      (normalize-trimmed
-        (replace! state.flow-outlives (normalize-no-bools))
-        state.flow-count
-        bool)))
-  (when
-    (< state.flow-count (array-length state.flow-contents))
-    (set!
-      state.flow-contents
-      (normalize-trimmed
-        (replace! state.flow-contents (normalize-no-bools))
-        state.flow-count
-        bool)))
-  (when
-    (< state.origin-count (array-length state.origin-places))
-    (set!
-      state.origin-places
-      (normalize-trimmed-i64s
-        (replace! state.origin-places (normalize-no-i64s))
-        state.origin-count)))
-  (when
-    (< state.origin-count (array-length state.origin-loans))
-    (set!
-      state.origin-loans
-      (normalize-trimmed-i64s
-        (replace! state.origin-loans (normalize-no-i64s))
-        state.origin-count))))
+  (normalize-cut! state.binders state.binder-count NormalizeBinder))
 
 ;; Cuts every block's instructions to their live length, once
 ;; `normalize-insert-loan-uses!` has rebuilt the blocks it adds uses to.
@@ -11803,21 +11726,14 @@
     [opaque : (__tl_dyn-array bool) (__tl_make-array bool places)]
     [block : i64 0]
     (try (normalize-charge! state 0 (* 3 places) 0))
-    (let
-      [at : i64 0]
-      (while (< at places)
-        (set! (array-ref def-total at) 0)
-        (set! (array-ref flow-total at) 0)
-        (set! (array-ref opaque at) false)
-        (set! at (+ at 1))))
     ;; Every flow edge into a place; a whole definition accounts for one. A
     ;; borrowed place may also be written through the borrow (a call storing
     ;; through its `&mut` argument relates only regions, no flow), so it is
     ;; never split.
     (let
       [at : i64 0]
-      (try (normalize-charge! state 0 (array-length state.flow-to) 0))
-      (while (< at (array-length state.flow-to))
+      (try (normalize-charge! state 0 state.flow-count 0))
+      (while (< at state.flow-count)
         (let
           [to : i64 (array-ref state.flow-to at)]
           [from : i64 (array-ref state.flow-from at)]
@@ -11831,7 +11747,7 @@
     ;; Origins noted on a place directly are not definitions it can split.
     (let
       [at : i64 0]
-      (while (< at (array-length state.origin-places))
+      (while (< at state.origin-count)
         (set! (array-ref opaque (array-ref state.origin-places at)) true)
         (set! at (+ at 1))))
     (while (< block blocks)
@@ -12005,7 +11921,7 @@
       ;; Reads: a copy or move out of the place.
       (let
         [edge : i64 0]
-        [edges : i64 (array-length state.flow-from)]
+        [edges : i64 state.flow-count]
         (while (< edge edges)
           (when
             (and
@@ -12088,7 +12004,7 @@
       ;; Uses: the loans of the definitions reaching each.
       (let
         [use : i64 0]
-        (while (< use (array-length state.use-places))
+        (while (< use state.use-count)
           (when
             (= (array-ref state.use-places use) place)
             (let
@@ -16315,7 +16231,7 @@
       (or
         (= loans 0)
         (and
-          (= (array-length state.use-places) state.retire-count)
+          (= state.use-count state.retire-count)
           (= (array-length state.reborrow-loans) 0)
           (= (array-length state.deref-places) 0)))
       (return (Ok unit)))
@@ -16325,10 +16241,8 @@
     (let
       ;; Per use, the value places a reassigned binding's use reads instead
       ;; (`normalize-split-reassigned!`).
-      [alt-start : (__tl_dyn-array i64)
-        (__tl_make-array i64 (array-length state.use-places))]
-      [alt-count : (__tl_dyn-array i64)
-        (__tl_make-array i64 (array-length state.use-places))]
+      [alt-start : (__tl_dyn-array i64) (__tl_make-array i64 state.use-count)]
+      [alt-count : (__tl_dyn-array i64) (__tl_make-array i64 state.use-count)]
       [alt-places : (__tl_dyn-array i64) (normalize-no-i64s)]
       (try
         (normalize-split-reassigned!
@@ -16472,7 +16386,7 @@
     [places : i64 (array-length state.body.places)]
     [needed : (__tl_dyn-array bool) (__tl_make-array bool places)]
     [index : i64 0]
-    (while (< index (array-length state.use-places))
+    (while (< index state.use-count)
       (let
         [used : i64 (array-ref state.use-places index)]
         [at : i64 (array-ref alt-start index)]
@@ -16519,7 +16433,7 @@
     [count : i64 nodes.keys.len]
     [bits : (__tl_dyn-array i64) (__tl_make-array i64 (* (+ count 1) words))]
     [index : i64 0]
-    (while (< index (array-length state.origin-places))
+    (while (< index state.origin-count)
       (let
         [targets : (__tl_dyn-array i64)
           (normalize-outer-nodes
@@ -16972,8 +16886,7 @@
     [demanded : (__tl_dyn-array i64) (__tl_make-array i64 words)]
     [blocks : i64 (array-length state.body.blocks)]
     [counts : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
-    [order : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length state.use-places))]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 state.use-count)]
     [fill : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
     [borrowed : (__tl_dyn-array bool) (normalize-borrowed-roots (& state))]
     [index : i64 0]
@@ -16984,13 +16897,13 @@
         0
         (+
           blocks
-          (array-length state.use-places)
+          state.use-count
           (array-length state.body.places)
           (array-length state.body.loans)
           state.flow-count)
         0))
     ;; Stable bucket sort of the recorded uses by block.
-    (while (< index (array-length state.use-blocks))
+    (while (< index state.use-count)
       (set!
         (array-ref counts (+ (array-ref state.use-blocks index) 1))
         (+ (array-ref counts (+ (array-ref state.use-blocks index) 1)) 1))
@@ -17003,7 +16916,7 @@
       (set! (array-ref fill block) (array-ref counts block))
       (set! block (+ block 1)))
     (set! index 0)
-    (while (< index (array-length state.use-blocks))
+    (while (< index state.use-count)
       (let
         [owner : i64 (array-ref state.use-blocks index)]
         (set! (array-ref order (array-ref fill owner)) index)
@@ -18528,15 +18441,22 @@
   [contents? : bool]) : unit
   (when
     (and (>= to 0) (normalize-lender-admits? (& state) input from))
-    (__tl_array-push! state.flow-from (normalize-place-root (& state) from))
-    (__tl_array-push! state.flow-to (normalize-place-root (& state) to))
-    ;; These two keep spare capacity past the count (`normalize-trim!`).
+    (normalize-reserve-i64! state.flow-from state.flow-count)
+    (normalize-reserve-i64! state.flow-to state.flow-count)
     (normalize-reserve-i64! state.flow-from-place state.flow-count)
     (normalize-reserve-i64! state.flow-to-place state.flow-count)
+    (normalize-reserve-bool! state.flow-outlives state.flow-count)
+    (normalize-reserve-bool! state.flow-contents state.flow-count)
+    (set!
+      (array-ref state.flow-from state.flow-count)
+      (normalize-place-root (& state) from))
+    (set!
+      (array-ref state.flow-to state.flow-count)
+      (normalize-place-root (& state) to))
     (set! (array-ref state.flow-from-place state.flow-count) from)
     (set! (array-ref state.flow-to-place state.flow-count) to)
-    (__tl_array-push! state.flow-outlives false)
-    (__tl_array-push! state.flow-contents contents?)
+    (set! (array-ref state.flow-outlives state.flow-count) false)
+    (set! (array-ref state.flow-contents state.flow-count) contents?)
     (set! state.flow-count (+ state.flow-count 1))))
 
 ;; Retained node `node`'s child `child`: its node index, or the node count.
@@ -18961,7 +18881,7 @@
         (normalize-place-root (& state) receiver)
         -1)]
     [at : i64 0]
-    (while (< at (array-length state.origin-places))
+    (while (< at state.origin-count)
       (let
         [loan : i64 (array-ref state.origin-loans at)]
         [place : i64 (array-ref state.body.loans loan).place.index]
@@ -18999,6 +18919,7 @@
     [bytes : i64 w.state.bytes]
     [flows : i64 w.state.flow-count]
     [uses : i64 w.state.use-count]
+    [origins : i64 w.state.origin-count]
     [saved : NormalizeLenderSaved
       (NormalizeLenderSaved
         (normalize-clone-i64-array (& w.state.flow-from))
@@ -19033,6 +18954,7 @@
     (set! w.state.type-references saved.kinds)
     (set! w.state.flow-count flows)
     (set! w.state.use-count uses)
+    (set! w.state.origin-count origins)
     (unless shared? (set! w.state.records records) (set! w.state.work work))
     (set! w.state.bytes bytes)
     (match solved
@@ -19054,25 +18976,6 @@
 ;; positions omitted, C3 arena allocations not views, C4 bare owners'
 ;; nameless nodes), lender edges with R4/C4, the seeded liveness closure,
 ;; per-place rows with the exit brand cleared, and per-use demand.
-(define (normalize-trim-uses!
-  [state : (&mut state NormalizeState)]
-  [uses : i64]) : unit
-  (set!
-    state.use-blocks
-    (normalize-trimmed-i64s
-      (replace! state.use-blocks (normalize-no-i64s))
-      uses))
-  (set!
-    state.use-indices
-    (normalize-trimmed-i64s
-      (replace! state.use-indices (normalize-no-i64s))
-      uses))
-  (set!
-    state.use-places
-    (normalize-trimmed-i64s
-      (replace! state.use-places (normalize-no-i64s))
-      uses)))
-
 (define (normalize-lenders-solve!
   [w : (&mut w (NormalizeWalk s st l i))]
   [return-type : i64]) : NormalizeLendersResult
@@ -19104,8 +19007,6 @@
     [words : i64 (shr (+ loans 63) 6)]
     [_notes : unit (normalize-lender-cfg-notes! w.state (& input))]
     [uses : i64 w.state.use-count]
-    ;; Exact use columns, as `normalize-trim!` leaves them for the split.
-    [_trim : unit (normalize-trim-uses! w.state uses)]
     [alt-start : (__tl_dyn-array i64) (__tl_make-array i64 uses)]
     [alt-count : (__tl_dyn-array i64) (__tl_make-array i64 uses)]
     [alt-places : (__tl_dyn-array i64) (normalize-no-i64s)]
@@ -19277,9 +19178,9 @@
           lenders
           words
           rows
-          (normalize-clone-i64-array (& w.state.use-blocks))
-          (normalize-clone-i64-array (& w.state.use-indices))
-          (normalize-clone-i64-array (& w.state.use-places))
+          (normalize-trimmed w.state.use-blocks uses i64)
+          (normalize-trimmed w.state.use-indices uses i64)
+          (normalize-trimmed w.state.use-places uses i64)
           demand
           passed
           passed-lender)))))
@@ -20001,6 +19902,7 @@
             edges.work
             (* (+ nodes.keys.len w.state.place-count uses 1) words))
           0))]
+    [origin-count : i64 w.state.origin-count]
     [places : (__tl_dyn-array i64)
       (normalize-swap-origin-col!
         w.state
@@ -20011,12 +19913,14 @@
         w.state
         true
         (normalize-clone-i64-array seeded))]
+    [_set-origins : unit (set! w.state.origin-count (array-length seeds))]
     [bits : NormalizeWords
       (normalize-region-loans! w.state shapes (& nodes) (& edges) words true)]
     [own-bits : NormalizeWords
       (normalize-lender-own-bits! w.state shapes (& nodes) (&mut edges) words)]
     (set! w.state.origin-places places)
     (set! w.state.origin-loans loans)
+    (set! w.state.origin-count origin-count)
     (match bits
       [(Ok bits)
         (let

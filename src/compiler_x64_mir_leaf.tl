@@ -1750,7 +1750,6 @@
   [slots : (& (__tl_dyn-array i64))]) : (__tl_dyn-array MirAddr)
   (let
     [da : (__tl_dyn-array MirAddr) (__tl_make-array MirAddr vars)]
-    [pin : (__tl_dyn-array bool) (__tl_make-array bool vars)]
     (for [v (it.range 0 vars)]
       (let
         [a : MirAddr (array-ref frame v)]
@@ -1758,23 +1757,26 @@
           (array-ref da v)
           (if a.ok
             (MirAddr true r-rsp no-reg 0 (+ (array-ref slots a.idx) a.disp))
-            a)))
-      (set! (array-ref pin v) false))
-    (for [pass (it.range 0 (pick on? 3 0))]
-      (for [bi (it.range 0 seq.len)]
-        (match (& (array-ref seq.slots bi))
-          [(Block _ instrs)
-            (for [ii (it.range 0 instrs.len)]
-              (defer-try!
-                bases
-                instrs
-                ii
-                regs
-                g1
-                uses
-                (&mut da)
-                (&mut pin)
-                (= pass 0)))])))
+            a))))
+    (when
+      on?
+      (let
+        [pin : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+        (for [pass (it.range 0 3)]
+          (for [bi (it.range 0 seq.len)]
+            (match (& (array-ref seq.slots bi))
+              [(Block _ instrs)
+                (for [ii (it.range 0 instrs.len)]
+                  (defer-try!
+                    bases
+                    instrs
+                    ii
+                    regs
+                    g1
+                    uses
+                    (&mut da)
+                    (&mut pin)
+                    (= pass 0)))])))))
     da))
 
 (define (var-addr [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : MirAddr
@@ -2010,80 +2012,91 @@
 (define (emit-par-loc-moves!
   [b : (&mut mo.MirFnBuilder)]
   [cnt : i64]
-  [dk : (& (__tl_dyn-array i64))]
-  [dv : (& (__tl_dyn-array i64))]
-  [sk : (&mut (__tl_dyn-array i64))]
-  [sv : (& (__tl_dyn-array i64))]
+  [loc : (&mut (__tl_dyn-array i64))]
   [free-mask : i64]) : bool
+  (when (<= cnt 0) (return true))
   (let
     [rem : i64 0]
     [fm : i64 free-mask]
     (for [i (it.range 0 cnt)]
-      (when
-        (= (array-ref dk i) 0)
-        (set! fm (bit-and fm (bit-not (shl 1 (array-ref dv i))))))
-      (when
-        (and
-          (= (array-ref dk i) (array-ref sk i))
-          (= (array-ref dv i) (array-ref sv i)))
-        (set! (array-ref sk i) -1))
-      (when (>= (array-ref sk i) 0) (+= rem 1)))
+      (let
+        [bi : i64 (shl i 2)]
+        [dki : i64 (array-ref loc bi)]
+        [dvi : i64 (array-ref loc (+ bi 1))]
+        [ski : i64 (array-ref loc (+ bi 2))]
+        (when (= dki 0) (set! fm (bit-and fm (bit-not (shl 1 dvi)))))
+        (if (and (= dki ski) (= dvi (array-ref loc (+ bi 3))))
+          (set! (array-ref loc (+ bi 2)) -1)
+          (when (>= ski 0) (+= rem 1)))))
     (while (> rem 0)
       (let
         [busy : i64 0]
         [idx : i64 -1]
         (for [i (it.range 0 cnt)]
-          (when
-            (>= (array-ref sk i) 0)
+          (let
+            [bi : i64 (shl i 2)]
+            [ski : i64 (array-ref loc (+ bi 2))]
             (when
-              (= (array-ref sk i) 0)
-              (set! busy (bit-or busy (shl 1 (array-ref sv i)))))
-            (when
-              (= (array-ref dk i) 0)
-              (set! busy (bit-or busy (shl 1 (array-ref dv i)))))))
+              (>= ski 0)
+              (when
+                (= ski 0)
+                (set! busy (bit-or busy (shl 1 (array-ref loc (+ bi 3))))))
+              (when
+                (= (array-ref loc bi) 0)
+                (set! busy (bit-or busy (shl 1 (array-ref loc (+ bi 1)))))))))
         (for [i (it.range 0 cnt)]
-          (when
-            (>= (array-ref sk i) 0)
-            (let
-              [dki : i64 (array-ref dk i)]
-              [dvi : i64 (array-ref dv i)]
-              [blk : bool false]
-              (for [j (it.range 0 cnt)]
-                (when
-                  (and
-                    (>= (array-ref sk j) 0)
-                    (= (array-ref sk j) dki)
-                    (= (array-ref sv j) dvi))
-                  (set! blk true)
-                  (break)))
-              (unless blk (set! idx i) (break)))))
+          (let
+            [bi : i64 (shl i 2)]
+            (when
+              (>= (array-ref loc (+ bi 2)) 0)
+              (let
+                [dki : i64 (array-ref loc bi)]
+                [dvi : i64 (array-ref loc (+ bi 1))]
+                [blk : bool false]
+                (for [j (it.range 0 cnt)]
+                  (let
+                    [bj : i64 (shl j 2)]
+                    [skj : i64 (array-ref loc (+ bj 2))]
+                    (when
+                      (and
+                        (>= skj 0)
+                        (= skj dki)
+                        (= (array-ref loc (+ bj 3)) dvi))
+                      (set! blk true)
+                      (break))))
+                (unless blk (set! idx i) (break))))))
         (let
           [avail : i64 (bit-and fm (bit-not busy))]
           (if (>= idx 0)
-            (begin
+            (let
+              [bi : i64 (shl idx 2)]
               (unless
                 (emit-one-loc-move!
                   b
-                  (array-ref dk idx)
-                  (array-ref dv idx)
-                  (array-ref sk idx)
-                  (array-ref sv idx)
+                  (array-ref loc bi)
+                  (array-ref loc (+ bi 1))
+                  (array-ref loc (+ bi 2))
+                  (array-ref loc (+ bi 3))
                   (first-free avail))
                 (return false))
-              (set! (array-ref sk idx) -1)
+              (set! (array-ref loc (+ bi 2)) -1)
               (-= rem 1))
             (let
               [st : i64 -1]
               [tmp : i64 (first-free avail)]
               (for [i (it.range 0 cnt)]
-                (when (>= (array-ref sk i) 0) (set! st i) (break)))
+                (when
+                  (>= (array-ref loc (+ (shl i 2) 2)) 0)
+                  (set! st i)
+                  (break)))
               (when (or (< tmp 0) (< st 0)) (return false))
               (let
                 [tmp2 : i64 (first-free (bit-and avail (bit-not (shl 1 tmp))))]
-                [sk0 : i64 (array-ref sk st)]
-                [sv0 : i64 (array-ref sv st)]
-                [dk0 : i64 (array-ref dk st)]
-                [dv0 : i64 (array-ref dv st)]
+                [bst : i64 (shl st 2)]
+                [dk0 : i64 (array-ref loc bst)]
+                [dv0 : i64 (array-ref loc (+ bst 1))]
+                [sk0 : i64 (array-ref loc (+ bst 2))]
+                [sv0 : i64 (array-ref loc (+ bst 3))]
                 [hk : i64 sk0]
                 [hv : i64 sv0]
                 (unless (emit-one-loc-move! b 0 tmp sk0 sv0 -1) (return false))
@@ -2091,26 +2104,29 @@
                   (let
                     [f : i64 -1]
                     (for [j (it.range 0 cnt)]
-                      (when
-                        (and
-                          (>= (array-ref sk j) 0)
-                          (= (array-ref dk j) hk)
-                          (= (array-ref dv j) hv))
-                        (set! f j)
-                        (break)))
+                      (let
+                        [bj : i64 (shl j 2)]
+                        (when
+                          (and
+                            (>= (array-ref loc (+ bj 2)) 0)
+                            (= (array-ref loc bj) hk)
+                            (= (array-ref loc (+ bj 1)) hv))
+                          (set! f j)
+                          (break))))
                     (when (< f 0) (return false))
                     (let
-                      [nsk : i64 (array-ref sk f)]
-                      [nsv : i64 (array-ref sv f)]
+                      [bf : i64 (shl f 2)]
+                      [nsk : i64 (array-ref loc (+ bf 2))]
+                      [nsv : i64 (array-ref loc (+ bf 3))]
                       (unless
                         (emit-one-loc-move! b hk hv nsk nsv tmp2)
                         (return false))
-                      (set! (array-ref sk f) -1)
+                      (set! (array-ref loc (+ bf 2)) -1)
                       (-= rem 1)
                       (set! hk nsk)
                       (set! hv nsv))))
                 (unless (emit-one-loc-move! b dk0 dv0 0 tmp -1) (return false))
-                (set! (array-ref sk st) -1)
+                (set! (array-ref loc (+ bst 2)) -1)
                 (-= rem 1)))))))
     true))
 
@@ -2138,31 +2154,23 @@
       true)))
 
 (defstruct ParMoves
-  (dk (__tl_dyn-array i64))
-  (dv (__tl_dyn-array i64))
-  (sk (__tl_dyn-array i64))
-  (sv (__tl_dyn-array i64))
+  (loc (__tl_dyn-array i64))
   (lcnt i64)
-  (cdk (__tl_dyn-array i64))
-  (cdv (__tl_dyn-array i64))
-  (cty (__tl_dyn-array i64))
+  (cmeta (__tl_dyn-array i64))
   (cval (__tl_dyn-array ir.CompilerIrValue))
   (ccnt i64)
-  (dst-rm i64))
+  (dst-rm i64)
+  (cap i64))
 
 (define (par-new [cap : i64]) : ParMoves
   (ParMoves
-    (__tl_make-array i64 cap)
-    (__tl_make-array i64 cap)
-    (__tl_make-array i64 cap)
-    (__tl_make-array i64 cap)
+    (__tl_make-array i64 0)
     0
-    (__tl_make-array i64 cap)
-    (__tl_make-array i64 cap)
-    (__tl_make-array i64 cap)
-    (__tl_make-array ir.CompilerIrValue cap)
+    (__tl_make-array i64 0)
+    (__tl_make-array ir.CompilerIrValue 0)
     0
-    0))
+    0
+    cap))
 
 (define (par-add-loc!
   [pm : (&mut ParMoves)]
@@ -2170,13 +2178,14 @@
   [dvi : i64]
   [ski : i64]
   [svi : i64]) : unit
+  (when (= pm.lcnt 0) (set! pm.loc (__tl_make-array i64 (shl pm.cap 2))))
   (let
-    [n : i64 pm.lcnt]
-    (set! (array-ref pm.dk n) dki)
-    (set! (array-ref pm.dv n) dvi)
-    (set! (array-ref pm.sk n) ski)
-    (set! (array-ref pm.sv n) svi)
-    (set! pm.lcnt (+ n 1))))
+    [b : i64 (shl pm.lcnt 2)]
+    (set! (array-ref pm.loc b) dki)
+    (set! (array-ref pm.loc (+ b 1)) dvi)
+    (set! (array-ref pm.loc (+ b 2)) ski)
+    (set! (array-ref pm.loc (+ b 3)) svi)
+    (+= pm.lcnt 1)))
 
 (define (par-add-const!
   [pm : (&mut ParMoves)]
@@ -2184,11 +2193,16 @@
   [dvi : i64]
   [t : i64]
   [v : ir.CompilerIrValue]) : bool
+  (when
+    (= pm.ccnt 0)
+    (set! pm.cmeta (__tl_make-array i64 (* pm.cap 3)))
+    (set! pm.cval (__tl_make-array ir.CompilerIrValue pm.cap)))
   (let
     [n : i64 pm.ccnt]
-    (set! (array-ref pm.cdk n) dki)
-    (set! (array-ref pm.cdv n) dvi)
-    (set! (array-ref pm.cty n) t)
+    [b : i64 (* n 3)]
+    (set! (array-ref pm.cmeta b) dki)
+    (set! (array-ref pm.cmeta (+ b 1)) dvi)
+    (set! (array-ref pm.cmeta (+ b 2)) t)
     (set! (array-ref pm.cval n) v)
     (set! pm.ccnt (+ n 1))
     true))
@@ -2389,30 +2403,24 @@
   [pi : bs.CompilerBackendProgramIndex]
   [pm : (&mut ParMoves)]
   [fm : i64]) : bool
-  (unless
-    (emit-par-loc-moves!
-      b
-      pm.lcnt
-      (& pm.dk)
-      (& pm.dv)
-      (&mut pm.sk)
-      (& pm.sv)
-      fm)
-    (return false))
+  (unless (emit-par-loc-moves! b pm.lcnt (&mut pm.loc) fm) (return false))
+  (when (= pm.ccnt 0) (return true))
   (let
     [cscr : i64 (first-free (bit-and fm (bit-not pm.dst-rm)))]
     (for [k (it.range 0 pm.ccnt)]
-      (unless
-        (emit-val-to-loc!
-          b
-          ctx
-          pi
-          (array-ref pm.cdk k)
-          (array-ref pm.cdv k)
-          (array-ref pm.cty k)
-          (copy-val (& (array-ref pm.cval k)))
-          cscr)
-        (return false))))
+      (let
+        [cb : i64 (* k 3)]
+        (unless
+          (emit-val-to-loc!
+            b
+            ctx
+            pi
+            (array-ref pm.cmeta cb)
+            (array-ref pm.cmeta (+ cb 1))
+            (array-ref pm.cmeta (+ cb 2))
+            (copy-val (& (array-ref pm.cval k)))
+            cscr)
+          (return false)))))
   true)
 
 (define (emit-entry-moves!
@@ -2495,10 +2503,7 @@
     (emit-par-loc-moves!
       b
       pm.lcnt
-      (& pm.dk)
-      (& pm.dv)
-      (&mut pm.sk)
-      (& pm.sv)
+      (&mut pm.loc)
       (bit-and caller-gp-mask (bit-not (bit-or ldst used-mask))))))
 
 ;; Copy group `sid` (or registers `r0`/`r1` when `sid < 0`) into group `dst`.
@@ -4224,8 +4229,15 @@
           (regalloc.compiler-reg-ipra-call-clobber-packed fa name args ret-ty)
           caller-gp-mask))]
     [pm : ParMoves (par-new (* ac 2))]
-    [pos : (__tl_dyn-array i64) (__tl_make-array i64 ac)]
-    (call-words ctx.bases fa pi name ac (&mut pos))
+    [pos : (__tl_dyn-array i64)
+      (if (> ac 0)
+        (__tl_make-array i64 ac)
+        (__tl_make-array i64 0))]
+    (when
+      (> ac 0)
+      (let
+        [_ : i64 (call-words ctx.bases fa pi name ac (&mut pos))]
+        unit))
     (for [i (it.range 0 ac)]
       (let
         [p : i64 (array-ref pos i)]
@@ -7365,7 +7377,7 @@
   [seq : (& c ir.CompilerIrBlockSeq)]
   [cold? : bool]
   [sym : (& str)]
-  [dse : (& DseSlots)]
+  [dse : (&mut DseSlots)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [floc : i64]
@@ -7862,7 +7874,7 @@
                     seq
                     cold?
                     sym
-                    (& dse)
+                    (&mut dse)
                     (& ispans)
                     span-index
                     floc
@@ -7929,9 +7941,12 @@
   [by : i64]) : i64
   (let
     [j : i64 from]
-    (while (and (< j v.len) (<= (array-ref v.slots j) last))
-      (-= (array-ref v.slots j) by)
-      (+= j step))
+    (if (> by 0)
+      (while (and (< j v.len) (<= (array-ref v.slots j) last))
+        (-= (array-ref v.slots j) by)
+        (+= j step))
+      (while (and (< j v.len) (<= (array-ref v.slots j) last))
+        (+= j step)))
     j))
 
 ;; Drop spill stores to a candidate word nothing reads back: their reload became
@@ -7940,13 +7955,12 @@
 ;; Linux --debug %rbp frame skips this); --debug line rows move with the code.
 (define (drop-dead-spill-stores!
   [b : (&mut mo.MirFnBuilder)]
-  [ds : (& DseSlots)]
+  [ds : (&mut DseSlots)]
   [tails : (&mut TailEnds)]) : unit
   (let
     [words : i64 (array-length ds.cand)]
     (when (= words 0) (return unit))
     (let
-      [read : (__tl_dyn-array bool) (__tl_make-array bool words)]
       [n : i64 b.instrs.len]
       [dead : i64 0]
       (for [i (it.range 0 n)]
@@ -7994,11 +8008,16 @@
                   (when
                     (< lo hi)
                     (for [k (it.range (shr lo 3) (+ (shr (- hi 1) 3) 1))]
-                      (set! (array-ref read k) true))))]
+                      (set! (array-ref ds.cand k) false))))]
               ;; The prologue's page-probe loop bound.
               [(= op mo.mir-op-cmp-rr) unit]
               [else (return unit)]))))
       (when (= dead 0) (return unit))
+      (let
+        [any : bool false]
+        (for [k (it.range 0 words)]
+          (when (array-ref ds.cand k) (set! any true) (break)))
+        (unless any (return unit)))
       (let
         [wp : i64 0]
         [bi : i64 0]
@@ -8009,21 +8028,41 @@
         (for [i (it.range 0 n)]
           (let
             [ins : mo.MirInstr (array-ref b.instrs.slots i)]
-            [k : i64 (dse-store-word ds ins)]
-            (if (and (>= k 0) (not (array-ref read k)))
+            (if (>= (dse-store-word ds ins) 0)
+              (let
+                [by : i64 (- i wp)]
+                (when
+                  (< bi b.block-starts.len)
+                  (set! bi (shift-down! (&mut b.block-starts) bi 1 i by)))
+                (when
+                  (< ai tails.at.len)
+                  (set! ai (shift-down! (&mut tails.at) ai 1 i by)))
+                (when
+                  (< li tails.lo.len)
+                  (set! li (shift-down! (&mut tails.lo) li 1 i by)))
+                (when
+                  (< lc b.locs.len)
+                  (set! lc (shift-down! (&mut b.locs) lc 2 i by))))
               (begin
-                (set! bi (shift-down! (&mut b.block-starts) bi 1 i (- i wp)))
-                (set! ai (shift-down! (&mut tails.at) ai 1 i (- i wp)))
-                (set! li (shift-down! (&mut tails.lo) li 1 i (- i wp)))
-                (set! lc (shift-down! (&mut b.locs) lc 2 i (- i wp))))
-              (begin
-                (set! (array-ref b.instrs.slots wp) ins)
+                (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
                 (+= wp 1)))))
-        (shift-down! (&mut b.block-starts) bi 1 n (- n wp))
-        (shift-down! (&mut tails.at) ai 1 n (- n wp))
-        (shift-down! (&mut tails.lo) li 1 n (- n wp))
-        (shift-down! (&mut b.locs) lc 2 n (- n wp))
-        (set! b.instrs.len wp)))))
+        (when
+          (< wp n)
+          (let
+            [by : i64 (- n wp)]
+            (when
+              (< bi b.block-starts.len)
+              (set! bi (shift-down! (&mut b.block-starts) bi 1 n by)))
+            (when
+              (< ai tails.at.len)
+              (set! ai (shift-down! (&mut tails.at) ai 1 n by)))
+            (when
+              (< li tails.lo.len)
+              (set! li (shift-down! (&mut tails.lo) li 1 n by)))
+            (when
+              (< lc b.locs.len)
+              (set! lc (shift-down! (&mut b.locs) lc 2 n by)))
+            (set! b.instrs.len wp)))))))
 
 ;; The function needs no frame: no call, phi, stack slot, saved register,
 ;; remat load or referenced stack parameter.
