@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/dotted_pattern/first_arm.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@corpus	The public-dotted-pattern transcript runs this fixture at -Os.
+tests/integration/dotted_pattern/nullary.tl	ci-affected-selector-self-test,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@corpus	The public-dotted-pattern transcript runs this fixture at -Os.
