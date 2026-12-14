@@ -8524,7 +8524,7 @@
               ps
               r
               v
-              (bc.compiler-backend-fuse-alloc-zero-blocks blocks)
+              (bc.compiler-backend-fuse-alloc-zero-blocks pi blocks)
               fabi
               c?)])]
       (lower-planned!
