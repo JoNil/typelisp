@@ -206,6 +206,23 @@
     (arena.destroy-safe! o)
     (size (& kept.s))))
 
+;; A callee that stores a literal, given no content, in a global.
+(define (label [c : i64]) : String
+  (if (= c 1)
+    "one"
+    "other"))
+
+(define (fail! [c : i64]) : i64
+  (set! kept.s (label c))
+  c)
+
+(define (literal-kept) : i64
+  (let
+    [o (arena.make)]
+    [c (in-arena o (fail! 2))]
+    (arena.destroy-safe! o)
+    (+ c (size (& kept.s)))))
+
 (define (main) : i64
   (+
     (handle-unkept)
@@ -220,4 +237,5 @@
     (with-counted)
     (finish (arena.make))
     (hook-counted)
-    (pool-grown)))
+    (pool-grown)
+    (literal-kept)))

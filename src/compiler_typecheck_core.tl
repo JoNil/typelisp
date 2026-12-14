@@ -102575,7 +102575,8 @@
   ;; parameters: unknown for the arena-store queries, nowhere for call flow.
   (outside i64)
   ;; Call flow: where allocations go (`own`, or where the handle of the
-  ;; innermost `in-arena` comes from), and,
+  ;; innermost `in-arena` comes from; with `seen` when no type names that arena,
+  ;; so that what callees keep of them is followed too), and,
   ;; while a pattern is bound, `-2 - id` of its scrutinee `id` (else -1).
   (selected i64)
   (scrutinee i64)
@@ -110035,7 +110036,8 @@
 ;; lambda `id`, or a call (its head's node and declaration). Roles 0 and 1 are
 ;; what it may store into a global and through an argument (with `seen` for a
 ;; call), as for query kinds. The others: what it returns, which parameters it
-;; calls (for a call, what it may store into its callee's captures), what the locals of the function, or around the call, hold, what a
+;; calls (for a call, what it may store into its callee's captures), whether a
+;; call is made where no type names the selected arena, what the locals of the function, or around the call, hold, what a
 ;; `let` binding or scrutinee (`tc-flow-slot-key`) holds, and what may have been
 ;; stored through a local reference. The last is the clock of a declaration's
 ;; newest change.
@@ -110236,7 +110238,17 @@
   [arena : i64]) : unit
   (when
     (and (> c.flowing 0) (= c.outside 0))
-    (set! c.selected (tc-arena-store-origin! ctx c arena))))
+    (set!
+      c.selected
+      (bit-or
+        (tc-arena-store-origin! ctx c arena)
+        (if (tc_i64_i64_map.contains?
+          (&
+            (unsafe
+              (deref (tc-global-call-effects-ensure! ctx)).tagged))
+          (- -1 arena))
+          tc-flow-seen
+          0)))))
 
 ;; `with` cleans up its binding of `init` by calling `cleanup`.
 (define (tc-flow-cleanup!
@@ -110500,7 +110512,7 @@
 ;; What the innermost function allocates here.
 (define (tc-flow-allocated [c : (& c TcGlobalEffectCollector)]) : i64
   (cond
-    [(= c.outside 0) c.selected]
+    [(= c.outside 0) (bit-and c.selected (- tc-flow-seen 1))]
     [(> c.scoped 0) tc-flow-unknown]
     [else tc-flow-own]))
 
@@ -110532,7 +110544,13 @@
     [params : i64 c.params]
     [selected : i64 c.selected]
     (set! c.function key)
-    (set! c.selected tc-flow-own)
+    (set!
+      c.selected
+      (if (and
+        (= c.outside 0)
+        (or (!= key c.declaration) (tc-flow-own-wanted? c key)))
+        (bit-or tc-flow-own tc-flow-seen)
+        tc-flow-own))
     (set! c.base (- c.bindings.len count))
     (set! c.params count)
     (tc-global-effect-scan! ctx c c.declaration body false)
@@ -110596,7 +110614,7 @@
       [kept : i64
         (if (= (tc-flow-kind! ctx c cleanup) 1)
           (let
-            [origin : i64 (tc-flow-read! c cleanup 0)]
+            [origin : i64 (tc-flow-callee c cleanup 0)]
             (tc-flow-at-call c origin (& args) 0))
           value)]
       (effect_words.push-ref! (&mut c.reads) cleanup)
@@ -110612,6 +110630,7 @@
     [c : TcGlobalEffectCollector (tc-call-flow-collector count)]
     [none : effect_words.Vec (effect_words.new)]
     (set! c.subject -2)
+    (set! c.selected (bit-or tc-flow-own tc-flow-seen))
     (for [index (iterator.range 0 count)]
       (let
         [kind : i64 (tc-flow-kind! ctx (&mut c) index)]
@@ -110739,6 +110758,25 @@
         (set! out (bit-or out (effect_words.get args index rest)))))
     out))
 
+;; Whether what declaration `index` keeps of its own allocations is followed.
+(define (tc-flow-own-wanted? [c : (& c TcGlobalEffectCollector)] [index : i64]) : bool
+  (!= (bit-and (tc-flow-get c (+ index tc-flow-wanted) 0) tc-flow-owner) 0))
+
+;; `role` of function `callee`, without what it was not asked.
+(define (tc-flow-callee
+  [c : (&mut c TcGlobalEffectCollector)]
+  [callee : i64]
+  [role : i64]) : i64
+  (let
+    [origin : i64 (tc-flow-read! c callee role)]
+    (if (or
+      (!= c.outside 0)
+      (!= role 0)
+      (< callee 0)
+      (tc-flow-own-wanted? c callee))
+      origin
+      (bit-and origin (bit-not tc-flow-own)))))
+
 ;; Function `callee` runs in call `at`.
 (define (tc-flow-run!
   [c : (&mut c TcGlobalEffectCollector)]
@@ -110749,7 +110787,7 @@
   (when (>= callee 0) (effect_words.push-ref! (&mut c.reads) callee))
   (for [role (iterator.range 0 (+ tc-flow-result 1))]
     (let
-      [origin : i64 (tc-flow-read! c callee role)]
+      [origin : i64 (tc-flow-callee c callee role)]
       (tc-flow-add! c at role (tc-flow-at-call c origin args rest)))))
 
 ;; Call `at` hands `held` to code that is not followed: it may keep it
@@ -110859,7 +110897,7 @@
           (tc-sync-stdlib-function? ctx function "stdlib.arena/make")
           (tc-sync-stdlib-function? ctx function "stdlib.arena/make-atomic")))
       ;; It may also be the arena selected here.
-      (return (bit-or tc-flow-owner c.selected)))
+      (return (bit-or tc-flow-owner (tc-flow-allocated c))))
     (for [index (iterator.range 0 args.len)]
       (let
         [arg : i64 (ast.ast-expr-list-get args index -1)]
@@ -110877,12 +110915,14 @@
       (and
         calls?
         (>= function -1)
-        (not arena?)
         (= (bit-and (bit-or held c.selected) (bit-not tc-flow-own)) 0))
-      ;; It moves no content of a parameter's and allocates none, so nothing need
-      ;; be known of it, unless it picks an arena to allocate in.
+      ;; It moves no content of a parameter's, and what it keeps of its own is
+      ;; not asked, so nothing need be known of it.
       (return (tc-flow-allocated c)))
     (tc-flow-want! c function (& values) 0)
+    (when
+      (!= (bit-and c.selected tc-flow-seen) 0)
+      (tc-flow-add! c at tc-flow-slot 1))
     (let
       [kind : i64 (tc-flow-kind! ctx c function)]
       (cond
@@ -111220,8 +111260,9 @@
           (-= at 1))))))
 
 ;; Call flow: `callee` is given `args`, and `rest` at any other parameter. Its
-;; scan follows only parameters that were given content, and starts again when
-;; that gives one more.
+;; scan follows only parameters that were given content, and what it keeps of
+;; its own allocations only where that is asked for (`tc-flow-owner`); it starts
+;; again when that gives one more.
 (define (tc-flow-want!
   [c : (&mut c TcGlobalEffectCollector)]
   [callee : i64]
@@ -111232,11 +111273,18 @@
     (let
       [key : i64 (+ callee tc-flow-wanted)]
       [known : i64 (tc-flow-get c key 0)]
-      [wanted : i64 known]
+      [wanted : i64
+        (if (= (bit-and c.selected tc-flow-seen) 0)
+          known
+          (bit-or known tc-flow-owner))]
       (for [index (iterator.range 0 59)]
         (when
           (!=
-            (bit-and (effect_words.get args index rest) (bit-not tc-flow-own))
+            (bit-and
+              (effect_words.get args index rest)
+              (if (= (bit-and c.selected tc-flow-seen) 0)
+                (bit-not tc-flow-own)
+                -1))
             0)
           (set! wanted (bit-or wanted (shl 1 index)))))
       (when
@@ -150598,17 +150646,41 @@
                   (if (and
                     (= mode 2)
                     (= callee indirect)
-                    (not (tc-call-flow-site-keeps? ctx c store node)))
+                    (not
+                      (tc-call-flow-site-keeps?
+                        c
+                        (tc-call-flow-site ctx c store node))))
                     0
                     -1)]
                 [(tc-call-flow-passes? ctx c store node callee functions) -1]
-                [else (tc-call-flow-fact c callee 0 -1)])]
+                [else (tc-call-flow-fact c callee 0 held)])]
+            [site : i64 (tc-call-flow-site ctx c store node)]
+            [seen : i64 (bit-not tc-flow-seen)]
             (set! (array-ref out (+ (* 6 record) 1)) (bit-and held kept))
             (when
-              (!= (bit-and kept own) 0)
+              (and (= callee indirect) (!= kept 0))
               (set!
                 (array-ref out (+ (* 6 record) 5))
-                (bit-or (array-ref out (+ (* 6 record) 5)) 2))))
+                (bit-or (array-ref out (+ (* 6 record) 5)) 8)))
+            ;; Where a type names the arena selected, the arena-store queries
+            ;; answer for what the callee keeps of its own.
+            (when
+              (or (= mode 0) (!= (tc-flow-get c site tc-flow-slot) 0))
+              (set!
+                (array-ref out (+ (* 6 record) 5))
+                (bit-or
+                  (array-ref out (+ (* 6 record) 5))
+                  (bit-or
+                    (if (or
+                      (= mode 0)
+                      (!= (bit-and (tc-flow-get c site 0) seen) 0))
+                      2
+                      0)
+                    (if (or
+                      (= mode 0)
+                      (!= (bit-and (tc-flow-get c site 1) seen) 0))
+                      4
+                      0))))))
           (set!
             (array-ref out (+ (* 6 record) 2))
             (if known?
@@ -150618,29 +150690,32 @@
           (set! (array-ref out (+ (* 6 record) 4)) handles))]
       [_ unit])))
 
-;; Whether the scan found that the call at occurrence `node`, of a function value,
-;; may keep content, or put it in the captures of a lambda of this body.
-(define (tc-call-flow-site-keeps?
+;; The flow key of the call at occurrence `node`, or -1.
+(define (tc-call-flow-site
   [ctx : TcContext]
   [c : (& c TcGlobalEffectCollector)]
   [store : (& store typed.TypedStore)]
-  [node : i64]) : bool
+  [node : i64]) : i64
   (match (& (array-ref store.occurrences node).syntax)
     [(typed.TypedSyntax.Source expr)
       (match (tc-context-expr-get ctx (tc-context-semantic-id ctx expr))
         [(Call func _)
-          (!=
-            (bit-and
-              (let
-                [site : i64
-                  (+ (shl (+ (tc-context-semantic-id ctx func) 1) 24) c.subject)]
-                (bit-or
-                  (tc-flow-get c site 0)
-                  (tc-flow-get c site tc-flow-called)))
-              (bit-not (bit-or tc-flow-own tc-flow-seen)))
-            0)]
-        [_ true])]
-    [(typed.TypedSyntax.Generated) true]))
+          (+ (shl (+ (tc-context-semantic-id ctx func) 1) 24) c.subject)]
+        [_ -1])]
+    [(typed.TypedSyntax.Generated) -1]))
+
+;; Whether the scan found that the call with flow key `site`, of a function value,
+;; may keep content, or put it in the captures of a lambda of this body.
+(define (tc-call-flow-site-keeps?
+  [c : (& c TcGlobalEffectCollector)]
+  [site : i64]) : bool
+  (or
+    (= site -1)
+    (!=
+      (bit-and
+        (bit-or (tc-flow-get c site 0) (tc-flow-get c site tc-flow-called))
+        (bit-not (bit-or tc-flow-own tc-flow-seen)))
+      0)))
 
 ;; Which of the parameters `held` have content in `role` of `callee`.
 (define (tc-call-flow-fact

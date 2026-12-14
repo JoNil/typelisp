@@ -349,8 +349,9 @@
   ;; Six masks per typed call record, of the operands (bit i) whose content
   ;; its result may hold, that it may keep past the body, that it may store
   ;; through another operand, of those operands, and of the ones with a
-  ;; handle to allocate through; and whether the first (1) and second (2) may
-  ;; be what it allocates where it is called. Then per typed binder whether
+  ;; handle to allocate through; and whether the first (1), second (2) and third
+  ;; (4) may be what it allocates where it is called, and (8) whether a function
+  ;; value may keep what it captured. Then per typed binder whether
   ;; the cleanup of its `with` may keep its content. Empty: none does.
   (moves (__tl_dyn-array i64)))
 
@@ -19098,7 +19099,7 @@
               (>= result 0)
               (normalize-move-push! moves callee result index))
             (when
-              (!= (bit-and (array-ref input.moves (+ record 5)) 2) 0)
+              (!= (bit-and (array-ref input.moves (+ record 5)) 8) 0)
               (normalize-move-push! moves callee -1 index)))))]
     [_ unit]))
 
@@ -19147,7 +19148,34 @@
             (normalize-move-push! moves arena result index))
           (when
             (!= (bit-and sinks 2) 0)
-            (normalize-move-push! moves arena -1 index)))))))
+            (normalize-move-push! moves arena -1 index))
+          (match (& (array-ref w.state.nodes index).operation)
+            [(NormalizeOperation.Call _ count _ indirect? _ record)
+              (let
+                [written : i64
+                  (if (= (bit-and sinks 4) 0)
+                    0
+                    (array-ref input.moves (+ (* 6 record) 3)))]
+                [first : i64
+                  (if indirect?
+                    1
+                    0)]
+                (for [operand (iterator.range first count)]
+                  (unless
+                    (=
+                      (bit-and written (shl 1 (bit-and (- operand first) 63)))
+                      0)
+                    (normalize-lender-moved!
+                      (& w.state)
+                      arena
+                      (normalize-lender-place
+                        (& w.state)
+                        (& w.store)
+                        index
+                        operand)
+                      index
+                      moves))))]
+            [_ unit]))))))
 
 (define (normalize-move-push!
   [moves : (&mut moves NormalizeI64s)]
