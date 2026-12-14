@@ -649,25 +649,111 @@ f2:
               (string.int->string (row-word obj (+ map-base at) 56)))))))
     facts))
 
-;; Every debug MIR frame starts with push %rbp and mov %rsp, %rbp. After
-;; the push the CFA is rsp+16 and saved rbp is at CFA-16. Three bytes later
-;; DW_CFA_def_cfa_register must switch to rbp before any stack adjustment.
-(define (check-frame-setup! [code : (& str)] [obj : (& str)] [fde : i64]) : unit
-  (test.assert-i64-eq
-    (layout.compiler-object-layout-u32-at code 0)
-    0xe5894855
-    "push rbp and establish the frame pointer")
+;; The call frame that the FDE at `fde` describes `at` bytes into its code:
+;; 10000 * CFA register + 100 * CFA offset + words from the CFA down to the
+;; saved %rbp (0: the caller's value is in the register).
+(define (frame-at [obj : (& str)] [fde : i64] [at : i64]) : i64
   (let
-    [cfi : (Array i64 8) (array 0x41 0x0e 16 0x86 2 0x43 0x0d 6)]
-    (for [i (iterator.range 0 (length cfi))]
-      (test.assert-i64-eq
-        (layout.compiler-object-layout-u8-at obj (+ (+ fde 17) i))
-        (array-ref cfi i)
-        "CFA follows the frame pointer after the prologue"))))
+    [p : i64 (+ fde 17)]
+    [end : i64 (+ (+ fde 4) (layout.compiler-object-layout-u32-at obj fde))]
+    [pc : i64 0]
+    [reg : i64 7]
+    [offset : i64 8]
+    [rbp : i64 0]
+    (while (< p end)
+      (let
+        [op : i64 (layout.compiler-object-layout-u8-at obj p)]
+        ;; Only an advance by 64 and more and the rules 13, 14 and 128 up have
+        ;; an operand; all of them fit one byte but for advance_loc2.
+        [v : i64
+          (if (or (< op 64) (= (shr op 6) 2))
+            (layout.compiler-object-layout-u8-at obj (+ p 1))
+            0)]
+        (cond
+          [(= op 0) (return (+ (* 10000 reg) (+ (* 100 offset) rbp)))]
+          [(= (shr op 6) 1) (+= pc (bit-and op 63))]
+          [(= op 2) (+= pc v)]
+          [(= op 3)
+            (+= p 1)
+            (+=
+              pc
+              (+ v (shl (layout.compiler-object-layout-u8-at obj (+ p 1)) 8)))]
+          [(= op 13) (set! reg v)]
+          [(= op 14) (set! offset v)]
+          [(= op 134) (set! rbp v)]
+          [(= op 198) (set! rbp 0)]
+          [else (test.assert-true (>= op 128) "unexpected frame instruction")])
+        (when (> pc at) (break))
+        (+=
+          p
+          (if (or (< op 64) (= (shr op 6) 2))
+            2
+            1))))
+    (+ (* 10000 reg) (+ (* 100 offset) rbp))))
+
+;; Every debug MIR frame starts with push %rbp and mov %rsp, %rbp: once, at the
+;; start of the function, or `late` times behind code without a frame if that is
+;; not -1. Up to the first the CFA is rsp+8 and rbp the caller's. After the push
+;; the CFA is rsp+16 and saved rbp is at CFA-16. Three bytes later the CFA must
+;; follow rbp, before any stack adjustment.
+(define (check-frame-setup!
+  [name : (& str)]
+  [code : (& str)]
+  [obj : (& str)]
+  [fde : i64]
+  [late : i64]) : unit
+  (let
+    [found : i64 0]
+    (for [at (iterator.range 0 (- (string.string-length code) 3))]
+      (when
+        (= found 0)
+        (test.assert-i64-eq
+          (frame-at obj fde at)
+          70800
+          "the caller's frame up to the prologue"))
+      (when
+        (= (layout.compiler-object-layout-u32-at code at) 0xe5894855)
+        (+= found 1)
+        (test.assert-true
+          (= (> at 0) (>= late 0))
+          "push rbp and establish the frame pointer")
+        (test.assert-i64-eq
+          (frame-at obj fde at)
+          70800
+          "the caller's frame at each prologue")
+        (for [i (iterator.range 1 4)]
+          (test.assert-i64-eq
+            (frame-at obj fde (+ at i))
+            71602
+            "CFA and saved rbp after the push"))
+        (test.assert-i64-eq
+          (frame-at obj fde (+ at 4))
+          61602
+          "CFA follows the frame pointer after the prologue")))
+    (test.assert-i64-eq
+      found
+      (if (>= late 0)
+        late
+        1)
+      (str_cat.str-cat "prologues of " (string.copy name)))))
+
+;; The `n` of an entry `name=n` in `late`: the function sets up its frame late,
+;; `n` times. Without an entry -1.
+(define (late-count [late : (& str)] [name : (& str)]) : i64
+  (for [n (iterator.range 0 3)]
+    (when
+      (string.contains
+        late
+        (& (str_cat.str-cat (string.copy name) "=" (string.int->string n))))
+      (return n)))
+  -1)
 
 ;; ELF: each of `fns` has exactly one `.eh_frame` FDE over its code, and that
 ;; FDE covers exactly [sym, sym + size).
-(define (elf-check-fn-frames! [obj : (& str)] [fns : (& names.Vec)]) : unit
+(define (elf-check-fn-frames!
+  [obj : (& str)]
+  [fns : (& names.Vec)]
+  [late : (& str)]) : unit
   (let
     [view (elf-view obj)]
     [eh : i64 (elf-section obj (& view) ".eh_frame")]
@@ -712,9 +798,11 @@ f2:
                   (test.assert-i64-eq begin start "FDE starts at the function")
                   (test.assert-i64-eq range len "FDE ends at the function end")
                   (check-frame-setup!
-                    (& (elf-text obj (& view) start 4))
+                    name
+                    (& (elf-text obj (& view) start len))
                     obj
-                    (+ base at)))))
+                    (+ base at)
+                    (late-count late name)))))
             (+= at (+ 4 record))))
         (test.assert-i64-eq covering 1 "one FDE covers each MIR function")))))
 
@@ -889,7 +977,8 @@ f2:
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
   [level : i64]
-  [mir-count : i64]) : unit
+  [mir-count : i64]
+  [late : (& str)]) : unit
   (let
     [unoptimized? : bool (= level 0)]
     [coff? : bool (be_state.compiler-backend-target-coff? target)]
@@ -1119,7 +1208,9 @@ f2:
             (&mut direct-facts)
             (&mut legacy-facts)
             (& mir-fns))
-          (unless coff? (elf-check-fn-frames! (& direct-bytes) (& mir-fns))))))))
+          (unless
+            coff?
+            (elf-check-fn-frames! (& direct-bytes) (& mir-fns) late)))))))
 
 (test
   mir-debug-end-to-end-linux-and-windows-parity
@@ -1145,6 +1236,24 @@ f2:
   (if (= n 0) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
 (define (caller [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
 (define (main) : i64 (caller 3))
+"]
+    ;; Two arms of `fork` call, each with a prologue of its own.
+    [fork-src
+      "(define seen : i64 1)
+(define (note [k : i64]) (:cold) : i64 (set! seen (+ (* seen 3) k)) seen)
+(define (fork [k : i64] [a : i64] [b : i64]) (:cold) : i64
+  (match k
+    [0 (+ a b)]
+    [1 (+ (note a) (* 2 (+ (note b) a)))]
+    [2 (- a b)]
+    [3 (* a b)]
+    [4 (* (note b) (+ (note a) b))]
+    [5 (+ a 5)]
+    [6 (bit-xor a b)]
+    [7 (bit-and a b)]
+    [8 (- b a)]
+    [_ b]))
+(define (main) : i64 (+ (fork 1 2 3) (fork 4 5 6)))
 "]
     ;; -O1: all but main lower through MIR; `checked` ends in a noreturn call.
     ;; `shifted` guards both counts with a cold abort stub; a COFF object gives
@@ -1205,32 +1314,50 @@ f2:
       (& src)
       (be_state.CompilerBackendTarget.Linux)
       0
-      0)
+      0
+      "")
     (emit-debug-source-parity!
       (& src)
       (be_state.CompilerBackendTarget.Windows)
       0
-      0)
+      0
+      "")
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
       1
-      6)
+      6
+      "_tl_debug_parity_clamp=0 _tl_debug_parity_die=0")
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
       1
-      5)
+      5
+      "")
     (emit-debug-source-parity!
       (& stack-src)
       (be_state.CompilerBackendTarget.Linux)
       2
-      2)
+      2
+      "_tl_pick=1")
     (emit-debug-source-parity!
       (& stack-src)
       (be_state.CompilerBackendTarget.Windows)
       2
-      2)))
+      2
+      "_tl_pick=1")
+    (emit-debug-source-parity!
+      (& fork-src)
+      (be_state.CompilerBackendTarget.Linux)
+      2
+      2
+      "_tl_fork=2 _tl_note=0")
+    (emit-debug-source-parity!
+      (& fork-src)
+      (be_state.CompilerBackendTarget.Windows)
+      2
+      2
+      "_tl_fork=2 _tl_note=0")))
 
 ;; --- Per-MIR-function line rows, call frame and backtrace-map row ---------
 (define (packed-loc [file : i64] [line : i64] [col : i64]) : i64
