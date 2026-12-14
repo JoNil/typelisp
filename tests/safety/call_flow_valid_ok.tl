@@ -162,6 +162,33 @@
     (arena.destroy-safe! o)
     5))
 
+;; An `:invalidate` parameter lent to callees that keep nothing.
+(define (finish [o : (arena.Arena r) (:invalidate r)]) : i64
+  (let
+    [h (hold o)]
+    [n (size (& (text (& h))))]
+    (arena.destroy-safe! o)
+    n))
+
+;; A declared cleanup that keeps a number only.
+(define (count-text [s : String]) : unit
+  (set! total (+ total (size (& s)))))
+
+(defstruct Tracked
+  (:cleanup drop-tracked)
+  (s String (:cleanup count-text))
+  (n i64))
+
+(define (look [t : (& Tracked)]) : i64
+  t.n)
+
+(define (hook-counted) : i64
+  (let
+    [o (arena.make)]
+    [n (look (& (in-arena o (Tracked (string.append "ab" "cd") 6))))]
+    (arena.destroy-safe! o)
+    n))
+
 (define (main) : i64
   (+
     (handle-unkept)
@@ -173,4 +200,6 @@
     (element-bumped)
     (through-inside)
     (phase-around)
-    (with-counted)))
+    (with-counted)
+    (finish (arena.make))
+    (hook-counted)))

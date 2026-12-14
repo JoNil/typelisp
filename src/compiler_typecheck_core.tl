@@ -150435,12 +150435,22 @@
                   named)))]
           (when
             (and
-              (!= cleanup -2)
+              (and (!= cleanup -2) (not (tc-call-flow-end? ctx cleanup)))
               (or
                 (= mode 0)
                 (tc-call-flow-keeps? ctx (&mut facts) cleanup (No) 0)))
             (set! (array-ref out (+ (* 6 store.call-count) at)) 1)))))
     out))
+
+;; Whether `index` is `arena.destroy-safe!` or `arena.rewind-safe!`: an end
+;; keeps nothing.
+(define (tc-call-flow-end? [ctx : TcContext] [index : i64]) : bool
+  (tc-arena-safe-declarations-refresh! ctx)
+  (and
+    (>= index 0)
+    (or
+      (= index tc-arena-safe-destroy-index)
+      (= index tc-arena-safe-rewind-index))))
 
 ;; The effect-graph node of the function call `kind` runs (-1: none known to
 ;; move anything; the union's for a function value).
@@ -150510,7 +150520,9 @@
       (match (& call.kind)
         [(typed.TypedCallKind.Construct) true]
         [_ false])]
-    (when (and (< callee 0) (not construct?)) (return unit))
+    (when
+      (or (tc-call-flow-end? ctx callee) (and (< callee 0) (not construct?)))
+      (return unit))
     (match (& signature)
       [(Func params ret)
         (let

@@ -626,10 +626,19 @@
         (lender-test-log (lender-test-scope-source))]
       [plain : (__tl_dyn-array i64)
         (lender-test-log (lender-test-plain-source))]
+      ;; A rejected body is solved twice, with and without call flow (#11653):
+      ;; its first log mints the one brand.
       (test.assert-i64-eq
-        (lender-test-minted (& x1) lender-test-brand)
+        (lender-test-kind-mask
+          (& x1)
+          (lender-test-body (& x1) lender-test-brand)
+          lender-test-brand)
         1
         "brand")
+      (test.assert-i64-eq
+        (lender-test-minted (& x1) lender-test-brand)
+        2
+        "brand, in both solves")
       (test.assert-i64-eq
         (lender-test-minted (& x1-safe) lender-test-owner)
         2
