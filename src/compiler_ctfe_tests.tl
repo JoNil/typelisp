@@ -19,6 +19,7 @@
 (import stdlib.io)
 (import stdlib.str_cat)
 (import stdlib.string)
+(cfg test (import stdlib.test))
 (cfg test (import lint_core))
 (cfg test (import lint_driver_core as lint_driver))
 (cfg test (import compiler_check_core))
@@ -6014,3 +6015,39 @@
       (begin
         (/ 1 0)
         unit))))
+
+(cfg
+  test
+  (test
+    ctfe-stdlib-string-helper-spellings
+    (begin
+      (for [name
+        (array
+          "string.eq"
+          "string/eq"
+          "stdlib.string.eq"
+          "stdlib.string/eq"
+          "stdlib/string.eq"
+          "stdlib/string/eq"
+          "stdlib/string.tl.eq"
+          "stdlib/string.tl/eq"
+          "/root/stdlib/string.tl.eq"
+          "/root/stdlib/string.tl/eq")]
+        (test.assert-true
+          (ctfe.ctfe-stdlib-string-helper-name? (& name) "eq")
+          name))
+      (for [name
+        (array
+          ""
+          "eq"
+          ".eq"
+          "string-eq"
+          "string:eq"
+          "my.string.eq"
+          "string.eq.x"
+          "string.string-eq"
+          "/root/stdlib/string.eq"
+          "xstdlib/string.tl.eq")]
+        (test.assert-true
+          (not (ctfe.ctfe-stdlib-string-helper-name? (& name) "eq"))
+          name)))))

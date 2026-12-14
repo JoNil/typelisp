@@ -2685,7 +2685,10 @@
             (set! same false)))
         same))))
 
-(define (ctfe-string-slice-eq? [text : String] [start : i64] [needle : String]) : bool
+(define (ctfe-string-slice-eq?
+  [text : (& str)]
+  [start : i64]
+  [needle : (& str)]) : bool
   (let
     [text-len : i64 (ctfe-private-string-length text)]
     [needle-len : i64 (ctfe-private-string-length needle)]
@@ -2701,33 +2704,6 @@
             (+= i 1)
             (set! same false)))
         same))))
-
-(define (ctfe-string-eq-after-prefix?
-  [name : String]
-  [prefix : String]
-  [base : String]) : bool
-  (let
-    [name-len : i64 (ctfe-private-string-length name)]
-    [prefix-len : i64 (ctfe-private-string-length prefix)]
-    [base-len : i64 (ctfe-private-string-length base)]
-    (and
-      (= name-len (+ prefix-len base-len))
-      (ctfe-string-prefix? (string.copy name) (string.copy prefix))
-      (ctfe-string-slice-eq? name prefix-len base))))
-
-(define (ctfe-string-suffix-with-prefix?
-  [name : String]
-  [prefix : String]
-  [base : String]) : bool
-  (let
-    [name-len : i64 (ctfe-private-string-length name)]
-    [prefix-len : i64 (ctfe-private-string-length prefix)]
-    [base-len : i64 (ctfe-private-string-length base)]
-    [start : i64 (- name-len (+ prefix-len base-len))]
-    (and
-      (>= start 0)
-      (ctfe-string-slice-eq? (string.copy name) start prefix)
-      (ctfe-string-slice-eq? name (+ start prefix-len) base))))
 
 (define (ctfe-string-has-module-separator? [name : String]) : bool
   (let
@@ -7123,50 +7099,25 @@
 ;; compiler-owned provenance/type metadata. Simple public inspectors are routed
 ;; through source-shaped match bodies below so their behavior follows the
 ;; ordinary stdlib.comptime definitions.
-(define (ctfe-stdlib-string-helper-name? [name : (& name str)] [base : String]) : bool
-  (and
-    (ctfe-string-has-module-separator? (string.copy name))
-    (or
-      (ctfe-string-eq-after-prefix?
-        (string.copy name)
-        "string."
-        (string.copy base))
-      (ctfe-string-eq-after-prefix?
-        (string.copy name)
-        "string/"
-        (string.copy base))
-      (ctfe-string-eq-after-prefix?
-        (string.copy name)
-        "stdlib.string."
-        (string.copy base))
-      (ctfe-string-eq-after-prefix?
-        (string.copy name)
-        "stdlib.string/"
-        (string.copy base))
-      (ctfe-string-eq-after-prefix?
-        (string.copy name)
-        "stdlib/string."
-        (string.copy base))
-      (ctfe-string-eq-after-prefix?
-        (string.copy name)
-        "stdlib/string/"
-        (string.copy base))
-      (ctfe-string-eq-after-prefix?
-        (string.copy name)
-        "stdlib/string.tl."
-        (string.copy base))
-      (ctfe-string-eq-after-prefix?
-        (string.copy name)
-        "stdlib/string.tl/"
-        (string.copy base))
-      (ctfe-string-suffix-with-prefix?
-        (string.copy name)
-        "/stdlib/string.tl."
-        (string.copy base))
-      (ctfe-string-suffix-with-prefix?
-        (string.copy name)
-        "/stdlib/string.tl/"
-        base))))
+;; Whether `name` is `base` qualified by a spelling of the `stdlib.string` module.
+(define (ctfe-stdlib-string-helper-name? [name : (& name str)] [base : (& str)]) : bool
+  (let
+    [dot : i64
+      (- (string.string-length name) (+ (string.string-length base) 1))]
+    (and
+      (> dot 0)
+      (ctfe-string-slice-eq? name (+ dot 1) base)
+      (or
+        (ctfe-string-slice-eq? name dot ".")
+        (ctfe-string-slice-eq? name dot "/"))
+      (let
+        [module : (& name str) (string.slice-view name 0 dot)]
+        (or
+          (string.eq module "string")
+          (string.eq module "stdlib.string")
+          (string.eq module "stdlib/string")
+          (string.eq module "stdlib/string.tl")
+          (ctfe-string-slice-eq? name (- dot 17) "/stdlib/string.tl"))))))
 
 (define (ctfe-comptime-helper-base-after-prefix
   [name : String]

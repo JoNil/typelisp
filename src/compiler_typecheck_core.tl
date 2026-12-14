@@ -1882,14 +1882,6 @@
     (tc-macro-hygiene-produced-state-address state)
     TcMacroHygieneProducedStateData))
 
-(define (tc-macro-hygiene-produced-state-data-set!
-  [state : TcMacroState]
-  [data : TcMacroHygieneProducedStateData]) : unit
-  (tc-state-cell-write!
-    (tc-macro-hygiene-produced-state-address state)
-    TcMacroHygieneProducedStateData
-    data))
-
 (define (tc-macro-import-index-state-address [state : TcMacroState]) : i64
   (tc-macro-state-address-fast
     state
@@ -108491,6 +108483,20 @@
     (unsafe
       (int->ptr (cast (deref state).call-flow : u64) : (MutPtr TcCallFlow)))))
 
+(define (tc-call-flow-remember!
+  [flow : (MutPtr TcCallFlow)]
+  [key : i64]
+  [value : i64]) : unit
+  (let
+    [enclosing : i64 (arena.tl_arena_current)]
+    (unsafe
+      (let
+        [known : tc_i64_i64_map.Map (deref flow).parts]
+        (arena.tl_arena_set (deref flow).arena)
+        (tc_i64_i64_map.insert-ref! (&mut known) key value)
+        (set! (deref flow).parts known)
+        (arena.tl_arena_set enclosing)))))
+
 ;; Edits can change a later walk without changing the declaration table.
 ;; Edges that were already published keep the original collection semantics.
 (define (tc-global-effect-note-expr-edit! [owner : TcMacroState] [id : i64]) : unit
@@ -110108,6 +110114,7 @@
   [key : i64]
   [role : i64]
   [origin : i64]) : unit
+  (when (= origin 0) (return unit))
   (let
     [known : i64 (tc_i64_i64_map.get-value-or (& c.flow) (+ (* key 8) role) 0)]
     (when
@@ -110390,13 +110397,7 @@
       (let
         [walked : TcNameIdList Nil]
         [parts : i64 (tc-flow-parts! ctx (& resolved) shared? (&mut walked))]
-        [enclosing : i64 (arena.tl_arena_current)]
-        (unsafe
-          (arena.tl_arena_set (deref flow).arena))
-        (tc_i64_i64_map.insert-ref! (&mut known) key parts)
-        (unsafe
-          (set! (deref flow).parts known)
-          (arena.tl_arena_set enclosing))
+        (tc-call-flow-remember! flow key parts)
         parts))))
 
 ;; The parameters (bit i) of declaration `index` whose types hold content.
@@ -110436,15 +110437,7 @@
               [_ unit])]
           [(Err _) unit])]
       [(Err _) unit])
-    (let
-      [enclosing : i64 (arena.tl_arena_current)]
-      (unsafe
-        (set! known (deref flow).parts)
-        (arena.tl_arena_set (deref flow).arena))
-      (tc_i64_i64_map.insert-ref! (&mut known) (- -1 index) taken)
-      (unsafe
-        (set! (deref flow).parts known)
-        (arena.tl_arena_set enclosing)))
+    (tc-call-flow-remember! flow (- -1 index) taken)
     taken))
 
 ;; Whether a value of known type `ty` holds nothing that flows.
@@ -110635,23 +110628,35 @@
   (let
     [rows : (__tl_dyn-array (Array i64 4))
       (__tl_make-array (Array i64 4) count)]
-    [c : TcGlobalEffectCollector (tc-call-flow-collector count)]
-    [none : effect_words.Vec (effect_words.new)]
-    (set! c.subject -2)
-    (set! c.selected (bit-or tc-flow-own tc-flow-seen))
-    (for [index (iterator.range 0 count)]
-      (let
-        [kind : i64 (tc-flow-kind! ctx (&mut c) index)]
-        (when (= kind 1) (tc-flow-want! (&mut c) index (& none) -1))))
-    (tc-flow-settle! ctx (&mut c))
-    (for [index (iterator.range 0 count)]
-      (set! (array-ref rows index) (tli.tli-call-flow-opaque))
-      (when
-        (!= (tc-flow-kind! ctx (&mut c) index) 3)
-        (for [role (iterator.range 0 4)]
-          (set!
-            (array-ref (array-ref rows index) role)
-            (bit-and (tc-flow-get (& c) index role) tli.tli-call-flow-mask)))))
+    (with-scratch
+      ;; unsafe: what a scan caches chooses its own arena, not this one.
+      (unsafe
+        (let
+          [c : TcGlobalEffectCollector (tc-call-flow-collector count)]
+          [none : effect_words.Vec (effect_words.new)]
+          [calls : global_effects.Graph
+            (deref (tc-global-call-effects-ensure! ctx)).graph]
+          ;; The newest pending function is scanned first, so callees are.
+          [order : effect_words.Vec
+            (global_effects.callers-first (& calls) count)]
+          (set! c.subject -2)
+          (set! c.selected (bit-or tc-flow-own tc-flow-seen))
+          (for [at (iterator.range 0 count)]
+            (let
+              [index : i64 (effect_words.get (& order) at 0)]
+              [kind : i64 (tc-flow-kind! ctx (&mut c) index)]
+              (when (= kind 1) (tc-flow-want! (&mut c) index (& none) -1))))
+          (tc-flow-settle! ctx (&mut c))
+          (for [index (iterator.range 0 count)]
+            (set! (array-ref rows index) (tli.tli-call-flow-opaque))
+            (when
+              (!= (tc-flow-kind! ctx (&mut c) index) 3)
+              (for [role (iterator.range 0 4)]
+                (set!
+                  (array-ref (array-ref rows index) role)
+                  (bit-and
+                    (tc-flow-get (& c) index role)
+                    tli.tli-call-flow-mask))))))))
     rows))
 
 ;; How calls of function `index` (-1: unknown) are followed: 1, its body is
@@ -110764,10 +110769,14 @@
         (if (= (bit-and origin tc-flow-own) 0)
           0
           (tc-flow-allocated c)))]
-    (for [index (iterator.range 0 59)]
-      (unless
-        (= (bit-and origin (shl 1 index)) 0)
-        (set! out (bit-or out (effect_words.get args index rest)))))
+    [taken : i64 (bit-and origin (- tc-flow-owner 1))]
+    [index : i64 0]
+    (while (!= taken 0)
+      (when
+        (!= (bit-and taken 1) 0)
+        (set! out (bit-or out (effect_words.get args index rest))))
+      (set! taken (shr taken 1))
+      (+= index 1))
     out))
 
 ;; `role` of function `callee`, called here. Where a type names the arena
@@ -111284,7 +111293,12 @@
         (if (= (bit-and c.selected tc-flow-seen) 0)
           known
           (bit-or known tc-flow-owner))]
-      (for [index (iterator.range 0 59)]
+      (for [index
+        (iterator.range
+          0
+          (if (= known (- tc-flow-own 1))
+            0
+            59))]
         (when
           (!=
             (bit-and
