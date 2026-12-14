@@ -314,10 +314,10 @@ caches; its explicit byte offsets must change with the cache record.
 ABI checker and then visits its signature through the existing source policy.
 This covers unused parameters, fields, lambda types, initializers and nested
 annotations without a second declaration or expression traversal.
-`tc-check-extern-native-signature` checks explicit C pointer signatures and
-borrowed-Slice boundaries even on default native declarations. The broader
-explicit-C ABI checker remains separate because private runtime declarations
-also use native contracts outside the ordinary C signature subset.
+`tc-check-extern-signature` checks every native extern and `CFunc` signature.
+With `c-types-only?`, used for `:abi c`, varargs and `CFunc`, it admits C types
+alone. Without it, private runtime declarations may also pass strings and
+references, but tuples, fixed arrays and borrowed Slices are still rejected.
 
 Package function externs carry `AstExternAbi.TypeLisp` and use their dependency
 bodies' internal convention. Lowering applies the same physical parameter and

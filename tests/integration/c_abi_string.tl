@@ -1,0 +1,94 @@
+;; A String in a C extern signature is `struct { const char *ptr; int64_t len; }`
+;; by value (SPEC 4.3). The callers are cold, so each function value is called
+;; through its pointer. Exits 42, or the number of the first failed check.
+(import stdlib.string)
+
+(extern (after0 [s : String] [y : i64] [z : f64]) : i64 (:symbol "tl_cabi_string_0"))
+(extern (after1 [a : i64] [s : String] [y : i64] [z : f64]) : i64 (:symbol "tl_cabi_string_1"))
+(extern (after2 [a : i64] [b : i64] [s : String] [y : i64] [z : f64]) : i64 (:symbol "tl_cabi_string_2"))
+(extern (after3 [a : i64] [b : i64] [c : i64] [s : String] [y : i64] [z : f64]) : i64 (:symbol "tl_cabi_string_3"))
+(extern (after4
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [s : String]
+  [y : i64]
+  [z : f64]) : i64 (:symbol "tl_cabi_string_4"))
+(extern (after5
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [s : String]
+  [y : i64]
+  [z : f64]) : i64 (:symbol "tl_cabi_string_5"))
+(extern (after6
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [f : i64]
+  [s : String]
+  [y : i64]
+  [z : f64]) : i64 (:symbol "tl_cabi_string_6"))
+(extern (floats [a : f64] [b : i64] [c : f64] [d : i64] [s : String] [e : i64]) : i64 (:symbol "tl_cabi_string_floats"))
+(extern (two [a : i64] [b : i64] [c : i64] [s : String] [t : String] [e : i64]) : i64 (:symbol "tl_cabi_string_two"))
+(extern (make [from : i64] [len : i64]) : String (:symbol "tl_cabi_string_make"))
+(extern (tail [s : String] [from : i64]) : String (:symbol "tl_cabi_string_tail"))
+
+(define (value0 [f : (-> String i64 f64 i64)])
+  (:cold) : i64
+  (f "789" 8 9.0))
+
+(define (value4 [f : (-> i64 i64 i64 i64 String i64 f64 i64)])
+  (:cold) : i64
+  (f 1 2 3 4 "789" 8 9.0))
+
+(define (value5 [f : (-> i64 i64 i64 i64 i64 String i64 f64 i64)])
+  (:cold) : i64
+  (f 1 2 3 4 5 "789" 8 9.0))
+
+(define (value6 [f : (-> i64 i64 i64 i64 i64 i64 String i64 f64 i64)])
+  (:cold) : i64
+  (f 1 2 3 4 5 6 "789" 8 9.0))
+
+(define (value-two [f : (-> i64 i64 i64 String String i64 i64)])
+  (:cold) : i64
+  (f 1 2 3 "456" "789" 5))
+
+(define (value-make [f : (-> i64 i64 String)])
+  (:cold) : String
+  (f 2 3))
+
+(define (value-tail [f : (-> String i64 String)] [s : String])
+  (:cold) : String
+  (f s 2))
+
+(define (main) : i64
+  (cond
+    [(!= (after0 "789" 8 9.0) 78989) 1]
+    [(!= (after1 1 "789" 8 9.0) 1078989) 2]
+    [(!= (after2 1 2 "789" 8 9.0) 12078989) 3]
+    [(!= (after3 1 2 3 "789" 8 9.0) 123078989) 4]
+    [(!= (after4 1 2 3 4 "789" 8 9.0) 1234078989) 5]
+    [(!= (after5 1 2 3 4 5 "789" 8 9.0) 12345078989) 6]
+    [(!= (after6 1 2 3 4 5 6 "789" 8 9.0) 123456078989) 7]
+    [(!= (floats 1.5 2 2.5 4 "789" 6) 32547896) 8]
+    [(!= (two 1 2 3 "456" "789" 5) 1234567895) 9]
+    ;; Bytes built at run time, not a literal.
+    [(!= (after5 1 2 3 4 5 (string.int->string 789) 8 9.0) 12345078989) 10]
+    [(!= (value0 after0) 78989) 11]
+    [(!= (value4 after4) 1234078989) 12]
+    [(!= (value5 after5) 12345078989) 13]
+    [(!= (value6 after6) 123456078989) 14]
+    [(!= (value-two two) 1234567895) 15]
+    [(not (string.eq (make 2 3) "345")) 16]
+    [(not (string.eq (value-make make) "345")) 17]
+    [(not (string.eq (tail "56789" 2) "789")) 18]
+    [(not (string.eq (value-tail tail (string.int->string 56789)) "789")) 19]
+    ;; A result goes straight back to C.
+    [(!= (after5 1 2 3 4 5 (tail "56789" 2) 8 9.0) 12345078989) 20]
+    [else 42]))

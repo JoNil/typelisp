@@ -529,10 +529,10 @@
       [func (fact-function mode)]
       [blocks (opt.opt-function-blocks func)]
       [_install (taint! 8 (& blocks))]
-      [defs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+      [defs : (__tl_dyn-array i32) (__tl_make-array i32 8)]
       [env (imap.with-capacity 1)]
       (for [id (iterator.range 0 8)]
-        (set! (array-ref defs id) 1))
+        (set! (array-ref defs id) (cast 1 : i32)))
       ;; Old copy knowledge must not hide a mutable original or root.
       (imap.insert-ref! (&mut env) 0 1)
       (test.assert-true
@@ -580,12 +580,12 @@
             0))]
       [blocks (opt.opt-function-blocks func)]
       [_install (taint! 8 (& blocks))]
-      [defs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+      [defs : (__tl_dyn-array i32) (__tl_make-array i32 8)]
       [env (imap.with-capacity 1)]
       [changed : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       [empty-sites : opt.OptPureCallTable (opt.opt-pure-call-table-empty)]
       (for [id (iterator.range 0 8)]
-        (set! (array-ref defs id) 1))
+        (set! (array-ref defs id) (cast 1 : i32)))
       (match (opt.opt-pure-call-block
         (& (call-memory))
         (& defs)

@@ -9626,20 +9626,25 @@
       (Some param-ty)]
     [_ (No)]))
 
-;; Expression ID, as a literal that keeps the type the helper declares for it
-;; where a body would read it alone, which types it as an i32 or f64.
+;; Expression ID, at the type the helper declares for it if it is a constant. A
+;; body that read the constant alone would type it as an i32 or f64.
 (define (lower-spmd-inline-typed-literal
   [ctx : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
   [id : i64]
   [declared : ast.AstType]) : ast.AstExpr
-  (let
-    [expr : ast.AstExpr (lower-context-expr-get ctx id)]
-    (match (lower-context-unspan (& ctx) (& expr))
-      [(Literal (or (Int _ _) (Float _)))
-        (match (lower-spmd-inline-staged-type declared)
-          [(Some ty) (Ann id (tc_core.tc-context-type-push-value ctx ty))]
-          [(No) expr])]
-      [_ expr])))
+  (match (lower-spmd-inline-staged-type declared)
+    [(Some ty)
+      (unless
+        (lower-spmd-inline-opaque? ctx false (lower-context-expr-get ctx id))
+        (return
+          (lower-spmd-inline-fold
+            ctx
+            type-env
+            (Ann id (tc_core.tc-context-type-push-value ctx ty))
+            true)))]
+    [(No) unit])
+  (lower-context-expr-get ctx id))
 
 ;; Call-by-value for an inlined helper (#7541). Every argument that cannot be
 ;; rematerialized is bound, in argument order, to a fresh hygienic
@@ -9651,6 +9656,7 @@
 (define (lower-spmd-inline-build-subst-at
   [ctx : tc_core.TcContext]
   [function-state : CompilerLowerFunctionState]
+  [type-env : tc_core.TcTypeEnv]
   [params : (& params ast.AstParamList)]
   [args : (& args ast.AstExprList)]
   [index : i64]
@@ -9674,6 +9680,7 @@
             (lower-spmd-inline-build-subst-at
               ctx
               function-state
+              type-env
               params
               args
               (+ index 1)
@@ -9682,7 +9689,7 @@
                 (lower-spmd-inline-arg-stable? ctx (& arg)))
                 (lower-spmd-inline-subst-cons
                   param-name
-                  (lower-spmd-inline-typed-literal ctx arg-id param-ty)
+                  (lower-spmd-inline-typed-literal ctx type-env arg-id param-ty)
                   subst)
                 (let
                   [local : i64
@@ -9763,7 +9770,7 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [bindings : ast.AstLetBindingList]
-  [read-only? : bool]
+  [opaque? : bool]
   [subst : LowerSpmdInlineSubst]
   [shadowed : LowerIdSet]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerSpmdInlineLetBindings
@@ -9777,7 +9784,7 @@
       env
       type-env
       (& bindings)
-      read-only?
+      opaque?
       subst
       shadowed
       0
@@ -9793,7 +9800,7 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [bindings : (& bindings ast.AstLetBindingList)]
-  [read-only? : bool]
+  [opaque? : bool]
   [subst : LowerSpmdInlineSubst]
   [shadowed : LowerIdSet]
   [index : i64]
@@ -9824,16 +9831,16 @@
                 subst
                 shadowed
                 children))]
-          [init-id : i64 (lower-context-expr-push ctx rewritten-init)]
-          ;; A binding that a literal argument made constant is substituted
-          ;; like the argument.
+          [init-id : i64
+            (lower-context-expr-push
+              ctx
+              (match (& maybe-ty)
+                [(No) (lower-spmd-inline-fold ctx type-env rewritten-init true)]
+                [_ rewritten-init]))]
           [constant? : bool
             (and
               renamed
-              read-only?
-              (match (& maybe-ty)
-                [(No) true]
-                [_ false])
+              (not opaque?)
               (lower-spmd-inline-typed-constant? ctx init-id))]
           (unless
             constant?
@@ -9846,7 +9853,7 @@
             env
             type-env
             bindings
-            read-only?
+            opaque?
             (if renamed
               (lower-spmd-inline-subst-cons
                 name
@@ -9879,6 +9886,7 @@
         (lower-spmd-inline-build-subst-at
           ctx
           function-state
+          type-env
           (& params)
           (& args)
           0
@@ -9924,6 +9932,7 @@
       [rewritten : ast.AstExpr
         (lower-spmd-inline-typed-literal
           ctx
+          type-env
           (lower-context-expr-push ctx (try result))
           ret)]
       (if (= (ast.ast-let-binding-list-len (& staged)) 0)
@@ -10807,7 +10816,10 @@
                     env
                     type-env
                     bindings
-                    (lower-spmd-inline-read-only? ctx (& expr))
+                    (lower-spmd-inline-opaque?
+                      ctx
+                      true
+                      (lower-clone-ast-expr (& expr)))
                     subst
                     shadowed
                     children))]
@@ -10910,36 +10922,45 @@
               expr
               (& children.ids)
               (&mut children.structural)
-              (&mut cursor))))
+              (&mut cursor))
+            false))
         expr))))
 
-;; Whether the node only reads the variables it names, by value, in forms that
-;; inlining rebuilds.
-(define (lower-spmd-inline-read-only?
+;; Whether the node is more than a constant expression or, with NAMES?, does
+;; more than read variables by value, in forms that inlining rebuilds.
+(define (lower-spmd-inline-opaque?
   [ctx : tc_core.TcContext]
-  [expr : (& ast.AstExpr)]) : bool
-  (let
-    [operands : ast.AstExprList (ast.ast-expr-ref-child-ids expr)]
-    (for [index (iterator.range 0 operands.len)]
-      (unless
-        (lower-spmd-inline-read-only?
-          ctx
-          (&
-            (lower-spmd-inline-node
-              ctx
-              (ast.ast-expr-list-get (& operands) index -1))))
-        (return false)))
-    (match expr
-      [(or (Var _) (Literal _) (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _)
-           (Ann _ _) (Cast _ _) (ArrayRef _ _) (Call _ _) (Let _))
-        true]
-      [_ false])))
+  [names? : bool]
+  [expr : ast.AstExpr]) : bool
+  (set! expr (lower-context-unspan (& ctx) (& expr)))
+  (or
+    (match (& expr)
+      [(or (Literal _) (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _)
+           (Cast _ _))
+        false]
+      [(or (Var _) (ArrayRef _ _) (Call _ _) (Let _)) (not names?)]
+      [_ true])
+    (lower-spmd-any-child? ctx expr lower-spmd-inline-opaque? ctx names?)))
 
 (define (lower-spmd-inline-node [ctx : tc_core.TcContext] [id : i64]) : ast.AstExpr
   (lower-context-unspan (& ctx) (& (lower-context-expr-get ctx id))))
 
-;; Whether a constant carries its type. Any other literal takes the type of
-;; its context.
+;; The planners need only the value of a literal count, not its type.
+(define (lower-spmd-shift-count
+  [ctx : tc_core.TcContext]
+  [op : ast.AstBinOp]
+  [id : i64]) : i64
+  (match (lower-spmd-inline-node ctx id)
+    [(Ann count _)
+      (match (lower-spmd-inline-node ctx count)
+        [(Literal (Int n _))
+          (if (and (tc_core.tc-shift-binop? op) (= n (bit-and n 63)))
+            count
+            id)]
+        [_ id])]
+    [_ id]))
+
+;; Whether a constant carries its type, or takes the type of its context.
 (define (lower-spmd-inline-typed-constant? [ctx : tc_core.TcContext] [id : i64]) : bool
   (match (lower-spmd-inline-node ctx id)
     [(Ann inner-box _) (lower-snapshot-constant? ctx inner-box)]
@@ -10947,65 +10968,71 @@
     [_ false]))
 
 ;; Simplify a helper node that a literal argument changed. The SIMD planners
-;; take a constant of another lane width only as a literal, so an operation on
-;; typed constants is folded. An operation without a compile-time value, such
-;; as a division by zero, stays for run time.
+;; take a constant of another lane width only as a literal, so fold a constant
+;; expression that has its own type, or no context to take one from (ALONE?).
+;; One without a compile-time value, such as 1 / 0, stays for run time.
 (define (lower-spmd-inline-fold
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
-  [expr : ast.AstExpr]) : ast.AstExpr
+  [expr : ast.AstExpr]
+  [alone? : bool]) : ast.AstExpr
   (let
-    [operands : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
-    [constant? : bool true]
     [typed? : bool
-      (match (& expr)
+      (match (lower-context-unspan (& ctx) (& expr))
         [(Cast inner-box ty-id)
           (match (lower-spmd-inline-node ctx inner-box)
             [(If cond-box then-box else-box)
+              ;; Cast the constants that a varying condition chooses between.
               (when
-                (and
-                  (lower-snapshot-constant? ctx then-box)
-                  (lower-snapshot-constant? ctx else-box))
-                (return
-                  (If
-                    cond-box
-                    (lower-context-expr-push
-                      ctx
-                      (lower-spmd-inline-fold
-                        ctx
-                        type-env
-                        (Cast then-box ty-id)))
-                    (lower-context-expr-push
-                      ctx
-                      (lower-spmd-inline-fold
-                        ctx
-                        type-env
-                        (Cast else-box ty-id))))))]
+                (lower-spmd-inline-opaque?
+                  ctx
+                  false
+                  (lower-context-expr-get ctx cond-box))
+                (let
+                  [arms : ast.AstExprList (ast.ast-expr-list-empty-shared)]
+                  (for [arm (iterator.range 0 2)]
+                    (let
+                      [chosen : i64
+                        (lower-context-expr-push ctx (Literal (Bool (= arm 0))))]
+                      [whole : i64
+                        (lower-context-expr-push
+                          ctx
+                          (If chosen then-box else-box))]
+                      [cast-id : i64
+                        (lower-context-expr-push
+                          ctx
+                          (lower-spmd-inline-fold
+                            ctx
+                            type-env
+                            (Cast whole ty-id)
+                            true))]
+                      (when
+                        (lower-snapshot-constant? ctx cast-id)
+                        (ast.ast-expr-list-push (&mut arms) cast-id))))
+                  (when
+                    (= arms.len 2)
+                    (return
+                      (If
+                        cond-box
+                        (ast.ast-expr-list-get (& arms) 0 -1)
+                        (ast.ast-expr-list-get (& arms) 1 -1))))))]
             [_ unit])
           true]
+        [(Ann _ _) true]
         [(Unary _ inner-box) (lower-spmd-inline-typed-constant? ctx inner-box)]
         [(Binary op left-box right-box)
           (or
             (lower-spmd-inline-typed-constant? ctx left-box)
-            (if (tc_core.tc-shift-binop? op)
-              (begin
-                ;; Only the value of an in-range count matters, not its type.
-                (match (lower-spmd-inline-node ctx right-box)
-                  [(Ann count-box _)
-                    (match (lower-spmd-inline-node ctx count-box)
-                      [(Literal (Int n _))
-                        (when
-                          (and (>= n 0) (< n 64))
-                          (return (Binary op left-box count-box)))]
-                      [_ unit])]
-                  [_ unit])
-                false)
-              (lower-spmd-inline-typed-constant? ctx right-box)))]
+            (match op
+              [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge)) true]
+              ;; A count types its shift only without a context.
+              [(or (Shl) (Shr)) false]
+              [_ (lower-spmd-inline-typed-constant? ctx right-box)]))]
         [(If _ then-box else-box)
           (or
             (lower-spmd-inline-typed-constant? ctx then-box)
             (lower-spmd-inline-typed-constant? ctx else-box))]
-        [(Begin _)
+        [(Begin operands)
           ;; Only the last constant has a use.
           (let
             [kept : ast.AstExprList
@@ -11013,59 +11040,44 @@
             (for [index (iterator.range 0 operands.len)]
               (let
                 [id : i64 (ast.ast-expr-list-get (& operands) index -1)]
-                (when
-                  (or
-                    (= (+ index 1) operands.len)
-                    (not (lower-snapshot-constant? ctx id)))
+                (unless
+                  (and
+                    (< (+ index 1) operands.len)
+                    (lower-snapshot-constant? ctx id))
                   (ast.ast-expr-list-push (&mut kept) id))))
-            (return (Begin kept)))]
+            (return
+              (if (= kept.len 1)
+                (lower-context-expr-get
+                  ctx
+                  (ast.ast-expr-list-get (& kept) 0 -1))
+                (Begin kept))))]
         [_ (return expr)])]
-    (for [index (iterator.range 0 operands.len)]
-      (unless
-        (lower-snapshot-constant?
-          ctx
-          (ast.ast-expr-list-get (& operands) index -1))
-        (set! constant? false)))
-    (cond
-      [(not constant?) expr]
-      [typed?
+    (when
+      (lower-spmd-inline-opaque? ctx false (lower-clone-ast-expr (& expr)))
+      (return expr))
+    (unless (or typed? alone?) (return expr))
+    (let
+      [ty : ast.AstType
         (match (lower-query-with-visible-lifetimes
           type-env
           (tc_core.tc-expr ctx type-env (& expr)))
-          [(Ok ty)
-            (let
-              [ctfe-env : ctfe.CtfeEnv
-                (tc_core.tc-ctfe-env-for-comptime ctx (& expr))]
-              (match (ctfe.compiler-ctfe-eval-at-type
-                (& expr)
-                ctfe-env
-                (ctfe.ctfe-fuel-limit)
-                (& ty))
-                [(Ok value _)
-                  (match (& value)
-                    [(Bool b) (Literal (Bool b))]
-                    [(or (I64 _) (F64 _) (F32 _))
-                      (Ann
-                        (lower-context-expr-push
-                          ctx
-                          (Literal
-                            (ctfe.ctfe-value-to-literal-for-type (& value) ty)))
-                        (tc_core.tc-context-type-push-value ctx ty))]
-                    [_ expr])]
-                [(Err _) expr]))]
-          [(Err _) expr])]
-      [else
-        (match (& expr)
-          [(If cond-box then-box else-box)
-            (match (lower-spmd-inline-node ctx cond-box)
-              [(Literal (Bool b))
-                (lower-context-expr-get
-                  ctx
-                  (if b
-                    then-box
-                    else-box))]
-              [_ expr])]
-          [_ expr])])))
+          [(Ok ty) ty]
+          [(Err _) (return expr)])]
+      (match (ctfe.compiler-ctfe-eval-at-type
+        (& expr)
+        (& (tc_core.tc-ctfe-env-for-comptime ctx (& expr)))
+        (ctfe.ctfe-fuel-limit)
+        (& ty))
+        [(Ok (Bool b) _) (Literal (Bool b))]
+        [(Ok value _)
+          (if (lower-spmd-primitive-scalar-type? (& ty))
+            (Ann
+              (lower-context-expr-push
+                ctx
+                (Literal (ctfe.ctfe-value-to-literal-for-type (& value) ty)))
+              (tc_core.tc-context-type-push-value ctx ty))
+            expr)]
+        [(Err _) expr]))))
 
 (define (lower-function-logical-id-from-decl
   [lower-state : CompilerLowerState]
@@ -16350,15 +16362,13 @@
             ty)))]))
 
 (define (lower-float-literal-bits [text : String] [ty : (& ast.AstType)]) : u64
-  (match ty
-    [(F32)
-      (match (cfloat.compiler-float-parse-f32-bits text)
-        [(CompilerFloatSomeBits bits) bits]
-        [(CompilerFloatNoBits) (cast 0 : u64)])]
-    [_
-      (match (cfloat.compiler-float-parse-f64-bits text)
-        [(CompilerFloatSomeBits bits) bits]
-        [(CompilerFloatNoBits) (cast 0 : u64)])]))
+  (match (cfloat.compiler-float-parse-f64 text)
+    [(CompilerFloatSomeF64 value)
+      ;; A cast can take a literal past the f32 range, to an infinity.
+      (if (tc_core.tc-type-eq (deref ty) (F32))
+        (cast (cfloat.compiler-float-f32-bits-from-f64 value) : u64)
+        (cfloat.compiler-float-f64-bits value))]
+    [(CompilerFloatNoF64) 0]))
 
 (define (lower-literal-value-with-type
   [source-names : ci.InternSourceNameSessionHandle]
@@ -22638,8 +22648,10 @@
     ctx
     (lower-top-level-value-handle-id ctx name-id)))
 
-;; A C data symbol has its own width, so a read of it is a load of its type. Any
-;; other global, also one of a dependency, is a cell of whole words.
+;; A C data symbol holds exactly the bytes of its type, so a read of a scalar is
+;; a load of that type: any other global, also one of a dependency, is a cell of
+;; whole words. A struct or enum has one layout in both, and is read as any other
+;; global of its type.
 (define (lower-c-extern-variable-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
   (let
     [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
@@ -22656,22 +22668,106 @@
             (& (ast.ast-extern-metadata-abi (deref metadata))))]
         [_ false]))))
 
-(define (lower-function-value-or-var-id
+;; Whether `name-id`, a value of function type `ty`, is a C extern with an
+;; aggregate parameter or result. The closure adapter serves any other extern.
+;; No type is an aggregate on one target only, so any C target's class tells.
+(define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
+  [name-id : i64]
+  [ty : (& ast.AstType)]) : bool
+  (and
+    (lower-c-extern-function-id? ctx name-id)
+    (match (tc_core.tc-type-strip-region
+      (tc_core.tc-resolve-type ctx (deref ty)))
+      [(Func params ret)
+        (let
+          [count : i64 (tc_core.tc-context-type-list-len ctx params)]
+          (for [index (iterator.range 0 (+ count 1))]
+            (match (lower-c-abi-aggregate-class
+              ctx
+              (LinuxScalar)
+              (&
+                (tc_core.tc-context-type-get
+                  ctx
+                  (if (= index count)
+                    ret
+                    (tc_core.tc-context-type-list-get ctx params index)))))
+              [(No) unit]
+              [_ (return true)]))
+          false)]
+      [_ false])))
+
+;; A C extern with an aggregate signature as a function value. Closure calls use
+;; the internal convention, so the value is an internal function
+;; `(lambda (params) (extern params))`, whose body is an ordinary direct C call.
+(define (lower-c-extern-function-value
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
+  [name-id : i64]
+  [fn-ty : ast.AstType]) : ResultLowerExpr
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type scope.ctx fn-ty))
+    [(Func param-types ret)
+      (let
+        [count : i64 (tc_core.tc-context-type-list-len scope.ctx param-types)]
+        [params : (__tl_dyn-array ast.AstParam)
+          (__tl_make-array ast.AstParam count)]
+        [args : ast.AstExprList (ast.ast-expr-list-with-capacity count)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [param-id : i64
+              (compiler-lower-function-state-fresh-local-id!
+                (lower-state-function-state state)
+                name-id)]
+            (set!
+              (array-ref params index)
+              (Param
+                param-id
+                (tc_core.tc-context-type-get
+                  scope.ctx
+                  (tc_core.tc-context-type-list-get scope.ctx param-types index))
+                false))
+            (ast.ast-expr-list-push
+              (&mut args)
+              (lower-context-expr-push scope.ctx (Var param-id)))))
+        (let
+          [body-id : i64
+            (ast.ast-expr-call-with-pools
+              (tc_core.tc-context-pools scope.ctx)
+              (lower-context-expr-push scope.ctx (Var name-id))
+              args)]
+          (lower-lambda-noncapturing
+            scope.ctx
+            state
+            scope.type-env
+            (ast.AstParamList params count)
+            (Some (tc_core.tc-context-type-get scope.ctx ret))
+            (lower-context-expr-get scope.ctx body-id)
+            body-id
+            -1
+            fn-ty)))]
+    [_
+      (Err (lower-err "lower: a C extern function value needs a function type"))]))
+
+(define (lower-function-value-or-var-id
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [raw-name-id : i64]
   [name-id : i64]
   [ty : ast.AstType]) : ResultLowerExpr
   (let
+    [ctx : tc_core.TcContext scope.ctx]
     [local-id : i64
       (sym_i64_env.sym-i64-lookup-id-or
-        env
+        scope.env
         name-id
         (csym.compiler-symbols-missing-handle))]
     (cond
       [(csym.compiler-symbols-handle-found? local-id)
         (Ok (Expr state (Var local-id) ty))]
-      [(lower-c-extern-variable-id? ctx name-id)
+      [(and
+          (not (lower-type-inline-storage? ctx (& ty)))
+          (lower-c-extern-variable-id? ctx name-id))
         (match (lower-state-alloc-var state)
           [(Alloc allocated var-id)
             (Ok
@@ -22684,6 +22780,8 @@
                     (lower-one-word-register-storage-type ctx (& ty))))
                 (Var var-id)
                 ty))])]
+      [(lower-c-extern-value-needs-wrapper? ctx name-id (& ty))
+        (lower-c-extern-function-value scope state raw-name-id ty)]
       [(and
           (lower-function-type? ty)
           (lower-symbol-function-value-id? ctx name-id))
@@ -29353,28 +29451,28 @@
                 (ast.ast-expr-list-new)
                 expr-ty)
               (lower-function-value-or-var-id
-                scope.ctx
+                scope
                 state
-                scope.env
+                raw-name-id
                 lookup-name-id
                 expr-ty))]
           [(Err _)
             (lower-function-value-or-var-id
-              scope.ctx
+              scope
               state
-              scope.env
+              raw-name-id
               lookup-name-id
               expr-ty)])
         (lower-function-value-or-var-id
-          scope.ctx
+          scope
           state
-          scope.env
+          raw-name-id
           lookup-name-id
           expr-ty)))
     (lower-function-value-or-var-id
-      scope.ctx
+      scope
       state
-      scope.env
+      raw-name-id
       lookup-name-id
       expr-ty)))
 
@@ -34678,26 +34776,28 @@
       (lower-direct-call-id scope state source-id name args result-ty origin)
       (lower-string-concat-exprs scope state exprs))))
 
+(define (lower-c-extern-function-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
+  (let
+    [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-extern))
+      (lower-symbol-function-value-id? ctx name-id)
+      (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
+        [(Some abi) (ast.ast-extern-abi-c? (& abi))]
+        [(No) false]))))
+
 (define (lower-c-abi-extern-call?
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [name-id : i64]) : bool
-  (cond
-    [(not (lower-mode-c-abi? (lower-state-mode state))) false]
-    [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [else
-      (let
-        [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
-        (and
-          (csym.compiler-symbols-handle-found? handle)
-          (=
-            (csym.compiler-symbol-handle-kind handle)
-            (csym.compiler-symbol-kind-extern))
-          (lower-symbol-function-value-id? ctx name-id)
-          (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
-            [(Some abi) (ast.ast-extern-abi-c? (& abi))]
-            [(No) false])))]))
+  (and
+    (lower-mode-c-abi? (lower-state-mode state))
+    (not (sym_i64_env.sym-i64-contains-id env name-id))
+    (lower-c-extern-function-id? ctx name-id)))
 
 (define (lower-c-abi-integer-field-type?
   [ctx : tc_core.TcContext]
@@ -51237,10 +51337,7 @@
   (match (ast.ast-expr-unspan-with-segment-bases
     (tc_core.tc-context-expr-bases ctx)
     expr)
-    [(Ann inner-box _)
-      (lower-spmd-numeric-literal?
-        ctx
-        (& (lower-context-expr-get ctx inner-box)))]
+    [(Ann inner-box _) (lower-snapshot-constant? ctx inner-box)]
     [(Literal lit)
       (match lit
         [(or (Int _ _) (Float _)) true]
@@ -51991,41 +52088,38 @@
           idx-box)
           [(Some elem-ty)
             (let
-              [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
               [value-lanes : i64
                 (lower-masked-expr-lanes
                   analysis
                   index
                   lane-locals
-                  (lower-clone-ast-expr (& value)))]
-              ;; A choice between constants has the lanes of the element, not
-              ;; those of its condition.
-              (match (lower-context-unspan (& ctx) (& value))
-                [(If cond-box then-box else-box)
-                  (when
-                    (and
-                      (lower-snapshot-constant? ctx then-box)
-                      (lower-snapshot-constant? ctx else-box)
-                      (not (lower-type-bool? (& elem-ty))))
-                    (set!
-                      value-lanes
-                      (lower-masked-vector-cond-lanes-merge
-                        analysis
-                        index
-                        lane-locals
-                        (& (lower-context-expr-get ctx cond-box))
-                        value-lanes
-                        (lower-simd-lanes-for-elem-type mode (& elem-ty)))))]
-                [_ unit])
+                  (lower-context-expr-get ctx value-box))]
               (if (lower-type-bool? (& elem-ty))
                 (if (< value-lanes 0)
                   -1
                   (if (= value-lanes 0)
                     (lower-avx512-bool-lanes mode)
                     value-lanes))
-                (lower-masked-vector-lanes-merge
-                  (lower-simd-lanes-for-elem-type mode (& elem-ty))
-                  value-lanes)))]
+                (let
+                  [lanes : i64
+                    (lower-simd-lanes-for-elem-type mode (& elem-ty))]
+                  ;; A choice between constants has the element's lanes.
+                  (match (lower-spmd-inline-node ctx value-box)
+                    [(If cond-box then-box else-box)
+                      (when
+                        (and
+                          (lower-snapshot-constant? ctx then-box)
+                          (lower-snapshot-constant? ctx else-box))
+                        (return
+                          (lower-masked-vector-cond-lanes-merge
+                            analysis
+                            index
+                            lane-locals
+                            (& (lower-context-expr-get ctx cond-box))
+                            value-lanes
+                            lanes)))]
+                    [_ unit])
+                  (lower-masked-vector-lanes-merge lanes value-lanes))))]
           [(No) -1])]
       [_ -1])))
 
@@ -53771,14 +53865,11 @@
             dst-elem
             (lower-clone-ast-expr (& inner)))
             ;; A float outside the integer type converts at run time.
-            [(Some plan)
-              (if (and
-                (tc_core.tc-integer-type? (deref (& target-ty)))
-                (match (& plan)
-                  [(Uniform (F64 _)) true]
-                  [_ false]))
+            [(Some (Uniform (F64 bits)))
+              (if (tc_core.tc-integer-type? (deref (& target-ty)))
                 (No)
-                (Some plan))]
+                (Some (Uniform (F64 bits))))]
+            [(Some plan) (Some plan)]
             [(No)
               (if (tc_core.tc-type-eq (deref (& target-ty)) (deref dst-elem))
                 (match (lower-query-with-visible-lifetimes
@@ -54049,7 +54140,9 @@
                 mctx
                 index
                 dst-elem
-                (lower-context-expr-get ctx rhs-box)
+                (lower-context-expr-get
+                  ctx
+                  (lower-spmd-shift-count ctx op rhs-box))
                 locals)
                 [(Some rhs-plan)
                   (Some
@@ -59556,6 +59649,7 @@
   (let
     [ctx : tc_core.TcContext (lower-mctx-ctx m)]
     [lanes : i64 m.site.lanes]
+    [right-id : i64 (lower-spmd-shift-count ctx ast-op right-id)]
     ;; The expected type must reach literals and constant operands: typed alone
     ;; they default to i32 or f64 and splat into lanes of the wrong width.
     (match (match (if has-expected
@@ -73457,6 +73551,10 @@
     [(Var name)
       (let
         [logical-id : i64 (lower-name-cache-resolve-logical-id names name name)]
+        ;; The caller lowers the wrapper this C extern's value names.
+        (when
+          (lower-c-extern-value-needs-wrapper? ctx logical-id (& ty))
+          (return (Ok (RuntimeGlobal logical-id))))
         (if (lower-symbol-function-value-id? ctx logical-id)
           (let
             [display-name : String
@@ -76809,15 +76907,16 @@
             mode
             (& (tc_core.tc-type-without-regions (deref (& resolved-ty))))
             abi)]
-        ;; Another TypeLisp object's runtime-initialized global: a memory-class
-        ;; value is that object's inline cell.
+        ;; C data, or another TypeLisp object's runtime-initialized global: a
+        ;; memory-class value is that object's inline cell.
         [cell : ir.CompilerIrGlobalStorage
           (if (and
-            (not c-abi?)
             (match (& kind)
               [(Value) true]
               [(Function) false])
-            (ast.ast-extern-metadata-runtime-cell? (& (deref metadata))))
+            (or
+              c-abi?
+              (ast.ast-extern-metadata-runtime-cell? (& (deref metadata)))))
             (lower-runtime-global-storage
               decl-ctx
               (tc_core.tc-type-without-regions (deref (& resolved-ty))))
@@ -77588,82 +77687,104 @@
                                     global-id
                                     name
                                     global-name)]
-                                (match (lower-global-value-ref
-                                  decl-ctx
-                                  (& decl-name-cache)
-                                  (lower-global-shared-view expr)
-                                  (deref (& global-ty)))
-                                  [(Ok value)
-                                    (ir.compiler-ir-global-builder-push!
-                                      (&mut cur-globals)
+                                [static-value : ResultLowerValue
+                                  (lower-global-value-ref
+                                    decl-ctx
+                                    (& decl-name-cache)
+                                    (lower-global-shared-view expr)
+                                    (deref (& global-ty)))]
+                                [extern-wrapper? : bool
+                                  (match (& static-value)
+                                    [(Ok (RuntimeGlobal _)) true]
+                                    [_ false])]
+                                [value : ir.CompilerIrValue
+                                  (match static-value
+                                    ;; A global whose initializer is not a compile-time
+                                    ;; constant is evaluated at startup by a hidden
+                                    ;; `__global_init_<name>` function whose return
+                                    ;; value the backend stores into the global before
+                                    ;; `main`. This applies to any non-unit type
+                                    ;; (scalars as well as aggregates), mirroring the
+                                    ;; former Rust lowerer, which emits an init function
+                                    ;; whenever `extract_const` yields no constant.
+                                    [(or (Err _) (Ok (RuntimeGlobal _)))
+                                      (let
+                                        [init-symbol : i64
+                                          (lower-global-init-function-name
+                                            lower-state
+                                            global-symbol)]
+                                        ;; Startup global initializers run at most once
+                                        ;; before `main`; mark them cold so `-O2` keeps
+                                        ;; their size compact and enables cold outlining.
+                                        (match (lower-function-escaping-with-context
+                                          (LowerDeclPassContext
+                                            decl-ctx
+                                            cur-local-top-env
+                                            pass.mode)
+                                          (lower-global-shared-view
+                                            cur-type-cache)
+                                          init-symbol
+                                          true
+                                          (ast.ast-param-list-new)
+                                          (& global-ty)
+                                          expr
+                                          expr-box
+                                          -1
+                                          (lower-global-shared-view cur-spans)
+                                          decl-name-cache)
+                                          [(Ok lowered-funcs init-spans)
+                                            (let
+                                              ;; A C extern's initializer only returns
+                                              ;; the wrapper lowered before it, so the
+                                              ;; global is static and the wrapper stays.
+                                              [init-funcs : ir.CompilerIrFunctionSeq
+                                                (if extern-wrapper?
+                                                  (ir.compiler-ir-function-seq1
+                                                    (ir.compiler-ir-function-seq-borrow
+                                                      (& lowered-funcs)
+                                                      0))
+                                                  lowered-funcs)]
+                                              (lower-module-ownership-record-functions!
+                                                lower-state
+                                                (& init-funcs)
+                                                logical-module-id)
+                                              (ir.compiler-ir-function-builder-append-seq!
+                                                (&mut cur-functions)
+                                                (& init-funcs))
+                                              (set! cur-spans init-spans)
+                                              (match (ir.compiler-ir-function-seq-borrow
+                                                (& init-funcs)
+                                                0)
+                                                [(Function name _ _ _ _ _ _)
+                                                  (if extern-wrapper?
+                                                    (Function name)
+                                                    (RuntimeGlobal init-symbol))]))]
+                                          [(Err init-message)
+                                            (return (Err init-message))]))]
+                                    [(Ok value) value])]
+                                (ir.compiler-ir-global-builder-push!
+                                  (&mut cur-globals)
+                                  (match (& value)
+                                    [(RuntimeGlobal _)
                                       (ir.CompilerIrGlobal.Global
                                         global-symbol
-                                        global-ty
-                                        value
-                                        (ir.CompilerIrGlobalStorage.Word)))
-                                    (lower-module-ownership-record-global-id!
-                                      lower-state
-                                      global-symbol
-                                      logical-module-id)]
-                                  ;; A global whose initializer is not a compile-time
-                                  ;; constant is evaluated at startup by a hidden
-                                  ;; `__global_init_<name>` function whose return
-                                  ;; value the backend stores into the global before
-                                  ;; `main`. This applies to any non-unit type
-                                  ;; (scalars as well as aggregates), mirroring the
-                                  ;; former Rust lowerer, which emits an init function
-                                  ;; whenever `extract_const` yields no constant.
-                                  [(Err _)
-                                    (let
-                                      [init-symbol : i64
-                                        (lower-global-init-function-name
-                                          lower-state
-                                          global-symbol)]
-                                      ;; Startup global initializers run at most once
-                                      ;; before `main`; mark them cold so `-O2` keeps
-                                      ;; their size compact and enables cold outlining.
-                                      (match (lower-function-escaping-with-context
-                                        (LowerDeclPassContext
+                                        (lower-global-cell-type
                                           decl-ctx
-                                          cur-local-top-env
-                                          pass.mode)
-                                        (lower-global-shared-view
-                                          cur-type-cache)
-                                        init-symbol
-                                        true
-                                        (ast.ast-param-list-new)
-                                        (& global-ty)
-                                        expr
-                                        expr-box
-                                        -1
-                                        (lower-global-shared-view cur-spans)
-                                        decl-name-cache)
-                                        [(Ok init-funcs init-spans)
-                                          (ir.compiler-ir-global-builder-push!
-                                            (&mut cur-globals)
-                                            (ir.CompilerIrGlobal.Global
-                                              global-symbol
-                                              (lower-global-cell-type
-                                                decl-ctx
-                                                (& global-ty))
-                                              (RuntimeGlobal init-symbol)
-                                              (lower-runtime-global-storage
-                                                decl-ctx
-                                                global-ty)))
-                                          (lower-module-ownership-record-global-id!
-                                            lower-state
-                                            global-symbol
-                                            logical-module-id)
-                                          (lower-module-ownership-record-functions!
-                                            lower-state
-                                            (& init-funcs)
-                                            logical-module-id)
-                                          (ir.compiler-ir-function-builder-append-seq!
-                                            (&mut cur-functions)
-                                            (& init-funcs))
-                                          (set! cur-spans init-spans)]
-                                        [(Err init-message)
-                                          (return (Err init-message))]))]))]
+                                          (& global-ty))
+                                        value
+                                        (lower-runtime-global-storage
+                                          decl-ctx
+                                          global-ty))]
+                                    [_
+                                      (ir.CompilerIrGlobal.Global
+                                        global-symbol
+                                        (deref (& global-ty))
+                                        value
+                                        (Word))]))
+                                (lower-module-ownership-record-global-id!
+                                  lower-state
+                                  global-symbol
+                                  logical-module-id))]
                             [(Err message) (return (Err (lower-err message)))]))]
                       [(Extern decl-meta name kind metadata ty)
                         (let

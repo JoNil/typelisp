@@ -17836,23 +17836,25 @@
               ""
               backend-state)))))))
 
+;; `sibling-home` is the home of the other half of a fused load pair, or "": an
+;; emergency bracket spans both loads, so the scratch must not be that home.
 (define (compiler-backend-emit-load-float-address-to-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [addr : String]
   [ty : (& compiler_ast_types.AstType)]
+  [sibling-home : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
     [dst-home : String
       (compiler-backend-var-register-home backend-state assignments dst)]
-    [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
     [load-dst-home? : bool (string.eq dst-home "")]
     [load-reg : String
       (if load-dst-home?
         (be_operand.compiler-backend-scavenge-xmm-reg
           dst
-          no-exclude
-          0
+          (be_operand.compiler-backend-one-exclude sibling-home)
+          1
           "%xmm2"
           backend-state)
         dst-home)]
@@ -17872,8 +17874,9 @@
 ;; materialisation plus the addressing displacement in one operand, which is
 ;; what turns the two-instruction `movq g(%rip), %r ; movq (%r), %x` chain link
 ;; into a single `movq g+k(%rip), %x`. "" declines: a non-inline base, a
-;; non-constant offset, or a displacement outside the cell (defensive -- an
-;; in-bounds field access is all lowering produces for these).
+;; non-constant offset, a displacement outside the cell (defensive -- an
+;; in-bounds field access is all lowering produces for these), or a symbol a
+;; shared object reaches through the GOT.
 (define (compiler-backend-inline-aggregate-gep-operand
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
@@ -17888,7 +17891,12 @@
           (be_state.compiler-backend-inline-aggregate-global-size
             backend-state
             name)]
-        (if (= size 0)
+        (if (or
+          (= size 0)
+          (not
+            (be_operand.compiler-backend-remat-load-foldable?
+              backend-state
+              name)))
           ""
           (match (be_operand.compiler-backend-value-as-i64 offset)
             [(Some n)
@@ -19302,6 +19310,7 @@
                   dst
                   addr
                   load-ty
+                  ""
                   backend-state))
               (str_cat.str-cat
                 base-asm
@@ -19426,6 +19435,7 @@
                   dst
                   load-addr
                   load-ty
+                  ""
                   backend-state))
               (str_cat.str-cat
                 base-asm
@@ -19488,24 +19498,18 @@
       dst
       addr
       load-ty
+      sibling-home
       backend-state)
-    (let
-      [with-sibling? : bool (not (string.eq sibling-home ""))]
-      (compiler-backend-emit-load-scalar-address-to-var
-        type-segment-bases
-        assignments
-        dst
-        addr
-        load-ty
-        (&
-          (if with-sibling?
-            (be_operand.compiler-backend-two-exclude base-reg sibling-home)
-            (be_operand.compiler-backend-one-exclude base-reg)))
-        (if with-sibling?
-          2
-          1)
-        ""
-        backend-state))))
+    (compiler-backend-emit-load-scalar-address-to-var
+      type-segment-bases
+      assignments
+      dst
+      addr
+      load-ty
+      (& (be_operand.compiler-backend-two-exclude base-reg sibling-home))
+      2
+      ""
+      backend-state)))
 
 (define (compiler-backend-emit-load-from-gep-pair-first
   [type-segment-bases : i64]
@@ -19744,6 +19748,7 @@
                       second-dst
                       base-mem
                       second-ty
+                      ""
                       backend-state)
                     (compiler-backend-emit-load-scalar-address-to-var
                       type-segment-bases

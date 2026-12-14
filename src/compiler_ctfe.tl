@@ -3593,8 +3593,8 @@
 ;; u64. The static type travels beside the value: every node that can yield an
 ;; integer stores its kind in `ctfe-int-result-kind` (i64 for builtin calls and
 ;; field reads), so a caller reads its operand's kind right after evaluating
-;; it. Kinds 1-8 are the integer types. A literal in a context typed other than
-;; i32 takes that type (`ctfe-literal-context-type`). Otherwise an unannotated
+;; it. Kinds 1-8 are the integer types. A literal in an integer context takes
+;; that type (`ctfe-literal-context-type`). Otherwise an unannotated
 ;; literal is `ctfe-int-kind-literal` (exact; a cast reads it as written) and
 ;; takes its peer operand's or branch's type; wrapping arithmetic on untyped
 ;; operands stays untyped (`ctfe-int-kind-untyped`), because wrapping commutes
@@ -4071,13 +4071,12 @@
             "comptime: non-finite f32 result is not supported"
             "comptime: non-finite f64 result is not supported"))))))
 
-;; The type a context gives its literals when it differs from their default
-;; type (i32, f64). Contexts of a default type carry no expected type, so
-;; evaluating them pays nothing.
+;; The type a context gives its literals. An f64 context carries none, as that
+;; is their default; an i32 one must outrank the type of a shift count.
 (define (ctfe-literal-context-type [ty : (& ast.AstType)]) : ast.AstMaybeType
   (match ty
     [(F32) (ast.AstMaybeType.Some (F32))]
-    [(or (I8) (U8) (I16) (U16) (U32) (I64) (U64))
+    [(or (I8) (U8) (I16) (U16) (I32) (U32) (I64) (U64))
       (ast.AstMaybeType.Some (deref ty))]
     [(Region _ inner) (ctfe-literal-context-type (& (ast.ty-node-get inner)))]
     [_ (ast.AstMaybeType.No)]))

@@ -27881,6 +27881,64 @@ entry:
       "    addq (%r9,%rax,8), %r12\n"
       "    addq 24(%r9), %r12\n")))
 
+;; #11785: a fused pair of float loads with every pool register occupied borrows
+;; one for the spilled word. The bracket spans both loads, so the borrowed
+;; register must not be the home of the other word, in either order.
+(define (compiler-backend-float-pair-emergency-asm
+  [first-offset : i64]
+  [second-offset : i64]
+  [homes : String]) : be_state.ResultCompilerBackend
+  (compiler-backend-emergency-ctx-asm
+    "float_pair_emergency"
+    (irt.instrs
+      (str_cat.str-cat
+        "%1 = mov float-bits:4607182418800017408 : f64
+         %2 = mov float-bits:4611686018427387904 : f64
+         %3 = mov float-bits:4613937818241073152 : f64
+         %20 = gep %0, "
+        (string.int->string first-offset)
+        " : u8
+         %21 = load %20 : f64
+         %22 = gep %0, "
+        (string.int->string second-offset)
+        " : u8
+         %23 = load %22 : f64
+         %30 = mov %1 : f64
+         %31 = mov %2 : f64
+         %32 = mov %3 : f64
+         %33 = mov %21 : f64
+         %34 = mov %23 : f64"))
+    (ir.compiler-ir-blocks)
+    (reg-homes (str_cat.str-cat "%0=%rbx %1=%xmm3 %2=%xmm4 %3=%xmm5 " homes))
+    40
+    12))
+
+(test
+  backend-float-load-pair-emergency-scratch-keeps-sibling
+  (test.assert-true
+    (and
+      (asm-ok?
+        (compiler-backend-float-pair-emergency-asm
+          0
+          8
+          "%21=%xmm2 %23=spill:-64")
+        (has
+          "    movsd (%rbx), %xmm2\n"
+          "    movsd 8(%rbx), %xmm3\n"
+          "    movsd %xmm3, -64(%rbp)\n")
+        (lacks "    movsd 8(%rbx), %xmm2\n"))
+      (asm-ok?
+        (compiler-backend-float-pair-emergency-asm
+          8
+          0
+          "%21=spill:-64 %23=%xmm2")
+        (has
+          "    movsd 8(%rbx), %xmm3\n"
+          "    movsd %xmm3, -64(%rbp)\n"
+          "    movsd (%rbx), %xmm2\n")
+        (lacks "    movsd 8(%rbx), %xmm2\n")))
+    "the borrowed register is not the sibling's home"))
+
 (test
   backend-gep-load-alu-emergency-scratch-preserves-operand
   (test.assert-true
@@ -34052,9 +34110,10 @@ entry:
 
 ;; C22 regression: Gep/Load pairs feed an ALU, then constant modulo, then a
 ;; same-array store.  The explicit homes reproduce the saturated Win64 choice:
-;; %r9 carries the magic and divmod SRC must emergency-borrow the live array base
-;; in %rcx.  The direct store must reject that address/clobber intersection so
-;; %rcx is restored before the ordinary Gep+StorePtr reads it.
+;; %r9 carries the magic and divmod SRC must emergency-borrow.  The store's base
+;; %rcx and index %r12 are read after SRC is written, so neither may be SRC when
+;; the store is fused.  The bundle reserves its base, so the borrow lands on %r11;
+;; the guard rejects an SRC or magic register that homes either address input.
 (define (compiler-backend-c22-divmod-store-collision-assignments) : regalloc.CompilerRegAssignmentTable
   (reg-homes
     "%0=%rcx %1=%r8 %4=%r12 %7=%rdx %8=%rax %10=%r10 %11=%r11 %15=%rsi %16=%rdi"))
@@ -34153,15 +34212,31 @@ entry:
           prev-emergency-slot-offset))]
     result))
 
-(define (compiler-backend-c22-divmod-store-clobber-rejected-ok?) : bool
-  (asm-ok?
-    (compiler-backend-c22-divmod-store-collision-asm)
-    (has
-      "    movq (%rcx,%r8,8), %rdx\n    addq (%rcx,%r12,8), %rdx\n"
-      "    movabsq $-8543223828751151131, %r9\n"
-      "    movq -512(%rbp), %rcx\n    movq %rax, (%rcx,%r12,8)\n")
-    (lacks
-      "    subq %rax, %rcx\n    movq %rcx, %r9\n    movq %r9, (%rcx,%r12,8)\n")))
+(define (compiler-backend-c22-divmod-store-guard-safe?
+  [src : String]
+  [magic : String]) : bool
+  (backend.compiler-backend-divmod-direct-gep-store-clobber-safe?
+    (be_state.compiler-backend-state-new
+      (ci.intern-compat-state-capture-active))
+    (compiler-backend-c22-divmod-store-collision-assignments)
+    (& src)
+    magic
+    (& (Var 0))
+    (& (Var 4))))
+
+(define (compiler-backend-c22-divmod-store-address-kept-ok?) : bool
+  (and
+    (asm-ok?
+      (compiler-backend-c22-divmod-store-collision-asm)
+      (has
+        "    movq %r11, -512(%rbp)\n    movq (%rcx,%r8,8), %r11\n    addq (%rcx,%r12,8), %r11\n"
+        "    movabsq $-8543223828751151131, %r9\n"
+        "    subq %rax, %r11\n    movq %r11, (%rcx,%r12,8)\n    movq -512(%rbp), %r11\n")
+      (lacks ", %rcx\n" ", %r12\n"))
+    (compiler-backend-c22-divmod-store-guard-safe? "%r11" "%r9")
+    (not (compiler-backend-c22-divmod-store-guard-safe? "%rcx" "%r9"))
+    (not (compiler-backend-c22-divmod-store-guard-safe? "%r12" "%r9"))
+    (not (compiler-backend-c22-divmod-store-guard-safe? "%r11" "%rcx"))))
 
 (define (compiler-backend-divrem-binop-types [ty : ast.AstType]) : regalloc.CompilerRegVarTypes
   (regalloc.compiler-reg-var-types-insert
@@ -36682,8 +36757,31 @@ entry:
           (asm-lacks? asm "    ret\n")))]
     [(Err _) false]))
 
+;; C leaves the bits above a bool result undefined, so the call must return here
+;; to be extended and cannot become a tail jump.
+(define (compiler-backend-non-direct-tail-call-bool-target-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (compiler-backend-non-direct-tail-call-emit
+    target
+    "tail_bool_target"
+    "tl_tail_bool_target"
+    (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
+    (Bool)
+    (C)
+    (One (I64 42)))
+    [(Ok asm)
+      (and
+        (asm-has? asm "    call tl_tail_bool_target\n    movzbl %al, %eax\n")
+        (asm-lacks? asm "    jmp tl_tail_bool_target\n")
+        (asm-has? asm "    ret\n"))]
+    [(Err _) false]))
+
 (define (compiler-backend-indirect-tail-call-ok?) : bool
   (and
+    (compiler-backend-non-direct-tail-call-bool-target-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    (compiler-backend-non-direct-tail-call-bool-target-ok?
+      (be_state.CompilerBackendTarget.Windows))
     (compiler-backend-indirect-tail-call-target-ok?
       (be_state.CompilerBackendTarget.Linux))
     (compiler-backend-indirect-tail-call-target-ok?
@@ -40189,6 +40287,56 @@ entry:
   (let [p : Wide (value arg)] [q : Wide (tl_div_abort arg)]
     (+ (cast p.a : i64) (cast q.b : i64))))
 (define (main) : i64 (sum (Large 1 2 3)))"))
+
+;; A C extern used as a function value follows the Win64 C ABI (#11657): a
+;; 16-, 12- or 24-byte struct result comes back through a writable pointer in
+;; RCX and such an argument goes by reference, while an 8-byte struct travels in
+;; a general-purpose register both ways.
+(test
+  backend-extern-function-value-win64
+  (for [row (iterator.range 0 4)]
+    (let
+      [fields : String
+        (cond
+          [(= row 0) "(a u64) (b u64)"]
+          [(= row 1) "(a i32) (b i32) (c i32)"]
+          [(= row 2) "(a i64) (b i64) (c i64)"]
+          [else "(a f32) (b f32)"])]
+      [source : String
+        (str_cat.str-cat
+          "(defstruct S (:repr c) "
+          fields
+          ")
+(extern (make [n : u64]) : S (:symbol \"c_make\"))
+(extern (score [k : i64] [s : S]) : i64 (:symbol \"c_score\"))
+(define (apply-make [f : (-> u64 S)]) (:cold) : S (f (cast 17 : u64)))
+(define (apply-score [f : (-> i64 S i64)] [s : S]) (:cold) : i64 (f 5 s))
+(define (main) : i64 (apply-score score (apply-make make)))")]
+      [asm : String
+        (match (compiler-backend-emit-source-opt2-for-target source (Windows))
+          [(Ok text) text]
+          [(Err _) ""])]
+      ;; Each provider has one call, in the wrapper. The caller reads a 12- or
+      ;; 16-byte result through RAX. A 24-byte result already has an internal
+      ;; result pointer, which must reach RCX; `n`, spilled or in RDX, must not.
+      (test.assert-true
+        (cond
+          [(< row 2)
+            (asm-has? asm ", %rcx\n    call c_make\n    movq (%rax), ")]
+          [(= row 2)
+            (and
+              (asm-has? asm ", %rcx\n    call c_make\n")
+              (asm-lacks?
+                asm
+                "movq %rdx, %rcx\n    call c_make\n"
+                "(%rsp), %rcx\n    call c_make\n"))]
+          [else (asm-has? asm "    call c_make\n    movq %rax, %xmm")])
+        (str_cat.str-cat "extern value result ABI: " fields))
+      (test.assert-true
+        (if (< row 3)
+          (asm-has? asm "    movq %rax, %rdx\n    call c_score\n")
+          (asm-has? asm "    movq %xmm" ", %rdx\n    call c_score\n"))
+        (str_cat.str-cat "extern value argument ABI: " fields)))))
 
 ;; (1) The `table_invalidate_var` shape: the early exit is guarded by a GLOBAL
 ;; load, so form (a) -- which admits only compares on parameters and constants --
@@ -45352,7 +45500,7 @@ entry:
         (compiler-backend-signed-constant-divisor-clang-shape-ok?)
         (compiler-backend-divmod-producer-result-forwarding-ok?)
         (compiler-backend-divmod-producer-rbp-immediate-ok?)
-        (compiler-backend-c22-divmod-store-clobber-rejected-ok?)
+        (compiler-backend-c22-divmod-store-address-kept-ok?)
         (compiler-backend-literal-div-compactions-ok?)
         (compiler-backend-divrem-rax-rhs-preserved-ok?)
         (compiler-backend-safe-divrem-guard-elision-ok?))

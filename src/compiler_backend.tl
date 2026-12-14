@@ -8355,6 +8355,7 @@
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [name : i64]
   [args : compiler_ir_types.CompilerIrCallArgs]
+  [ty : (& compiler_ast_types.AstType)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [vars : i64]
@@ -8483,6 +8484,11 @@
                       "    call "
                       call-symbol
                       "\n"
+                      (be_calls.compiler-backend-call-result-normalize
+                        (be_operand.compiler-backend-extern-call-info-c-abi?
+                          extern-call-info)
+                        "%rax"
+                        ty)
                       (be_operand.compiler-backend-emit-call-space-add
                         call-space)
                       (be_scalar.compiler-backend-return-tail
@@ -11531,6 +11537,7 @@
                           ctx.blocks
                           name
                           args
+                          (& ty)
                           ctx.assignments
                           ctx.types
                           ctx.vars
@@ -13755,6 +13762,18 @@
   (be_scalar.compiler-backend-runtime-abort-site-install! ctx instr)
   (match ctx
     [(fields function-state)
+      ;; A fused emission never reaches compiler-backend-emit-instr, so install
+      ;; the reserved homes here: the previous instruction's mask can refuse every
+      ;; candidate, and the pick then falls back to an excluded register. A fused
+      ;; gep never writes its result, so only its operands are reserved.
+      (compiler-backend-set-current-instr-reserved-mask!
+        function-state
+        (match instr
+          [(Gep _ base offset elem-ty)
+            (compiler-backend-instr-reserved-home-mask
+              function-state
+              (& (Gep -1 base offset elem-ty)))]
+          [_ (compiler-backend-instr-reserved-home-mask function-state instr)]))
       (match instr
         [(BinOp _ op _ _ _)
           (when
@@ -14835,6 +14854,7 @@
                             var-id
                             addr
                             ty
+                            ""
                             backend-state)]
                         [else
                           (be_scalar.compiler-backend-emit-load-scalar-address-to-var
@@ -16190,6 +16210,7 @@
                                   var-id
                                   addr
                                   ty
+                                  ""
                                   backend-state)
                                 (be_scalar.compiler-backend-emit-load-scalar-address-to-var
                                   type-segment-bases
@@ -27825,6 +27846,7 @@
   [target : be_state.CompilerBackendTarget]
   [name : i64]
   [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (let
@@ -27844,6 +27866,7 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     ;; The adapter is entered as an Internal closure, then forwards with its
     ;; target's own convention: a C extern target receives a Platform call.
+    ;; `lower-c-extern-function-value` wraps an extern with an aggregate instead.
     [convention : compiler_abi.CompilerCallConvention
       (compiler_regalloc.compiler-reg-direct-call-convention name)]
     ;; Group params spill word1 at -(8*(vars+rank+1))(%rbp) in the compact map
@@ -27960,6 +27983,11 @@
               plan
               program-index)
             "\n"
+            (be_calls.compiler-backend-call-result-normalize
+              (be_operand.compiler-backend-extern-call-info-c-abi?
+                extern-call-info)
+              "%rax"
+              ret-type)
             (be_operand.compiler-backend-emit-call-space-add call-space)
             "    movq %rbp, %rsp\n    popq %rbp\n"
             (if (and
@@ -27983,6 +28011,7 @@
   [target : be_state.CompilerBackendTarget]
   [name : i64]
   [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (let
@@ -28005,6 +28034,7 @@
         target
         name
         param-types
+        ret-type
         plan
         program-index)]
     [wrapped : be_state.ResultCompilerBackend
@@ -28033,7 +28063,7 @@
       (let
         [name (array-ref names.slots index)]
         (match (be_facts.compiler-backend-index-signature program-index name)
-          [(Some param-types _)
+          [(Some param-types ret-type)
             (let
               [caller-arena (arena.current)]
               (when
@@ -28046,6 +28076,7 @@
                 target
                 name
                 param-types
+                (& ret-type)
                 plan
                 program-index)
                 [(Ok head)

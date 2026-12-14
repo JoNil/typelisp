@@ -231,6 +231,147 @@ file issue_11789.tl
     0))
 end-file
 
+# A constant cast past the f32 range is an infinity.
+file cast_overflow.tl
+(import stdlib.io)
+(define (run [a : (& (__tl_dyn-array f32))] [out : (&mut (__tl_dyn-array f32))]) (:cold) : unit
+  (foreach ([i : i64 0 8])
+    (set! (array-ref out i)
+      (if (> i 2) (+ (array-ref a i) (cast (ann 1e300 : f64) : f32)) 1.0))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array f32) (__tl_make-array f32 8)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 8)]
+    (run (& a) (&mut out))
+    (io.print "{}\n" (array-ref out 5))
+    0))
+end-file
+
+file cast_overflow_helper.tl
+(import stdlib.io)
+(define (h [x : f64] [y : f32]) : f32 (+ y (cast (* x 1.1) : f32)))
+(define (run [a : (& (__tl_dyn-array f32))] [out : (&mut (__tl_dyn-array f32))]) (:cold) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (h 1e300 (array-ref a i)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array f32) (__tl_make-array f32 8)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 8)]
+    (run (& a) (&mut out))
+    (io.print "{} {}\n" (array-ref out 5) (h 1e300 (array-ref a 5)))
+    0))
+end-file
+
+file cast_overflow_literal.tl
+(import stdlib.io)
+(define (h [x : f64] [y : f32]) : f32 (+ y (cast x : f32)))
+(define (run [a : (& (__tl_dyn-array f32))] [out : (&mut (__tl_dyn-array f32))]) (:cold) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (h 1e300 (array-ref a i)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array f32) (__tl_make-array f32 8)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 8)]
+    (run (& a) (&mut out))
+    (io.print "{} {}\n" (array-ref out 5) (h 1e300 (array-ref a 5)))
+    0))
+end-file
+
+# Only the last constant of a `begin` has a use.
+file begin_constant.tl
+(import stdlib.io)
+(define (h [x : i16] [y : i32]) : i32 (+ y (cast (begin 3 (+ x 1)) : i32)))
+(define (run [a : (& (__tl_dyn-array i32))] [out : (&mut (__tl_dyn-array i32))]) (:cold) : unit
+  (foreach ([i : i64 0 19]) (set! (array-ref out i) (if (> i 2) (h 9 (array-ref a i)) 1))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    (run (& a) (&mut out))
+    (io.print "{} {}\n" (array-ref out 5) (h 9 (array-ref a 5)))
+    0))
+end-file
+
+file begin_let.tl
+(import stdlib.io)
+(define (h [x : i16] [y : i32]) : i32 (+ y (let [z (begin x x)] (if (> z 4) (cast z : i32) 0))))
+(define (run [a : (& (__tl_dyn-array i32))] [out : (&mut (__tl_dyn-array i32))]) (:cold) : unit
+  (foreach ([i : i64 0 19]) (set! (array-ref out i) (if (> i 2) (h 9 (array-ref a i)) 1))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    (run (& a) (&mut out))
+    (io.print "{} {}\n" (array-ref out 5) (h 9 (array-ref a 5)))
+    0))
+end-file
+
+# A literal shifted by a typed count has the type of the count if nothing else
+# gives it one.
+file shift_count_u32.tl
+(import stdlib.io)
+(define (h [k : u32] [y : u32]) : u32 (if (> (shl 1 k) 5) (+ y 7) y))
+(define (run [out : (&mut (__tl_dyn-array u32))]) (:cold) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (h 31 0))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array u32) (__tl_make-array u32 8)]
+    (io.print "{}\n" (h 31 0))
+    (run (&mut out))
+    (io.print "{}\n" (array-ref out 1))
+    0))
+end-file
+
+file shift_count_i8.tl
+(import stdlib.io)
+(define (h [k : i8] [y : i8]) : i8 (if (> (shl 1 k) 5) (+ y 7) y))
+(define (run [out : (&mut (__tl_dyn-array i8))]) (:cold) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (h 7 0))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i8) (__tl_make-array i8 8)]
+    (io.print "{}\n" (h 7 0))
+    (run (&mut out))
+    (io.print "{}\n" (array-ref out 1))
+    0))
+end-file
+
+file shift_count_i64.tl
+(import stdlib.io)
+(define (h [k : i64] [y : i64]) : i64 (if (> (shl 1 k) 5) (+ y 7) y))
+(define (run [out : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (h 40 0))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (io.print "{}\n" (h 40 0))
+    (run (&mut out))
+    (io.print "{}\n" (array-ref out 1))
+    0))
+end-file
+
+# The context of a shifted literal gives its type before the count does, also at
+# compile time.
+file shift_context.tl
+(define (add-shift [k : i8] [y : i32]) : i32 (+ y (shl 1 k)))
+(define (only-shift [k : i16]) : i32 (shl 3 k))
+(define (begin-shift [k : i8]) : i32 (begin k (shl 1 k)))
+(define (let-shift [k : u8] [y : i32]) : i32
+  (let [z (+ (shl 1 k) 1)] (+ y (cast z : i32))))
+(define (main) : i64
+  (let
+    [a : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    [folded : i64 (comptime (ann (shl 3 (ann 15 : i16)) : i32))]
+    (set! (array-ref a 18) 5)
+    (foreach ([i : i64 0 19])
+      (set! (array-ref out i) (if (> i 2) (add-shift 7 (array-ref a i)) 4)))
+    (when (!= (array-ref out 18) (add-shift 7 5)) (return 1))
+    (foreach ([i : i64 0 19])
+      (set!
+        (array-ref out i)
+        (if (> i 2) (if (> (only-shift 15) 3) (array-ref a i) 4) 4)))
+    (when (!= (array-ref out 18) 5) (return 2))
+    (foreach ([i : i64 0 19])
+      (set! (array-ref out i) (if (> i 2) (+ (begin-shift 7) (array-ref a i)) 4)))
+    (when (!= (array-ref out 18) (+ (begin-shift 7) 5)) (return 3))
+    (foreach ([i : i64 0 19])
+      (set! (array-ref out i) (if (> i 2) (let-shift 7 (array-ref a i)) 4)))
+    (when (!= (array-ref out 18) (let-shift 7 5)) (return 4))
+    (when (!= folded (cast (only-shift 15) : i64)) (return 5))
+    42))
+end-file
+
 case c329-issue-11789
 source {{work}}/issue_11789.tl
 do link-run
@@ -246,5 +387,66 @@ exit 42
 case c329-literal-index
 source {{work}}/literal_index.tl
 mode scalar sse2
+do link-run
+exit 42
+
+case c329-cast-overflow
+source {{work}}/cast_overflow.tl
+do link-run
+exit 0
+in stdout
+match ^inf$
+
+case c329-cast-overflow-helper
+source {{work}}/cast_overflow_helper.tl
+do link-run
+exit 0
+in stdout
+match ^inf inf$
+
+case c329-cast-overflow-literal
+source {{work}}/cast_overflow_literal.tl
+do link-run
+exit 0
+in stdout
+match ^inf inf$
+
+case c329-begin-constant
+source {{work}}/begin_constant.tl
+do link-run
+exit 0
+in stdout
+match ^10 10$
+
+case c329-begin-let
+source {{work}}/begin_let.tl
+do link-run
+exit 0
+in stdout
+match ^9 9$
+
+case c329-shift-count-u32
+source {{work}}/shift_count_u32.tl
+do link-run
+exit 0
+in stdout
+count = 2 ^7$
+
+case c329-shift-count-i8
+source {{work}}/shift_count_i8.tl
+do link-run
+exit 0
+in stdout
+count = 2 ^0$
+
+case c329-shift-count-i64
+source {{work}}/shift_count_i64.tl
+do link-run
+exit 0
+in stdout
+count = 2 ^7$
+
+case c329-shift-context
+source {{work}}/shift_context.tl
 do link-run
 exit 42

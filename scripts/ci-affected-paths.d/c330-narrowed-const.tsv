@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/narrowed_const_operand.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os and AVX2 code is pinned through asm-shape.d/c330-narrowed-const.cases.

@@ -1,0 +1,9 @@
+# A bare variant in a payload position is the payload enum's, even when the
+# entry module declares another enum of that name first (#11791).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+nested_enum_pattern_arms_entry_first|all|0,1,2|tests/integration/nested_enum_pattern/arms_entry_first.tl|42|-|-|arms.tl|-
+nested_enum_pattern_arms_entry_reversed|all|0,1,2|tests/integration/nested_enum_pattern/arms_entry_reversed.tl|42|-|-|arms.tl|-
+nested_enum_pattern_arms_import_first|all|0,1,2|tests/integration/nested_enum_pattern/arms_import_first.tl|42|-|-|arms.tl|-
+nested_enum_pattern_payloads_entry_first|all|0,1,2|tests/integration/nested_enum_pattern/payloads_entry_first.tl|42|-|-|payloads.tl|-
+nested_enum_pattern_payloads_import_first|all|0,1,2|tests/integration/nested_enum_pattern/payloads_import_first.tl|42|-|-|payloads.tl|-
+nested_enum_pattern_status_import_first|all|0,1,2|tests/integration/nested_enum_pattern/status_import_first.tl|42|-|-|status.tl|-
