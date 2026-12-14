@@ -57,6 +57,47 @@
   (:cold) : i64
   (+ (* 1000 (take-u8 (cast 456 : u8))) (take-i8 (cast -3 : i8))))
 
+;; Constants on both sides of 128, which C's `char` and TypeLisp's read differently.
+(define (call-char-low)
+  (:cold) : i64
+  (take-char (cast 100 : char)))
+
+(define (call-char-high)
+  (:cold) : i64
+  (take-char (cast 200 : char)))
+
+(define (take-char-inline [c : char]) : i64
+  (take-char c))
+
+(define (call-char-inlined)
+  (:cold) : i64
+  (let
+    [c : char (cast 128 : char)]
+    (+ (* 1000 (take-char-inline c)) (take-char-inline (cast 127 : char)))))
+
+(define (call-char-recursive [n : i64]) : i64
+  (if (= n 0)
+    0
+    (+ (take-char (cast 200 : char)) (call-char-recursive (- n 1)))))
+
+(define (call-char-stack)
+  (:cold) : i64
+  (mixed
+    0
+    (cast 0 : u8)
+    (cast 0 : i16)
+    0.0
+    (cast 0 : i8)
+    (cast 0 : u16)
+    false
+    (cast 200 : char)
+    (cast 0 : u8)
+    (cast 0 : i16)))
+
+(define (internal-char [c : char])
+  (:cold) : i64
+  (cast c : i64))
+
 (define (call-loaded [bytes : (& (Array u8 2))])
   (:cold) : i64
   (+ 1 (take-u8 (array-ref bytes 1))))
@@ -104,6 +145,12 @@
     (check (apply-i16 take-i16 x) -3432)
     (check (call-tail (cast x : u8)) 152)
     (check (call-constants) 199997)
+    (check (call-char-low) 100)
+    (check (call-char-high) -56)
+    (check (call-char-inlined) -127873)
+    (check (call-char-recursive (identity 3)) -168)
+    (check (call-char-stack) -53816)
+    (check (internal-char (cast 200 : char)) 200)
     (check (call-loaded (& bytes)) 154)
     (check (call-mixed x) 61714582558972)
     (check (call-variadic x) 65912022751)

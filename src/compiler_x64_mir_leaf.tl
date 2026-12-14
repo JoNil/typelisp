@@ -4239,7 +4239,17 @@
                 (ast.ast-type-segment-bases-get
                   ctx.bases
                   (array-ref ptypes.slots i))]
-              [tt : i64 (ty-of ctx.bases pi (& pt) false)]
+              [tt : i64
+                (match (& pt)
+                  ;; A C extern's `char` is C's: a constant is already extended
+                  ;; by sign.
+                  [(Char)
+                    (pick
+                      (bo.compiler-backend-extern-call-info-c-abi?
+                        (bo.compiler-backend-index-extern-call-info pi name))
+                      17
+                      33)]
+                  [_ (ty-of ctx.bases pi (& pt) false)])]
               (pick (!= tt 0) tt 24))
             24)]
         [av : ir.CompilerIrValue (call-arg-at args i)]
