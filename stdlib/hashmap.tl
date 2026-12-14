@@ -469,6 +469,60 @@
                 unit)
               unit)))
         `(begin))]
+    [insert-absent-body : comptime.Expr
+      (if scalar-family
+        `(let
+          [was-tombstone : bool
+            (!= (__tl-project-field-name (array-ref map.slots index) "key") 0)]
+          (publish-occupied! (&mut map.slots) index key value)
+          (set! map.len (+ map.len 1))
+          (if was-tombstone
+            (set! map.growth-limit (+ map.growth-limit 1))
+            unit))
+        `(let
+          [was-tombstone : bool
+            (match (__tl-project-field-name (array-ref map.slots index) "state")
+              [GeneratedHashmapSlotState.Tombstone true]
+              [_ false])]
+          (publish-occupied! (&mut map.slots) index ,insert-key-copy value hash)
+          (set! map.len (+ map.len 1))
+          (if was-tombstone
+            (set! map.growth-limit (+ map.growth-limit 1))
+            unit)))]
+    [insert-if-absent-absent-body : comptime.Expr
+      (if scalar-family
+        `(if (>= index cap)
+          (begin
+            (publish-occupied! (&mut map.slots) index 1 value)
+            (set! map.len (+ map.len 1))
+            true)
+          (if (needs-grow? map)
+            (begin
+              (grow! map)
+              (insert-ref! map key value)
+              true)
+            (begin
+              ,insert-absent-body
+              true)))
+        `(if (needs-grow? map)
+          (begin
+            (grow! map)
+            (insert-ref! map key value)
+            true)
+          (begin
+            ,insert-absent-body
+            true)))]
+    [insert-if-absent-ref-body : comptime.Expr
+      `(let
+        [cap : i64 (capacity-mut map)]
+        [hash : i64 (hash-key ,owned-hash-arg)]
+        (match (probe (& map.slots) cap ,owned-query-key hash)
+          [(GeneratedHashmapProbe.Found _) false]
+          [(GeneratedHashmapProbe.Absent index) ,insert-if-absent-absent-body]
+          [GeneratedHashmapProbe.Full
+            (grow! map)
+            (insert-ref! map key value)
+            true]))]
     [insert-ref-body : comptime.Expr
       (if scalar-family
         `(begin
@@ -568,24 +622,7 @@
             [hash : i64 (hash-key ,owned-hash-arg)]
             (match (probe (& map.slots) (capacity map) ,owned-query-key hash)
               [(GeneratedHashmapProbe.Found index) ,update-slot-body]
-              [(GeneratedHashmapProbe.Absent index)
-                (let
-                  [was-tombstone : bool
-                    (match (__tl-project-field-name
-                      (array-ref map.slots index)
-                      "state")
-                      [GeneratedHashmapSlotState.Tombstone true]
-                      [_ false])]
-                  (publish-occupied!
-                    (&mut map.slots)
-                    index
-                    ,insert-key-copy
-                    value
-                    hash)
-                  (set! map.len (+ map.len 1))
-                  (if was-tombstone
-                    (set! map.growth-limit (+ map.growth-limit 1))
-                    unit))]
+              [(GeneratedHashmapProbe.Absent index) ,insert-absent-body]
               [GeneratedHashmapProbe.Full
                 (grow! map)
                 (insert-ref! map key value)]))))]
@@ -1069,29 +1106,39 @@
             (if (> raw-len 2)
               (- raw-len 2)
               0)]
-          [data : (MutPtr GeneratedHashmapSlot)
-            (unsafe
-              (ptr-cast
-                (__tl_array-data map.slots)
-                : (MutPtr GeneratedHashmapSlot)))]
-          [index : i64 0]
-          (while (< index raw-len)
-            (unsafe
-              (ptr-write! (ptr-cast (ptr-offset data index) : (MutPtr i64)) 0))
-            (set! index (+ index 1)))
-          (set! map.len 0)
-          (set! map.growth-limit (growth-limit-for cap)))
+          [limit : i64 (growth-limit-for cap)]
+          (if (and (= map.len 0) (= map.growth-limit limit))
+            unit
+            (let
+              [data : (MutPtr GeneratedHashmapSlot)
+                (unsafe
+                  (ptr-cast
+                    (__tl_array-data map.slots)
+                    : (MutPtr GeneratedHashmapSlot)))]
+              [index : i64 0]
+              (while (< index raw-len)
+                (unsafe
+                  (ptr-write!
+                    (ptr-cast (ptr-offset data index) : (MutPtr i64))
+                    0))
+                (set! index (+ index 1)))
+              (set! map.len 0)
+              (set! map.growth-limit limit))))
         `(let
           [cap : i64 (capacity-mut map)]
-          [index : i64 0]
-          (while (< index cap)
-            (__tl-project-set-field-name
-              (array-ref map.slots index)
-              "state"
-              (GeneratedHashmapSlotState.Empty))
-            (set! index (+ index 1)))
-          (set! map.len 0)
-          (set! map.growth-limit (growth-limit-for cap))))]
+          [limit : i64 (growth-limit-for cap)]
+          (if (and (= map.len 0) (= map.growth-limit limit))
+            unit
+            (let
+              [index : i64 0]
+              (while (< index cap)
+                (__tl-project-set-field-name
+                  (array-ref map.slots index)
+                  "state"
+                  (GeneratedHashmapSlotState.Empty))
+                (set! index (+ index 1)))
+              (set! map.len 0)
+              (set! map.growth-limit limit)))))]
     [grow-alloc-count : comptime.Expr
       (if scalar-family
         `(stdlib.checked_size.add new-capacity 2)
@@ -1321,11 +1368,7 @@
           [map : (&mut map Map)]
           [key : ,K]
           [value : ,V]) : bool
-          (if (contains-borrowed? (& map) ,owned-query-key)
-            false
-            (begin
-              (insert-ref! map key value)
-              true)))
+          ,insert-if-absent-ref-body)
         (define (remove-borrowed-ref!
           [map : (&mut map Map)]
           [key : ,query-key-type]) : RemoveResult
