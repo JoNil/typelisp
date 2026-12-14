@@ -1,0 +1,5 @@
+# #11810: a name that resolves to a module-level value is that value, not the
+# variant it is spelled like. In a pattern it is the variant.
+value_over_variant_alias|all|0,1,2|tests/integration/value_over_variant/alias_entry.tl|42|-|-|alias.tl fns.tl|-
+value_over_variant_bare|all|0,1,2|tests/integration/value_over_variant/bare_entry.tl|42|-|-|enums.tl imported.tl own.tl shared.tl|-
+value_over_variant_unimported|all|0,1,2|tests/integration/value_over_variant/unimported_entry.tl|42|-|-|enums.tl shared.tl|-

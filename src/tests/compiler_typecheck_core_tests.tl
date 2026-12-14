@@ -1901,7 +1901,7 @@
       (let
         [id : i64 (array-ref ids index)]
         (test.assert-true
-          (match (tc_core.tc-dotted-alias-variant-handle ctx id)
+          (match (tc_core.tc-dotted-alias-variant-handle ctx id true)
             [(None) true]
             [_ false])
           "an absent variant never indexes metadata with a structural id")))
@@ -8051,7 +8051,7 @@
           (cbi.compiler-builtin-initialize-for-parse!))))))
 
 (define (tc-dotted-identity-refused? [ctx : tc_core.TcContext] [key : i64]) : bool
-  (match (tc_core.tc-dotted-alias-variant-handle ctx key)
+  (match (tc_core.tc-dotted-alias-variant-handle ctx key true)
     [(option_i64.None) true]
     [_ false]))
 
@@ -8196,10 +8196,10 @@
           (=
             (tc_core.tc-unbound-suggestion-scope-module-id ctx fresh)
             use-module)
-          (match (tc_core.tc-dotted-alias-variant-handle ctx source)
+          (match (tc_core.tc-dotted-alias-variant-handle ctx source true)
             [(option_i64.Some handle) (= handle use-handle)]
             [_ false])
-          (match (tc_core.tc-dotted-alias-variant-handle ctx global)
+          (match (tc_core.tc-dotted-alias-variant-handle ctx global true)
             [(option_i64.Some handle) (= handle definition-handle)]
             [_ false])
           (tc-dotted-identity-refused? ctx local)

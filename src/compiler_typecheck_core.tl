@@ -20716,7 +20716,7 @@
 ;; Whether a dotted name spells an enum variant, a macro's hygienic name in the
 ;; module that defines the macro.
 (define (tc-selected-dotted-variant? [ctx : TcContext] [raw-name : i64]) : bool
-  (match (tc-dotted-alias-variant-handle ctx raw-name)
+  (match (tc-dotted-alias-variant-handle ctx raw-name true)
     [(option_i64.Some _) true]
     [(option_i64.None) false]))
 
@@ -44230,7 +44230,7 @@
               direct-call-target)
             (Ok ty))]
         [(Err message)
-          (match (tc-dotted-alias-variant-handle ctx name-id)
+          (match (tc-dotted-alias-variant-handle ctx name-id true)
             [(Some handle) (tc-variant-constructor-type-for-handle ctx handle)]
             [(None)
               (tc-variant-constructor-type-for-lookup-or-id
@@ -48607,7 +48607,7 @@
     [(TcNameLookup.Ok _ lookup-id)
       (or
         (tc-source-name-bound-exact-id? env lookup-id)
-        (match (tc-dotted-alias-variant-handle ctx name-id)
+        (match (tc-dotted-alias-variant-handle ctx name-id true)
           [(Some _) true]
           [(None)
             (if (and (not definition-site?) (tc-bare-variant-name-id? name-id))
@@ -51454,8 +51454,12 @@
 ;; The registry handle of the variant a dotted source name spells: `m.V`, or
 ;; `E.V` and `m.E.V`, where the qualifier names one enum. The qualifier is never
 ;; dropped: -1 when what it names has no such variant, whatever other modules
-;; declare.
-(define (tc-source-dotted-variant-handle [ctx : TcContext] [name-id : i64]) : i64
+;; declare. A value of the module that the qualifier names wins in an
+;; expression (`value-wins?`); a pattern can only mean the variant.
+(define (tc-source-dotted-variant-handle
+  [ctx : TcContext]
+  [name-id : i64]
+  [value-wins? : bool]) : i64
   (let
     [enum-id : i64 (ci.intern-dotted-prefix-id name-id)]
     [variant-id : i64 (ci.intern-dotted-final-id name-id)]
@@ -51502,12 +51506,14 @@
           (tc-source-dotted-item-key-id ctx name-id)
           -1)]
       (when
-        (and
-          (>= item-handle 0)
-          (=
-            (csym.compiler-symbol-handle-kind item-handle)
-            (csym.compiler-symbol-kind-enum-variant)))
-        (return item-handle))
+        (>= item-handle 0)
+        (cond
+          [(=
+              (csym.compiler-symbol-handle-kind item-handle)
+              (csym.compiler-symbol-kind-enum-variant))
+            (return item-handle)]
+          [value-wins? (return -1)]
+          [else unit]))
       (let
         [enum-key-id : i64
           (if (< (ci.intern-first-dot enum-id) 0)
@@ -51662,7 +51668,8 @@
                 ;; A name that an import alias respells is left to
                 ;; `tc-dotted-alias-variant-handle`.
                 (let
-                  [handle : i64 (tc-source-dotted-variant-handle ctx name-id)]
+                  [handle : i64
+                    (tc-source-dotted-variant-handle ctx name-id false)]
                   [local-key-id : i64
                     (csym.compiler-symbol-dotted-variant-key-id-in-module-or
                       name-id
@@ -51979,7 +51986,8 @@
             env
             (ci.intern-str source-id)
             source-id
-            check-local-field)))
+            ;; Nor does a use-site local head a template's dotted name.
+            false)))
       (tc-source-name-lookup-key-with-field-check-source-lookup
         ctx
         env
@@ -91601,6 +91609,17 @@
     (csym.compiler-registry-handle-owner-index handle)
     fallback))
 
+;; Whether `name-id` is a dotted name as a source file or a macro template
+;; spells it, not a resolved `module/Enum.Variant` key.
+(define (tc-dotted-source-name-id?
+  [session : cis.InternStructuralSessionHandle]
+  [name-id : i64]) : bool
+  (and
+    (>= (tc-name-first-dot-id session name-id) 0)
+    (or
+      (macro-hygiene-global-id? session name-id)
+      (not (tc-name-qualified-id? session name-id)))))
+
 (define (tc-source-variant-handle-for-enum-id-or
   [ctx : TcContext]
   [enum-name-id : i64]
@@ -91614,11 +91633,9 @@
     [qualified? : bool (tc-name-qualified-id? session variant-name-id)]
     ;; A qualifier names its own enum, never the expected one.
     (when
-      (and
-        (>= (tc-name-first-dot-id session variant-name-id) 0)
-        (or (macro-hygiene-global-id? session variant-name-id) (not qualified?)))
+      (tc-dotted-source-name-id? session variant-name-id)
       (return
-        (match (tc-dotted-alias-variant-handle ctx variant-name-id)
+        (match (tc-dotted-alias-variant-handle ctx variant-name-id false)
           [(Some handle) handle]
           [(None) fallback])))
     ;; A bare name means the variant of `enum-name-id` alone: the registry's own
@@ -92271,17 +92288,20 @@
           ")` to match that variant or rename the binder")))))
 
 ;; The variant a dotted name spells, also through an import alias. A macro's
-;; name resolves in the module that defines the macro.
+;; name resolves in the module that defines the macro. `value-wins?` as in
+;; `tc-source-dotted-variant-handle`.
 (define (tc-dotted-alias-variant-handle
   [ctx : TcContext]
-  [variant-name-id : i64]) : option_i64.Option
+  [variant-name-id : i64]
+  [value-wins? : bool]) : option_i64.Option
   (match (tc-dotted-lookup-source ctx variant-name-id)
     [(TcDottedLookupSource.Source source module)
       (let
         [handle : i64
           (tc-source-dotted-variant-handle
             (tc-dotted-lookup-context ctx module)
-            source)]
+            source
+            value-wins?)]
         (if (< handle 0)
           option_i64.None
           (option_i64.Some handle)))]
@@ -98301,7 +98321,7 @@
               [(ResultTcBinding.Fault error) (ResultTcBinding.Fault error)]
               [(ResultTcBinding.Err message)
                 (tc-binding-unrepresented
-                  (match (tc-dotted-alias-variant-handle ctx name)
+                  (match (tc-dotted-alias-variant-handle ctx name true)
                     [(option_i64.Some handle)
                       (tc-variant-constructor-type-for-handle ctx handle)]
                     [(option_i64.None)
@@ -102460,7 +102480,7 @@
       (>=
         (tc-dotted-name-first-dot-id (tc-context-structural-session ctx) name)
         0)
-      (match (tc-dotted-alias-variant-handle ctx name)
+      (match (tc-dotted-alias-variant-handle ctx name true)
         [(option_i64.Some _) true]
         [(option_i64.None) false]))
     (match (tc-type-strip-region (tc-resolve-type ctx (ast.AstType.Var name)))
@@ -122905,7 +122925,7 @@
       (macro-hygiene-definition-context
         hygiene.use-context
         hygiene.definition-module-id)]
-    [handle : i64 (tc-source-dotted-variant-handle ctx source-name-id)]
+    [handle : i64 (tc-source-dotted-variant-handle ctx source-name-id false)]
     (when (< handle 0) (return -1))
     (let
       [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
@@ -122924,7 +122944,8 @@
           handle
           (tc-source-dotted-variant-handle
             (macro-hygiene-definition-context ctx module-id)
-            name-id))]
+            name-id
+            false))]
       (macro-hygiene-global-id
         session
         (if own?

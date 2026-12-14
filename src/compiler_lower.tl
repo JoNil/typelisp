@@ -25192,16 +25192,40 @@
   (csym.compiler-symbols-handle-found?
     (lower-top-level-value-handle-id ctx name-id)))
 
+;; The top-level declaration that the bare name `name-id` names here: one the
+;; current module declares, or one it imports unqualified (`m.*`, `m.item`),
+;; which resolves to that module's key. An unresolved bare name in the root
+;; file also reaches other modules' bare alias keys; the root can name those
+;; definitions only qualified, so they are missing here.
+(define (lower-bare-value-handle-id
+  [ctx : tc_core.TcContext]
+  [names : (& LowerNameCache)]
+  [name-id : i64]) : i64
+  (let
+    [resolved-id : i64
+      (lower-name-cache-resolve-logical-id names name-id name-id)]
+    [handle : i64 (lower-top-level-value-handle-id ctx resolved-id)]
+    (if (and
+      (csym.compiler-symbols-handle-found? handle)
+      (= (string.string-length (tc_core.tc-context-module ctx)) 0)
+      (not
+        (csym.compiler-symbol-root-module-id?
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            (tc_core.tc-context-symbols ctx)
+            (csym.compiler-symbol-handle-index handle)
+            -1)))
+      (not
+        (tc_core.tc-name-qualified-id?
+          (tc_core.tc-context-structural-session ctx)
+          resolved-id)))
+      (csym.compiler-symbols-missing-handle)
+      handle)))
+
 ;; A bare `stdlib.string` helper spelling (`string-concat`, `string-eq`, ...)
 ;; is shadowed only by a local or by the definition an ordinary call of that
-;; spelling reaches through the lowering name cache: one the current module
-;; declares, or one it imports unqualified (`m.*`, `m.item`), which resolves to
-;; that module's key.
-;; The runtime prelude's private helpers (its `string-concat` implements the
-;; `tl_string_concat` ABI) and stdlib.string's own definitions are what the
-;; spelling names, not shadows of it. An unresolved bare name in the root file
-;; also reaches other modules' bare alias keys; the root can name those
-;; definitions only qualified, so they do not shadow either.
+;; spelling reaches. The runtime prelude's private helpers (its
+;; `string-concat` implements the `tl_string_concat` ABI) and stdlib.string's
+;; own definitions are what the spelling names, not shadows of it.
 (define (lower-stdlib-string-helper-unshadowed-id?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
@@ -25212,9 +25236,7 @@
     (let
       [data : (Box LowerStateData) (lower-state-box state)]
       [names (& (__tl-project-field (__tl-box-place data) names))]
-      [resolved-id : i64
-        (lower-name-cache-resolve-logical-id names name-id name-id)]
-      [handle : i64 (lower-top-level-value-handle-id ctx resolved-id)]
+      [handle : i64 (lower-bare-value-handle-id ctx names name-id)]
       (or
         (not (csym.compiler-symbols-handle-found? handle))
         (let
@@ -25223,17 +25245,9 @@
               (tc_core.tc-context-symbols ctx)
               (csym.compiler-symbol-handle-index handle)
               -1)]
-          [module : String (tc_core.tc-context-module ctx)]
           (or
             (= owner cbi.compiler-builtin-id-runtime-module)
-            (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string)
-            (and
-              (= (string.string-length module) 0)
-              (not (csym.compiler-symbol-root-module-id? owner))
-              (not
-                (tc_core.tc-name-qualified-id?
-                  (tc_core.tc-context-structural-session ctx)
-                  resolved-id)))))))))
+            (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string)))))))
 
 (define (lower-top-level-callable-defined-id?
   [ctx : tc_core.TcContext]
@@ -29158,11 +29172,11 @@
       [symbols : (& scope csym.CompilerSymbols)
         (tc_core.tc-context-symbols scope.ctx)]
       [handle : i64
-        (lower-variant-constructor-handle-id-or
+        (lower-state-variant-constructor-handle-id
           scope.ctx
+          state
           raw-name-id
-          (& expr-ty)
-          (csym.compiler-symbols-missing-handle))]
+          (& expr-ty))]
       (if (csym.compiler-symbols-handle-found? handle)
         (match (csym.compiler-registries-variant-fields-indexed symbols handle)
           [(Ok fields)
@@ -38901,20 +38915,55 @@
       (tc_core.tc-qualified-name-base-eq? nominal-name name))))
 
 ;; The variant that `raw-name-id` constructs for a result of type `result-ty`,
-;; by the typechecker's own lookup, or `fallback`.
-(define (lower-variant-constructor-handle-id-or
+;; by the typechecker's own lookup, or the missing handle. As there, a visible
+;; top-level value of that name wins, also one whose type is that enum.
+(define (lower-variant-constructor-handle-id
   [ctx : tc_core.TcContext]
+  [names : (& LowerNameCache)]
   [raw-name-id : i64]
-  [result-ty : (& ast.AstType)]
-  [fallback : i64]) : i64
-  (match (tc_core.tc-type-strip-region-ref result-ty)
-    [(or (Enum enum-name-id) (EnumArgs enum-name-id _))
-      (tc_core.tc-source-variant-handle-for-enum-id-or
-        ctx
-        enum-name-id
-        raw-name-id
-        fallback)]
-    [_ fallback]))
+  [result-ty : (& ast.AstType)]) : i64
+  (let
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
+    (match (tc_core.tc-type-strip-region-ref result-ty)
+      [(or (Enum enum-name-id) (EnumArgs enum-name-id _))
+        (if (tc_core.tc-dotted-source-name-id?
+          (tc_core.tc-context-structural-session ctx)
+          raw-name-id)
+          (match (tc_core.tc-dotted-alias-variant-handle ctx raw-name-id true)
+            [(Some handle) handle]
+            [(None) missing])
+          (let
+            [handle : i64
+              (tc_core.tc-source-variant-handle-for-enum-id-or
+                ctx
+                enum-name-id
+                raw-name-id
+                missing)]
+            [value : i64
+              (if (csym.compiler-symbols-handle-found? handle)
+                (lower-bare-value-handle-id ctx names raw-name-id)
+                missing)]
+            (if (and
+              (csym.compiler-symbols-handle-found? value)
+              (!=
+                (csym.compiler-symbol-handle-kind value)
+                (csym.compiler-symbol-kind-enum-variant)))
+              missing
+              handle)))]
+      [_ missing])))
+
+(define (lower-state-variant-constructor-handle-id
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [raw-name-id : i64]
+  [result-ty : (& ast.AstType)]) : i64
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (lower-variant-constructor-handle-id
+      ctx
+      (& (__tl-project-field (__tl-box-place data) names))
+      raw-name-id
+      result-ty)))
 
 (define (lower-variable-or-direct-call-id
   [scope : LowerExprScope]
@@ -38987,8 +39036,6 @@
           (lower-hygiene-source-name (lower-global-shared-view name))]
         [callable-lookup-id : i64
           (lower-callable-lookup-id scope.ctx names.source-id names.lookup-id)]
-        [function-value : bool
-          (lower-top-level-callable-defined-id? scope.ctx callable-lookup-id)]
         [struct-name : String
           (match (lower-type-strip-region-borrowed (& result-ty))
             [(or (Struct resolved-struct) (StructArgs resolved-struct _))
@@ -39005,11 +39052,11 @@
                 scope.ctx
                 (lower-global-shared-view source-name))])]
         [variant-handle : i64
-          (lower-variant-constructor-handle-id-or
+          (lower-state-variant-constructor-handle-id
             scope.ctx
+            state
             names.source-id
-            (& result-ty)
-            (csym.compiler-symbols-missing-handle))]
+            (& result-ty))]
         [struct-handle : i64
           (lower-struct-constructor-handle-id-or
             scope.ctx
@@ -39018,9 +39065,7 @@
             callable-lookup-id
             result-ty
             (csym.compiler-symbols-missing-handle))]
-        (if (and
-          (not function-value)
-          (csym.compiler-symbols-handle-found? variant-handle))
+        (if (csym.compiler-symbols-handle-found? variant-handle)
           (lower-construct-enum-with-handle
             scope
             state
@@ -39112,8 +39157,6 @@
           [(Err _) raw-name-id])]
       [callable-lookup-id : i64
         (lower-callable-lookup-id scope.ctx raw-name-id lookup-name-id)]
-      [function-value : bool
-        (lower-top-level-callable-defined-id? scope.ctx callable-lookup-id)]
       [struct-name : String
         (match (lower-type-strip-region-borrowed (& result-ty))
           [(or (Struct resolved-struct) (StructArgs resolved-struct _))
@@ -39130,11 +39173,11 @@
               scope.ctx
               (lower-global-shared-view source-name))])]
       [variant-handle : i64
-        (lower-variant-constructor-handle-id-or
+        (lower-state-variant-constructor-handle-id
           scope.ctx
+          state
           raw-name-id
-          (& result-ty)
-          (csym.compiler-symbols-missing-handle))]
+          (& result-ty))]
       [struct-handle : i64
         (lower-struct-constructor-handle-id-or
           scope.ctx
@@ -39143,9 +39186,7 @@
           callable-lookup-id
           result-ty
           (csym.compiler-symbols-missing-handle))]
-      (if (and
-        (not function-value)
-        (csym.compiler-symbols-handle-found? variant-handle))
+      (if (csym.compiler-symbols-handle-found? variant-handle)
         (lower-direct-store-result
           (lower-construct-enum-with-handle-into
             scope
@@ -39181,19 +39222,13 @@
     (let
       [symbols : (& scope csym.CompilerSymbols)
         (tc_core.tc-context-symbols scope.ctx)]
-      [function-value : bool
-        (or
-          (lower-top-level-callable-defined-id? scope.ctx raw-name-id)
-          (lower-symbol-function-value-id? scope.ctx raw-name-id))]
       [handle : i64
-        (lower-variant-constructor-handle-id-or
+        (lower-state-variant-constructor-handle-id
           scope.ctx
+          state
           raw-name-id
-          (& result-ty)
-          (csym.compiler-symbols-missing-handle))]
-      (if (and
-        (not function-value)
-        (csym.compiler-symbols-handle-found? handle))
+          (& result-ty))]
+      (if (csym.compiler-symbols-handle-found? handle)
         (match (csym.compiler-registries-variant-fields-indexed symbols handle)
           [(Ok fields)
             (if (ast.ast-type-list-empty? (& fields))
@@ -70376,11 +70411,11 @@
             scope.ctx
             (lower-global-shared-view source-name))])]
     [variant-handle : i64
-      (lower-variant-constructor-handle-id-or
+      (lower-state-variant-constructor-handle-id
         scope.ctx
+        state
         raw-name-id
-        (& ret-ty)
-        (csym.compiler-symbols-missing-handle))]
+        (& ret-ty))]
     (if (csym.compiler-symbols-handle-found? variant-handle)
       (match slot
         [(LowerSlotDest.Given dst)
@@ -71364,7 +71399,7 @@
 
 ;; Per-match variant arm resolution memo. Each arm of one match re-runs the
 ;; same constructor/payload resolution chain (tc-env-key-name-text, scrutinee
-;; type resolution, lower-variant-constructor-handle-id-or,
+;; type resolution, lower-variant-handle-for-scrut-id-or,
 ;; compiler-registries-variant-fields-indexed,
 ;; lower-variant-payload-fields-for-handle,
 ;; lower-variant-handle-name-id-or), whose inputs are constant across the
@@ -71384,10 +71419,10 @@
       (tc_core.tc-type-strip-region
         (tc_core.tc-resolve-type ctx (deref scrut-ty)))]
     [handle : i64
-      (lower-variant-constructor-handle-id-or
+      (lower-variant-handle-for-scrut-id-or
         ctx
-        variant-name-id
         (& resolved-scrut-ty)
+        variant-name-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? handle)
       (match (csym.compiler-registries-variant-fields-indexed symbols handle)
@@ -73375,18 +73410,10 @@
         [_ (ast.ast-expr-list-new)])]
     [handle : i64
       (if (>= name-id 0)
-        (lower-variant-constructor-handle-id-or
-          ctx
-          name-id
-          ty
-          (csym.compiler-symbols-missing-handle))
+        (lower-variant-constructor-handle-id ctx names name-id ty)
         (csym.compiler-symbols-missing-handle))]
     [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-    (unless
-      (and
-        (csym.compiler-symbols-handle-found? handle)
-        (not (lower-top-level-callable-defined-id? ctx name-id)))
-      (return false))
+    (unless (csym.compiler-symbols-handle-found? handle) (return false))
     (match (csym.compiler-registries-variant-fields-indexed symbols handle)
       [(Ok fields)
         (let

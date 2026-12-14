@@ -1983,7 +1983,7 @@
             (match (csym.compiler-symbols-lookup-type-id symbols lookup-id)
               [(Some handle) (Some handle)]
               [(None)
-                (match (tc.tc-dotted-alias-variant-handle ctx name-id)
+                (match (tc.tc-dotted-alias-variant-handle ctx name-id true)
                   [(Some handle) (Some handle)]
                   [(None) None])])])])))
 
