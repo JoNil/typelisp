@@ -7100,24 +7100,22 @@
 ;; through source-shaped match bodies below so their behavior follows the
 ;; ordinary stdlib.comptime definitions.
 ;; Whether `name` is `base` qualified by a spelling of the `stdlib.string` module.
+;; It takes no string view: those are never freed.
 (define (ctfe-stdlib-string-helper-name? [name : (& name str)] [base : (& str)]) : bool
   (let
     [dot : i64
       (- (string.string-length name) (+ (string.string-length base) 1))]
     (and
-      (> dot 0)
       (ctfe-string-slice-eq? name (+ dot 1) base)
       (or
         (ctfe-string-slice-eq? name dot ".")
         (ctfe-string-slice-eq? name dot "/"))
-      (let
-        [module : (& name str) (string.slice-view name 0 dot)]
-        (or
-          (string.eq module "string")
-          (string.eq module "stdlib.string")
-          (string.eq module "stdlib/string")
-          (string.eq module "stdlib/string.tl")
-          (ctfe-string-slice-eq? name (- dot 17) "/stdlib/string.tl"))))))
+      (or
+        (and (= dot 6) (ctfe-string-slice-eq? name 0 "string"))
+        (and (= dot 13) (ctfe-string-slice-eq? name 0 "stdlib.string"))
+        (and (= dot 13) (ctfe-string-slice-eq? name 0 "stdlib/string"))
+        (and (= dot 16) (ctfe-string-slice-eq? name 0 "stdlib/string.tl"))
+        (ctfe-string-slice-eq? name (- dot 17) "/stdlib/string.tl")))))
 
 (define (ctfe-comptime-helper-base-after-prefix
   [name : String]
