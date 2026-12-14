@@ -836,8 +836,7 @@
       tli.tli-fn-has-indirect-effects
       "unsafe in-arena indirect call in lambda sets has-indirect-effects"))) ;; What a function does with the content it is given (#11653), for callers that
 
-;; have no body to look at. A function value that is no parameter may be any
-;; program's, so it may keep all it is given.
+;; have no body to look at.
 (define (extract-assert-call-flow
   [row : (& row tli.TliModuleRecord)]
   [name : (& str)]
@@ -881,12 +880,11 @@
       "fresh"
       (array 0 0 tli.tli-call-flow-own 0))
     (extract-assert-call-flow (& row) "call" (array 0 0 0 1))
-    (test.assert-i64-eq
-      (bit-and
-        (array-ref (extract-fixture-fn (& row) "hook").summary.call-flow 0)
-        2)
-      2
-      "a stored function may keep what it is given")
+    ;; What the stored function keeps is up to the program that reads the row.
+    (extract-assert-call-flow
+      (& row)
+      "hook"
+      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
     (extract-assert-call-flow
       (& row)
       "foreign"

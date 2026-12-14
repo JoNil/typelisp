@@ -55,3 +55,4 @@ call_flow_lent_deep_reject|check-fail|tests/safety/call_flow_lent_deep_reject.tl
 call_flow_lent_passed_reject|check-fail|tests/safety/call_flow_lent_passed_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_lent_lambda_reject|check-fail|tests/safety/call_flow_lent_lambda_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_lent_vector_reject|check-fail|tests/safety/call_flow_lent_vector_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+call_flow_take_writer_reject|check-fail|tests/safety/call_flow_take_writer_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later

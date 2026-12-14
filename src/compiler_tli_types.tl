@@ -273,8 +273,13 @@
 ;; call through a function value of its signature may reach it (#11283).
 (define tli-fn-spawn-callback : i64
   131072)
+
+;; The function may store into a global what it allocates through a handle of
+;; its own choice (#11653).
+(define tli-fn-stores-chosen-arena : i64
+  262144)
 (define tli-fn-effect-flags-mask : i64
-  262143)
+  524287)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
@@ -297,7 +302,12 @@
 (define tli-call-flow-unknown : i64
   2305843009213693952)
 (define tli-call-flow-mask : i64
-  4035225266123964415)
+  4611686018427387903)
+
+;; In the first fact: it may also keep what the function values it calls keep,
+;; which the program that reads the row knows.
+(define tli-call-flow-values : i64
+  576460752303423488)
 
 ;; The `call-flow` of a function nothing is known of.
 (define (tli-call-flow-opaque) : (Array i64 4)

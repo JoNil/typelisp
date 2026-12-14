@@ -243,7 +243,8 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    callback, bit17 `SPAWN_CALLBACK` when the function's value escapes in its
    module's safe code, derived from the spawn graph where `unsafe` is exempt,
    so a consumer's spawned-task check makes it a callback of its signature
-   bucket). A source check adds every runtime lambda
+   bucket, bit18 `STORES_CHOSEN_ARENA_GLOBAL` for writes to globals of values
+   allocated through a handle the function chose itself). A source check adds every runtime lambda
    body to its parameter types' bucket and to the plain indirect union,
    whether or not the lambda escapes, so each bucket and return type that a
    module's lambdas join gets one synthetic row `<lambda <module> <k>>`, a
@@ -297,10 +298,11 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    `u64 call_flow[4]` (whose content the function may store into a global,
    store through an argument and return, and which parameters it calls: bit
    `i` below 59 is parameter `i`, bit 60 what it allocates where its caller
-   allocates, and bit 61 anything. The producer reads them off the same scan
-   a source caller does, `tc-call-flow-rows`, except that a function value
-   which is no parameter may belong to another program, so it may keep all it
-   is given. Extern, dispatch and lambda rows say nothing, bit 61 four times,
+   allocates, and bit 61 anything. In the first, bit 59 says that it calls
+   function values that are no parameters: which functions those can be is up to
+   the program that reads the row, and what they keep it finds through
+   `arena_call_set`, as from source. The producer reads the facts off the same
+   scan a source caller does, `tc-call-flow-rows`. Extern, dispatch and lambda rows say nothing, bit 61 four times,
    and a call of one may do all that its types allow
    ([#11653](https://github.com/JoNil-Botta/typelisp/issues/11653))),
    `i64 call_memory` (`-1` when absent, otherwise packed optimizer call-memory

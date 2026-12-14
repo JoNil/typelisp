@@ -102582,8 +102582,8 @@
   (scrutinee i64)
   ;; The declarations whose flow this scan read.
   (reads effect_words.Vec)
-  ;; Call flow: the declaration whose calls are asked about; -2 when what is
-  ;; found holds in every program, whose functions are not all known.
+  ;; Call flow: the declaration whose calls are asked about; -2 for interface
+  ;; rows, which other programs read.
   (subject i64)
   ;; Per pending function, the flow's clock at its last scan (0: none) and
   ;; where what that scan read starts and ends in `log`.
@@ -105853,7 +105853,14 @@
                             1)
                           2)]
                       (if (= collector.outside 0)
-                        (tc-flow-cleanup! (deref ctx) collector cleanup init)
+                        (tc-flow-clean!
+                          (deref ctx)
+                          collector
+                          (tc-flow-function
+                            (deref ctx)
+                            collector
+                            (tc-context-semantic-id (deref ctx) cleanup))
+                          (tc-arena-store-origin! (deref ctx) collector init))
                         (tc-global-effect-call-edge!
                           ctx
                           collector
@@ -108042,11 +108049,7 @@
             (when
               collector.arena
               (when
-                (!=
-                  (bit-and
-                    (array-ref row.call-flow 0)
-                    (bit-not tli.tli-call-flow-own))
-                  0)
+                (!= (bit-and row.effect-flags tli.tli-fn-stores-chosen-arena) 0)
                 (global_effects.add-write!
                   (&mut collector.graph)
                   index
@@ -110250,19 +110253,6 @@
           tc-flow-seen
           0)))))
 
-;; `with` cleans up its binding of `init` by calling `cleanup`.
-(define (tc-flow-cleanup!
-  [ctx : TcContext]
-  [c : (&mut c TcGlobalEffectCollector)]
-  [cleanup : i64]
-  [init : i64]) : unit
-  (let
-    [args : ast.AstExprList (ast.ast-expr-list-new)]
-    (ast.ast-expr-list-push (&mut args) init)
-    (let
-      [_ : i64 (tc-flow-call! ctx c cleanup (& args))]
-      unit)))
-
 ;; A bit for each kind of owned storage a `ty` value holds: 1 text, 2 a function
 ;; value's captures, 4 an arena handle, 8 unknown, and one of the others for the
 ;; storage of each container type; 16 when it can also be written through.
@@ -110498,16 +110488,25 @@
                   true))]
             [_ indirect])]
         [(No) (tc-arena-store-arity-call-node! ctx arity)])]
-    (or
-      (tc-flow-node-keeps? ctx node (tc-arena-store-global-key indirect))
-      (tc-flow-node-keeps? ctx node tc-arena-store-chosen-key))))
+    (tc-flow-node-keeps? ctx indirect node)))
 
-;; Whether effect-graph node `node` writes arena-store key `key`.
-(define (tc-flow-node-keeps? [ctx : TcContext] [node : i64] [key : i64]) : bool
+;; Whether effect-graph node `node` may store an allocation into a global, by
+;; the arena-store summary.
+(define (tc-flow-node-keeps? [ctx : TcContext] [indirect : i64] [node : i64]) : bool
   (let
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
     (tc-global-call-effects-collect! ctx state node true)
-    (> (effect_words.len (& (tc-arena-store-witness! state node key))) 0)))
+    (>
+      (+
+        (effect_words.len
+          (&
+            (tc-arena-store-witness!
+              state
+              node
+              (tc-arena-store-global-key indirect))))
+        (effect_words.len
+          (& (tc-arena-store-witness! state node tc-arena-store-chosen-key))))
+      0)))
 
 ;; What the innermost function allocates here.
 (define (tc-flow-allocated [c : (& c TcGlobalEffectCollector)]) : i64
@@ -110548,7 +110547,11 @@
       c.selected
       (if (and
         (= c.outside 0)
-        (or (!= key c.declaration) (tc-flow-own-wanted? c key)))
+        (or
+          (!= key c.declaration)
+          (!=
+            (bit-and (tc-flow-get c (+ key tc-flow-wanted) 0) tc-flow-owner)
+            0)))
         (bit-or tc-flow-own tc-flow-seen)
         tc-flow-own))
     (set! c.base (- c.bindings.len count))
@@ -110597,6 +110600,11 @@
         (begin
           (for [role (iterator.range 0 4)]
             (tc-flow-add! c index role (array-ref row role)))
+          (when
+            (and
+              (!= (bit-and (array-ref row 0) tli.tli-call-flow-values) 0)
+              (tc-flow-node-keeps? ctx c.graph.indirect index))
+            (tc-flow-add! c index 0 tc-flow-unknown))
           0)
         3))))
 
@@ -110617,7 +110625,7 @@
             [origin : i64 (tc-flow-callee c cleanup 0)]
             (tc-flow-at-call c origin (& args) 0))
           value)]
-      (effect_words.push-ref! (&mut c.reads) cleanup)
+      (when (>= cleanup 0) (effect_words.push-ref! (&mut c.reads) cleanup))
       (tc-flow-add! c c.function 0 kept))))
 
 ;; What calls of each of the first `count` declarations do in any program, for
@@ -110748,7 +110756,11 @@
   (let
     [out : i64
       (bit-or
-        (bit-and origin tc-flow-unknown)
+        (bit-and
+          origin
+          (if (= c.subject -2)
+            (bit-or tc-flow-unknown tli.tli-call-flow-values)
+            tc-flow-unknown))
         (if (= (bit-and origin tc-flow-own) 0)
           0
           (tc-flow-allocated c)))]
@@ -110757,10 +110769,6 @@
         (= (bit-and origin (shl 1 index)) 0)
         (set! out (bit-or out (effect_words.get args index rest)))))
     out))
-
-;; Whether what declaration `index` keeps of its own allocations is followed.
-(define (tc-flow-own-wanted? [c : (& c TcGlobalEffectCollector)] [index : i64]) : bool
-  (!= (bit-and (tc-flow-get c (+ index tc-flow-wanted) 0) tc-flow-owner) 0))
 
 ;; `role` of function `callee`, called here. Where a type names the arena
 ;; selected, the arena-store queries answer for what it stores of its own.
@@ -110937,18 +110945,17 @@
             (if (and
               calls?
               (>= function 0)
-              (not
-                (tc-flow-node-keeps?
-                  ctx
-                  function
-                  (tc-arena-store-global-key c.graph.indirect))))
+              (not (tc-flow-node-keeps? ctx c.graph.indirect function)))
               held
               (bit-or held (tc-flow-allocated c)))
             (cond
               [(not calls?) true]
               [(>= function 0) true]
               [builtin? false]
-              [(= c.subject -2) true]
+              ;; The reader of a row knows which functions there are.
+              [(= c.subject -2)
+                (tc-flow-add! c at 0 tli.tli-call-flow-values)
+                false]
               [else
                 (tc-flow-value-keeps?
                   ctx
@@ -150580,7 +150587,6 @@
           [fits : i64 0]
           [written : i64 0]
           [handles : i64 0]
-          [own : i64 (bit-or tc-flow-own tc-flow-unknown)]
           [functions : i64 0]
           ;; The scan follows each call that is given content of an arena.
           [kind : i64
@@ -150634,53 +150640,47 @@
             (if known?
               (bit-and fits (tc-call-flow-fact c callee tc-flow-result -1))
               fits))
-          (when
-            (or
-              (not known?)
-              (!= (bit-and (tc-flow-get c callee tc-flow-result) own) 0))
-            (set! (array-ref out (+ (* 6 record) 5)) 1))
           (let
+            [site : i64 (tc-call-flow-site ctx c store node)]
+            [seen : i64 (bit-not tc-flow-seen)]
             [kept : i64
               (cond
                 [(not known?)
                   (if (and
                     (= mode 2)
                     (= callee indirect)
-                    (not
-                      (tc-call-flow-site-keeps?
-                        c
-                        (tc-call-flow-site ctx c store node))))
+                    (not (tc-call-flow-site-keeps? c site)))
                     0
                     -1)]
                 [(tc-call-flow-passes? ctx c store node callee functions) -1]
                 [else (tc-call-flow-fact c callee 0 held)])]
-            [site : i64 (tc-call-flow-site ctx c store node)]
-            [seen : i64 (bit-not tc-flow-seen)]
-            (set! (array-ref out (+ (* 6 record) 1)) (bit-and held kept))
-            (when
-              (and (= callee indirect) (!= kept 0))
-              (set!
-                (array-ref out (+ (* 6 record) 5))
-                (bit-or (array-ref out (+ (* 6 record) 5)) 8)))
             ;; Where a type names the arena selected, the arena-store queries
             ;; answer for what the callee keeps of its own.
+            [own? : bool
+              (or (= mode 0) (!= (tc-flow-get c site tc-flow-slot) 0))]
+            [flags : i64
+              (if (and
+                known?
+                (=
+                  (bit-and
+                    (tc-flow-get c callee tc-flow-result)
+                    (bit-or tc-flow-own tc-flow-unknown))
+                  0))
+                0
+                1)]
+            (for [sink (iterator.range 0 2)]
+              (when
+                (and
+                  own?
+                  (or
+                    (= mode 0)
+                    (!= (bit-and (tc-flow-get c site sink) seen) 0)))
+                (set! flags (bit-or flags (shl 2 sink)))))
             (when
-              (or (= mode 0) (!= (tc-flow-get c site tc-flow-slot) 0))
-              (set!
-                (array-ref out (+ (* 6 record) 5))
-                (bit-or
-                  (array-ref out (+ (* 6 record) 5))
-                  (bit-or
-                    (if (or
-                      (= mode 0)
-                      (!= (bit-and (tc-flow-get c site 0) seen) 0))
-                      2
-                      0)
-                    (if (or
-                      (= mode 0)
-                      (!= (bit-and (tc-flow-get c site 1) seen) 0))
-                      4
-                      0))))))
+              (and (= callee indirect) (!= kept 0))
+              (set! flags (bit-or flags 8)))
+            (set! (array-ref out (+ (* 6 record) 1)) (bit-and held kept))
+            (set! (array-ref out (+ (* 6 record) 5)) flags))
           (set!
             (array-ref out (+ (* 6 record) 2))
             (if known?
