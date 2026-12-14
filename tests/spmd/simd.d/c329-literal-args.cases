@@ -1,0 +1,250 @@
+# A literal argument keeps its parameter type when a foreach body inlines the
+# helper (#11789). Scalar mode had the same wrong values, so every row compares
+# with the direct call outside foreach, on an argument read from memory.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file literal_args.tl
+(import stdlib.iterator)
+
+;; HELPER takes a literal LIT : T and the element, under a mask. The trip count
+;; leaves a partial gang at every lane width.
+(defmacro (check-literal
+  [name : Expr]
+  [T : type]
+  [E : type]
+  [helper : Expr]
+  [lit : Expr]) : Decls
+  `(define (,name) (:cold) : bool
+    (let
+      [xs : (__tl_dyn-array ,T) (__tl_make-array ,T 1)]
+      [a : (__tl_dyn-array ,E) (__tl_make-array ,E 67)]
+      [out : (__tl_dyn-array ,E) (__tl_make-array ,E 67)]
+      [ok : bool true]
+      (set! (array-ref xs 0) ,lit)
+      (for [i (iterator.range 0 67)]
+        (set! (array-ref a i) (cast (% (* i 7) 23) : ,E)))
+      (foreach ([i : i64 0 67])
+        (set!
+          (array-ref out i)
+          (if (> i 2)
+            (,helper ,lit (array-ref a i))
+            (array-ref a i))))
+      (for [i (iterator.range 0 67)]
+        (when
+          (!=
+            (array-ref out i)
+            (if (> i 2)
+              (,helper (array-ref xs 0) (array-ref a i))
+              (array-ref a i)))
+          (set! ok false)))
+      ok)))
+
+;; The same without a mask, for a helper without a branch.
+(defmacro (check-map-literal
+  [name : Expr]
+  [T : type]
+  [E : type]
+  [helper : Expr]
+  [lit : Expr]) : Decls
+  `(define (,name) (:cold) : bool
+    (let
+      [xs : (__tl_dyn-array ,T) (__tl_make-array ,T 1)]
+      [a : (__tl_dyn-array ,E) (__tl_make-array ,E 67)]
+      [out : (__tl_dyn-array ,E) (__tl_make-array ,E 67)]
+      [ok : bool true]
+      (set! (array-ref xs 0) ,lit)
+      (for [i (iterator.range 0 67)]
+        (set! (array-ref a i) (cast (% (* i 7) 23) : ,E)))
+      (foreach ([i : i64 0 67])
+        (set! (array-ref out i) (,helper ,lit (array-ref a i))))
+      (for [i (iterator.range 0 67)]
+        (when
+          (!= (array-ref out i) (,helper (array-ref xs 0) (array-ref a i)))
+          (set! ok false)))
+      ok)))
+
+;; Signed and unsigned compares of a literal outside the i32 range.
+(define (below-u32 [x : u32] [y : u32]) : u32 (if (< x 5) (+ y 7) y))
+(check-literal below-u32? u32 u32 below-u32 4294967295)
+(define (below-u64 [x : u64] [y : u64]) : u64 (if (< x 5) (+ y 7) y))
+(check-literal below-u64? u64 u64 below-u64 18446744073709551615)
+(define (above-i64 [x : i64] [y : i64]) : i64 (if (> x 3) (+ y 7) y))
+(check-literal above-i64? i64 i64 above-i64 4294967296)
+(check-literal above-i64-negative? i64 i64 above-i64 -4294967291)
+(check-literal above-i64-small? i64 i64 above-i64 1)
+
+;; Arithmetic wraps at the parameter's width.
+(define (wrap-u8 [x : u8] [y : u8]) : u8 (if (> (- x 5) 3) (+ y 7) y))
+(check-literal wrap-u8? u8 u8 wrap-u8 1)
+(define (wrap-u16 [x : u16] [y : u16]) : u16 (if (> (- x 5) 3) (+ y 7) y))
+(check-literal wrap-u16? u16 u16 wrap-u16 1)
+(define (wrap-u32 [x : u32] [y : u32]) : u32 (if (> (- x 5) 3) (+ y 7) y))
+(check-literal wrap-u32? u32 u32 wrap-u32 1)
+(define (wrap-i8 [x : i8] [y : i8]) : i8 (if (< (+ x 100) 0) (+ y 7) y))
+(check-literal wrap-i8? i8 i8 wrap-i8 100)
+(define (wrap-i16 [x : i16] [y : i16]) : i16 (if (< (* x 2) 0) (+ y 7) y))
+(check-literal wrap-i16? i16 i16 wrap-i16 32767)
+(define (wrap-i32 [x : i32] [y : i32]) : i32 (if (< (- 0 x) 0) (+ y 7) y))
+(check-literal wrap-i32? i32 i32 wrap-i32 -2147483648)
+
+;; Division and shifts follow the parameter's sign and width.
+(define (divide-u32 [x : u32] [y : u32]) : u32 (+ (/ x 3) (+ (% x 7) y)))
+(check-literal divide-u32? u32 u32 divide-u32 4294967290)
+(check-map-literal map-divide-u32? u32 u32 divide-u32 4294967290)
+(define (shift-u64 [x : u64] [y : u64]) : u64 (+ (shr x 40) (+ (shl x 8) y)))
+(check-literal shift-u64? u64 u64 shift-u64 18446744073709551615)
+(check-map-literal map-shift-u64? u64 u64 shift-u64 18446744073709551615)
+(define (shift-count [x : i8] [y : i32]) : i32 (shl y x))
+(check-literal shift-count? i8 i32 shift-count 5)
+(check-map-literal map-shift-count? i8 i32 shift-count 5)
+
+;; A cast of a constant converts from the parameter's type.
+(define (cast-f32 [x : f32] [y : f64]) : f64 (+ (cast (+ x 0.2) : f64) y))
+(check-literal cast-f32? f32 f64 cast-f32 0.1)
+(check-map-literal map-cast-f32? f32 f64 cast-f32 0.1)
+(define (cast-u64 [x : u64] [y : f64]) : f64 (+ (cast x : f64) y))
+(check-literal cast-u64? u64 f64 cast-u64 18446744073709551615)
+(check-map-literal map-cast-u64? u64 f64 cast-u64 18446744073709551615)
+(define (cast-u8 [x : u8] [y : i64]) : i64 (+ (cast (- x 5) : i64) y))
+(check-literal cast-u8? u8 i64 cast-u8 1)
+(check-map-literal map-cast-u8? u8 i64 cast-u8 1)
+(define (multiply-f32 [x : f32] [y : f32]) : f32 (* (+ x 0.2) y))
+(check-literal multiply-f32? f32 f32 multiply-f32 0.1)
+(check-map-literal map-multiply-f32? f32 f32 multiply-f32 0.1)
+
+;; A constant of another lane width than the element stays a constant.
+(define (other-width [x : i64] [y : i32]) : i32
+  (if (> (* x 2) 8) (+ y (cast (+ x 1) : i32)) y))
+(check-literal other-width? i64 i32 other-width 5)
+(check-literal other-width-large? i64 i32 other-width 4294967296)
+(define (other-width-choice [x : i64] [y : i32]) : i32
+  (cast (if (> y 4) x 1) : i32))
+(check-literal other-width-choice? i64 i32 other-width-choice 5)
+
+;; The literal passes through a `let`, another helper and a helper's result.
+(define (through-let [x : i64] [y : i32]) : i32
+  (let [z (+ x 1)] (if (> z 5) (+ y (cast z : i32)) y)))
+(check-literal through-let? i64 i32 through-let 4294967298)
+(define (nested-u32 [x : u32] [y : u32]) : u32 (below-u32 x (wrap-u32 x y)))
+(check-literal nested-u32? u32 u32 nested-u32 4294967295)
+(define (limit-u32) : u32 4294967295)
+(define (result-u32 [x : u32] [y : u32]) : u32
+  (if (< x (limit-u32)) (+ y 7) y))
+(check-literal result-u32? u32 u32 result-u32 1)
+;; Literals without the parameter's type still take their context's type.
+(define (context-u8 [x : i64] [y : u8]) : u8 (+ y (if (> x 3) 200 1)))
+(check-literal context-u8? i64 u8 context-u8 5)
+
+;; Every argument is a literal, so both choices are constants: the lanes are
+;; the i32 element's, not the i64 condition's.
+(define (let-i32 [x : i32] [y : i32]) : i32 (let [z x] (if (< z 5) y 9)))
+(define (begin-i16 [x : i16] [y : i32]) : i32 (begin x y))
+(define (all-literal?) (:cold) : bool
+  (let
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 67)]
+    [ok : bool true]
+    (foreach ([i : i64 0 67])
+      (set! (array-ref out i) (if (> i 2) (let-i32 1 (begin-i16 7 3)) 4)))
+    (for [i (iterator.range 0 67)]
+      (when (!= (array-ref out i) (if (> i 2) 3 4)) (set! ok false)))
+    ok))
+
+;; A lane value, which is an i64.
+(define (lane-sign [x : i64] [y : i64]) : i64 (if (< (- x 1) -1) 7 y))
+(define (lane-value?) (:cold) : bool
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 67)]
+    [ok : bool true]
+    (foreach ([i : i64 0 67])
+      (set! (array-ref out i) (if (> i 2) (lane-sign (program-index) i) i)))
+    (for [i (iterator.range 0 67)]
+      (when (!= (array-ref out i) i) (set! ok false)))
+    ok))
+
+(define (main) : i64
+  (cond
+    [(not (below-u32?)) 1]
+    [(not (below-u64?)) 2]
+    [(not (above-i64?)) 3]
+    [(not (above-i64-negative?)) 4]
+    [(not (above-i64-small?)) 5]
+    [(not (wrap-u8?)) 6]
+    [(not (wrap-u16?)) 7]
+    [(not (wrap-u32?)) 8]
+    [(not (wrap-i8?)) 9]
+    [(not (wrap-i16?)) 10]
+    [(not (wrap-i32?)) 11]
+    [(not (divide-u32?)) 12]
+    [(not (map-divide-u32?)) 13]
+    [(not (shift-u64?)) 14]
+    [(not (map-shift-u64?)) 15]
+    [(not (shift-count?)) 16]
+    [(not (map-shift-count?)) 17]
+    [(not (cast-f32?)) 18]
+    [(not (map-cast-f32?)) 19]
+    [(not (cast-u64?)) 20]
+    [(not (map-cast-u64?)) 21]
+    [(not (cast-u8?)) 22]
+    [(not (map-cast-u8?)) 23]
+    [(not (multiply-f32?)) 24]
+    [(not (map-multiply-f32?)) 25]
+    [(not (other-width?)) 26]
+    [(not (other-width-large?)) 27]
+    [(not (other-width-choice?)) 28]
+    [(not (through-let?)) 29]
+    [(not (nested-u32?)) 30]
+    [(not (result-u32?)) 31]
+    [(not (context-u8?)) 32]
+    [(not (lane-value?)) 33]
+    [(not (all-literal?)) 34]
+    [else 42]))
+end-file
+
+# A uniform element load has no AVX lowering.
+file literal_index.tl
+(import stdlib.iterator)
+(define (pick [t : (& (__tl_dyn-array i64))] [x : i64] [y : i64]) : i64
+  (+ (array-ref t (- x 1)) y))
+(define (main) : i64
+  (let
+    [t : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 67)]
+    (set! (array-ref t 3) 4294967296)
+    (foreach ([i : i64 0 67]) (set! (array-ref out i) (pick (& t) 4 i)))
+    (for [i (iterator.range 0 67)]
+      (when (!= (array-ref out i) (+ 4294967296 i)) (return 1)))
+    42))
+end-file
+
+# The issue's program printed `7 0`.
+file issue_11789.tl
+(import stdlib.io)
+(define (h [x : u32] [y : u32]) : u32 (if (< x 5) (+ y 7) y))
+(define (run [out : (&mut (__tl_dyn-array u32))]) (:cold) : unit
+  (foreach ([i : i64 0 4]) (set! (array-ref out i) (h 4294967295 0))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array u32) (__tl_make-array u32 4)]
+    (run (&mut out))
+    (io.print "{} {}\n" (array-ref out 1) (h 4294967295 0))
+    0))
+end-file
+
+case c329-issue-11789
+source {{work}}/issue_11789.tl
+do link-run
+exit 0
+in stdout
+contains 0 0
+
+case c329-literal-args
+source {{work}}/literal_args.tl
+do link-run
+exit 42
+
+case c329-literal-index
+source {{work}}/literal_index.tl
+mode scalar sse2
+do link-run
+exit 42
