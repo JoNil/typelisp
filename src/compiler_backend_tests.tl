@@ -10747,10 +10747,12 @@ entry:
       (string.eq unsafe-label-got unsafe-label-input))))
 
 ;; Across a call, a callee-saved register's mirror survives only when a load made
-;; it. The slot of a store may be an outgoing argument, which the callee owns and
-;; may overwrite, so the second identical argument store must stay.
+;; it and the frame shows that no callee can write the slot (see the next test).
+;; The slot of a store may be an outgoing argument, which the callee owns and may
+;; overwrite, so the second identical argument store must stay. Text without an
+;; audited frame, as --pic compiles it, could hold an address-taken slot.
 (test
-  backend-peephole-call-keeps-only-load-made-mirrors
+  backend-peephole-call-drops-store-made-and-unaudited-mirrors
   (test.assert-string-eq
     (compiler-backend-peephole-asm
       "    movq %r14, (%rsp)
@@ -10773,9 +10775,10 @@ entry:
 ")
     "    movq 8(%rsp), %r14
     call _tl_side
+    movq %r14, 8(%rsp)
     call _tl_side
 "
-    "a call keeps a load-made mirror"))
+    "a call drops a load-made mirror without an audited frame"))
 
 ;; The recorded two-word object covers 24(%rsp) and 32(%rsp), so a callee may
 ;; write both. 16(%rsp) is a private slot, and a slot above the local region

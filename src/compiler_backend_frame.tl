@@ -230,8 +230,7 @@
 ;; May a callee write the slot at `raw`, a displacement off %rsp or else %rbp?
 ;; Every local whose address a callee can receive has a recorded extent. A slot
 ;; above the locals may belong to a by-value parameter, whose address has none.
-;; Without an audited frame the answer is unknown, unless the stream holds no
-;; compiled function at all.
+;; Without an audited frame, as in --pic output, the answer is unknown.
 (define (callee-writes? [f : (& Facts)] [raw : i64] [rsp? : bool]) : bool
   (unsafe
     (let
@@ -240,7 +239,7 @@
           (be_state.CompilerBackendStreamState f.stream-address))]
       ;; Like a recorded offset, relative to the end of the locals.
       [c (- (- raw f.delta) (+ f.hi 8))]
-      (unless f.active (return (> (deref data).sweep-count 0)))
+      (unless f.active (return true))
       (when (or (not rsp?) (>= c 0)) (return true))
       (when (= (array-length (deref data).sweep-addr-len-arr) 0) (return false))
       (let
