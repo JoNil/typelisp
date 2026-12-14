@@ -22434,27 +22434,23 @@
     ctx
     (lower-top-level-value-handle-id ctx name-id)))
 
-(define (lower-extern-value-decl-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
+;; A C data symbol has its own width, so a read of it is a load of its type. Any
+;; other global, also one of a dependency, is a cell of whole words.
+(define (lower-c-extern-variable-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
   (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
     [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
-    (if (and
+    (and
       (csym.compiler-symbols-handle-found? handle)
       (=
         (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-extern)))
+        (csym.compiler-symbol-kind-extern))
       (match (csym.compiler-symbols-decl-at-index
-        symbols
+        (tc_core.tc-context-symbols ctx)
         (csym.compiler-symbol-handle-index handle))
-        [(Ok decl)
-          (match decl
-            [(Extern decl-meta _ extern-kind _ _)
-              (match extern-kind
-                [(Function) false]
-                [(Value) true])]
-            [_ false])]
-        [(Err _) false])
-      false)))
+        [(Ok (Extern _ _ (Value) metadata _))
+          (ast.ast-extern-abi-c?
+            (& (ast.ast-extern-metadata-abi (deref metadata))))]
+        [_ false]))))
 
 (define (lower-function-value-or-var-id
   [ctx : tc_core.TcContext]
@@ -22471,7 +22467,7 @@
     (cond
       [(csym.compiler-symbols-handle-found? local-id)
         (Ok (Expr state (Var local-id) ty))]
-      [(lower-extern-value-decl-id? ctx name-id)
+      [(lower-c-extern-variable-id? ctx name-id)
         (match (lower-state-alloc-var state)
           [(Alloc allocated var-id)
             (Ok
@@ -25187,16 +25183,22 @@
           (= kind (csym.compiler-symbol-kind-defdispatch))))
       false)))
 
-(define (lower-top-level-value-define-lookup-id?
+;; Whether LOOKUP-ID names a variable: a top-level value of this program, or a
+;; value another object defines (a dependency's global, a C data symbol). Its
+;; symbol is data holding the value, whatever the value's type.
+(define (lower-top-level-variable-id?
   [ctx : tc_core.TcContext]
   [lookup-id : i64]) : bool
   (let
     [handle : i64 (lower-top-level-value-handle-id ctx lookup-id)]
+    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
     (and
       (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-value-define)))))
+      (or
+        (= kind (csym.compiler-symbol-kind-value-define))
+        (and
+          (= kind (csym.compiler-symbol-kind-extern))
+          (not (tc_core.tc-global-function-symbol? ctx handle)))))))
 
 (define (lower-callable-lookup-id
   [ctx : tc_core.TcContext]
@@ -34493,16 +34495,6 @@
             [(Some abi) (ast.ast-extern-abi-c? (& abi))]
             [(No) false])))]))
 
-(define (lower-c-abi-extern-value-call?
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [name-id : i64]) : bool
-  (cond
-    [(not (lower-mode-c-abi? (lower-state-mode state))) false]
-    [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [else (lower-extern-value-decl-id? ctx name-id)]))
-
 (define (lower-c-abi-integer-field-type?
   [ctx : tc_core.TcContext]
   [ty : (& ast.AstType)]) : bool
@@ -37266,37 +37258,6 @@
                   (Sret size)
                   origin))])])]))
 
-(define (lower-extern-value-c-abi-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [name-id : i64]
-  [args : ast.AstExprList]
-  [param-types : ast.AstTypeList]
-  [fn-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (match (try (lower-var-id state scope.env name-id (& fn-ty)))
-    [(Expr func-state func-value _)
-      (match (lower-state-alloc-var func-state)
-        [(Alloc allocated func-var)
-          (let
-            [loaded-state : LowerState
-              (lower-state-emit-at-id
-                scope.ctx
-                allocated
-                (Mov func-var func-value fn-ty)
-                origin)]
-            (match (lower-c-abi-args-as scope loaded-state args param-types)
-              [(Ok args-state values)
-                (lower-c-abi-call-values
-                  scope.ctx
-                  args-state
-                  (Indirect (Var func-var) fn-ty)
-                  values
-                  result-ty
-                  origin)]
-              [(Err message) (Err message)]))])]))
-
 ;; A memory-class result, nominal or structural: reserve the result slot in
 ;; the caller's frame and pass its pointer as the leading hidden argument with
 ;; the call-scoped sret role. The callee returns that pointer as `u64`; the
@@ -37879,45 +37840,20 @@
                       call-param-types
                       call-result-ty
                       origin)
-                    (if (lower-c-abi-extern-value-call?
+                    (lower-direct-call-from-call-args
                       scope.ctx
-                      state
-                      scope.env
-                      (if (>= names.lookup-id 0)
-                        names.lookup-id
-                        names.source-id))
-                      (lower-extern-value-c-abi-call
+                      (lower-call-args-as-needed
                         scope
                         state
-                        (if (>= names.lookup-id 0)
-                          names.lookup-id
-                          names.source-id)
                         args
-                        call-param-types
-                        (match (lower-scope-lookup-type-id
-                          scope
-                          state
-                          names.lookup-id)
-                          [(Ok ext-fn-ty)
-                            (tc_core.tc-type-strip-region
-                              (tc_core.tc-resolve-type scope.ctx ext-fn-ty))]
-                          [(Err _) (ast.AstType.U64)])
-                        call-result-ty
-                        origin)
-                      (lower-direct-call-from-call-args
-                        scope.ctx
-                        (lower-call-args-as-needed
-                          scope
-                          state
-                          args
-                          (& call-param-types))
-                        scope.env
-                        names.source-id
-                        names.lookup-id
-                        name
-                        call-param-types
-                        call-result-ty
-                        origin)))]
+                        (& call-param-types))
+                      scope.env
+                      names.source-id
+                      names.lookup-id
+                      name
+                      call-param-types
+                      call-result-ty
+                      origin))]
                 [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
           [_
             (lower-direct-call-from-args
@@ -39033,7 +38969,7 @@
             fallback))]
       [else fallback])))
 
-(define (lower-value-define-or-direct-call-id
+(define (lower-variable-or-direct-call-id
   [scope : LowerExprScope]
   [state : LowerState]
   [name : String]
@@ -39041,7 +38977,7 @@
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (if (lower-top-level-value-define-lookup-id? scope.ctx names.lookup-id)
+  (if (lower-top-level-variable-id? scope.ctx names.lookup-id)
     ;; A top-level value cell remains mutable through `set!`. Even when its
     ;; declared type is callable, the symbol names DATA holding the current
     ;; callable value. Lower the variable read first so calls observe the latest
@@ -39164,7 +39100,7 @@
               struct-handle
               args
               result-ty)
-            (lower-value-define-or-direct-call-id
+            (lower-variable-or-direct-call-id
               scope
               state
               name
@@ -69853,7 +69789,6 @@
         (csym.compiler-symbol-handle-kind handle)
         (csym.compiler-symbol-kind-extern))
       (lower-symbol-function-value-id? ctx name-id)
-      (not (lower-extern-value-decl-id? ctx name-id))
       (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
         [(Some (ast.AstExternAbi.TypeLisp)) true]
         [_ false]))))
@@ -70410,8 +70345,7 @@
         (lower-symbol-function-define-id? scope.ctx name-id)
         (lower-symbol-typelisp-extern-function-id? scope.ctx name-id)))
     (lower-bytes-view-from-parts-name? (& name))
-    (lower-c-abi-extern-call? scope.ctx state scope.env name-id)
-    (lower-c-abi-extern-value-call? scope.ctx state scope.env name-id))
+    (lower-c-abi-extern-call? scope.ctx state scope.env name-id))
     (LowerSlotStore.No state)
     (match (lower-scope-lookup-type-id scope state name-id)
       [(tc_core.ResultTcType.Ok fn-ty)
