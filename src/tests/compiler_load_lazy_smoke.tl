@@ -680,9 +680,9 @@
     "src/structural_member_demand.tl"
     (& source)
     (cfg.compiler-cfg-empty))
-    [(ResultAstProgramDiagnostic.Ok (Program decls))
+    [(Ok (Program decls))
       (load_tests.compiler-load-structural-member-demand (deref decls) alias)]
-    [(ResultAstProgramDiagnostic.Err _) (CompilerLoadStructuralFullDemand)]))
+    [(Err _) (CompilerLoadStructuralFullDemand)]))
 
 (define (structural-member-demand-no-use-ok?) : bool
   (match (structural-member-demand-source
@@ -822,13 +822,13 @@
     "(module demand.unknown)
 (defmacro (one) : Expr (expr-int 1))"
     (cfg.compiler-cfg-empty))
-    [(ResultAstProgramDiagnostic.Ok (Program decls))
+    [(Ok (Program decls))
       (match (load_tests.compiler-load-structural-member-demand
         (deref decls)
         cbi.compiler-builtin-id-fix-subject)
         [(CompilerLoadStructuralFullDemand) true]
         [_ false])]
-    [(ResultAstProgramDiagnostic.Err _) false]))
+    [(Err _) false]))
 
 (define (lazy-preload-observer-state-isolation-ok?) : bool
   (match (load.compiler-load-parse-source-diagnostic-escaping
@@ -836,7 +836,7 @@
     "(module demand.isolation)
 (define (main) : i64 (subject.same))"
     (cfg.compiler-cfg-empty))
-    [(ResultAstProgramDiagnostic.Ok (Program decls))
+    [(Ok (Program decls))
       (let
         [previous-state : load.CompilerLoadSessionState
           (load.compiler-load-active-session-state-shared-view)]
@@ -891,7 +891,7 @@
                 member)))]
         (load.compiler-load-session-state-use! previous-state)
         ok)]
-    [(ResultAstProgramDiagnostic.Err _) false]))
+    [(Err _) false]))
 
 (define (lazy-semantic-origin-same-defstruct-ok?
   [decls : (& decls ast.AstDeclList)]) : bool

@@ -979,8 +979,8 @@
           ""
           cfgs
           (tltest-typecheck-cache-scope roots target))
-          [(ResultCompilerTypecheck.Ok _) true]
-          [(ResultCompilerTypecheck.Err diag)
+          [(Ok _) true]
+          [(Err diag)
             (io.print-error
               (driver.compiler-driver-render-source-diagnostic
                 (cdiag.compiler-diagnostic-list-first (deref diag))))

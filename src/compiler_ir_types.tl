@@ -1896,11 +1896,7 @@
   ;; A branch condition or switch index.
   (Condition))
 
-;; The macro templates below name roles through these functions. A
-;; module-qualified nullary variant written in a template,
-;; `(compiler_ir_types.CompilerIrOperandRole.Scalar)`, misresolves when this
-;; module is the compilation root: the checker takes the first enum of the
-;; module with a variant of that name (CompilerIrSpmdBackend.Scalar).
+;; The macro templates below name roles through these functions.
 (define (compiler-ir-role-scalar) : CompilerIrOperandRole
   (Scalar))
 
@@ -5911,7 +5907,60 @@
   ;;               a provably header-free element type.
   ;;   0/absent => no proof.
   (header-free-word-masks ir_i64_i64_map.Map)
-  (return-storage CompilerIrReturnStorageIndex))
+  (return-storage CompilerIrReturnStorageIndex)
+  ;; Declared types of the program being emitted. Empty until the backend builds
+  ;; its program index.
+  (global-types CompilerIrGlobalTypes))
+
+;; Symbol id -> declared type of every global cell, defined here or by another
+;; object.
+(defenum CompilerIrGlobalTypes
+  (Empty)
+  (Dense ir_i64_i64_map.Map (__tl_dyn-array ast.AstType)))
+
+(define (compiler-ir-global-types-build
+  [globals : (& CompilerIrGlobalSeq)]
+  [externs : (& CompilerIrExternSeq)]) : CompilerIrGlobalTypes
+  (let
+    [count : i64 (+ globals.len externs.len)]
+    (if (= count 0)
+      Empty
+      (let
+        [ids : ir_i64_i64_map.Map
+          (ir_i64_i64_map.with-capacity (+ (* count 2) 16))]
+        [types : (__tl_dyn-array ast.AstType)
+          (__tl_make-array ast.AstType count)]
+        (for [index (iterator.range 0 externs.len)]
+          (match (compiler-ir-extern-seq-ref externs index)
+            [(Extern name _ _ ty _ _ _ _ _ _ _ _)
+              (set! (array-ref types index) ty)
+              (ir_i64_i64_map.insert-ref!
+                (&mut ids)
+                (compiler-ir-symbol-id name)
+                index)]))
+        (for [index (iterator.range 0 globals.len)]
+          (match (compiler-ir-global-seq-ref globals index)
+            [(Global name ty _ _)
+              (let
+                [slot : i64 (+ externs.len index)]
+                (set! (array-ref types slot) ty)
+                (ir_i64_i64_map.insert-ref!
+                  (&mut ids)
+                  (compiler-ir-symbol-id name)
+                  slot))]))
+        (Dense ids types)))))
+
+;; The declared type of a global, or No for a name the program does not declare.
+(define (compiler-ir-representation-index-global-type
+  [index : (& CompilerIrRepresentationIndex)]
+  [name : i64]) : ast.AstMaybeType
+  (match (& index.global-types)
+    [(Empty) (No)]
+    [(Dense ids items)
+      (match (ir_i64_i64_map.get ids (compiler-ir-symbol-id name))
+        [(LookupFound index)
+          (Some (owned_view.compiler-owned-element-view items index))]
+        [(LookupMissing) (No)])]))
 
 (defenum CompilerIrRepresentationKind
   (KnownOneWord)
@@ -5925,7 +5974,8 @@
     (ir_i64_i64_map.with-capacity 1)
     (ir_i64_i64_map.with-capacity 1)
     (ir_i64_i64_map.with-capacity 1)
-    (compiler-ir-return-storage-index-empty)))
+    (compiler-ir-return-storage-index-empty)
+    (Empty)))
 
 (define (compiler-ir-clone-representation-index
   [pools : ast.AstNodePoolContext]
@@ -5936,7 +5986,8 @@
     (ir_i64_i64_map.clone-map (& index.stable-word-masks))
     (ir_i64_i64_map.clone-map (& index.header-word-masks))
     (ir_i64_i64_map.clone-map (& index.header-free-word-masks))
-    (compiler-ir-clone-return-storage-index pools (& index.return-storage))))
+    (compiler-ir-clone-return-storage-index pools (& index.return-storage))
+    (Empty)))
 
 (define (compiler-ir-representation-index-stable-mask-known?
   [index : (& index CompilerIrRepresentationIndex)]
@@ -12469,7 +12520,8 @@
             index.stable-word-masks
             index.header-word-masks
             index.header-free-word-masks
-            storage)))]))
+            storage
+            (Empty))))]))
 
 ;; `initial` carries the layout-derived group facts lowering preserved before
 ;; it retired the typecheck caches (#8532).
@@ -12505,7 +12557,8 @@
           base.stable-word-masks
           base.header-word-masks
           base.header-free-word-masks
-          storage))]))
+          storage
+          (Empty)))]))
 
 ;; Test support: a descriptor's rendering without its generated callee name,
 ;; the one part a test cannot spell: "<backend> lanes N [...] index ... result".
