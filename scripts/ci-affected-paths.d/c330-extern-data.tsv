@@ -1,2 +1,3 @@
 path	required	advisory	reason
 tests/integration/extern_data_narrow.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The width of each read of a narrow C symbol is pinned through asm-shape.d/c330-extern-data.cases.
+tests/integration/extern_data_structs.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Reads of a C struct at -Os and on avx2 run through asm-shape.d/c330-extern-data.cases.
