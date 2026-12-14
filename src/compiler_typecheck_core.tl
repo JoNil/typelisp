@@ -61675,7 +61675,10 @@
             keys)))
       current)))
 
-(define (tc-build-top-env
+(define (tc-build-top-env [ctx : TcContext] [program : (& ast.AstProgram)]) : ResultTcEnv
+  (tc-build-top-env-for-phase ctx program false))
+
+(define (tc-build-top-env-for-phase
   [ctx : TcContext]
   [program : (& ast.AstProgram)]
   [expanding : bool]) : ResultTcEnv
@@ -143889,7 +143892,10 @@
                             active-paths)]
                         (match (tc-stdlib-comptime-surface-ok-for-macro ctx)
                           [(Ok)
-                            (match (tc-build-top-env ctx active-program true)
+                            (match (tc-build-top-env-for-phase
+                              ctx
+                              active-program
+                              true)
                               [(Ok top-env)
                                 (begin
                                   (tc-hygiene-reset-active-top-env!
@@ -152828,7 +152834,7 @@
                   (& program)
                   (& paths))
                   [(Ok)
-                    (match (tc-build-top-env ctx (& program) false)
+                    (match (tc-build-top-env ctx (& program))
                       [(Ok top-env)
                         (match program
                           [(Program decls-box)
