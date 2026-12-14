@@ -1,0 +1,3 @@
+# A narrowed constant reaches its reader at the reader's width (#11729).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+narrowed_const_operand|all|0,1,2|tests/integration/narrowed_const_operand.tl|42|-|-|-|-
