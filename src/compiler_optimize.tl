@@ -1143,9 +1143,11 @@
 (import (vector.vector OptStampedSlot core) as opt_stamped_slot_vec)
 
 (defstruct OptStampedSlots
-  ;; Dense page-number -> `base + 1` table (0 = unmapped); stays empty while
-  ;; only `first-page` is populated.
+  ;; Dense page-number -> `base + 1` table (0 = unmapped) for non-negative
+  ;; pages; stays empty while only `first-page` is populated. Sparse negative
+  ;; keys (e.g. OptCopyEnv global-cell entries) fall back to `neg-pages`.
   (pages (__tl_dyn-array i32))
+  (neg-pages opt_i64_i64_map.Map)
   (slots opt_stamped_slot_vec.Vec)
   (generation i64)
   (first-page i64))
@@ -1164,14 +1166,20 @@
 (define (opt-stamped-page-base [slots : (& OptStampedSlots)] [page : i64]) : i64
   (if (< (cast page : u64) (cast (array-length slots.pages) : u64))
     (- (cast (array-ref slots.pages page) : i64) 1)
-    (if (and (> slots.slots.len 0) (= page slots.first-page))
-      0
-      -1)))
+    (cond
+      [(and (> slots.slots.len 0) (= page slots.first-page)) 0]
+      [(and (< page 0) (> slots.neg-pages.len 0))
+        (opt_i64_i64_map.get-value-or (& slots.neg-pages) page -1)]
+      [else -1])))
 
 (define (opt-stamped-pages-set!
   [slots : (&mut OptStampedSlots)]
   [page : i64]
   [base : i64]) : unit
+  (when
+    (< page 0)
+    (opt_i64_i64_map.insert-ref! (&mut slots.neg-pages) page base)
+    (return unit))
   (let
     [cap : i64 (array-length slots.pages)]
     [need : i64
@@ -1192,7 +1200,7 @@
           (for [i (iterator.range 0 cap)]
             (set! (array-ref next i) (array-ref slots.pages i)))
           (when
-            (= cap 0)
+            (and (= cap 0) (>= slots.first-page 0))
             (set! (array-ref next slots.first-page) (cast 1 : i32)))
           (set! slots.pages next))))
     (set! (array-ref slots.pages page) (cast (+ base 1) : i32))))
@@ -1211,7 +1219,6 @@
   [slots : (&mut OptStampedSlots)]
   [var : i64]
   [row : i64]) : unit
-  (when (< var 0) (return unit))
   (let
     [page : i64 (shr var 4)]
     [base : i64 (opt-stamped-page-base (& slots) page)]
