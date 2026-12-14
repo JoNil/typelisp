@@ -1509,6 +1509,42 @@ entry_fn:
         (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
         unit))))
 
+;; Two arms end alike. A jump into the first one's copy goes on as it does, so
+;; the second may take it only if both go on to one block.
+(test
+  mir-shrink-keeps-cold-tails-that-go-on-to-two-blocks
+  (for [mode (iterator.range 0 4)]
+    (let
+      [coff? : bool (= (% mode 2) 1)]
+      [one? : bool (< mode 2)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [callee (mir_obj.mir-fn-builder-intern-sym! (&mut b) "callee")]
+      (for [k (iterator.range 0 4)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 (+ 10 k))
+        (if (< k 2)
+          (begin
+            (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 77)
+            (tail-test-push! (&mut b) mir_obj.mir-op-call-sym 0 callee)
+            (tail-test-push!
+              (&mut b)
+              mir_obj.mir-op-jmp
+              0
+              (if (and (= k 1) one?)
+                3
+                (- 3 k))))
+          (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)))
+      (mir_obj.mir-fn-builder-commit! sink "fa" false true 1 (& b))
+      (mir_shrink.merge-tails! sink.address false)
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-true
+          (= (> ou.fn-tail.len 0) one?)
+          "arms share a tail only on the way to one block")
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+        unit))))
+
 ;; The line and call-frame rows of a debug build describe each function's own
 ;; code, on Linux as `.debug_frame` deltas from its start.
 (test
