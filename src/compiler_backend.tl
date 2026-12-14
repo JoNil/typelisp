@@ -29512,6 +29512,8 @@ tl_shared_object_init:
                     (if (> compiler-backend-cold-outline-count 0)
                       (be_peephole.compiler-backend-arg-entry-optimize-with-ranges
                         final
+                        (be_state.compiler-backend-state-mir-data-sink-address
+                          backend-state)
                         (unsafe
                           (ptr-read
                             (int->ptr
@@ -29525,6 +29527,8 @@ tl_shared_object_init:
                         (&mut compiler-backend-cold-outline-ends))
                       (be_peephole.compiler-backend-arg-entry-optimize
                         final
+                        (be_state.compiler-backend-state-mir-data-sink-address
+                          backend-state)
                         (unsafe
                           (ptr-read
                             (int->ptr
@@ -29544,8 +29548,7 @@ tl_shared_object_init:
                   backend-state)
                 (compiler-backend-fold-mir-functions!
                   backend-state
-                  (& export-hashes)
-                  (be_state.compiler-backend-target-elf? target))
+                  (& export-hashes))
                 (cond
                   [(be_state.compiler-backend-state-emission-target-policy
                     backend-state).shared-object
@@ -29730,8 +29733,7 @@ tl_shared_object_init:
 ;; every complete native link without debug info, -O1 included.
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
-  [export-hashes : (& (__tl_dyn-array i64))]
-  [elf? : bool]) : unit
+  [export-hashes : (& (__tl_dyn-array i64))]) : unit
   (when
     (be_state.compiler-backend-state-closed-link? backend-state)
     (let
@@ -29746,7 +29748,7 @@ tl_shared_object_init:
           (not
             (be_state.compiler-backend-state-optimize-for-size? backend-state)))
         (mir_shrink.outline-runs! sink)
-        (when elf? (mir_shrink.merge-tails! sink false))))))
+        (mir_shrink.merge-tails! sink false)))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
@@ -29824,15 +29826,6 @@ tl_shared_object_init:
     (cond
       [cold-outline?
         (let
-          [cold-hashes : backend_label_i64_map.Map
-            (if (and (not coff?) tail-merge?)
-              (runtime_prune.collect-cold-fn-hashes
-                (& kept)
-                compiler-backend-cold-outline-count
-                (& compiler-backend-cold-outline-starts)
-                (& compiler-backend-cold-outline-ends)
-                (& compiler-backend-cold-outline-modes))
-              (backend_label_i64_map.with-capacity 0))]
           [outlined : String
             (be_peephole.compiler-backend-machine-outline-ranges
               kept
@@ -29843,23 +29836,16 @@ tl_shared_object_init:
               (& compiler-backend-cold-outline-modes)
               (& (array-ref compiler-backend-cold-outline-labels 0)))]
           (compiler-backend-cold-outline-reset!)
-          (let
-            [merged : String
-              (if tail-merge?
-                (be_peephole.compiler-backend-machine-outline
-                  outlined
-                  coff?
-                  false)
-                outlined)]
-            [folded : String
-              (compiler-backend-fold-closed-image
-                backend-state
-                target
-                export-hashes
-                merged)]
-            (if (and (not coff?) tail-merge?)
-              (runtime_prune.intern-epilogues-cold folded (& cold-hashes))
-              folded)))]
+          (compiler-backend-fold-closed-image
+            backend-state
+            target
+            export-hashes
+            (if tail-merge?
+              (be_peephole.compiler-backend-machine-outline
+                outlined
+                coff?
+                false)
+              outlined)))]
       [(or (not opt-size?) debug-info?)
         (compiler-backend-cold-outline-reset!)
         (compiler-backend-fold-closed-image

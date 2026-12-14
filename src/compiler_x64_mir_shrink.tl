@@ -7,8 +7,11 @@
 ;;   alias of it (`fn-fold`), unless the image can observe its address;
 ;; - outlining (`-O2`): repeated straight-line runs of cold functions call
 ;;   one helper, selected by the legacy text outliner over MIR tokens.
-;; - cross-function identical tails (`fn-tail`, ELF): a block suffix ending in
-;;   `ret` or a tail `jmp` jumps into an earlier copy.
+;; - identical tails (`fn-tail`): a block suffix ending in `ret` or a tail `jmp`,
+;;   shared across ELF functions, or one of a cold function that goes on to the
+;;   same block, shared only inside it, jumps into an earlier copy.
+;; - argument entries (ELF): the calls of one function that all copy the same
+;;   preserved register to the same argument register take an entry that does;
 ;; compiler_x64_mir_object applies the fold and tail plans while encoding.
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_outline_miner as miner)
@@ -18,6 +21,7 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import (hashmap.hashmap i64 i64) as shrink_map)
+(import (hashmap.hashmap String i64) as symbol_map)
 (import (vector.vector i64 core) as mir_i64s)
 (import (vector.vector String core) as mir_strings)
 (import (vector.vector mir_obj.MirInstr core) as mir_instrs)
@@ -274,8 +278,11 @@
             [k : i64 (shrink_map.get-value-or (& first) h -1)]
             (if (< k 0)
               (shrink_map.insert-ref! (&mut first) h i)
+              ;; An entry runs on into its own body.
               (when
-                (same-unit? (& view) (& (array-ref units.slots k)) fu)
+                (and
+                  (= (string.string-length (& fu.entry)) 0)
+                  (same-unit? (& view) (& (array-ref units.slots k)) fu))
                 (set! into k)
                 (set! any? true)))))
         (mir_i64s.push-ref! (&mut fold) into)))
@@ -371,6 +378,35 @@
         found]
       [else -1])))
 
+;; Trie roots of suffixes only their own function may share, above every node.
+(define tail-local-root : i64
+  0x40000000)
+
+;; Block `b` of `fu`, or the first one after it that is not empty.
+(define (full-block
+  [blocks : (& mir_i64s.Vec)]
+  [fu : (& mir_obj.MirFunctionUnit)]
+  [b : i64]) : i64
+  (let
+    [at : i64 (+ fu.block-start b)]
+    (while (and
+      (< (+ at 1) (+ fu.block-start fu.block-count))
+      (= (array-ref blocks.slots at) (array-ref blocks.slots (+ at 1))))
+      (+= at 1))
+    (- at fu.block-start)))
+
+;; Win64 unwinds a return address or fault inside an epilogue by running the
+;; rest of it, so no jump may enter or leave one after its first instruction.
+(define (inside-epilogue? [instrs : (& mir_instrs.Vec)] [lo : i64] [k : i64]) : bool
+  (and
+    (> k lo)
+    (let
+      [ins : mir_obj.MirInstr (array-ref instrs.slots (- k 1))]
+      [op : i64 (cast ins.op : i64)]
+      (or
+        (= op mir_obj.mir-op-pop-r)
+        (and (= op mir_obj.mir-op-alu-ri) (= (cast ins.dst : i64) rsp))))))
+
 ;; Cross-function identical tails (the size-mode legacy text pass
 ;; compiler-backend-outline-tails!, ELF only): a block ending in `ret` or a
 ;; tail `jmp` jumps into the first earlier block with the same straight-line
@@ -381,6 +417,10 @@
 ;; (-2 - anchor instruction). At -O2 (not `size?`) a warm function shares only
 ;; long suffixes containing a call or tail call. Sharing a call-free return
 ;; adds a taken branch to every execution of a warm leaf.
+;;
+;; A cold function also shares, with itself alone, the suffixes of blocks that
+;; go on to one block of it. That is all a COFF function may share: %rsp stands at one
+;; depth throughout its body, so either copy unwinds by the same rows.
 (define (merge-tails! [sink-address : i64] [size? : bool]) : unit
   (when (= sink-address 0) (return unit))
   (let
@@ -397,6 +437,9 @@
     [tokens : shrink_map.Map (shrink_map.with-capacity 4096)]
     [reps : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [trie : shrink_map.Map (shrink_map.with-capacity 4096)]
+    [coff? : bool
+      (unsafe
+        (deref ptr).coff)]
     [node-instr : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [cuts : mir_i64s.Vec (mir_i64s.new)]
     [code : mir_obj.MirCode (mir_obj.mir-code-new)]
@@ -404,8 +447,10 @@
       (let
         [fu (& (array-ref units.slots f))]
         (when
+          ;; A debug function owns the line and call-frame rows of its code.
           (and
             (not fu.function-section)
+            (< fu.debug-fn 0)
             (or (= fold.len 0) (< (array-ref fold.slots f) 0)))
           (for [b (iterator.range 0 fu.block-count)]
             (let
@@ -414,9 +459,37 @@
                 (if (< (+ b 1) fu.block-count)
                   (array-ref view.blocks.slots (+ fu.block-start (+ b 1)))
                   (+ fu.instr-start fu.instr-len))]
-              [node : i64 0]
+              [k : i64 (- hi 1)]
+              [end : i64
+                (if (> hi lo)
+                  (cast (array-ref view.instrs.slots k).op : i64)
+                  -1)]
+              ;; The block of its function a cold block goes on to, past empty
+              ;; ones, or -1.
+              [next : i64
+                (cond
+                  [(or (not fu.cold?) (< end 0)) -1]
+                  [(= end mir_obj.mir-op-jmp)
+                    (full-block
+                      (& view.blocks)
+                      fu
+                      (array-ref view.instrs.slots k).imm)]
+                  [(or
+                      (tail-end? (array-ref view.instrs.slots k))
+                      (= (+ b 1) fu.block-count))
+                    -1]
+                  [else (full-block (& view.blocks) fu (+ b 1))])]
+              [node : i64
+                (cond
+                  [(>= next 0)
+                    (+ tail-local-root (* 2 (+ fu.block-start next)))]
+                  [coff? (+ tail-local-root (+ 1 (* 2 fu.block-start)))]
+                  [else 0])]
               [depth : i64 0]
-              [bytes : i64 0]
+              [bytes : i64
+                (if (= end mir_obj.mir-op-jmp)
+                  2
+                  0)]
               [share? : bool (or size? fu.cold?)]
               [minimum : i64
                 (if share?
@@ -424,9 +497,17 @@
                   19)]
               [best-at : i64 -1]
               [best-anchor : i64 -1]
-              [k : i64 (- hi 1)]
               (when
-                (and (> hi lo) (tail-end? (array-ref view.instrs.slots k)))
+                (and
+                  (> hi lo)
+                  (or
+                    (>= next 0)
+                    (and
+                      (tail-end? (array-ref view.instrs.slots k))
+                      ;; A COFF function keeps its own epilogue and its
+                      ;; prologue block; only a cold one shares inside.
+                      (or (not coff?) (and fu.cold? (> b 0))))))
+                (when (= end mir_obj.mir-op-jmp) (-= k 1))
                 (while (and (>= k lo) (< depth tail-max-depth))
                   (let
                     [ins (array-ref view.instrs.slots k)]
@@ -453,7 +534,18 @@
                         (begin
                           (set! node child)
                           (when
-                            (and share? (>= bytes minimum))
+                            (and
+                              share?
+                              (>= bytes minimum)
+                              (or
+                                (not coff?)
+                                (not
+                                  (or
+                                    (inside-epilogue? (& view.instrs) lo k)
+                                    (inside-epilogue?
+                                      (& view.instrs)
+                                      fu.instr-start
+                                      (array-ref node-instr.slots (- child 1)))))))
                             (set! best-at k)
                             (set!
                               best-anchor
@@ -707,7 +799,9 @@
                 0
                 0
                 0
-                -1))
+                -1
+                ""
+                0))
             (for [q (iterator.range from (+ from len))]
               (mir_instrs.push-ref! (&mut instrs) (array-ref bodies.slots q)))
             (+= from len)
@@ -758,3 +852,220 @@
           (array-ref units.slots f).instr-len
           (- wp (array-ref units.slots f).instr-start))))
     (set! instrs.len wp)))
+
+;; Argument entries. compiler-backend-arg-entry-optimize counts, per callee
+;; slot, the calls that copy a preserved register to an argument register, in
+;; 30 pairs: rows rbx, r12..r15, columns rcx, rdx, rsi, rdi, r8, r9. The most
+;; frequent pair of a callee, if two calls make it, moves before its body.
+(define (count-arg-entry!
+  [counts : (&mut counts (__tl_dyn-array u16))]
+  [best : (&mut best (__tl_dyn-array i64))]
+  [callee : i64]
+  [pair : i64]) : unit
+  (let
+    [row : i64 (* callee 30)]
+    [previous : u16 (array-ref counts (+ row pair))]
+    ;; Saturation keeps very large programs eligible.
+    [count : u16
+      (if (= previous 65535)
+        previous
+        (+ previous 1))]
+    [winner : i64 (array-ref best callee)]
+    [most : u16 (array-ref counts (+ row winner))]
+    (set! (array-ref counts (+ row pair)) count)
+    (when
+      (or (> count most) (and (= count most) (< pair winner)))
+      (set! (array-ref best callee) pair))))
+
+(define (arg-entry-source [pair : i64]) : i64
+  (if (< pair 6)
+    3
+    (+ 11 (/ pair 6))))
+
+(define (arg-entry-destination [pair : i64]) : i64
+  (+
+    (% pair 6)
+    (if (< (% pair 6) 2)
+      1
+      4)))
+
+;; A quoted ELF-local name contains ':' which cannot occur in the backend's
+;; assembler identifiers. Keep it in the symbol table with a three-byte range
+;; so the public entry's address and size still describe only the original body.
+(define (arg-entry-symbol [callee : i64]) : String
+  (string.concat3-borrowed
+    "\"__tl_arg_entry:"
+    (& (string.int->string callee))
+    "\""))
+
+;; The pair of a 64-bit register copy, or -1.
+(define (arg-entry-pair [ins : mir_obj.MirInstr]) : i64
+  (let
+    [src : i64 (cast ins.src1 : i64)]
+    [dst : i64 (cast ins.dst : i64)]
+    (if (and
+      (= (cast ins.op : i64) mir_obj.mir-op-mov-rr)
+      (= (cast ins.width : i64) 8)
+      (or (= src 3) (and (>= src 12) (< src 16)))
+      (or (= dst 1) (= dst 2) (and (>= dst 6) (<= dst 9))))
+      (+
+        (if (= src 3)
+          0
+          (* 6 (- src 11)))
+        (if (< dst 3)
+          (- dst 1)
+          (- dst 4)))
+      -1)))
+
+;; Walk back from the direct calls of each block over the instructions that
+;; only set registers. Count the copies that could as well run last; or, once
+;; `defined` tells which callees have an entry, drop the chosen ones and call
+;; the entry.
+(define (scan-arg-entries!
+  [view : (&mut MirShrinkView)]
+  [units : (& mir_fn_units.Vec)]
+  [symbols : (& symbol_map.Map)]
+  [counts : (&mut counts (__tl_dyn-array u16))]
+  [best : (&mut best (__tl_dyn-array i64))]
+  [defined : (& (__tl_dyn-array bool))]
+  [gone : (&mut (__tl_dyn-array bool))]
+  [take? : bool]) : unit
+  (for [f (iterator.range 0 units.len)]
+    (let
+      [fu (& (array-ref units.slots f))]
+      [b : i64 fu.block-start]
+      [start : i64 0]
+      (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+        (while (and
+          (< b (+ fu.block-start fu.block-count))
+          (<= (array-ref view.blocks.slots b) k))
+          (set! start k)
+          (+= b 1))
+        (when
+          (=
+            (cast (array-ref view.instrs.slots k).op : i64)
+            mir_obj.mir-op-call-sym)
+          (let
+            [callee : i64
+              (symbol_map.lookup-value-or
+                (symbol_map.get-borrowed
+                  symbols
+                  (&
+                    (array-ref
+                      view.syms.slots
+                      (array-ref view.instrs.slots k).imm)))
+                -1)]
+            [j : i64 (- k 1)]
+            [used : i64 0]
+            [written : i64 0]
+            (while (and (>= callee 0) (>= j start))
+              (let
+                [ins : mir_obj.MirInstr (array-ref view.instrs.slots j)]
+                [op : i64 (cast ins.op : i64)]
+                ;; A store names no register, 255.
+                [dst : i64 (shl 1 (bit-and (cast ins.dst : i64) 63))]
+                [pair : i64 (arg-entry-pair ins)]
+                (unless
+                  (or
+                    (= op mir_obj.mir-op-mov-rr)
+                    (= op mir_obj.mir-op-mov-ri)
+                    (= op mir_obj.mir-op-mov-zx)
+                    (= op mir_obj.mir-op-mov-sx)
+                    (= op mir_obj.mir-op-load)
+                    (= op mir_obj.mir-op-lea-sym)
+                    (= op mir_obj.mir-op-lea-idx)
+                    (= op mir_obj.mir-op-load-sym))
+                  (break))
+                (when
+                  (and
+                    (>= pair 0)
+                    (= (bit-and used dst) 0)
+                    (= (bit-and written (shl 1 (cast ins.src1 : i64))) 0))
+                  (cond
+                    [(not take?) (count-arg-entry! counts best callee pair)]
+                    [(and
+                      (array-ref defined callee)
+                      (= (array-ref best callee) pair)
+                      (>= (array-ref counts (+ (* callee 30) pair)) 2))
+                      (set! (array-ref gone j) true)
+                      (set! (array-ref view.instrs.slots k).imm view.syms.len)
+                      (mir_strings.push-ref!
+                        (&mut view.syms)
+                        (arg-entry-symbol callee))
+                      (break)]
+                    [else unit]))
+                (set! written (bit-or written dst))
+                (set! used (bit-or used dst))
+                (for [r (array ins.src1 ins.src2)]
+                  (when
+                    (< r 16)
+                    (set! used (bit-or used (shl 1 (cast r : i64))))))
+                (-= j 1)))
+            (set! start (+ k 1))))))))
+
+;; Join the MIR calls to the text calls counted in `counts`, give each cold
+;; MIR callee its entry and tell the text through `defined`.
+(define (take-arg-entries!
+  [sink-address : i64]
+  [symbols : (& symbol_map.Map)]
+  [counts : (&mut counts (__tl_dyn-array u16))]
+  [best : (&mut best (__tl_dyn-array i64))]
+  [defined : (&mut (__tl_dyn-array bool))]) : unit
+  (when (= sink-address 0) (return unit))
+  (let
+    [ptr
+      (mir_obj.mir-data-sink-ptr
+        (mir_obj.mir-data-sink-from-address sink-address))]
+    [units : mir_fn_units.Vec
+      (unsafe
+        (deref ptr).fn-units)]
+    [view : MirShrinkView (shrink-view ptr)]
+    [gone : (__tl_dyn-array bool) (__tl_make-array bool view.instrs.len)]
+    (scan-arg-entries!
+      (&mut view)
+      (& units)
+      symbols
+      counts
+      best
+      (& (deref defined))
+      (&mut gone)
+      false)
+    (in-arena
+      (mir_obj.mir-data-sink-home-arena ptr)
+      (for [f (iterator.range 0 units.len)]
+        (let
+          [callee : i64
+            (symbol_map.lookup-value-or
+              (symbol_map.get-borrowed
+                symbols
+                (& (array-ref units.slots f).symbol))
+              -1)]
+          (when
+            (and
+              (>= callee 0)
+              (array-ref units.slots f).cold?
+              (>=
+                (array-ref counts (+ (* callee 30) (array-ref best callee)))
+                2))
+            (set! (array-ref defined callee) true)
+            (set! (array-ref units.slots f).entry (arg-entry-symbol callee))
+            (set!
+              (array-ref units.slots f).entry-move
+              (+
+                (* 16 (arg-entry-source (array-ref best callee)))
+                (arg-entry-destination (array-ref best callee)))))))
+      (scan-arg-entries!
+        (&mut view)
+        (& units)
+        symbols
+        counts
+        best
+        (& (deref defined))
+        (&mut gone)
+        true))
+    (drop-instrs! (&mut view.instrs) (&mut view.blocks) (&mut units) (& gone))
+    (unsafe
+      (set! (deref ptr).fn-instrs view.instrs)
+      (set! (deref ptr).fn-block-starts view.blocks)
+      (set! (deref ptr).fn-syms view.syms)
+      (set! (deref ptr).fn-units units))))
