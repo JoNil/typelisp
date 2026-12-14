@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/c_abi_string.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c332-c-abi-string assembly-shape case runs this fixture at -Os.
+benchmarks/c_abi_string/baseline.c	stage2-regalloc-backend-asm-shape-gates	@corpus	The c332-c-abi-string assembly-shape case links this C side.

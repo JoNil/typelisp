@@ -5154,14 +5154,18 @@
             extra))
         (let
           [narrow-mask : i64
-            (if (and
-              (not empty-plan?)
-              (compiler-backend-scavenge-narrow-window? function-state))
+            (if empty-plan?
+              occupied
               (compiler-backend-scavenge-occupied-mask-over-range
                 function-state
                 point
-                (+ point 2))
-              occupied)]
+                (+
+                  point
+                  ;; A fused pair is at most gep, load, gep, load. Its scratch is
+                  ;; dead after them, and both words are defined inside them.
+                  (if (compiler-backend-scavenge-narrow-window? function-state)
+                    2
+                    8))))]
           (compiler-backend-scavenge-pick-with-mask
             function-state
             commit

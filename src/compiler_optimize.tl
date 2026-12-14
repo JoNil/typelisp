@@ -49000,12 +49000,13 @@
                     kept-rhs
                     kept-lhs
                     ty)
-                  (BinOp
-                    dst
-                    (ir.clone-compiler-ir-bin-op op)
-                    (opt-global-copy-keep-wide-left lhs kept-lhs (& kept-rhs))
-                    kept-rhs
-                    ty)))])))]
+                  (opt-normalize-narrow-instr-literal
+                    (BinOp
+                      dst
+                      (ir.clone-compiler-ir-bin-op op)
+                      (opt-global-copy-keep-wide-left lhs kept-lhs (& kept-rhs))
+                      kept-rhs
+                      ty))))])))]
     [(Branch cond true-label false-label)
       (let
         [rewritten-cond : ir.CompilerIrValue (opt-sccp-rewrite-value env cond)]
@@ -133173,7 +133174,9 @@
 
 ;; A snapshot can rematerialize only while the cell retains its captured value.
 ;; Address projections may share one snapshot; a write ends substitution while
-;; later uses retain the original saved value.
+;; later uses retain the original saved value. An operand names a whole word, so
+;; a narrow integer keeps its typed read unless this program defines the cell: a
+;; C data symbol has only the bytes of its type.
 (define (opt-global-snapshot-candidate?
   [cell : (& cell OptGlobalCellSummary)]
   [instr : (& instr ir.CompilerIrInstr)]) : bool
@@ -133181,6 +133184,11 @@
     [(Mov _ (Global name) ty)
       (and
         (opt-global-cell-word-type? ty)
+        (or
+          (not (or (opt-bool-type? ty) (opt-narrow-int-or-char-type? ty)))
+          (opt_i64_i64_map.contains?
+            (& cell.type-index)
+            (ir.compiler-ir-symbol-id name)))
         (not
           (opt_i64_i64_map.contains?
             (& cell.addr-taken)

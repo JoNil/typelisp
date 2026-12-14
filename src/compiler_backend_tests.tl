@@ -27881,6 +27881,64 @@ entry:
       "    addq (%r9,%rax,8), %r12\n"
       "    addq 24(%r9), %r12\n")))
 
+;; #11785: a fused pair of float loads with every pool register occupied borrows
+;; one for the spilled word. The bracket spans both loads, so the borrowed
+;; register must not be the home of the other word, in either order.
+(define (compiler-backend-float-pair-emergency-asm
+  [first-offset : i64]
+  [second-offset : i64]
+  [homes : String]) : be_state.ResultCompilerBackend
+  (compiler-backend-emergency-ctx-asm
+    "float_pair_emergency"
+    (irt.instrs
+      (str_cat.str-cat
+        "%1 = mov float-bits:4607182418800017408 : f64
+         %2 = mov float-bits:4611686018427387904 : f64
+         %3 = mov float-bits:4613937818241073152 : f64
+         %20 = gep %0, "
+        (string.int->string first-offset)
+        " : u8
+         %21 = load %20 : f64
+         %22 = gep %0, "
+        (string.int->string second-offset)
+        " : u8
+         %23 = load %22 : f64
+         %30 = mov %1 : f64
+         %31 = mov %2 : f64
+         %32 = mov %3 : f64
+         %33 = mov %21 : f64
+         %34 = mov %23 : f64"))
+    (ir.compiler-ir-blocks)
+    (reg-homes (str_cat.str-cat "%0=%rbx %1=%xmm3 %2=%xmm4 %3=%xmm5 " homes))
+    40
+    12))
+
+(test
+  backend-float-load-pair-emergency-scratch-keeps-sibling
+  (test.assert-true
+    (and
+      (asm-ok?
+        (compiler-backend-float-pair-emergency-asm
+          0
+          8
+          "%21=%xmm2 %23=spill:-64")
+        (has
+          "    movsd (%rbx), %xmm2\n"
+          "    movsd 8(%rbx), %xmm3\n"
+          "    movsd %xmm3, -64(%rbp)\n")
+        (lacks "    movsd 8(%rbx), %xmm2\n"))
+      (asm-ok?
+        (compiler-backend-float-pair-emergency-asm
+          8
+          0
+          "%21=spill:-64 %23=%xmm2")
+        (has
+          "    movsd 8(%rbx), %xmm3\n"
+          "    movsd %xmm3, -64(%rbp)\n"
+          "    movsd (%rbx), %xmm2\n")
+        (lacks "    movsd 8(%rbx), %xmm2\n")))
+    "the borrowed register is not the sibling's home"))
+
 (test
   backend-gep-load-alu-emergency-scratch-preserves-operand
   (test.assert-true
@@ -34052,9 +34110,10 @@ entry:
 
 ;; C22 regression: Gep/Load pairs feed an ALU, then constant modulo, then a
 ;; same-array store.  The explicit homes reproduce the saturated Win64 choice:
-;; %r9 carries the magic and divmod SRC must emergency-borrow the live array base
-;; in %rcx.  The direct store must reject that address/clobber intersection so
-;; %rcx is restored before the ordinary Gep+StorePtr reads it.
+;; %r9 carries the magic and divmod SRC must emergency-borrow.  The store's base
+;; %rcx and index %r12 are read after SRC is written, so neither may be SRC when
+;; the store is fused.  The bundle reserves its base, so the borrow lands on %r11;
+;; the guard rejects an SRC or magic register that homes either address input.
 (define (compiler-backend-c22-divmod-store-collision-assignments) : regalloc.CompilerRegAssignmentTable
   (reg-homes
     "%0=%rcx %1=%r8 %4=%r12 %7=%rdx %8=%rax %10=%r10 %11=%r11 %15=%rsi %16=%rdi"))
@@ -34153,15 +34212,31 @@ entry:
           prev-emergency-slot-offset))]
     result))
 
-(define (compiler-backend-c22-divmod-store-clobber-rejected-ok?) : bool
-  (asm-ok?
-    (compiler-backend-c22-divmod-store-collision-asm)
-    (has
-      "    movq (%rcx,%r8,8), %rdx\n    addq (%rcx,%r12,8), %rdx\n"
-      "    movabsq $-8543223828751151131, %r9\n"
-      "    movq -512(%rbp), %rcx\n    movq %rax, (%rcx,%r12,8)\n")
-    (lacks
-      "    subq %rax, %rcx\n    movq %rcx, %r9\n    movq %r9, (%rcx,%r12,8)\n")))
+(define (compiler-backend-c22-divmod-store-guard-safe?
+  [src : String]
+  [magic : String]) : bool
+  (backend.compiler-backend-divmod-direct-gep-store-clobber-safe?
+    (be_state.compiler-backend-state-new
+      (ci.intern-compat-state-capture-active))
+    (compiler-backend-c22-divmod-store-collision-assignments)
+    (& src)
+    magic
+    (& (Var 0))
+    (& (Var 4))))
+
+(define (compiler-backend-c22-divmod-store-address-kept-ok?) : bool
+  (and
+    (asm-ok?
+      (compiler-backend-c22-divmod-store-collision-asm)
+      (has
+        "    movq %r11, -512(%rbp)\n    movq (%rcx,%r8,8), %r11\n    addq (%rcx,%r12,8), %r11\n"
+        "    movabsq $-8543223828751151131, %r9\n"
+        "    subq %rax, %r11\n    movq %r11, (%rcx,%r12,8)\n    movq -512(%rbp), %r11\n")
+      (lacks ", %rcx\n" ", %r12\n"))
+    (compiler-backend-c22-divmod-store-guard-safe? "%r11" "%r9")
+    (not (compiler-backend-c22-divmod-store-guard-safe? "%rcx" "%r9"))
+    (not (compiler-backend-c22-divmod-store-guard-safe? "%r12" "%r9"))
+    (not (compiler-backend-c22-divmod-store-guard-safe? "%r11" "%rcx"))))
 
 (define (compiler-backend-divrem-binop-types [ty : ast.AstType]) : regalloc.CompilerRegVarTypes
   (regalloc.compiler-reg-var-types-insert
@@ -45425,7 +45500,7 @@ entry:
         (compiler-backend-signed-constant-divisor-clang-shape-ok?)
         (compiler-backend-divmod-producer-result-forwarding-ok?)
         (compiler-backend-divmod-producer-rbp-immediate-ok?)
-        (compiler-backend-c22-divmod-store-clobber-rejected-ok?)
+        (compiler-backend-c22-divmod-store-address-kept-ok?)
         (compiler-backend-literal-div-compactions-ok?)
         (compiler-backend-divrem-rax-rhs-preserved-ok?)
         (compiler-backend-safe-divrem-guard-elision-ok?))

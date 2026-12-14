@@ -1,0 +1,93 @@
+# A fused pair of float loads keeps both words when the second passes through a
+# scratch register (#11785). The integration row runs the fixture in scalar mode
+# at -O0, -O1 and -O2; these cases add -Os and the AVX2 register plan.
+
+args --stdlib-root {{root}}/stdlib
+
+# A C function returns {f64, f64} after a 12-argument call. Only its result
+# matters, so it ignores its arguments.
+file c_result_pair.tl
+(defstruct IntPair
+  (:repr c)
+  (a i32)
+  (b i32))
+(defstruct FloatInt
+  (:repr c)
+  (a f64)
+  (b i64))
+(defstruct FloatPair
+  (:repr c)
+  (a f64)
+  (b f64))
+(extern (pair [a : f64] [b : f32] [c : IntPair] [d : f32] ...) : FloatPair
+  (:symbol "c330_float_pair"))
+(define failures : i64 0)
+(define (check [ok : bool]) (:cold) : unit
+  (unless ok (set! failures (+ failures 1))))
+(define (ints [a : i32]) (:cold) : IntPair (IntPair a (cast 32 : i32)))
+(define (calls [i5 : i64] [i10 : i64] [f0 : f64] [f7 : f64] [f3 : f32] [f1 : f32] [f8 : f64] [i9 : i64] [f4 : f64]) (:cold) : unit
+  (let
+    [mixed : FloatInt (FloatInt 15.0 16)]
+    [i : i64 0]
+    (while (< i 3)
+      (let
+        [r : FloatPair
+          (pair f0 f1 (ints (cast 98 : i32)) f3 (+ f4 1.0) (+ i5 1) mixed (FloatPair 37.0 f7) f8 i9 i10)]
+        (check (= r.a 15.0))
+        (check (= r.b 95.0)))
+      (set! i (+ i 1)))
+    (check (= f1 (cast 8.0 : f32)))
+    (check (= mixed.a 15.0))
+    (check (= mixed.b 16))
+    (check (= f8 7.0))
+    (check (= i9 22))))
+(define (main) : i64
+  (begin
+    (calls 90 32 93.0 46.0 (cast 86.0 : f32) (cast 8.0 : f32) 7.0 22 34.0)
+    (if (= failures 0) 42 1)))
+end-file
+
+file c_result_pair_data.s
+.text
+.globl c330_float_pair
+c330_float_pair:
+    movsd .Lfirst(%rip), %xmm0
+    movsd .Lsecond(%rip), %xmm1
+    ret
+.data
+.Lfirst:
+    .quad 0x402e000000000000
+.Lsecond:
+    .quad 0x4057c00000000000
+.section .note.GNU-stack,"",@progbits
+end-file
+
+case c-result-pair-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+run assemble "{{work}}/c_result_pair_data.s" -o "{{dir}}/data.o"
+exec "{{compiler}}" build "{{work}}/c_result_pair.tl" --target linux-x86_64 --opt-level {{opt}} --backend-mode {{mode}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/data.o" -o "{{dir}}/main"
+stderr empty
+sh simd_execute {{mode}} "{{dir}}/main"; test "$?" = 42
+
+case fused-load-scratch-run
+source tests/integration/fused_load_scratch.tl
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+exec "{{compiler}}" build "{{root}}/tests/integration/fused_load_scratch.tl" --opt-level {{opt}} --backend-mode {{mode}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/main{{exe}}"
+sh simd_execute {{mode}} "{{dir}}/main{{exe}}"; test "$?" = 42
+
+# The scratch is free, so the function saves and restores no register.
+case fused-load-scratch-win64
+source tests/integration/fused_load_scratch.tl
+target windows-x86_64
+opt 1
+mode avx2
+in fn _tl_fused_load_scratch_many_forward
+match ^[[:space:]]+movsd \(%rax\), %xmm2$
+not-match ^[[:space:]]+movsd 8\(%rax\), %xmm2$
