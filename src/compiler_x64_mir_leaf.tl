@@ -604,6 +604,20 @@
       fast-sz
       0)))
 
+;; A global's own type says so for a variadic argument, which no parameter type
+;; describes.
+(define (global-float?
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]) : bool
+  (match v
+    [(Global g)
+      (match (ir.compiler-ir-representation-index-global-type
+        (& (bs.compiler-backend-program-index-representations pi))
+        g)
+        [(Some ty) (bo.compiler-backend-float-type? (& ty))]
+        [(No) false])]
+    [_ false]))
+
 (define (call-ok?
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -631,7 +645,9 @@
     (for [i (it.range 0 ac)]
       (let
         [av : ir.CompilerIrValue (call-arg-at args i)]
-        (unless (sval-ok? (& av) vars) (return false))))
+        (unless
+          (and (sval-ok? (& av) vars) (not (global-float? pi (& av))))
+          (return false))))
     (when
       (or
         (bsc.compiler-backend-spmd-varying-return-function? st name)

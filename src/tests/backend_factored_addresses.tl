@@ -160,7 +160,6 @@
           assignments
           6
           (reg.compiler-reg-var-types-empty)
-          (Empty)
           (I64)
           (fixtures.compiler-backend-runtime-helper-full-plan)
           (ir.compiler-ir-function-seq-empty)
