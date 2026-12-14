@@ -1,0 +1,4 @@
+# A fused pair of float loads keeps both words when the second passes through a
+# scratch register (#11785).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+fused_load_scratch|all|0,1,2|tests/integration/fused_load_scratch.tl|42|-|-|-|-
