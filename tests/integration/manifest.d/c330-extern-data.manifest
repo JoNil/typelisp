@@ -1,0 +1,4 @@
+# C data symbols are read with the width of their types (#11792).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+extern_data_narrow|all|0,1,2|tests/integration/extern_data_narrow.tl|42|-|-|benchmarks/extern_data_narrow/baseline.c|-

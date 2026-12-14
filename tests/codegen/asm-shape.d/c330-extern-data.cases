@@ -1,0 +1,27 @@
+# A C data symbol is read with the width of its type (#11792). The integration
+# row of the fixture runs it at -O0, -O1 and -O2 on both hosts; these cases add
+# -Os and avx2.
+
+args --stdlib-root {{root}}/stdlib
+
+# A full-word read of a narrow symbol also takes the bytes after it. A
+# sign-extending `movsbq`, `movswq` or `movslq` does not.
+case extern-data-narrow-width
+source tests/integration/extern_data_narrow.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+match ^[[:space:]]+movzbl tl_narrow_false\(%rip\), %e?[a-z0-9]+$
+match ^[[:space:]]+movsbq tl_narrow_i8\(%rip\), %r[a-z0-9]+$
+match ^[[:space:]]+movslq tl_narrow_i32\(%rip\), %r[a-z0-9]+$
+not-match ^[[:space:]]+(mov|cmp|test|add|sub|and|or|xor|imul)q [^#]*tl_narrow_[a-z0-9]+\(%rip\)
+
+case extern-data-narrow-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+sh cc -O1 -ffreestanding -fno-pie -c "{{root}}/benchmarks/extern_data_narrow/baseline.c" -o "{{dir}}/data.o"
+exec "{{compiler}}" build "{{root}}/tests/integration/extern_data_narrow.tl" --target linux-x86_64 --backend-mode {{mode}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/data.o" -o "{{dir}}/main"
+stderr empty
+sh simd_execute {{mode}} "{{dir}}/main"; test "$?" = 42

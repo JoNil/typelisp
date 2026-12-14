@@ -74382,6 +74382,39 @@ done:
           (opt-snapshot-test-ok? (string.copy text) text true)
           "an address-taken global preserves its snapshot")))))
 
+;; An operand reads a whole word, which a narrow C data symbol does not have.
+(test
+  global-snapshot-narrow-foreign-symbol
+  (let
+    [types (array "bool" "i8" "u8" "i16" "u16" "i32" "u32" "char")]
+    (for [ty types]
+      (let
+        [foreign
+          (str_cat.str-cat
+            "entry:\n  %0 = mov @foreign : "
+            (string.copy (& ty))
+            "\n  return %0")]
+        [own
+          (str_cat.str-cat
+            "entry:\n  %0 = mov @mr_a : "
+            (string.copy (& ty))
+            "\n  return %0")]
+        (test.assert-true
+          (opt-snapshot-test-ok? (string.copy foreign) foreign false)
+          "a narrow foreign read keeps its type")
+        (test.assert-true
+          (opt-snapshot-test-ok? own "entry:\n  return @mr_a" false)
+          "a word cell of this program forwards at any type"))))
+  (test.assert-true
+    (opt-snapshot-test-ok?
+      "entry:
+         %0 = mov @foreign : i64
+         return %0"
+      "entry:
+         return @foreign"
+      false)
+    "a foreign word forwards"))
+
 (define (opt-snapshot-early-test-ok? [before : String] [after : String]) : bool
   (let
     [bases (ast.ast-node-pool-reader-type-segment-bases)]
