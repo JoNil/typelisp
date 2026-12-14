@@ -113,7 +113,7 @@
     (mix
       (mix (mix (mix fu.align fu.instr-len) fu.block-count) fu.seh-push-count)
       fu.seh-stack-alloc)
-    (mix fu.seh-prolog-end fu.row-count)))
+    (mix (mix fu.seh-prolog-end fu.seh-at) fu.row-count)))
 
 (define (unit-hash
   [view : (& MirShrinkView)]
@@ -484,7 +484,14 @@
                 (cond
                   [(>= next 0)
                     (+ tail-local-root (* 2 (+ fu.block-start next)))]
-                  [coff? (+ tail-local-root (+ 1 (* 2 fu.block-start)))]
+                  [coff?
+                    (+
+                      tail-local-root
+                      (+
+                        1
+                        (*
+                          2
+                          (+ fu.block-start (+ 1 (mir_obj.mir-seh-range fu b))))))]
                   [else 0])]
               [depth : i64 0]
               [bytes : i64
@@ -506,8 +513,14 @@
                     (and
                       (tail-end? (array-ref view.instrs.slots k))
                       ;; A COFF function keeps its own epilogue and its
-                      ;; prologue block; only a cold one shares inside.
-                      (or (not coff?) (and fu.cold? (> b 0))))))
+                      ;; prologue blocks; only a cold one shares inside, in
+                      ;; one unwind range.
+                      (or
+                        (not coff?)
+                        (and
+                          fu.cold?
+                          (> b 0)
+                          (!= (mir_obj.mir-seh-range fu b) b))))))
                 (when (= end mir_obj.mir-op-jmp) (-= k 1))
                 (while (and (>= k lo) (< depth tail-max-depth))
                   (let
@@ -676,7 +689,13 @@
             (outline-unit? (& view.instrs) fu))
           (let
             [b : i64 0]
-            [lo : i64 fu.instr-start]
+            ;; COFF code ahead of the prologue is a leaf: it must not call.
+            [lo : i64
+              (if coff?
+                (array-ref
+                  view.blocks.slots
+                  (+ fu.block-start (bit-and fu.seh-at 0xffffffff)))
+                fu.instr-start)]
             [hi : i64 (+ fu.instr-start fu.instr-len)]
             ;; Leave the final straight-line return sequence to ELF tail
             ;; sharing. Otherwise its one surviving copy calls a helper.
@@ -796,6 +815,7 @@
                 (- blocks.len 1)
                 1
                 -1
+                0
                 0
                 0
                 0

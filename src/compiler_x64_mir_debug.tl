@@ -489,7 +489,7 @@
   (cond
     ;; Another prologue, as nothing else pushes %rbp: the frame is again that of
     ;; the function's entry, callee-saved registers included.
-    [(and (> st.pushes 0) (and (= kind mir-debug-kind-push) (= reg 5)))
+    [(and (> st.pushes 0) (= kind mir-debug-kind-push) (= reg 5))
       (dbg.record-action! debug image (dbg.Action.Leave))
       (for [r (& callee-saved)]
         (dbg.record-action! debug image (dbg.Action.Restore (deref r))))
