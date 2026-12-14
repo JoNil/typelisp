@@ -1,0 +1,11 @@
+# A String reaches C as a struct by value. The integration row of the same
+# fixture runs it at -O0, -O1 and -O2; this case runs -Os, which that manifest
+# cannot select.
+
+case c332-c-abi-string-size
+hosts linux
+do none
+sh cc -O2 -c "{{root}}/benchmarks/c_abi_string/baseline.c" -o "{{dir}}/baseline.o"
+run build "{{root}}/tests/integration/c_abi_string.tl" -Os --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/baseline.o" -o "{{dir}}/c_abi_string"
+exec "{{dir}}/c_abi_string"
+exit 42
