@@ -8643,7 +8643,12 @@
     [target-symbol : String
       (be_operand.compiler-backend-call-symbol-index name plan program-index)]
     [return-normalize : String
-      (compiler-backend-tail-call-return-normalize type-segment-bases ty)]
+      (str_cat.str-cat
+        (compiler-backend-call-result-normalize
+          (be_operand.compiler-backend-extern-call-info-c-abi? extern-call-info)
+          "%rax"
+          (& ty))
+        (compiler-backend-tail-call-return-normalize type-segment-bases ty))]
     [varargs-pre-call : String
       (compiler-backend-varargs-pre-call
         type-segment-bases
@@ -9401,6 +9406,8 @@
     true
     backend-state))
 
+;; C leaves the bits above a bool result undefined, and a bool is read from its
+;; whole register. A narrow integer is not: its readers use the type's width.
 (define (compiler-backend-call-result-normalize
   [normalize? : bool]
   [reg : (& reg str)]
