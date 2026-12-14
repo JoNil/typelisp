@@ -111,9 +111,10 @@
         (symbols.compiler-resolution-lease-current? lease))]))
 
 ;; A serial is never rewound. Distinct typed wrappers prevent accidentally
-;; passing a binder as a child, while serial checks reject cross-table forgery.
+;; passing a binder as a child, while serial and store-stamp checks reject
+;; cross-table and cross-store forgery.
 (defstruct TypedHandle
-  (body own.OwnershipBodyId)
+  (store-stamp u64)
   (index i64)
   (serial u64))
 
@@ -555,17 +556,19 @@
   (serial u64)
   (value ast.AstType))
 
+;; Table capacities are bounded (records <= 65536, children <= 1048576), so the
+;; eight counters fit in u32. Bit 31 of `occurrences-and-mode` records whether
+;; `previous-mode` was `TypedMode.Query` (0 = Executable, 1 = Query).
 (defstruct TypedCheckpoint
   (serial u64)
-  (occurrences i64)
-  (binders i64)
-  (projections i64)
-  (places i64)
-  (calls i64)
-  (origins i64)
-  (types i64)
-  (children i64)
-  (previous-mode TypedMode))
+  (occurrences-and-mode u32)
+  (binders u32)
+  (projections u32)
+  (places u32)
+  (calls u32)
+  (origins u32)
+  (types u32)
+  (children u32))
 
 (defstruct TypedLimits
   (records i64)
@@ -574,6 +577,52 @@
   (work i64))
 
 (defstruct TypedStore
+  ;; Hot charge / handle-check fields packed in the first cache line.
+  (lease-serial u64)
+  (body-stamp u64)
+  (work i64)
+  (limits TypedLimits)
+  (live? bool)
+  (failed? bool)
+  ;; Hot transaction counters and mode.
+  (next-serial u64)
+  (mode TypedMode)
+  (attempt-count i64)
+  (occurrence-count i64)
+  (child-count i64)
+  (type-count i64)
+  (origin-count i64)
+  (binder-count i64)
+  (projection-count i64)
+  (place-count i64)
+  (call-count i64)
+  ;; The record capacity charged so far, shared by the seven record tables
+  ;; (`typed-reserve-records!`), and the opening capacity each table starts at.
+  (record-capacity i64)
+  (initial-record-capacity i64)
+  ;; Committed arena lender publications (ArenaOwner calls, ArenaScope
+  ;; occurrences, InvalidateParameter binders). Sticky: a rollback never
+  ;; decrements it, so it may overcount but never misses a mint. Zero means
+  ;; the body has no lender and normalization skips all lender work.
+  (lender-sites i64)
+  ;; Type record index + 1 by shallow type (`typed-type-add!`), 0 empty; the
+  ;; used count includes entries a rollback left stale past `type-count`.
+  (type-slots-used i64)
+  (occurrences (__tl_dyn-array TypedOccurrence))
+  (binders (__tl_dyn-array TypedBinder))
+  (projections (__tl_dyn-array TypedProjection))
+  (places (__tl_dyn-array TypedPlace))
+  (calls (__tl_dyn-array TypedCall))
+  (origins (__tl_dyn-array TypedOrigin))
+  (types (__tl_dyn-array TypedType))
+  (children (__tl_dyn-array TypedOccurrenceId))
+  (attempts (__tl_dyn-array TypedCheckpoint))
+  (type-slots (__tl_dyn-array i64))
+  ;; Regions this body allocates in (arena owners' and `in-arena` regions):
+  ;; a region tag naming one marks an arena allocation, not a value read
+  ;; through a reference of that lifetime.
+  (arena-regions (__tl_dyn-array i64))
+  ;; Cold bind-time identity and latched failure fields.
   (body own.OwnershipBodyId)
   (expr-pool u64)
   (type-pool u64)
@@ -584,50 +633,7 @@
   (resolution-count i64)
   (resolution-symbol symbols.CompilerSymbolMapRevision)
   (resolution-field symbols.CompilerSymbolMapRevision)
-  (live? bool)
-  (failed? bool)
-  (failure TypedError)
-  (mode TypedMode)
-  (limits TypedLimits)
-  (work i64)
-  (next-serial u64)
-  (occurrences (__tl_dyn-array TypedOccurrence))
-  (binders (__tl_dyn-array TypedBinder))
-  (projections (__tl_dyn-array TypedProjection))
-  (places (__tl_dyn-array TypedPlace))
-  (calls (__tl_dyn-array TypedCall))
-  (origins (__tl_dyn-array TypedOrigin))
-  (types (__tl_dyn-array TypedType))
-  (children (__tl_dyn-array TypedOccurrenceId))
-  (attempts (__tl_dyn-array TypedCheckpoint))
-  (occurrence-count i64)
-  (binder-count i64)
-  (projection-count i64)
-  (place-count i64)
-  (call-count i64)
-  (origin-count i64)
-  (type-count i64)
-  (child-count i64)
-  (attempt-count i64)
-  ;; Regions this body allocates in (arena owners' and `in-arena` regions):
-  ;; a region tag naming one marks an arena allocation, not a value read
-  ;; through a reference of that lifetime.
-  (arena-regions (__tl_dyn-array i64))
-  ;; The serial of the lease validated against this store
-  ;; (`typed-lease-bound?`): the opening lease, or one bound since.
-  (lease-serial u64)
-  ;; The record capacity charged so far, shared by the seven record tables
-  ;; (`typed-reserve-records!`).
-  (record-capacity i64)
-  ;; Committed arena lender publications (ArenaOwner calls, ArenaScope
-  ;; occurrences, InvalidateParameter binders). Sticky: a rollback never
-  ;; decrements it, so it may overcount but never misses a mint. Zero means
-  ;; the body has no lender and normalization skips all lender work.
-  (lender-sites i64)
-  ;; Type record index + 1 by shallow type (`typed-type-add!`), 0 empty; the
-  ;; used count includes entries a rollback left stale past `type-count`.
-  (type-slots (__tl_dyn-array i64))
-  (type-slots-used i64))
+  (failure TypedError))
 
 (defenum TypedStoreResult
   (Ok TypedStore)
@@ -639,16 +645,22 @@
 (define (typed-body-copy [body : (& body own.OwnershipBodyId)]) : own.OwnershipBodyId
   (own.OwnershipBodyId body.owner body.generation body.revision))
 
-;; Handles are copied and compared on every access: spell their words out
-;; rather than calling the body-id helpers.
+;; Deterministic non-zero 64-bit stamp derived from `OwnershipBodyId` with no
+;; process-global state. Zero is reserved for uninitialized/empty handles.
+(define (typed-body-stamp [body : (& body own.OwnershipBodyId)]) : u64
+  (let
+    [h0 : u64
+      (bit-xor body.owner (* body.generation (cast -7046029254386353131 : u64)))]
+    [h1 : u64 (* (bit-xor h0 (shr h0 33)) (cast -4417276706812531889 : u64))]
+    [h2 : u64 (bit-xor h1 body.revision)]
+    [h3 : u64 (* (bit-xor h2 (shr h2 29)) (cast 1609587929392839161 : u64))]
+    [h4 : u64 (bit-xor h3 (shr h3 32))]
+    (if (= h4 (cast 0 : u64))
+      (cast 1 : u64)
+      h4)))
+
 (define (typed-handle-copy [handle : (& handle TypedHandle)]) : TypedHandle
-  (TypedHandle
-    (own.OwnershipBodyId
-      handle.body.owner
-      handle.body.generation
-      handle.body.revision)
-    handle.index
-    handle.serial))
+  (TypedHandle handle.store-stamp handle.index handle.serial))
 
 (define (typed-handle-equal?
   [left : (& left TypedHandle)]
@@ -656,14 +668,7 @@
   (and
     (= left.serial right.serial)
     (= left.index right.index)
-    (= left.body.owner right.body.owner)
-    (= left.body.generation right.body.generation)
-    (= left.body.revision right.body.revision)))
-
-(define (typed-mode-copy [mode : (& mode TypedMode)]) : TypedMode
-  (match mode
-    [(TypedMode.Executable) TypedMode.Executable]
-    [(TypedMode.Query) TypedMode.Query]))
+    (= left.store-stamp right.store-stamp)))
 
 (define (typed-function-arity [value : (& value ast.AstType)]) : i64
   (match value
@@ -781,23 +786,29 @@
     [else
       (TypedStoreResult.Ok
         (TypedStore
-          (typed-body-copy (& lease.body))
-          lease.pools.expr-pool
-          lease.pools.type-pool
-          lease.pools.owner-arena
-          (ci.intern-compat-state-table-id lease.intern-state)
-          (ci.intern-compat-state-generation lease.intern-state)
-          (typed-body-copy (& lease.resolutions))
-          lease.resolution-count
-          (typed-resolution-symbol-revision (& lease.resolution-authority))
-          (typed-resolution-field-revision (& lease.resolution-authority))
+          ;; Bound at open: the checks above validated this lease, and the
+          ;; store's identity is copied from it.
+          lease.serial
+          (typed-body-stamp (& lease.body))
+          (typed-setup-work (& capacity))
+          limits
           true
           false
-          TypedError.Budget
-          TypedMode.Executable
-          limits
-          (typed-setup-work (& capacity))
           (cast 1 : u64)
+          TypedMode.Executable
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          0
+          capacity.records
+          capacity.records
+          0
+          0
           ;; Each record table is allocated when it is first needed
           ;; (`typed-reserve-records!`), within the charged capacity.
           (__tl_make-array TypedOccurrence 0)
@@ -809,23 +820,19 @@
           (__tl_make-array TypedType 0)
           (__tl_make-array TypedOccurrenceId capacity.children)
           (__tl_make-array TypedCheckpoint capacity.attempts)
-          0
-          0
-          0
-          0
-          0
-          0
-          0
-          0
-          0
           (__tl_make-array i64 0)
-          ;; Bound at open: the checks above validated this lease, and the
-          ;; store's identity is copied from it.
-          lease.serial
-          capacity.records
-          0
           (__tl_make-array i64 0)
-          0))]))
+          (typed-body-copy (& lease.body))
+          lease.pools.expr-pool
+          lease.pools.type-pool
+          lease.pools.owner-arena
+          (ci.intern-compat-state-table-id lease.intern-state)
+          (ci.intern-compat-state-generation lease.intern-state)
+          (typed-body-copy (& lease.resolutions))
+          lease.resolution-count
+          (typed-resolution-symbol-revision (& lease.resolution-authority))
+          (typed-resolution-field-revision (& lease.resolution-authority))
+          TypedError.Budget))]))
 
 ;; The full check of a store against a lease, run once when a store binds a
 ;; lease: liveness, every identity the store pinned at open (body,
@@ -882,25 +889,49 @@
       (set! store.lease-serial lease.serial)
       (TypedResult.Ok unit))))
 
-;; Every write charges here, so its common case is one flat test: a bound
-;; lease (`typed-lease-bound?`, spelled out so no call or frame is needed), no
-;; latched failure, and units within the budget. That is exactly when
-;; `typed-charge-checked!` would bind nothing, fail nothing and add the units,
-;; so the result and the store's state are the same.
+;; Inline fast-path work charge: avoids an out-of-line call when `pre` holds
+;; and `units` fits the remaining budget.
+(defmacro (typed-charge-guard!
+  [store : Expr]
+  [lease : Expr]
+  [units : Expr]
+  [pre : Expr]) : Expr
+  `(let
+    [charge-units : i64 ,units]
+    (if (and
+      ,pre
+      (>= charge-units 0)
+      (<=
+        charge-units
+        (-
+          ,(expr-struct-get (expr-struct-get store "limits") "work")
+          ,(expr-struct-get store "work"))))
+      (set!
+        ,(expr-struct-get store "work")
+        (+ ,(expr-struct-get store "work") charge-units))
+      (try (typed-charge-checked! ,store ,lease charge-units)))))
+
+(defmacro (typed-charge-fast! [store : Expr] [lease : Expr] [units : Expr]) : Expr
+  `(typed-charge-guard!
+    ,store
+    ,lease
+    ,units
+    (and
+      ,(expr-struct-get store "live?")
+      (=
+        ,(expr-struct-get store "lease-serial")
+        ,(expr-struct-get lease "serial"))
+      (not ,(expr-struct-get store "failed?")))))
+
+(defmacro (typed-charge-bound! [store : Expr] [lease : Expr] [units : Expr]) : Expr
+  `(typed-charge-guard! ,store ,lease ,units true))
+
 (define (typed-charge!
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [units : i64]) : TypedResult
-  (if (and
-    store.live?
-    (= store.lease-serial lease.serial)
-    (not store.failed?)
-    (>= units 0)
-    (<= units (- store.limits.work store.work)))
-    (begin
-      (set! store.work (+ store.work units))
-      (TypedResult.Ok unit))
-    (typed-charge-checked! store lease units)))
+  (typed-charge-fast! store lease units)
+  (TypedResult.Ok unit))
 
 (define (typed-charge-checked!
   [store : (&mut store TypedStore)]
@@ -1008,15 +1039,39 @@
   [lease : (& lease (TypedBodyLease intern))]
   [needed : i64]
   [table : TypedTable]) : TypedResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (cond
     [(or (< needed 0) (> needed store.limits.records))
       (typed-resource-fail! store TypedError.Budget)]
     [(> needed store.record-capacity)
       (typed-grow-records! store lease needed table)]
     [(> needed (typed-table-length (& store) (& table)))
-      (typed-grow-table! store (& table))]
+      (typed-grow-table! store (& table) needed)]
     [else (TypedResult.Ok unit)]))
+
+(defmacro (typed-mint-reserve!
+  [store : Expr]
+  [lease : Expr]
+  [cells : Expr]
+  [count : Expr]
+  [table : Expr]) : Expr
+  `(begin
+    (unless
+      (and
+        (typed-executable? ,store)
+        (< ,count ,(expr-struct-get (expr-struct-get store "limits") "records"))
+        (!=
+          ,(expr-struct-get store "next-serial")
+          (cast 18446744073709551615 : u64)))
+      (try (typed-mint-ok ,store ,count)))
+    (typed-charge-bound! ,store ,lease 1)
+    (when
+      (>= ,count (array-length ,cells))
+      (let
+        [needed : i64 (+ ,count 1)]
+        (if (> needed ,(expr-struct-get store "record-capacity"))
+          (try (typed-grow-records! ,store ,lease needed ,table))
+          (try (typed-grow-table! ,store (& ,table) needed)))))))
 
 ;; Growth runs out of line, so a reservation that fits needs no frame for it.
 (define (typed-grow-records!
@@ -1030,16 +1085,25 @@
     ;; Upper-bound all live-row moves by the previous capacity. Both
     ;; initialization and movement are charged before any allocation.
     [charged : TypedLimits (TypedLimits (+ capacity old) 0 0 0)]
-    (try (typed-charge! store lease (typed-setup-work (& charged))))
+    (typed-charge-bound! store lease (typed-setup-work (& charged)))
     (set! store.record-capacity capacity)
-    (typed-grow-table! store (& table))))
+    (typed-grow-table! store (& table) needed)))
 
-;; Grows one table to the shared capacity, already charged.
+;; Grows one table to the power-of-two capacity it needs, capped at the
+;; already-charged shared `record-capacity`.
 (define (typed-grow-table!
   [store : (&mut store TypedStore)]
-  [table : (& table TypedTable)]) : TypedResult
+  [table : (& table TypedTable)]
+  [needed : i64]) : TypedResult
   (let
-    [capacity : i64 store.record-capacity]
+    [old : i64 (typed-table-length store table)]
+    [capacity : i64
+      (typed-grown-capacity
+        (if (> old 0)
+          old
+          store.initial-record-capacity)
+        needed
+        store.record-capacity)]
     (match table
       [(TypedTable.Occurrences)
         (typed-grow-cells!
@@ -1077,7 +1141,7 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [needed : i64]) : TypedResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (cond
     [(or (< needed 0) (> needed store.limits.children))
       (typed-resource-fail! store TypedError.Budget)]
@@ -1096,13 +1160,12 @@
         (array-length store.children)
         needed
         store.limits.children)]
-    (try
-      (typed-charge!
-        store
-        lease
-        (*
-          (+ capacity store.child-count)
-          (comptime (size-of (type TypedOccurrenceId))))))
+    (typed-charge-bound!
+      store
+      lease
+      (*
+        (+ capacity store.child-count)
+        (comptime (size-of (type TypedOccurrenceId)))))
     (typed-grow-cells!
       store.children
       store.child-count
@@ -1114,7 +1177,7 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [needed : i64]) : TypedResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (cond
     [(or (< needed 0) (> needed store.limits.attempts))
       (typed-resource-fail! store TypedError.Budget)]
@@ -1133,13 +1196,12 @@
         (array-length store.attempts)
         needed
         store.limits.attempts)]
-    (try
-      (typed-charge!
-        store
-        lease
-        (*
-          (+ capacity store.attempt-count)
-          (comptime (size-of (type TypedCheckpoint))))))
+    (typed-charge-bound!
+      store
+      lease
+      (*
+        (+ capacity store.attempt-count)
+        (comptime (size-of (type TypedCheckpoint)))))
     (typed-grow-cells!
       store.attempts
       store.attempt-count
@@ -1163,25 +1225,17 @@
   (let
     [serial : u64 store.next-serial]
     (set! store.next-serial (+ serial (cast 1 : u64)))
-    (TypedHandle
-      (own.OwnershipBodyId
-        store.body.owner
-        store.body.generation
-        store.body.revision)
-      index
-      serial)))
+    (TypedHandle store.body-stamp index serial)))
 
 (define (typed-handle-range?
   [store : (& store TypedStore)]
   [handle : (& handle TypedHandle)]
   [count : i64]) : bool
   (and
-    (= store.body.owner handle.body.owner)
-    (= store.body.generation handle.body.generation)
-    (= store.body.revision handle.body.revision)
+    (= store.body-stamp handle.store-stamp)
     (>= handle.index 0)
     (< handle.index count)
-    (> handle.serial 0)))
+    (> handle.serial (cast 0 : u64))))
 
 ;; Like the record checks below (`typed-origin-ok`, `typed-binder-ok`, ...),
 ;; this runs inside an operation that bound its lease at entry
@@ -1226,7 +1280,7 @@
     [index : i64 0]
     (while (<= size (* 4 (+ store.type-count 1)))
       (set! size (* size 2)))
-    (try (typed-charge! store lease (+ size store.type-count)))
+    (typed-charge-bound! store lease (+ size store.type-count))
     (set! store.type-slots (__tl_make-array i64 size))
     (while (< index store.type-count)
       (set!
@@ -1244,7 +1298,7 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [type : ast.AstType]) : TypedTypeIdResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (when
     (>= (* 2 (+ store.type-slots-used 1)) (array-length store.type-slots))
     (try (typed-type-slots-rehash! store lease)))
@@ -1256,17 +1310,13 @@
       (return
         (TypedTypeIdResult.Ok
           (TypedTypeId
-            (TypedHandle
-              (typed-body-copy (& store.body))
-              at
-              (array-ref store.types at).serial)))))
-    (try (typed-mint-ok store store.type-count))
-    (try
-      (typed-reserve-records!
-        store
-        lease
-        (+ store.type-count 1)
-        TypedTable.Types))
+            (TypedHandle store.body-stamp at (array-ref store.types at).serial)))))
+    (typed-mint-reserve!
+      store
+      lease
+      store.types
+      store.type-count
+      TypedTable.Types)
     (let
       [handle : TypedHandle (typed-fresh! store store.type-count)]
       (set!
@@ -1410,20 +1460,24 @@
   ;; the lease, so the interner read below is the validated one.
   (match literal
     [(ast.AstLiteral.Int _ text)
-      (typed-charge! store lease (string.string-length text))]
+      (typed-charge-bound! store lease (string.string-length text))
+      (TypedResult.Ok unit)]
     [(ast.AstLiteral.Float text)
-      (typed-charge! store lease (string.string-length text))]
+      (typed-charge-bound! store lease (string.string-length text))
+      (TypedResult.Ok unit)]
     [(ast.AstLiteral.String id)
       (if (or
         (and
           (>= id 0)
           (< id (ci.intern-compat-state-pool-len lease.intern-state)))
         (ci.intern-compat-state-generated-id-active? lease.intern-state id))
-        (typed-charge!
-          store
-          lease
-          (string.string-length
-            (ci.intern-compat-state-str lease.intern-state id)))
+        (begin
+          (typed-charge-bound!
+            store
+            lease
+            (string.string-length
+              (ci.intern-compat-state-str lease.intern-state id)))
+          (TypedResult.Ok unit))
         (TypedResult.Err TypedError.Unknown))]
     [(ast.AstLiteral.Bool _) (TypedResult.Ok unit)]
     [(ast.AstLiteral.Char _) (TypedResult.Ok unit)]
@@ -1447,20 +1501,21 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [source : own.OwnershipSource]) : TypedOriginResult
-  (try (typed-charge! store lease 1))
-  (try (typed-mint-ok store store.origin-count))
-  (try
-    (typed-reserve-records!
-      store
-      lease
-      (+ store.origin-count 1)
-      TypedTable.Origins))
+  (typed-charge-fast! store lease 1)
+  (typed-mint-reserve!
+    store
+    lease
+    store.origins
+    store.origin-count
+    TypedTable.Origins)
   (unless
     (own.ownership-source-valid? (& source))
     (return (TypedOriginResult.Err TypedError.Shape)))
-  (try (typed-charge! store lease source.path.bytes))
-  (try
-    (typed-charge! store lease (own.ownership-expansion-bytes source.expansion)))
+  (typed-charge-bound! store lease source.path.bytes)
+  (typed-charge-bound!
+    store
+    lease
+    (own.ownership-expansion-bytes source.expansion))
   (let
     [handle : TypedHandle (typed-fresh! store store.origin-count)]
     (set!
@@ -1476,14 +1531,13 @@
   [kind : TypedBinderKind]
   [origin : TypedOriginId]
   [name : i64]) : TypedBinderResult
-  (try (typed-charge! store lease 1))
-  (try (typed-mint-ok store store.binder-count))
-  (try
-    (typed-reserve-records!
-      store
-      lease
-      (+ store.binder-count 1)
-      TypedTable.Binders))
+  (typed-charge-fast! store lease 1)
+  (typed-mint-reserve!
+    store
+    lease
+    store.binders
+    store.binder-count
+    TypedTable.Binders)
   (try (typed-type-ok (& store) (& type)))
   (try (typed-origin-ok (& store) (& origin)))
   (match (& kind)
@@ -1508,7 +1562,7 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [binder : (& binder TypedBinderId)]) : TypedResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (try (typed-binder-ok (& store) binder))
   (set! (array-ref store.binders binder.handle.index).owned? true)
   (TypedResult.Ok unit))
@@ -1520,7 +1574,7 @@
   [lease : (& lease (TypedBodyLease intern))]
   [binder : (& binder TypedBinderId)]
   [name : i64]) : TypedResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (try (typed-binder-ok store binder))
   (set! (array-ref store.binders binder.handle.index).name name)
   (TypedResult.Ok unit))
@@ -1543,14 +1597,13 @@
   [result : TypedTypeId]
   [kind : TypedProjectionKind]
   [origin : TypedOriginId]) : TypedProjectionResult
-  (try (typed-charge! store lease 1))
-  (try (typed-mint-ok store store.projection-count))
-  (try
-    (typed-reserve-records!
-      store
-      lease
-      (+ store.projection-count 1)
-      TypedTable.Projections))
+  (typed-charge-fast! store lease 1)
+  (typed-mint-reserve!
+    store
+    lease
+    store.projections
+    store.projection-count
+    TypedTable.Projections)
   (try (typed-type-ok (& store) (& container)))
   (try (typed-type-ok (& store) (& result)))
   (try (typed-origin-ok (& store) (& origin)))
@@ -1578,7 +1631,7 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [region : i64]) : TypedResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (unless
     (typed-arena-region? (& store) region)
     (__tl_array-push! store.arena-regions region))
@@ -1616,14 +1669,13 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [kind : TypedPlaceKind]) : TypedPlaceResult
-  (try (typed-charge! store lease 1))
-  (try (typed-mint-ok store store.place-count))
-  (try
-    (typed-reserve-records!
-      store
-      lease
-      (+ store.place-count 1)
-      TypedTable.Places))
+  (typed-charge-fast! store lease 1)
+  (typed-mint-reserve!
+    store
+    lease
+    store.places
+    store.place-count
+    TypedTable.Places)
   (let
     [index-count : i64 0]
     [type : TypedTypeId
@@ -1671,10 +1723,13 @@
   [signature : TypedTypeId]
   [kind : TypedCallKind]
   [argument-count : i64]) : TypedCallResult
-  (try (typed-charge! store lease 1))
-  (try (typed-mint-ok store store.call-count))
-  (try
-    (typed-reserve-records! store lease (+ store.call-count 1) TypedTable.Calls))
+  (typed-charge-fast! store lease 1)
+  (typed-mint-reserve!
+    store
+    lease
+    store.calls
+    store.call-count
+    TypedTable.Calls)
   (try (typed-type-ok (& store) (& signature)))
   (unless
     (and (>= argument-count 0) (<= argument-count store.limits.children))
@@ -1850,14 +1905,13 @@
   [origin : TypedOriginId]
   [operation : TypedOperation]
   [children : (& children (__tl_dyn-array TypedOccurrenceId))]) : TypedOccurrenceResult
-  (try (typed-charge! store lease 1))
-  (try (typed-mint-ok store store.occurrence-count))
-  (try
-    (typed-reserve-records!
-      store
-      lease
-      (+ store.occurrence-count 1)
-      TypedTable.Occurrences))
+  (typed-charge-fast! store lease 1)
+  (typed-mint-reserve!
+    store
+    lease
+    store.occurrences
+    store.occurrence-count
+    TypedTable.Occurrences)
   (try (typed-type-ok (& store) (& type)))
   (try (typed-origin-ok (& store) (& origin)))
   (try (typed-operation-payload-ok! store lease (& operation)))
@@ -1888,8 +1942,11 @@
     (unless
       (<= count (- store.limits.children store.child-count))
       (try (typed-resource-fail! store TypedError.Budget)))
-    (try (typed-charge! store lease count))
-    (try (typed-reserve-children! store lease (+ store.child-count count)))
+    (typed-charge-bound! store lease count)
+    (typed-charge-bound! store lease 1)
+    (when
+      (> (+ store.child-count count) (array-length store.children))
+      (try (typed-grow-children! store lease (+ store.child-count count))))
     (let
       [index : i64 0]
       (while (< index count)
@@ -1944,7 +2001,7 @@
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [mode : TypedMode]) : TypedAttemptResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (when
     (and
       (not (typed-executable? (& store)))
@@ -1958,22 +2015,26 @@
   (when
     (= store.next-serial (cast 18446744073709551615 : u64))
     (try (typed-resource-fail! store TypedError.Exhausted)))
-  (try (typed-reserve-attempts! store lease (+ store.attempt-count 1)))
+  (typed-charge-bound! store lease 1)
+  (when
+    (>= store.attempt-count (array-length store.attempts))
+    (try (typed-grow-attempts! store lease (+ store.attempt-count 1))))
   (let
     [handle : TypedHandle (typed-fresh! store store.attempt-count)]
     (set!
       (array-ref store.attempts store.attempt-count)
       (TypedCheckpoint
         handle.serial
-        store.occurrence-count
-        store.binder-count
-        store.projection-count
-        store.place-count
-        store.call-count
-        store.origin-count
-        store.type-count
-        store.child-count
-        (typed-mode-copy (& store.mode))))
+        (if (typed-executable? store)
+          (cast store.occurrence-count : u32)
+          (bit-or (cast store.occurrence-count : u32) (cast 2147483648 : u32)))
+        (cast store.binder-count : u32)
+        (cast store.projection-count : u32)
+        (cast store.place-count : u32)
+        (cast store.call-count : u32)
+        (cast store.origin-count : u32)
+        (cast store.type-count : u32)
+        (cast store.child-count : u32)))
     (set! store.attempt-count (+ store.attempt-count 1))
     (set! store.mode mode)
     (TypedAttemptResult.Ok (TypedAttemptId handle))))
@@ -1983,34 +2044,46 @@
   [lease : (& lease (TypedBodyLease intern))]
   [id : TypedAttemptId]
   [commit? : bool]) : TypedResult
-  (try (typed-charge! store lease 1))
+  (typed-charge-fast! store lease 1)
   (unless
     (typed-handle-range? (& store) (& id.handle) store.attempt-count)
     (return (TypedResult.Err TypedError.Stale)))
   (unless
     (= id.handle.index (- store.attempt-count 1))
     (return (TypedResult.Err TypedError.Order)))
-  ;; The checkpoint's scalars are read in place, one at a time.
+  ;; Read the checkpoint slot once before mutating `store` counters.
   (let
-    [index : i64 id.handle.index]
+    [entry : (& store TypedCheckpoint)
+      (& (array-ref store.attempts id.handle.index))]
+    [occ-mode : u32 entry.occurrences-and-mode]
     (unless
-      (= (array-ref store.attempts index).serial id.handle.serial)
+      (= entry.serial id.handle.serial)
       (return (TypedResult.Err TypedError.Stale)))
     (unless
       commit?
-      (set! store.occurrence-count (array-ref store.attempts index).occurrences)
-      (set! store.binder-count (array-ref store.attempts index).binders)
-      (set! store.projection-count (array-ref store.attempts index).projections)
-      (set! store.place-count (array-ref store.attempts index).places)
-      (set! store.call-count (array-ref store.attempts index).calls)
-      (set! store.origin-count (array-ref store.attempts index).origins)
-      (set! store.type-count (array-ref store.attempts index).types)
-      (set! store.child-count (array-ref store.attempts index).children))
+      (let
+        [binders : i64 (cast entry.binders : i64)]
+        [projections : i64 (cast entry.projections : i64)]
+        [places : i64 (cast entry.places : i64)]
+        [calls : i64 (cast entry.calls : i64)]
+        [origins : i64 (cast entry.origins : i64)]
+        [types : i64 (cast entry.types : i64)]
+        [children : i64 (cast entry.children : i64)]
+        (set!
+          store.occurrence-count
+          (cast (bit-and occ-mode (cast 2147483647 : u32)) : i64))
+        (set! store.binder-count binders)
+        (set! store.projection-count projections)
+        (set! store.place-count places)
+        (set! store.call-count calls)
+        (set! store.origin-count origins)
+        (set! store.type-count types)
+        (set! store.child-count children)))
     (set!
       store.mode
-      (match (& (array-ref store.attempts index).previous-mode)
-        [(TypedMode.Executable) TypedMode.Executable]
-        [(TypedMode.Query) TypedMode.Query]))
+      (if (= (bit-and occ-mode (cast 2147483648 : u32)) (cast 0 : u32))
+        TypedMode.Executable
+        TypedMode.Query))
     (set! store.attempt-count (- store.attempt-count 1))
     (TypedResult.Ok unit)))
 
@@ -2266,13 +2339,7 @@
   [store : (& store TypedStore)]
   [index : i64]
   [serial : u64]) : TypedHandle
-  (TypedHandle
-    (own.OwnershipBodyId
-      store.body.owner
-      store.body.generation
-      store.body.revision)
-    index
-    serial))
+  (TypedHandle store.body-stamp index serial))
 
 ;; An enumeration index out of range, or a retired store.
 (define (typed-index-error [store : (& store TypedStore)]) : TypedError

@@ -565,10 +565,11 @@
   ;; The store does not change while a body normalizes, so a record of this
   ;; body fetched before gives the same body type (a class keeps the body type
   ;; it is first given); reading the store charges it nothing.
-  (if (normalize-type-known? (& w.state) (& id))
+  (if (normalize-type-known? (& w.state) w.store.body-stamp (& id))
     (Ok (- (array-ref w.state.type-results.cells (* 2 id.handle.index)) 1))
     (match (normalize-type-fetch! w id)
-      [(Ok code) (normalize-type-remember! w.state (& id) code)]
+      [(Ok code)
+        (normalize-type-remember! w.state w.store.body-stamp (& id) code)]
       [(Err failure) (Err failure)])))
 
 (define (normalize-type-fetch!
@@ -586,6 +587,7 @@
 ;; Whether record `id` of this body was given a body type before.
 (define (normalize-type-known?
   [state : (& state NormalizeState)]
+  [body-stamp : u64]
   [id : (& id typed.TypedTypeId)]) : bool
   (and
     (>= id.handle.index 0)
@@ -594,21 +596,16 @@
     (=
       (array-ref state.type-results.cells (+ (* 2 id.handle.index) 1))
       (cast id.handle.serial : i64))
-    (= id.handle.body.owner state.body.id.owner)
-    (= id.handle.body.generation state.body.id.generation)
-    (= id.handle.body.revision state.body.id.revision)))
+    (= id.handle.store-stamp body-stamp)))
 
 ;; Remember that record `id` of this body has body type `code`.
 (define (normalize-type-remember!
   [state : (&mut state NormalizeState)]
+  [body-stamp : u64]
   [id : (& id typed.TypedTypeId)]
   [code : i64]) : NormalizeInt
   (when
-    (and
-      (>= id.handle.index 0)
-      (= id.handle.body.owner state.body.id.owner)
-      (= id.handle.body.generation state.body.id.generation)
-      (= id.handle.body.revision state.body.id.revision))
+    (and (>= id.handle.index 0) (= id.handle.store-stamp body-stamp))
     (normalize-table-set!
       (&mut state.type-results)
       (+ (* 2 id.handle.index) 1)
@@ -798,7 +795,7 @@
 
 (defmacro (normalize-handle-copy [handle : Expr]) : Expr
   `(typed.TypedHandle
-    (normalize-body-copy ,(expr-struct-get handle "body"))
+    ,(expr-struct-get handle "store-stamp")
     ,(expr-struct-get handle "index")
     ,(expr-struct-get handle "serial")))
 
