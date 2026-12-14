@@ -17339,7 +17339,7 @@
     [args : ast.AstPatternList (ast.ast-pattern-list-with-capacity 1)]
     (when
       payload?
-      (ast.ast-pattern-list-push (&mut args) (ast.ast-pat-binding-id name)))
+      (ast.ast-pattern-list-push (&mut args) (ast.AstPattern.Binding name)))
     (tc-selected-variant-shell
       ctx
       enum-name
@@ -48301,6 +48301,7 @@
 (define (tc-source-slash-qualified-message [name : String])
   (:cold) : String
   (str_cat.str-cat
+    (cdiag.compiler-diagnostic-typecheck-tag (UnboundName))
     "typecheck: slash-qualified name "
     (string.copy (& name))
     " is no longer supported; use "
@@ -89658,11 +89659,13 @@
     [(Variant name _)
       (if (tc-box-pattern-name? name)
         (tc-err-env (Pattern) "typecheck: box pattern requires Box scrutinee")
-        (Err
+        (tc-err-env
+          (Pattern)
           "typecheck: scalar match only supports literal, binding, or wildcard patterns"))]
     [(Slice _ _) (Err (tc-slice-pattern-scrutinee-message))]
     [_
-      (Err
+      (tc-err-env
+        (Pattern)
         "typecheck: scalar match only supports literal, binding, or wildcard patterns")]))
 
 ;; How a pattern list binds each element against its type: as a variant
@@ -90615,6 +90618,15 @@
   [variant-name-id : i64]
   [enum-lifetimes : (& ast.AstLifetimeList)]) : ResultTcVariantPayloadTypes
   (let
+    [name : String
+      (tc-env-key-display (tc-context-structural-session ctx) variant-name-id)]
+    [_
+      (when
+        (tc-source-slash-qualified-id?
+          (tc-context-structural-session ctx)
+          name
+          variant-name-id)
+        (return (Err (tc-source-slash-qualified-message name))))]
     [handle : i64
       (tc-source-variant-handle-for-enum-id-or
         ctx
@@ -90640,10 +90652,9 @@
                 handle)))
           (Err
             (str_cat.str-cat
+              (cdiag.compiler-diagnostic-typecheck-tag (Pattern))
               "typecheck: variant "
-              (tc-env-key-display
-                (tc-context-structural-session ctx)
-                variant-name-id)
+              name
               " belongs to enum "
               (if (>= owner-id 0)
                 (tc-nominal-name-id-display owner-id)
@@ -90652,10 +90663,9 @@
               (tc-nominal-name-id-display enum-name-id)))))
       (Err
         (str_cat.str-cat
+          (cdiag.compiler-diagnostic-typecheck-tag (Pattern))
           "typecheck: unknown variant "
-          (tc-env-key-display
-            (tc-context-structural-session ctx)
-            variant-name-id))))))
+          name)))))
 
 (define (tc-bind-variant-pattern-with-mode
   [ctx : TcContext]
@@ -90801,16 +90811,13 @@
           (tc-nominal-name-id-display-for-session
             session
             (tc-env-name-key-id session pattern-name-id)))]
-      [(tc-name-qualified-id? session pattern-name-id)
-        (let
-          [qualifier-id : i64 (tc-qualified-name-module-id pattern-name-id)]
-          [base-id : i64 (tc-qualified-name-base-id pattern-name-id)]
-          [target-module-id : i64
-            (tc-qualified-access-target-module-id ctx qualifier-id)]
-          (Ok
-            (csym.compiler-symbol-module-key
-              (tc-env-key-name-text-for-session session target-module-id)
-              (tc-env-key-name-text-for-session session base-id))))]
+      [(tc-source-slash-qualified-id?
+          session
+          (tc-env-key-name-text-for-session session pattern-name-id)
+          pattern-name-id)
+        (Err
+          (tc-source-slash-qualified-message
+            (tc-env-key-name-text-for-session session pattern-name-id)))]
       [else
         ;; Resolve the head the way a type name is resolved, so a selected
         ;; alias names its struct and a local struct is never mistaken for a
@@ -91382,10 +91389,12 @@
                   (tc-err-env
                     (BorrowViolation)
                     "typecheck: borrowed box patterns are not supported")
-                  (Err
+                  (tc-err-env
+                    (Pattern)
                     "typecheck: scalar match only supports literal, binding, or wildcard patterns"))]
               [_
-                (Err
+                (tc-err-env
+                  (Pattern)
                   "typecheck: scalar match only supports literal, binding, or wildcard patterns")])]
           [_
             (let
@@ -124582,31 +124591,15 @@
             (Pattern (ast.ast-pat-slice nitems has-rest) next-env)]))]
     [(Wildcard) (Pattern Wildcard env)]
     [(Binding name)
-      (let
-        [source-name-id : i64
-          (tc-hygiene-template-source-id-or
-            (macro-hygiene-env-structural-session env)
-            name
-            name)]
-        (if (>=
-          (tc-name-first-dot-id
-            (tc-macro-state-structural-session env.state)
-            source-name-id)
-          0)
-          (Pattern
-            (ast.ast-pat-binding-id
-              (macro-hygiene-rename-var-id env macro-name -1 name))
-            env)
-          (match (macro-hygiene-env-lookup-kind
-            env
-            name
-            (macro-hygiene-env-pattern-name-kind))
-            [(Some pattern-name-id)
-              (Pattern (ast.ast-pat-binding-id pattern-name-id) env)]
-            [(No)
-              (match (macro-hygiene-bind-name-id env macro-name depth name)
-                [(Name renamed-id next-env)
-                  (Pattern (ast.ast-pat-binding-id renamed-id) next-env)])])))]
+      (match (macro-hygiene-env-lookup-kind
+        env
+        name
+        (macro-hygiene-env-pattern-name-kind))
+        [(Some pattern-name-id)
+          (Pattern (ast.ast-pat-binding-id pattern-name-id) env)]
+        [(No)
+          (match (macro-hygiene-bind-name-id env macro-name depth name)
+            [(Name renamed-id next-env) (Pattern (Binding renamed-id) next-env)])])]
     [(Variant name args-box)
       (let
         [args : ast.AstPatternList (deref args-box)]

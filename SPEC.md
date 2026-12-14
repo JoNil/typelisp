@@ -739,6 +739,8 @@ Examples:
 - In a variant payload position of a pattern, a bare binder whose name spells
   a variant of the payload's enum is rejected, because it would match every
   payload. Write `(V)` to match that variant, or choose another binder name.
+- A dotted name in a pattern is never a binder, at any depth: `E.B` without
+  parentheses is the nullary variant pattern `(E.B)`.
 
 ```lisp test=run name=enum-expected-variant exit=42 stdout=""
 (defenum Reply (Ok i64) (Err i64))

@@ -1,0 +1,14 @@
+# A dotted name in a payload position is a nullary variant at -Os too; the
+# integration manifest covers the other levels (#11753).
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case dotted-pattern-optimize-for-size
+run run "{{root}}/tests/integration/dotted_pattern/nullary.tl" --opt-level s
+exit 42
+stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/first_arm.tl" --opt-level s
+exit 42
+stderr empty

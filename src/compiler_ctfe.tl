@@ -9766,6 +9766,24 @@
           expr
           "pattern-binding-typed type expects captured type syntax"))]))
 
+;; A typed pattern is always a binder, so its name cannot be dotted.
+(define (ctfe-pattern-binding-typed
+  [name-id : i64]
+  [type-value : CompilerCtfeValue]
+  [expr : (& ast.AstExpr)]
+  [env : CtfeEnv]
+  [fuel : i64]) : ResultCtfe
+  (match (ast.ast-pat-binding-id name-id)
+    [(ast.AstPattern.Binding _)
+      (match (ctfe-pattern-binding-type-value type-value expr env fuel)
+        [(Ok ty next-fuel) (Ok (Pattern (Var name-id (Some ty))) next-fuel)]
+        [(Err diag) (Err diag)])]
+    [_
+      (Err
+        (ctfe-evaluation-error
+          expr
+          "pattern-binding-typed expects a name without dots"))]))
+
 (define (ctfe-eval-pattern-binding-typed-call
   [args : (& ast.AstExprList)]
   [expr : (& ast.AstExpr)]
@@ -9784,14 +9802,7 @@
         [(Ok name-id name-fuel)
           (match (compiler-ctfe-eval (& type-arg) env name-fuel)
             [(Ok type-value type-fuel)
-              (match (ctfe-pattern-binding-type-value
-                type-value
-                expr
-                env
-                type-fuel)
-                [(Ok ty next-fuel)
-                  (Ok (Pattern (Var name-id (Some ty))) next-fuel)]
-                [(Err diag) (Err diag)])]
+              (ctfe-pattern-binding-typed name-id type-value expr env type-fuel)]
             [(Err diag) (Err diag)])]
         [(Err diag) (Err diag)]))
     (ctfe-eval-error expr "pattern-binding-typed expects exactly two args")))

@@ -1,0 +1,4 @@
+# A dotted name in a pattern is a nullary variant, never a binder (#11753).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+dotted_pattern_nullary|all|0,1,2|tests/integration/dotted_pattern/nullary.tl|42|-|-|gen.tl|-
+dotted_pattern_first_arm|all|0,1,2|tests/integration/dotted_pattern/first_arm.tl|42|-|-|-|-

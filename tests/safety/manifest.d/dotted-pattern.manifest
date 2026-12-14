@@ -1,0 +1,23 @@
+# A dotted name in a pattern is a nullary variant, never a binder (#11753), and
+# no pattern takes a slash-qualified name (#11808).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+dotted_pattern_unknown_reject|check-fail|tests/safety/dotted_pattern/unknown_reject.tl|tests/safety/dotted_pattern/unknown_reject.tl:15:6|error[E0213]: typecheck: unknown variant Bogus.Nope
+dotted_pattern_payload_reject|check-fail|tests/safety/dotted_pattern/payload_reject.tl|tests/safety/dotted_pattern/payload_reject.tl:15:6|error[E0202]: typecheck: pattern arity mismatch: expected 1, found 0
+dotted_pattern_not_enum_reject|check-fail|tests/safety/dotted_pattern/not_enum_reject.tl|tests/safety/dotted_pattern/not_enum_reject.tl:15:6|error[E0213]: typecheck: nested variant pattern requires enum field
+dotted_pattern_unqualified_import_reject|check-fail|tests/safety/dotted_pattern/unqualified_import_reject.tl|tests/safety/dotted_pattern/unqualified_import_reject.tl:5:6|error[E0213]: typecheck: unknown variant E.B
+dotted_pattern_scalar_reject|check-fail|tests/safety/dotted_pattern/scalar_reject.tl|tests/safety/dotted_pattern/scalar_reject.tl:3:6|error[E0213]: typecheck: scalar match only supports literal, binding, or wildcard patterns
+dotted_pattern_tuple_reject|check-fail|tests/safety/dotted_pattern/tuple_reject.tl|tests/safety/dotted_pattern/tuple_reject.tl:17:8|error[E0213]: typecheck: tuple element pattern requires an irrefutable aggregate pattern
+dotted_pattern_struct_field_reject|check-fail|tests/safety/dotted_pattern/struct_field_reject.tl|tests/safety/dotted_pattern/struct_field_reject.tl:15:6|error[E0213]: typecheck: struct field pattern only supports binding, wildcard, or nested struct patterns
+dotted_pattern_fields_reject|check-fail|tests/safety/dotted_pattern/fields_reject.tl|tests/safety/dotted_pattern/fields_reject.tl:15:6|error[E0213]: typecheck: struct field pattern only supports binding, wildcard, or nested struct patterns
+dotted_pattern_box_reject|check-fail|tests/safety/dotted_pattern/box_reject.tl|tests/safety/dotted_pattern/box_reject.tl:15:6|error[E0213]: typecheck: box pattern only supports irrefutable binding, wildcard, or nested box patterns
+dotted_pattern_borrowed_payload_reject|check-fail|tests/safety/dotted_pattern/borrowed_payload_reject.tl|tests/safety/dotted_pattern/borrowed_payload_reject.tl:17:8|error[E0202]: typecheck: pattern arity mismatch: expected 1, found 0
+dotted_pattern_slice_rest_reject|check-fail|tests/safety/dotted_pattern/slice_rest_reject.tl|tests/safety/dotted_pattern/slice_rest_reject.tl:2:3|error[E0104]: parse: slice pattern `&` must be followed by exactly one rest binding or `_`
+dotted_pattern_non_exhaustive_reject|check-fail|tests/safety/dotted_pattern/non_exhaustive_reject.tl|tests/safety/dotted_pattern/non_exhaustive_reject.tl:14:3|error[E0203]: typecheck: non-exhaustive match
+dotted_pattern_typed_binder_reject|check-fail|tests/safety/dotted_pattern/typed_binder_reject.tl|tests/safety/dotted_pattern/typed_binder_reject.tl:8:9|error[E0506]: pattern-binding-typed expects a name without dots
+dotted_pattern_slash_variant_reject|check-fail|tests/safety/dotted_pattern/slash_variant_reject.tl|tests/safety/dotted_pattern/slash_variant_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/E.A is no longer supported; use gen.E.A
+dotted_pattern_slash_nullary_reject|check-fail|tests/safety/dotted_pattern/slash_nullary_reject.tl|tests/safety/dotted_pattern/slash_nullary_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/E.B is no longer supported; use gen.E.B
+dotted_pattern_other_enum_reject|check-fail|tests/safety/dotted_pattern/other_enum_reject.tl|tests/safety/dotted_pattern/other_enum_reject.tl:11:6|error[E0213]: typecheck: variant gen.E.B belongs to enum gen/E, not F
+dotted_pattern_slash_struct_reject|check-fail|tests/safety/dotted_pattern/slash_struct_reject.tl|tests/safety/dotted_pattern/slash_struct_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/S is no longer supported; use gen.S
+dotted_pattern_slash_struct_nested_reject|check-fail|tests/safety/dotted_pattern/slash_struct_nested_reject.tl|tests/safety/dotted_pattern/slash_struct_nested_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/S is no longer supported; use gen.S
+dotted_pattern_slash_struct_borrowed_reject|check-fail|tests/safety/dotted_pattern/slash_struct_borrowed_reject.tl|tests/safety/dotted_pattern/slash_struct_borrowed_reject.tl:7:8|error[E0201]: typecheck: slash-qualified name gen/S is no longer supported; use gen.S

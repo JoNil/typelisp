@@ -2947,14 +2947,15 @@
   [type-value : ctfe_support.CompilerCtfeValue]) : i64
   (let
     [env : ctfe_support.CtfeEnv (host-ctfe-env)]
-    (match (ctfe_support.ctfe-pattern-binding-type-value
+    (match (ctfe_support.ctfe-pattern-binding-typed
+      name-id
       type-value
       (& (Literal (Unit)))
       env
       host-session-fuel)
-      [(Ok ty next-fuel)
+      [(Ok pattern next-fuel)
         (set! host-session-fuel next-fuel)
-        (host-replace! 2 (Pattern (Var name-id (Some ty))))]
+        (host-replace! 2 pattern)]
       [(Err diag)
         (set!
           (array-ref host-diagnostic 0)
