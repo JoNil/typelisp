@@ -9766,7 +9766,7 @@
           expr
           "pattern-binding-typed type expects captured type syntax"))]))
 
-;; A typed pattern is always a binder, so its name cannot be dotted.
+;; A typed pattern is always a binder, so its name cannot be qualified.
 (define (ctfe-pattern-binding-typed
   [name-id : i64]
   [type-value : CompilerCtfeValue]
@@ -9782,7 +9782,7 @@
       (Err
         (ctfe-evaluation-error
           expr
-          "pattern-binding-typed expects a name without dots"))]))
+          "pattern-binding-typed expects a name without `.` or `/`"))]))
 
 (define (ctfe-eval-pattern-binding-typed-call
   [args : (& ast.AstExprList)]

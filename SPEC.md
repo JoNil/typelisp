@@ -1138,10 +1138,10 @@ clauses, one-element clauses, and binding-clause syntax with `:` after the
 first element are rejected.
 
 A fixed slot declared `ExprBindingClause` accepts exactly one binding-clause
-operand, either `[name init]` or `[name : Type init]`. The `name` must be a
-source identifier and is preserved as the user-facing binding name. The
-optional type annotation and initializer are preserved as syntax; the type
-annotation is not resolved before macro expansion. These operands are
+operand, either `[name init]` or `[name : Type init]`. The `name` must be an
+unqualified source identifier and is preserved as the user-facing binding
+name. The optional type annotation and initializer are preserved as syntax; the
+type annotation is not resolved before macro expansion. These operands are
 distinct from `ExprClause`: `[x : i64 1]` is accepted only for
 `ExprBindingClause`, while `ExprClause` remains `[expr expr ...]`.
 

@@ -90624,13 +90624,6 @@
   (let
     [name : String
       (tc-env-key-display (tc-context-structural-session ctx) variant-name-id)]
-    [_
-      (when
-        (tc-source-slash-qualified-id?
-          (tc-context-structural-session ctx)
-          name
-          variant-name-id)
-        (return (Err (tc-source-slash-qualified-message name))))]
     [handle : i64
       (tc-source-variant-handle-for-enum-id-or
         ctx
@@ -90815,13 +90808,6 @@
           (tc-nominal-name-id-display-for-session
             session
             (tc-env-name-key-id session pattern-name-id)))]
-      [(tc-source-slash-qualified-id?
-          session
-          (tc-env-key-name-text-for-session session pattern-name-id)
-          pattern-name-id)
-        (Err
-          (tc-source-slash-qualified-message
-            (tc-env-key-name-text-for-session session pattern-name-id)))]
       [else
         ;; Resolve the head the way a type name is resolved, so a selected
         ;; alias names its struct and a local struct is never mistaken for a
@@ -91281,6 +91267,31 @@
           args))]
     [_ (Err "typecheck: unsupported enum match pattern")]))
 
+;; No pattern takes a slash-qualified name (SPEC 4.4.3), whatever its position.
+(define (tc-pattern-slash-check
+  [session : cis.InternStructuralSessionHandle]
+  [pattern : (& pattern ast.AstPattern)]) : ResultTcUnit
+  (match pattern
+    [(or (Variant _ items) (Tuple items) (Array items) (Slice items _)
+         (Or items) (Fields items) (Field _ items))
+      (let
+        [name-id : i64
+          (match pattern
+            [(Variant name _)
+              (macro-hygiene-global-source-name-id-or session name name)]
+            [_ -1])]
+        (when
+          (and
+            (tc-env-key-has-name-id? name-id)
+            (> (ci.intern-qualified-last-slash name-id) 0))
+          (return
+            (Err (tc-source-slash-qualified-message (ci.intern-str name-id)))))
+        (for [index (iterator.range 0 items.len)]
+          (try
+            (tc-pattern-slash-check session (& (array-ref items.slots index)))))
+        Ok)]
+    [(or (Wildcard) (Binding _) (Var _ _) (Literal _)) Ok]))
+
 ;; A pattern on a `(& T)` scrutinee whose referent no other borrowed arm takes.
 ;; For a struct referent (#8583) a constructor-shaped pattern binds each field
 ;; through the borrow, as a borrowed tuple element does
@@ -91292,6 +91303,7 @@
   [env : TcTypeEnv]
   [scrut-ty : ast.AstType]
   [pattern : (& ast.AstPattern)]) : ResultTcEnv
+  (try (tc-pattern-slash-check (tc-context-structural-session ctx) pattern))
   (match pattern
     [(Var name maybe-ty)
       (let
@@ -123005,7 +123017,10 @@
         hygiene.use-context
         hygiene.definition-module-id)]
     [handle : i64 (tc-source-dotted-variant-handle ctx source-name-id)]
-    (when (< handle 0) (return -1))
+    ;; A slash-qualified name keeps its spelling, for the check that rejects it.
+    (when
+      (or (< handle 0) (> (ci.intern-qualified-last-slash source-name-id) 0))
+      (return -1))
     (let
       [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
       [index : i64 (csym.compiler-symbols-handle-decl-index handle)]
@@ -124817,6 +124832,21 @@
         (ast.ast-expr-list-get exprs index 0))
       (macro-hygiene-has-bracket-clause? expr-bases exprs (+ index 1)))))
 
+;; A qualified template name binds nothing: its source spelling reaches the check
+;; that rejects it. Any other name is returned as is.
+(define (macro-hygiene-qualified-source-id
+  [env : MacroHygieneEnv]
+  [name-id : i64]) : i64
+  (let
+    [source-id : i64
+      (tc-hygiene-template-source-id-or
+        (macro-hygiene-env-structural-session env)
+        name-id
+        name-id)]
+    (match (ast.ast-pat-binding-id source-id)
+      [(Binding _) name-id]
+      [_ source-id])))
+
 (define (macro-hygiene-binding-clause-head
   [expr-bases : i64]
   [head-id : i64]
@@ -124843,7 +124873,11 @@
             next-env)])
       (match (ast.ast-expr-segment-bases-get expr-bases head-id)
         [(Var name)
-          (match (macro-hygiene-bind-name-id env macro-name depth name)
+          (match (macro-hygiene-bind-name-id
+            env
+            macro-name
+            depth
+            (macro-hygiene-qualified-source-id env name))
             [(Name renamed-id next-env)
               (Name
                 (macro-hygiene-expr-push env (ast.AstExpr.Var renamed-id))
@@ -128418,6 +128452,18 @@
               (& (ast.ast-expr-segment-bases-get expr-bases name-expr)))
               [(Var name)
                 (let
+                  [_
+                    (match (ast.ast-pat-binding-id name)
+                      [(Binding _) unit]
+                      [_
+                        (return
+                          (Err
+                            (macro-use-diag-box
+                              (&
+                                (ast.ast-expr-segment-bases-get
+                                  expr-bases
+                                  name-expr))
+                              "typecheck: a binding clause name cannot contain `.` or `/`")))])]
                   [rest : ast.AstExprList
                     (ast.ast-expr-list-tail-from-ref (& items) 1)]
                   [len : i64 rest.len]

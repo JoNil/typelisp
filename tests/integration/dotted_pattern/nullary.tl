@@ -58,6 +58,12 @@
     [(or E.B E.C) 1]
     [(E.A n) n]))
 
+;; `/` alone is an ordinary name.
+(define (slash-name [k : K]) : i64
+  (match k
+    [(K.N (K2.P _ /)) 10]
+    [_ 11]))
+
 (define (check [got : i64] [want : i64]) : i64
   (if (= got want)
     1
@@ -99,4 +105,5 @@
     (+= ok (check (gen.is-named (gen.K.P gen.E.C) gen.E.B) 2))
     (+= ok (check (gen.is-named (gen.K.P gen.E.B) gen.E.B) 1))
     (+= ok (check (gen.is-named (gen.K.P gen.E.C) bound) 1))
-    (+ ok 13)))
+    (+= ok (check (slash-name (K.N (K2.P E.B 1))) 10))
+    (+ ok 12)))

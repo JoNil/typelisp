@@ -7539,11 +7539,13 @@
     (ast-pattern-list-append-from (&mut out) rest 0)
     out))
 
-;; The pattern a name without parentheses stands for. A dotted name is never a
-;; binder: `E.B` is the nullary variant pattern `(E.B)` (SPEC 3.5.1). Every
-;; later pass reads that answer from the pattern's form.
+;; The pattern a name without parentheses stands for, read by every later pass.
+;; A dotted name is never a binder: `E.B` is the nullary variant pattern `(E.B)`
+;; (SPEC 3.5.1). Nor is a slash-qualified one, which the typechecker rejects.
 (define (ast-pat-binding-id [name : i64]) : AstPattern
-  (if (< (ci.intern-first-dot name) 0)
+  (if (and
+    (< (ci.intern-first-dot name) 0)
+    (<= (ci.intern-qualified-last-slash name) 0))
     (Binding name)
     (ast-pat-variant-id name (ast-pattern-list-with-capacity 0))))
 

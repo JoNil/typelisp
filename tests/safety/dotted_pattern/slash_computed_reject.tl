@@ -1,0 +1,20 @@
+(import gen)
+(import stdlib.comptime)
+
+(defmacro (is-b [value : gen.K]) : i64
+  (comptime.expr-match
+    value
+    (comptime.match-arm-list-cons
+      (comptime.match-arm
+        (comptime.pattern-variant
+          "gen.K.P"
+          (comptime.pattern-list-cons
+            (comptime.pattern-binding "gen/B")
+            (comptime.pattern-list-empty)))
+        (comptime.expr-int 1))
+      (comptime.match-arm-list-cons
+        (comptime.match-arm (comptime.pattern-wildcard) (comptime.expr-int 2))
+        (comptime.match-arm-list-empty)))))
+
+(define (main) : i64
+  (is-b (gen.K.P (gen.E.A 1))))

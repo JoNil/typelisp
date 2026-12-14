@@ -6260,6 +6260,8 @@
 (define (parse-ast-slice-rest-target? [pattern : (& ast.AstPattern)]) : bool
   (match pattern
     [(Binding name) (not (= name (cbi.compiler-builtin-ctfe "&")))]
+    ;; The typechecker rejects a slash-qualified name at every position.
+    [(Variant name _) (> (ci.intern-qualified-last-slash name) 0)]
     [(Wildcard) true]
     [_ false]))
 
