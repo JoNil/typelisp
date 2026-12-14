@@ -14806,13 +14806,7 @@
       (set! cursor (tc-name-id-list-rest cursor)))
     (TcSelectedPatternResult.Ok
       (typed.TypedOccurrenceId
-        (typed.TypedHandle
-          (ownership.OwnershipBodyId
-            (cast 0 : u64)
-            (cast 0 : u64)
-            (cast 0 : u64))
-          0
-          (cast 0 : u64))))))
+        (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))))
 
 ;; Splice `tracks` immediately after `stage-pos` in `children`.
 (define (tc-selected-splice-children
@@ -149260,25 +149254,13 @@
                       -1
                       false
                       (typed.TypedTypeId
-                        (typed.TypedHandle
-                          (ownership.OwnershipBodyId
-                            (cast 0 : u64)
-                            (cast 0 : u64)
-                            (cast 0 : u64))
-                          0
-                          (cast 0 : u64))))])]
+                        (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))])]
               [(typed.TypedCallResult.Err _)
                 (tuple
                   -1
                   false
                   (typed.TypedTypeId
-                    (typed.TypedHandle
-                      (ownership.OwnershipBodyId
-                        (cast 0 : u64)
-                        (cast 0 : u64)
-                        (cast 0 : u64))
-                      0
-                      (cast 0 : u64))))])]
+                    (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))])]
           [callee : i64
             (if (tuple-ref resolved 1)
               (tc-plain-effect-typed-call-node!
