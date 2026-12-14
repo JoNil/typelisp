@@ -12,6 +12,7 @@
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
 (import compiler_ir_types as ir)
+(import compiler_liveness as live)
 (import compiler_regalloc as regalloc)
 (import compiler_tli_types as tli)
 (import compiler_x64_mir_debug as mir_dbg)
@@ -152,7 +153,9 @@
   (ok bool)
   (blocks ir.CompilerIrBlockList)
   (vars i64)
-  (asgn regalloc.CompilerRegAssignmentTable))
+  (asgn regalloc.CompilerRegAssignmentTable)
+  ;; The legacy frame slot of each variable's lowest word, or empty.
+  (color (__tl_dyn-array i64)))
 
 ;; Two-word group (`String`, slice refs, 16-B all-GP register groups): word0 at
 ;; the home's low slot / first register, word1 at +8 / second register.
@@ -850,8 +853,8 @@
       [(None) false])))
 
 ;; Whether `func` may call or use a frame in MIR: every function at -O1, the
-;; cold straight-line ones at -O2. The rest of -O2 and all of -Os keep the
-;; frameless leaf scope, as the MIR lowering still lacks legacy patterns.
+;; cold ones at -O2. Warm -O2 and all of -Os keep the frameless leaf scope, as
+;; the MIR lowering still lacks legacy patterns.
 (define (framed-mir?
   [st : bs.CompilerBackendState]
   [func : (& ir.CompilerIrFunction)]) : bool
@@ -861,7 +864,7 @@
     [(bs.compiler-backend-state-optimize-for-size? st) false]
     [else
       (match func
-        [(Function _ _ _ _ (Array seq) _ cold?) (and cold? (= seq.len 1))])]))
+        [(Function _ _ _ _ _ _ cold?) cold?])]))
 
 ;; A scalar, pointer or thin-reference type: the frameless leaf scope.
 (define (leaf-ty? [bases : i64] [ty : (& ast.AstType)]) : bool
@@ -978,18 +981,7 @@
       (when
         (or
           (< vars 0)
-          (and
-            (not framed?)
-            (or
-              (> params.len 6)
-              ;; Closed ELF -O2 now shares cold runs and tails in MIR.
-              (and
-                cold?
-                (or
-                  tp.windows
-                  (not (bs.compiler-backend-state-closed-executable? st))
-                  (not (bs.compiler-backend-state-scalar-registers-enabled? st))
-                  (bs.compiler-backend-state-optimize-for-size? st)))))
+          (and (not framed?) (or (> params.len 6) cold?))
           (not (ir.compiler-ir-function-abi-ordinary? fn-abi))
           (bc.compiler-backend-tls-current-arena-call-id? name)
           (cbi.compiler-builtin-backend-tl-alloc-id? name)
@@ -1913,7 +1905,7 @@
                   [txt : String (ir.compiler-ir-payload-text id)]
                   (when
                     (= (str.string-length (& txt)) 0)
-                    (mov! b mo.mir-op-mov-ri 8 d 0 0 0)
+                    (mov! b mo.mir-op-mov-ri 8 d 0 kfl 0)
                     (return true))
                   (bo.compiler-backend-string-data-label (& txt)))]
               [_ (return false)])]
@@ -4815,19 +4807,22 @@
             [else 48])))
       (return 0))
     (let
-      [da : MirAddr (copy-addr! b ctx pi dv ctx.s1)]
+      ;; No value lives in the cold pair: addresses are formed right there.
+      [pair? : bool (and o2? ctx.cold? (= (bit-and ctx.used 0xc00) 0))]
+      [s1 : i64 (pick pair? 11 ctx.s1)]
+      [da : MirAddr (copy-addr! b ctx pi dv s1)]
       ;; A thunk reads no %rsp base: its call moves %rsp.
       [plain? : bool (and da.ok (= da.idx no-reg) (!= da.base r-rsp))]
       [dr : i64
         (cond
           [(not da.ok) -1]
           [plain? da.base]
-          [(< ctx.s1 0) -1]
+          [(< s1 0) -1]
           [else
-            (lea-addr! b ctx.s1 da)
-            ctx.s1])]
+            (lea-addr! b s1 da)
+            s1])]
       [bias : i64 (pick plain? da.disp 0)]
-      [s2 : i64 (pick (= dr ctx.s1) ctx.s2 ctx.s1)]
+      [s2 : i64 (cond [pair? 10] [(= dr s1) ctx.s2] [else s1])]
       [sa : MirAddr
         (if (>= dr 0)
           (copy-addr! b ctx pi sv s2)
@@ -4841,23 +4836,17 @@
             (lea-addr! b s2 sa)
             s2])]
       (when (< sr 0) (return -1))
-      (let
-        [canon? : bool
-          (and
-            ctx.cold?
-            (= (bit-and ctx.used 0xc00) 0)
-            (not (and (= sr 11) (= dr 10)))
-            (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))]
-        (when
-          canon?
-          (when (!= dr 10) (rr! b 10 sr))
-          (if (= bias 0)
-            (rr! b 11 dr)
-            (lea-addr! b 11 (MirAddr true dr no-reg 0 bias)))
-          (when (= dr 10) (rr! b 10 sr))
-          (set! sr 10)
-          (set! dr 11)
-          (set! bias 0)))
+      (when
+        (and
+          pair?
+          (not (copy-thunk-known? b st (& (copy-thunk-key size sr dr bias)))))
+        (when (!= sr 10) (rr! b 10 sr))
+        (if (!= bias 0)
+          (lea-addr! b 11 (MirAddr true dr no-reg 0 bias))
+          (when (!= dr 11) (rr! b 11 dr)))
+        (set! sr 10)
+        (set! dr 11)
+        (set! bias 0))
       (let
         [srcs : String (abi.compiler-abi-register-spelling sr)]
         [dsts : String (abi.compiler-abi-register-spelling dr)]
@@ -5094,6 +5083,19 @@
                 (and (!= t label) (total-trap? ctx seq t trap (- fuel 1)))]
               [_ false])))])))
 
+;; Block `bi` computes `id` itself, and not as a copy: nothing that runs the
+;; block again reads it, and no other value has its register.
+(define (fresh-def? [seq : (& ir.CompilerIrBlockSeq)] [bi : i64] [id : i64]) : bool
+  (when (< bi 0) (return false))
+  (match (& (array-ref seq.slots bi))
+    [(Block _ instrs)
+      (for [i (it.range 0 instrs.len)]
+        (match (& (array-ref instrs.slots i))
+          [(or (BinOp d _ _ _ _) (UnOp d _ _ _) (Load d _ _))
+            (when (= d id) (return true))]
+          [_ unit]))])
+  false)
+
 ;; Dense-table dispatch through the legacy prefix table
 ;; (`compiler-backend-emit-switch-tables-functions-into`): its entries name
 ;; the legacy case labels, which the MIR blocks (or Phi edge blocks) take.
@@ -5137,14 +5139,18 @@
         (switch-join-dup? ctx seq cases))
       (return false))
     (let
-      ;; A wide index whose only use is this dispatch is rebased, indexed and
-      ;; jumped through in place, as the legacy dying-index form does.
+      ;; A wide index that this block computes for the dispatch alone is rebased,
+      ;; indexed and jumped through in place, as the legacy dying-index form
+      ;; does. One use is not enough: the block may run again for one index.
       [own? : bool
         (and
           (>= vr 0)
           (= (ty-w t) 8)
           (match rv
-            [(Var id) (= (array-ref ctx.uses id) 1)]
+            [(Var id)
+              (and
+                (= (array-ref ctx.uses id) 1)
+                (fresh-def? seq (lbl-blk ctx from-lbl) id))]
             [_ false]))]
       [ir : i64
         (pick (and (>= vr 0) (= (ty-w t) 8) (or own? (= base 0))) vr s1)]
@@ -6048,12 +6054,75 @@
                 [else (set! (array-ref regs v) reg-spill)])))
           used)))))
 
+;; Added to the slot of a two-word group's first word.
+(define color-pair : i64
+  0x40000000)
+
+;; The slots legacy stack coloring gives the planned blocks: values live in
+;; disjoint ranges, and the copies of one spilled Phi web, share them. A
+;; variable with no slot, or a pair with split words, gets -1.
+(define (frame-colors
+  [bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [splan : regalloc.CompilerRegPlan]
+  [cs : (& regalloc.CompilerRegCallSaveRewrite)]) : (__tl_dyn-array i64)
+  (match cs
+    [(Rewrite blks origins vars _ _)
+      (let
+        [plan : regalloc.CompilerRegPlan
+          (regalloc.compiler-reg-plan-with-call-save-rewrite splan cs)]
+        [groups : live.CompilerLiveI64Set
+          (regalloc.compiler-reg-group-vars-fixpoint
+            (&
+              (regalloc.compiler-reg-group-vars-from-types
+                bases
+                (regalloc.compiler-reg-plan-types (& plan))
+                (&
+                  (regalloc.compiler-reg-group-vars-blocks
+                    (live.compiler-live-set-empty)
+                    blks))))
+            blks)]
+        (match (regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+          origins
+          bases
+          (& plan)
+          (& groups)
+          params
+          blks
+          (regalloc.compiler-reg-plan-var-count (& plan) vars)
+          vars
+          (& (live.compiler-live-set-empty))
+          (& (__tl_make-array i64 0))
+          false
+          false
+          true
+          false
+          (& (live.compiler-live-function-empty)))
+          [(None) (__tl_make-array i64 0)]
+          [(Remap remap frame off0 off1 _)
+            (for [v (it.range 0 (array-length remap))]
+              (let
+                [o : i64
+                  (if (< v (array-length off0))
+                    (array-ref off0 v)
+                    0)]
+                (cond
+                  [(= o 0)
+                    (when
+                      (>= (array-ref remap v) frame)
+                      (set! (array-ref remap v) -1))]
+                  [(= (array-ref off1 v) (+ o 8))
+                    (set! (array-ref remap v) (+ color-pair (- (/ o -8) 1)))]
+                  [else (set! (array-ref remap v) -1)])))
+            remap]))]))
+
 (define (plan-o2
   [bases : i64]
   [fn-abi : abi.CompilerRegTargetAbi]
   [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
-  [func : (& ir.CompilerIrFunction)]) : O2Plan
+  [func : (& ir.CompilerIrFunction)]
+  [color? : bool]) : O2Plan
   (regalloc.compiler-reg-set-rbp-pool-enabled! false)
   (let
     [wt : regalloc.CompilerRegVarTypes
@@ -6082,15 +6151,22 @@
         svars
         stys
         (& splan))]
+    [asgn : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-plan-assignments (& splan))]
+    [color : (__tl_dyn-array i64)
+      (if color?
+        (match func
+          [(Function _ params _ _ _ _ _)
+            (frame-colors bases params splan (& cs))])
+        (__tl_make-array i64 0))]
     (match cs
       [(Rewrite out-blks _ out-vars extra-asgn _)
         (O2Plan
           true
           out-blks
           out-vars
-          (regalloc.compiler-reg-assignment-table-merge
-            extra-asgn
-            (regalloc.compiler-reg-plan-assignments (& splan))))])))
+          (regalloc.compiler-reg-assignment-table-merge extra-asgn asgn)
+          color)])))
 
 (define (assign-o2-from-plan!
   [vars : i64]
@@ -6135,10 +6211,8 @@
               [(Some (Remat inner))
                 (unless
                   (match (& inner)
-                    [(or (I64 _) (Bool _) (Char _) (Unit) (GlobalAddr _)
-                         (Global _))
-                      true]
-                    [_ false])
+                    [(Global _) true]
+                    [_ (remat-word? (& inner))])
                   (return -1))
                 (set! (array-ref regs v) reg-remat)
                 (set! (array-ref remats v) inner)]
@@ -6290,12 +6364,85 @@
           (set! (array-ref da v) (no-addr)))))
     da))
 
+;; The legacy slot of `v`'s lowest word, or -1.
+(define (color-slot
+  [color : (& (__tl_dyn-array i64))]
+  [scan : (& ScanInfo)]
+  [v : i64]) : i64
+  (let
+    [c : i64 (array-ref color v)]
+    (cond
+      [(not (grp? (array-ref scan.var-tys v))) (pick (< c color-pair) c -1)]
+      [(>= c color-pair) (- c color-pair)]
+      [else -1])))
+
+;; Give the variables that live in the frame their legacy slots, less the ones
+;; none of them uses; a higher slot is a lower address. Lone words come first,
+;; nearest %rsp. One sweep places the rest, so pairs and objects stay whole.
+;; Returns the next free offset.
+(define (place-colored!
+  [vars : i64]
+  [scan : (& ScanInfo)]
+  [color : (& (__tl_dyn-array i64))]
+  [in-range : (& (__tl_dyn-array bool))]
+  [regs : (& (__tl_dyn-array i64))]
+  [slots : (&mut (__tl_dyn-array i64))]
+  [done : (&mut (__tl_dyn-array bool))]) : i64
+  (when (= (array-length color) 0) (return 0))
+  (let
+    [n : i64 0]
+    [next : i64 0]
+    (for [v (it.range 0 vars)]
+      (let
+        [c : i64 (color-slot color scan v)]
+        (when (>= c n) (set! n (+ c 1)))
+        (for [k (it.range 0 (array-ref scan.addr-words v))]
+          (when
+            (or (< c k) (!= (color-slot color scan (- v k)) (- c k)))
+            (return 0)))))
+    (let
+      ;; 1 for a slot of lone words, 2 for one of a pair or object.
+      [kind : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+      [off : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+      [homed : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+      (for [s (it.range 0 n)]
+        (set! (array-ref kind s) 0))
+      (for [v (it.range 0 vars)]
+        (let
+          [c : i64 (color-slot color scan v)]
+          [pair? : bool (grp? (array-ref scan.var-tys v))]
+          (set!
+            (array-ref homed v)
+            (and
+              (>= c 0)
+              (or (array-ref in-range v) (= (array-ref regs v) reg-spill))
+              (not (array-ref done v))))
+          (when
+            (array-ref homed v)
+            (if (or pair? (array-ref in-range v))
+              (set! (array-ref kind c) 2)
+              (when (= (array-ref kind c) 0) (set! (array-ref kind c) 1)))
+            (when pair? (set! (array-ref kind (- c 1)) 2)))))
+      (for [want (it.range 1 3)]
+        (for [k (it.range 1 (+ n 1))]
+          (when
+            (= (array-ref kind (- n k)) want)
+            (set! (array-ref off (- n k)) next)
+            (+= next 8))))
+      (for [v (it.range 0 vars)]
+        (when
+          (array-ref homed v)
+          (set! (array-ref slots v) (array-ref off (color-slot color scan v)))
+          (set! (array-ref done v) true)))
+      next)))
+
 (define (assign-local-slots!
   [vars : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [in-reg-cnt : i64]
   [scan : (& ScanInfo)]
   [regs : (& (__tl_dyn-array i64))]
+  [color : (& (__tl_dyn-array i64))]
   [slots : (&mut (__tl_dyn-array i64))]
   [dparam : (&mut (__tl_dyn-array i64))]) : i64
   (let
@@ -6315,7 +6462,6 @@
               (not (array-ref scan.var-written pid)))
             (set! (array-ref dparam pid) (- (array-ref scan.ppos p) in-reg-cnt))
             (set! (array-ref done pid) true))]))
-    (set! cur-off (place-hot-spills! vars scan regs slots (&mut done)))
     (let
       [in-range : (__tl_dyn-array bool) (__tl_make-array bool vars)]
       (for [v (it.range 0 vars)]
@@ -6325,16 +6471,23 @@
             (> w 0)
             (for [k (it.range (+ (- v w) 1) (+ v 1))]
               (set! (array-ref in-range k) true)))))
+      (set!
+        cur-off
+        (place-colored! vars scan color (& in-range) regs slots (&mut done)))
+      (when
+        (= cur-off 0)
+        (set! cur-off (place-hot-spills! vars scan regs slots (&mut done))))
       (let
         [i : i64 0]
         (while (< i vars)
-          (if (array-ref in-range i)
+          (if (and (array-ref in-range i) (not (array-ref done i)))
             (let
               [lo : i64 i]
               [hi : i64 i]
               (while (and
                 (< (+ hi 1) vars)
                 (array-ref in-range (+ hi 1))
+                (not (array-ref done (+ hi 1)))
                 (not (grp? (array-ref scan.var-tys hi)))
                 (not (grp? (array-ref scan.var-tys (+ hi 1)))))
                 (+= hi 1))
@@ -7559,6 +7712,7 @@
   [cold? : bool]
   [o2? : bool]
   [o2-asgn : regalloc.CompilerRegAssignmentTable]
+  [color : (& (__tl_dyn-array i64))]
   [use-vars : i64]
   [use-blocks : (& blk ir.CompilerIrBlockList)]
   [sym : (& str)]
@@ -7629,6 +7783,7 @@
                 in-reg-cnt
                 (& scan)
                 (& regs)
+                color
                 (&mut slots)
                 (&mut dparam))]
             [need-scr? : bool
@@ -7649,18 +7804,13 @@
                 (first-free (bit-and free-caller (bit-not (shl 1 s1))))
                 -1)]
             [saved-mask : i64 (bit-and used callee-gp-mask)]
+            [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
             ;; A Linux debug build keeps the %rbp frame chain (saved first).
-            [fp : bool
-              (and (bs.compiler-backend-state-debug-info? st) (not tp.windows))]
+            [fp : bool (and dbg? (not tp.windows))]
             [saved-regs : (Array i64 8) (array (pick fp r-rbp 0) 0 0 0 0 0 0 0)]
             [saved-cnt : i64 (pick fp 1 0)]
             [anchor? : bool
-              (and
-                framed?
-                cold?
-                scan.has-calls?
-                (>= local-bytes 80)
-                (not (bs.compiler-backend-state-debug-info? st)))]
+              (and framed? cold? scan.has-calls? (>= local-bytes 80) (not dbg?))]
             (when
               (and (< s1 0) need-scr?)
               (let
@@ -7670,6 +7820,13 @@
                   (set! s1 c1)
                   (set! saved-mask (bit-or saved-mask (shl 1 c1)))
                   (set! free-callee (bit-and free-callee (bit-not (shl 1 c1)))))))
+            ;; The plan may take every register it knows; %rbp is not one.
+            (when
+              (and (< s1 0) need-scr? cold? framed? (not dbg?))
+              (set! s1 r-rbp)
+              (set! anchor? false)
+              (set! (array-ref saved-regs 0) r-rbp)
+              (set! saved-cnt 1))
             (when
               (and (< s2 0) need-scr?)
               (let
@@ -7723,7 +7880,6 @@
                   (__tl_make-array i64 0))]
               [b : mo.MirFnBuilder
                 (mo.mir-fn-builder-with-capacity (mir-capacity-hint seq))]
-              [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
               [fsrc : ir.CompilerMaybeSourceLocation
                 (if dbg?
                   (bs.compiler-backend-source-span-index-lookup-location
@@ -7897,8 +8053,9 @@
                     (& drec))))))))]))
 
 ;; Spill words relative to `bias` (the rsp displacement of local byte 0):
-;; `cand` marks each 8-byte spill slot no address is taken of, so only rsp-based
-;; loads and stores in the function's own stream reach it.
+;; `cand` marks each 8-byte spill slot only lone words live in, none with its
+;; address taken, so only rsp-based loads and stores in the function's own
+;; stream reach it.
 (defstruct DseSlots
   (bias i64)
   (cand (__tl_dyn-array bool)))
@@ -7921,6 +8078,27 @@
           (not (array-ref scan.force-stack v))
           (not (grp? (array-ref scan.var-tys v))))
         (set! (array-ref cand (shr (- (array-ref slots v) bias) 3)) true)))
+    ;; Values that share a slot have one home: a pair or object may be another.
+    (for [v (it.range 0 vars)]
+      (let
+        [k : i64 (shr (- (array-ref slots v) bias) 3)]
+        [pair? : bool (grp? (array-ref scan.var-tys v))]
+        (when
+          (and
+            (>= (array-ref slots v) bias)
+            (or pair? (array-ref scan.force-stack v)))
+          (for [w
+            (it.range
+              k
+              (+
+                k
+                (*
+                  (pick pair? 2 1)
+                  (pick
+                    (> (array-ref scan.addr-words v) 1)
+                    (array-ref scan.addr-words v)
+                    1))))]
+            (when (< w (array-length cand)) (set! (array-ref cand w) false))))))
     (DseSlots bias cand)))
 
 ;; The candidate spill word holding all of [d, d + w), or -1.
@@ -8000,6 +8178,8 @@
           (when
             (= s1 r-rsp)
             (cond
+              ;; It names the frame, not a word of it.
+              [(anchor-lea? (& ins)) unit]
               [(or (= op mo.mir-op-store-r) (= op mo.mir-op-store-i))
                 (when
                   (and (= d no-reg) (>= (dse-store-word ds ins) 0))
@@ -8113,7 +8293,7 @@
                 cold?)])]
         (if (bs.compiler-backend-state-scalar-registers-enabled? st)
           (let
-            [o2p : O2Plan (plan-o2 bases tp.abi st pi func)]
+            [o2p : O2Plan (plan-o2 bases tp.abi st pi func framed?)]
             ;; A frameless leaf keeps its own blocks: the plan only splits calls.
             (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))
             (lower-blocks-and-commit!
@@ -8128,6 +8308,7 @@
               cold?
               true
               o2p.asgn
+              (& o2p.color)
               o2p.vars
               (if framed?
                 (& o2p.blocks)
@@ -8152,6 +8333,7 @@
             cold?
             false
             (regalloc.compiler-reg-assignment-table-empty)
+            (& (__tl_make-array i64 0))
             orig-vars
             orig-blocks
             sym

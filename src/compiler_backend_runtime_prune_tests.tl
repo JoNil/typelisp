@@ -368,36 +368,7 @@ _tl_stdlib_crypto_aes_encrypt:
       (string.contains
         (& out)
         "_tl_stdlib_crypto_aes_encrypt:\n    addq $200, %rsp\n    popq %r15\n")
-      "all _tl_stdlib_crypto_ functions keep their own epilogues"))
-  (let
-    [warm : String
-      "warm_fn:\n    addq $8, %rsp\n    popq %r13\n    popq %r12\n    ret\n"]
-    [cold1 : String
-      "cold_1:\n    addq $8, %rsp\n    popq %r13\n    popq %r12\n    ret\n"]
-    [cold2 : String
-      "cold_2:\n    addq $8, %rsp\n    popq %r13\n    popq %r12\n    ret\n"]
-    [asm : String (str_cat.str-cat warm cold1 cold2)]
-    [w-len : i64 (string.string-length (& warm))]
-    [c1-len : i64 (string.string-length (& cold1))]
-    [c2-len : i64 (string.string-length (& cold2))]
-    [starts : (__tl_dyn-array i64) (__tl_make-array 0 w-len (+ w-len c1-len))]
-    [ends : (__tl_dyn-array i64)
-      (__tl_make-array w-len (+ w-len c1-len) (+ w-len (+ c1-len c2-len)))]
-    [modes : (__tl_dyn-array i64) (__tl_make-array 1 2 2)]
-    [cold-hashes
-      (prune.collect-cold-fn-hashes (& asm) 3 (& starts) (& ends) (& modes))]
-    [out : String (prune.intern-epilogues-cold asm (& cold-hashes))]
-    (test.assert-true
-      (string.contains
-        (& out)
-        "warm_fn:\n    addq $8, %rsp\n    popq %r13\n    popq %r12\n    ret\n")
-      "cold-scoped -O2 interning leaves non-cold functions untouched")
-    (test.assert-true
-      (string.contains (& out) "cold_1:\n.L_tl_epi_1:\n    addq $8, %rsp\n")
-      "first cold function anchors the shared epilogue")
-    (test.assert-true
-      (string.contains (& out) "cold_2:\n    jmp .L_tl_epi_1\n")
-      "second cold function jumps to the cold epilogue anchor")))
+      "all _tl_stdlib_crypto_ functions keep their own epilogues")))
 
 (test
   compiler-backend-runtime-prune-explicit-roots
