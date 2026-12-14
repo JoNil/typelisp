@@ -18,6 +18,11 @@ typedef struct {
 } IntFloat;
 
 typedef struct {
+  const char *ptr;
+  int64_t len;
+} String;
+
+typedef struct {
   double f;
   int64_t i;
 } FloatInt;
@@ -116,18 +121,17 @@ int64_t tl_cabi_two_globals(float a, double b, float c, double d, float e,
              i);
 }
 
-/* A TypeLisp string is its address and length. Here it takes the last two
+/* A TypeLisp string is this struct. Here its words take the last two
  * integer registers, so `x` goes on the stack. */
 int64_t tl_cabi_two_string_mixed(int64_t a, int64_t b, int64_t c, int64_t d,
-                                 const char *s, int64_t length, IntFloat x) {
-  return add(add(fold(a, b, c, d, length, x.i), x.f), *s == 'h');
+                                 String s, IntFloat x) {
+  return add(add(fold(a, b, c, d, s.len, x.i), x.f), *s.ptr == 'h');
 }
 
 /* One integer register is left after the string, and `f` takes it. */
 int64_t tl_cabi_two_string_ints(int64_t a, int64_t b, int64_t c,
-                                const char *s, int64_t length, Ints x,
-                                int64_t f) {
-  return add(add(fold(a, b, c, length, x.a, x.b), f), *s == 'f');
+                                String s, Ints x, int64_t f) {
+  return add(add(fold(a, b, c, s.len, x.a, x.b), f), *s.ptr == 'f');
 }
 
 /* Reads a Floats, `ints` integers, an IntFloat and a double after `ints`. The

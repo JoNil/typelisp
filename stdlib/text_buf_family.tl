@@ -35,21 +35,17 @@
 (define (text-buf-family-string-stride) : i64
   (comptime (size-of (type String))))
 
-;: Existing runtime abort ABI: writes the message to stderr and exits 134
-;: without reaching stdlib.io's descriptor writer.
-(extern (text-buf-family-abort [message : String]) : never (:symbol "tl_abort_string"))
-
 ;: Abort for a dense chunk count beyond its store's slots. Shared and cold so
 ;: each generated check stays one call.
 (define (text-buf-family-count-overrun)
   (:cold) : never
-  (text-buf-family-abort "text-buf: chunk count exceeds its store\n"))
+  (checked_size.size-abort "text-buf: chunk count exceeds its store\n"))
 
 ;: Abort for a length that does not match the chunks' text. Shared and cold
 ;: like `text-buf-family-count-overrun`.
 (define (text-buf-family-length-mismatch)
   (:cold) : never
-  (text-buf-family-abort "text-buf: length does not match its chunks\n"))
+  (checked_size.size-abort "text-buf: length does not match its chunks\n"))
 
 ;; The remaining `box-get` spellings in this file occur only inside checked-in
 ;; quasiquoted AST templates. The published seed must be able to parse those

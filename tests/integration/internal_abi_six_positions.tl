@@ -5,16 +5,14 @@
 
 (extern (c-exports) : i64 (:symbol "tl_abi_c_exports"))
 (extern (c-concat5
-  [a : (Ptr u8)]
-  [a-len : i64]
-  [b : (Ptr u8)]
-  [b-len : i64]
-  [c : (Ptr u8)]
-  [c-len : i64]
-  [d : (Ptr u8)]
-  [d-len : i64]
-  [e : (Ptr u8)]
-  [e-len : i64]) : String (:symbol "tl_abi_c_concat5"))
+  [a : String]
+  [b : String]
+  [c : String]
+  [d : String]
+  [e : String]) : String (:symbol "tl_abi_c_concat5"))
+
+;; The runtime takes and returns a `String` as two words, which no C type does.
+;; This result is the first one; the C side checks the second.
 (extern (raw-concat5
   [a : (Ptr u8)]
   [a-len : i64]
@@ -25,7 +23,7 @@
   [d : (Ptr u8)]
   [d-len : i64]
   [e : (Ptr u8)]
-  [e-len : i64]) : String (:symbol "tl_string_concat5"))
+  [e-len : i64]) : (Ptr u8) (:symbol "tl_string_concat5"))
 (extern (c-preserved) : i64 (:symbol "tl_abi_c_preserved"))
 (extern (c-touch [value : i64]) : i64 (:symbol "tl_abi_c_touch"))
 (extern (c-entry) : i64 (:symbol "tl_abi_c_entry"))
@@ -168,33 +166,22 @@
       (= (closure 1 2 3 4 5) (+ x 15))
       (= (pressure x) (+ (* 17 x) 89))
       (= (c-exports) 1)
+      (string.eq (c-concat5 "a" "b" "c" "d" "e") "abcde")
       (string.eq
         (unsafe
-          (c-concat5
-            (string-data "a")
-            1
-            (string-data "b")
-            1
-            (string-data "c")
-            1
-            (string-data "d")
-            1
-            (string-data "e")
-            1))
-        "abcde")
-      (string.eq
-        (unsafe
-          (raw-concat5
-            (string-data "a")
-            1
-            (string-data "b")
-            1
-            (string-data "c")
-            1
-            (string-data "d")
-            1
-            (string-data "e")
-            1))
+          (string-from-bytes
+            (raw-concat5
+              (string-data "a")
+              1
+              (string-data "b")
+              1
+              (string-data "c")
+              1
+              (string-data "d")
+              1
+              (string-data "e")
+              1)
+            5))
         "abcde")
       (string.eq (str_cat.str-cat "a" "b" "c" "d" "e") "abcde")
       (= (call-macro (c-entry) 11 12 13 14 15 16) 70)

@@ -1,0 +1,5 @@
+# C exports take and return a String as a C struct by value, as C externs do
+# (#11824).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_string_export|all|0,1,2|tests/integration/c_abi_string_export.tl|42|-|-|benchmarks/c_abi_string_export/baseline.c stdlib/string.tl|-

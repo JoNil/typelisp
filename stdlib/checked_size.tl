@@ -3,8 +3,18 @@
 ;# Invalid operands or signed-i64 overflow abort with status 134 and
 ;# `size: arithmetic overflow` before arithmetic or allocation. Callers retain
 ;# responsibility for the live-prefix and ownership invariants of their storage.
-;: Existing runtime abort ABI; importing a collection here would create cycles.
-(extern (size-abort [message : String]) : never (:symbol "tl_abort_string"))
+;: Existing runtime abort ABI, which takes a message as its two words. Importing
+;: a collection here would create cycles.
+(unsafe
+  (extern (size-abort-words [data : (Ptr u8)] [len : i64]) : never (:symbol "tl_abort_string")))
+
+;: Write `message` to stderr and exit 134, without reaching stdlib.io. `message`
+;: is read twice, so pass a literal or a name. A macro, so each call site stays
+;: one call and the checks here inline as before.
+(defmacro (size-abort [message : Expr]) : never
+  ;; The message holds exactly its length of initialized bytes.
+  `(unsafe
+    (size-abort-words (string-data ,message) (string-length ,message))))
 
 ;: Add non-negative sizes after proving the sum is representable.
 (define (add [left : i64] [right : i64]) : i64

@@ -56,18 +56,12 @@
 ;# an unsafe call-site context. Nominal Debug hooks receive the value, Formatter
 ;# and current DebugContext. Debug builders add punctuation and recurse with
 ;# the same context across String and streaming destinations.
+(import stdlib.checked_size)
 (import stdlib.clone)
 (import stdlib.comptime)
 (import stdlib.format_writer_core)
 (import stdlib.str_cat)
 (import stdlib.string)
-
-;: Runtime panic entry used by formatting without depending on `stdlib.io`.
-;:
-;: `tl_abort_string` accepts the same two-word string handle for owned `String`
-;: and borrowed `str`; this declaration intentionally takes the owned form so
-;: importing formatting does not introduce reference-typed runtime ABI state.
-(extern (format-runtime-abort-string [message : String]) : never (:symbol "tl_abort_string"))
 
 ;: Render one supported ASCII/control character as a String for formatting.
 (define (format-char-string [value : char]) : String
@@ -81,8 +75,7 @@
       [(= code 13) "\r"]
       [(and (>= code 32) (<= code 126))
         (string.substring printable (- code 32) 1)]
-      [else
-        (format-runtime-abort-string "format: unsupported non-printable char")])))
+      [else (checked_size.size-abort "format: unsupported non-printable char")])))
 
 ;: Classify one byte for delimiter-aware Debug escaping.
 ;:
@@ -113,7 +106,7 @@
 ;: Add one escape width while keeping output length in signed-i64 range.
 (define (format-debug-checked-length-add [current : i64] [amount : i64]) : i64
   (if (> current (- 9223372036854775807 amount))
-    (format-runtime-abort-string "format: Debug output length overflow")
+    (checked_size.size-abort "format: Debug output length overflow")
     (+ current amount)))
 
 ;: Read either a raw range byte or the inline byte used by the char wrapper.
@@ -385,7 +378,7 @@
               (ptr-read (ptr-cast slot : (Ptr ArgumentsStringSink))))]
           [required : i64
             (if (> sink.len (- 9223372036854775807 count))
-              (format-runtime-abort-string
+              (checked_size.size-abort
                 "format: Arguments output length overflow")
               (+ sink.len count))]
           (if (> required (array-length sink.slots))
@@ -554,14 +547,14 @@
 ;: Validate one runtime-provided width before allocation or arithmetic.
 (define (format-width-count-runtime [count : i64]) : i64
   (if (< count 0)
-    (format-runtime-abort-string
+    (checked_size.size-abort
       "format: dynamic width argument must be nonnegative")
     count))
 
 ;: Validate one runtime-provided precision before rendering or allocation.
 (define (format-precision-count-runtime [count : i64]) : i64
   (if (< count 0)
-    (format-runtime-abort-string "format: precision count must be nonnegative")
+    (checked_size.size-abort "format: precision count must be nonnegative")
     count))
 
 ;: Fill a caller-validated live destination byte range.
@@ -647,7 +640,7 @@
     (or
       (< options.width 0)
       (and options.precision-present (< options.precision 0)))
-    (format-runtime-abort-string "format: negative width or precision"))
+    (checked_size.size-abort "format: negative width or precision"))
   (let
     [rendered-len : i64 (string.string-length rendered)]
     [display-len : i64
@@ -3871,7 +3864,7 @@
           __tl_format_direct_sink_token))]
     [__tl_format_direct_finished (array-ref __tl_format_direct_sink_cell 0)]
     (if (!= __tl_format_direct_status 0)
-      (stdlib.format.format-runtime-abort-string
+      (stdlib.checked_size.size-abort
         "format: internal direct-hook String sink failed")
       (if (= __tl_format_direct_finished.len 0)
         ""
@@ -7623,7 +7616,7 @@
         [__tl_format_arguments_finished
           (array-ref __tl_format_arguments_sink_cell 0)]
         (if (!= __tl_format_arguments_status 0)
-          (stdlib.format.format-runtime-abort-string
+          (stdlib.checked_size.size-abort
             "format: internal Arguments String sink failed")
           (if (= __tl_format_arguments_finished.len 0)
             ""
@@ -8147,7 +8140,7 @@
         (set! significant-len (- significant-len 1))))
     (when
       (and precision-present (= precision 9223372036854775807))
-      (format-runtime-abort-string "format: exponent output length overflow"))
+      (checked_size.size-abort "format: exponent output length overflow"))
     (let
       [output-significant-len : i64
         (if precision-present
@@ -8235,7 +8228,7 @@
               (if (>
                 fraction-digits
                 (- 9223372036854775807 (+ fixed-output-len 1)))
-                (format-runtime-abort-string
+                (checked_size.size-abort
                   "format: exponent output length overflow")
                 (+ fixed-output-len (+ 1 fraction-digits)))
               fixed-output-len)]
@@ -8956,8 +8949,7 @@
     (if (= precision 0)
       base
       (if (> precision (- 9223372036854775807 (+ base 1)))
-        (format-runtime-abort-string
-          "format: fixed float output length overflow")
+        (checked_size.size-abort "format: fixed float output length overflow")
         (+ base (+ 1 precision))))))
 
 ;: Render exact decimal digits at `scale`, extending to requested precision.
@@ -8973,11 +8965,10 @@
   ;; deriving any raw destination ranges from scale or precision.
   (when
     (or (< scale 0) (< precision scale))
-    (format-runtime-abort-string
-      "format: invalid fixed float scale or precision"))
+    (checked_size.size-abort "format: invalid fixed float scale or precision"))
   (when
     (= (string.string-length (& digits)) 0)
-    (format-runtime-abort-string "format: fixed float digits must not be empty"))
+    (checked_size.size-abort "format: fixed float digits must not be empty"))
   (let
     [digits-len : i64 (string.string-length (& digits))]
     [decimal-position : i64 (- digits-len scale)]

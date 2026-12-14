@@ -1,0 +1,73 @@
+# A dependency's C export that takes or returns a struct, or a String on Win64,
+# has a C entry that converts them. An importer calls the function itself, an
+# extern with the export's symbol calls the C entry (#11824). Each main returns
+# 0, or the number of its first wrong check.
+do none
+target -
+opt 0 1 2 s
+
+case package-c-export-abi
+file provider/typelisp.pkg
+(package (name "cexports") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file provider/src/lib.tl
+(module cexports.src.lib)
+
+(defstruct Wide (:repr c) (a i64) (b i64) (c i64))
+
+(define (wide-sum [x : i64] [w : Wide] [y : i64])
+  (:export-symbol "cexports_wide_sum") : i64
+  (+ (* y 10000) (+ (* x 1000) (+ (* w.a 100) (+ (* w.b 10) w.c)))))
+
+(define (wide-make [x : i64]) (:export-symbol "cexports_wide_make") : Wide
+  (Wide x (+ x 1) (+ x 2)))
+
+(define (string-size [x : i64] [s : String] [t : String] [y : i64])
+  (:export-symbol "cexports_string_size") : i64
+  (+ (* 1000 x) (+ (* 100 (length s)) (+ (* 10 (length t)) y))))
+
+(define (string-pick [x : i64] [s : String] [t : String])
+  (:export-symbol "cexports_string_pick") : String
+  (if (= x 1) s t))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cexports "../provider")))
+end-file
+file app/src/main.tl
+(import cexports.src.lib as dep)
+(import foreign as foreign)
+
+(define (apply-size [f : (-> i64 String String i64 i64)]) : i64
+  (f 4 "ab" "c" 5))
+
+(define (main) : i64
+  (let
+    [made (dep.wide-make 7)]
+    (cond
+      [(!= (dep.wide-sum 4 (dep.Wide 1 2 3) 5) 54123) 1]
+      [(!= (+ (* 100 made.a) (+ (* 10 made.b) made.c)) 789) 2]
+      [(!= (dep.string-size 4 "ab" "c" 5) 4215) 3]
+      [(!= (length (dep.string-pick 1 "abc" "de")) 3) 4]
+      [(!= (length (dep.string-pick 2 "abc" "de")) 2) 5]
+      [(!= (apply-size dep.string-size) 4215) 6]
+      [else (foreign.calls)])))
+end-file
+file app/src/foreign.tl
+(extern (string-size [x : i64] [s : String] [t : String] [y : i64]) : i64 (:symbol "cexports_string_size"))
+(extern (string-pick [x : i64] [s : String] [t : String]) : String (:symbol "cexports_string_pick"))
+
+(define (apply-pick [f : (-> i64 String String String)]) : String
+  (f 1 "abc" "de"))
+
+(define (calls) : i64
+  (cond
+    [(!= (string-size 4 "ab" "c" 5) 4215) 7]
+    [(!= (length (string-pick 2 "abc" "de")) 2) 8]
+    [(!= (length (apply-pick string-pick)) 3) 9]
+    [else 0]))
+end-file
+step run
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0

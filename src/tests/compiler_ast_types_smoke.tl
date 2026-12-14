@@ -1,6 +1,7 @@
 ;; compiler_ast_types_smoke.tl - Runnable AST data-shape smoke.
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
+(import compiler_abort as abort)
 (import compiler_ast_types as ast)
 (import compiler_ast_types_tests as ast_tests)
 (import compiler_builtin_ids as cbi)
@@ -3250,8 +3251,7 @@
   (match (ast.ast-node-pool-context-type-stamp pools)
     [(ast.AstMaybeTypePoolStamp.Some stamp) stamp]
     [(ast.AstMaybeTypePoolStamp.No)
-      (ci.intern-runtime-abort-string
-        "tl: test expected a live type pool stamp\n")]))
+      (abort.compiler-abort "tl: test expected a live type pool stamp\n")]))
 
 (define (compiler-ast-type-pool-stamp-smoke?) : bool
   (let

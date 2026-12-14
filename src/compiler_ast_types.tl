@@ -4,6 +4,7 @@
 ;; Parser/typechecker registries and inferred/lowered facts live elsewhere.
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
+(import compiler_abort as abort)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
 (import stdlib.dense_list)
@@ -47,7 +48,7 @@
   (let
     [next : i64 ast-type-pool-next-revision]
     (if (or (<= next 0) (= next 9223372036854775807))
-      (ci.intern-runtime-abort-string "tl: type pool revision exhausted\n")
+      (abort.compiler-abort "tl: type pool revision exhausted\n")
       (begin
         (set! ast-type-pool-next-revision (+ next 1))
         next))))
@@ -104,9 +105,9 @@
 (define (ast-type-pool-revision-truncate! [cell : u64] [mark : i64]) : i64
   (when
     (= (ast-type-pool-cursor-live-revision cell) 0)
-    (ci.intern-runtime-abort-string "tl: truncate retired type pool\n"))
+    (abort.compiler-abort "tl: truncate retired type pool\n"))
   (if (or (< mark 0) (> mark (ast-type-pool-cursor-count cell)))
-    (ci.intern-runtime-abort-string
+    (abort.compiler-abort
       "tl: type pool truncate mark outside the live length\n")
     (let
       [revision : i64 (ast-type-pool-revision-fresh!)]
@@ -1978,8 +1979,7 @@
       (let
         [segment-index : i64 (ast-expr-pool-cursor-segments bases)]
         (if (>= segment-index ast-node-pool-max-segments)
-          (ci.intern-runtime-abort-string
-            "tl: expression pool segment table exhausted\n")
+          (abort.compiler-abort "tl: expression pool segment table exhausted\n")
           unit)
         (if (= storage-root 0)
           (set! storage-root (arena.tl_arena_make))
@@ -2021,7 +2021,7 @@
 
 (define (ast-expr-pool-cursor-truncate! [bases : i64] [mark : i64]) : unit
   (if (or (< mark 0) (> mark (ast-expr-pool-cursor-count bases)))
-    (ci.intern-runtime-abort-string
+    (abort.compiler-abort
       "tl: expression pool truncate mark outside the live length\n")
     (ast-expr-pool-cursor-set! bases ast-expr-pool-cursor-count-slot mark)))
 
@@ -3232,8 +3232,7 @@
       [segment-index : i64 (deref cursor).segment-count]
       (when
         (>= segment-index ast-node-pool-max-segments)
-        (ci.intern-runtime-abort-string
-          "tl: type pool segment table exhausted\n"))
+        (abort.compiler-abort "tl: type pool segment table exhausted\n"))
       (let
         [new-segment : (__tl_dyn-array AstType)
           (in-arena
@@ -3642,7 +3641,7 @@
       [id : i64 (deref cursor).count]
       (when
         (= (deref cursor).revision 0)
-        (ci.intern-runtime-abort-string "tl: append to retired type pool\n"))
+        (abort.compiler-abort "tl: append to retired type pool\n"))
       (when
         (>= (shr id 10) (deref cursor).segment-count)
         (ast-type-pool-cursor-cover! cursor))
@@ -4070,7 +4069,7 @@
       [capacity : i64 (deref cursor).dedup-capacity]
       (when
         (= (deref cursor).revision 0)
-        (ci.intern-runtime-abort-string "tl: append to retired type pool\n"))
+        (abort.compiler-abort "tl: append to retired type pool\n"))
       (when
         (>= (* (deref cursor).dedup-count 2) capacity)
         (when

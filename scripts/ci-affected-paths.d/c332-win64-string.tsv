@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/c_abi_string_export.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c332-win64-string assembly-shape cases pin this fixture's calls at every level.

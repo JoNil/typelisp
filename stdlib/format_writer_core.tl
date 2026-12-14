@@ -6,6 +6,7 @@
 ;# checked capability adapter.  Active callbacks own the slot until release;
 ;# unregister waits for that lease, so a retained cross-thread callback cannot
 ;# race a caller returning from `format.write!`.
+(import stdlib.checked_size)
 (import stdlib.comptime)
 (import stdlib.string)
 
@@ -108,9 +109,6 @@
     (unsafe
       (ptr-write! (ptr-offset format-writer-registry-keys index) value))))
 
-;: Runtime abort entry used when every bounded registry slot is active.
-(extern (format-writer-registry-abort [message : String]) : never (:symbol "tl_abort_string"))
-
 ;: Acquire the process-wide registry lock.
 (unsafe
   (define (format-writer-registry-lock!) : unit
@@ -164,7 +162,7 @@
         (begin
           (unsafe
             (format-writer-registry-unlock!))
-          (format-writer-registry-abort
+          (checked_size.size-abort
             "format: writer capability registry exhausted"))
         (let
           [previous : i64

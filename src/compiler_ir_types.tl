@@ -4,6 +4,7 @@
 ;; See docs/compiler-core-ir-dependencies.md and its required dependency guard.
 (import stdlib.iterator)
 (import stdlib.string)
+(import compiler_abort as abort)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_builtin_ids as cbi)
@@ -777,7 +778,7 @@
   (let
     [slot : i64 (- payload (compiler-ir-payload-base))]
     (if (or (< slot 0) (>= slot compiler-ir-symbol-count))
-      (ci.intern-runtime-abort-string "tl: IR payload id outside the table\n")
+      (abort.compiler-abort "tl: IR payload id outside the table\n")
       slot)))
 
 (define (compiler-ir-payload-text [payload : i64]) : String
@@ -5093,6 +5094,8 @@
     [(ast.AstType.Tuple _) true]
     [(ast.AstType.Array _ _) true]
     [(ast.AstType.DynArray _) true]
+    ;; A Win64 C call returns a `String` through a pointer.
+    [(ast.AstType.String) true]
     [_ false]))
 
 ;; Lowering retypes an inline aggregate storage pointer to the physical `u64`

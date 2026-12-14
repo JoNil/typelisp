@@ -59,7 +59,6 @@
 (extern (tl_arena_current) : i64)
 (extern (tl_region_mark) : i64)
 (extern (tl_oob_abort) : never)
-(extern (intern-runtime-abort-string [message : String]) : never (:symbol "tl_abort_string"))
 
 (unsafe
   (extern (tl_arena_set [arg0 : i64]) : unit))
@@ -298,10 +297,10 @@
   (intern-ir-symbol-domain-limit))
 
 (define (intern-compiler-identity-domain-overflow-abort) : never
-  (intern-runtime-abort-string "tl: compiler identity domain exhausted\n"))
+  (abort.compiler-abort "tl: compiler identity domain exhausted\n"))
 
 (define (intern-pool-capacity-abort) : never
-  (intern-runtime-abort-string
+  (abort.compiler-abort
     "tl: intern pool capacity exhausted: source and generated lanes met\n"))
 
 (defmacro (intern-renderable-id? [id : Expr]) : bool
@@ -5988,7 +5987,7 @@
 ;; --- Global render & metadata query APIs ---
 (define (intern-str-slow [id : i64]) : String
   (if (>= (cast id : u64) (cast (intern-capacity) : u64))
-    (intern-runtime-abort-string
+    (abort.compiler-abort
       "tl: intern-str: id outside the intern pool (render structural keys through their session)\n")
     (let
       [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
