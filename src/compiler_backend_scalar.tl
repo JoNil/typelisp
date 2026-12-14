@@ -17872,8 +17872,9 @@
 ;; materialisation plus the addressing displacement in one operand, which is
 ;; what turns the two-instruction `movq g(%rip), %r ; movq (%r), %x` chain link
 ;; into a single `movq g+k(%rip), %x`. "" declines: a non-inline base, a
-;; non-constant offset, or a displacement outside the cell (defensive -- an
-;; in-bounds field access is all lowering produces for these).
+;; non-constant offset, a displacement outside the cell (defensive -- an
+;; in-bounds field access is all lowering produces for these), or a symbol a
+;; shared object reaches through the GOT.
 (define (compiler-backend-inline-aggregate-gep-operand
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
@@ -17888,7 +17889,12 @@
           (be_state.compiler-backend-inline-aggregate-global-size
             backend-state
             name)]
-        (if (= size 0)
+        (if (or
+          (= size 0)
+          (not
+            (be_operand.compiler-backend-remat-load-foldable?
+              backend-state
+              name)))
           ""
           (match (be_operand.compiler-backend-value-as-i64 offset)
             [(Some n)

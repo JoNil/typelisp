@@ -617,7 +617,14 @@ for endpoint in "$@"; do :; done
 case "$endpoint" in
     */jobs\?*) cat "$FINISH_API/jobs.json" ;;
     */artifacts\?*) cat "$FINISH_API/artifacts.json" ;;
-    */zip) id=${endpoint%/zip}; cat "$FINISH_API/zips/${id##*/}" ;;
+    */zip)
+        lag=$(cat "$FINISH_API/lag" 2> /dev/null || echo 0)
+        if [ "$lag" -gt 0 ]; then
+            echo $((lag - 1)) > "$FINISH_API/lag"
+            echo 'gh: Not Found (HTTP 404)' >&2
+            exit 1
+        fi
+        id=${endpoint%/zip}; cat "$FINISH_API/zips/${id##*/}" ;;
     *) exit 1 ;;
 esac
 EOF
@@ -649,6 +656,14 @@ finish_case() {
 finish_case sibling-running ready=0 . linux-1:11
 finish_case last-lane ready=1 . linux-1:11 linux-2:12
 cica_jq -e '.status=="pass" and (.lanes|length)==2' "$work/finish-last-lane/proof/coverage.json" > /dev/null || cica_fail 'finish wrote no coverage proof'
+# A just-uploaded archive can answer 404 for a moment; one that stays missing fails.
+echo 2 > "$finish_api/lag"
+finish_case lagging-archive ready=1 . linux-1:11 linux-2:12
+[ "$(cat "$finish_api/lag")" = 0 ] || cica_fail 'finish did not retry the lagging archive'
+echo 99 > "$finish_api/lag"
+finish_case missing-archive rejected . linux-1:11 linux-2:12
+[ "$(cat "$finish_api/lag")" = 94 ] || cica_fail 'finish did not stop after five download attempts'
+echo 0 > "$finish_api/lag"
 finish_case substituted-archive rejected '.[0].artifacts[1].digest="sha256:"+("0"*64)' linux-1:11 linux-2:12
 grep -q 'differs from the archive its lane uploaded' "$work/finish-substituted-archive.err" || cica_fail 'a substituted archive was not the rejection reason'
 for conclusion in failure cancelled skipped; do
