@@ -2275,7 +2275,7 @@
         (& call-instr))
       (& sa)
       (& (ir.compiler-ir-param-seq-empty))
-      (& (opt.OptInlineMaybeArgStaging.Unstaged))
+      (& (opt.OptInlineArgStaging false -1 (__tl_make-array bool 0) 0))
       (&mut edits)
       (&mut builder))
     (ir.compiler-ir-instr-builder-to-seq builder)))
@@ -94949,7 +94949,9 @@ return
         18]
       [else 42])))
 
-(define (opt-inline-global-actual-case?
+;; `frame` is the caller's var count; its one parameter is %0.
+(define (opt-inline-actual-case?
+  [frame : i64]
   [site : String]
   [body : String]
   [extra : String]
@@ -94958,7 +94960,9 @@ return
   (match (irt.program
     (str_cat.str-cat
       "global @capture_a : i64 = 7\nglobal @capture_b : i64 = 11\n"
-      "function @main(x=%0:i64) -> i64 vars 2 {\nentry:\n"
+      "function @main(x=%0:i64) -> i64 vars "
+      (string.int->string frame)
+      " {\nentry:\n"
       site
       "\n}\nfunction @touch(y=%0:i64, x=%1:i64) -> i64 vars 4 {\nentry:\n"
       body
@@ -94986,6 +94990,89 @@ return
                     (irt.blocks-text (opt.opt-function-blocks func))
                     (irt.blocks-text (irt.blocks expected))))]
               [(No) false])]))]))
+
+(define (opt-inline-global-actual-case?
+  [site : String]
+  [body : String]
+  [extra : String]
+  [expected : String]
+  [level : i64]) : bool
+  (opt-inline-actual-case? 2 site body extra expected level))
+
+(test
+  inline-local-actual-pointer-write
+  ;; #11715: a write through a pointer changes a caller local whose address is
+  ;; taken, so the inlined body reads a copy made at the call.
+  (for [level (iterator.range 1 3)]
+    (test.assert-true
+      (opt-inline-actual-case?
+        3
+        "%1 = addr_of %0\n%2 = call touch(%0, %1) : i64\nreturn %2"
+        "store_ptr %1, 9 : i64\n%2 = add %0, 1 : i64\nreturn %2"
+        ""
+        "entry:
+  %1 = addr_of %0
+  %3 = mov %0 : i64
+  store_ptr %1, 9 : i64
+  %5 = add %3, 1 : i64
+  %2 = mov %5 : i64
+  return %2
+"
+        level)
+      "an address-taken local keeps its call-entry value")))
+
+(test
+  inline-local-actual-writing-call
+  (test.assert-true
+    (opt-inline-actual-case?
+      3
+      "%1 = addr_of %0\n%2 = call touch(%0, %1) : i64\nreturn %2"
+      "%2 = call unknown_write(%1) : unit\n%3 = add %0, 1 : i64\nreturn %3"
+      ""
+      "entry:
+  %1 = addr_of %0
+  %3 = mov %0 : i64
+  %5 = call unknown_write(%1) : unit
+  %6 = add %3, 1 : i64
+  %2 = mov %6 : i64
+  return %2
+"
+      2)
+    "a call that may write memory keeps the call-entry value too"))
+
+(test
+  inline-local-actual-no-copy
+  (test.assert-true
+    (opt-inline-actual-case?
+      3
+      "%1 = addr_of %0\n%2 = call touch(%0, %1) : i64\nreturn %2"
+      "%2 = call inspect(%1) : i64\nstore @capture_a, %2 : i64\n%3 = add %0, 1 : i64\nreturn %3"
+      "function @inspect(p=%0:u64) -> i64 vars 4 {\nentry:\n%1 = entry_argc\n%2 = load %0 : i64\n%3 = add %1, %2 : i64\nreturn %3\n}"
+      "entry:
+  %1 = addr_of %0
+  %3 = call inspect(%1) : i64
+  store @capture_a, %3 : i64
+  %4 = add %0, 1 : i64
+  %2 = mov %4 : i64
+  return %2
+"
+      2)
+    "neither a reading call nor a global store can change a local")
+  (test.assert-true
+    (opt-inline-actual-case?
+      3
+      "%1 = mov 4096 : i64\n%2 = call touch(%0, %1) : i64\nreturn %2"
+      "store_ptr %1, 9 : i64\n%2 = add %0, 1 : i64\nreturn %2"
+      ""
+      "entry:
+  %1 = mov 4096 : i64
+  store_ptr %1, 9 : i64
+  %3 = add %0, 1 : i64
+  %2 = mov %3 : i64
+  return %2
+"
+      2)
+    "no pointer names a local whose address is never taken"))
 
 (test
   inline-global-actual-direct-opt1
@@ -95206,7 +95293,7 @@ i0.cont:
           0
           "invalid arity and global addresses are never captured")
         (test.assert-i64-eq
-          (array-length plan.globals)
+          (array-length plan.args)
           0
           "no snapshot slots allocated")))))
 

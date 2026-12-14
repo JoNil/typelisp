@@ -7580,12 +7580,12 @@
         (Windows)
         (Linux))]
     (match (native-lower-source source target)
-      [(ResultCompilerLower.Err diag)
+      [(Err diag)
         (Err
           (str_cat.str-cat
             "generated source rejected: "
             (compiler_diagnostic.compiler-diagnostic-render (deref diag))))]
-      [(ResultCompilerLower.Ok program spans _lower-state)
+      [(Ok program spans _lower-state)
         (let
           [backend-state
             (be_state.compiler-backend-state-new

@@ -724,52 +724,10 @@
           (set! (array-ref buckets bucket) gid)
           gid)])))
 
-(define (collect-cold-fn-hashes
-  [asm : (& str)]
-  [range-count : i64]
-  [range-starts : (& (__tl_dyn-array i64))]
-  [range-ends : (& (__tl_dyn-array i64))]
-  [range-modes : (& (__tl_dyn-array i64))]) : label_map.Map
-  (let
-    [data : (Ptr u8)
-      (unsafe
-        (string-data asm))]
-    [length : i64 (string.string-length asm)]
-    [out : label_map.Map (label_map.with-capacity (+ (* range-count 2) 16))]
-    (for [r (iterator.range 0 range-count)]
-      (when
-        (= (array-ref range-modes r) 2)
-        (let
-          [rs : i64 (array-ref range-starts r)]
-          [re : i64 (array-ref range-ends r)]
-          (when
-            (and (>= rs 0) (< rs re) (<= re length))
-            (let
-              [pos : i64 rs]
-              (while (< pos re)
-                (let
-                  [end : i64 (line-end data pos re)]
-                  (when
-                    (and
-                      (label-line? data pos end)
-                      (!=
-                        (unsafe
-                          (ptr-read (ptr-offset data pos)))
-                        46)
-                      (not (crypto-function? data pos end)))
-                    (label_map.insert-ref!
-                      (&mut out)
-                      (range-hash data pos (- end 1))
-                      1))
-                  (set! pos end))))))))
-    out))
-
 (define (scan-epilogue-span!
   [data : (Ptr u8)]
   [span-start : i64]
   [span-end : i64]
-  [use-filter? : bool]
-  [allowed-hashes : (& label_map.Map)]
   [c-starts : (&mut i64_vec.Vec)]
   [c-pops : (&mut i64_vec.Vec)]
   [c-ends : (&mut i64_vec.Vec)]
@@ -780,7 +738,7 @@
     [pop-start : i64 -1]
     [bytes : i64 0]
     [pbytes : i64 0]
-    [skip : bool use-filter?]
+    [skip : bool false]
     [in-alias-run? : bool false]
     (while (< pos span-end)
       (let
@@ -799,24 +757,11 @@
                   (ptr-read (ptr-offset data pos)))
                 46))
               (let
-                [disallowed? : bool
-                  (or
-                    (crypto-function? data pos end)
-                    (and
-                      use-filter?
-                      (=
-                        (label_map.get-value-or
-                          allowed-hashes
-                          (range-hash data pos (- end 1))
-                          0)
-                        0)))]
+                [crypto? : bool (crypto-function? data pos end)]
                 ;; Consecutive non-dot labels are ICF aliases sharing one body:
-                ;; skip the body if ANY alias is disallowed (warm or crypto).
-                (if in-alias-run?
-                  (when disallowed? (set! skip true))
-                  (begin
-                    (set! skip disallowed?)
-                    (set! in-alias-run? true))))
+                ;; skip the body if any alias is crypto.
+                (set! skip (or crypto? (and in-alias-run? skip)))
+                (set! in-alias-run? true))
               (set! in-alias-run? false)))
           (begin
             (set! in-alias-run? false)
@@ -966,10 +911,7 @@
         (ptr-offset data copied))
       (- length copied))))
 
-(define (intern-epilogues-core
-  [asm : String]
-  [use-filter? : bool]
-  [allowed-hashes : (& label_map.Map)]) : String
+(define (intern-epilogues [asm : String]) : String
   (let
     [data : (Ptr u8)
       (unsafe
@@ -992,8 +934,6 @@
           data
           0
           length
-          use-filter?
-          allowed-hashes
           (&mut c-starts)
           (&mut c-pops)
           (&mut c-ends)
@@ -1189,16 +1129,6 @@
       (unsafe
         (string-from-bytes (ptr-cast out-ptr : (Ptr u8)) out-size))
       asm)))
-
-(define (intern-epilogues [asm : String]) : String
-  (let
-    [empty : label_map.Map (label_map.with-capacity 0)]
-    (intern-epilogues-core asm false (& empty))))
-
-(define (intern-epilogues-cold [asm : String] [cold-hashes : (& label_map.Map)]) : String
-  (if (= (label_map.len cold-hashes) 0)
-    asm
-    (intern-epilogues-core asm true cold-hashes)))
 
 ;; Identical code folding over the final text of a closed executable. Two
 ;; generated functions whose text is the same up to the names of the labels

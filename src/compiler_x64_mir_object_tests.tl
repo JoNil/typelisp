@@ -18,6 +18,8 @@
 (import linker_elf_object_reader as elf_reader)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_buf_core as buf_core)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as arg_symbols)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -1400,3 +1402,295 @@ entry_fn:
         "fb's 24-byte body jumps into fa's")
       (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
       unit)))
+
+(define (tail-test-push!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [op : i64]
+  [dst : i64]
+  [imm : i64]) : unit
+  (mir_obj.mir-fn-builder-push-instr! b op 8 0 dst 0 0 0 0 imm))
+
+;; A framed function: three blocks end alike and go on to one return, the last
+;; by falling into it; two blocks return. The last of them leaves another frame size, so
+;; only the pops match.
+(define (tail-test-commit!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [seed : i64]
+  [cold? : bool]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [callee (mir_obj.mir-fn-builder-intern-sym! (&mut b) "callee")]
+    (for [k (iterator.range 0 5)]
+      ;; The last of the three reaches the return through an empty block.
+      (when (= k 3) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (when
+        (= k 0)
+        ;; subq $40, %rsp
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          40)
+        (mir_obj.mir-fn-builder-set-seh! (&mut b) 0 40 1))
+      (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 (+ seed k))
+      (if (< k 3)
+        (begin
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 77)
+          (tail-test-push! (&mut b) mir_obj.mir-op-call-sym 0 callee)
+          (when (< k 2) (tail-test-push! (&mut b) mir_obj.mir-op-jmp 0 4)))
+        (begin
+          (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 4 (+ 37 k))
+          (for [r (iterator.range 8 16)]
+            (tail-test-push! (&mut b) mir_obj.mir-op-pop-r r 0))
+          (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0))))
+    (mir_obj.mir-fn-builder-commit! sink name false cold? 1 (& b))))
+
+(test
+  mir-shrink-shares-cold-tails-inside-a-function
+  (for [mode (iterator.range 0 4)]
+    (let
+      [coff? : bool (= (% mode 2) 1)]
+      [cold? : bool (< mode 2)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        ;; An empty block may start the sink.
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit! sink "f0" false cold? 1 (& b)))
+      (tail-test-commit! sink "fa" 10 cold?)
+      (tail-test-commit! sink "fb" 20 cold?)
+      (mir_shrink.merge-tails! sink.address false)
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [cuts : i64 0]
+        (for [f (iterator.range 1 3)]
+          (let
+            [fu (& (array-ref ou.fn-units.slots f))]
+            (for [k
+              (iterator.range
+                fu.instr-start
+                (if (= ou.fn-tail.len 0)
+                  fu.instr-start
+                  (+ fu.instr-start fu.instr-len)))]
+              (let
+                [anchor : i64 (- -2 (array-ref ou.fn-tail.slots k))]
+                (when
+                  (>= anchor 0)
+                  (+= cuts 1)
+                  (test.assert-true
+                    (or
+                      (not coff?)
+                      (and
+                        (>= anchor fu.instr-start)
+                        (<
+                          anchor
+                          (array-ref
+                            ou.fn-block-starts.slots
+                            (+ fu.block-start 3)))))
+                    "a Win64 jump stays under its function's unwind row and off its epilogues"))))))
+        (test.assert-i64-eq
+          cuts
+          (if cold?
+            (if coff?
+              4
+              7)
+            0)
+          "arms share within a cold function; only ELF shares returns")
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+        unit))))
+
+;; Two arms end alike. A jump into the first one's copy goes on as it does, so
+;; the second may take it only if both go on to one block.
+(test
+  mir-shrink-keeps-cold-tails-that-go-on-to-two-blocks
+  (for [mode (iterator.range 0 4)]
+    (let
+      [coff? : bool (= (% mode 2) 1)]
+      [one? : bool (< mode 2)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [callee (mir_obj.mir-fn-builder-intern-sym! (&mut b) "callee")]
+      (for [k (iterator.range 0 4)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 (+ 10 k))
+        (if (< k 2)
+          (begin
+            (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 77)
+            (tail-test-push! (&mut b) mir_obj.mir-op-call-sym 0 callee)
+            (tail-test-push!
+              (&mut b)
+              mir_obj.mir-op-jmp
+              0
+              (if (and (= k 1) one?)
+                3
+                (- 3 k))))
+          (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)))
+      (mir_obj.mir-fn-builder-commit! sink "fa" false true 1 (& b))
+      (mir_shrink.merge-tails! sink.address false)
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-true
+          (= (> ou.fn-tail.len 0) one?)
+          "arms share a tail only on the way to one block")
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+        unit))))
+
+;; The line and call-frame rows of a debug build describe each function's own
+;; code, on Linux as `.debug_frame` deltas from its start.
+(test
+  mir-shrink-keeps-the-tails-of-debug-functions
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (tail-test-commit! sink "fa" 10 true)
+    (unsafe
+      (set!
+        (array-ref (deref (mir_obj.mir-data-sink-ptr sink)).fn-units.slots 0).debug-fn
+        0))
+    (mir_shrink.merge-tails! sink.address true)
+    (test.assert-i64-eq
+      (mir_obj.mir-data-sink-finish sink (text_buf.empty)).fn-tail.len
+      0
+      "a function with call-frame rows keeps every instruction")))
+
+;; `name` copies r12 to rdi in one of seven settings, then calls "callee".
+(define (entry-test-commit!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [shape : i64]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [callee (mir_obj.mir-fn-builder-intern-sym! (&mut b) "callee")]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      8
+      0
+      7
+      12
+      mir_obj.mir-no-reg
+      0
+      0
+      0)
+    (cond
+      ;; Two calls whose copy can run last.
+      [(< shape 2) (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 6 5)]
+      ;; The copy is read, or its source or result replaced, before the call.
+      [(= shape 2)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-lea-idx
+          8
+          0
+          6
+          7
+          mir_obj.mir-no-reg
+          0
+          0
+          8)]
+      [(= shape 3) (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 12 5)]
+      [(= shape 4) (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 7 5)]
+      ;; Not only a register set; another block.
+      [(= shape 5)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-store-r
+          8
+          0
+          mir_obj.mir-no-reg
+          4
+          3
+          0
+          0
+          8)]
+      [else (mir_obj.mir-fn-builder-begin-block! (&mut b))])
+    (tail-test-push! (&mut b) mir_obj.mir-op-call-sym 0 callee)
+    (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)
+    (mir_obj.mir-fn-builder-commit! sink name false true 1 (& b))))
+
+(test
+  mir-shrink-gives-cold-callees-an-argument-entry
+  ;; One text call counts too. One call alone, or a warm callee, gets no entry.
+  (for [mode (iterator.range 0 4)]
+    (let
+      [sink (mir_obj.mir-data-sink-new false false)]
+      [symbols (arg_symbols.with-capacity 4)]
+      [counts : (__tl_dyn-array u16) (__tl_make-array u16 60)]
+      [best : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [defined : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+      [names (array "f0" "f1" "f2" "f3" "f4" "f5" "f6")]
+      [entry? : bool (< mode 2)]
+      (arg_symbols.insert! symbols "callee" 1)
+      (for [k (iterator.range 0 60)]
+        (set! (array-ref counts k) (cast 0 : u16)))
+      (for [i (iterator.range 0 2)]
+        (set! (array-ref best i) 0)
+        (set! (array-ref defined i) false))
+      ;; r12 to rdi is pair 9.
+      (when
+        (= mode 1)
+        (mir_shrink.count-arg-entry! (&mut counts) (&mut best) 1 9))
+      (for [i
+        (iterator.range
+          (if (or (= mode 1) (= mode 2))
+            1
+            0)
+          7)]
+        (entry-test-commit! sink (& (array-ref names i)) i))
+      (shrink-test-commit! sink "callee" 7 false)
+      (unsafe
+        (let
+          [units (deref (mir_obj.mir-data-sink-ptr sink)).fn-units]
+          (set! (array-ref units.slots (- units.len 1)).cold? (!= mode 3))))
+      (mir_shrink.take-arg-entries!
+        sink.address
+        (& symbols)
+        (&mut counts)
+        (&mut best)
+        (&mut defined))
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [taken : i64 0]
+        (test.assert-true
+          (= (array-ref defined 1) entry?)
+          "two like calls of a cold function give it an entry")
+        (for [f (iterator.range 0 (- ou.fn-units.len 1))]
+          (let
+            [fu (& (array-ref ou.fn-units.slots f))]
+            [call : mir_obj.MirInstr
+              (array-ref
+                ou.fn-instrs.slots
+                (+ fu.instr-start (- fu.instr-len 2)))]
+            [entry : bool
+              (string.eq
+                (& (array-ref ou.fn-syms.slots call.imm))
+                "\"__tl_arg_entry:1\"")]
+            [early? : bool
+              (or (string.eq (& fu.symbol) "f0") (string.eq (& fu.symbol) "f1"))]
+            (when entry (+= taken 1))
+            (test.assert-true
+              (= entry (and entry? early?))
+              "only a copy that can run last moves into the entry")
+            (test.assert-true
+              (=
+                (=
+                  (cast (array-ref ou.fn-instrs.slots fu.instr-start).dst : i64)
+                  7)
+                (not entry))
+              "the moved copy is gone, any other stays")))
+        (test.assert-i64-eq
+          taken
+          (cond [(= mode 0) 2] [(= mode 1) 1] [else 0])
+          "calls of the entry")
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+        unit))))

@@ -274,7 +274,11 @@
   (seh-prolog-end i64)
   (row-start i64)
   (row-count i64)
-  (debug-fn i64))
+  (debug-fn i64)
+  ;; `movq` (src * 16 + dst) that runs on into the body, named for the text
+  ;; calls that take it, or no name.
+  (entry String)
+  (entry-move i64))
 
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
@@ -1005,7 +1009,9 @@
               b.seh-prolog-end
               row-base
               b.rows.len
-              b.debug-fn))
+              b.debug-fn
+              ""
+              0))
           (when
             (>= b.debug-fn 0)
             (mir_dbg.mir-debug-sink-set-fn-locs!
@@ -2167,6 +2173,31 @@
   [anchors : (&mut (__tl_dyn-array i64))]) : asm.Status
   (try (mir-select-function-section! image fn-unit))
   (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
+  (when
+    (> (string.string-length (& fn-unit.entry)) 0)
+    (let
+      [id : i64 (sym.named! (&mut image.table) (& fn-unit.entry))]
+      (when (< id 0) (return (Err "invalid function entry")))
+      (sym.set-symbol-type! (&mut image.table) id 2)
+      (try (asm.define-label-id! image id))
+      (try
+        (mir-emit-instr!
+          image
+          (&
+            (MirInstr
+              (cast mir-op-mov-rr : u8)
+              (cast 8 : u8)
+              (cast 0 : u8)
+              (cast (bit-and fn-unit.entry-move 15) : u8)
+              (cast (shr fn-unit.entry-move 4) : u8)
+              (cast 0 : u8)
+              (cast 0 : u8)
+              (cast 0 : u8)
+              0))
+          (& (__tl_make-array i64 0))
+          helpers
+          (& object-unit.fn-syms)))
+      (sym.set-symbol-size! (&mut image.table) id (asm.current-position image))))
   (let
     [fn-id : i64
       (if (< fn-unit.helper 0)
