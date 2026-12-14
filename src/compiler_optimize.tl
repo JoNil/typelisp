@@ -121496,8 +121496,16 @@
                         (< (opt-cfg-label-table-get t g) 0)
                         (< (opt-cfg-label-table-get f g) 0))
                       (return false))]
-                  [(or (Switch _ _ cs def) (TotalEnumSwitch _ _ cs def _))
+                  [(Switch _ _ cs def)
                     (unless (opt-inline-switch-known? cs def g) (return false))]
+                  [(TotalEnumSwitch _ _ cs def trap)
+                    (when
+                      (or
+                        (not (opt-inline-switch-known? cs def g))
+                        (and
+                          (!= trap (ir.compiler-ir-label-none))
+                          (< (opt-cfg-label-table-get trap g) 0)))
+                      (return false))]
                   [_ unit]))]))
         (or
           (not has-phi?)

@@ -110880,3 +110880,80 @@ i0.cont:
     (test.assert-true
       (= (opt.opt-pass-block-storage (& lc-out)) lc-storage)
       "opt-load-combine-blocks-walk must preserve original block storage on no-op")))
+
+(test
+  opt-inline-structure-total-enum-switch-trap-label
+  (let
+    [missing-trap : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.TotalEnumSwitch
+              (ir.CompilerIrValue.Var 0)
+              0
+              (ir.compiler-ir-switch-case-seq1
+                (ir.CompilerIrSwitchCase.Case 0 (ir.compiler-ir-label "l1")))
+              (ir.compiler-ir-label "l2")
+              (ir.compiler-ir-label "l_missing"))))
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "l1")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No))))
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "l2")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No)))))]
+    [none-trap : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.TotalEnumSwitch
+              (ir.CompilerIrValue.Var 0)
+              0
+              (ir.compiler-ir-switch-case-seq1
+                (ir.CompilerIrSwitchCase.Case 0 (ir.compiler-ir-label "l1")))
+              (ir.compiler-ir-label "l2")
+              (ir.compiler-ir-label-none))))
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "l1")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No))))
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "l2")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No)))))]
+    [valid-trap : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.TotalEnumSwitch
+              (ir.CompilerIrValue.Var 0)
+              0
+              (ir.compiler-ir-switch-case-seq1
+                (ir.CompilerIrSwitchCase.Case 0 (ir.compiler-ir-label "l1")))
+              (ir.compiler-ir-label "l2")
+              (ir.compiler-ir-label "l_trap"))))
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "l1")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No))))
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "l2")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No))))
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "l_trap")
+          (ir.compiler-ir-instr-seq1
+            (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No)))))]
+    (test.assert-false
+      (opt.opt-inline-structure-ok? (& missing-trap))
+      "TotalEnumSwitch with missing non-none trap-label must be rejected")
+    (test.assert-true
+      (opt.opt-inline-structure-ok? (& none-trap))
+      "TotalEnumSwitch with compiler-ir-label-none trap-label must be accepted")
+    (test.assert-true
+      (opt.opt-inline-structure-ok? (& valid-trap))
+      "TotalEnumSwitch with known trap-label must be accepted")))
