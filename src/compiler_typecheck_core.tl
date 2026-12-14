@@ -43548,8 +43548,13 @@
 (define (tc-lookup-id [env : TcTypeEnv] [name-id : i64]) : ResultTcType
   (let
     [scoped-id : i64 name-id]
+    ;; Lowering rebinds a hygienic global itself to a view of its array.
     [persistent-id : i64
-      (tc-env-name-key-id (tc-type-env-structural-session env) name-id)]
+      (if (and
+        (>= name-id (ci.intern-structural-key-base))
+        (tc-name-bound-persistent-key-id? env name-id))
+        name-id
+        (tc-env-name-key-id (tc-type-env-structural-session env) name-id))]
     [display-id : i64 name-id]
     (tc-binding-project
       (tc-lookup-binding-selected-id
@@ -79058,14 +79063,18 @@
                     (csym.compiler-symbols-decl-at-index
                       (tc-context-symbols (& ctx))
                       declaration-id))]
-                (if (tc-spmd-scalar-callee? ctx env declaration-id (& decl))
-                  (Ok (Scalar))
-                  (tc-spmd-inline-helper-from-decl
-                    ctx
-                    expr-bases
-                    lookup-id
-                    module-id
-                    decl)))
+                (cond
+                  [(tc-spmd-scalar-callee? ctx env declaration-id (& decl))
+                    (Ok (Scalar))]
+                  ;; A parameter or local of that name is a function value.
+                  [(tc-name-lexically-bound-id? env lookup-id) (Ok (No))]
+                  [else
+                    (tc-spmd-inline-helper-from-decl
+                      ctx
+                      expr-bases
+                      lookup-id
+                      module-id
+                      decl)]))
               (Ok (No)))
             (Ok (No)))))]
     [(Err message)
@@ -80992,15 +81001,6 @@
                 exprs
                 (+ index 1))]))))))
 
-(define (tc-spmd-pattern-bound-names
-  [ctx : TcContext]
-  [scrut-ty : ast.AstType]
-  [pattern : ast.AstPattern]) : TcNameIdList
-  (match (tc-type-strip-region (tc-resolve-type ctx scrut-ty))
-    [(or (ast.AstType.Enum _) (ast.AstType.EnumArgs _ _))
-      (tc-enum-arm-pattern-bound-name-ids pattern TcNameIdList.Nil)]
-    [_ (tc-pattern-add-bound-name-ids pattern TcNameIdList.Nil)]))
-
 ;; The names an enum match arm's pattern binds: a variant pattern's payload
 ;; binders, and for an or-pattern those of every alternative. A bare name at
 ;; the top of an enum arm is a nullary variant, not a binder.
@@ -81114,7 +81114,7 @@
               (tc-spmd-match-bind-pattern-names
                 arm-env
                 spmd-env
-                (tc-spmd-pattern-bound-names ctx scrut-ty pattern)
+                (tc-borrow-check-pattern-bound-names ctx scrut-ty pattern)
                 scrut-class))]
           [_
             (try
@@ -81182,7 +81182,7 @@
               (tc-spmd-match-bind-pattern-names
                 arm-env
                 spmd-env
-                (tc-spmd-pattern-bound-names ctx scrut-ty pattern)
+                (tc-borrow-check-pattern-bound-names ctx scrut-ty pattern)
                 scrut-class))]
           [body-info : TcSpmdExprInfo
             (try (tc-spmd-expr ctx expr-bases arm-env arm-spmd-env body))]
@@ -92168,6 +92168,25 @@
     [(or (Enum _) (EnumArgs _ _)) true]
     [_ false]))
 
+;; The bare variant `name-id` of `handle`, spelled `Enum.Variant` as seen from
+;; the enum's own module.
+(define (tc-bare-variant-identity-id
+  [ctx : TcContext]
+  [handle : i64]
+  [name-id : i64]) : i64
+  (macro-hygiene-global-id
+    (tc-context-structural-session ctx)
+    (csym.compiler-symbols-owner-module-id-at-index-or
+      (tc-context-symbols ctx)
+      (csym.compiler-registry-handle-owner-index handle)
+      (csym.compiler-symbol-root-module-id))
+    (ci.intern
+      (str_cat.str-cat
+        (tc-env-key-name-text (tc-bare-variant-enum-name-id ctx handle))
+        "."
+        (ci.intern-str name-id)))
+    false))
+
 ;; R1/R2: where the expected type is an enum declaring `name-id`, the bare name
 ;; is that enum's variant unless a local binding shadows it; a same-named
 ;; module function, value or struct constructor makes it ambiguous. When the
@@ -92234,20 +92253,7 @@
       [(tc-name-lexically-bound-id? env name-id) (Ok name-id)]
       [else
         (let
-          [qualified-id : i64
-            (macro-hygiene-global-id
-              (tc-context-structural-session ctx)
-              (csym.compiler-symbols-owner-module-id-at-index-or
-                (tc-context-symbols ctx)
-                (csym.compiler-registry-handle-owner-index handle)
-                (csym.compiler-symbol-root-module-id))
-              (ci.intern
-                (str_cat.str-cat
-                  (tc-env-key-name-text
-                    (tc-bare-variant-enum-name-id ctx handle))
-                  "."
-                  (ci.intern-str name-id)))
-              false)]
+          [qualified-id : i64 (tc-bare-variant-identity-id ctx handle name-id)]
           (tc-dotted-macro-journal-record!
             (tc-context-macro-state ctx)
             var-id
