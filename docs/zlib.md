@@ -134,9 +134,11 @@ Public state fields are implementation state. Safe calls validate them and retur
 
 ## Encoding
 
-`zlib.encode` and `zlib.encode-with-dictionary` produce an owned zlib member.
-They use the same `deflate.EncodeOptions`, `deflate.EncodeLimits` and
-`deflate.EncodeResult` as [raw encoding](deflate.md#encoding). For zlib,
+Import `stdlib.compress.zlib_encode` and `stdlib.compress.deflate_encode`.
+
+`zlib_encode.encode` and `zlib_encode.encode-with-dictionary` produce an owned zlib member.
+They use the same `deflate_encode.EncodeOptions`, `deflate_encode.EncodeLimits` and
+`deflate_encode.EncodeResult` as [raw encoding](deflate.md#encoding). For zlib,
 `window-bytes` must be a power of two from 256 through 32768. The header
 advertises that window, uses compression-level hint zero and includes the
 RFC 1950 header check. The trailer contains the big-endian Adler-32 of the
@@ -149,13 +151,13 @@ window suffix is used for matches. The dictionary checksum and payload
 checksum are calculated separately. Decode such a member with
 `zlib.decode-with-dictionary` and the same dictionary.
 
-For incremental encoding use `zlib.encoder-new` or
-`zlib.encoder-new-with-dictionary`, and pass the resulting
-`zlib.EncoderNewOk` state to `zlib.encoder-step!`. Use the same input,
+For incremental encoding use `zlib_encode.encoder-new` or
+`zlib_encode.encoder-new-with-dictionary`, and pass the resulting
+`zlib_encode.EncoderNewOk` state to `zlib_encode.encoder-step!`. Use the same input,
 output and finish rules as for raw encoding. Work includes a charge for the
 dictionary checksum, one additional unit per payload byte for the running
 checksum and framing setup and emission. Cancellation with
-`zlib.encoder-cancel!` also works while the header or trailer is pending.
+`zlib_encode.encoder-cancel!` also works while the header or trailer is pending.
 `EncodeDone` follows emission of the final trailer byte.
 
 Save this example as `encode.tl` and run it with
@@ -164,18 +166,18 @@ It writes a complete binary zlib member to stdout.
 
 ```typelisp
 (import stdlib.byte_buf)
-(import stdlib.compress.deflate)
-(import stdlib.compress.zlib)
+(import stdlib.compress.deflate_encode)
+(import stdlib.compress.zlib_encode)
 (import stdlib.io)
 
 (define (main) : i64
   (let
     [input (byte_buf.str-as-bytes "hello hello hello")]
-    [options : deflate.EncodeOptions (deflate.default-encode-options)]
-    [limits : deflate.EncodeLimits (deflate.default-encode-limits)]
-    (match (zlib.encode input (& options) (& limits))
-      [(deflate.EncodeErr _) 1]
-      [(deflate.EncodeOk member)
+    [options : deflate_encode.EncodeOptions (deflate_encode.default-encode-options)]
+    [limits : deflate_encode.EncodeLimits (deflate_encode.default-encode-limits)]
+    (match (zlib_encode.encode input (& options) (& limits))
+      [(deflate_encode.EncodeErr _) 1]
+      [(deflate_encode.EncodeOk member)
         (io.stdout-write (byte_buf.as-bytes (& member.bytes)))
         0])))
 ```

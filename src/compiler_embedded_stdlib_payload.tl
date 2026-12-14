@@ -377,6 +377,14 @@
 
 (include-str-lzss payload-crypto-prime-curve "../stdlib/crypto_prime_curve.tl")
 
+(include-str-lzss
+  payload-compress-deflate-encode
+  "../stdlib/compress/deflate_encode.tl")
+
+(include-str-lzss
+  payload-compress-zlib-encode
+  "../stdlib/compress/zlib_encode.tl")
+
 ;; Embedded compressed buffers are immutable process-lifetime storage. The
 ;; query functions this defines in the caller hand `consume` a borrow of the
 ;; matched buffer, never a pointer read, so no caller's effect summary records a
@@ -988,6 +996,19 @@
           (,consume
             (& compiler_embedded_stdlib_payload.payload-crypto-prime-curve)
             query)]
+        [_ (compiler-embedded-stdlib-payload-query-10 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-10
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
+        ["compress/deflate_encode.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-compress-deflate-encode)
+            query)]
+        ["compress/zlib_encode.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-compress-zlib-encode)
+            query)]
         [_ ,missing]))))
 
 ;; Hand `consume` a borrow of the shared dictionary frame.
@@ -995,7 +1016,7 @@
   `(,consume (& compiler_embedded_stdlib_payload_dictionary.payload-dictionary)))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  159)
+  161)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -1158,4 +1179,6 @@
     [156 "net/tls_stream.tl"]
     [157 "crypto_p384.tl"]
     [158 "crypto_prime_curve.tl"]
+    [159 "compress/deflate_encode.tl"]
+    [160 "compress/zlib_encode.tl"]
     [_ ""]))
