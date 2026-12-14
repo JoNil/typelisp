@@ -1,0 +1,6 @@
+# C data symbols are read with the width (#11792) and the layout (#11766) of
+# their types.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+extern_data_narrow|all|0,1,2|tests/integration/extern_data_narrow.tl|42|-|-|benchmarks/extern_data_narrow/baseline.c|-
+extern_data_structs|all|0,1,2|tests/integration/extern_data_structs.tl|42|-|-|benchmarks/extern_data_structs/baseline.c|-

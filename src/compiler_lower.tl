@@ -22434,8 +22434,10 @@
     ctx
     (lower-top-level-value-handle-id ctx name-id)))
 
-;; A C data symbol has its own width, so a read of it is a load of its type. Any
-;; other global, also one of a dependency, is a cell of whole words.
+;; A C data symbol holds exactly the bytes of its type, so a read of a scalar is
+;; a load of that type: any other global, also one of a dependency, is a cell of
+;; whole words. A struct or enum has one layout in both, and is read as any other
+;; global of its type.
 (define (lower-c-extern-variable-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
   (let
     [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
@@ -22549,7 +22551,9 @@
     (cond
       [(csym.compiler-symbols-handle-found? local-id)
         (Ok (Expr state (Var local-id) ty))]
-      [(lower-c-extern-variable-id? ctx name-id)
+      [(and
+          (not (lower-type-inline-storage? ctx (& ty)))
+          (lower-c-extern-variable-id? ctx name-id))
         (match (lower-state-alloc-var state)
           [(Alloc allocated var-id)
             (Ok
@@ -76663,15 +76667,16 @@
             mode
             (& (tc_core.tc-type-without-regions (deref (& resolved-ty))))
             abi)]
-        ;; Another TypeLisp object's runtime-initialized global: a memory-class
-        ;; value is that object's inline cell.
+        ;; C data, or another TypeLisp object's runtime-initialized global: a
+        ;; memory-class value is that object's inline cell.
         [cell : ir.CompilerIrGlobalStorage
           (if (and
-            (not c-abi?)
             (match (& kind)
               [(Value) true]
               [(Function) false])
-            (ast.ast-extern-metadata-runtime-cell? (& (deref metadata))))
+            (or
+              c-abi?
+              (ast.ast-extern-metadata-runtime-cell? (& (deref metadata)))))
             (lower-runtime-global-storage
               decl-ctx
               (tc_core.tc-type-without-regions (deref (& resolved-ty))))
