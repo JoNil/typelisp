@@ -5986,12 +5986,13 @@ module can export it; it is reached only by a qualified call such as
 
 The same holds for the name of a macro that a bare call would expand: one the
 module declares or imports, or a prelude macro such as `when` or `and`. A
-function, extern, dispatch, struct, variant with a payload, or binding or item
-import of a function value with that name is an error, also when a macro
-generated it. A value that is not callable, a field, a variant without a
-payload or a module alias may use the name, and a `defmacro` or an imported
-macro may replace a prelude macro. An unaliased generated-module import is not
-checked against the importer's macros.
+function (with or without `comptime` parameters), extern, dispatch, struct,
+variant with a payload, or binding or item import of a function value with that
+name is an error, also when a macro generated it or nothing uses it. A value
+that is not callable, a field, a variant without a payload or a module alias
+may use the name, and a `defmacro` or an imported macro may replace a prelude
+macro. An unaliased generated-module import is not checked against the
+importer's macros.
 
 ### 5.4 Arithmetic and logical operators
 

@@ -1313,7 +1313,10 @@
         (tc_core.tc-job-state-new)
         "(defstruct Pair (first i64) (second i64))")]
     [top-env
-      (match (tc_core.tc-build-top-env ctx (& (tc_core.tc-context-program ctx)))
+      (match (tc_core.tc-build-top-env
+        ctx
+        (& (tc_core.tc-context-program ctx))
+        false)
         [(Ok env) env]
         [(Err message) (io.panic message)])]
     [outer (ci.intern "outer")]
@@ -1366,7 +1369,10 @@
         (tc_core.tc-job-state-new)
         "(defstruct Small (value i64))\n(define (identity [x : Small]) : Small x)")]
     [top-env
-      (match (tc_core.tc-build-top-env ctx (& (tc_core.tc-context-program ctx)))
+      (match (tc_core.tc-build-top-env
+        ctx
+        (& (tc_core.tc-context-program ctx))
+        false)
         [(Ok env) env]
         [(Err message) (io.panic message)])]
     [region (ci.intern (tc_core.tc-scratch-region-name-prefix))]
@@ -1407,7 +1413,10 @@
         (tc_core.tc-job-state-new)
         "(defstruct Triple (a i64) (b i64) (c i64))\n(define (make) : Triple (Triple 1 2 3))")]
     [top-env
-      (match (tc_core.tc-build-top-env ctx (& (tc_core.tc-context-program ctx)))
+      (match (tc_core.tc-build-top-env
+        ctx
+        (& (tc_core.tc-context-program ctx))
+        false)
         [(Ok env) env]
         [(Err message) (io.panic message)])]
     [env (tc_core.tc-push-region-id top-env (ci.intern "phase"))]
@@ -1451,7 +1460,10 @@
         job
         "(defenum A (Empty))\n(defenum B (Empty))\n(defstruct Holder (state A))")]
     [top-env
-      (match (tc_core.tc-build-top-env ctx (& (tc_core.tc-context-program ctx)))
+      (match (tc_core.tc-build-top-env
+        ctx
+        (& (tc_core.tc-context-program ctx))
+        false)
         [(Ok env) env]
         [(Err message) (io.panic message)])]
     [macro-state (tc_core.tc-context-macro-state ctx)]

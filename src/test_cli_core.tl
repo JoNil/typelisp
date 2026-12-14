@@ -1891,6 +1891,8 @@
       (let
         [inner : ast.AstDecl (deref inner-box)]
         (tltest-reach-mark-root inner names))]
+    ;; Typechecking rejects a callable that shares a macro's name (#11747).
+    [(DefMacro _ name _ _ _) (tltest-reach-mark-name-id names name)]
     [_ names]))
 
 (define (tltest-reach-mark-roots

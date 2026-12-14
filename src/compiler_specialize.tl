@@ -5806,6 +5806,34 @@
         (Ok (Some (ast.ast-decl-def-macro-id name params ret rewritten))))]
     [_ (Ok (Some decl))]))
 
+;; No template survives specialization. One named like a macro of its module or
+;; the prelude leaves a bodyless callable for typechecking to reject (#11747).
+(define (spec-mark-hidden-template
+  [decls : (& decls ast.AstDeclList)]
+  [owner : i64]
+  [decl : ast.AstDecl]) : ast.AstDecl
+  (match (ast.ast-decl-unwrapped (& decl))
+    [(DefFn _ template params _ _ _)
+      (unless (spec-param-list-has-comptime? params) (return decl))
+      (let
+        [module : i64 cbi.compiler-builtin-id-fix-empty]
+        [core : i64 cbi.compiler-builtin-id-core-macros-module]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (match (ast.ast-decl-list-ref-borrowed decls index)
+            [(Module next) (set! module next)]
+            [(DefMacro _ name _ _ _)
+              (when
+                (and (= name template) (or (= module owner) (= module core)))
+                (return
+                  (ast.ast-decl-def-struct-id
+                    name
+                    Default
+                    No
+                    (ast.ast-field-def-list-new))))]
+            [_ unit])))]
+    [_ unit])
+  decl)
+
 ;; Rewrites every declaration in its module, drops the templates, and splices
 ;; each generated instance into its template's place with its template's path.
 (define (spec-rewrite-decls-with-paths-with-owner
@@ -5817,15 +5845,14 @@
   [state : (&mut state SpecState)]) : ResultSpecDeclsWithPaths
   (let
     [count : i64 (ast.ast-decl-list-len (& decls))]
-    [decl-cursor : ast.AstDeclList decls]
+    [decl-cursor : ast.AstDeclList (ast.ast-place-shared-view decls)]
     [path-cursor : ast.AstDeclPathList
       (owned_view.compiler-owned-reference-shared-view paths)]
     [out : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
     [out-paths : ast.AstDeclPathList
       (ast.ast-decl-path-list-with-capacity count)]
-    ;; Per kept declaration: the declaration it came from, for its origin.
-    [sources : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
-    [source-keys : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    ;; Per kept declaration: the slot of the one it came from, for its origin.
+    [source-key : i64 (parser.compiler-parse-decl-list-storage-key (& decls))]
     [source-slots : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
     ;; Per dropped template, by order: the kept count before it and its input
     ;; index.
@@ -5859,8 +5886,7 @@
               (Ok
                 (spec-splice-instances
                   (& out)
-                  (& sources)
-                  (& source-keys)
+                  source-key
                   (& source-slots)
                   (& state.generated)
                   (& placement))
@@ -5890,7 +5916,7 @@
               [_ unit])
             (match (spec-rewrite-decl-with-owner
               owner
-              (ast.ast-place-shared-view decl)
+              (spec-mark-hidden-template (& decls) module decl)
               (& (spec-template-env-in-module templates module))
               state)
               [(Ok maybe-decl)
@@ -5905,13 +5931,7 @@
                   [(Some rewritten-decl)
                     (let
                       [kept : i64 (ast.ast-decl-list-len (& out))]
-                      (set!
-                        (array-ref source-keys kept)
-                        (parser.compiler-parse-decl-list-storage-key (& rest)))
                       (set! (array-ref source-slots kept) (- rest.offset 1))
-                      (ast.ast-decl-list-push
-                        (&mut sources)
-                        (ast.ast-place-shared-view decl))
                       (ast.ast-decl-list-push (&mut out) rewritten-decl)
                       (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                         (&mut out-paths)
@@ -6002,8 +6022,7 @@
 ;; declarations' origin aliases registered at their final positions.
 (define (spec-splice-instances
   [kept : (& kept ast.AstDeclList)]
-  [sources : (& sources ast.AstDeclList)]
-  [source-keys : (& source-keys (__tl_dyn-array i64))]
+  [source-key : i64]
   [source-slots : (& source-slots (__tl_dyn-array i64))]
   [generated : (& generated ast.AstDeclList)]
   [placement : (& placement SpecInstancePlacement)]) : ast.AstDeclList
@@ -6028,9 +6047,9 @@
           (&mut origins)
           (ast.ast-decl-list-len (& out))
           1
-          (array-ref source-keys position)
+          source-key
           (array-ref source-slots position)
-          (& (ast.ast-decl-list-get sources position (ast.ast-decl-fallback)))
+          (& (ast.ast-decl-list-get kept position (ast.ast-decl-fallback)))
           false)
         (ast.ast-decl-list-push
           (&mut out)
