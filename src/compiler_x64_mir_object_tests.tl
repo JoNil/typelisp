@@ -13,6 +13,7 @@
 (import compiler_linux_asm_layout as asm_layout)
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
+(import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_shrink as mir_shrink)
 (import linker_elf_object_reader as elf_reader)
@@ -22,6 +23,7 @@
 (import (hashmap.hashmap String i64) as arg_symbols)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.text_buf)
@@ -867,6 +869,184 @@ entry_fn:
     (test.assert-true
       (string.eq (& win-big-obj.bytes) (& win-big-ref.bytes))
       "Windows COFF64 __chkstk SEH MIR must match reference assembly byte-for-byte")))
+
+;; The whole object against the text form: ELF addends and COFF REL32 fields, also
+;; with an immediate after the relocated field.
+(test
+  mir-rip-operands-match-elf-and-coff
+  (for [win? (array false true)]
+    (let
+      [sink (mir_obj.mir-data-sink-new win? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [x : i64 (mir_leaf.sym-addr! (&mut b) "ext_x").disp]
+      [y : i64 (mir_leaf.sym-addr! (&mut b) "ext_y").disp]
+      [rip : i64 mir_obj.mir-rip-reg]
+      [nr : i64 mir_obj.mir-no-reg]
+      [body : String
+        "    movsbq ext_x+7(%rip), %rax
+    movq %r9, ext_y+16(%rip)
+    cmpq %r9, ext_x+2147483640(%rip)
+    addq ext_y+8(%rip), %rcx
+    movups ext_x+24(%rip), %xmm2
+    cmpq $-1, ext_x(%rip)
+    cmpb $200, ext_y+2040(%rip)
+    movl $4294967295, ext_y+8(%rip)
+    movw $513, ext_x(%rip)
+    leaq ext_x+3(%rip), %rdi
+    ret
+"]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.mem! (&mut b) mir_obj.mir-op-load 1 0 rip nr 0 1 (+ x 7))
+      (mir_leaf.mem! (&mut b) mir_obj.mir-op-store-r 8 nr rip 9 0 0 (+ y 16))
+      (mir_leaf.mem!
+        (&mut b)
+        mir_obj.mir-op-cmp-mr
+        8
+        9
+        rip
+        nr
+        0
+        0
+        (+ x 2147483640))
+      (mir_leaf.mem! (&mut b) mir_obj.mir-op-alu-rm 8 1 rip nr 0 0 (+ y 8))
+      (mir_leaf.mem! (&mut b) mir_obj.mir-op-load-xmm 16 2 rip nr 0 0 (+ x 24))
+      (mir_leaf.mem-imm! (&mut b) mir_obj.mir-op-cmp-mi 8 rip nr 0 x -1)
+      (mir_leaf.mem-imm!
+        (&mut b)
+        mir_obj.mir-op-cmp-mi
+        1
+        rip
+        nr
+        0
+        (+ y 2040)
+        200)
+      (mir_leaf.mem-imm!
+        (&mut b)
+        mir_obj.mir-op-store-i
+        4
+        rip
+        nr
+        0
+        (+ y 8)
+        4294967295)
+      (mir_leaf.mem-imm! (&mut b) mir_obj.mir-op-store-i 2 rip nr 0 x 513)
+      (mir_leaf.mem! (&mut b) mir_obj.mir-op-lea-idx 8 7 rip nr 0 0 (+ x 3))
+      (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+      ;; A symbol index of another function's, so the commit moves the indexes.
+      (let
+        [other (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-intern-sym! (&mut other) "unused")
+        (mir_obj.mir-fn-builder-begin-block! (&mut other))
+        (mir_leaf.br! (&mut other) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit! sink "first" false false 1 (& other)))
+      (mir_obj.mir-fn-builder-commit! sink "probe" false false 1 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [reference
+          (unwrap-object
+            (if win?
+              (windows_asm.assemble-windows-x64-object
+                (&
+                  (str_cat.str-cat
+                    ".text\n.globl first\nfirst:\n    ret\n.globl probe\nprobe:\n"
+                    (& body)))
+                false)
+              (linux_asm.assemble-linux-x64-object
+                (&
+                  (str_cat.str-cat
+                    ".text\n.globl first\n.type first,@function\nfirst:\n    ret\n.size first, .-first\n.globl probe\n.type probe,@function\nprobe:\n"
+                    (& body)
+                    ".size probe, .-probe\n"))
+                false)))]
+        (test.assert-true
+          (string.eq (& obj.bytes) (& reference.bytes))
+          (if win?
+            "COFF %rip operands"
+            "ELF %rip operands"))))))
+
+;; Folds and shared tails tell %rip operands apart by symbol name, offset and
+;; immediate; the symbols' indexes always differ.
+(test
+  mir-shrink-compares-rip-operands
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [rip : i64 mir_obj.mir-rip-reg]
+    [nr : i64 mir_obj.mir-no-reg]
+    (for [i (iterator.range 0 6)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [x : i64
+          (mir_leaf.sym-addr!
+            (&mut b)
+            (if (= i 2)
+              "y"
+              "x")).disp]
+        [z : i64 (mir_leaf.sym-addr! (&mut b) "z").disp]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.mem!
+          (&mut b)
+          mir_obj.mir-op-load
+          8
+          0
+          rip
+          nr
+          0
+          0
+          (+
+            x
+            (if (= i 3)
+              16
+              8)))
+        (mir_leaf.mem-imm!
+          (&mut b)
+          mir_obj.mir-op-store-i
+          8
+          rip
+          nr
+          0
+          (+
+            z
+            (if (= i 5)
+              8
+              0))
+          (if (= i 4)
+            1
+            -1))
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (str_cat.str-cat "f" (string.int->string i)))
+          false
+          false
+          1
+          (& b))))
+    (mir_shrink.fold-identical-functions!
+      sink.address
+      (& (__tl_make-array i64 0)))
+    (mir_shrink.merge-tails! sink.address true)
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq u.fn-fold.len 6 "one pair folds")
+      (for [i (iterator.range 0 6)]
+        (test.assert-i64-eq
+          (array-ref u.fn-fold.slots i)
+          (if (= i 1)
+            0
+            -1)
+          "only the same operands fold"))
+      (test.assert-i64-eq u.fn-tail.len 18 "tails are shared")
+      (for [i (iterator.range 2 6)]
+        (test.assert-i64-eq
+          (array-ref u.fn-tail.slots (* 3 i))
+          0
+          "the load differs")
+        (test.assert-i64-eq
+          (array-ref u.fn-tail.slots (+ (* 3 i) 1))
+          (if (< i 4)
+            -3
+            0)
+          "the store is shared when its offset and immediate match")))))
 
 ;; `head`, then a 10-byte tail: addq $9, %rax; call ext; ret. An `abort?`
 ;; call carries an abort row.

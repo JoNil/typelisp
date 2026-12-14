@@ -739,14 +739,15 @@
     (Ok unit)))
 
 ;; Append one instruction's pre-encoded bytes. `field-at` is the offset of a
-;; trailing 32-bit field resolved against `sym-id` as `intent`, or -1.
+;; 32-bit field resolved against `sym-id + addend` as `intent`, or -1.
 (define (emit-code!
   [image : (&mut img Image)]
   [bytes : (& (Array u8 16))]
   [len : i64]
   [field-at : i64]
   [intent : enc.X64RelocationIntent]
-  [sym-id : i64]) : Status
+  [sym-id : i64]
+  [addend : i64]) : Status
   (let
     [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
     (when (= s.ty 8) (return (Err "instruction in NOBITS section")))
@@ -771,7 +772,7 @@
             (- len field-at)
             9
             intent
-            (sym.symbol-expr sym-id 0))))
+            (sym.symbol-expr sym-id addend))))
       (Ok unit))))
 
 (define (emit-branch-direct!
