@@ -8061,7 +8061,7 @@
 (define (opt-dce-clean-array-count [instrs : ir.CompilerIrInstrSeq]) : i64
   (let
     [block : ir.CompilerIrBlock (Block (ir.compiler-ir-label "entry") instrs)]
-    [used : (__tl_dyn-array i64)
+    [used : (__tl_dyn-array i32)
       (let
         [blocks (ir.compiler-ir-blocks (ir.clone-compiler-ir-block (& block)))]
         (opt.opt-collect-blocks-uses-array 64 blocks))]
@@ -8129,7 +8129,7 @@
           (&mut cons-builder)
           (ir.compiler-ir-block-list-empty))
         (ir.compiler-ir-block-builder-to-list cons-builder))]
-    [used : (__tl_dyn-array i64) (opt.opt-collect-blocks-uses-array 5 blocks)]
+    [used : (__tl_dyn-array i32) (opt.opt-collect-blocks-uses-array 5 blocks)]
     [cleaned : ir.CompilerIrInstrSeq
       (cond
         [(= mode 0) (opt.opt-dce-instr-seq-array used instrs)]
@@ -10189,13 +10189,13 @@
 
 ;; Definition counts for the operand-admission arms: vars 0 and 1 have one
 ;; definition each, var 2 none, and var 3 as many as the caller asks for.
-(define (opt-cmp-dup-defs-array [multi-def : i64]) : (__tl_dyn-array i64)
-  (__tl_make-array 1 1 0 multi-def))
+(define (opt-cmp-dup-defs-array [multi-def : i32]) : (__tl_dyn-array i32)
+  (__tl_make-array (cast 1 : i32) (cast 1 : i32) (cast 0 : i32) multi-def))
 
 ;; Returns 42 only when every arm of the compare-duplication contract holds.
 (define (compiler-optimize-cmp-dup-self-test) : i64
   (let
-    [defs : (__tl_dyn-array i64) (opt-cmp-dup-defs-array 2)]
+    [defs : (__tl_dyn-array i32) (opt-cmp-dup-defs-array (cast 2 : i32))]
     [shared : ir.CompilerIrFunction
       (opt-cmp-dup-run
         "cmp_dup_shared"
@@ -11185,7 +11185,7 @@
       (opt.opt-function-blocks remat-cap-function)]
     [induction-input : ir.CompilerIrBlockList
       (opt-successor-sink-induction-remat-blocks)]
-    [induction-cell : (__tl_dyn-array i64) (opt.opt-used-array-new 1)]
+    [induction-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [_induction-cell-init : unit (set! (array-ref induction-cell 0) 16)]
     [induction-direct : ir.CompilerIrBlockList
       (opt-successor-sink-blocks
@@ -32062,7 +32062,7 @@
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-gvn-function name (opt-gvn-test-params) (I64) blocks))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks forwarded)]
-    [uses : (__tl_dyn-array i64) (opt.opt-collect-blocks-uses-array 16 blocks)]
+    [uses : (__tl_dyn-array i32) (opt.opt-collect-blocks-uses-array 16 blocks)]
     (opt.opt-dce-block-list-array (& uses) (& blocks))))
 
 (define (opt-global-pack-word-forwarded-blocks) : ir.CompilerIrBlockList
@@ -32190,7 +32190,7 @@
             (ast.ast-node-pool-reader-type-segment-bases)
             (opt-gvn-function name (opt-gvn-scalar-params) (I64) blocks))]
         (opt.opt-function-blocks func))]
-    [uses : (__tl_dyn-array i64)
+    [uses : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 16 propagated)]
     (opt.opt-dce-block-list-array (& uses) (& propagated))))
 
@@ -33187,7 +33187,7 @@
       (opt-global-simd-copy-run
         "global_simd_copy_dominated"
         (opt-global-simd-copy-dominated-blocks))]
-    [uses : (__tl_dyn-array i64)
+    [uses : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 16 forwarded)]
     (opt.opt-dce-block-list-array (& uses) (& forwarded))))
 
@@ -37535,7 +37535,7 @@
           [(None) 2]
           [(Some latch-id)
             (let
-              [hot : (__tl_dyn-array i64)
+              [hot : (__tl_dyn-array i32)
                 (opt.opt-licm-hot-use-vars
                   context
                   latch-id
@@ -39360,7 +39360,7 @@
         (let
           [body (opt.opt-natural-loop-body-blocks loop)]
           [body-instrs : i64 (ir.compiler-ir-block-list-instruction-count body)]
-          [defs : (__tl_dyn-array i64)
+          [defs : (__tl_dyn-array i32)
             (opt.opt-licm-loop-def-rows body body-instrs)]
           (test.assert-true
             (opt.opt-used-array-contains (& defs) 14)
@@ -61974,7 +61974,7 @@ done:
       (opt.opt-cfg-simplify-blocks (& (opt-cfg-loop-guard-blocks)))]
     [phi-cfg : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks (& (opt-cfg-phi-blocks)))]
-    [phi-cfg-in-place-used : (__tl_dyn-array i64) (opt.opt-used-array-new 16)]
+    [phi-cfg-in-place-used : (__tl_dyn-array i32) (opt.opt-used-array-new 16)]
     [phi-cfg-in-place : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place
         (opt-cfg-phi-blocks)
@@ -68560,7 +68560,10 @@ done:
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (let
     [snapshot : ir.CompilerIrFunction
-      (opt.opt-global-snapshot-entry-function summaries func)]
+      (opt.opt-global-snapshot-entry-function
+        summaries
+        (&mut (opt.opt-use-cache-new))
+        func)]
     (opt.opt-global-entry-loads summaries snapshot)))
 
 (define (opt-gc-test-pressure-run [symbols : OptGcTestSymbols] [live-ins : i64]) : ir.CompilerIrFunction
@@ -73934,7 +73937,7 @@ done:
         (& blocks)
         (& cells.arg-global)
         (& (opt-le-params 1)))]
-    [copies (opt.OptBoundsDomVarRows (opt.opt-used-array-new 0))]
+    [copies (opt.OptBoundsDomVarRows (__tl_make-array i64 0))]
     [cmp-facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
     (opt.opt-dom-cmp-facts-push!
       (&mut cmp-facts)
@@ -74234,6 +74237,7 @@ done:
         (& summaries)
         (& summaries.global-cell.call-memory)
         (opt.OptGlobalSnapshotPolicy false false)
+        (&mut (opt.opt-use-cache-new))
         fixture)]
     [expected (opt-snapshot-test-function after)]
     (opt.opt-function-eq bases (& optimized) (& expected))))
@@ -74691,6 +74695,7 @@ done:
     [output
       (opt.opt-global-snapshot-entry-function
         (& (opt.opt-program-summaries-empty-for priced?))
+        (&mut (opt.opt-use-cache-new))
         (ir.clone-compiler-ir-function (& input)))]
     (opt.opt-function-eq
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -74760,6 +74765,7 @@ done:
     [after
       (opt.opt-global-snapshot-entry-function
         (& (opt.opt-program-summaries-empty))
+        (&mut (opt.opt-use-cache-new))
         before)]
     [expected
       (irt.func
@@ -74835,6 +74841,7 @@ done:
         [actual
           (opt.opt-global-snapshot-entry-function
             (& (opt.opt-program-summaries-empty))
+            (&mut (opt.opt-use-cache-new))
             input)]
         (test.assert-true
           (opt.opt-function-eq
@@ -89456,7 +89463,7 @@ exit:
   [want : bool]) : unit
   (let
     [used : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
-    [uses : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [uses : (__tl_dyn-array i32) (__tl_make-array i32 8)]
     [instr : ir.CompilerIrInstr
       (BinOp
         3
@@ -89472,7 +89479,7 @@ exit:
       live?
       (begin
         (opt_i64_i64_map.insert-ref! (&mut used) 3 1)
-        (set! (array-ref uses 3) 1)))
+        (set! (array-ref uses 3) (cast 1 : i32))))
     (test.assert-bool-eq
       (opt-instr-dead? used instr)
       want
@@ -90441,7 +90448,7 @@ exit:
     (let
       [input : ir.CompilerIrFunction (opt-lcs-test-input mode)]
       [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks input)]
-      [defs : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+      [defs : (__tl_dyn-array i32) (__tl_make-array i32 12)]
       [site : i64 (ir.compiler-ir-label "sum.body")]
       (opt.opt-def-counts-blocks! (&mut defs) (& blocks))
       (match (opt.opt-cfg-find-block blocks site)
@@ -98267,7 +98274,7 @@ i0.cont:
     [expected : (Array i64 8) (array 1 1 0 3 4 0 1 1)]
     (for [id (iterator.range 0 8)]
       (test.assert-i64-eq
-        (array-ref uses id)
+        (cast (array-ref uses id) : i64)
         (array-ref expected id)
         "count every operand occurrence, including raw AddrOf storage"))
     (let
@@ -98275,11 +98282,11 @@ i0.cont:
       [remaining (opt.opt-collect-blocks-uses-array 8 (& clean))]
       (for [id (iterator.range 0 3)]
         (test.assert-i64-eq
-          (array-ref remaining id)
+          (cast (array-ref remaining id) : i64)
           0
           "retire the dead address chain"))
       (test.assert-i64-eq
-        (array-ref remaining 4)
+        (cast (array-ref remaining 4) : i64)
         2
         "retire both dead Pack operands"))))
 
@@ -100250,7 +100257,7 @@ i0.cont:
          tail:
            %3 = add %2, 1 : i64
            return 7")]
-    [used : (__tl_dyn-array i64)
+    [used : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 5 (& o1-cross-block))]
     [swept : ir.CompilerIrBlockList
       (opt.opt-dce-block-list-array-in-place used o1-cross-block)]
@@ -100412,7 +100419,7 @@ i0.cont:
         (& (opt.opt-global-facts-from-blocks (Copy) (& gc-addr) (& gc-blocks))))]
     [gc-packs : opt.OptGlobalFactTable
       (opt.opt-global-fact-table 0 (& (opt.opt-global-facts-new)))]
-    [gc-uses : (__tl_dyn-array i64)
+    [gc-uses : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 8 (& gc-blocks))]
     [gc-changed? : bool false]
     [gc-out : ir.CompilerIrBlockList
@@ -105353,7 +105360,7 @@ i0.cont:
     [(Some _)
       (let
         [bb (opt.opt-natural-loop-body-blocks loop)]
-        [ldefs : (__tl_dyn-array i64) (opt.opt-licm-loop-def-rows bb frame)]
+        [ldefs : (__tl_dyn-array i32) (opt.opt-licm-loop-def-rows bb frame)]
         (or
           (opt.opt-blocks-any-borrowed?
             bb
@@ -107286,8 +107293,8 @@ i0.cont:
 
 (define (opt-assert-use-counts-match
   [frame : i64]
-  [cached : (& (__tl_dyn-array i64))]
-  [fresh : (& (__tl_dyn-array i64))]
+  [cached : (& (__tl_dyn-array i32))]
+  [fresh : (& (__tl_dyn-array i32))]
   [label : String]) : unit
   (let
     [ok? : bool true]
@@ -107444,7 +107451,7 @@ i0.cont:
           false))]
     [frame0 : i64 (opt.opt-function-frame (& state.func))]
     [blocks0 : ir.CompilerIrBlockList (opt.opt-function-blocks (& state.func))]
-    [fresh0 : (__tl_dyn-array i64)
+    [fresh0 : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array frame0 (& blocks0))]
     (opt-assert-use-counts-match
       frame0
@@ -107465,7 +107472,7 @@ i0.cont:
       (let
         [blocks1 : ir.CompilerIrBlockList
           (opt.opt-function-blocks (& state.func))]
-        [fresh1 : (__tl_dyn-array i64)
+        [fresh1 : (__tl_dyn-array i32)
           (opt.opt-collect-blocks-uses-array frame0 (& blocks1))]
         (opt-assert-use-counts-match
           frame0
@@ -107485,7 +107492,7 @@ i0.cont:
       [aff-storage : u64 (opt.opt-pass-block-storage (& blocks-aff))]
       [aff-out : ir.CompilerIrBlockList
         (opt.opt-affine-fold-blocks 8 (&mut aff-cache) blocks-aff)]
-      [aff-fresh : (__tl_dyn-array i64)
+      [aff-fresh : (__tl_dyn-array i32)
         (opt.opt-collect-blocks-uses-array 8 (& aff-out))]
       (test.assert-true
         (= (opt.opt-pass-block-storage (& aff-out)) aff-storage)
@@ -107519,7 +107526,7 @@ i0.cont:
       [gvn-frame : i64 (opt.opt-function-frame (& gvn-after.func))]
       [gvn-blocks : ir.CompilerIrBlockList
         (opt.opt-function-blocks (& gvn-after.func))]
-      [gvn-fresh : (__tl_dyn-array i64)
+      [gvn-fresh : (__tl_dyn-array i32)
         (opt.opt-collect-blocks-uses-array gvn-frame (& gvn-blocks))]
       (opt-assert-use-counts-match
         gvn-frame
@@ -107561,7 +107568,7 @@ i0.cont:
     [frame0 : i64 (opt.opt-function-frame (& func))]
     [blocks0 : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
     [storage0 : u64 (opt.opt-pass-body-storage (& func))]
-    [fresh0 : (__tl_dyn-array i64)
+    [fresh0 : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array frame0 (& blocks0))]
     ;; Confirm the input actually triggers preheader synthesis before declining.
     (let
@@ -107580,7 +107587,7 @@ i0.cont:
             preheader-changed?
             "gep_offset regression fixture must synthesize a preheader")
           (let
-            [staged-fresh : (__tl_dyn-array i64)
+            [staged-fresh : (__tl_dyn-array i32)
               (opt.opt-collect-blocks-uses-array staged-frame (& staged-blocks))]
             (test.assert-true
               (or
@@ -107671,7 +107678,7 @@ i0.cont:
     [frame0 : i64 (opt.opt-function-frame (& func))]
     [blocks0 : ir.CompilerIrBlockList (opt.opt-function-blocks (& func))]
     [orig-block-count : i64 (ir.compiler-ir-block-list-count (& blocks0))]
-    [fresh0 : (__tl_dyn-array i64)
+    [fresh0 : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array frame0 (& blocks0))]
     ;; Confirm speculative multi-round merge actually fires and alters use counts.
     (let
@@ -107692,7 +107699,7 @@ i0.cont:
               (- orig-block-count 1))
             "block_merge regression fixture must perform multi-round merge")
           (let
-            [merged-fresh : (__tl_dyn-array i64)
+            [merged-fresh : (__tl_dyn-array i32)
               (opt.opt-collect-blocks-uses-array frame0 (& merged-blocks))]
             (test.assert-true
               (!= (array-ref merged-fresh 0) (array-ref fresh0 0))
@@ -110532,7 +110539,7 @@ i0.cont:
         (& (opt.opt-function-blocks (& s0.func))))]
     [epoch-after-hit : i64 (opt.opt-cfg-index-refresh-epoch (& ctx0.index))]
     ;; Now mutate seq.slots in place via opt-dce-block-list-array-in-place.
-    [used : (__tl_dyn-array i64)
+    [used : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array
         8
         (& (opt.opt-function-blocks (& s0.func))))]
@@ -110769,9 +110776,9 @@ i0.cont:
            return %3")]
     [ctor-storage : u64 (opt.opt-pass-block-storage (& ctor-blocks))]
     [lc-storage : u64 (opt.opt-pass-block-storage (& lc-blocks))]
-    [ctor-uses : (__tl_dyn-array i64)
+    [ctor-uses : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 8 (& ctor-blocks))]
-    [lc-uses : (__tl_dyn-array i64)
+    [lc-uses : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array 8 (& lc-blocks))]
     [ctor-out : ir.CompilerIrBlockList
       (opt.opt-ctor-fwd-blocks (& ctor-uses) ctor-blocks)]
