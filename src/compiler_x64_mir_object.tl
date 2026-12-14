@@ -233,6 +233,13 @@
 (define mir-no-reg : i64
   255)
 
+;; `src1` of the operand `sym+off(%rip)`: the high half of `imm` is the symbol's
+;; index plus one, which no disp32 check takes for a displacement. The low half
+;; is `off`, or the immediate of an instruction that has one: `scale` is then
+;; `off` / 8.
+(define mir-rip-reg : i64
+  254)
+
 (defstruct MirInstr
   (op u8)
   (width u8)
@@ -832,6 +839,10 @@
 
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
+    [(= (cast ins.src1 : i64) mir-rip-reg)
+      (if (mir-op-imm-mem? (cast ins.op : i64))
+        (* 8 (cast ins.scale : i64))
+        (bit-and ins.imm 0xffffffff))]
     [(not (mir-op-imm-mem? (cast ins.op : i64))) ins.imm]
     [(or (= (cast ins.op : i64) mir-op-alu-mi) (!= (cast ins.flags : i64) 0))
       (mir-unpack-disp ins.imm)]
@@ -922,17 +933,49 @@
     mask))
 
 ;; Opcodes whose `imm` indexes the function's interned symbols.
+(define sym-ref-ops : i64
+  (bit-or
+    (bit-or
+      (bit-or (shl 1 mir-op-lea-sym) (shl 1 mir-op-load-sym))
+      (bit-or (shl 1 mir-op-alu-rm-sym) (shl 1 mir-op-store-sym)))
+    (bit-or
+      (bit-or (shl 1 mir-op-call-sym) (shl 1 mir-op-jmp-sym))
+      (bit-or
+        (bit-or (shl 1 mir-op-load-sym-idx) (shl 1 mir-op-imul-rm-sym))
+        (shl 1 mir-op-label)))))
+
 (define (mir-op-sym-ref? [op : i64]) : bool
-  (or
-    (= op mir-op-lea-sym)
-    (= op mir-op-load-sym)
-    (= op mir-op-alu-rm-sym)
-    (= op mir-op-call-sym)
-    (= op mir-op-jmp-sym)
-    (= op mir-op-store-sym)
-    (= op mir-op-label)
-    (= op mir-op-load-sym-idx)
-    (= op mir-op-imul-rm-sym)))
+  (!= (bit-and sym-ref-ops (shl 1 op)) 0))
+
+;; The index of the symbol `ins` names, or -1.
+(define (mir-instr-sym [ins : (& MirInstr)]) : i64
+  (cond
+    [(= (cast ins.src1 : i64) mir-rip-reg) (- (shr ins.imm 32) 1)]
+    [(mir-op-sym-ref? (cast ins.op : i64)) ins.imm]
+    [else -1]))
+
+;; The part of `imm` that is no symbol index.
+(define (mir-instr-number [ins : (& MirInstr)]) : i64
+  (cond
+    [(= (cast ins.src1 : i64) mir-rip-reg) (bit-and ins.imm 0xffffffff)]
+    [(mir-op-sym-ref? (cast ins.op : i64)) 0]
+    [else ins.imm]))
+
+;; Whether two instructions alike but for `imm` encode alike: each use of a
+;; symbol has its own index.
+(define (mir-same-imm?
+  [syms : (& mir_strings.Vec)]
+  [x : (& MirInstr)]
+  [y : (& MirInstr)]) : bool
+  (let
+    [sx : i64 (mir-instr-sym x)]
+    (and
+      (= (mir-instr-number x) (mir-instr-number y))
+      (or
+        (< sx 0)
+        (string.eq
+          (& (array-ref syms.slots sx))
+          (& (array-ref syms.slots (mir-instr-sym y))))))))
 
 (define (mir-fn-builder-commit!
   [handle : MirDataSinkHandle]
@@ -974,6 +1017,9 @@
               (when
                 (mir-op-sym-ref? (cast ins.op : i64))
                 (set! ins.imm (+ sym-base ins.imm)))
+              (when
+                (= (cast ins.src1 : i64) mir-rip-reg)
+                (set! ins.imm (+ (shl sym-base 32) ins.imm)))
               (when
                 (= (cast ins.op : i64) mir-op-blk-label)
                 (set! ins.imm (+ (shl sym-base 20) ins.imm)))
@@ -1409,7 +1455,7 @@
   (mir-code-byte! c (+ 0xc0 (+ (* (bit-and reg 7) 8) (bit-and rm 7)))))
 
 ;; Memory ModRM for `disp(base,idx,1<<scale)`. `idx` = `mir-no-reg` has no
-;; index (%rsp cannot be one). Base -1 selects `sym(%rip)` and base -2 the
+;; index (%rsp cannot be one). Base -1 or 254 selects `sym(%rip)` and base -2 the
 ;; absolute `sym(,idx,1<<scale)`, each with a 32-bit symbol field. Register
 ;; numbers above 15 have no legacy encoding.
 (define (mir-code-mem!
@@ -1429,7 +1475,8 @@
     [byte-rex : bool (and reg-byte (>= reg 4))]
     [reg-field : i64 (* (bit-and reg 7) 8)]
     (cond
-      [(= base -1)
+      [(or (= base -1) (= base mir-rip-reg))
+        (when (!= idx mir-no-reg) (set! c.valid false))
         (mir-code-op! c width rex-r byte-rex map opcode)
         (mir-code-byte! c (+ reg-field 5))
         (set! c.fixup-at c.len)
@@ -2037,7 +2084,10 @@
               -1
               (sym.named!
                 (&mut image.table)
-                (& (array-ref fn-syms.slots ins.imm))))))])))
+                (& (array-ref fn-syms.slots (mir-instr-sym ins)))))
+            (if (= (cast ins.src1 : i64) mir-rip-reg)
+              (mir-instr-disp (deref ins))
+              0)))])))
 
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]

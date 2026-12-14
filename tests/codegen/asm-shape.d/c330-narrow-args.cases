@@ -1,0 +1,160 @@
+# A C call extends a narrow integer argument to 32 bits (#11805). The callee is
+# assembly that reads whole 32-bit registers and stack words, as clang's code
+# does for registers, so the result does not depend on a host C compiler.
+
+args --stdlib-root {{root}}/stdlib
+
+file narrow_callee.s
+.text
+.globl tl_cabi_narrow_identity
+tl_cabi_narrow_identity:
+    movq %rdi, %rax
+    ret
+.globl tl_cabi_narrow_u8
+.globl tl_cabi_narrow_i8
+.globl tl_cabi_narrow_u16
+.globl tl_cabi_narrow_i16
+.globl tl_cabi_narrow_char
+tl_cabi_narrow_u8:
+tl_cabi_narrow_i8:
+tl_cabi_narrow_u16:
+tl_cabi_narrow_i16:
+tl_cabi_narrow_char:
+    movslq %edi, %rax
+    ret
+.globl tl_cabi_narrow_mixed
+tl_cabi_narrow_mixed:
+    imulq $31, %rdi, %rax
+    movslq %esi, %rsi
+    addq %rsi, %rax
+    imulq $31, %rax, %rax
+    movslq %edx, %rdx
+    addq %rdx, %rax
+    imulq $31, %rax, %rax
+    cvttsd2si %xmm0, %rdx
+    addq %rdx, %rax
+    imulq $31, %rax, %rax
+    movslq %ecx, %rcx
+    addq %rcx, %rax
+    imulq $31, %rax, %rax
+    movslq %r8d, %r8
+    addq %r8, %rax
+    imulq $31, %rax, %rax
+    movslq %r9d, %r9
+    addq %r9, %rax
+    imulq $31, %rax, %rax
+    movslq 8(%rsp), %rdx
+    addq %rdx, %rax
+    imulq $31, %rax, %rax
+    movslq 16(%rsp), %rdx
+    addq %rdx, %rax
+    imulq $31, %rax, %rax
+    movslq 24(%rsp), %rdx
+    addq %rdx, %rax
+    ret
+.globl tl_cabi_narrow_variadic
+tl_cabi_narrow_variadic:
+    imulq $31, %rdi, %rax
+    movslq %esi, %rsi
+    addq %rsi, %rax
+    imulq $31, %rax, %rax
+    movslq %edx, %rdx
+    addq %rdx, %rax
+    imulq $31, %rax, %rax
+    movslq %ecx, %rcx
+    addq %rcx, %rax
+    imulq $31, %rax, %rax
+    movslq %r8d, %r8
+    addq %r8, %rax
+    imulq $31, %rax, %rax
+    movslq %r9d, %r9
+    addq %r9, %rax
+    imulq $31, %rax, %rax
+    movslq 8(%rsp), %rdx
+    addq %rdx, %rax
+    imulq $31, %rax, %rax
+    movslq 16(%rsp), %rdx
+    addq %rdx, %rax
+    ret
+.data
+.p2align 3
+.globl tl_cabi_narrow_u8_pointer
+tl_cabi_narrow_u8_pointer:
+    .quad tl_cabi_narrow_u8
+.globl tl_cabi_narrow_i16_pointer
+tl_cabi_narrow_i16_pointer:
+    .quad tl_cabi_narrow_i16
+.globl tl_cabi_narrow_global_u8
+tl_cabi_narrow_global_u8:
+    .byte 200
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_i8
+tl_cabi_narrow_global_i8:
+    .byte 200
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_u16
+tl_cabi_narrow_global_u16:
+    .short 60000
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_i16
+tl_cabi_narrow_global_i16:
+    .short 60000
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_char
+tl_cabi_narrow_global_char:
+    .byte 200
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_bool
+tl_cabi_narrow_global_bool:
+    .byte 1
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.section .note.GNU-stack,"",@progbits
+end-file
+
+# A tail that names its type promotes the same way.
+file typed_tail.tl
+(extern (identity [x : i64]) : i64 (:symbol "tl_cabi_narrow_identity"))
+(extern (variadic [r : i64] [x : ...i8]) : i64 (:symbol "tl_cabi_narrow_variadic"))
+(define (call [x : i8]) (:cold) : i64
+  (variadic 0 x x x x x x x))
+(define (main) : i64
+  (if (= (call (cast (identity 8507775578776) : i8)) -95377062248) 42 1))
+end-file
+
+case c330-narrow-args-run
+source tests/integration/c_abi_narrow_args.tl
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+run assemble "{{work}}/narrow_callee.s" -o "{{dir}}/callee.o"
+exec "{{compiler}}" build "{{root}}/tests/integration/c_abi_narrow_args.tl" --target linux-x86_64 --opt-level {{opt}} --backend-mode {{mode}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/callee.o" -o "{{dir}}/main"
+sh simd_execute {{mode}} "{{dir}}/main"; test "$?" = 42
+exec "{{compiler}}" build "{{work}}/typed_tail.tl" --target linux-x86_64 --opt-level {{opt}} --backend-mode {{mode}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/callee.o" -o "{{dir}}/tail"
+sh simd_execute {{mode}} "{{dir}}/tail"; test "$?" = 42
+
+# A constant and a loaded byte are already extended.
+case c330-narrow-args-known
+source tests/integration/c_abi_narrow_args.tl
+target linux-x86_64
+opt 2 s
+mode scalar avx2
+in fn _tl_c_abi_narrow_args_call_constants
+not-match ^[[:space:]]+mov[sz]
+in fn _tl_c_abi_narrow_args_call_loaded
+count = 1 ^[[:space:]]+mov[sz]
+
+# Only a variadic argument is extended for Win64: a callee extends the others.
+case c330-narrow-args-win64
+source tests/integration/c_abi_narrow_args.tl
+target windows-x86_64
+opt 1 2 s
+mode scalar avx2
+in fn _tl_c_abi_narrow_args_call_tail
+not-match ^[[:space:]]+mov[sz][bw]
+in fn _tl_c_abi_narrow_args_call_mixed
+not-match ^[[:space:]]+movs[bw]
+in fn _tl_c_abi_narrow_args_call_variadic
+match ^[[:space:]]+movsw[lq]
+match ^[[:space:]]+movsb[lq]

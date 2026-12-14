@@ -1,0 +1,4 @@
+# A C call extends a narrow integer argument to 32 bits (#11805).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_narrow_args|all|0,1,2|tests/integration/c_abi_narrow_args.tl|42|-|-|benchmarks/c_abi_narrow_args/baseline.c|-
