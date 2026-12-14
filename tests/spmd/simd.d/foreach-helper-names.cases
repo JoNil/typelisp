@@ -232,6 +232,213 @@ file local.tl
     (array-ref out 1)))
 end-file
 
+# What a helper's own nodes bind: a loop index over its body but not its bounds,
+# and a pattern over its arm but not its head. `main` returns the first wrong row.
+file binders.tl
+(import stdlib.iterator as iterator)
+(defstruct Res (v i64))
+(define i : i64 7)
+(define l : i64 7)
+(define n : i64 12)
+(define p : i64 9)
+(define r : i64 5)
+(define v : i64 3)
+(define x : i64 4)
+(define y : i64 3)
+(define src : (Array i64 3) (array 0 7 11))
+(define table : (Array i64 64) (make-array i64 64))
+(define (row [x : i64]) : i64 x)
+(define (close [r : Res]) : unit (set! (array-ref table 7) r.v))
+(define (open [v : i64]) : Res (Res v))
+(define (clear) : unit (for [k (iterator.range 0 64)] (set! (array-ref table k) 0)))
+(define (filled?) : bool
+  (and (= (array-ref table 0) 5) (= (array-ref table 7) 5) (= (array-ref table 11) 5)))
+(define (by-global) : unit (foreach ([i : i64 0 12]) (set! (array-ref table i) 5)))
+(define (by-function) : unit (foreach ([row : i64 0 12]) (set! (array-ref table row) 5)))
+(define (by-rank-2) : unit
+  (foreach ([y : i64 0 3] [x : i64 0 4]) (set! (array-ref table (+ (* y 4) x)) 5)))
+(define (bound-rank-2 [y : i64]) : unit
+  (foreach ([y : i64 0 y] [x : i64 0 4]) (set! (array-ref table (+ (* y 4) x)) 5)))
+(define (bound-parameter [n : i64]) : unit
+  (foreach ([n : i64 0 n]) (set! (array-ref table n) 5)))
+(define (bound-global) : unit (foreach ([n : i64 0 n]) (set! (array-ref table n) 5)))
+(define (reduced [i : i64]) : unit
+  (let [sum : i64 (spmd-reduce sum ([i : i64 0 i]) i i)] (set! (array-ref table 0) sum)))
+(define (scanned [i : i64]) : unit
+  (spmd-scan sum ([i : i64 0 i] [p : i64 i]) i (set! (array-ref table i) p)))
+(define (compacted [i : i64]) : unit
+  (let
+    [count : i64
+      (spmd-compact ([i : i64 0 i] [r : i64 r]) (> i 5) (set! (array-ref table r) i))]
+    (set! (array-ref table 0) count)))
+(define (counted [n : i64]) : unit
+  (for [n (iterator.range 0 n)] (set! (array-ref table n) 5)))
+(define (walked) : unit (for [v src] (set! (array-ref table v) 5)))
+(define (closed) : unit
+  (with ([r (open r) close] [v (open r.v) close])
+    (set! (array-ref table 0) v.v)
+    (set! (array-ref table 11) r.v)))
+(define (called) : unit
+  (for [k src] (set! (array-ref table k) ((lambda ([v : i64]) : i64 (- v k)) (+ k 5)))))
+end-file
+file binders_main.tl
+(import binders)
+(define i : i64 2)
+(define n : i64 2)
+(define r : i64 2)
+(define (main) : i64
+  (begin
+    (foreach ([z : i64 0 2]) (binders.by-global))
+    (unless (binders.filled?) (return 1))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.by-function))
+    (unless (binders.filled?) (return 2))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.by-rank-2))
+    (unless (binders.filled?) (return 3))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.bound-rank-2 3))
+    (unless (binders.filled?) (return 4))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.bound-parameter 12))
+    (unless (binders.filled?) (return 5))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.bound-global))
+    (unless (binders.filled?) (return 6))
+    (foreach ([z : i64 0 2]) (binders.reduced 12))
+    (when (!= (array-ref binders.table 0) 78) (return 7))
+    (foreach ([z : i64 0 2]) (binders.scanned 12))
+    (when (!= (array-ref binders.table 11) 78) (return 8))
+    (foreach ([z : i64 0 2]) (binders.compacted 12))
+    (when (!= (array-ref binders.table 0) 11) (return 9))
+    (when (!= (array-ref binders.table 10) 11) (return 10))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.counted 12))
+    (unless (binders.filled?) (return 11))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.walked))
+    (unless (binders.filled?) (return 12))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.closed))
+    (unless (binders.filled?) (return 13))
+    (binders.clear)
+    (foreach ([z : i64 0 2]) (binders.called))
+    (unless (binders.filled?) (return 14))
+    42))
+end-file
+
+# The same index names in the entry module itself.
+file entry_binders.tl
+(define i : i64 7)
+(define x : i64 7)
+(define table : (Array i64 64) (make-array i64 64))
+(define (row [x : i64]) : i64 x)
+(define (by-global) : unit (foreach ([i : i64 0 12]) (set! (array-ref table i) 5)))
+(define (by-function) : unit (foreach ([row : i64 0 12]) (set! (array-ref table (+ row 12)) 5)))
+(define (by-rank-2) : unit
+  (foreach ([y : i64 0 3] [x : i64 0 4]) (set! (array-ref table (+ (+ 24 (* y 4)) x)) 5)))
+(define (by-parameter [n : i64]) : unit
+  (foreach ([n : i64 0 n]) (set! (array-ref table (+ n 36)) 5)))
+;; An assigned parameter is the helper's own, whatever its argument.
+(define total : i64 3)
+(define (assigned [total : i64]) : i64 (begin (set! total (+ total 1)) total))
+(define (main) : i64
+  (let
+    [k : i64 0]
+    (foreach ([z : i64 0 2]) (set! (array-ref table z) (assigned 4)))
+    (when (or (!= total 3) (!= (array-ref table 1) 5)) (return 50))
+    (foreach ([z : i64 0 2]) (by-global))
+    (foreach ([z : i64 0 2]) (by-function))
+    (foreach ([z : i64 0 2]) (by-rank-2))
+    (foreach ([z : i64 0 2]) (by-parameter 12))
+    (while (< k 48)
+      (when (!= (array-ref table k) 5) (return (+ k 1)))
+      (set! k (+ k 1)))
+    (- k 6)))
+end-file
+
+file patterns.tl
+(defstruct Pair (a i64) (b i64))
+(defenum Choice (None) (Some i64))
+(defenum Twin (Some i64) (None))
+(defenum Wrap (Full Choice) (Both Pair) (Empty))
+(define a : i64 70)
+(define p : Pair (Pair 70 71))
+(define v : i64 72)
+(define pair : Pair (Pair 40 2))
+(define choice : Choice (Choice.Some 42))
+(define none : Choice (Choice.None))
+(define twin : Twin (Twin.Some 42))
+(define full : Wrap (Wrap.Full (Choice.Some 42)))
+(define both : Wrap (Wrap.Both (Pair 40 2)))
+(define (get [c : Choice]) : i64 (match c [None 42] [(Some v) v]))
+(define (dotted) : i64 (match choice [(Choice.None) 0] [(Choice.Some v) v]))
+(define (bare) : i64 (match twin [(None) 0] [(Some v) v]))
+(define (name-first) : i64 (match none [None (get None)] [(Some v) v]))
+(define (name-last) : i64 (match none [(Some v) v] [None (get None)]))
+(define (either) : i64 (match choice [(or (Choice.None) (Choice.Some 4)) 0] [(Choice.Some v) v]))
+(define (nested) : i64 (match full [(Wrap.Full (Choice.Some v)) v] [_ 0]))
+(define (place) : i64 (match both [(Wrap.Both p) (+ p.a p.b)] [_ 0]))
+(define (positional) : i64 (match pair [(Pair a b) (+ a b)]))
+(define (by-name) : i64 (match pair [(fields [v a] [a b]) (+ a v)]))
+(define (in-tuple) : i64 (match (tuple (Pair 1 43) 0) [(tuple (Pair a b) _) (- b a)]))
+end-file
+file patterns_main.tl
+(import patterns)
+(defstruct Pair (b i64) (other i64) (a i64))
+(defenum Choice (Some i64 i64) (Other) (None))
+(defenum Twin (None i64) (Some))
+(defenum Wrap (Both i64) (Empty i64) (Full i64))
+(define (main) : i64
+  (let
+    [out : (Array i64 4) (make-array i64 4)]
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.dotted)))
+    (when (!= (array-ref out 1) 42) (return 1))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.bare)))
+    (when (!= (array-ref out 1) 42) (return 2))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.name-first)))
+    (when (!= (array-ref out 1) 42) (return 3))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.name-last)))
+    (when (!= (array-ref out 1) 42) (return 4))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.either)))
+    (when (!= (array-ref out 1) 42) (return 5))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.nested)))
+    (when (!= (array-ref out 1) 42) (return 6))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.place)))
+    (when (!= (array-ref out 1) 42) (return 7))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.positional)))
+    (when (!= (array-ref out 1) 42) (return 8))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.by-name)))
+    (when (!= (array-ref out 1) 42) (return 9))
+    (foreach ([z : i64 0 2]) (set! (array-ref out z) (patterns.in-tuple)))
+    (when (!= (array-ref out 1) 42) (return 10))
+    42))
+end-file
+
+# The helper binds the name its caller borrows, in an arm and in a loop.
+file borrowed_main.tl
+(defstruct Cell (x i64))
+(defenum Choice (None) (Some i64))
+(define choice : Choice (Choice.Some 5))
+(define table : (Array i64 64) (make-array i64 64))
+(define (arm [cell : (& Cell)] [i : i64]) : i64
+  (match choice [(None) 0] [(Some q) (+ q (+ cell.x (- i i)))]))
+(define (outer [cell : (& Cell)] [i : i64]) : i64 (arm cell i))
+(define (fill [cell : (& Cell)]) : unit
+  (foreach ([q : i64 0 12]) (set! (array-ref table q) cell.x)))
+(define (main) : i64
+  (let
+    [q : Cell (Cell 37)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    (foreach ([i : i64 0 19]) (set! (array-ref out i) (arm (& q) i)))
+    (when (!= (array-ref out 18) 42) (return 1))
+    (foreach ([i : i64 0 19]) (set! (array-ref out i) (outer (& q) i)))
+    (when (!= (array-ref out 18) 42) (return 2))
+    (foreach ([z : i64 0 2]) (fill (& q)))
+    (when (!= (array-ref table 11) 37) (return 3))
+    42))
+end-file
+
 case spmd-helper-own-global
 source {{work}}/global_main.tl
 do build-run
@@ -282,3 +489,27 @@ do compile
 exit nonzero
 in stderr
 contains error[E0214]: typecheck: foreach calls with varying arguments are not supported
+
+case spmd-helper-own-binders
+source {{work}}/binders_main.tl
+do build
+exit 0
+sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+
+case spmd-helper-own-binders-in-entry
+source {{work}}/entry_binders.tl
+do build
+exit 0
+sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+
+case spmd-helper-own-patterns
+source {{work}}/patterns_main.tl
+do build
+exit 0
+sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+
+case spmd-helper-own-borrowed-argument
+source {{work}}/borrowed_main.tl
+do build
+exit 0
+sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
