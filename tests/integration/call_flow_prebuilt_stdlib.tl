@@ -1,7 +1,7 @@
 ;; #11653: an arena ends after calls of stdlib functions, which have no body to
 ;; scan when the stdlib is prebuilt: their interface rows say what they keep.
 (import stdlib.arena)
-(import stdlib.format as format)
+(import stdlib.format)
 (import stdlib.hashmap)
 (import stdlib.string)
 (import stdlib.vector)
