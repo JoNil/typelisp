@@ -559,10 +559,12 @@
         origin
         typed.TypedSyntax.Generated
         42)]
+    [foreign-body : own.OwnershipBodyId
+      (typed-test-body (cast 4294967325 : u64))]
     [foreign : typed.TypedOccurrenceId
       (typed.TypedOccurrenceId
         (typed.TypedHandle
-          (typed-test-body (cast 4294967325 : u64))
+          (typed.typed-body-stamp (& foreign-body))
           literal.handle.index
           literal.handle.serial))]
     [foreign-handle : bool
@@ -1408,6 +1410,8 @@
             [(typed.TypedError.Unknown) true]
             [_ false])]
         [_ false])]
+    [foreign-body : own.OwnershipBodyId
+      (typed-test-body (cast 4294967325 : u64))]
     [foreign : bool
       (typed-test-stale-add?
         (&mut store)
@@ -1416,7 +1420,7 @@
         origin
         (typed.TypedOccurrenceId
           (typed.TypedHandle
-            (typed-test-body (cast 4294967325 : u64))
+            (typed.typed-body-stamp (& foreign-body))
             child.handle.index
             child.handle.serial)))]
     [reused : bool
@@ -1427,7 +1431,7 @@
         origin
         (typed.TypedOccurrenceId
           (typed.TypedHandle
-            child.handle.body
+            child.handle.store-stamp
             child.handle.index
             (+ child.handle.serial (cast 1000 : u64)))))]
     (typed.typed-store-retire! (&mut store))
@@ -1773,8 +1777,8 @@
       (typed.TypedPlaceId (typed.typed-handle-copy (& place.handle)))]
     [_foreign : unit
       (set!
-        foreign.handle.body.owner
-        (+ foreign.handle.body.owner (cast 1 : u64)))]
+        foreign.handle.store-stamp
+        (+ foreign.handle.store-stamp (cast 1 : u64)))]
     [wrong-owner : bool
       (typed-test-stale-place-use?
         (&mut store)
@@ -2069,6 +2073,129 @@
       unrelated
       field-stale)))
 
+;; Two distinct live stores mint identical `(index, serial)` handles; store A
+;; must reject store B's handles by `store-stamp`, and each record table grows
+;; only to the power-of-two capacity it needs within `record-capacity`.
+(define (typed-test-cross-store-and-compact?) : bool
+  (let
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    [lease-a : (typed.TypedBodyLease intern-state)
+      (typed-test-lease (& intern-state) (cast 211 : u64))]
+    [lease-b : (typed.TypedBodyLease intern-state)
+      (typed-test-lease (& intern-state) (cast 212 : u64))]
+    [limits : typed.TypedLimits (typed.TypedLimits 128 256 64 1000000)]
+    [store-a : typed.TypedStore
+      (match (typed.typed-store-new-growing (& lease-a) limits)
+        [(typed.TypedStoreResult.Ok value) value]
+        [_ (io.panic "typed occurrence: cross-store A")])]
+    [store-b : typed.TypedStore
+      (match (typed.typed-store-new-growing (& lease-b) limits)
+        [(typed.TypedStoreResult.Ok value) value]
+        [_ (io.panic "typed occurrence: cross-store B")])]
+    [type-a : typed.TypedTypeId
+      (typed-test-type! (&mut store-a) (& lease-a) ast.AstType.I64)]
+    [origin-a : typed.TypedOriginId
+      (typed-test-origin! (&mut store-a) (& lease-a))]
+    [lit-a : typed.TypedOccurrenceId
+      (typed-test-literal!
+        (&mut store-a)
+        (& lease-a)
+        type-a
+        origin-a
+        typed.TypedSyntax.Generated
+        1)]
+    [type-b : typed.TypedTypeId
+      (typed-test-type! (&mut store-b) (& lease-b) ast.AstType.I64)]
+    [origin-b : typed.TypedOriginId
+      (typed-test-origin! (&mut store-b) (& lease-b))]
+    [lit-b : typed.TypedOccurrenceId
+      (typed-test-literal!
+        (&mut store-b)
+        (& lease-b)
+        type-b
+        origin-b
+        typed.TypedSyntax.Generated
+        1)]
+    [attempt-a : typed.TypedAttemptId
+      (typed-test-attempt!
+        (&mut store-a)
+        (& lease-a)
+        typed.TypedMode.Executable)]
+    [attempt-b : typed.TypedAttemptId
+      (typed-test-attempt!
+        (&mut store-b)
+        (& lease-b)
+        typed.TypedMode.Executable)]
+    [same-coords : bool
+      (and
+        (= lit-a.handle.index lit-b.handle.index)
+        (= lit-a.handle.serial lit-b.handle.serial)
+        (!= lit-a.handle.store-stamp lit-b.handle.store-stamp))]
+    [cross-occ-rejected : bool
+      (typed-test-stale-add? (&mut store-a) (& lease-a) type-a origin-a lit-b)]
+    [cross-attempt-rejected : bool
+      (match (typed.typed-attempt-finish!
+        (&mut store-a)
+        (& lease-a)
+        attempt-b
+        true)
+        [(typed.TypedResult.Err typed.TypedError.Stale) true]
+        [_ false])]
+    [zero-rejected : bool
+      (typed-test-stale-add?
+        (&mut store-a)
+        (& lease-a)
+        type-a
+        origin-a
+        (typed.TypedOccurrenceId
+          (typed.TypedHandle (cast 0 : u64) 0 (cast 1 : u64))))]
+    [i : i64 0]
+    (typed-test-finish! (&mut store-a) (& lease-a) attempt-a true)
+    (typed-test-finish! (&mut store-b) (& lease-b) attempt-b true)
+    (while (< i 40)
+      (let
+        [_lit : typed.TypedOccurrenceId
+          (typed-test-literal!
+            (&mut store-a)
+            (& lease-a)
+            type-a
+            origin-a
+            typed.TypedSyntax.Generated
+            i)]
+        (set! i (+ i 1))))
+    (let
+      [_binder : typed.TypedBinderId
+        (match (typed.typed-binder-add!
+          (&mut store-a)
+          (& lease-a)
+          type-a
+          typed.TypedBinderKind.Local
+          origin-a
+          -1)
+          [(typed.TypedBinderResult.Ok id) id]
+          [_ (io.panic "typed occurrence: compact binder")])]
+      [per-table-compact : bool
+        (and
+          (= store-a.record-capacity 64)
+          (= (array-length store-a.occurrences) 64)
+          (= (array-length store-a.binders) 16)
+          (= (array-length store-a.calls) 0))]
+      [sizes-ok : bool
+        (and
+          (= (comptime (size-of (type typed.TypedHandle))) 24)
+          (= (comptime (size-of (type typed.TypedOccurrenceId))) 24)
+          (= (comptime (size-of (type typed.TypedCheckpoint))) 40))]
+      (typed.typed-store-retire! (&mut store-a))
+      (typed.typed-store-retire! (&mut store-b))
+      (and
+        same-coords
+        cross-occ-rejected
+        cross-attempt-rejected
+        zero-rejected
+        per-table-compact
+        sizes-ok))))
+
 (define (compiler-typed-occurrence-self-test) : i64
   (test.assert-true
     (typed-test-selected-occurrences?)
@@ -2112,4 +2239,7 @@
   (test.assert-true
     (typed-test-binding-events?)
     "typed lease binding: wrong leases, equal leases, unsealed leases and resolver events")
+  (test.assert-true
+    (typed-test-cross-store-and-compact?)
+    "typed occurrence: cross-store stamp rejection, compact sizes and per-table growth")
   42)
