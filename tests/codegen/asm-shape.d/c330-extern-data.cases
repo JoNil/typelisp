@@ -1,0 +1,137 @@
+# A C data symbol is read with the width (#11792) and the layout (#11766) of its
+# type. The integration rows of these fixtures run them at -O0, -O1 and -O2 on
+# both hosts; these cases add -Os and avx2.
+
+args --stdlib-root {{root}}/stdlib
+
+file struct_field.tl
+(defstruct FloatInt
+  (a f32)
+  (b i32))
+(defstruct TwoWords
+  (a i64)
+  (b i64))
+(extern float-int (:symbol "c_float_int") : FloatInt)
+(extern two-words (:symbol "c_two_words") : TwoWords)
+(define (field) (:cold) : i64 (cast float-int.b : i64))
+(define (second) (:cold) : i64 two-words.b)
+(define (main) : i64 (+ (field) (second)))
+end-file
+
+# A full-word read of a narrow symbol also takes the bytes after it. A
+# sign-extending `movsbq`, `movswq` or `movslq` does not.
+case extern-data-narrow-width
+source tests/integration/extern_data_narrow.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+match ^[[:space:]]+movzbl tl_narrow_false\(%rip\), %e?[a-z0-9]+$
+match ^[[:space:]]+movsbq tl_narrow_i8\(%rip\), %r[a-z0-9]+$
+match ^[[:space:]]+movslq tl_narrow_i32\(%rip\), %r[a-z0-9]+$
+not-match ^[[:space:]]+(mov|cmp|test|add|sub|and|or|xor|imul)q [^#]*tl_narrow_[a-z0-9]+\(%rip\)
+
+case extern-data-narrow-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+sh cc -O1 -ffreestanding -fno-pie -c "{{root}}/benchmarks/extern_data_narrow/baseline.c" -o "{{dir}}/data.o"
+exec "{{compiler}}" build "{{root}}/tests/integration/extern_data_narrow.tl" --target linux-x86_64 --backend-mode {{mode}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/data.o" -o "{{dir}}/main"
+stderr empty
+sh simd_execute {{mode}} "{{dir}}/main"; test "$?" = 42
+
+case extern-data-structs-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+sh cc -O1 -ffreestanding -fno-pie -c "{{root}}/benchmarks/extern_data_structs/baseline.c" -o "{{dir}}/data.o"
+exec "{{compiler}}" build "{{root}}/tests/integration/extern_data_structs.tl" --target linux-x86_64 --backend-mode {{mode}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/data.o" -o "{{dir}}/main"
+stderr empty
+sh simd_execute {{mode}} "{{dir}}/main"; test "$?" = 42
+
+# A field is read at its offset from the symbol.
+case extern-data-struct-field
+source {{work}}/struct_field.tl
+target linux-x86_64 windows-x86_64
+opt 2 s
+in fn _tl_struct_field_field
+match ^[[:space:]]+movslq c_float_int\+4\(%rip\), %rax$
+in fn _tl_struct_field_second
+match c_two_words\(%rip\), %r[a-z0-9]+$
+not-match ^[[:space:]]+movq c_two_words\(%rip\), %rax$
+
+# A shared object reaches another object's symbol through the GOT.
+case extern-data-struct-field-shared-object
+hosts linux
+do none
+target -
+opt 0 2 s
+exec env TYPELISP_BACKEND_CODE_MODEL=shared-object "{{compiler}}" compile "{{work}}/struct_field.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/dso.s"
+stderr empty
+exec grep -E 'c_(float_int|two_words)' "{{dir}}/dso.s"
+stdout contains movq c_float_int@GOTPCREL(%rip), 
+stdout contains movq c_two_words@GOTPCREL(%rip), 
+sh ! grep -E 'c_(float_int|two_words)(\+[0-9]+)?\(%rip\)' "{{dir}}/dso.s"
+
+# A program reads a C symbol that its dependency declares the same way.
+case extern-data-dependency-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+file provider/typelisp.pkg
+(package (name "cdata") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file -x provider/src/lib.tl
+(module cdata.src.lib)
+(defstruct FloatInt
+  (a f32)
+  (b i32))
+(defstruct TwoWords
+  (a i64)
+  (b i64))
+(extern float-int (:symbol "tl_structs_float_int") : FloatInt)
+(extern two-words (:symbol "tl_structs_two_words") : TwoWords)
+(extern no (:symbol "tl_narrow_false") : bool)
+(extern (fill [base : i64]) : unit (:symbol "tl_structs_fill") (:link-arg "{{dir}}/structs.o") (:link-arg "{{dir}}/narrow.o"))
+(define off : bool false)
+(define small : i32 -3)
+(define (set-second [value : i32]) : unit
+  (set! float-int.b value))
+(define (second-plus [comptime k : i64]) : i64
+  (+ k (+ (cast float-int.b : i64) (if no 1000 two-words.b))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cdata "../provider")))
+end-file
+file app/src/main.tl
+(import cdata.src.lib as c)
+(define (swap [x : c.TwoWords]) : c.TwoWords
+  (c.TwoWords x.b x.a))
+(define (main) : i64
+  (c.fill 10)
+  (let
+    [copy c.float-int]
+    [swapped (swap c.two-words)]
+    [off c.off]
+    [small c.small]
+    (c.set-second (cast 77 : i32))
+    (cond
+      [(!= (cast copy.b : i64) 12) 1]
+      [(!= (+ (* 100 swapped.a) swapped.b) 1211) 2]
+      [c.no 3]
+      [(!= (cast c.float-int.b : i64) 77) 4]
+      [(!= (c.second-plus 1) 90) 5]
+      [off 6]
+      [(!= (cast small : i64) -3) 7]
+      [else 42])))
+end-file
+sh cc -O1 -ffreestanding -fno-pie -c "{{root}}/benchmarks/extern_data_structs/baseline.c" -o "{{dir}}/structs.o"
+sh cc -O1 -ffreestanding -fno-pie -c "{{root}}/benchmarks/extern_data_narrow/baseline.c" -o "{{dir}}/narrow.o"
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 0
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
