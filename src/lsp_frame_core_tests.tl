@@ -32,6 +32,11 @@
 (cfg test (import stdlib.byte_buf))
 (cfg test (import compiler_typecheck_api as tc_api))
 (cfg test (import lint_baseline_core as lint_baseline))
+(cfg test (import compiler_check_core))
+(cfg test (import lint_manual_result))
+(cfg test (import lint_match_coverage))
+(cfg test (import lint_reborrow))
+(cfg test (import compiler_parse_core as parser))
 (import cli_option_core as cli_option)
 
 (cfg
@@ -4437,3 +4442,277 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+;; See tests/tlci/must-use-inventory.d/lsp.md for the decisions.
+(defstruct LspMustUseDecision
+  (module String)
+  (name String)
+  (marked bool))
+
+(define (lsp-must-use-enum-has-err? [variants : (& ast.AstVariantDefList)]) : bool
+  (let
+    [found false]
+    (for [index (iterator.range 0 variants.len)]
+      (match (array-ref variants.slots index)
+        [(Def name-id _ _)
+          (when (string.eq (& (ci.intern-str name-id)) "Err") (set! found true))]))
+    found))
+
+(define (lsp-must-use-check-module!
+  [module : (& str)]
+  [expected : (& (Slice LspMustUseDecision))]
+  [seen : (&mut (__tl_dyn-array bool))]) : unit
+  (let
+    [source
+      (byte_buf.to-string
+        (io.read-file (cat.str-cat "src/" (string.copy module) ".tl")))]
+    [pools (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [program
+      (match (parser.parse-ast-source-with-cfg-and-pools
+        (& source)
+        (parser.compiler-cfg-empty)
+        pools)
+        [(Err message) (io.panic message)]
+        [(Ok parsed) parsed])]
+    (match program
+      [(Program boxed-decls)
+        (let
+          [decls (& (deref boxed-decls))]
+          (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+            (let
+              [decl (ast.ast-decl-list-ref-borrowed decls index)]
+              [marked (ast.ast-decl-must-use? decl)]
+              ;; Every marked declaration and every enum with an Err variant
+              ;; needs a decision; a listed exclusion must stay unmarked.
+              [required : bool marked]
+              [name-id
+                (match decl
+                  [(or (DefEnum _ id _ variants)
+                       (DefEnumLifetimes _ id _ _ variants))
+                    (when
+                      (lsp-must-use-enum-has-err? variants)
+                      (set! required true))
+                    id]
+                  [(or (DefStruct _ id _ _ _) (DefStructLifetimes _ id _ _ _ _))
+                    id]
+                  [_ -1])]
+              (when
+                (>= name-id 0)
+                (let
+                  [name (ci.intern-str name-id)]
+                  [slot : i64 -1]
+                  (for [candidate (iterator.range 0 (array-length expected))]
+                    (when
+                      (and
+                        (string.eq
+                          module
+                          (& (array-ref expected candidate).module))
+                        (string.eq
+                          (& name)
+                          (& (array-ref expected candidate).name)))
+                      (set! slot candidate)
+                      (break)))
+                  (when
+                    (and required (< slot 0))
+                    (io.panic
+                      (cat.str-cat
+                        "LSP must-use inventory has no entry for "
+                        (string.copy module)
+                        "."
+                        name)))
+                  (when (< slot 0) (continue))
+                  (when
+                    (array-ref seen slot)
+                    (io.panic
+                      (cat.str-cat "Duplicate LSP must-use declaration " name)))
+                  (unless
+                    (= marked (array-ref expected slot).marked)
+                    (io.panic
+                      (cat.str-cat
+                        (if marked
+                          "Excluded LSP declaration is marked must-use: "
+                          "LSP must-use declaration missing or unmarked: ")
+                        name)))
+                  (set! (array-ref seen slot) true))))))])
+    (ast.ast-node-pool-context-destroy-storage! pools)))
+
+(define (lsp-must-use-check-inventory!) : unit
+  (let
+    [expected
+      (array
+        ;; #7462 framing and transcript
+        (LspMustUseDecision "lsp_frame_core" "LspFrameRead" true)
+        (LspMustUseDecision "lsp_frame_core" "LspTranscriptResult" true)
+        (LspMustUseDecision
+          "lsp_frame_core"
+          "ResultLspTranscriptBatchEntry"
+          true)
+        (LspMustUseDecision "lsp_frame_core" "LspLengthParse" true)
+        ;; #7462 conversion and configuration
+        (LspMustUseDecision "lsp_frame_core" "LspStringResult" true)
+        (LspMustUseDecision "lsp_frame_core" "LspUriPath" true)
+        (LspMustUseDecision "lsp_frame_core" "LspInitializeLanguageConfig" true)
+        ;; #7462 authoritative state
+        (LspMustUseDecision "lsp_frame_core" "LspDocumentHandleResult" true)
+        (LspMustUseDecision "lsp_frame_core" "LspHandleResult" true)
+        (LspMustUseDecision "lsp_frame_core" "LspAnalyzeResult" true)
+        (LspMustUseDecision "lsp_vector_families" "LspCheckCache" true)
+        (LspMustUseDecision "lsp_vector_families" "LspServerState" true)
+        ;; #7462 rename, edit, batch and validation
+        (LspMustUseDecision "lsp_frame_core" "LspRenameValidation" true)
+        (LspMustUseDecision "lsp_frame_core" "LspRenameModuleMoveLookup" true)
+        (LspMustUseDecision "lsp_frame_core" "LspEditResult" true)
+        (LspMustUseDecision "lsp_frame_core" "LspSaveResult" true)
+        (LspMustUseDecision "lsp_frame_core" "LspBatchOpResult" true)
+        (LspMustUseDecision "lsp_frame_core" "LspBatchRunResult" true)
+        (LspMustUseDecision "lsp_frame_core" "LspPathParam" true)
+        (LspMustUseDecision "lsp_frame_core" "LspPathLookup" true)
+        (LspMustUseDecision "lsp_frame_core" "LspValidationResult" true)
+        ;; Already marked error carrier from #11227, kept in the inventory.
+        (LspMustUseDecision "lsp_frame_core" "LspResolvedCompilerConfig" true)
+        ;; Excluded observations, lookups, output carriers and data records.
+        (LspMustUseDecision "lsp_frame_core" "LspJsonText" false)
+        (LspMustUseDecision "lsp_frame_core" "LspJsonValue" false)
+        (LspMustUseDecision "lsp_frame_core" "LspJsonFieldRef" false)
+        (LspMustUseDecision "lsp_frame_core" "LspMessageEnvelope" false)
+        (LspMustUseDecision "lsp_frame_core" "LspCodeActionDocument" false)
+        (LspMustUseDecision "lsp_frame_core" "LspDocumentLookup" false)
+        (LspMustUseDecision "lsp_frame_core" "LspSemanticDocumentLookup" false)
+        (LspMustUseDecision "lsp_frame_core" "LspDocumentDeclsLookup" false)
+        (LspMustUseDecision "lsp_frame_core" "LspRenameTargetLookup" false)
+        (LspMustUseDecision "lsp_frame_core" "LspRenameSourceLookup" false)
+        (LspMustUseDecision "lsp_frame_core" "LspCallContextLookup" false)
+        (LspMustUseDecision "lsp_frame_core" "LspCompletionContextLookup" false)
+        (LspMustUseDecision "lsp_frame_core" "LspOffsetLookup" false)
+        (LspMustUseDecision "lsp_frame_core" "LspImportTarget" false)
+        (LspMustUseDecision "lsp_frame_core" "LspSemanticSymbolQuery" false)
+        (LspMustUseDecision "lsp_frame_core" "LspSemanticSnapshotStatus" false)
+        (LspMustUseDecision "lsp_frame_core" "LspWorkspaceSymbolResults" false)
+        (LspMustUseDecision "lsp_frame_core" "LspCompletionResults" false)
+        (LspMustUseDecision "lsp_frame_core" "LspWorkspaceSemanticQuery" false)
+        (LspMustUseDecision
+          "lsp_frame_core"
+          "LspDocumentHighlightResults"
+          false)
+        (LspMustUseDecision "lsp_frame_core" "LspTranscriptBatchEntry" false)
+        (LspMustUseDecision "lsp_frame_core" "LspLineCol" false)
+        (LspMustUseDecision
+          "lsp_frame_core"
+          "LspWorkspaceSymbolCandidate"
+          false)
+        (LspMustUseDecision "lsp_frame_core" "LspCompletionCandidate" false)
+        (LspMustUseDecision "lsp_frame_core" "LspCallContext" false)
+        (LspMustUseDecision "lsp_frame_core" "LspCompletionContext" false)
+        (LspMustUseDecision "lsp_frame_core" "LspCursorContextScan" false)
+        (LspMustUseDecision "lsp_frame_core" "LspCompletionTokenScan" false)
+        (LspMustUseDecision "lsp_frame_core" "LspFoldCursor" false)
+        ;; Vector-family observations and ordinary data collections.
+        (LspMustUseDecision
+          "lsp_vector_families"
+          "LspWorkspaceDeclLookup"
+          false)
+        (LspMustUseDecision
+          "lsp_vector_families"
+          "LspWorkspaceRootLookup"
+          false)
+        (LspMustUseDecision "lsp_vector_families" "LspDeclEntry" false)
+        (LspMustUseDecision "lsp_vector_families" "LspLintIdentity" false)
+        (LspMustUseDecision "lsp_vector_families" "LspLintCache" false)
+        (LspMustUseDecision "lsp_vector_families" "LspDiagnosticUris" false)
+        (LspMustUseDecision "lsp_vector_families" "LspSemanticSnapshot" false)
+        (LspMustUseDecision "lsp_vector_families" "LspDocument" false)
+        (LspMustUseDecision "lsp_vector_families" "LspWorkspaceRoot" false)
+        (LspMustUseDecision "lsp_vector_families" "LspWorkspaceSource" false)
+        (LspMustUseDecision "lsp_vector_families" "LspWorkspaceRoots" false)
+        (LspMustUseDecision "lsp_vector_families" "LspWorkspaceSources" false)
+        (LspMustUseDecision "lsp_vector_families" "LspWorkspaceIndex" false)
+        (LspMustUseDecision
+          "lsp_vector_families"
+          "LspWorkspaceSemanticCacheEntry"
+          false)
+        (LspMustUseDecision
+          "lsp_vector_families"
+          "LspWorkspaceSemanticCache"
+          false)
+        (LspMustUseDecision
+          "lsp_vector_families"
+          "LspWorkspaceSemanticFact"
+          false)
+        (LspMustUseDecision "lsp_vector_families" "LspWorkspaceDeclRow" false)
+        (LspMustUseDecision "lsp_vector_families" "LspFoldRange" false)
+        (LspMustUseDecision "lsp_vector_families" "LspFoldRanges" false)
+        (LspMustUseDecision "lsp_vector_families" "LspCallFrame" false)
+        (LspMustUseDecision "lsp_vector_families" "LspCallFrames" false))]
+    [seen (__tl_make-array bool (array-length expected))]
+    (lsp-must-use-check-module! "lsp_frame_core" (& expected) (&mut seen))
+    (lsp-must-use-check-module! "lsp_vector_families" (& expected) (&mut seen))
+    (for [index (iterator.range 0 (array-length expected))]
+      (unless
+        (array-ref seen index)
+        (io.panic
+          (cat.str-cat
+            "LSP must-use declaration missing: "
+            (string.copy (& (array-ref expected index).module))
+            "."
+            (string.copy (& (array-ref expected index).name))))))))
+
+(test lsp-must-use-inventory (lsp-must-use-check-inventory!))
+
+(cfg
+  test
+  (define (lsp-must-use-production-finding-count [path : String]) : i64
+    (let
+      [source : String
+        (byte_buf.to-string (io.read-file (string.copy (& path))))]
+      [roots (lsp_svec.new)]
+      [_src-root : unit (lsp_svec.push-ref! (&mut roots) "src")]
+      [cfgs
+        (lint_driver.selfhost-lint-language-cfgs
+          (& (lint_driver.selfhost-lint-default-invocation true)))]
+      [findings : lint_core.LintFindings
+        (lint_driver.selfhost-lint-typed-findings-for-baseline
+          (& path)
+          (& source)
+          (compiler_check_core.CompilerCheckEntry.Text (string.copy (& source)))
+          (& roots)
+          (& (lint_driver.SelfhostLintCheckContext.FileContext))
+          cfgs
+          false
+          true
+          0
+          false
+          (lint_manual_result.manual-result-scan-disabled)
+          (lint_match_coverage.coverage-scan-disabled)
+          (lint_reborrow.reborrow-scan-disabled))]
+      (unless
+        (string.eq (& lint_driver.selfhost-lint-check-error) "")
+        (io.panic
+          (cat.str-cat
+            "LSP must-use source lint failed for "
+            path
+            ": "
+            (string.copy (& lint_driver.selfhost-lint-check-error)))))
+      (let
+        [count : i64 0]
+        (for [index (iterator.range 0 findings.len)]
+          (let
+            [finding (lint_core.lint-findings-ref (& findings) index)]
+            (when
+              (string.eq
+                (& finding.rule-id)
+                (lint_core.lint-rule-unused-must-use-value-id))
+              (+= count 1))))
+        count))))
+
+(test
+  lsp-must-use-production-zero-findings
+  (:timeout-ms 300000)
+  (let
+    [frame : i64
+      (lsp-must-use-production-finding-count "src/lsp_frame_core.tl")]
+    [vectors : i64
+      (lsp-must-use-production-finding-count "src/lsp_vector_families.tl")]
+    (unless
+      (and (= frame 0) (= vectors 0))
+      (io.panic "LSP production source has unused-must-use-value findings")))
+  (lint_driver.selfhost-lint-reset-file-state!))

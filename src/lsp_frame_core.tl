@@ -89,6 +89,7 @@
 ;; not appear here because they are owned by each input message and echoed by
 ;; the shared handlers; there is no process/session id counter to reset.
 (defstruct LspTranscriptResult
+  (:must-use)
   (stdout String)
   (stderr String)
   (status i64))
@@ -163,10 +164,12 @@
   (Missing))
 
 (defenum LspDocumentHandleResult
+  (:must-use)
   (Continue lsp_document_vec.Vec)
   (Exit lsp_document_vec.Vec))
 
 (defenum LspHandleResult
+  (:must-use)
   (Continue lvf.LspServerState)
   (Exit lvf.LspServerState))
 
@@ -410,6 +413,7 @@
   (Missing))
 
 (defstruct LspAnalyzeResult
+  (:must-use)
   (diagnostic-uris lvf.LspDiagnosticUris)
   (check-cache lvf.LspCheckCache)
   (semantic-index sem.CompilerSemanticSourceIndex)
