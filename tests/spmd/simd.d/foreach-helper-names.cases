@@ -622,56 +622,47 @@ contains error[E0214]: typecheck: foreach calls with varying arguments are not s
 
 case spmd-helper-own-binders
 source {{work}}/binders_main.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
 
 case spmd-helper-own-binders-in-entry
 source {{work}}/entry_binders.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
 
 case spmd-helper-own-patterns
 source {{work}}/patterns_main.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
 
 case spmd-helper-own-borrowed-argument
 source {{work}}/borrowed_main.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
 
 case spmd-helper-own-variants
 source {{work}}/variants_main.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
 
 case spmd-helper-own-variants-against-caller-globals
 source {{work}}/variants_globals_main.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
 
 case spmd-helper-own-global-spelled-like-index
 source {{work}}/lanes_main.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
 
 case spmd-helper-own-signature
 source {{work}}/signature_main.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
 
 # The vector modes reject this shape.
 case spmd-helper-own-signature-of-a-local
 mode scalar
 source {{work}}/signature_local_main.tl
-do build
-exit 0
-sh simd_execute {{mode}} "{{dir}}/program{{exe}}"; test "$?" = 42
+do build-run
+exit 42
