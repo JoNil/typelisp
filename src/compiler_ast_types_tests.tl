@@ -1362,3 +1362,227 @@
       (compiler-ast-children-into-and-with-children-ok?)
       (io.panic
         "ast-expr-children-into! or ast-expr-with-children-from! failed"))))
+
+(define (ast-unwrap-memo-range-matches-naive?
+  [bases : i64]
+  [start : i64]
+  [end : i64]) : bool
+  (for [id (iterator.range start end)]
+    (let
+      [naive-all : i64 (ast.ast-expr-segment-bases-peel-id-naive bases id true)]
+      [naive-span : i64
+        (ast.ast-expr-segment-bases-peel-id-naive bases id false)]
+      (unless
+        (and
+          (= (ast.ast-expr-segment-bases-unwrapped-id bases id) naive-all)
+          (= (ast.ast-expr-segment-bases-peel-id bases id true) naive-all)
+          (= (ast.ast-expr-segment-bases-peel-id bases id false) naive-span))
+        (return false))))
+  true)
+
+(define (compiler-ast-unwrap-memo-lifecycle-ok?) : bool
+  (let
+    [span1 : ast.AstSourceSpan (ast.AstSourceSpan 1 1 1 5)]
+    [span2 : ast.AstSourceSpan (ast.AstSourceSpan 2 1 2 9)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 64 16)]
+    [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools))]
+    [leaf-a : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 11)))]
+    [leaf-b : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 22)))]
+    [s1 : i64
+      (ast.ast-node-pool-context-expr-push pools (Spanned leaf-a span1))]
+    [m1 : i64
+      (ast.ast-node-pool-context-expr-push pools (MacroExpansion s1 0 0))]
+    [s2 : i64 (ast.ast-node-pool-context-expr-push pools (Spanned m1 span2))]
+    [m2 : i64
+      (ast.ast-node-pool-context-expr-push pools (MacroExpansion s2 1 1))]
+    [step1-ok : bool
+      (and
+        (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
+        (= (ast.ast-expr-segment-bases-unwrapped-id bases m2) leaf-a)
+        (= (ast.ast-expr-segment-bases-peel-id bases s2 false) m1)
+        (match (ast.ast-expr-unspan-with-pools
+          (& pools)
+          (& (ast.ast-expr-segment-bases-get bases m2)))
+          [(Literal _) true]
+          [_ false]))]
+    [_
+      : unit
+      ;; Semantic non-wrapper rewrite preserves peel topology.
+      (ast.ast-node-pool-context-expr-set!
+        pools
+        leaf-a
+        (& (ast.AstExpr.Var cbi.compiler-builtin-id-fix-input)))]
+    [step2-ok : bool
+      (and
+        (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
+        (match (ast.ast-expr-unspan-with-segment-bases
+          bases
+          (& (ast.ast-expr-segment-bases-get bases m2)))
+          [(Var name) (= name cbi.compiler-builtin-id-fix-input)]
+          [_ false]))]
+    [_
+      : unit
+      ;; Retarget inner wrapper to a different leaf; outer wrappers must see leaf-b.
+      (ast.ast-node-pool-context-expr-set!
+        pools
+        s1
+        (& (ast.AstExpr.Spanned leaf-b span1)))]
+    [step3-ok : bool
+      (and
+        (ast-unwrap-memo-range-matches-naive? bases 0 (+ m2 1))
+        (= (ast.ast-expr-segment-bases-unwrapped-id bases m2) leaf-b))]
+    [_ : unit
+      (begin
+        ;; Turn a wrapper into a leaf, then turn leaf-b into a forward wrapper.
+        (ast.ast-node-pool-context-expr-set!
+          pools
+          m1
+          (& (ast.AstExpr.Literal (ast.ast-lit-int 33))))
+        (let
+          [later : i64
+            (ast.ast-node-pool-context-expr-push
+              pools
+              (Literal (ast.ast-lit-int 44)))]
+          (ast.ast-node-pool-context-expr-set!
+            pools
+            leaf-b
+            (& (ast.AstExpr.Spanned later span2)))))]
+    [step4-ok : bool
+      (and
+        (ast-unwrap-memo-range-matches-naive?
+          bases
+          0
+          (ast.ast-node-pool-context-expr-len (& pools)))
+        (= (ast.ast-expr-segment-bases-unwrapped-id bases m2) m1))]
+    ;; Truncate back past the dirty rewrite and reuse ids with fresh chains.
+    [_ : unit (ast.ast-node-pool-context-expr-truncate! pools leaf-b)]
+    [reused-leaf : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 55)))]
+    [reused-wrap : i64
+      (ast.ast-node-pool-context-expr-push pools (Spanned reused-leaf span1))]
+    [step5-ok : bool
+      (and
+        (= reused-leaf leaf-b)
+        (ast-unwrap-memo-range-matches-naive? bases 0 (+ reused-wrap 1))
+        (=
+          (ast.ast-expr-segment-bases-unwrapped-id bases reused-wrap)
+          reused-leaf))]
+    ;; Whole-pool reset (O(1)) and reuse.
+    [_ : unit (ast.ast-node-pool-context-expr-truncate! pools 0)]
+    [fresh-leaf : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 66)))]
+    [fresh-wrap : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (MacroExpansion fresh-leaf 2 0))]
+    [step6-ok : bool
+      (and
+        (= fresh-leaf 0)
+        (ast-unwrap-memo-range-matches-naive? bases 0 (+ fresh-wrap 1))
+        (=
+          (ast.ast-expr-segment-bases-unwrapped-id bases fresh-wrap)
+          fresh-leaf))]
+    ;; Active pool + protected restore path.
+    [active-base : i64 (ast.ast-node-pool-len)]
+    [a-leaf : i64 (ast.ast-node-push (Literal (ast.ast-lit-int 77)))]
+    [a-wrap : i64 (ast.ast-node-push (Spanned a-leaf span1))]
+    [_ : unit (ast.ast-node-protected-floor-set! (ast.ast-node-pool-len))]
+    [_ : unit (ast.ast-node-set! a-wrap (Literal (ast.ast-lit-int 88)))]
+    [active-before-restore : bool
+      (and
+        (=
+          (ast.ast-expr-segment-bases-unwrapped-id
+            ast.ast-node-pool-segment-bases
+            a-wrap)
+          a-wrap)
+        (ast-unwrap-memo-range-matches-naive?
+          ast.ast-node-pool-segment-bases
+          active-base
+          (ast.ast-node-pool-len)))]
+    [_ : unit (ast.ast-node-protected-restore!)]
+    [_ : unit (ast.ast-node-protected-floor-set! 0)]
+    [active-after-restore : bool
+      (and
+        (=
+          (ast.ast-expr-segment-bases-unwrapped-id
+            ast.ast-node-pool-segment-bases
+            a-wrap)
+          a-leaf)
+        (ast-unwrap-memo-range-matches-naive?
+          ast.ast-node-pool-segment-bases
+          active-base
+          (ast.ast-node-pool-len)))]
+    [_ : unit (ast.ast-node-pool-reset-to! active-base)]
+    (and
+      step1-ok
+      step2-ok
+      step3-ok
+      step4-ok
+      step5-ok
+      step6-ok
+      active-before-restore
+      active-after-restore)))
+
+(define (compiler-ast-decl-unwrapped-ref-ok?) : bool
+  (let
+    [mod-decl : ast.AstDecl
+      (ast.ast-decl-module-id cbi.compiler-builtin-id-fix-input)]
+    [imp-decl : ast.AstDecl
+      (ast.AstDecl.Import
+        (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
+        (ast.AstImportSpec.Spec
+          (ast.AstImportKind.Module)
+          "foo"
+          (ast.AstMaybeModuleName.Some cbi.compiler-builtin-id-fix-input)
+          (ast.AstMaybeImportAlias.No)
+          (box (ast.AstSourceSpan 1 1 1 2))))]
+    [def-decl : ast.AstDecl
+      (ast.ast-decl-def-id
+        cbi.compiler-builtin-id-fix-input
+        (ast.AstMaybeType.No)
+        0)]
+    [nested-mod : ast.AstDecl
+      (ast.ast-decl-unsafe (ast.ast-decl-unsafe mod-decl))]
+    [nested-imp : ast.AstDecl
+      (ast.ast-decl-unsafe (ast.ast-decl-unsafe imp-decl))]
+    [nested-def : ast.AstDecl (ast.ast-decl-unsafe def-decl)]
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    (ast.ast-decl-list-push (&mut decls) nested-mod)
+    (ast.ast-decl-list-push (&mut decls) nested-imp)
+    (ast.ast-decl-list-push (&mut decls) nested-def)
+    (and
+      (match (ast.ast-decl-list-unwrapped-ref-at (& decls) 0)
+        [(Module id) (= id cbi.compiler-builtin-id-fix-input)]
+        [_ false])
+      (match (ast.ast-decl-list-unwrapped-ref-at (& decls) 1)
+        [(Import _ (Spec (Module) _ (Some id) (No) _))
+          (= id cbi.compiler-builtin-id-fix-input)]
+        [_ false])
+      (match (ast.ast-decl-list-unwrapped-ref-at (& decls) 2)
+        [(Def _ id _ _) (= id cbi.compiler-builtin-id-fix-input)]
+        [_ false])
+      (not (ast.ast-decl-list-unwrapped-import-at? (& decls) 0))
+      (ast.ast-decl-list-unwrapped-import-at? (& decls) 1)
+      (not (ast.ast-decl-list-unwrapped-import-at? (& decls) 2))
+      (ast.ast-decl-list-unwrapped-module-or-import-at? (& decls) 0)
+      (ast.ast-decl-list-unwrapped-module-or-import-at? (& decls) 1)
+      (not (ast.ast-decl-list-unwrapped-module-or-import-at? (& decls) 2)))))
+
+(cfg
+  test
+  (test
+    compiler-ast-unwrap-memo-lifecycle
+    (unless
+      (compiler-ast-unwrap-memo-lifecycle-ok?)
+      (io.panic "ast unwrap memo disagreed with naive peel across lifecycle"))))
+
+(cfg
+  test
+  (test
+    compiler-ast-decl-unwrapped-ref
+    (unless
+      (compiler-ast-decl-unwrapped-ref-ok?)
+      (io.panic "borrowed AstDecl unwrap disagreed with expected decl kind"))))
