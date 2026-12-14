@@ -3882,11 +3882,30 @@ escaped consistently. Ordinary TypeLisp declarations use module-prefixed
 `_tl_...` linker symbols.
 
 Extern signatures may use backend-supported scalar values, `unit`, function
-pointers, raw pointers, and pointer-sized TypeLisp runtime handles such as
-`String`, private dynamic buffers, structs, and enums. Tuple values, fixed
-arrays, references (including shared or mutable borrowed Slice references),
-regions, and unsupported aggregate forms are rejected for extern parameters and
-returns. A C-facing Slice contract must instead use an explicit `(Ptr T)` or
+pointers, raw pointers, structs, enums, `String`, and private dynamic buffers.
+Structs and enums are passed and returned by value under the target C ABI. A
+private dynamic buffer is one pointer to its runtime record.
+
+On System V x86_64 a `String` parameter or result is this C struct by value:
+
+```c
+typedef struct { const char *ptr; int64_t len; } String;
+```
+
+C must declare the struct, not a pointer parameter followed by a length
+parameter. When only one integer argument register is left, the struct goes
+whole on the stack, but separate parameters are split between that register and
+the stack. `len` counts bytes. The bytes are not NUL-terminated and may be
+read-only. The call neither copies nor moves the argument, so C borrows the
+bytes and must not free them. A returned `String` is not copied either: its
+bytes must stay valid for as long as the program uses them. An explicit
+`(:abi c)`, a `CFunc` signature, a varargs function, and an external data symbol
+accept C types only, so they reject `String`.
+
+Tuple values, fixed arrays, references (including shared or mutable borrowed
+Slice references), regions, and unsupported aggregate forms are rejected for
+extern parameters and returns. A struct field may still hold a fixed
+array. A C-facing Slice contract must instead use an explicit `(Ptr T)` or
 `(MutPtr T)` plus a scalar length; obtaining storage from an owner with
 `__tl_array-data` or pointer casts is an `unsafe` operation. There is no raw
 storage operation that extracts storage from a borrowed Slice itself.

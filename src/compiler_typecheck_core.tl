@@ -53988,7 +53988,7 @@
         [(CFunc signature _)
           (let
             [shape : ast.AstType (tc-context-type-get ctx signature)]
-            [_ (try (tc-check-extern-c-abi ctx shape))]
+            [_ (try (tc-check-extern-signature ctx (& shape) true))]
             (tc-source-type-policy-ok ctx (& shape)))]
         [(Func args ret)
           (tc-source-function-type-policy-ok ctx args (ast.ty-node-get ret))]
@@ -73246,7 +73246,7 @@
             (tc-require-unsafe ctx env "C function pointer")
             ResultTcUnit.Ok))]
       [ty : ast.AstType (ast.ty-node-get signature)]
-      [_ (try (tc-check-extern-c-abi ctx (deref (& ty))))]
+      [_ (try (tc-check-extern-signature ctx (& ty) true))]
       (match (& ty)
         [(Func _ _) (Ok ty)]
         [_ (Err "typecheck: invalid C function signature")]))))
@@ -73787,7 +73787,11 @@
     [(CFunc signature mode)
       (let
         [_
-          (try (tc-check-extern-c-abi ctx (tc-context-type-get ctx signature)))]
+          (try
+            (tc-check-extern-signature
+              ctx
+              (& (tc-context-type-get ctx signature))
+              true))]
         (Ok
           (CFunc
             signature
@@ -99042,7 +99046,10 @@
          (StructArgs _ _))
       true]
     [(CFunc signature _)
-      (match (tc-check-extern-c-abi ctx (tc-context-type-get ctx signature))
+      (match (tc-check-extern-signature
+        ctx
+        (& (tc-context-type-get ctx signature))
+        true)
         [(Ok) true]
         [(Err _) false])]
     [(or (Enum _) (EnumArgs _ _))
@@ -99094,13 +99101,25 @@
         [_ false])]
     [_ false]))
 
-(define (tc-check-extern-native-value-type [ctx : TcContext] [ty : ast.AstType]) : ResultTcUnit
+;; The check every extern gets, with or without `:abi c`. Private runtime externs
+;; pass `String` and references (`tl_abort_string`, `tl_str_view`,
+;; `tl_atomic_i64_load`), which are not C types, so they leave `:abi c` out.
+(define (tc-check-extern-native-value-type
+  [ctx : TcContext]
+  [position : String]
+  [ty : ast.AstType]) : ResultTcUnit
   (let
     [resolved : ast.AstType
       (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))]
     (match (& resolved)
       [(CFunc signature _)
-        (tc-check-extern-c-abi ctx (tc-context-type-get ctx signature))]
+        (tc-check-extern-signature
+          ctx
+          (& (tc-context-type-get ctx signature))
+          true)]
+      ;; C has no tuple or array value to pass or return (#11806).
+      [(or (Tuple _) (Array _ _))
+        (Err (tc-extern-abi-unsupported-message position (& resolved)))]
       [_
         (cond
           [(tc-extern-native-slice-ref-type? ctx resolved)
@@ -99115,78 +99134,42 @@
               "typecheck: an extern function cannot declare an :invalidate parameter")]
           [else Ok])])))
 
-(define (tc-check-extern-native-signature-args-at
-  [ctx : TcContext]
-  [args : (& args ast.AstTypeList)]
-  [index : i64]) : ResultTcUnit
-  (if (>= index (ast.ast-type-list-len args))
-    Ok
-    (let
-      [_
-        (try
-          (tc-check-extern-native-value-type
-            ctx
-            (tc-context-type-get
-              ctx
-              (ast.ast-type-list-get args index (ast.ast-type-id-fallback)))))]
-      (tc-check-extern-native-signature-args-at ctx args (+ index 1)))))
-
 (define (tc-raw-c-function-pointer-type-message) : String
   "typecheck: raw C function pointer requires an explicit CFunc type")
 
-(define (tc-check-extern-native-result-type
+(define (tc-check-extern-position-type
   [ctx : TcContext]
-  [ty : ast.AstType]) : ResultTcUnit
-  (let
-    [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type ctx ty))]
-    (match (& resolved)
-      [(Func _ _) (Err (tc-raw-c-function-pointer-type-message))]
-      [_ (tc-check-extern-native-value-type ctx resolved)])))
+  [position : String]
+  [ty : ast.AstType]
+  [c-types-only? : bool]) : ResultTcUnit
+  (cond
+    [(not c-types-only?) (tc-check-extern-native-value-type ctx position ty)]
+    [(tc-extern-abi-value-type-ok? ctx (& ty)) Ok]
+    [else (Err (tc-extern-abi-unsupported-message position (& ty)))]))
 
-;; Default native declarations include private runtime contracts that are not
-;; ordinary C signatures. Still validate explicit C callable types and borrowed
-;; Slice boundaries regardless of whether the declaration writes `:abi c`.
-(define (tc-check-extern-native-signature
+;; Check the parameters and then the result of an extern or `CFunc` signature.
+;; `:abi c` and `CFunc` admit C types only.
+(define (tc-check-extern-signature
   [ctx : TcContext]
-  [ty : (& ty ast.AstType)]) : ResultTcUnit
-  (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
-    [(Func args ret)
-      (let
-        [_
-          (try
-            (tc-check-extern-native-signature-args-at
-              ctx
-              (& (ast.ty-node-type-list args))
-              0))]
-        (tc-check-extern-native-result-type ctx (tc-context-type-get ctx ret)))]
-    [_ Ok]))
-
-(define (tc-check-extern-arg-abi-at
-  [ctx : TcContext]
-  [args : i64]
-  [index : i64]) : ResultTcUnit
-  (if (>= index (ast.ty-node-list-len args))
-    Ok
-    (let
-      [head : ast.AstType (ast.ty-node-get (ast.ty-node-list-get args index))]
-      (if (tc-extern-abi-value-type-ok? ctx (& head))
-        (tc-check-extern-arg-abi-at ctx args (+ index 1))
-        (Err (tc-extern-abi-unsupported-message "parameter" (& head)))))))
-
-(define (tc-check-extern-c-abi [ctx : TcContext] [ty : ast.AstType]) : ResultTcUnit
+  [ty : (& ty ast.AstType)]
+  [c-types-only? : bool]) : ResultTcUnit
   (match ty
     [(Func args ret)
-      (let
-        [_ (try (tc-check-extern-arg-abi-at ctx args 0))]
-        (match (tc-type-strip-region (ast.ty-node-get ret))
-          [(Func _ _) (Err (tc-raw-c-function-pointer-type-message))]
-          [_
-            (if (tc-extern-abi-value-type-ok? ctx (& (ast.ty-node-get ret)))
-              Ok
-              (Err
-                (tc-extern-abi-unsupported-message
-                  "return"
-                  (& (ast.ty-node-get ret)))))]))]
+      (for [index (iterator.range 0 (ast.ty-node-list-len args))]
+        (try
+          (tc-check-extern-position-type
+            ctx
+            "parameter"
+            (ast.ty-node-get (ast.ty-node-list-get args index))
+            c-types-only?)))
+      (match (tc-type-strip-region (ast.ty-node-get ret))
+        [(Func _ _) (Err (tc-raw-c-function-pointer-type-message))]
+        [_
+          (tc-check-extern-position-type
+            ctx
+            "return"
+            (ast.ty-node-get ret)
+            c-types-only?)])]
     [_ (Err "typecheck: extern must have function type")]))
 
 (define (tc-check-extern-value-c-abi
@@ -99215,13 +99198,13 @@
               [_
                 (try
                   (if (ast.ast-extern-abi-c? (& abi))
-                    (tc-check-extern-native-signature ctx (& resolved))
+                    (tc-check-extern-signature ctx (& resolved) false)
                     ResultTcUnit.Ok))]
               (if (and
                 (ast.ast-extern-abi-c? (& abi))
                 (or explicit-abi (ast.ast-extern-abi-c-varargs? (& abi))))
                 (let
-                  [_ (try (tc-check-extern-c-abi ctx resolved))]
+                  [_ (try (tc-check-extern-signature ctx (& resolved) true))]
                   (if (ast.ast-extern-abi-c-varargs? (& abi))
                     (if (ast.ast-extern-abi-c-varargs-typed? (& abi))
                       (let
