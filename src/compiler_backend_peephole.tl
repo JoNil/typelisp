@@ -19325,6 +19325,8 @@
     (cond
       [(and
           (label-record? rec)
+          ;; An owned record may hide code after its leading label.
+          (not (compiler-backend-peephole-record-owned? rec))
           (> span.end span.start)
           (asm-byte-is? span.data (- span.end 1) 58))
         (if (be_operand.compiler-backend-peephole-ranges-eq?
@@ -19433,40 +19435,37 @@
       (compiler-backend-peephole-record-start rec)
       (compiler-backend-peephole-record-end rec))))
 
-;; Check if `jidx` is `jcc .Lok` where `nxt` defines `.Lok:`; return inverted `j!cc`
-;; mnemonic (non-empty) when matched, else `""`.
+;; The passing edge may target any alias at the end of the abort stub.
 (define (compiler-backend-compact-match-inline-abort-jcc
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
   [jidx : i64]
-  [nxt : i64]) : String
+  [call : i64]
+  [hi : i64]) : String
   (let
-    [jrec : (& v be_state.CompilerBackendPeepholeLineRecord)
-      (& (array-ref v.lines jidx))]
-    (if (not (instruction-record? jrec))
-      ""
-      (let
-        [jrec-span : AsmSpan (record-span jrec)]
-        [inv : String
-          (compiler-backend-branch-local-jcc-inv
-            jrec-span.data
-            jrec-span.start
-            jrec-span.end)]
-        (if (and
-          (> (string.string-length (& inv)) 0)
-          (=
-            (compiler-backend-branch-label-match
-              (& (array-ref v.lines nxt))
-              jrec-span.data
-              (+
-                (compiler-backend-cold-token-end
-                  jrec-span.data
-                  (+ jrec-span.start 4)
-                  jrec-span.end)
-                1)
-              jrec-span.end)
-            1))
-          inv
-          "")))))
+    [jrec (& (array-ref v.lines jidx))]
+    (unless (instruction-record? jrec) (return ""))
+    (let
+      [span (record-span jrec)]
+      [inv
+        (compiler-backend-branch-local-jcc-inv span.data span.start span.end)]
+      (if (and
+        (> (string.string-length (& inv)) 0)
+        (>=
+          (compiler-backend-branch-find-fallthrough-label
+            v
+            (+ call 1)
+            hi
+            span.data
+            (+
+              (compiler-backend-cold-token-end
+                span.data
+                (+ span.start 4)
+                span.end)
+              1)
+            span.end)
+          0))
+        inv
+        ""))))
 
 ;; Bucket hash of a local label name. Every lookup walks the bucket chain and
 ;; compares full names, so distinct labels sharing a bucket are never confused;
@@ -19952,7 +19951,6 @@
               (let
                 [prev1 : i64
                   (compiler-backend-compact-step-live v i body-lo -1)]
-                [nxt : i64 (compiler-backend-compact-step-live v i hi 1)]
                 [canon : i64 (array-ref meta (+ 5 ak))]
                 (when
                   (>= prev1 body-lo)
@@ -19964,7 +19962,6 @@
                       ;; Unlabeled inline `jcc .Lok; call <abort>; .Lok:`
                       [(and
                           (>= canon 0)
-                          (>= nxt 0)
                           (=
                             p1-kind
                             compiler-backend-sweep-line-kind-instruction))
@@ -19973,7 +19970,8 @@
                             (compiler-backend-compact-match-inline-abort-jcc
                               v
                               prev1
-                              nxt)]
+                              i
+                              hi)]
                           (when
                             (> (string.string-length (& inv)) 0)
                             (redirect-inverted-branch!
@@ -20009,13 +20007,14 @@
                               (set! (array-ref v.live prev1) 0)
                               (set! (array-ref v.live i) 0))
                             (when
-                              (and (>= prev2 body-lo) (>= nxt 0))
+                              (>= prev2 body-lo)
                               (let
                                 [inv : String
                                   (compiler-backend-compact-match-inline-abort-jcc
                                     v
                                     prev2
-                                    nxt)]
+                                    i
+                                    hi)]
                                 (when
                                   (> (string.string-length (& inv)) 0)
                                   (cond

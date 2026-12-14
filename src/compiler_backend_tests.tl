@@ -17680,9 +17680,15 @@ f:
   abort-call-and-its-trap-share-as-one-unit
   (let
     [guards : String
-      "    cmpq %rax, %rbx\n    jbe .Lok\n.Lfail:\n    call tl_oob_abort\n    ud2\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lother\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n"]
+      (str_cat.str-cat
+        "    cmpq %rsi, %rax\n    jbe .Luse\n.Lrange:\n    call tl_oob_abort\n    ud2\n.Lview_ok:\n.Lcont:\n.Luse:\n"
+        "    cmpq %rsi, %rdx\n    jb .Lnext\n    call tl_oob_abort\n    ud2\n.Lalias:\n.Lnext:\n"
+        "    cmpq %rax, %rbx\n    jbe .Lok\n.Lfail:\n    call tl_oob_abort\n    ud2\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lother\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n")]
     [shared-guards : String
-      "    cmpq %rax, %rbx\n    ja .Lbounds\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lbounds\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n"]
+      (str_cat.str-cat
+        "    cmpq %rsi, %rax\n    ja .Lbounds\n.Lview_ok:\n.Lcont:\n.Luse:\n"
+        "    cmpq %rsi, %rdx\n    jae .Lbounds\n.Lalias:\n.Lnext:\n"
+        "    cmpq %rax, %rbx\n    ja .Lbounds\n.Lok:\n    cmpq %rcx, %rbx\n    jae .Lbounds\n    cmpq %rdx, %rbx\n    jae .Lbounds\n    cmpq %rsi, %rbx\n    jae .Lsite\n    testq %rcx, %rcx\n    je .Ldiv\n    movq %rax, (%rcx)\n")]
     [bounds : String ".Lbounds:\n    call tl_oob_abort\n    ud2\n"]
     [other : String ".Lother:\n    call tl_oob_abort\n    ud2\n"]
     [rest : String
@@ -17723,6 +17729,96 @@ f:
           rest
           "    .seh_endproc\n"))
       "equal Win64 guards share one call and trap inside the unwind range")))
+
+(test
+  abort-call-alias-barriers
+  (let
+    [guard
+      "    cmpq %rax, %rbx\n    jbe .Lok\n.Lfail:\n    call tl_oob_abort\n    ud2\n.Lalias:\n"]
+    [tail ".Lok:\n    ret\n.Lbounds:\n    call tl_oob_abort\n    ud2\n"]
+    [entry
+      "f:\n    jmp .Lstart\n.Lbounds:\n    call tl_oob_abort\n    ud2\n.Lstart:\n    testq %rsi, %rsi\n"]
+    (test.assert-true
+      (string.eq
+        (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+          (str_cat.str-cat entry "    jl .Lfail\n" guard ".Lok:\n    ret\n")
+          (be_state.CompilerBackendTarget.Linux)
+          true)
+        (str_cat.str-cat
+          entry
+          "    jl .Lbounds\n    cmpq %rax, %rbx\n    ja .Lbounds\n.Lalias:\n.Lok:\n    ret\n"))
+      "other branches to the removed failure label follow the shared trap")
+    (for [text
+      (array
+        (str_cat.str-cat "f:\n" guard "    incq %rax\n" tail)
+        (str_cat.str-cat "f:\n" guard "    .byte 0xcc\n" tail)
+        (str_cat.str-cat "f:\n    .quad .Lfail\n" guard tail)
+        (str_cat.str-cat "f:\n    jmp *%r10\n.Lentry:\n" guard tail)
+        (str_cat.str-cat "f:\n    .loc 1 4 2\n" guard tail)
+        (str_cat.str-cat "f:\n    .cv_loc 0 1 4 2\n" guard tail)
+        (str_cat.str-cat
+          "f:\n"
+          guard
+          ".Lok:\n    ret\n    .size f, . - f\ng:\n    ret\n.Lbounds:\n    call tl_oob_abort\n    ud2\n"))]
+      (test.assert-true
+        (string.eq
+          (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+            (string.copy (& text))
+            (be_state.CompilerBackendTarget.Linux)
+            true)
+          text)
+        "code, data, pinned labels, indirect jumps, locations and function ends block sharing"))))
+
+(test
+  abort-call-alias-owned-record
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    [records
+      (be_peephole.compiler-backend-peephole-asm-once-records
+        state
+        stream
+        "    jbe .Lok\n    call tl_oob_abort\n.Lalias:\n.Lok:\n"
+        false)]
+    [line
+      (be_peephole.compiler-backend-peephole-owned-line
+        state
+        stream
+        ".Lalias:\n    incq %rax\n.Lmore:"
+        true)]
+    (test.assert-true
+      (string.eq
+        (be_peephole.compiler-backend-compact-match-inline-abort-jcc
+          (& records)
+          0
+          1
+          records.len)
+        "ja")
+      "the live labels after the call share one address")
+    (test.assert-true
+      (string.eq
+        (be_peephole.compiler-backend-compact-match-inline-abort-jcc
+          (& records)
+          0
+          1
+          3)
+        "")
+      "the alias search stops at the function boundary")
+    (set!
+      (array-ref records.lines 2)
+      (be_peephole.compiler-backend-peephole-line-record line true))
+    (test.assert-true
+      (string.eq
+        (be_peephole.compiler-backend-compact-match-inline-abort-jcc
+          (& records)
+          0
+          1
+          records.len)
+        "")
+      "an owned record ending in a colon can contain instructions")
+    (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
   linux-stack-entry-transient-classification
