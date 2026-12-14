@@ -55,8 +55,13 @@ call	function:stdlib.hashmap.generated.i64.i64/grow!	function:stdlib.hashmap.gen
 call	function:stdlib.hashmap.generated.i64.i64/grow!	function:stdlib.hashmap.generated.i64.i64/hash-key
 call	function:stdlib.hashmap.generated.i64.i64/grow!	function:stdlib.hashmap.generated.i64.i64/round-capacity
 call	function:stdlib.hashmap.generated.i64.i64/grow!	function:stdlib.hashmap.generated.i64.i64/slot-index
-call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/capacity-mut
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/grow!
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/hash-key
 call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/insert-ref!
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/needs-grow?
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/probe
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/publish-occupied!
 call	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	function:stdlib.hashmap.generated.i64.i64/insert-ref!
 call	function:stdlib.hashmap.generated.i64.i64/insert-ref!	function:stdlib.hashmap.generated.i64.i64/grow!
 call	function:stdlib.hashmap.generated.i64.i64/insert-ref!	function:stdlib.hashmap.generated.i64.i64/hash-key
@@ -359,6 +364,7 @@ operation	function:stdlib.hashmap.generated.i64.i64/capacity-mut	surface:if
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:+
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:<
+operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:=
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:>
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:__tl_array-data
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:__tl_array-length
@@ -496,6 +502,10 @@ operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:unsafe
 operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:shr
+operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:!=
+operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:+
+operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:>=
+operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:array-ref
 operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:if
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:+
@@ -861,6 +871,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/capacity-mut	surface
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:+
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:<
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:>
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:__tl_array-length
@@ -1139,6 +1150,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:!=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:*
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:+
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:-
@@ -1151,6 +1163,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:array-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:bit-not
@@ -2647,8 +2660,13 @@ call	function:stdlib.hashmap.generated.i64.i64/grow!	function:stdlib.hashmap.gen
 call	function:stdlib.hashmap.generated.i64.i64/grow!	function:stdlib.hashmap.generated.i64.i64/hash-key
 call	function:stdlib.hashmap.generated.i64.i64/grow!	function:stdlib.hashmap.generated.i64.i64/round-capacity
 call	function:stdlib.hashmap.generated.i64.i64/grow!	function:stdlib.hashmap.generated.i64.i64/slot-index
-call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/contains-borrowed?
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/capacity-mut
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/grow!
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/hash-key
 call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/insert-ref!
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/needs-grow?
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/probe
+call	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	function:stdlib.hashmap.generated.i64.i64/publish-occupied!
 call	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	function:stdlib.hashmap.generated.i64.i64/insert-ref!
 call	function:stdlib.hashmap.generated.i64.i64/insert-ref!	function:stdlib.hashmap.generated.i64.i64/grow!
 call	function:stdlib.hashmap.generated.i64.i64/insert-ref!	function:stdlib.hashmap.generated.i64.i64/hash-key
@@ -2951,6 +2969,7 @@ operation	function:stdlib.hashmap.generated.i64.i64/capacity-mut	surface:if
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:+
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:<
+operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:=
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:>
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:__tl_array-data
 operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:__tl_array-length
@@ -3088,6 +3107,10 @@ operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:unsafe
 operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:while
 operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:-
 operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:shr
+operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:!=
+operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:+
+operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:>=
+operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:array-ref
 operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:begin
 operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:if
 operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:+
@@ -3453,6 +3476,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/capacity-mut	surface
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:+
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:<
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:>
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/clear-ref!	surface:__tl_array-length
@@ -3731,6 +3755,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:-
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:!=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:*
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:+
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:-
@@ -3743,6 +3768,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:array-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:bit-not
