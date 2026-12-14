@@ -10663,30 +10663,34 @@
     (set! (array-ref succ-offsets count) end)
     (let
       [pred-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-      [cursor : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
       [pred-edges : (__tl_dyn-array i64) (__tl_make-array i64 end)]
-      [total : i64 0]
       (for [e (iterator.range 0 end)]
         (let
-          [target : i64 (array-ref edges e)]
-          (set! (array-ref cursor target) (+ (array-ref cursor target) 1))))
-      ;; Counts to offsets; `cursor` then walks each predecessor row.
-      (for [row (iterator.range 0 count)]
-        (let
-          [n : i64 (array-ref cursor row)]
-          (set! (array-ref pred-offsets row) total)
-          (set! (array-ref cursor row) total)
-          (+= total n)))
-      (set! (array-ref pred-offsets count) total)
+          [slot : i64 (+ (array-ref edges e) 1)]
+          (set!
+            (array-ref pred-offsets slot)
+            (+ (array-ref pred-offsets slot) 1))))
+      ;; Prefix-sum in-degrees into row starts, fill `pred-edges` by advancing
+      ;; each row's cursor in place, then shift offsets right by one.
+      (for [row (iterator.range 1 (+ count 1))]
+        (set!
+          (array-ref pred-offsets row)
+          (+ (array-ref pred-offsets row) (array-ref pred-offsets (- row 1)))))
       (for [row (iterator.range 0 count)]
         (let
           [stop : i64 (array-ref succ-offsets (+ row 1))]
           (for [k (iterator.range (array-ref succ-offsets row) stop)]
             (let
               [target : i64 (array-ref edges k)]
-              [at : i64 (array-ref cursor target)]
+              [at : i64 (array-ref pred-offsets target)]
               (set! (array-ref pred-edges at) row)
-              (set! (array-ref cursor target) (+ at 1))))))
+              (set! (array-ref pred-offsets target) (+ at 1))))))
+      (let
+        [row : i64 count]
+        (while (> row 0)
+          (set! (array-ref pred-offsets row) (array-ref pred-offsets (- row 1)))
+          (-= row 1)))
+      (set! (array-ref pred-offsets 0) 0)
       (OptCfgCsrRows
         (OptCfgCsr succ-offsets edges)
         (OptCfgCsr pred-offsets pred-edges)
@@ -10760,16 +10764,24 @@
       (set! (array-ref postorder next-count) id)
       (+ next-count 1))))
 
-(define (opt-cfg-index-fill-rpo!
-  [postorder : (& (__tl_dyn-array i64))]
+(define (opt-cfg-index-reverse-rpo!
   [rpo : (&mut (__tl_dyn-array i64))]
   [rpo-num : (&mut (__tl_dyn-array i64))]
   [reach-count : i64]) : unit
-  (for [slot (iterator.range 0 reach-count)]
-    (let
-      [id : i64 (array-ref postorder (- (- reach-count 1) slot))]
-      (set! (array-ref rpo slot) id)
-      (set! (array-ref rpo-num id) slot))))
+  (let
+    [lo : i64 0]
+    [hi : i64 (- reach-count 1)]
+    (while (< lo hi)
+      (let
+        [a : i64 (array-ref rpo lo)]
+        [b : i64 (array-ref rpo hi)]
+        (set! (array-ref rpo lo) b)
+        (set! (array-ref rpo hi) a)
+        (set! (array-ref rpo-num b) lo)
+        (set! (array-ref rpo-num a) hi)
+        (+= lo 1)
+        (-= hi 1)))
+    (when (= lo hi) (set! (array-ref rpo-num (array-ref rpo lo)) lo))))
 
 (define (opt-cfg-index-id-map-capacity [count : i64]) : i64
   (let
@@ -10827,18 +10839,19 @@
           (opt-cfg-index-id-map-capacity count)
           0))]
     [reachable : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    [postorder : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [rpo : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [rpo-num : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [reach-count : i64 0]
     [targets-known : bool true]
-    [post-terminator-state : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-    (set!
-      (array-ref post-terminator-state 1)
-      (cast (opt-pass-block-storage blocks) : i64))
-    (set! (array-ref post-terminator-state 2) count)
-    (set! (array-ref post-terminator-state 3) 1)
-    (set! (array-ref post-terminator-state 4) 1)
+    [post-terminator-state : (__tl_dyn-array i64)
+      (__tl_make-array
+        (if tail-only?
+          -1
+          0)
+        (cast (opt-pass-block-storage blocks) : i64)
+        count
+        1
+        1)]
     (when build-id-map? (opt-cfg-index-fill-id-map! (&mut id-map) labels count))
     (opt-cfg-fill-i64! (&mut rpo-num) count (- 0 1))
     (let
@@ -10852,28 +10865,22 @@
       [succ-csr : OptCfgCsr rows.succs]
       [pred-csr : OptCfgCsr rows.preds]
       (set! targets-known rows.targets-known)
-      (if tail-only?
-        (set! (array-ref post-terminator-state 0) -1)
-        (when
-          (>= rows.post-terminator-block 0)
-          (set!
-            (array-ref post-terminator-state 0)
-            (+ rows.post-terminator-block 1))))
+      (when
+        (and (not tail-only?) (>= rows.post-terminator-block 0))
+        (set!
+          (array-ref post-terminator-state 0)
+          (+ rows.post-terminator-block 1)))
       (if (> count 0)
         (set!
           reach-count
           (opt-cfg-index-dfs-postorder!
             succ-csr
             (&mut reachable)
-            (&mut postorder)
+            (&mut rpo)
             0
             0))
         unit)
-      (opt-cfg-index-fill-rpo!
-        (& postorder)
-        (&mut rpo)
-        (&mut rpo-num)
-        reach-count)
+      (opt-cfg-index-reverse-rpo! (&mut rpo) (&mut rpo-num) reach-count)
       (OptCfgIndex
         labels-unique
         labels
@@ -53340,15 +53347,14 @@
 (define (opt-copy-instr-slots [instrs : (& ir.CompilerIrInstrSeq)]) : (__tl_dyn-array
     ir.CompilerIrInstr)
   (let
+    [len : i64 instrs.len]
     [out : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr instrs.len)]
-    (when
-      (> instrs.len 0)
-      (unsafe
-        (runtime.runtime-copy-bytes!
-          (ptr-cast (__tl_array-data out) : (MutPtr u8))
-          (ptr-cast (__tl_array-data instrs.slots) : (Ptr u8))
-          (* instrs.len (comptime (size-of (type ir.CompilerIrInstr)))))))
+      (__tl_make-array ir.CompilerIrInstr len)]
+    (unsafe
+      (runtime.runtime-copy-bytes!
+        (ptr-cast (__tl_array-data out) : (MutPtr u8))
+        (ptr-cast (__tl_array-data instrs.slots) : (Ptr u8))
+        (* len (comptime (size-of (type ir.CompilerIrInstr))))))
     out))
 
 (define (opt-gvn-dom-children [doms : (& OptDomInfo)]) : OptCfgCsr
@@ -53431,20 +53437,27 @@
 (define opt-dom-load-walk-cap : i64
   64)
 
-;; Append `id`'s reachable predecessors not yet stamped with `stamp` to
-;; `region` from `top`, answering the new end, or -1 at a back edge unless
-;; `loops?`.
+(define (opt-dom-wget [w : (& (__tl_dyn-array i32))] [i : i64]) : i64
+  (cast (array-ref w i) : i64))
+
+(define (opt-dom-wset! [w : (&mut (__tl_dyn-array i32))] [i : i64] [v : i64]) : unit
+  (set! (array-ref w i) (cast v : i32)))
+
+;; Packed i32 workspace layout (each slice has length `count`):
+;;   0*count: classes (0..2), 1*count: seen (0..4*count+4), 2*count: region,
+;;   3*count: inherit (-1..count-1), 4*count: state-sources, 5*count: remaining.
 (define (opt-dom-load-push-preds!
   [index : (& index OptCfgIndex)]
-  [seen : (&mut seen (__tl_dyn-array i64))]
-  [region : (&mut region (__tl_dyn-array i64))]
+  [work : (&mut work (__tl_dyn-array i32))]
   [top : i64]
-  [stamp : i64]
+  [stamp : i32]
   [id : i64]
   [loops? : bool]) : i64
   (let
     [preds (& index.preds)]
+    [count : i64 (opt-cfg-index-block-count index)]
     [rpo : i64 (opt-cfg-index-rpo-num index id)]
+    [rbase : i64 (* 2 count)]
     [next : i64 top]
     (for [edge
       (iterator.range
@@ -53457,48 +53470,45 @@
           (cond
             [(and (not loops?) (>= (opt-cfg-index-rpo-num index pred) rpo))
               (set! next (- 0 1))]
-            [(!= (array-ref seen pred) stamp)
-              (set! (array-ref seen pred) stamp)
-              (set! (array-ref region next) pred)
+            [(!= (array-ref work (+ count pred)) stamp)
+              (set! (array-ref work (+ count pred)) stamp)
+              (opt-dom-wset! work (+ rbase next) pred)
               (+= next 1)]
             [else unit]))))
     next))
 
-;; The blocks on the paths from `idom` to `id` (`idom` excluded), collected into
-;; `region` by a backward walk from `id`'s predecessors that stops at `idom`;
-;; answers their count. It answers -1 after `opt-dom-load-walk-cap` blocks, or
-;; at a back edge unless `loops?`, when the region takes in each loop on the way
-;; (and `id` if `id` is in one).
 (define (opt-dom-load-region
   [index : (& index OptCfgIndex)]
-  [seen : (&mut seen (__tl_dyn-array i64))]
-  [region : (&mut region (__tl_dyn-array i64))]
+  [work : (&mut work (__tl_dyn-array i32))]
   [stamp : i64]
   [idom : i64]
   [id : i64]
   [loops? : bool]) : i64
-  (set! (array-ref seen idom) stamp)
   (let
-    [top : i64 (opt-dom-load-push-preds! index seen region 0 stamp id loops?)]
-    [read : i64 0]
-    (while (< read top)
-      (let
-        [block : i64 (array-ref region read)]
-        (+= read 1)
-        (set!
-          top
-          (if (> read opt-dom-load-walk-cap)
-            (- 0 1)
-            (opt-dom-load-push-preds! index seen region top stamp block loops?)))))
-    top))
+    [count : i64 (opt-cfg-index-block-count index)]
+    [s32 : i32 (cast stamp : i32)]
+    [rbase : i64 (* 2 count)]
+    (set! (array-ref work (+ count idom)) s32)
+    (let
+      [top : i64 (opt-dom-load-push-preds! index work 0 s32 id loops?)]
+      [read : i64 0]
+      (while (< read top)
+        (let
+          [block : i64 (opt-dom-wget (& (deref work)) (+ rbase read))]
+          (+= read 1)
+          (set!
+            top
+            (if (> read opt-dom-load-walk-cap)
+              (- 0 1)
+              (opt-dom-load-push-preds! index work top s32 block loops?)))))
+      top)))
 
-;; Whether block `id` loads or writes memory.
 (define (opt-dom-load-block-facts?
   [index : (& index OptCfgIndex)]
-  [classes : (& classes (__tl_dyn-array i64))]
+  [work : (& work (__tl_dyn-array i32))]
   [id : i64]) : bool
   (or
-    (!= (array-ref classes id) 0)
+    (!= (opt-dom-wget work id) 0)
     (match (opt-cfg-index-block index id)
       [(Some (Block _ instrs))
         (for [k (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
@@ -53508,22 +53518,17 @@
         false]
       [(No) false])))
 
-;; The dominator `id` inherits from, or -1: the idom, or past a memory-free loop
-;; header the preheader. Its region to `id` (`reg-size`, or with loops for a
-;; block that loads or writes memory) is clean and leaves `id` out: a block
-;; in a loop never takes a state from outside it.
 (define (opt-dom-load-source
   [index : (& index OptCfgIndex)]
   [idoms : (& idoms (__tl_dyn-array i64))]
-  [classes : (& classes (__tl_dyn-array i64))]
-  [sources : (& sources (__tl_dyn-array i64))]
-  [seen : (&mut seen (__tl_dyn-array i64))]
-  [region : (&mut region (__tl_dyn-array i64))]
+  [work : (&mut work (__tl_dyn-array i32))]
   [stamp : i64]
   [reg-size : i64]
   [id : i64]) : i64
   (let
-    [reads? : bool (opt-dom-load-block-facts? index classes id)]
+    [count : i64 (opt-cfg-index-block-count index)]
+    [reads? : bool (opt-dom-load-block-facts? index (& (deref work)) id)]
+    [sbase : i64 (* 4 count)]
     [idom : i64 (array-ref idoms id)]
     [s : i64 idom]
     [src : i64 (- 0 1)]
@@ -53536,12 +53541,12 @@
         [size : i64
           (cond
             [(and (= s idom) (>= reg-size 0)) reg-size]
-            [reads? (opt-dom-load-region index seen region walk s id true)]
+            [reads? (opt-dom-load-region index work walk s id true)]
             [else (- 0 1)])]
         (if (and
           (>= size 0)
-          (!= (array-ref seen id) walk)
-          (opt-dom-load-region-clean? classes (& (deref region)) size))
+          (!= (opt-dom-wget (& (deref work)) (+ count id)) walk)
+          (opt-dom-load-region-clean? (& (deref work)) count size))
           (begin
             (set! src s)
             (set!
@@ -53550,8 +53555,8 @@
                 (not reads?)
                 (!= s idom)
                 (= (array-ref idoms s) s)
-                (>= (array-ref sources s) 0)
-                (opt-dom-load-block-facts? index classes s))
+                (>= (opt-dom-wget (& (deref work)) (+ sbase s)) 0)
+                (opt-dom-load-block-facts? index (& (deref work)) s))
                 (- 0 1)
                 (array-ref idoms s))))
           (set! s (- 0 1)))))
@@ -53607,7 +53612,7 @@
 ;; descriptor it reads: any other would stretch a live range across the loop.
 (define (opt-dom-load-keep-region-used!
   [index : (& index OptCfgIndex)]
-  [region : (& region (__tl_dyn-array i64))]
+  [work : (& work (__tl_dyn-array i32))]
   [size : i64]
   [vars : i64]
   [marks : (&mut marks (__tl_dyn-array i64))]
@@ -53618,14 +53623,19 @@
   (when
     (= (array-length marks) 0)
     (set! (deref marks) (__tl_make-array i64 (+ vars 1))))
-  (for [at (iterator.range 0 size)]
-    (match (opt-cfg-index-block index (array-ref region at))
-      [(Some (Block _ instrs))
-        (for [k (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
-          (let
-            [instr (ir.compiler-ir-instr-seq-borrow instrs k)]
-            (opt-dom-load-stamp-uses! marks kinds stamp instr)))]
-      [(No) unit]))
+  (let
+    [rbase : i64 (* 2 (opt-cfg-index-block-count index))]
+    (for [at (iterator.range 0 size)]
+      (match (opt-cfg-index-block index (opt-dom-wget work (+ rbase at)))
+        [(Some (Block _ instrs))
+          (for [k
+            (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+            (opt-dom-load-stamp-uses!
+              marks
+              kinds
+              stamp
+              (ir.compiler-ir-instr-seq-borrow instrs k)))]
+        [(No) unit])))
   (let
     [row : i64 table.newest]
     (while (>= row 0)
@@ -53641,12 +53651,15 @@
 
 ;; Whether a state may cross the region's `size` blocks: none of them is class 2.
 (define (opt-dom-load-region-clean?
-  [classes : (& classes (__tl_dyn-array i64))]
-  [region : (& region (__tl_dyn-array i64))]
+  [work : (& work (__tl_dyn-array i32))]
+  [count : i64]
   [size : i64]) : bool
   (let
+    [rbase : i64 (* 2 count)]
     [at : i64 0]
-    (while (and (< at size) (!= (array-ref classes (array-ref region at)) 2))
+    (while (and
+      (< at size)
+      (!= (opt-dom-wget work (opt-dom-wget work (+ rbase at))) 2))
       (+= at 1))
     (= at size)))
 
@@ -53654,45 +53667,44 @@
 ;; postorder number.
 (define (opt-dom-load-sort-region!
   [index : (& index OptCfgIndex)]
-  [region : (&mut region (__tl_dyn-array i64))]
+  [work : (&mut work (__tl_dyn-array i32))]
   [size : i64]) : unit
-  (for [at (iterator.range 1 size)]
-    (let
-      [id : i64 (array-ref region at)]
-      [rpo : i64 (opt-cfg-index-rpo-num index id)]
-      [hole : i64 at]
-      (while (and
-        (> hole 0)
-        (> (opt-cfg-index-rpo-num index (array-ref region (- hole 1))) rpo))
-        (set! (array-ref region hole) (array-ref region (- hole 1)))
-        (-= hole 1))
-      (set! (array-ref region hole) id))))
+  (let
+    [rbase : i64 (* 2 (opt-cfg-index-block-count index))]
+    (for [at (iterator.range 1 size)]
+      (let
+        [id : i32 (array-ref work (+ rbase at))]
+        [rpo : i64 (opt-cfg-index-rpo-num index (cast id : i64))]
+        [hole : i64 at]
+        (while (and
+          (> hole 0)
+          (>
+            (opt-cfg-index-rpo-num
+              index
+              (opt-dom-wget (& (deref work)) (+ rbase (- hole 1))))
+            rpo))
+          (set!
+            (array-ref work (+ rbase hole))
+            (array-ref work (+ rbase (- hole 1))))
+          (-= hole 1))
+        (set! (array-ref work (+ rbase hole)) id)))))
 
-;; Replay the stores, byte copies and direct calls of the region's blocks onto
-;; an inherited state, in reverse postorder, which every path through the
-;; region follows. Each one only drops the facts its writes can change (a
-;; call's by its memory summary, a pointer or owned store's and a byte copy's
-;; by the address's kind, which the replay derives from the block's other
-;; instructions without adding a table entry), and drops at least as many
-;; facts after more of the region than after one path's part of it. A stored
-;; value holds on one path only: a pointer or owned store and a byte copy
-;; forward nothing, and the resolved global bases are cleared at the end.
 (define (opt-dom-load-replay!
   [load : (& (OptLoadFacts headers sources calls cells))]
   [canon : (&mut canon (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
-  [classes : (& classes (__tl_dyn-array i64))]
-  [region : (&mut region (__tl_dyn-array i64))]
+  [work : (&mut work (__tl_dyn-array i32))]
   [size : i64]
   [state : (&mut OptLoadCseState)]) : unit
   (let
     [replayed? : bool false]
-    (opt-dom-load-sort-region! index region size)
+    [rbase : i64 (* 2 (opt-cfg-index-block-count index))]
+    (opt-dom-load-sort-region! index work size)
     (for [at (iterator.range 0 size)]
       (let
-        [id : i64 (array-ref region at)]
+        [id : i64 (opt-dom-wget (& (deref work)) (+ rbase at))]
         (when
-          (= (array-ref classes id) 1)
+          (= (opt-dom-wget (& (deref work)) id) 1)
           (match (opt-cfg-index-block index id)
             [(Some (Block _ instrs))
               (for [k
@@ -53796,21 +53808,22 @@
 ;; -1.
 (define (opt-dom-gvn-inherits?
   [index : (& index OptCfgIndex)]
-  [inherit : (& inherit (__tl_dyn-array i64))]
+  [work : (& work (__tl_dyn-array i32))]
   [def : i64]
   [id : i64]) : bool
   (let
     [rpo : i64 (opt-cfg-index-rpo-num index def)]
+    [ibase : i64 (* 3 (opt-cfg-index-block-count index))]
     [at : i64 id]
     (while (and (>= at 0) (!= at def) (> (opt-cfg-index-rpo-num index at) rpo))
-      (set! at (array-ref inherit at)))
+      (set! at (opt-dom-wget work (+ ibase at))))
     (= at def)))
 
 (define (opt-dom-gvn-lookup
   [type-segment-bases : i64]
   [facts : (& facts OptGlobalFactTable)]
   [index : (& index OptCfgIndex)]
-  [inherit : (& inherit (__tl_dyn-array i64))]
+  [work : (& work (__tl_dyn-array i32))]
   [id : i64]
   [key : (& key OptGlobalExprKey)]) : ir.CompilerIrMaybeValue
   (let
@@ -53828,7 +53841,7 @@
           (when
             (and
               (opt-global-expr-key-eq type-segment-bases (& fact-key) key)
-              (opt-dom-gvn-inherits? index inherit def id))
+              (opt-dom-gvn-inherits? index work def id))
             (set! result (Some (Var dst))))]
         [_ unit]))
     result))
@@ -53846,7 +53859,7 @@
   [addrs : (&mut addrs OptCopyEnv)]
   [facts : (&mut facts OptGlobalFactTable)]
   [index : (& index OptCfgIndex)]
-  [inherit : (& inherit (__tl_dyn-array i64))]
+  [work : (& work (__tl_dyn-array i32))]
   [id : i64]
   [calls : i64]
   [instr : (&mut ir.CompilerIrInstr)]) : bool
@@ -53870,7 +53883,7 @@
                   type-segment-bases
                   facts
                   index
-                  inherit
+                  work
                   id
                   (& key))
                   [(Some earlier)
@@ -54180,7 +54193,7 @@
   [facts : (&mut facts OptGlobalFactTable)]
   [minted : (&mut minted OptDomCells)]
   [index : (& index OptCfgIndex)]
-  [inherit : (& inherit (__tl_dyn-array i64))]
+  [work : (& work (__tl_dyn-array i32))]
   [id : i64]
   [state : (&mut OptLoadCseState)]
   [label : i64]
@@ -54229,7 +54242,7 @@
                 addrs
                 facts
                 index
-                inherit
+                work
                 id
                 calls
                 (&mut cur))
@@ -54385,17 +54398,12 @@
             table-cap
             kinds-cap
             (opt-alias-empty)))]
-      [classes : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [work : (__tl_dyn-array i32) (__tl_make-array i32 (* 6 count))]
       [exits : (__tl_dyn-array OptMaybeLoadCseState)
         (__tl_make-array OptMaybeLoadCseState count)]
       [out : (__tl_dyn-array OptGvnBlockResult)
         (__tl_make-array OptGvnBlockResult count)]
-      [seen : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [region : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [inherit : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [state-sources : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [marks : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-      [remaining : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [facts : OptGlobalFactTable
         (OptGlobalFactTable
           (__tl_make-array
@@ -54424,11 +54432,15 @@
               call-memory
               cells
               true)]
+          [ibase : i64 (* 3 count)]
+          [sbase : i64 (* 4 count)]
+          [rbase : i64 (* 5 count)]
           (for [id (iterator.range 0 count)]
             (match (opt-cfg-index-block index id)
               [(Some (Block _ instrs))
-                (set!
-                  (array-ref classes id)
+                (opt-dom-wset!
+                  (&mut work)
+                  id
                   (opt-dom-load-block-class (& instrs)))]
               [(No) unit]))
           (for [slot (iterator.range 0 index.reach-count)]
@@ -54440,8 +54452,7 @@
                 (if walk?
                   (opt-dom-load-region
                     index
-                    (&mut seen)
-                    (&mut region)
+                    (&mut work)
                     (+ (* 4 slot) 1)
                     idom
                     id
@@ -54452,36 +54463,38 @@
                   (opt-dom-load-source
                     index
                     (& context.doms.idom)
-                    (& classes)
-                    (& state-sources)
-                    (&mut seen)
-                    (&mut region)
+                    (&mut work)
                     (+ (* 4 slot) 2)
                     reg-size
                     id)
                   (- 0 1))]
-              (set!
-                (array-ref inherit id)
+              (opt-dom-wset!
+                (&mut work)
+                (+ ibase id)
                 (if (>= reg-size 0)
                   idom
                   (- 0 1)))
-              (set! (array-ref state-sources id) src)
+              (opt-dom-wset! (&mut work) (+ sbase id) src)
               (when
                 (>= src 0)
-                (set! (array-ref remaining src) (+ (array-ref remaining src) 1)))))
+                (opt-dom-wset!
+                  (&mut work)
+                  (+ rbase src)
+                  (+ (opt-dom-wget (& work) (+ rbase src)) 1)))))
           (for [slot (iterator.range 0 index.reach-count)]
             (let
               [id : i64 (opt-cfg-index-rpo-id index slot)]
-              [src : i64 (array-ref state-sources id)]
-              [needs-exit? : bool (> (array-ref remaining id) 0)]
+              [src : i64 (opt-dom-wget (& work) (+ sbase id))]
+              [needs-exit? : bool (> (opt-dom-wget (& work) (+ rbase id)) 0)]
               (match (opt-cfg-index-block index id)
                 [(Some (Block label instrs))
                   (let
                     [take-idom? : bool
                       (if (>= src 0)
                         (let
-                          [rem : i64 (- (array-ref remaining src) 1)]
-                          (set! (array-ref remaining src) rem)
+                          [rem : i64
+                            (- (opt-dom-wget (& work) (+ rbase src)) 1)]
+                          (opt-dom-wset! (&mut work) (+ rbase src) rem)
                           (= rem 0))
                         false)]
                     [use-scratch? : bool (not (or needs-exit? take-idom?))]
@@ -54550,8 +54563,7 @@
                         [replay-size : i64
                           (opt-dom-load-region
                             index
-                            (&mut seen)
-                            (&mut region)
+                            (&mut work)
                             (+ (* 4 slot) 4)
                             src
                             id
@@ -54560,15 +54572,14 @@
                           (& load)
                           (&mut canon)
                           index
-                          (& classes)
-                          (&mut region)
+                          (&mut work)
                           replay-size
                           (&mut state))
                         (when
-                          (!= (array-ref inherit id) src)
+                          (!= (opt-dom-wget (& work) (+ ibase id)) src)
                           (opt-dom-load-keep-region-used!
                             index
-                            (& region)
+                            (& work)
                             replay-size
                             size
                             (&mut marks)
@@ -54583,7 +54594,7 @@
                       (&mut facts)
                       (&mut minted)
                       index
-                      (& inherit)
+                      (& work)
                       id
                       (&mut state)
                       label
@@ -91206,25 +91217,20 @@
   -1)
 
 (defstruct OptPhiPreLoadMem
-  (classes (__tl_dyn-array i64))
-  (seen (__tl_dyn-array i64))
-  (region (__tl_dyn-array i64))
+  ;; Packed i32 workspace: classes[0..count), seen[count..2*count), region[2*count..3*count).
+  (work (__tl_dyn-array i32))
   (stamp i64))
 
 (define (opt-phi-pre-load-mem-build [index : (& OptCfgIndex)]) : OptPhiPreLoadMem
   (let
     [bcount : i64 (opt-cfg-index-block-count index)]
-    [classes : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+    [work : (__tl_dyn-array i32) (__tl_make-array i32 (* 3 bcount))]
     (for [id (iterator.range 0 bcount)]
       (match (opt-cfg-index-block index id)
         [(Some (Block _ instrs))
-          (set! (array-ref classes id) (opt-dom-load-block-class (& instrs)))]
+          (opt-dom-wset! (&mut work) id (opt-dom-load-block-class (& instrs)))]
         [(No) unit]))
-    (OptPhiPreLoadMem
-      classes
-      (__tl_make-array i64 bcount)
-      (__tl_make-array i64 bcount)
-      0)))
+    (OptPhiPreLoadMem work 0)))
 
 ;; Memory-clean check: no store/call/clear-all after `ld-idx` in `ld-block`, and
 ;; every block on paths from `ld-block` to `pred-id` has block-class 0.
@@ -91245,22 +91251,24 @@
           (return false)))]
     [(No) (return false)])
   (when (= ld-block pred-id) (return true))
-  (when (!= (array-ref mem.classes pred-id) 0) (return false))
+  (when (!= (opt-dom-wget (& mem.work) pred-id) 0) (return false))
   (+= mem.stamp 1)
   (let
     [size : i64
       (opt-dom-load-region
         index
-        (&mut mem.seen)
-        (&mut mem.region)
+        (&mut mem.work)
         mem.stamp
         ld-block
         pred-id
         false)]
+    [rbase : i64 (* 2 (opt-cfg-index-block-count index))]
     (when (< size 0) (return false))
     (for [k (iterator.range 0 size)]
       (when
-        (!= (array-ref mem.classes (array-ref mem.region k)) 0)
+        (!=
+          (opt-dom-wget (& mem.work) (opt-dom-wget (& mem.work) (+ rbase k)))
+          0)
         (return false)))
     true))
 

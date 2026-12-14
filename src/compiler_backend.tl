@@ -23527,7 +23527,9 @@
               program-index
               (& params)
               vars
-              (be_calls.compiler-backend-fuse-alloc-zero-blocks raw-blocks)))]
+              (be_calls.compiler-backend-fuse-alloc-zero-blocks
+                program-index
+                raw-blocks)))]
         ;; In SSE2 mode, non-SIMD functions demote to Scalar so every downstream
         ;; check (direct stack params, emergency XMM parking, red-zone leaf
         ;; frames, shrinkwrap, cold-call rewrite, %rbp pool, call-hole/loop

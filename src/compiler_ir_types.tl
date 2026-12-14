@@ -1731,8 +1731,19 @@
         `(,seq slots builder.len))]
     [exact-copy : Expr
       `(let
-        [slots : (__tl_dyn-array ,T) (__tl_make-array ,T builder.len)]
-        (,copy-range-name (&mut slots) (& builder.slots) builder.len)
+        [len : i64 builder.len]
+        [_ : unit
+          (when
+            (> len (array-length builder.slots))
+            (let
+              [_ (& (array-ref builder.slots len))]
+              unit))]
+        [slots : (__tl_dyn-array ,T) (__tl_make-array ,T len)]
+        (unsafe
+          (string.string-runtime-copy-bytes!
+            (ptr-cast (__tl_array-data slots) : (MutPtr u8))
+            (ptr-cast (__tl_array-data builder.slots) : (Ptr u8))
+            (* len (comptime (size-of (type ,T))))))
         ,seq-of-slots)]
     [to-seq-decls : ExprList
       (match to-seq-shape
@@ -1769,13 +1780,32 @@
         [dst : (&mut dst (__tl_dyn-array ,T))]
         [src : (& src (__tl_dyn-array ,T))]
         [count : i64]) : unit
-        (let
-          [index : i64 0]
-          (while (< index count)
-            (set!
-              (array-ref dst index)
-              (owned_view.compiler-owned-element-view src index))
-            (set! index (+ index 1)))))
+        (when
+          (> count 0)
+          (when
+            (> count (array-length dst))
+            (let
+              [_ (& (array-ref dst count))]
+              unit))
+          (when
+            (> count (array-length src))
+            (let
+              [_ (& (array-ref src count))]
+              unit))
+          (unsafe
+            (let
+              [dp (ptr-cast (__tl_array-data (deref dst)) : (MutPtr u8))]
+              [sp (ptr-cast (__tl_array-data (deref src)) : (Ptr u8))]
+              [bytes (* count (comptime (size-of (type ,T))))]
+              [span (cast bytes : u64)]
+              (if (and
+                (>= (- (ptr->int dp) (ptr->int sp)) span)
+                (>= (- (ptr->int sp) (ptr->int dp)) span))
+                (string.string-runtime-copy-bytes! dp sp bytes)
+                (for [index (iterator.range 0 count)]
+                  (set!
+                    (array-ref dst index)
+                    (owned_view.compiler-owned-element-view src index))))))))
       (define (,grow-name [builder : (&mut builder ,builder-type)]) : unit
         (let
           [old-cap : i64 (array-length builder.slots)]
@@ -6176,33 +6206,25 @@
       (CompilerIrPhiInputSeq slots 0 inputs.len))))
 
 (define (compiler-ir-switch-case-seq1 [a : CompilerIrSwitchCase]) : CompilerIrSwitchCaseSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrSwitchCase)
-      (__tl_make-array CompilerIrSwitchCase 1)]
-    (set! (array-ref slots 0) a)
-    (CompilerIrSwitchCaseSeq slots 1)))
+  (CompilerIrSwitchCaseSeq (__tl_make-array a) 1))
 
+;; Two-operand __tl_make-array parses a bare first symbol as a type.
 (define (compiler-ir-switch-case-seq2
   [a : CompilerIrSwitchCase]
   [b : CompilerIrSwitchCase]) : CompilerIrSwitchCaseSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrSwitchCase)
-      (__tl_make-array CompilerIrSwitchCase 2)]
-    (set! (array-ref slots 0) a)
-    (set! (array-ref slots 1) b)
-    (CompilerIrSwitchCaseSeq slots 2)))
+  (CompilerIrSwitchCaseSeq
+    (__tl_make-array
+      (let
+        [x a]
+        x)
+      b)
+    2))
 
 (define (compiler-ir-switch-case-seq3
   [a : CompilerIrSwitchCase]
   [b : CompilerIrSwitchCase]
   [c : CompilerIrSwitchCase]) : CompilerIrSwitchCaseSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrSwitchCase)
-      (__tl_make-array CompilerIrSwitchCase 3)]
-    (set! (array-ref slots 0) a)
-    (set! (array-ref slots 1) b)
-    (set! (array-ref slots 2) c)
-    (CompilerIrSwitchCaseSeq slots 3)))
+  (CompilerIrSwitchCaseSeq (__tl_make-array a b c) 3))
 
 (define (compiler-ir-switch-case-seq-count
   [cases : (& cases CompilerIrSwitchCaseSeq)]) : i64
@@ -6225,47 +6247,32 @@
   (CompilerIrInstrSeq (__tl_make-array CompilerIrInstr 0) 0))
 
 (define (compiler-ir-instr-seq1 [first : CompilerIrInstr]) : CompilerIrInstrSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrInstr)
-      (__tl_make-array CompilerIrInstr 1)]
-    (set! (array-ref slots 0) first)
-    (CompilerIrInstrSeq slots 1)))
+  (CompilerIrInstrSeq (__tl_make-array first) 1))
 
+;; Two-operand __tl_make-array parses a bare first symbol as a type.
 (define (compiler-ir-instr-seq2
   [first : CompilerIrInstr]
   [second : CompilerIrInstr]) : CompilerIrInstrSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrInstr)
-      (__tl_make-array CompilerIrInstr 2)]
-    (set! (array-ref slots 0) first)
-    (set! (array-ref slots 1) second)
-    (CompilerIrInstrSeq slots 2)))
+  (CompilerIrInstrSeq
+    (__tl_make-array
+      (let
+        [x first]
+        x)
+      second)
+    2))
 
 (define (compiler-ir-instr-seq3
   [first : CompilerIrInstr]
   [second : CompilerIrInstr]
   [third : CompilerIrInstr]) : CompilerIrInstrSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrInstr)
-      (__tl_make-array CompilerIrInstr 3)]
-    (set! (array-ref slots 0) first)
-    (set! (array-ref slots 1) second)
-    (set! (array-ref slots 2) third)
-    (CompilerIrInstrSeq slots 3)))
+  (CompilerIrInstrSeq (__tl_make-array first second third) 3))
 
 (define (compiler-ir-instr-seq4
   [first : CompilerIrInstr]
   [second : CompilerIrInstr]
   [third : CompilerIrInstr]
   [fourth : CompilerIrInstr]) : CompilerIrInstrSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrInstr)
-      (__tl_make-array CompilerIrInstr 4)]
-    (set! (array-ref slots 0) first)
-    (set! (array-ref slots 1) second)
-    (set! (array-ref slots 2) third)
-    (set! (array-ref slots 3) fourth)
-    (CompilerIrInstrSeq slots 4)))
+  (CompilerIrInstrSeq (__tl_make-array first second third fourth) 4))
 
 (define (compiler-ir-instr-seq5
   [first : CompilerIrInstr]
@@ -6273,15 +6280,7 @@
   [third : CompilerIrInstr]
   [fourth : CompilerIrInstr]
   [fifth : CompilerIrInstr]) : CompilerIrInstrSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrInstr)
-      (__tl_make-array CompilerIrInstr 5)]
-    (set! (array-ref slots 0) first)
-    (set! (array-ref slots 1) second)
-    (set! (array-ref slots 2) third)
-    (set! (array-ref slots 3) fourth)
-    (set! (array-ref slots 4) fifth)
-    (CompilerIrInstrSeq slots 5)))
+  (CompilerIrInstrSeq (__tl_make-array first second third fourth fifth) 5))
 
 (defmacro (compiler-ir-instr-seq-count [instrs : Expr]) : Expr
   `(__tl-project-field-name ,instrs "len"))
