@@ -99033,7 +99033,7 @@
   [ty : (& ty ast.AstType)]) : bool
   (match (tc-type-without-regions-ref ty)
     [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (Unit) (Never) (Func _ _) (Ptr _) (MutPtr _) (DynArray _) (Struct _)
+         (Unit) (Never) (Ptr _) (MutPtr _) (DynArray _) (Struct _)
          (StructArgs _ _))
       true]
     [(CFunc signature _)
@@ -99059,23 +99059,27 @@
         [_ false])]
     [_ false]))
 
+;; A TypeLisp function value is a descriptor called with the internal
+;; convention, which is not a C contract, so every position rejects it (#11829).
 (define (tc-extern-abi-unsupported-message
   [position : String]
   [ty : (& ty ast.AstType)])
   (:cold) : String
-  (if (match (tc-type-without-regions-ref ty)
-    [(or (Enum _) (EnumArgs _ _)) true]
-    [_ false])
-    (str_cat.str-cat
-      "typecheck: extern ABI c does not support enum aggregate "
-      position
-      " type "
-      (tc-type-render-ref ty))
-    (str_cat.str-cat
-      "typecheck: extern ABI c does not support "
-      position
-      " type "
-      (tc-type-render-ref ty))))
+  (match (tc-type-without-regions-ref ty)
+    [(Func _ _)
+      "typecheck: raw C function pointer requires an explicit CFunc type"]
+    [(or (Enum _) (EnumArgs _ _))
+      (str_cat.str-cat
+        "typecheck: extern ABI c does not support enum aggregate "
+        position
+        " type "
+        (tc-type-render-ref ty))]
+    [_
+      (str_cat.str-cat
+        "typecheck: extern ABI c does not support "
+        position
+        " type "
+        (tc-type-render-ref ty))]))
 
 ;; A public Slice reference is a two-word (pointer, length) value in the
 ;; language ABI, but native externals do not have a corresponding direct
@@ -99109,7 +99113,7 @@
           (& (tc-context-type-get ctx signature))
           true)]
       ;; C has no tuple or array value to pass or return (#11806).
-      [(or (Tuple _) (Array _ _))
+      [(or (Tuple _) (Array _ _) (Func _ _))
         (Err (tc-extern-abi-unsupported-message position (& resolved)))]
       [_
         (cond
@@ -99124,9 +99128,6 @@
               (ArenaOwnership)
               "typecheck: an extern function cannot declare an :invalidate parameter")]
           [else Ok])])))
-
-(define (tc-raw-c-function-pointer-type-message) : String
-  "typecheck: raw C function pointer requires an explicit CFunc type")
 
 (define (tc-check-extern-position-type
   [ctx : TcContext]
@@ -99153,25 +99154,19 @@
             "parameter"
             (ast.ty-node-get (ast.ty-node-list-get args index))
             c-types-only?)))
-      (match (tc-type-strip-region (ast.ty-node-get ret))
-        [(Func _ _) (Err (tc-raw-c-function-pointer-type-message))]
-        [_
-          (tc-check-extern-position-type
-            ctx
-            "return"
-            (ast.ty-node-get ret)
-            c-types-only?)])]
+      (tc-check-extern-position-type
+        ctx
+        "return"
+        (ast.ty-node-get ret)
+        c-types-only?)]
     [_ (Err "typecheck: extern must have function type")]))
 
 (define (tc-check-extern-value-c-abi
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : ResultTcUnit
-  (match (tc-type-strip-region-ref ty)
-    [(Func _ _) (Err (tc-raw-c-function-pointer-type-message))]
-    [_
-      (if (tc-extern-abi-value-type-ok? ctx ty)
-        Ok
-        (Err (tc-extern-abi-unsupported-message "value" ty)))]))
+  (if (tc-extern-abi-value-type-ok? ctx ty)
+    Ok
+    (Err (tc-extern-abi-unsupported-message "value" ty))))
 
 (define (tc-check-extern-decl
   [ctx : TcContext]

@@ -3803,11 +3803,12 @@ Declares an external symbol to link against. The function-head form writes fixed
 parameters directly on the extern head and uses the return type after `:`; it is
 a direct external function declaration. The bare-name form declares an external
 data symbol whose value is loaded when the name is used. Native code-pointer
-data and native code-pointer results require an explicit `CFunc` type. A plain
-`(-> ...)` in either position is rejected with a migration diagnostic, because
-ordinary TypeLisp functions and closure descriptors use a different runtime
-representation. Direct extern functions still use their function-head syntax;
-their code-pointer results must name `CFunc` explicitly.
+data, parameters, variadic arguments and results require an explicit `CFunc`
+type. A plain `(-> ...)` in any of these positions, and as a parameter or result
+in a `CFunc` signature, is rejected: a TypeLisp function value is the address of
+a closure descriptor and is called with the internal convention, neither of
+which is a C contract. No conversion turns such a value into a `CFunc`; C code
+supplies every `CFunc` value.
 
 External data is a writable storage place: `(set! name value)` stores a value
 of the declared type, and `(unsafe (ptr-addr-of name))` returns a `(MutPtr T)`
@@ -3879,8 +3880,8 @@ assembler-safe encoder used by the backend, so unsupported symbol characters are
 escaped consistently. Ordinary TypeLisp declarations use module-prefixed
 `_tl_...` linker symbols.
 
-Extern signatures may use backend-supported scalar values, `unit`, function
-pointers, raw pointers, structs, enums, `String`, and private dynamic buffers.
+Extern signatures may use backend-supported scalar values, `unit`, `CFunc`
+code pointers, raw pointers, structs, enums, `String`, and private dynamic buffers.
 Structs and enums are passed and returned by value under the target C ABI. A
 private dynamic buffer is one pointer to its runtime record.
 
