@@ -334,7 +334,6 @@ surface:enum-variant-payload-count	builtin/ctfe	-	-	public	unassessed	unassessed
 surface:enum-variant-payload-type	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:eq	builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:error	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
-surface:export	lsp/keyword	-	-	transitional	unassessed	unavailable	docs/public-language-surface.md	-	-	-	#11187	-	completion-only	tooling	src/lsp_frame_core.tl
 surface:expr	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:expr-array-ref	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:expr-begin-unit	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
