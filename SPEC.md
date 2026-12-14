@@ -3902,7 +3902,7 @@ accept C types only, so they reject `String`.
 
 Tuple values, fixed arrays, references (including shared or mutable borrowed
 Slice references), regions, and unsupported aggregate forms are rejected for
-extern parameters and returns. A struct field may still hold a tuple or a fixed
+extern parameters and returns. A struct field may still hold a fixed
 array. A C-facing Slice contract must instead use an explicit `(Ptr T)` or
 `(MutPtr T)` plus a scalar length; obtaining storage from an owner with
 `__tl_array-data` or pointer casts is an `unsafe` operation. There is no raw
