@@ -1539,6 +1539,8 @@
     [_ false]))
 
 (define (defer-cand
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
   [bases : i64]
   [regs : (& (__tl_dyn-array i64))]
   [da : (& (__tl_dyn-array MirAddr))]
@@ -1546,7 +1548,9 @@
   (match ins
     [(Gep _ base off ety)
       (compose-gep
-        (scan-addr regs da base)
+        (match base
+          [(Var _) (scan-addr regs da base)]
+          [_ (rip-addr! b pi base)])
         off
         (scan-addr regs da off)
         (bo.compiler-backend-type-size bases ety))]
@@ -1644,6 +1648,8 @@
 ;; its last use; a deferred value's register operands are pinned (never
 ;; deferred later), since its address reads them.
 (define (defer-try!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
   [bases : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
   [ii : i64]
@@ -1670,7 +1676,7 @@
       (return unit))
     (let
       [cand : MirAddr
-        (defer-cand bases regs da (& (array-ref instrs.slots ii)))]
+        (defer-cand b pi bases regs da (& (array-ref instrs.slots ii)))]
       [r : i64
         (bit-or
           (if (and (>= cand.base 0) (< cand.base 16))
@@ -1682,7 +1688,12 @@
       [need : i64 (array-ref uses d)]
       [seen : i64 0]
       [k : i64 (+ ii 1)]
-      (when (or (not cand.ok) (= cand.base r-rsp)) (return unit))
+      (when
+        (or
+          (not cand.ok)
+          (= cand.base r-rsp)
+          (and (= cand.base mo.mir-rip-reg) (> need 2)))
+        (return unit))
       (while (< k instrs.len)
         (let
           [u : i64 (defer-uses regs g1 da (& (array-ref instrs.slots k)) d r)]
@@ -1705,46 +1716,6 @@
             (return unit))
           (when (< u 0) (return unit))
           (+= k 1))))))
-
-;; Defer the `Gep` of a global at `ii` to an operand of its one or two uses:
-;; three are shorter off a register.
-(define (defer-global!
-  [b : (&mut mo.MirFnBuilder)]
-  [pi : bs.CompilerBackendProgramIndex]
-  [bases : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [ii : i64]
-  [regs : (& (__tl_dyn-array i64))]
-  [g1 : (& (__tl_dyn-array i64))]
-  [uses : (& (__tl_dyn-array i64))]
-  [da : (&mut (__tl_dyn-array MirAddr))]) : unit
-  (match (& (array-ref instrs.slots ii))
-    [(Gep d base off ety)
-      (let
-        [need : i64 (array-ref uses d)]
-        (when
-          (or
-            (<= need 0)
-            (> need 2)
-            (not
-              (or (>= (array-ref regs d) 0) (= (array-ref regs d) reg-spill))))
-          (return unit))
-        (let
-          [cand : MirAddr
-            (compose-gep
-              (rip-addr! b pi base)
-              off
-              (no-addr)
-              (bo.compiler-backend-type-size bases ety))]
-          (when (not cand.ok) (return unit))
-          (for [k (it.range (+ ii 1) instrs.len)]
-            (let
-              [u : i64
-                (defer-uses regs g1 da (& (array-ref instrs.slots k)) d 0)]
-              (when (< u 0) (return unit))
-              (-= need u)
-              (when (= need 0) (set! (array-ref da d) cand) (return unit))))))]
-    [_ unit]))
 
 (define (defer-pin!
   [da : (& (__tl_dyn-array MirAddr))]
@@ -1804,22 +1775,9 @@
             (match (& (array-ref seq.slots bi))
               [(Block _ instrs)
                 (for [ii (it.range 0 instrs.len)]
-                  (when
-                    (= pass 0)
-                    (match (& (array-ref instrs.slots ii))
-                      [(Gep _ (or (GlobalAddr _) (Global _)) _ _)
-                        (defer-global!
-                          b
-                          pi
-                          bases
-                          instrs
-                          ii
-                          regs
-                          g1
-                          uses
-                          (&mut da))]
-                      [_ unit]))
                   (defer-try!
+                    b
+                    pi
                     bases
                     instrs
                     ii
