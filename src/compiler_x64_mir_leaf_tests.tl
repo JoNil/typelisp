@@ -2406,6 +2406,16 @@
 (test
   mir-deferred-add-requires-a-64-bit-add
   (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))
+        0
+        (& (ir.compiler-ir-global-seq-empty))
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
     [regs (__tl_make-array i64 3)]
     [da (__tl_make-array mir_leaf.MirAddr 3)]
     (set! (array-ref regs 1) abi.compiler-reg-id-rsi)
@@ -2428,10 +2438,10 @@
           (ir.CompilerIrValue.I64 1)
           (ast.AstType.I64))]
       (test.assert-true
-        (not (mir_leaf.defer-cand 0 (& regs) (& da) (& narrow)).ok)
+        (not (mir_leaf.defer-cand (&mut b) pi 0 (& regs) (& da) (& narrow)).ok)
         "a u32 add must not fold into a 64-bit address")
       (test.assert-true
-        (mir_leaf.defer-cand 0 (& regs) (& da) (& wide)).ok
+        (mir_leaf.defer-cand (&mut b) pi 0 (& regs) (& da) (& wide)).ok
         "an i64 add folds into the address"))))
 
 ;; Unsigned constant divisors with bit 63 set take the hardware divide at -O1
