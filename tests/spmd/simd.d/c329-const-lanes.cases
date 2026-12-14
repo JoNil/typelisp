@@ -1,0 +1,256 @@
+# An uncast constant expression in masked code takes the element type, not the
+# i32 or f64 its literals have alone (#11754). The wrong type splat 32-bit
+# halves into 64-bit lanes and left the upper lanes of each gang unset.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file const_lanes.tl
+(import stdlib.iterator)
+
+(define (i64-branches
+  [a : (& (__tl_dyn-array i64))]
+  [out : (&mut (__tl_dyn-array i64))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (= (% i 2) 0)
+        (+ i (+ 1 41))
+        (- (* (array-ref a i) (+ 4294967296 5)) (- 5 90))))))
+
+(define (i64-branches-want [i : i64] [x : i64]) : i64
+  (if (= (% i 2) 0)
+    (+ i 42)
+    (+ (* x 4294967301) 85)))
+
+;; A literal left operand takes the right operand's type.
+(define (i64-compare-shift
+  [a : (& (__tl_dyn-array i64))]
+  [out : (&mut (__tl_dyn-array i64))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (when
+      (< 5 (array-ref a i))
+      (set! (array-ref out i) (shl (array-ref a i) (+ 1 2))))))
+
+(define (i64-compare-shift-want [_i : i64] [x : i64]) : i64
+  (if (> x 5)
+    (* x 8)
+    77))
+
+(define (i64-above [x : i64] [limit : i64]) : i64
+  (if (> x limit)
+    (+ limit (+ 1 41))
+    x))
+
+(define (i64-helper
+  [a : (& (__tl_dyn-array i64))]
+  [out : (&mut (__tl_dyn-array i64))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (!= i 3)
+        (i64-above (array-ref a i) (+ 2 6))
+        -7))))
+
+(define (i64-helper-want [i : i64] [x : i64]) : i64
+  (cond [(= i 3) -7] [(> x 8) 50] [else x]))
+
+(define (u64-bits
+  [a : (& (__tl_dyn-array u64))]
+  [out : (&mut (__tl_dyn-array u64))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (<= 3 i)
+        (bit-xor (array-ref a i) (bit-or (shl 1 40) 6))
+        (let
+          [k : u64 (* 6 7)]
+          (+ k (array-ref a i)))))))
+
+(define (u64-bits-want [i : i64] [x : u64]) : u64
+  (if (<= 3 i)
+    (bit-xor x 1099511627782)
+    (+ x 42)))
+
+(define (f64-parts
+  [a : (& (__tl_dyn-array f64))]
+  [out : (&mut (__tl_dyn-array f64))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (< 4.0 (array-ref a i))
+        (* (array-ref a i) (+ 1.5 2.0))
+        (- (array-ref a i) (+ 1.0 3.0))))))
+
+(define (f64-parts-want [_i : i64] [x : f64]) : f64
+  (if (< 4.0 x)
+    (* x 3.5)
+    (- x 4.0)))
+
+(define (f32-parts
+  [a : (& (__tl_dyn-array f32))]
+  [out : (&mut (__tl_dyn-array f32))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (< 4.0 (array-ref a i))
+        (* (array-ref a i) (+ 1.5 2.0))
+        (- (array-ref a i) (+ 1.0 3.0))))))
+
+(define (f32-parts-want [_i : i64] [x : f32]) : f32
+  (if (< 4.0 x)
+    (* x 3.5)
+    (- x 4.0)))
+
+(define (i32-parts
+  [a : (& (__tl_dyn-array i32))]
+  [out : (&mut (__tl_dyn-array i32))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (> (array-ref a i) (- 3 8))
+        (shr (array-ref a i) (- 3 2))
+        (+ (array-ref a i) (* 2 50000))))))
+
+(define (i32-parts-want [_i : i64] [x : i32]) : i32
+  (if (> x -5)
+    (shr x 1)
+    (+ x 100000)))
+
+(define (i16-parts
+  [a : (& (__tl_dyn-array i16))]
+  [out : (&mut (__tl_dyn-array i16))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (< 5 (array-ref a i))
+        (+ (array-ref a i) (+ 1 41))
+        (- (array-ref a i) (* 10 30))))))
+
+(define (i16-parts-want [_i : i64] [x : i16]) : i16
+  (if (< 5 x)
+    (+ x 42)
+    (- x 300)))
+
+(define (i8-parts
+  [a : (& (__tl_dyn-array i8))]
+  [out : (&mut (__tl_dyn-array i8))]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (< 5 (array-ref a i))
+        (shl (array-ref a i) (+ 1 2))
+        (bit-and (array-ref a i) (- 20 5))))))
+
+(define (i8-parts-want [_i : i64] [x : i8]) : i8
+  (if (< 5 x)
+    (shl x 3)
+    (bit-and x 15)))
+
+;; Elements at and past the trip count keep 77.
+(defmacro (check-lanes [T : type] [name : Expr] [fill : Expr] [want : Expr]) : Decls
+  `(define (,name) : bool
+    (let
+      [a : (__tl_dyn-array ,T) (__tl_make-array ,T 130)]
+      [ok : bool true]
+      (for [i (iterator.range 0 130)]
+        (set! (array-ref a i) (cast (% (* i 7) 23) : ,T)))
+      (for [n (iterator.range 0 130)]
+        (let
+          [out : (__tl_dyn-array ,T) (__tl_make-array ,T 130)]
+          (for [i (iterator.range 0 130)]
+            (set! (array-ref out i) (cast 77 : ,T)))
+          (,fill (& a) (&mut out) n)
+          (for [i (iterator.range 0 130)]
+            (when
+              (!=
+                (array-ref out i)
+                (if (< i n)
+                  (,want i (array-ref a i))
+                  (cast 77 : ,T)))
+              (set! ok false)))))
+      ok)))
+
+(check-lanes i64 i64-branches-ok? i64-branches i64-branches-want)
+
+(check-lanes i64 i64-compare-shift-ok? i64-compare-shift i64-compare-shift-want)
+
+(check-lanes i64 i64-helper-ok? i64-helper i64-helper-want)
+
+(check-lanes u64 u64-bits-ok? u64-bits u64-bits-want)
+
+(check-lanes f64 f64-parts-ok? f64-parts f64-parts-want)
+
+(check-lanes f32 f32-parts-ok? f32-parts f32-parts-want)
+
+(check-lanes i32 i32-parts-ok? i32-parts i32-parts-want)
+
+(check-lanes i16 i16-parts-ok? i16-parts i16-parts-want)
+
+(check-lanes i8 i8-parts-ok? i8-parts i8-parts-want)
+
+(define (main) : i64
+  (cond
+    [(not (i64-branches-ok?)) 1]
+    [(not (i64-compare-shift-ok?)) 2]
+    [(not (i64-helper-ok?)) 3]
+    [(not (u64-bits-ok?)) 4]
+    [(not (f64-parts-ok?)) 5]
+    [(not (f32-parts-ok?)) 6]
+    [(not (i32-parts-ok?)) 7]
+    [(not (i16-parts-ok?)) 8]
+    [(not (i8-parts-ok?)) 9]
+    [else 42]))
+end-file
+
+# The issue's program: `(+ 1 41)` printed 180388626474, and element 10 stayed 10.
+file issue_11754.tl
+(import stdlib.io)
+(define (run [out : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (set! (array-ref out i) (if (= (% i 2) 0) (+ i (+ 1 41)) 7))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    (run (&mut out) 11)
+    (io.print "{} {} {} {}\n" (array-ref out 0) (array-ref out 8) (array-ref out 9) (array-ref out 10))
+    0))
+end-file
+
+case c329-issue-11754
+source {{work}}/issue_11754.tl
+do link-run
+exit 0
+in stdout
+contains 42 50 7 52
+
+case c329-const-lanes
+source {{work}}/const_lanes.tl
+do link-run
+exit 42

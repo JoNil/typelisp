@@ -59287,22 +59287,57 @@
   [expr-id : i64]
   [ast-op : ast.AstBinOp]
   [left-id : i64]
-  [right-id : i64]) : ResultLowerExpr
+  [right-id : i64]
+  [has-expected : bool]
+  [expected-ty : (& ast.AstType)]) : ResultLowerExpr
   (let
     [ctx : tc_core.TcContext (lower-mctx-ctx m)]
     [lanes : i64 m.site.lanes]
-    (match (lower-spmd-scope-expr-type (lower-mctx-scope m) state expr-id)
-      [(Ok result-ty)
+    ;; The expected type must reach literals and constant operands: typed alone
+    ;; they default to i32 or f64 and splat into lanes of the wrong width.
+    (match (match (if has-expected
+      (tc_core.ResultTcType.Ok (deref expected-ty))
+      (lower-spmd-scope-expr-type (lower-mctx-scope m) state expr-id))
+      [(Ok expr-ty)
+        (lower-binop-types-with-result
+          (LowerExprScope ctx (lower-mctx-env m) (lower-mctx-type-env m))
+          state
+          left-id
+          right-id
+          ast-op
+          (lower-context-expr-get ctx left-id)
+          (lower-context-expr-get ctx right-id)
+          expr-ty)]
+      [(Err message) (tc_core.ResultTcBinOpTypes.Err message)])
+      [(Ok (TcBinOpTypes left-ty right-ty _))
         (let
-          [lane-ty : ast.AstType (tc_core.tc-type-without-regions result-ty)]
-          [shift?
-            (match ast-op
-              [(or (Shl) (Shr)) true]
-              [_ false])]
+          [lane-ty : ast.AstType (tc_core.tc-type-without-regions left-ty)]
+          [count-ty : ast.AstType (tc_core.tc-type-without-regions right-ty)]
+          [ir-op : ir.CompilerIrBinOp (lower-binop ast-op (& count-ty))]
+          [shift? : bool (tc_core.tc-shift-binop? ast-op)]
           (when
             (and shift? (not (lower-spmd-shift-lane-supported? (& lane-ty))))
             (return
               (lower-masked-shift-unsupported ctx state expr-id ast-op lane-ty)))
+          (when
+            (and
+              shift?
+              (!=
+                (lower-simd-lanes-for-elem-type
+                  (lower-state-mode state)
+                  (& count-ty))
+                lanes))
+            (return
+              (lower-avx512-masked-unsupported
+                ctx
+                expr-id
+                (str_cat.str-cat
+                  "masked shift '"
+                  (lower-masked-shift-op-name ast-op)
+                  "' count lane type "
+                  (tc_core.tc-type-render count-ty)
+                  "; the count must have the same SIMD lane width as "
+                  (tc_core.tc-type-render lane-ty)))))
           (match (try
             (lower-avx512-masked-expr-expected m state left-id (& lane-ty)))
             [(Expr left-state left-value _)
@@ -59311,51 +59346,36 @@
                   m
                   left-state
                   right-id
-                  (& lane-ty)))
-                [(Expr right-state right-value right-ty)
-                  (if shift?
-                    (let
-                      [count-ty : ast.AstType
-                        (tc_core.tc-type-without-regions right-ty)]
-                      [typed-ir-op : ir.CompilerIrBinOp
-                        (match ast-op
-                          [(Shl) (ir.compiler-ir-binop-shl (& count-ty))]
-                          [_ (ir.compiler-ir-binop-shr (& count-ty))])]
-                      (if (and
-                        (tc_core.tc-integer-type? (deref (& count-ty)))
-                        (=
-                          (lower-simd-lanes-for-elem-type
-                            (lower-state-mode state)
-                            (& count-ty))
-                          lanes))
-                        (Ok
-                          (lower-emit-checked-vector-shift
-                            right-state
-                            (lower-mctx-mask m)
-                            lanes
-                            typed-ir-op
-                            left-value
-                            right-value
-                            (& lane-ty)
-                            count-ty))
-                        (lower-avx512-masked-unsupported
-                          ctx
-                          expr-id
-                          (str_cat.str-cat
-                            "masked shift '"
-                            (lower-masked-shift-op-name ast-op)
-                            "' count lane type "
-                            (tc_core.tc-type-render count-ty)
-                            "; the count must have the same SIMD lane width as "
-                            (tc_core.tc-type-render lane-ty)))))
-                    (Ok
-                      (lower-emit-vector-binop
-                        right-state
-                        (lower-binop ast-op (& (Unit)))
-                        left-value
-                        right-value
-                        lanes
-                        lane-ty)))])]))]
+                  (& count-ty)))
+                [(Expr right-state right-value _)
+                  (Ok
+                    (cond
+                      [shift?
+                        (lower-emit-checked-vector-shift
+                          right-state
+                          (lower-mctx-mask m)
+                          lanes
+                          ir-op
+                          left-value
+                          right-value
+                          (& lane-ty)
+                          count-ty)]
+                      [(ir.compiler-ir-binop-compare? (& ir-op))
+                        (lower-emit-vector-compare
+                          right-state
+                          ir-op
+                          (& left-value)
+                          right-value
+                          lanes
+                          (& lane-ty))]
+                      [else
+                        (lower-emit-vector-binop
+                          right-state
+                          ir-op
+                          left-value
+                          right-value
+                          lanes
+                          lane-ty)]))])]))]
       [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))])))
 
 ;; The numeric context the masked emitter reports: a helper body inlined into
@@ -59418,6 +59438,8 @@
   [op : ast.AstBinOp]
   [left-id : i64]
   [right-id : i64]
+  [has-expected : bool]
+  [expected-ty : (& ast.AstType)]
   [check-i64-piece : bool]) : ResultLowerExpr
   (let
     [ctx : tc_core.TcContext (lower-mctx-ctx m)]
@@ -59451,8 +59473,17 @@
                     (& left-value)
                     (& right-value)
                     lanes))])])]
-      [(or (Shl) (Shr) (Add) (Sub) (BitAnd) (BitOr) (BitXor) (Mul))
-        (lower-avx512-masked-vector-binop m state expr-id op left-id right-id)]
+      [(or (Shl) (Shr) (Add) (Sub) (BitAnd) (BitOr) (BitXor) (Mul) (Eq) (Ne)
+           (Lt) (Le) (Gt) (Ge))
+        (lower-avx512-masked-vector-binop
+          m
+          state
+          expr-id
+          op
+          left-id
+          right-id
+          has-expected
+          expected-ty)]
       [(Mod)
         (let
           [left : ast.AstExpr (lower-context-expr-get ctx left-id)]
@@ -59505,24 +59536,6 @@
                 ctx
                 expr-id
                 "this binary operator"))))]
-      [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge))
-        (match (try (lower-avx512-masked-expr m state left-id))
-          [(Expr left-state left-value left-ty)
-            (match (try
-              (lower-avx512-masked-expr-expected
-                m
-                left-state
-                right-id
-                (& left-ty)))
-              [(Expr right-state right-value _)
-                (Ok
-                  (lower-emit-vector-compare
-                    right-state
-                    (lower-binop op (& (Unit)))
-                    (& left-value)
-                    right-value
-                    lanes
-                    (& left-ty)))])])]
       [_
         (lower-avx512-masked-binary-unsupported
           m
@@ -62732,6 +62745,8 @@
           op
           left-box
           right-box
+          has-expected
+          expected-ty
           check-i64-piece)]
       [(Call func-box args)
         (when
