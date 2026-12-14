@@ -1,0 +1,23 @@
+# A constant that a cast narrows is an immediate of its reader's width (#11729).
+# The integration row runs the fixture in scalar mode at -O0, -O1 and -O2; these
+# cases add -Os and the AVX2 register plan.
+
+args --stdlib-root {{root}}/stdlib
+
+case narrowed-const-operand-run
+source tests/integration/narrowed_const_operand.tl
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+exec "{{compiler}}" build "{{root}}/tests/integration/narrowed_const_operand.tl" --opt-level {{opt}} --backend-mode {{mode}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/main{{exe}}"
+sh simd_execute {{mode}} "{{dir}}/main{{exe}}"; test "$?" = 42
+
+# An -O2 build encodes this code without assembling its text, so only the text
+# shows an operand wider than its instruction there.
+case narrowed-const-operand-width
+source tests/integration/narrowed_const_operand.tl
+target linux-x86_64 windows-x86_64
+opt 1 2 s
+mode scalar avx2
+not-match [bw] \$(32767|32643|305430659|1311768467463790211),

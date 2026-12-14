@@ -13762,6 +13762,18 @@
   (be_scalar.compiler-backend-runtime-abort-site-install! ctx instr)
   (match ctx
     [(fields function-state)
+      ;; A fused emission never reaches compiler-backend-emit-instr, so install
+      ;; the reserved homes here: the previous instruction's mask can refuse every
+      ;; candidate, and the pick then falls back to an excluded register. A fused
+      ;; gep never writes its result, so only its operands are reserved.
+      (compiler-backend-set-current-instr-reserved-mask!
+        function-state
+        (match instr
+          [(Gep _ base offset elem-ty)
+            (compiler-backend-instr-reserved-home-mask
+              function-state
+              (& (Gep -1 base offset elem-ty)))]
+          [_ (compiler-backend-instr-reserved-home-mask function-state instr)]))
       (match instr
         [(BinOp _ op _ _ _)
           (when
@@ -14842,6 +14854,7 @@
                             var-id
                             addr
                             ty
+                            ""
                             backend-state)]
                         [else
                           (be_scalar.compiler-backend-emit-load-scalar-address-to-var
@@ -16197,6 +16210,7 @@
                                   var-id
                                   addr
                                   ty
+                                  ""
                                   backend-state)
                                 (be_scalar.compiler-backend-emit-load-scalar-address-to-var
                                   type-segment-bases
