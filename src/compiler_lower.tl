@@ -35299,11 +35299,12 @@
     (tc_core.tc-type-strip-invalidate (tc_core.tc-resolve-type ctx (deref ty))))
     [(or (Struct name) (StructArgs name _)) (lower-struct-repr-c-id? ctx name)]
     [(String)
-      (and
-        (lower-mode-windows-c-abi? mode)
-        (!=
-          (tc_core.tc-context-module-id ctx)
-          cbi.compiler-builtin-id-runtime-module))]
+      (match (lower-c-abi-aggregate-class ctx mode ty)
+        [(No) false]
+        [_
+          (!=
+            (tc_core.tc-context-module-id ctx)
+            cbi.compiler-builtin-id-runtime-module)])]
     [_ false]))
 
 (define (lower-c-export-needs-wrapper?
@@ -36275,7 +36276,6 @@
       (let
         [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
         [params : ast.AstTypeList (ast.ast-type-list-new)]
-        (unless (lower-mode-windows-c-abi? mode) (return ty))
         (for [index
           (iterator.range 0 (tc_core.tc-context-type-list-len ctx args))]
           (let
@@ -36288,7 +36288,10 @@
               (ast.ast-node-pool-context-type-push
                 pools
                 (match (& param)
-                  [(String) (U64)]
+                  [(String)
+                    (match (lower-c-abi-aggregate-class ctx mode (& param))
+                      [(ByRef _) (U64)]
+                      [_ param])]
                   [_ param])))))
         (ast.ast-ty-func-with-pools
           pools

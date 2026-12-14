@@ -3,6 +3,7 @@
 src/compiler_lower.tl	enum:CompilerLowerMode	lower	backend-mode	CompilerLowerMode[.](Linux|Windows)(Scalar|Sse2|Avx2|Avx512)	8	Target-aware lower modes preserve host ABI while selecting scalar or SIMD lowering.
 src/compiler_lower.tl	lower-c-abi-aggregate-class-from-layout	lower	abi	lower-mode-(linux|windows)-c-abi[?]	3	System V and Win64 C aggregate layout classes intentionally differ.
 src/compiler_lower.tl	lower-c-abi-aggregate-size-message	lower	abi	lower-mode-windows-c-abi[?]	1	Win64 aggregate diagnostics describe the target-specific supported slice.
+src/compiler_lower.tl	lower-c-abi-aggregate-class-with-flags	lower	abi	lower-mode-windows-c-abi[?]	1	Win64 passes a String as a C struct through a pointer; on System V the struct is the two words a String already is.
 src/compiler_lower.tl	lower-c-abi-register-aggregate-fields-ok?	lower	abi	lower-mode-windows-c-abi[?]	1	Win64 scalar-field aggregate eligibility differs from System V integer-only fields.
 src/compiler_lower.tl	lower-c-abi-register-aggregate-size?	lower	abi	lower-mode-windows-c-abi[?]	1	Win64 register aggregate sizes are limited to 1, 2, 4, or 8 bytes.
 src/compiler_lower.tl	lower-c-abi-target-name	lower	abi	lower-mode-windows-c-abi[?]|linux-x86_64|windows-x86_64	3	C ABI diagnostics report the concrete target triple.
