@@ -110762,7 +110762,8 @@
 (define (tc-flow-own-wanted? [c : (& c TcGlobalEffectCollector)] [index : i64]) : bool
   (!= (bit-and (tc-flow-get c (+ index tc-flow-wanted) 0) tc-flow-owner) 0))
 
-;; `role` of function `callee`, without what it was not asked.
+;; `role` of function `callee`, called here. Where a type names the arena
+;; selected, the arena-store queries answer for what it stores of its own.
 (define (tc-flow-callee
   [c : (&mut c TcGlobalEffectCollector)]
   [callee : i64]
@@ -110771,9 +110772,8 @@
     [origin : i64 (tc-flow-read! c callee role)]
     (if (or
       (!= c.outside 0)
-      (!= role 0)
-      (< callee 0)
-      (tc-flow-own-wanted? c callee))
+      (= role tc-flow-result)
+      (!= (bit-and c.selected tc-flow-seen) 0))
       origin
       (bit-and origin (bit-not tc-flow-own)))))
 
