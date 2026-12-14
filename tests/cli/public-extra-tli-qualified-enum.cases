@@ -1,0 +1,546 @@
+# Prebuilt (--extra-tli) and source parity for #11654: `gen.E.A` names `gen`'s
+# enum in both import orders, inside `gen`, in its macros and in a consumer, and
+# a prebuilt module without `E` never borrows another module's.
+# The last case rejects wrong qualifiers in patterns and unimported paths.
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case qualified-enum-extra-tli
+file lib/gen.tl
+(defenum E
+  (A i64))
+
+(define (take [e : E]) : i64
+  (match e
+    [(A n)
+      (if (< (- n 43) 0)
+        42
+        1)]))
+
+(define (get) : i64
+  (take (gen.E.A 42)))
+
+(defmacro (expand [value : Expr]) : Expr
+  `(match (gen.E.A ,value)
+    [(gen.E.A n) (gen.take (gen.E.A n))]))
+end-file
+file lib/other.tl
+(defenum E
+  (A u64))
+end-file
+file lib/lone.tl
+(define (one) : i64 1)
+end-file
+file lib/gen_first.tl
+(import gen)
+(import other)
+(import lone)
+
+(define (main) : i64
+  (gen.get))
+end-file
+file use/gen_first.tl
+(import gen)
+(import other)
+
+(define (main) : i64
+  (match (gen.E.A 42)
+    [(gen.E.A n) (+ (gen.take (gen.E.A n)) (- (gen.expand 42) (gen.get)))]))
+end-file
+file lib/other_first.tl
+(import other)
+(import gen)
+(import lone)
+
+(define (main) : i64
+  (gen.get))
+end-file
+file use/other_first.tl
+(import other)
+(import gen)
+
+(define (main) : i64
+  (match (gen.E.A 42)
+    [(gen.E.A n) (+ (gen.take (gen.E.A n)) (- (gen.expand 42) (gen.get)))]))
+end-file
+file use/missing.tl
+(import other)
+(import lone)
+
+(define (main) : i64
+  (match (lone.E.A 42)
+    [_ 1]))
+end-file
+step emit-gen-first
+run compile "{{dir}}/lib/gen_first.tl" --emit-tli --target {{host-target}} -o "{{dir}}/gen_first.tli"
+exit 0
+stderr empty
+step prebuilt-gen-first-use-gen-first
+run compile "{{dir}}/use/gen_first.tl" --extra-tli "{{dir}}/gen_first.tli" --target {{host-target}} -o "{{dir}}/gen_first.s"
+exit 0
+stderr empty
+step prebuilt-gen-first-use-other-first
+run compile "{{dir}}/use/other_first.tl" --extra-tli "{{dir}}/gen_first.tli" --target {{host-target}} -o "{{dir}}/other_first.s"
+exit 0
+stderr empty
+step prebuilt-gen-first-missing-reject
+run compile "{{dir}}/use/missing.tl" --extra-tli "{{dir}}/gen_first.tli" --target {{host-target}} -o "{{dir}}/missing.s"
+exit 1
+stderr contains E0201
+stderr contains unbound name lone.E.A
+step emit-other-first
+run compile "{{dir}}/lib/other_first.tl" --emit-tli --target {{host-target}} -o "{{dir}}/other_first.tli"
+exit 0
+stderr empty
+step prebuilt-other-first-use-gen-first
+run compile "{{dir}}/use/gen_first.tl" --extra-tli "{{dir}}/other_first.tli" --target {{host-target}} -o "{{dir}}/gen_first.s"
+exit 0
+stderr empty
+step prebuilt-other-first-use-other-first
+run compile "{{dir}}/use/other_first.tl" --extra-tli "{{dir}}/other_first.tli" --target {{host-target}} -o "{{dir}}/other_first.s"
+exit 0
+stderr empty
+step prebuilt-other-first-missing-reject
+run compile "{{dir}}/use/missing.tl" --extra-tli "{{dir}}/other_first.tli" --target {{host-target}} -o "{{dir}}/missing.s"
+exit 1
+stderr contains E0201
+stderr contains unbound name lone.E.A
+step source-gen-first
+sh cp "{{dir}}/lib/gen.tl" "{{dir}}/lib/other.tl" "{{dir}}/lib/lone.tl" "{{dir}}/use/"
+run run "{{dir}}/use/gen_first.tl"
+exit 42
+step source-other-first
+run run "{{dir}}/use/other_first.tl"
+exit 42
+step source-missing-reject
+run compile "{{dir}}/use/missing.tl" --target {{host-target}} -o "{{dir}}/missing.s"
+exit 1
+stderr contains E0201
+stderr contains unbound name lone.E.A
+
+case qualified-enum-wrong-qualifier
+file other.tl
+(defenum E
+  (A i64))
+end-file
+file lone.tl
+;; Declares no enum; `other` declares the `E` a guess would find.
+(define (one) : i64
+  1)
+end-file
+file unimported.tl
+(define (get) : i64
+  (match (other.E.A 42)
+    [(A n) n]))
+end-file
+file matcher.tl
+(import other)
+(import stdlib.comptime)
+
+(defenum E
+  (A i64))
+
+(define (value) : E
+  (A 42))
+
+(defmacro (wrong [scrutinee : Expr]) : Expr
+  `(match ,scrutinee
+    [(other.E.A n) n]))
+
+;; Without the module, the first arm would take `matcher`'s own 42.
+(defmacro (wrong-short [scrutinee : Expr]) : Expr
+  `(match ,scrutinee
+    [(other.A 42) 1]
+    [(matcher.A _) 2]))
+
+(defmacro (right-short [scrutinee : Expr]) : Expr
+  `(match ,scrutinee
+    [(matcher.A n) n]))
+end-file
+file unimported_reject.tl
+(import other)
+(import unimported)
+
+(define (main) : i64
+  (unimported.get))
+end-file
+file unimported_short.tl
+(import other)
+
+(define (value) : other.E
+  (other.E.A 42))
+end-file
+file unimported_short_reject.tl
+(import unimported_short)
+
+(define (main) : i64
+  (match (unimported_short.value)
+    [(other.A n) n]))
+end-file
+file pattern_missing_reject.tl
+(import other)
+(import lone)
+
+(define (main) : i64
+  (match (other.E.A 42)
+    [(lone.E.A n) n]))
+end-file
+file wrong_pattern_enum_reject.tl
+(import other)
+
+(define (main) : i64
+  (match (other.E.A 42)
+    [(other.Missing.A n) n]))
+end-file
+file macro_pattern_reject.tl
+(import matcher)
+
+(define (main) : i64
+  (matcher.wrong (matcher.value)))
+end-file
+file macro_short_pattern_reject.tl
+(import matcher)
+
+(define (main) : i64
+  (matcher.wrong-short (matcher.value)))
+end-file
+file macro_short_pattern.tl
+(import matcher)
+
+(define (main) : i64
+  (matcher.right-short (matcher.value)))
+end-file
+step unimported
+run check "{{dir}}/unimported_reject.tl"
+exit 1
+stderr contains unknown qualified name other.E.A
+step unimported-short
+run check "{{dir}}/unimported_short_reject.tl"
+exit 1
+stderr contains unknown variant other.A
+step pattern-missing
+run check "{{dir}}/pattern_missing_reject.tl"
+exit 1
+stderr contains unknown variant lone.E.A
+step wrong-pattern-enum
+run check "{{dir}}/wrong_pattern_enum_reject.tl"
+exit 1
+stderr contains unknown variant other.Missing.A
+step macro-pattern
+run check "{{dir}}/macro_pattern_reject.tl"
+exit 1
+stderr contains variant E.A belongs to enum other/E, not matcher/E
+step macro-short-pattern-reject
+run check "{{dir}}/macro_short_pattern_reject.tl"
+exit 1
+stderr contains variant E.A belongs to enum other/E, not matcher/E
+step macro-short-pattern
+run run "{{dir}}/macro_short_pattern.tl"
+exit 42
+
+# A file's own path spells its variants also when it is the compile root
+# without a `(module ...)` header, whatever an imported module calls itself.
+case qualified-enum-root-file
+file nested/gen.tl
+(import lib.deep)
+(import stdlib.test)
+
+(defenum E
+  (A i64)
+  (B))
+
+(define (take [e : E]) : i64
+  (match e
+    [(gen.E.A n)
+      (if (= n 300)
+        42
+        1)]
+    [gen.E.B 2]))
+
+(define (flat) : i64
+  (match (gen.A 300)
+    [(gen.A n) (take (E.A n))]
+    [gen.B 2]))
+
+(defmacro (expand [value : Expr]) : Expr
+  `(match (gen.E.A ,value)
+    [(gen.A n) (take (nested.gen.E.A n))]
+    [nested.gen.E.B 2]))
+
+(define (own) : bool
+  (and
+    (= (take (nested.gen.E.A 300)) 42)
+    (= (flat) 42)
+    (= (expand 300) 42)))
+
+(define (main) : i64
+  (if (own)
+    42
+    1))
+
+(test own-path
+  (test.assert-true (own) "own path"))
+end-file
+file same/gen.tl
+(import lib.same)
+
+(defenum E
+  (A i64)
+  (B))
+
+(define (main) : i64
+  (match (gen.E.A 300)
+    [(gen.E.A n)
+      (match (gen.A n)
+        [(gen.A 300) 42]
+        [_ 1])]
+    [gen.E.B 2]))
+end-file
+file same/lib/same.tl
+(module gen)
+(defenum E
+  (A u8)
+  (C))
+end-file
+file nested/lib/deep.tl
+(defenum E
+  (A bool))
+end-file
+file nested/missing.tl
+(import lib.deep)
+
+(defenum E
+  (B))
+
+(define (main) : i64
+  (match (missing.E.A 42)
+    [_ 1]))
+end-file
+step check
+run check "{{dir}}/nested/gen.tl"
+exit 0
+step test
+run test "{{dir}}/nested/gen.tl" --target {{host-target}}
+exit 0
+stderr contains ok own-path
+step run
+run run "{{dir}}/nested/gen.tl"
+exit 42
+step same-name-import
+run run "{{dir}}/same/gen.tl"
+exit 42
+step missing
+run check "{{dir}}/nested/missing.tl"
+exit 1
+stderr contains unknown qualified name missing.E.A
+
+# `stdlib.comptime` needs no import in a macro, for any enum it declares.
+case qualified-enum-comptime
+file reflect.tl
+(import stdlib.comptime)
+
+(defstruct Point
+  (x i64))
+
+(defmacro (score [T : type]) : Expr
+  (match (type-info T)
+    [(TypeInfo.Struct _ _) (comptime.expr-int 40)]
+    [(stdlib.comptime.TypeInfo.Builtin _) (comptime.expr-int 2)]
+    [_ (comptime.expr-int 0)]))
+
+(define (main) : i64
+  (+ (score Point) (score i64)))
+end-file
+file shadow.tl
+(import stdlib.comptime)
+
+(defenum TypeInfo
+  (Struct i64)
+  (Mine))
+
+(define (main) : i64
+  (match (TypeInfo.Struct 42)
+    [(TypeInfo.Struct n) n]
+    [TypeInfo.Mine 1]))
+end-file
+file shadow_reject.tl
+(import stdlib.comptime)
+
+(defenum TypeInfo
+  (Mine))
+
+(defmacro (score [T : type]) : Expr
+  (match (type-info T)
+    [(TypeInfo.Struct _ _) (comptime.expr-int 40)]
+    [_ (comptime.expr-int 0)]))
+
+(define (main) : i64
+  (score TypeInfo))
+end-file
+step reflect
+run run "{{dir}}/reflect.tl"
+exit 42
+step shadow
+run run "{{dir}}/shadow.tl"
+exit 42
+step shadow-reject
+run check "{{dir}}/shadow_reject.tl"
+exit 1
+stderr contains unknown variant TypeInfo.Struct
+
+# An enum that a module imports by name, used through its alias in the module's
+# macros and through the module elsewhere.
+case qualified-enum-selected-import
+file lib/gen.tl
+(defenum E
+  (A i64)
+  (B))
+end-file
+file lib/other.tl
+(defenum E
+  (A bool)
+  (B))
+end-file
+file lib/mm.tl
+(import gen.E as Q)
+(import gen.E)
+(import other)
+
+(define (make) : Q
+  (Q.A 42))
+
+(defmacro (take [value : Expr]) : Expr
+  `(match ,value
+    [(Q.A n) n]
+    [(Q.B) 2]))
+
+(defmacro (build [value : Expr]) : Expr
+  `(match (Q.A ,value)
+    [(mm.Q.A n) n]
+    [mm.E.B 2]))
+end-file
+file lib/star.tl
+(import gen.*)
+
+(define (make) : E
+  (E.A 42))
+end-file
+file lib/all.tl
+(import gen)
+(import mm)
+(import star)
+
+(define (main) : i64
+  (mm.take (gen.E.A 42)))
+end-file
+file use/macro_pattern.tl
+(import gen)
+(import mm)
+
+(define (main) : i64
+  (mm.take (gen.E.A 42)))
+end-file
+file use/macro_constructor.tl
+(import mm)
+
+(define (main) : i64
+  (mm.build 42))
+end-file
+file use/reexport.tl
+(import mm)
+
+(define (take [e : mm.E]) : i64
+  (match e
+    [(mm.E.A n) n]
+    [mm.Q.B 1]))
+
+(define (main) : i64
+  (match (mm.Q.A 42)
+    [(mm.Q.A n) (if (= (take (mm.E.A n)) (take (mm.make))) n 1)]
+    [mm.E.B 1]))
+end-file
+file use/selected.tl
+(import gen.E)
+(import gen.E as Q)
+
+(define (take [e : Q]) : i64
+  (match e
+    [(E.A n) n]
+    [Q.B 0]))
+
+(define (main) : i64
+  (+ (take (Q.A 40)) (+ (take (E.A 2)) (take Q.B))))
+end-file
+file use/star_reexport.tl
+(import star)
+
+(define (main) : i64
+  (match (star.make)
+    [(star.E.A n)
+      (match (star.A n)
+        [(star.A n) n]
+        [_ 1])]
+    [star.E.B 1]))
+end-file
+file use/reexport_reject.tl
+(import mm)
+
+(define (main) : i64
+  (match (mm.make)
+    [(mm.E.C n) n]
+    [_ 1]))
+end-file
+file use/not_reexported_reject.tl
+(import mm)
+
+(define (main) : i64
+  (match (mm.make)
+    [(mm.A n) n]
+    [_ 1]))
+end-file
+step emit
+run compile "{{dir}}/lib/all.tl" --emit-tli --target {{host-target}} -o "{{dir}}/all.tli"
+exit 0
+stderr empty
+step prebuilt-macro-pattern
+run compile "{{dir}}/use/macro_pattern.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step prebuilt-macro-constructor
+run compile "{{dir}}/use/macro_constructor.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step prebuilt-reexport
+run compile "{{dir}}/use/reexport.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step prebuilt-star-reexport
+run compile "{{dir}}/use/star_reexport.tl" --extra-tli "{{dir}}/all.tli" --target {{host-target}} -o "{{dir}}/out.s"
+exit 0
+stderr empty
+step source-macro-pattern
+sh cp "{{dir}}/lib/gen.tl" "{{dir}}/lib/other.tl" "{{dir}}/lib/mm.tl" "{{dir}}/lib/star.tl" "{{dir}}/use/"
+run run "{{dir}}/use/macro_pattern.tl"
+exit 42
+step source-macro-constructor
+run run "{{dir}}/use/macro_constructor.tl"
+exit 42
+step source-reexport
+run run "{{dir}}/use/reexport.tl"
+exit 42
+step source-selected
+run run "{{dir}}/use/selected.tl"
+exit 42
+step source-star-reexport
+run run "{{dir}}/use/star_reexport.tl"
+exit 42
+step reexport-reject
+run check "{{dir}}/use/reexport_reject.tl"
+exit 1
+stderr contains unknown variant mm.E.C
+step not-reexported-reject
+run check "{{dir}}/use/not_reexported_reject.tl"
+exit 1
+stderr contains unknown variant mm.A

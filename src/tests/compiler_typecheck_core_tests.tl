@@ -1901,15 +1901,10 @@
       (let
         [id : i64 (array-ref ids index)]
         (test.assert-true
-          (match (tc_core.tc-dotted-alias-variant-key-id ctx "" id)
+          (match (tc_core.tc-dotted-alias-variant-handle ctx id)
             [(None) true]
             [_ false])
-          "an absent alias key never indexes metadata with a structural id")
-        (test.assert-true
-          (match (tc_core.tc-dotted-alias-variant-handle ctx "" id)
-            [(None) true]
-            [_ false])
-          "the variant handle fallback preserves the source-name boundary")))
+          "an absent variant never indexes metadata with a structural id")))
     (test.assert-true
       (match (tc_core.tc-expr ctx (tc_core.tc-empty-env) (& (Var pair)))
         [(Err message)
@@ -8055,27 +8050,10 @@
           (ci.intern-reset!)
           (cbi.compiler-builtin-initialize-for-parse!))))))
 
-(define (tc-dotted-identity-refused?
-  [ctx : tc_core.TcContext]
-  [env : tc_core.TcTypeEnv]
-  [key : i64]) : bool
-  (and
-    (match (tc_core.tc-dotted-alias-flat-variant-key-id ctx env "" key)
-      [(option_i64.None) true]
-      [_ false])
-    (match (tc_core.tc-dotted-alias-variant-key-id ctx "" key)
-      [(option_i64.None) true]
-      [_ false])
-    (match (tc_core.tc-dotted-alias-variant-handle ctx "" key)
-      [(option_i64.None) true]
-      [_ false])
-    (match (tc_core.tc-dotted-alias-variant-handle-for-enum-id
-      ctx
-      key
-      (ci.intern "Choice")
-      (ci.intern "Some"))
-      [(option_i64.None) true]
-      [_ false])))
+(define (tc-dotted-identity-refused? [ctx : tc_core.TcContext] [key : i64]) : bool
+  (match (tc_core.tc-dotted-alias-variant-handle ctx key)
+    [(option_i64.None) true]
+    [_ false]))
 
 (define (tc-dotted-identity-diagnostic?
   [ctx : tc_core.TcContext]
@@ -8107,15 +8085,44 @@
     [alias : i64 (ci.intern "api")]
     [source : i64 (ci.intern "api.Choice.Some")]
     [bare : i64 (ci.intern "missing")]
-    [enum-id : i64 (ci.intern "Choice")]
-    [variant : i64 (ci.intern "Some")]
+    [definition-key : i64
+      (csym.compiler-symbol-module-key-id-by-id
+        definition-target
+        (ci.intern-dotted-tail-id source))]
+    [use-key : i64
+      (csym.compiler-symbol-module-key-id-by-id
+        use-target
+        (ci.intern-dotted-tail-id source))]
+    [definition-handle : i64
+      (csym.compiler-registry-make-handle
+        (csym.compiler-symbol-kind-enum-variant)
+        0
+        0)]
+    [use-handle : i64
+      (csym.compiler-registry-make-handle
+        (csym.compiler-symbol-kind-enum-variant)
+        1
+        0)]
     [pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 8 8)]
     [ctx : tc_core.TcContext
       (tc_core.tc-context-new
         (ast.ast-program (ast.ast-decl-list-new))
-        (csym.compiler-symbols-empty)
-        (csym.compiler-registries-empty)
+        (csym.compiler-symbols-add-value-alias-key-id
+          (&
+            (csym.compiler-symbols-add-value-alias-key-id
+              (& (csym.compiler-symbols-empty))
+              definition-target
+              definition-key
+              definition-handle))
+          use-target
+          use-key
+          use-handle)
+        ;; The registry binds a declared variant's bare name.
+        (csym.compiler-registries-add-variant-alias-key-id
+          (& (csym.compiler-registries-empty))
+          (ci.intern "Some")
+          definition-handle)
         "use"
         use-module
         pools)]
@@ -8151,14 +8158,6 @@
       (tc_core.macro-hygiene-global-id session definition slack false)]
     [bad-module : i64
       (tc_core.macro-hygiene-global-id session slack source false)]
-    [definition-key : i64
-      (csym.compiler-symbol-module-key-id-by-id
-        definition-target
-        (csym.compiler-enum-qualified-variant-name-id enum-id variant))]
-    [use-key : i64
-      (csym.compiler-symbol-module-key-id-by-id
-        use-target
-        (csym.compiler-enum-qualified-variant-name-id enum-id variant))]
     [env : tc_core.TcTypeEnv
       (tc_core.tc-bind-id
         (tc_core.tc-bind-id
@@ -8197,19 +8196,19 @@
           (=
             (tc_core.tc-unbound-suggestion-scope-module-id ctx fresh)
             use-module)
-          (match (tc_core.tc-dotted-alias-flat-variant-key-id ctx env "" source)
-            [(option_i64.Some key) (= key use-key)]
+          (match (tc_core.tc-dotted-alias-variant-handle ctx source)
+            [(option_i64.Some handle) (= handle use-handle)]
             [_ false])
-          (match (tc_core.tc-dotted-alias-flat-variant-key-id ctx env "" global)
-            [(option_i64.Some key) (= key definition-key)]
+          (match (tc_core.tc-dotted-alias-variant-handle ctx global)
+            [(option_i64.Some handle) (= handle definition-handle)]
             [_ false])
-          (tc-dotted-identity-refused? ctx env local)
-          (tc-dotted-identity-refused? ctx env fresh)
-          (tc-dotted-identity-refused? ctx env composite)
-          (tc-dotted-identity-refused? ctx env slack)
-          (tc-dotted-identity-refused? ctx env bad-source)
-          (tc-dotted-identity-refused? ctx env bad-module)
-          (tc-dotted-identity-refused? ctx env 9223372036854775807)
+          (tc-dotted-identity-refused? ctx local)
+          (tc-dotted-identity-refused? ctx fresh)
+          (tc-dotted-identity-refused? ctx composite)
+          (tc-dotted-identity-refused? ctx slack)
+          (tc-dotted-identity-refused? ctx bad-source)
+          (tc-dotted-identity-refused? ctx bad-module)
+          (tc-dotted-identity-refused? ctx 9223372036854775807)
           (tc-dotted-identity-diagnostic? ctx env local)
           (match (tc_core.tc-var-expr-after-local-field-check
             ctx
@@ -8227,7 +8226,7 @@
       [foreign? : bool
         (and
           (= (tc_core.tc-unbound-suggestion-scope-module-id ctx global) -1)
-          (tc-dotted-identity-refused? ctx env global))]
+          (tc-dotted-identity-refused? ctx global))]
       [_restore : unit (ci.intern-compat-state-install! (& saved))]
       [restored? : bool
         (=
@@ -8237,7 +8236,7 @@
       [stale? : bool
         (and
           (= (tc_core.tc-unbound-suggestion-scope-module-id ctx global) -1)
-          (tc-dotted-identity-refused? ctx env global))]
+          (tc-dotted-identity-refused? ctx global))]
       (and valid? foreign? restored? stale?))))
 
 (cfg

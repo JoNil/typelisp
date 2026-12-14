@@ -46,24 +46,24 @@
         variant-id
         (& qualified-variants)
         0)
-        [(option_i64.Some _) true]
-        [(option_i64.None) false])
+        [(Some _) true]
+        [(None) false])
       (match (compiler_typecheck_core.tc-variant-handle-in-list-at
         session
         enum-handle
         dotted-pattern-id
         (& qualified-variants)
         0)
-        [(option_i64.Some _) true]
-        [(option_i64.None) false])
+        [(Some _) true]
+        [(None) false])
       (match (compiler_typecheck_core.tc-variant-handle-in-list-at
         session
         enum-handle
         (ci.intern "Missing")
         (& qualified-variants)
         0)
-        [(option_i64.Some _) false]
-        [(option_i64.None) true]))))
+        [(Some _) false]
+        [(None) true]))))
 
 ;; A fresh `(array (Enum id) 1)` type each call site consumes.
 (define (tc-reverse-mixed-array-type [id : i64]) : ast.AstType
@@ -208,34 +208,24 @@
                     ctx
                     other-constructor-id
                     (compiler_typecheck_core.tc-context-module-id ctx))
-                    [(option_i64.Some _) false]
-                    [(option_i64.None) true])
+                    [(Some _) false]
+                    [(None) true])
                   (match (compiler_typecheck_core.tc-enum-qualified-variant-lookup-handle
                     ctx
                     other-constructor-id)
-                    [(option_i64.Some _) false]
-                    [(option_i64.None) true])
-                  (match (compiler_typecheck_core.tc-enum-qualified-variant-constructor-handle
-                    ctx
-                    other-constructor-id)
-                    [(option_i64.Some _) true]
-                    [(option_i64.None) false])
+                    [(Some _) false]
+                    [(None) true])
                   (match (compiler_typecheck_core.tc-source-lookup-error-or-variant-constructor
                     ctx
                     other-constructor-id
                     "missing constructor")
-                    [(Ok _) true]
-                    [(Err _) false])
+                    [(Ok _) false]
+                    [(Err _) true])
                   (match (compiler_typecheck_core.tc-enum-qualified-variant-lookup-handle
                     ctx
                     missing-constructor-id)
-                    [(option_i64.Some _) false]
-                    [(option_i64.None) true])
-                  (match (compiler_typecheck_core.tc-enum-qualified-variant-constructor-handle
-                    ctx
-                    missing-constructor-id)
-                    [(option_i64.Some _) false]
-                    [(option_i64.None) true])
+                    [(Some _) false]
+                    [(None) true])
                   (match (compiler_typecheck_core.tc-source-lookup-error-or-variant-constructor
                     ctx
                     missing-constructor-id

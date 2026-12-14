@@ -23,6 +23,8 @@ set -eu
 # 4. Outlined runs. At -O2 sum1..sum3 of outlined.tl share one helper, which
 #    lies outside every linked .pdata range. A fault inside it must unwind
 #    through the caller's rows.
+# 5. Merged tails. One arm of outlined.tl's `either` jumps into the other. A
+#    fault in the shared end must unwind by the rows of `either`.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -402,3 +404,17 @@ status=0
 "$image" fault || status=$?
 [ "$status" = 42 ] || fail "$image did not unwind out of the helper at $helper (exit $status)"
 echo "win64 unwind left the shared helper at $helper"
+
+# Each arm of `either` loads its own number, then runs the shared end or jumps
+# to it.
+awk '
+    /^[[:space:]]*[0-9a-f]+:/ {
+        if (arm) { arms++; if ($2 == "jmp") jumps++ }
+        arm=($2 == "movl" && $3 ~ /^\$200[12],$/ && $4 == "%ecx")
+    }
+    END { exit !(arms == 2 && jumps == 1) }
+' "$image.dis" || fail "$image merges no tail of either"
+status=0
+"$image" fault tail || status=$?
+[ "$status" = 42 ] || fail "$image did not unwind out of a merged tail (exit $status)"
+echo "win64 unwind left the merged tail"

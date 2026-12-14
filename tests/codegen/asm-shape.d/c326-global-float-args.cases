@@ -1,0 +1,108 @@
+# A global f32 or f64 argument takes a floating-point register, so the integer
+# arguments of the same call are read before any of their registers is written
+# (#11767). The integration rows run both fixtures in scalar mode at -O0, -O1
+# and -O2; these cases add -Os and the AVX2 register plan, which that manifest
+# cannot select.
+
+args --stdlib-root {{root}}/stdlib
+
+file extern_float_struct.tl
+(defstruct Float8
+  (:repr c)
+  (a f64))
+(defstruct Pair8
+  (:repr c)
+  (a f32)
+  (b f32))
+(extern extern-float8 (:symbol "gfa_float8") : Float8)
+(extern extern-pair8 (:symbol "gfa_pair8") : Pair8)
+(define global-f64 : f64 9.0)
+(define (fold [a : f64] [b : f64] [c : f64] [d : f64]) (:cold) : i64
+  (cast (+ (+ (* 1000.0 a) (* 100.0 b)) (+ (* 10.0 c) d)) : i64))
+(define (fold-float8 [s : Float8] [b : f64] [c : f64] [d : f64]) (:cold) : i64
+  (fold s.a b c d))
+(define (fold-pair8 [s : Pair8] [b : f64] [c : f64] [d : f64]) (:cold) : i64
+  (fold (cast s.b : f64) b c d))
+(define (float8-global [x : f64] [y : f64]) (:cold) : i64
+  (fold-float8 extern-float8 global-f64 y x))
+(define (float8-literal [x : f64] [y : f64]) (:cold) : i64
+  (fold-float8 extern-float8 9.0 y x))
+(define (pair8-global [x : f64] [y : f64]) (:cold) : i64
+  (fold-pair8 extern-pair8 global-f64 y x))
+(define (pair8-literal [x : f64] [y : f64]) (:cold) : i64
+  (fold-pair8 extern-pair8 9.0 y x))
+(define (main) : i64
+  (cond
+    [(!= (float8-global 2.0 3.0) 6932) 1]
+    [(!= (float8-literal 2.0 3.0) 6932) 2]
+    [(!= (pair8-global 2.0 3.0) 7932) 3]
+    [(!= (pair8-literal 2.0 3.0) 7932) 4]
+    [else 42]))
+end-file
+
+file extern_float_struct_data.s
+.data
+.globl gfa_float8
+gfa_float8:
+    .quad 0x4018000000000000
+.globl gfa_pair8
+gfa_pair8:
+    .long 0x40c00000
+    .long 0x40e00000
+.section .note.GNU-stack,"",@progbits
+end-file
+
+case global-float-args-size-run
+source tests/integration/global_float_args.tl
+target linux-x86_64
+opt s
+mode scalar
+do build-run
+exit 0
+
+case global-float-args-avx2-run
+source tests/integration/global_float_args.tl
+target linux-x86_64
+opt 0 1 2 s
+mode avx2
+do build-run
+exit 0
+
+# The two integers trade registers, so the call writes both.
+case c-abi-global-float-args-linux
+source tests/integration/c_abi_global_float_args.tl
+target linux-x86_64
+opt 0 1 2 s
+mode scalar avx2
+in fn _tl_c_abi_global_float_args_swap_f64
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]di$
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]si$
+in fn _tl_c_abi_global_float_args_swap_f32
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]di$
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]si$
+# System V passes the struct in memory, then the double in the first register.
+in fn _tl_c_abi_global_float_args_pointer_f64
+count = 1 ^[[:space:]]+v?movsd _tl_c_abi_global_float_args_global_f64\(%rip\), (%xmm0, )?%xmm0$
+
+case c-abi-global-float-args-win64
+source tests/integration/c_abi_global_float_args.tl
+target windows-x86_64
+opt 0 1 2 s
+mode scalar avx2
+in fn _tl_c_abi_global_float_args_swap_f64
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]cx$
+count >= 1 ^[[:space:]]+mov[a-z]* .*, %[re]dx$
+
+# An extern struct of one floating-point word is read as an f64, so the floats
+# after it are counted from the next register.
+case extern-float-struct-args-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+mode scalar avx2
+run assemble "{{work}}/extern_float_struct_data.s" -o "{{dir}}/data.o"
+exec "{{compiler}}" build "{{work}}/extern_float_struct.tl" --target linux-x86_64 --opt-level {{opt}} --backend-mode {{mode}} --stdlib-root "{{root}}/stdlib" --link-arg "{{dir}}/data.o" -o "{{dir}}/main"
+stderr empty
+exec "{{dir}}/main"
+exit 42

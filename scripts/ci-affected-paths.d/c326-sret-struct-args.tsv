@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/c_abi_memory_struct_args.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os call sequences are pinned through asm-shape.d/c326-sret-struct-args.cases.
+tests/integration/c_abi_sret_struct_args.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os call sequences are pinned through asm-shape.d/c326-sret-struct-args.cases.

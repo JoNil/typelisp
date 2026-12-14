@@ -1138,8 +1138,8 @@ f2:
     [leaf (Node 7 (unsafe (int->ptr (cast 0 : u64) : (Ptr Node))))]
     (sum-pair (Pair 10 25) (& leaf))))
 "]
-    ;; The seventh argument forces outgoing stack space. At -O2 only the cold
-    ;; straight-line caller uses MIR; nothing but the unwinder reads its %rbp.
+    ;; The seventh argument forces outgoing stack space. At -O2 both cold
+    ;; functions use MIR, not main; nothing but the unwinder reads their %rbp.
     [stack-src
       "(define (pick [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
   (if (= n 0) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
@@ -1225,12 +1225,12 @@ f2:
       (& stack-src)
       (be_state.CompilerBackendTarget.Linux)
       2
-      1)
+      2)
     (emit-debug-source-parity!
       (& stack-src)
       (be_state.CompilerBackendTarget.Windows)
       2
-      1)))
+      2)))
 
 ;; --- Per-MIR-function line rows, call frame and backtrace-map row ---------
 (define (packed-loc [file : i64] [line : i64] [col : i64]) : i64

@@ -2997,7 +2997,8 @@
             (compiler-comptime-host-push!
               (Pattern
                 (ast.ast-pat-variant-id
-                  (ci.intern-source-slice name 0 (string.string-length name))
+                  (compiler-comptime-host-template-source-id
+                    (ci.intern-source-slice name 0 (string.string-length name)))
                   items)))])))))
 
 (define-host-callback
