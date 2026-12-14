@@ -113840,7 +113840,7 @@
     (tc-macro-walk-field state macro-live-registries-ready)
     (not (tc-macro-walk-field state macro-live-registries-fallback)))
     (match (csym.compiler-registries-append-decls
-      (& (macro-live-registries-shared-view state))
+      (macro-live-registries-shared-view state)
       decls
       paths
       (tc-macro-walk-field state macro-live-symbols-last-insert-index)
@@ -126854,7 +126854,7 @@
           state
           macro-live-symbols-value
           (csym.compiler-symbols-add-selected-item-alias
-            (& (tc-macro-walk-field state macro-live-symbols-value))
+            (tc-macro-walk-field state macro-live-symbols-value)
             target
             item
             cur-module-id
@@ -144171,7 +144171,7 @@
                     pools)]
                 [else
                   (cload.compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
-                    (owned_view.compiler-owned-reference-shared-view load-state)
+                    load-state
                     (& resolved)
                     resolved-path-id
                     seen
@@ -144524,8 +144524,7 @@
         (tc-macro-walk-set!
           (tc-job-state-macro-state job-state)
           macro-expand-stdlib-tlci-module-ids
-          (cload.compiler-load-session-state-embedded-module-ids-shared-view
-            load-state))
+          (array-ref load-state.embedded-stdlib-provenance.module-ids 0))
         (tc-dependency-tlci-route-counters-reset!
           (tc-job-state-macro-state job-state))
         ;; Legacy macro expansion still reads compatibility globals; bridge the

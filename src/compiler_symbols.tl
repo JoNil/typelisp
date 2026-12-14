@@ -922,9 +922,9 @@
               decl-count))))]))
 
 (define (compiler-symbols-with-decl-count
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [decl-count : i64]) : CompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-module-ids _)
       (compiler-symbol-map-mutated! (&mut types))
       (CompilerSymbols values types macros decls owner-module-ids decl-count)]))
@@ -1142,16 +1142,17 @@
 ;; declaration's tentative bare alias. The entry module's keys are bare, so its
 ;; import replaces another module's tentative alias there.
 (define (compiler-symbols-add-value-alias-key-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [module-id : i64]
   [key-id : i64]
   [handle : i64]) : CompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (let
         [_ : bool
           (compiler-symbols-bind-declaration!
-            symbols
+            (& owner-names)
+            decl-count
             (&mut values)
             module-id
             key-id
@@ -1159,10 +1160,10 @@
         (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-add-type-alias-key-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [key-id : i64]
   [handle : i64]) : CompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (let
         [_ : bool
@@ -1170,10 +1171,10 @@
         (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-add-macro-alias-key-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [key-id : i64]
   [handle : i64]) : CompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (let
         [_ : bool
@@ -1181,10 +1182,10 @@
         (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-remove-macro-alias-if-handle
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [name-id : i64]
   [handle : i64]) : CompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (match (compiler-symbol-map-lookup-id
         (& macros)
@@ -1201,10 +1202,10 @@
           (CompilerSymbols values types macros decls owner-names decl-count)])]))
 
 (define (compiler-registries-add-variant-alias-key-id
-  [registries : (& CompilerRegistries)]
+  [registries : CompilerRegistries]
   [key-id : i64]
   [handle : i64]) : CompilerRegistries
-  (match (compiler-registries-shared-view registries)
+  (match registries
     [(CompilerRegistries variants fields identity)
       (let
         [_ : bool
@@ -1216,8 +1217,21 @@
 ;; held by another module's declaration (an imported bare alias): unqualified
 ;; lookup in the entry module never searches imports (SPEC 4.4.3), so the two
 ;; cannot meet. Any other existing binding is a duplicate.
+(define (compiler-symbols-handle-from-nonroot-owner-at?
+  [owner-module-ids : (& owner-module-ids (__tl_dyn-array i64))]
+  [decl-count : i64]
+  [handle : i64]) : bool
+  (let
+    [decl-index : i64 (compiler-symbols-handle-decl-index handle)]
+    (not
+      (compiler-symbol-root-module-id?
+        (if (or (< decl-index 0) (>= decl-index decl-count))
+          (compiler-symbol-root-module-id)
+          (array-ref owner-module-ids decl-index))))))
+
 (define (compiler-symbols-bind-declaration!
-  [symbols : (& symbols CompilerSymbols)]
+  [owner-module-ids : (& owner-module-ids (__tl_dyn-array i64))]
+  [decl-count : i64]
   [map : (&mut map CompilerSymbolMap)]
   [module-id : i64]
   [key-id : i64]
@@ -1228,7 +1242,10 @@
       (compiler-symbol-root-module-id? module-id)
       (match (compiler-symbol-map-lookup-id map key-id)
         [(Some existing)
-          (compiler-symbols-handle-from-nonroot-owner? symbols existing)]
+          (compiler-symbols-handle-from-nonroot-owner-at?
+            owner-module-ids
+            decl-count
+            existing)]
         [(None) false])
       (begin
         (compiler-symbol-map-bind-id! map key-id handle)
@@ -1238,15 +1255,16 @@
 ;; when their spelling is identical. Duplicate checks therefore consult only
 ;; the map for the namespace being populated.
 (define (compiler-symbols-add-value-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [name-id : i64]
   [module-id : i64]
   [decl-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (if (compiler-symbols-bind-declaration!
-        symbols
+        (& owner-names)
+        decl-count
         (&mut values)
         module-id
         name-id
@@ -1257,15 +1275,16 @@
             (compiler-symbol-module-key-by-id module-id decl-name-id))))]))
 
 (define (compiler-symbols-add-type-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [name-id : i64]
   [module-id : i64]
   [decl-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (if (compiler-symbols-bind-declaration!
-        symbols
+        (& owner-names)
+        decl-count
         (&mut types)
         module-id
         name-id
@@ -1276,15 +1295,16 @@
             (compiler-symbol-module-key-by-id module-id decl-name-id))))]))
 
 (define (compiler-symbols-add-macro-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [name-id : i64]
   [module-id : i64]
   [decl-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (if (compiler-symbols-bind-declaration!
-        symbols
+        (& owner-names)
+        decl-count
         (&mut macros)
         module-id
         name-id
@@ -1348,7 +1368,7 @@
           -1)))))
 
 (define (compiler-symbols-add-value-in-module-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [module-id : i64]
   [name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
@@ -1361,7 +1381,7 @@
       (Ok next)
       (Ok
         (compiler-symbols-add-value-alias-key-id
-          (& next)
+          next
           module-id
           (compiler-symbol-name-id-key name-id)
           handle)))))
@@ -1372,7 +1392,7 @@
     (= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)))
 
 (define (compiler-symbols-add-type-in-module-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [module-id : i64]
   [name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
@@ -1387,12 +1407,12 @@
     handle))
 
 (define (compiler-symbols-add-variant-value-key-in-module-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [key-id : i64]
   [module-id : i64]
   [display-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (match (compiler-symbol-map-lookup-id (& values) key-id)
         [(Some existing)
@@ -1411,16 +1431,17 @@
             (CompilerSymbols values types macros decls owner-names decl-count))])]))
 
 (define (compiler-symbols-add-variant-flat-value-alias-key-in-module-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [key-id : i64]
   [module-id : i64]
   [display-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values types macros decls owner-names decl-count)
       (if (or
         (compiler-symbols-bind-declaration!
-          symbols
+          (& owner-names)
+          decl-count
           (&mut values)
           module-id
           key-id
@@ -1438,7 +1459,7 @@
             (compiler-symbol-module-key-by-id module-id display-name-id))))]))
 
 (define (compiler-symbols-add-variant-value-in-module-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [module-id : i64]
   [enum-name-id : i64]
   [name-id : i64]
@@ -1474,7 +1495,7 @@
       [with-flat
         (try
           (compiler-symbols-add-variant-flat-value-alias-key-in-module-id
-            (& next)
+            next
             flat-key-id
             module-id
             name-id
@@ -1483,7 +1504,7 @@
         (Ok with-flat)
         (Ok
           (compiler-symbols-add-value-alias-key-id
-            (& with-flat)
+            with-flat
             module-id
             (compiler-symbol-name-id-key name-id)
             handle))))))
@@ -1503,7 +1524,7 @@
       (ast.ast-variant-def-fallback))
       [(Def name _ _)
         (match (compiler-symbols-add-variant-value-in-module-id
-          (& symbols)
+          symbols
           module-id
           enum-name-id
           name
@@ -1526,7 +1547,7 @@
             (Err message)])])))
 
 (define (compiler-symbols-add-macro-in-module-id
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [module-id : i64]
   [name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
@@ -1537,7 +1558,7 @@
         (compiler-symbols-add-macro-id symbols key-id module-id name-id handle))]
     (Ok
       (compiler-symbols-add-macro-alias-key-id
-        (& next)
+        next
         (compiler-symbol-name-id-key name-id)
         handle))))
 
@@ -1647,7 +1668,7 @@
     [(No) (Ok symbols)]
     [(Fn cleanup-name)
       (compiler-symbols-add-value-in-module-id
-        (& symbols)
+        symbols
         module-id
         (ci.intern-syntax-id-value cleanup-name)
         (compiler-symbol-make-handle
@@ -1663,7 +1684,7 @@
     [(No) (Ok symbols)]
     [(Fn cleanup-name)
       (compiler-symbols-add-value-in-module-id
-        (& symbols)
+        symbols
         module-id
         (ci.intern-syntax-id-value cleanup-name)
         (compiler-symbol-make-handle (compiler-symbol-kind-enum-cleanup) index))]))
@@ -1676,13 +1697,13 @@
   (match decl
     [(Def decl-meta name _ _)
       (compiler-symbols-add-value-in-module-id
-        (& symbols)
+        symbols
         module-id
         name
         (compiler-symbol-make-handle (compiler-symbol-kind-value-define) index))]
     [(DefFn decl-meta name _ _ _ _)
       (compiler-symbols-add-value-in-module-id
-        (& symbols)
+        symbols
         module-id
         name
         (compiler-symbol-make-handle
@@ -1690,19 +1711,19 @@
           index))]
     [(DefMacro decl-meta name _ _ _)
       (compiler-symbols-add-macro-in-module-id
-        (& symbols)
+        symbols
         module-id
         name
         (compiler-symbol-make-handle (compiler-symbol-kind-defmacro) index))]
     [(Extern decl-meta name _ _ _)
       (compiler-symbols-add-value-in-module-id
-        (& symbols)
+        symbols
         module-id
         name
         (compiler-symbol-make-handle (compiler-symbol-kind-extern) index))]
     [(DefDispatch decl-meta name _)
       (compiler-symbols-add-value-in-module-id
-        (& symbols)
+        symbols
         module-id
         name
         (compiler-symbol-make-handle (compiler-symbol-kind-defdispatch) index))]
@@ -1712,7 +1733,7 @@
         [next
           (try
             (compiler-symbols-add-type-in-module-id
-              (& symbols)
+              symbols
               module-id
               name
               (compiler-symbol-make-handle (compiler-symbol-kind-defenum) index)))]
@@ -1736,7 +1757,7 @@
         [next
           (try
             (compiler-symbols-add-type-in-module-id
-              (& symbols)
+              symbols
               module-id
               name
               (compiler-symbol-make-handle
@@ -1745,7 +1766,7 @@
         [with-constructor
           (try
             (compiler-symbols-add-value-in-module-id
-              (& next)
+              next
               module-id
               name
               (compiler-symbol-make-handle
@@ -1812,12 +1833,11 @@
               variant-index)]
           (compiler-symbols-add-variant-value-aliases
             (compiler-symbols-add-value-alias-key-id
-              (&
-                (compiler-symbols-add-value-alias-key-id
-                  (& symbols)
-                  alias-id
-                  (compiler-symbol-module-key-id-by-id alias-id name)
-                  handle))
+              (compiler-symbols-add-value-alias-key-id
+                symbols
+                alias-id
+                (compiler-symbol-module-key-id-by-id alias-id name)
+                handle)
               alias-id
               (compiler-symbol-module-key-id-by-id alias-id qualified-name-id)
               handle)
@@ -1836,7 +1856,7 @@
     [(No) symbols]
     [(Fn cleanup-name)
       (compiler-symbols-add-value-alias-key-id
-        (& symbols)
+        symbols
         alias-id
         (compiler-symbol-module-key-id-by-id
           alias-id
@@ -1854,7 +1874,7 @@
     [(No) symbols]
     [(Fn cleanup-name)
       (compiler-symbols-add-value-alias-key-id
-        (& symbols)
+        symbols
         alias-id
         (compiler-symbol-module-key-id-by-id
           alias-id
@@ -1869,13 +1889,13 @@
   (match decl
     [(Def decl-meta name _ _)
       (compiler-symbols-add-value-alias-key-id
-        (& symbols)
+        symbols
         alias-id
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle (compiler-symbol-kind-value-define) index))]
     [(DefFn decl-meta name _ _ _ _)
       (compiler-symbols-add-value-alias-key-id
-        (& symbols)
+        symbols
         alias-id
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle
@@ -1883,18 +1903,18 @@
           index))]
     [(DefMacro decl-meta name _ _ _)
       (compiler-symbols-add-macro-alias-key-id
-        (& symbols)
+        symbols
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle (compiler-symbol-kind-defmacro) index))]
     [(Extern decl-meta name _ _ _)
       (compiler-symbols-add-value-alias-key-id
-        (& symbols)
+        symbols
         alias-id
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle (compiler-symbol-kind-extern) index))]
     [(DefDispatch decl-meta name _)
       (compiler-symbols-add-value-alias-key-id
-        (& symbols)
+        symbols
         alias-id
         (compiler-symbol-module-key-id-by-id alias-id name)
         (compiler-symbol-make-handle (compiler-symbol-kind-defdispatch) index))]
@@ -1903,7 +1923,7 @@
       (compiler-symbols-add-enum-cleanup-alias
         (compiler-symbols-add-variant-value-aliases
           (compiler-symbols-add-type-alias-key-id
-            (& symbols)
+            symbols
             (compiler-symbol-module-key-id-by-id alias-id name)
             (compiler-symbol-make-handle (compiler-symbol-kind-defenum) index))
           alias-id
@@ -1918,13 +1938,10 @@
          (DefStructLifetimes _ name _ _ cleanup _))
       (compiler-symbols-add-struct-cleanup-alias
         (compiler-symbols-add-value-alias-key-id
-          (&
-            (compiler-symbols-add-type-alias-key-id
-              (& symbols)
-              (compiler-symbol-module-key-id-by-id alias-id name)
-              (compiler-symbol-make-handle
-                (compiler-symbol-kind-defstruct)
-                index)))
+          (compiler-symbols-add-type-alias-key-id
+            symbols
+            (compiler-symbol-module-key-id-by-id alias-id name)
+            (compiler-symbol-make-handle (compiler-symbol-kind-defstruct) index))
           alias-id
           (compiler-symbol-module-key-id-by-id alias-id name)
           (compiler-symbol-make-handle (compiler-symbol-kind-defstruct) index))
@@ -1943,7 +1960,7 @@
   (match (ast.ast-decl-unwrapped-ref decl)
     [(DefMacro _ name _ _ _)
       (compiler-symbols-remove-macro-alias-if-handle
-        (& symbols)
+        symbols
         name
         (compiler-symbol-make-handle (compiler-symbol-kind-defmacro) index))]
     [_ symbols]))
@@ -2404,11 +2421,11 @@
                 cur-symbols
                 (if remove-bare?
                   (compiler-symbols-remove-macro-alias-if-handle
-                    (& cur-symbols)
+                    cur-symbols
                     name
                     handle)
                   (compiler-symbols-add-macro-alias-key-id
-                    (& cur-symbols)
+                    cur-symbols
                     (compiler-symbol-module-key-id-by-id
                       importer-module-id
                       name)
@@ -2417,7 +2434,7 @@
     cur-symbols))
 
 (define (compiler-symbols-add-selected-item-alias
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [target-module-id : i64]
   [item-id : i64]
   [importer-module-id : i64]
@@ -2443,7 +2460,7 @@
     ;; A selected binding takes precedence over tentative bare aliases from
     ;; other modules, including the target module's own name for the alias.
     ;; The loader diagnoses actual name collisions.
-    (match (compiler-symbols-shared-view symbols)
+    (match symbols
       [(CompilerSymbols values types macros decls owner-names decl-count)
         (match value-handle
           [(Some handle)
@@ -2527,7 +2544,7 @@
             (set!
               cur-symbols
               (compiler-symbols-add-selected-item-alias
-                (& cur-symbols)
+                cur-symbols
                 target-module
                 item
                 cur-module-id
@@ -2539,13 +2556,13 @@
 (define (build-compiler-symbol-aliases-list
   [all-decls : (& ast.AstDeclList)]
   [decls : (& ast.AstDeclList)]
-  [symbols : (& CompilerSymbols)]
+  [symbols : CompilerSymbols]
   [module-id : i64]
   [macro-modules : sym_i64_env.SymI64Env]) : CompilerSymbols
   (build-compiler-symbol-aliases-list-with-index-offset
     all-decls
     decls
-    (owned_view.compiler-owned-reference-shared-view symbols)
+    symbols
     module-id
     macro-modules
     0))
@@ -3075,7 +3092,7 @@
           (build-compiler-symbol-aliases-list
             decls
             decls
-            (& symbols)
+            symbols
             (compiler-symbol-root-module-id)
             macro-modules)]
         (Ok aliased))]))
@@ -3109,7 +3126,7 @@
           (build-compiler-symbol-aliases-list
             decls
             decls
-            (& symbols)
+            symbols
             (compiler-symbol-root-module-id)
             module-sets.macro-modules)]
         (Ok aliased))]))
@@ -3236,8 +3253,7 @@
         module-id
         macro-modules
         old-count)]
-    (Ok
-      (compiler-symbols-with-decl-count (& aliased) (+ old-count added-count)))))
+    (Ok (compiler-symbols-with-decl-count aliased (+ old-count added-count)))))
 
 (define (compiler-registries-lookup-variant-id
   [registries : (& registries CompilerRegistries)]
@@ -3323,7 +3339,7 @@
           fallback))]))
 
 (define (compiler-registries-add-variant-in-module-id
-  [registries : (& CompilerRegistries)]
+  [registries : CompilerRegistries]
   [module-id : i64]
   [enum-name-id : i64]
   [name-id : i64]
@@ -3349,7 +3365,7 @@
           (compiler-symbol-kind-enum-variant)
           enum-index
           variant-index)]
-      (match (compiler-registries-shared-view registries)
+      (match registries
         [(CompilerRegistries variants fields identity)
           (if (compiler-symbol-map-contains-id? (& variants) qualified-key-id)
             (Err
@@ -3365,7 +3381,7 @@
                   (if (= module-name-key-id qualified-key-id)
                     (CompilerRegistries variants fields identity)
                     (compiler-registries-add-variant-alias-key-id
-                      (& (CompilerRegistries variants fields identity))
+                      (CompilerRegistries variants fields identity)
                       module-name-key-id
                       handle))]
                 [aliases2 : CompilerRegistries
@@ -3374,13 +3390,13 @@
                     (= name-key-id module-name-key-id))
                     aliases1
                     (compiler-registries-add-variant-alias-key-id
-                      (& aliases1)
+                      aliases1
                       name-key-id
                       handle))]
                 (Ok aliases2))))]))))
 
 (define (compiler-registries-add-field-in-module-id
-  [registries : (& CompilerRegistries)]
+  [registries : CompilerRegistries]
   [module-id : i64]
   [struct-name-id : i64]
   [field-name-id : i64]
@@ -3393,7 +3409,7 @@
         (compiler-symbol-module-key-by-id module-id struct-name-id)
         "fields"
         struct-index))
-    (match (compiler-registries-shared-view registries)
+    (match registries
       [(CompilerRegistries variants fields identity)
         (let
           [key-id : i64
@@ -3460,11 +3476,10 @@
               variant-index)]
           (compiler-registries-add-variant-aliases-list
             (compiler-registries-add-variant-alias-key-id
-              (&
-                (compiler-registries-add-variant-alias-key-id
-                  (& registries)
-                  (compiler-symbol-module-key-id-by-id alias-id name)
-                  handle))
+              (compiler-registries-add-variant-alias-key-id
+                registries
+                (compiler-symbol-module-key-id-by-id alias-id name)
+                handle)
               (compiler-symbol-module-key-id-by-id alias-id qualified-name-id)
               handle)
             alias-id
@@ -3602,12 +3617,12 @@
 (define (build-compiler-registry-aliases-list
   [all-decls : (& ast.AstDeclList)]
   [decls : (& ast.AstDeclList)]
-  [registries : (& CompilerRegistries)]
+  [registries : CompilerRegistries]
   [module-id : i64]) : CompilerRegistries
   (build-compiler-registry-aliases-list-with-index-offset
     all-decls
     decls
-    (owned_view.compiler-owned-reference-shared-view registries)
+    registries
     module-id
     0))
 
@@ -3627,7 +3642,7 @@
       (ast.ast-variant-def-fallback))
       [(Def name _ _)
         (match (compiler-registries-add-variant-in-module-id
-          (& registries)
+          registries
           module-id
           enum-name-id
           name
@@ -3683,7 +3698,7 @@
                   (compiler-symbol-module-key-by-id module-id struct-name-id)
                   (ci.intern-str name-id))))
             (match (compiler-registries-add-field-in-module-id
-              (& registries)
+              registries
               module-id
               struct-name-id
               name-id
@@ -3721,86 +3736,76 @@
     [position : i64 0]
     [decl-count : i64 (ast.ast-decl-list-len decls)]
     [decl-offset : i64 decls.offset]
-    [result : ResultCompilerRegistries (Err "symbols: internal registry walk")]
-    [done : bool false]
-    (while (not done)
-      (if (>= position decl-count)
-        (return (Ok cur-registries))
-        (let
-          [decl (& (array-ref decls.slots (+ decl-offset position)))]
-          [decl-path : String (ast.ast-decl-path-list-get paths position "")]
-          (match decl
-            [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
-                 (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
-              (+= position 1)]
-            [(Module next-module)
-              (+= position 1)
-              (set! cur-module-id next-module)]
-            [(ModuleBody name body)
-              (let
-                [body-count : i64 (compiler-decl-list-index-count body)]
-                [body-paths : ast.AstDeclPathList
-                  (compiler-symbol-path-list-repeat
-                    body
-                    (& decl-path)
-                    (ast.ast-decl-path-list-owner-id
-                      paths
-                      position
-                      cbi.compiler-builtin-id-fix-empty))]
-                (match (build-compiler-registry-list-in-module
+    (while (< position decl-count)
+      (let
+        [decl (& (array-ref decls.slots (+ decl-offset position)))]
+        [decl-path : String (ast.ast-decl-path-list-get paths position "")]
+        (match decl
+          [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
+               (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
+            (+= position 1)]
+          [(Module next-module)
+            (+= position 1)
+            (set! cur-module-id next-module)]
+          [(ModuleBody name body)
+            (let
+              [body-count : i64 (compiler-decl-list-index-count body)]
+              [body-paths : ast.AstDeclPathList
+                (compiler-symbol-path-list-repeat
                   body
-                  (& body-paths)
-                  (compiler-registries-shared-view cur-registries)
-                  cur-index
-                  name)
-                  [(Ok next-registries)
-                    (+= position 1)
-                    (set! cur-registries next-registries)
-                    (+= cur-index body-count)]
-                  [(Err message)
-                    (set! result (Err message))
-                    (set! done true)]))]
-            [(or (DefEnum _ name _ variants)
-                 (DefEnumLifetimes _ name _ _ variants))
-              (match (build-compiler-variant-registry-list-in-module
-                variants
-                (compiler-registries-shared-view cur-registries)
-                cur-module-id
-                decl-path
-                name
+                  (& decl-path)
+                  (ast.ast-decl-path-list-owner-id
+                    paths
+                    position
+                    cbi.compiler-builtin-id-fix-empty))]
+              (match (build-compiler-registry-list-in-module
+                body
+                (& body-paths)
+                cur-registries
                 cur-index
-                0)
+                name)
                 [(Ok next-registries)
                   (+= position 1)
                   (set! cur-registries next-registries)
-                  (+= cur-index 1)]
-                [(Err message)
-                  (set! result (Err message))
-                  (set! done true)])]
-            [(or (DefStruct _ name _ _ fields)
-                 (DefStructLifetimes _ name _ _ _ fields))
-              (match (build-compiler-field-registry-list
-                fields
-                (compiler-registries-shared-view cur-registries)
-                (&mut
-                  (compiler-symbol-map-with-capacity
-                    (* 2 (ast.ast-field-def-list-len fields))))
-                cur-module-id
-                decl-path
-                name
-                cur-index
-                0)
-                [(Ok next-registries)
-                  (+= position 1)
-                  (set! cur-registries next-registries)
-                  (+= cur-index 1)]
-                [(Err message)
-                  (set! result (Err message))
-                  (set! done true)])]
-            [_
-              (+= position 1)
-              (+= cur-index 1)]))))
-    result))
+                  (+= cur-index body-count)]
+                [(Err message) (return (Err message))]))]
+          [(or (DefEnum _ name _ variants)
+               (DefEnumLifetimes _ name _ _ variants))
+            (match (build-compiler-variant-registry-list-in-module
+              variants
+              cur-registries
+              cur-module-id
+              decl-path
+              name
+              cur-index
+              0)
+              [(Ok next-registries)
+                (+= position 1)
+                (set! cur-registries next-registries)
+                (+= cur-index 1)]
+              [(Err message) (return (Err message))])]
+          [(or (DefStruct _ name _ _ fields)
+               (DefStructLifetimes _ name _ _ _ fields))
+            (match (build-compiler-field-registry-list
+              fields
+              cur-registries
+              (&mut
+                (compiler-symbol-map-with-capacity
+                  (* 2 (ast.ast-field-def-list-len fields))))
+              cur-module-id
+              decl-path
+              name
+              cur-index
+              0)
+              [(Ok next-registries)
+                (+= position 1)
+                (set! cur-registries next-registries)
+                (+= cur-index 1)]
+              [(Err message) (return (Err message))])]
+          [_
+            (+= position 1)
+            (+= cur-index 1)])))
+    (Ok cur-registries)))
 
 (define (build-compiler-registries-for-decls-with-paths
   [decls : (& ast.AstDeclList)]
@@ -3818,29 +3823,27 @@
       (build-compiler-registry-aliases-list
         decls
         decls
-        (& registries)
+        registries
         (compiler-symbol-root-module-id))]
     (Ok aliased)))
 
 (define (build-compiler-registries-with-symbols
   [program : (& ast.AstProgram)]
   [_symbols : (& CompilerSymbols)]) : ResultCompilerRegistries
-  (match (owned_view.compiler-owned-reference-shared-view program)
-    [(Program decls-box)
-      (let
-        [decls : ast.AstDeclList (deref decls-box)]
-        (build-compiler-registries-for-decls-with-paths
-          (& decls)
-          (&
-            (compiler-symbol-path-list-repeat
-              decls
-              ""
-              cbi.compiler-builtin-id-fix-empty))))]))
+  (match program
+    [(Program decls)
+      (build-compiler-registries-for-decls-with-paths
+        decls
+        (&
+          (compiler-symbol-path-list-repeat
+            decls
+            ""
+            cbi.compiler-builtin-id-fix-empty)))]))
 
 ;; Companion to compiler-symbols-insert-decls: when symbol handles append, new
 ;; registry owners use the same append index and no existing owner shifts.
 (define (compiler-registries-append-decls
-  [registries : (& CompilerRegistries)]
+  [registries : CompilerRegistries]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [append-index : i64]
@@ -3851,7 +3854,7 @@
         (build-compiler-registry-list-in-module
           decls
           paths
-          (owned_view.compiler-owned-reference-shared-view registries)
+          registries
           append-index
           module-id))]
     (Ok
@@ -3867,14 +3870,12 @@
   [_symbols : (& CompilerSymbols)]
   [paths : (& ast.AstDeclPathList)]) : ResultCompilerRegistriesDiagnostic
   (compiler-symbols-clear-last-error!)
-  (match (owned_view.compiler-owned-reference-shared-view program)
-    [(Program decls-box)
-      (let
-        [decls : ast.AstDeclList (deref decls-box)]
-        (match (build-compiler-registries-for-decls-with-paths (& decls) paths)
-          [(Ok registries) (Ok registries)]
-          [(Err message)
-            (Err (box (compiler-symbols-last-error-diagnostic message)))]))]))
+  (match program
+    [(Program decls)
+      (match (build-compiler-registries-for-decls-with-paths decls paths)
+        [(Ok registries) (Ok registries)]
+        [(Err message)
+          (Err (box (compiler-symbols-last-error-diagnostic message)))])]))
 
 (define (build-compiler-registries [program : (& program ast.AstProgram)]) : ResultCompilerRegistries
   (let
@@ -3905,7 +3906,7 @@
     [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls symbols)]
     (if (or (< target 0) (>= target (compiler-symbols-decl-count symbols)))
       (Err "symbols: declaration index not found")
-      (Ok (ast.ast-array-shared-view decls target)))))
+      (Ok (owned_view.compiler-owned-element-view decls target)))))
 
 (define (compiler-variant-types-at-index
   [variants : (& ast.AstVariantDefList)]

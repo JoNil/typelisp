@@ -322,8 +322,7 @@
     [state : load.CompilerLoadSessionState
       (load.compiler-load-active-session-state-shared-view)]
     [owner : i64
-      (load.compiler-load-dependency-catalog-owner-arena-ensure!
-        (owned_view.compiler-owned-shared-view state))]
+      (load.compiler-load-dependency-catalog-owner-arena-ensure! (& state))]
     (unless
       (discovery-test-admit-native!
         (owned_view.compiler-owned-shared-view state)
