@@ -48929,12 +48929,13 @@
                     kept-rhs
                     kept-lhs
                     ty)
-                  (BinOp
-                    dst
-                    (ir.clone-compiler-ir-bin-op op)
-                    (opt-global-copy-keep-wide-left lhs kept-lhs (& kept-rhs))
-                    kept-rhs
-                    ty)))])))]
+                  (opt-normalize-narrow-instr-literal
+                    (BinOp
+                      dst
+                      (ir.clone-compiler-ir-bin-op op)
+                      (opt-global-copy-keep-wide-left lhs kept-lhs (& kept-rhs))
+                      kept-rhs
+                      ty))))])))]
     [(Branch cond true-label false-label)
       (let
         [rewritten-cond : ir.CompilerIrValue (opt-sccp-rewrite-value env cond)]
