@@ -114161,11 +114161,9 @@
         (macro-program-has-summary-macro-import? decls)))
     (when
       delta-has-defmacro
-      ;; A generated macro gets the same temporary bare alias as a direct
-      ;; declaration. Replay retained imports before exposing the new symbols
-      ;; to the next expansion, then publish the explicit wildcard and item
-      ;; bindings. Both passes visit only module/import events.
-      (macro-alias-cache-build-segmented! job-state RemoveBareMacroAliases)
+      ;; Replay retained wildcard and item imports over the new symbols before
+      ;; exposing them to the next expansion. The pass visits only
+      ;; module/import events.
       (macro-alias-cache-build-segmented! job-state BindImportedMacros)
       (tc-macro-walk-set!
         state
@@ -121134,58 +121132,6 @@
       (& names)
       (csym.compiler-symbol-module-key-id-by-id module-id name-id))))
 
-(define (macro-surface-decl-macro-in-module?
-  [decl : (& decl cload.CompilerLoadSurfaceDecl)]
-  [target-module-id : i64]
-  [base-id : i64]) : bool
-  (and
-    (= decl.module target-module-id)
-    (= decl.name base-id)
-    (match decl.kind
-      [(CompilerLoadSurfaceMacro) true]
-      [_ false])))
-
-(define (macro-surface-decls-macro-in-module?
-  [decls : cload.CompilerLoadSurfaceDeclList]
-  [target-module-id : i64]
-  [base-id : i64]) : bool
-  (for [index
-    (iterator.range 0 (cload.compiler-load-surface-decl-list-count decls))]
-    (when
-      (macro-surface-decl-macro-in-module?
-        (cload.compiler-load-surface-decl-list-borrow-at (& decls) index)
-        target-module-id
-        base-id)
-      (return true)))
-  false)
-
-(define (macro-surface-summaries-macro-in-module?
-  [summaries : cload.CompilerLoadSurfaceSummaryList]
-  [target-module-id : i64]
-  [base-id : i64]) : bool
-  (for [index
-    (iterator.range
-      0
-      (cload.compiler-load-surface-summary-list-count summaries))]
-    (let
-      [summary : cload.CompilerLoadSurfaceSummary
-        (cload.compiler-load-surface-summary-list-at summaries index)]
-      (when
-        (macro-surface-decls-macro-in-module?
-          summary.decls
-          target-module-id
-          base-id)
-        (return true))))
-  false)
-
-(define (macro-surface-macro-in-module?
-  [target-module-id : i64]
-  [base-id : i64]) : bool
-  (macro-surface-summaries-macro-in-module?
-    (cload.compiler-load-surface-summaries)
-    target-module-id
-    base-id))
-
 (define (macro-surface-decls-module-has-macro?
   [decls : cload.CompilerLoadSurfaceDeclList]
   [target-module-id : i64]) : bool
@@ -121778,13 +121724,13 @@
 ;; keeps handing it out. Nothing on the current workload reads a stale entry
 ;; late enough to fault, so this is a latent defect rather than an observed one.
 ;;
-;; Same owner and same argument as R3-P1's `macro-flat-import-targets` fix: the
-;; macro-expansion scratch arena, whose lifetime is exactly this cache's --
-;; `macro-expand-scratch-clear-owned-caches!` runs the reset immediately before
-;; that arena is destroyed. The payloads the entry points at (`params`, `ret`,
-;; `body`, the name strings) are owned by the load surface summaries and are
-;; untouched; only the enum cell moves. Redirected only while a generation is
-;; live, so every non-generational caller keeps its existing owner.
+;; Its owner is the macro-expansion scratch arena, whose lifetime is exactly
+;; this cache's -- `macro-expand-scratch-clear-owned-caches!` runs the reset
+;; immediately before that arena is destroyed. The payloads the entry points at
+;; (`params`, `ret`, `body`, the name strings) are owned by the load surface
+;; summaries and are untouched; only the enum cell moves. Redirected only while
+;; a generation is live, so every non-generational caller keeps its existing
+;; owner.
 (define (macro-surface-call-decl-in-module
   [expr-bases : i64]
   [state : TcMacroState]
@@ -126038,18 +125984,6 @@
 
 ;; --- import-aware macro resolution caches -------------------------------------
 ;;
-;; Qualified-alias lookup and unqualified flat-import lookup both derive from the
-;; program's AstDecl.Module/AstDecl.Import declarations. Cache them at the same
-;; per-program boundary so generated macro bodies do not repeatedly rescan the
-;; whole declaration list.
-(defstruct MacroFlatImportTargetList
-  (slots (__tl_dyn-array i64))
-  (len i64))
-
-(defenum MacroFlatImportTargetCacheLookup
-  (Missing)
-  (Hit MacroFlatImportTargetList))
-
 ;; Even with id compares, each resolution walks the ENTIRE declaration list
 ;; (most declarations are neither modules nor imports), and the same
 ;; (current-module, qualifier) pair resolves identically for the whole
@@ -126068,20 +126002,15 @@
   (alias-module-keys (__tl_dyn-array i64))
   (alias-qualifier-keys (__tl_dyn-array i64))
   (alias-values (__tl_dyn-array i64))
-  (unqualified-module-keys (__tl_dyn-array i64))
-  (unqualified-name-keys (__tl_dyn-array i64))
-  (unqualified-values (__tl_dyn-array i64))
-  (flat-module-keys (__tl_dyn-array i64))
-  (flat-values (__tl_dyn-array MacroFlatImportTargetList))
   ;; The alias table's occupied slots right after a segmented build indexed the
-  ;; first control-27 prefix events, four words each: slot, module key,
+  ;; first control-15 prefix events, four words each: slot, module key,
   ;; qualifier key, value.
   (alias-prefix-snapshot (__tl_dyn-array i64))
   ;; Scalar slots, kept in shared storage so nested index builders can update
   ;; them without a process-global selector or copying the state carrier.
-  ;; 0..10 alias, 11..14 unqualified, 15..22 flat-import targets;
-  ;; 23..26 alias segmented view, splice generation, resolution and stub count;
-  ;; 27..32 alias prefix snapshot: prefix events (-1 none), slot count, the
+  ;; 0..10 alias;
+  ;; 11..14 alias segmented view, splice generation, resolution and stub count;
+  ;; 15..20 alias prefix snapshot: prefix events (-1 none), slot count, the
   ;; table's slots 0 and 6, the module after the prefix, and the view.
   (control (__tl_dyn-array i64)))
 
@@ -126091,29 +126020,18 @@
     TcMacroImportIndexStateData
     tc-macro-state-slot-import-index
     (let
-      [control : (__tl_dyn-array i64) (__tl_make-array i64 33)]
+      [control : (__tl_dyn-array i64) (__tl_make-array i64 21)]
       (set! (array-ref control 1) -1)
       (set! (array-ref control 2) -1)
       (set! (array-ref control 7) -1)
       (set! (array-ref control 8) -1)
       (set! (array-ref control 9) -1)
       (set! (array-ref control 10) -1)
-      (set! (array-ref control 12) -1)
-      (set! (array-ref control 13) -1)
-      (set! (array-ref control 16) -1)
-      (set! (array-ref control 17) -1)
-      (set! (array-ref control 21) -1)
-      (set! (array-ref control 22) -1)
-      (set! (array-ref control 27) -1)
+      (set! (array-ref control 15) -1)
       (TcMacroImportIndexStateData
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array MacroFlatImportTargetList 0)
         (__tl_make-array i64 0)
         control))))
 
@@ -126158,20 +126076,8 @@
               (int->ptr
                 (cast (tc-macro-import-index-state-address ,state) : u64)
                 : (Ptr (__tl_dyn-array i64)))))]
-        ["flat-values"
-          `(unsafe
-            (ptr-read
-              (ptr-cast
-                (ptr-offset
-                  (int->ptr
-                    (cast (tc-macro-import-index-state-address ,state) : u64)
-                    : (Ptr u8))
-                  (comptime
-                    (offset-of (type TcMacroImportIndexStateData) flat-values)))
-                : (Ptr (__tl_dyn-array MacroFlatImportTargetList)))))]
         [(or "alias-module-keys" "alias-qualifier-keys" "alias-values"
-             "unqualified-module-keys" "unqualified-name-keys"
-             "unqualified-values" "flat-module-keys" "alias-prefix-snapshot")
+             "alias-prefix-snapshot")
           `(unsafe
             (ptr-read
               (ptr-cast
@@ -126186,26 +126092,6 @@
           (comptime.comptime-error
             (comptime.string-append "unknown macro import index array: " name))])]
     [_ (comptime.comptime-error "macro import index expects a field name")]))
-
-(define (macro-unqualified-import-cache-storage-ensure! [state : TcMacroState]) : unit
-  (let
-    [data : (MutPtr TcMacroImportIndexStateData)
-      (tc-macro-import-index-state-ptr state)]
-    (unsafe
-      (if (= (array-length (deref data).unqualified-module-keys) 65536)
-        unit
-        (let
-          [owner : i64 (tc-macro-state-owner-arena state)]
-          (in-arena
-            (unsafe
-              (arena.from-raw-handle owner))
-            (set!
-              (deref data).unqualified-module-keys
-              (__tl_make-array i64 65536))
-            (set!
-              (deref data).unqualified-name-keys
-              (__tl_make-array i64 65536))
-            (set! (deref data).unqualified-values (__tl_make-array i64 65536))))))))
 
 (define (macro-decl-list-slots-data-addr [decls : (& decls ast.AstDeclList)]) : i64
   (cast
@@ -126236,15 +126122,13 @@
 (define (macro-alias-prefix-snapshot-invalidate! [state : TcMacroState]) : unit
   (when
     (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
-    (tc-macro-import-index-control-set! state 27 -1)))
+    (tc-macro-import-index-control-set! state 15 -1)))
 
 (define (macro-import-derived-cache-reset-for-state! [state : TcMacroState]) : unit
   (macro-alias-index-invalidate! state)
   (macro-import-derived-cache-reset-except-alias! state))
 
 (define (macro-import-derived-cache-reset-except-alias! [state : TcMacroState]) : unit
-  (tc-macro-import-index-control-set! state 14 0)
-  (tc-macro-import-index-control-set! state 18 0)
   (macro-surface-call-decl-cache-reset! state)
   ;; Drops the serial job's source key caches with its derived file state.
   (tc-job-state-reset-derived-file-state! (tc-serial-job-state))
@@ -126257,456 +126141,6 @@
 
 (define (macro-alias-cache-reset!) : unit
   (macro-alias-derived-cache-reset!))
-
-(define (macro-unqualified-import-cache-initialize! [state : TcMacroState]) : unit
-  (macro-unqualified-import-cache-storage-ensure! state)
-  (let
-    [table-id : i64 (tc-macro-state-source-name-table-id state)]
-    [reset-generation : i64 (tc-macro-state-source-name-reset-generation state)]
-    (if (and
-      (= (tc-macro-import-index-control state 14) 1)
-      (= (tc-macro-import-index-control state 12) table-id)
-      (= (tc-macro-import-index-control state 13) reset-generation))
-      unit
-      (let
-        [keys : (__tl_dyn-array i64)
-          (tc-macro-import-index-array state unqualified-module-keys)]
-        ;; The key-array descriptor is stable throughout this clear.
-        (for [i (iterator.range 0 (array-length keys))]
-          (set! (array-ref keys i) 0))
-        (tc-macro-import-index-control-set! state 11 0)
-        (tc-macro-import-index-control-set! state 12 table-id)
-        (tc-macro-import-index-control-set! state 13 reset-generation)
-        (tc-macro-import-index-control-set! state 14 1)))))
-
-(define (macro-unqualified-import-cache-ensure! [state : TcMacroState]) : unit
-  (let
-    [data : (Ptr TcMacroImportIndexStateData)
-      (tc-macro-import-index-state-view state)]
-    [table-id : i64 (tc-macro-state-source-name-table-id state)]
-    [reset-generation : i64 (tc-macro-state-source-name-reset-generation state)]
-    (unsafe
-      (if (and
-        (= (array-ref (deref data).control 14) 1)
-        (= (array-ref (deref data).control 12) table-id)
-        (= (array-ref (deref data).control 13) reset-generation))
-        unit
-        (macro-unqualified-import-cache-initialize! state)))))
-
-(define (macro-unqualified-import-cache-bucket
-  [module-id : i64]
-  [name-id : i64]) : i64
-  (bit-and (+ (* module-id 2654435761) (* name-id 40503)) 65535))
-
-;; Returns the cached target module id, -1 for "no imported macro", or -2 when
-;; absent.
-(define (macro-unqualified-import-cache-get
-  [state : TcMacroState]
-  [module-id : i64]
-  [name-id : i64]) : i64
-  (let
-    [cursor : i64 (macro-unqualified-import-cache-bucket module-id name-id)]
-    [module-key : i64 (+ module-id 1)]
-    [name-key : i64 (+ name-id 1)]
-    [steps : i64 0]
-    [out : i64 -2]
-    [done : bool false]
-    (while (if done
-      false
-      (< steps 65536))
-      (let
-        [slot : i64
-          (array-ref
-            (tc-macro-import-index-array state unqualified-module-keys)
-            cursor)]
-        (if (= slot 0)
-          (set! done true)
-          (if (and
-            (= slot module-key)
-            (=
-              (array-ref
-                (tc-macro-import-index-array state unqualified-name-keys)
-                cursor)
-              name-key))
-            (begin
-              (set!
-                out
-                (array-ref
-                  (tc-macro-import-index-array state unqualified-values)
-                  cursor))
-              (set! done true))
-            (begin
-              (set! cursor (bit-and (+ cursor 1) 65535))
-              (+= steps 1))))))
-    out))
-
-(define (macro-unqualified-import-cache-put!
-  [state : TcMacroState]
-  [module-id : i64]
-  [name-id : i64]
-  [value : i64]) : unit
-  (if (>= (* (tc-macro-import-index-control state 11) 2) 65536)
-    unit
-    (let
-      [cursor : i64 (macro-unqualified-import-cache-bucket module-id name-id)]
-      [module-key : i64 (+ module-id 1)]
-      [name-key : i64 (+ name-id 1)]
-      [steps : i64 0]
-      [done : bool false]
-      (while (if done
-        false
-        (< steps 65536))
-        (let
-          [slot : i64
-            (array-ref
-              (tc-macro-import-index-array state unqualified-module-keys)
-              cursor)]
-          (if (= slot 0)
-            (begin
-              (set!
-                (array-ref
-                  (tc-macro-import-index-array state unqualified-module-keys)
-                  cursor)
-                module-key)
-              (set!
-                (array-ref
-                  (tc-macro-import-index-array state unqualified-name-keys)
-                  cursor)
-                name-key)
-              (set!
-                (array-ref
-                  (tc-macro-import-index-array state unqualified-values)
-                  cursor)
-                value)
-              (tc-macro-import-index-control-set!
-                state
-                11
-                (+ (tc-macro-import-index-control state 11) 1))
-              (set! done true))
-            (if (and
-              (= slot module-key)
-              (=
-                (array-ref
-                  (tc-macro-import-index-array state unqualified-name-keys)
-                  cursor)
-                name-key))
-              (set! done true)
-              (begin
-                (set! cursor (bit-and (+ cursor 1) 65535))
-                (+= steps 1))))))
-      unit)))
-
-(define (macro-flat-import-target-cache-ensure! [state : TcMacroState]) : unit
-  (let
-    [data : (Ptr TcMacroImportIndexStateData)
-      (tc-macro-import-index-state-view state)]
-    [table-id : i64 (tc-macro-state-source-name-table-id state)]
-    [reset-generation : i64 (tc-macro-state-source-name-reset-generation state)]
-    (unsafe
-      (if (and
-        (= (array-ref (deref data).control 18) 1)
-        (= (array-ref (deref data).control 16) table-id)
-        (= (array-ref (deref data).control 17) reset-generation))
-        unit
-        (let
-          [table-id : i64 (tc-macro-state-source-name-table-id state)]
-          [reset-generation : i64
-            (tc-macro-state-source-name-reset-generation state)]
-          [data : (MutPtr TcMacroImportIndexStateData)
-            (tc-macro-import-index-state-ptr state)]
-          (unsafe
-            (if (and
-              (= (array-ref (deref data).control 18) 1)
-              (= (array-ref (deref data).control 16) table-id)
-              (= (array-ref (deref data).control 17) reset-generation))
-              unit
-              (let
-                [owner : i64 (tc-macro-state-owner-arena state)]
-                [i : i64 0]
-                (in-arena
-                  (unsafe
-                    (arena.from-raw-handle owner))
-                  (when
-                    (= (array-length (deref data).flat-module-keys) 0)
-                    (set!
-                      (deref data).flat-module-keys
-                      (__tl_make-array i64 1024))
-                    (set!
-                      (deref data).flat-values
-                      (__tl_make-array MacroFlatImportTargetList 1024)))
-                  (while (< i 1024)
-                    (set! (array-ref (deref data).flat-module-keys i) 0)
-                    (set! i (+ i 1)))
-                  (set! (array-ref (deref data).control 15) 0)
-                  (set! (array-ref (deref data).control 16) table-id)
-                  (set! (array-ref (deref data).control 17) reset-generation)
-                  (set! (array-ref (deref data).control 18) 1)
-                  (set! (array-ref (deref data).control 19) 0)
-                  (set! (array-ref (deref data).control 20) 0))))))))))
-
-(define (macro-flat-import-target-cache-bucket [module-id : i64]) : i64
-  (bit-and (* module-id 2654435761) 1023))
-
-(define (macro-flat-import-target-cache-get
-  [state : TcMacroState]
-  [module-id : i64]) : MacroFlatImportTargetCacheLookup
-  (let
-    [cursor : i64 (macro-flat-import-target-cache-bucket module-id)]
-    [module-key : i64 (+ module-id 1)]
-    [steps : i64 0]
-    [out : MacroFlatImportTargetCacheLookup (Missing)]
-    [done : bool false]
-    (while (if done
-      false
-      (< steps 1024))
-      (let
-        [slot : i64
-          (array-ref
-            (tc-macro-import-index-array state flat-module-keys)
-            cursor)]
-        (if (= slot 0)
-          (set! done true)
-          (if (= slot module-key)
-            (begin
-              (set!
-                out
-                (Hit
-                  (tc-global-array-element-shared-view
-                    (tc-macro-import-index-array state flat-values)
-                    cursor)))
-              (set! done true))
-            (begin
-              (set! cursor (bit-and (+ cursor 1) 1023))
-              (+= steps 1))))))
-    out))
-
-(define (macro-flat-import-target-cache-put!
-  [state : TcMacroState]
-  [module-id : i64]
-  [targets : MacroFlatImportTargetList]) : unit
-  (if (>= (* (tc-macro-import-index-control state 15) 2) 1024)
-    unit
-    (let
-      [cursor : i64 (macro-flat-import-target-cache-bucket module-id)]
-      [module-key : i64 (+ module-id 1)]
-      [steps : i64 0]
-      [done : bool false]
-      [claimed : i64 -1]
-      (while (if done
-        false
-        (< steps 1024))
-        (let
-          [slot : i64
-            (array-ref
-              (tc-macro-import-index-array state flat-module-keys)
-              cursor)]
-          (if (= slot 0)
-            (begin
-              (set!
-                (array-ref
-                  (tc-macro-import-index-array state flat-module-keys)
-                  cursor)
-                module-key)
-              (set! claimed cursor)
-              (tc-macro-import-index-control-set!
-                state
-                15
-                (+ (tc-macro-import-index-control state 15) 1))
-              (set! done true))
-            (if (= slot module-key)
-              (set! done true)
-              (begin
-                (set! cursor (bit-and (+ cursor 1) 1023))
-                (set! steps (+ steps 1)))))))
-      ;; The claimed slot takes the list once, after the probe.
-      (when
-        (>= claimed 0)
-        (set!
-          (array-ref (tc-macro-import-index-array state flat-values) claimed)
-          targets))
-      unit)))
-
-(define (macro-flat-import-target-list-empty) : MacroFlatImportTargetList
-  (MacroFlatImportTargetList (__tl_make-array i64 0) 0))
-
-;; Appends in program order, so no reversal pass is needed on store. The
-;; per-module lists are a handful of entries, so the dedup scan and the
-;; append-copy both stay well inside a cache line's worth of work.
-(define (macro-flat-import-target-list-add
-  [targets : MacroFlatImportTargetList]
-  [target-id : i64]) : MacroFlatImportTargetList
-  (let
-    [slots : (__tl_dyn-array i64) targets.slots]
-    [len : i64 targets.len]
-    [index : i64 0]
-    [found : bool false]
-    (while (if found
-      false
-      (< index len))
-      (if (= (array-ref slots index) target-id)
-        (set! found true)
-        unit)
-      (+= index 1))
-    (if found
-      (MacroFlatImportTargetList slots len)
-      (begin
-        (__tl_array-push! slots target-id)
-        (MacroFlatImportTargetList slots (+ len 1))))))
-
-;; Overwrite the stored list for a module id already present in the table
-;; (macro-flat-import-target-cache-put! keeps existing entries untouched).
-;; One-pass eager build of every module's flat-import target list. The cache
-;; resets at every in-pass splice rebuild, so a per-module miss that rescanned
-;; the whole declaration list would repeat that scan per module per epoch.
-;; Lists are appended in program order, matching
-;; macro-flat-import-targets-from-list exactly. If the table's half-load insert
-;; cap is hit, complete stays false and misses fall back to the exact scan, so
-;; only memoization -- never correctness -- degrades.
-(define (macro-flat-import-target-cache-build!
-  [state : TcMacroState]
-  [decls : (& ast.AstDeclList)]) : unit
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    [truncated : bool false]
-    (for [i (iterator.range 0 count)]
-      (match (ast.ast-decl-list-unwrapped-ref-at decls i)
-        [(Module next-module) (set! cur-module-id next-module)]
-        [(Import decl-meta (Spec _ _ expected maybe-alias _))
-          (match maybe-alias
-            [(Some alias)
-              (if (= alias cbi.compiler-builtin-id-fix-empty)
-                (match expected
-                  [(Some target-module)
-                    (if (= target-module cur-module-id)
-                      unit
-                      (match (macro-flat-import-target-cache-get
-                        state
-                        cur-module-id)
-                        [(Hit existing)
-                          (let
-                            [module-id : i64 cur-module-id]
-                            [targets : MacroFlatImportTargetList
-                              (macro-flat-import-target-list-add
-                                existing
-                                target-module)]
-                            [cursor : i64
-                              (macro-flat-import-target-cache-bucket module-id)]
-                            [module-key : i64 (+ module-id 1)]
-                            [steps : i64 0]
-                            [done : bool false]
-                            [found : i64 -1]
-                            (while (if done
-                              false
-                              (< steps 1024))
-                              (let
-                                [slot : i64
-                                  (array-ref
-                                    (tc-macro-import-index-array
-                                      state
-                                      flat-module-keys)
-                                    cursor)]
-                                (if (= slot module-key)
-                                  (begin
-                                    (set! found cursor)
-                                    (set! done true))
-                                  (if (= slot 0)
-                                    (set! done true)
-                                    (begin
-                                      (set! cursor (bit-and (+ cursor 1) 1023))
-                                      (set! steps (+ steps 1)))))))
-                            ;; The found slot takes the list once, after the probe.
-                            (when
-                              (>= found 0)
-                              (set!
-                                (array-ref
-                                  (tc-macro-import-index-array
-                                    state
-                                    flat-values)
-                                  found)
-                                targets))
-                            unit)]
-                        [(Missing)
-                          (if (>=
-                            (* (tc-macro-import-index-control state 15) 2)
-                            1024)
-                            (set! truncated true)
-                            (macro-flat-import-target-cache-put!
-                              state
-                              cur-module-id
-                              (macro-flat-import-target-list-add
-                                (macro-flat-import-target-list-empty)
-                                target-module)))]))]
-                  [(No) unit])
-                unit)]
-            [(No) unit])]
-        [_ unit]))
-    (tc-macro-import-index-control-set! state 19 1)
-    (tc-macro-import-index-control-set! state 21 (ast.ast-decl-list-len decls))
-    (tc-macro-import-index-control-set! state 22 decls.offset)
-    (tc-macro-import-index-control-set!
-      state
-      20
-      (if truncated
-        0
-        1))))
-
-(define (macro-flat-import-targets-scan
-  [state : TcMacroState]
-  [decls : (& ast.AstDeclList)]
-  [current-module-id : i64]) : MacroFlatImportTargetList
-  (let
-    [count : i64 (ast.ast-decl-list-len decls)]
-    [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    [cur-targets : MacroFlatImportTargetList
-      (macro-flat-import-target-list-empty)]
-    (for [index (iterator.range 0 count)]
-      (match (ast.ast-decl-list-unwrapped-ref-at decls index)
-        [(Module next-module) (set! cur-module-id next-module)]
-        [(Import decl-meta (Spec _ _ expected maybe-alias _))
-          (match maybe-alias
-            [(Some alias)
-              (if (and
-                (= cur-module-id current-module-id)
-                (= alias cbi.compiler-builtin-id-fix-empty))
-                (match expected
-                  [(Some target-module)
-                    (if (= target-module current-module-id)
-                      unit
-                      (set!
-                        cur-targets
-                        (macro-flat-import-target-list-add
-                          cur-targets
-                          target-module)))]
-                  [(No) unit])
-                unit)]
-            [(No) unit])]
-        [_ unit]))
-    (macro-flat-import-target-cache-put!
-      state
-      current-module-id
-      (tc-global-shared-view cur-targets))
-    cur-targets))
-
-(define (macro-flat-import-targets-into-current
-  [state : TcMacroState]
-  [decls : (& ast.AstDeclList)]
-  [current-module-id : i64]) : MacroFlatImportTargetList
-  (macro-flat-import-target-cache-ensure! state)
-  (unless
-    (= (tc-macro-import-index-control state 19) 1)
-    (macro-flat-import-target-cache-build! state decls))
-  (match (macro-flat-import-target-cache-get state current-module-id)
-    [(Hit targets) targets]
-    [(Missing)
-      (if (and
-        (= (tc-macro-import-index-control state 20) 1)
-        (=
-          (tc-macro-import-index-control state 21)
-          (ast.ast-decl-list-len decls))
-        (= (tc-macro-import-index-control state 22) decls.offset))
-        (macro-flat-import-target-list-empty)
-        (macro-flat-import-targets-scan state decls current-module-id))]))
 
 (define (macro-alias-cache-storage-ensure! [state : TcMacroState]) : unit
   (let
@@ -126756,7 +126190,7 @@
                 (set! (array-ref (deref data).control 4) 0)
                 (set! (array-ref (deref data).control 5) 0)
                 (set! (array-ref (deref data).control 6) 0)
-                (set! (array-ref (deref data).control 23) 0)))))))))
+                (set! (array-ref (deref data).control 11) 0)))))))))
 
 (define (macro-alias-cache-bucket [module-id : i64] [qualifier-id : i64]) : i64
   (bit-and (+ (* module-id 2654435761) qualifier-id) 16383))
@@ -126876,7 +126310,6 @@
 
 (defenum MacroAliasReplay
   (IndexModuleAliases)
-  (RemoveBareMacroAliases)
   (BindImportedMacros))
 
 ;; Import replay shares the alias index's event traversal, with symbol-map
@@ -126885,20 +126318,16 @@
   [state : TcMacroState]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
-  [cur-module-id : i64]
-  [remove-bare? : bool]) : i64
+  [cur-module-id : i64]) : i64
   (match (ast.ast-decl-list-unwrapped-ref-at decls index)
     [(Module next-module) next-module]
     [(Import _ (Spec (ModuleItem item) _ (Some target) (Some alias) _))
       (when
-        (and
-          (not remove-bare?)
-          (csym.compiler-symbols-handle-found?
-            (csym.compiler-symbols-lookup-macro-in-module-id-or
-              (& (tc-macro-walk-field state macro-live-symbols-value))
-              target
-              item
-              (csym.compiler-symbols-missing-handle))))
+        (csym.compiler-symbols-handle-found?
+          (csym.compiler-symbols-module-own-macro-handle
+            (& (tc-macro-walk-field state macro-live-symbols-value))
+            target
+            item))
         (tc-macro-walk-set!
           state
           macro-live-symbols-value
@@ -126911,7 +126340,7 @@
       cur-module-id]
     [(Import _ (Spec _ _ (Some target) (Some alias) _))
       (when
-        (or remove-bare? (= alias cbi.compiler-builtin-id-fix-empty))
+        (= alias cbi.compiler-builtin-id-fix-empty)
         (tc-macro-walk-set!
           state
           macro-live-symbols-value
@@ -126919,8 +126348,7 @@
             (tc-macro-walk-field state macro-live-symbols-value)
             (tc-macro-walk-field state macro-live-symbols-last-insert-index)
             target
-            cur-module-id
-            remove-bare?)))
+            cur-module-id)))
       cur-module-id]
     [_ cur-module-id]))
 
@@ -126991,7 +126419,7 @@
         cbi.compiler-builtin-id-fix-empty))
     (tc-macro-import-index-control-set! state 4 1)
     (tc-macro-import-index-control-set! state 5 0)
-    (tc-macro-import-index-control-set! state 23 0)
+    (tc-macro-import-index-control-set! state 11 0)
     (tc-macro-import-index-control-set! state 7 count)
     (tc-macro-import-index-control-set! state 8 decls.offset)
     (tc-macro-import-index-control-set!
@@ -127007,10 +126435,6 @@
     [index-module-aliases? : bool
       (match replay
         [(IndexModuleAliases) true]
-        [_ false])]
-    [remove-bare? : bool
-      (match replay
-        [(RemoveBareMacroAliases) true]
         [_ false])]
     [stub-count : i64
       (if index-module-aliases?
@@ -127044,7 +126468,7 @@
             data.prefix-event-count))
         (when
           (> prefix-start 0)
-          (set! cur-module-id (tc-macro-import-index-control state 31)))))
+          (set! cur-module-id (tc-macro-import-index-control state 19)))))
     ;; Only event rows carry what the index reads (macro-decl-list-events).
     (for [event (iterator.range prefix-start data.prefix-event-count)]
       (set!
@@ -127059,8 +126483,7 @@
             state
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
-            cur-module-id
-            remove-bare?))))
+            cur-module-id))))
     (when
       fresh?
       (macro-alias-prefix-snapshot-record!
@@ -127092,8 +126515,7 @@
                 state
                 (& decls)
                 (- (array-ref events (* next-event 2)) decls.offset)
-                cur-module-id
-                remove-bare?)))
+                cur-module-id)))
           (+= next-event 1))
         (set! node-address node.next)
         (set! start 0)))
@@ -127107,14 +126529,14 @@
       (tc-macro-import-index-control-set! state 9 0)
       (tc-macro-import-index-control-set!
         state
-        23
+        11
         (tc-job-state-macro-program-view-address job-state))
-      (tc-macro-import-index-control-set! state 24 data.generation)
+      (tc-macro-import-index-control-set! state 12 data.generation)
       (tc-macro-import-index-control-set!
         state
-        25
+        13
         tc-top-env-resolution-generation)
-      (tc-macro-import-index-control-set! state 26 stub-count))))
+      (tc-macro-import-index-control-set! state 14 stub-count))))
 
 ;; A segmented build indexes the emitted prefix's events first, from an empty
 ;; table. The prefix only grows at its end and its rows do not change, so the
@@ -127126,11 +126548,11 @@
   [view-address : i64]
   [prefix-event-count : i64]) : i64
   (let
-    [events : i64 (tc-macro-import-index-control state 27)]
+    [events : i64 (tc-macro-import-index-control state 15)]
     (if (or
       (<= events 0)
       (> events prefix-event-count)
-      (!= (tc-macro-import-index-control state 32) view-address))
+      (!= (tc-macro-import-index-control state 20) view-address))
       0
       (let
         [snapshot : (__tl_dyn-array i64)
@@ -127141,7 +126563,7 @@
           (tc-macro-import-index-array state alias-qualifier-keys)]
         [values : (__tl_dyn-array i64)
           (tc-macro-import-index-array state alias-values)]
-        (for [entry (iterator.range 0 (tc-macro-import-index-control state 28))]
+        (for [entry (iterator.range 0 (tc-macro-import-index-control state 16))]
           (let
             [slot : i64 (array-ref snapshot (* entry 4))]
             (set!
@@ -127156,11 +126578,11 @@
         (tc-macro-import-index-control-set!
           state
           0
-          (tc-macro-import-index-control state 29))
+          (tc-macro-import-index-control state 17))
         (tc-macro-import-index-control-set!
           state
           6
-          (tc-macro-import-index-control state 30))
+          (tc-macro-import-index-control state 18))
         events))))
 
 (define (macro-alias-prefix-snapshot-record!
@@ -127170,8 +126592,8 @@
   [cur-module-id : i64]) : unit
   (unless
     (and
-      (= (tc-macro-import-index-control state 27) prefix-event-count)
-      (= (tc-macro-import-index-control state 32) view-address))
+      (= (tc-macro-import-index-control state 15) prefix-event-count)
+      (= (tc-macro-import-index-control state 20) view-address))
     (let
       [data : (MutPtr TcMacroImportIndexStateData)
         (tc-macro-import-index-state-ptr state)]
@@ -127205,18 +126627,18 @@
             (array-ref qualifier-keys slot))
           (set! (array-ref snapshot (+ (* count 4) 3)) (array-ref values slot))
           (+= count 1)))
-      (tc-macro-import-index-control-set! state 27 prefix-event-count)
-      (tc-macro-import-index-control-set! state 28 count)
+      (tc-macro-import-index-control-set! state 15 prefix-event-count)
+      (tc-macro-import-index-control-set! state 16 count)
       (tc-macro-import-index-control-set!
         state
-        29
+        17
         (tc-macro-import-index-control state 0))
       (tc-macro-import-index-control-set!
         state
-        30
+        18
         (tc-macro-import-index-control state 6))
-      (tc-macro-import-index-control-set! state 31 cur-module-id)
-      (tc-macro-import-index-control-set! state 32 view-address))))
+      (tc-macro-import-index-control-set! state 19 cur-module-id)
+      (tc-macro-import-index-control-set! state 20 view-address))))
 
 ;; The table belongs to this macro state, not to a segment or a declaration
 ;; generation. Source identity and the exact view/splice stamp protect both
@@ -127243,17 +126665,17 @@
       (=
         (tc-macro-import-index-control state 2)
         (tc-macro-state-source-name-reset-generation state))
-      (= (tc-macro-import-index-control state 23) address)
+      (= (tc-macro-import-index-control state 11) address)
       (=
-        (+ (tc-macro-import-index-control state 24) splice-delta)
+        (+ (tc-macro-import-index-control state 12) splice-delta)
         (__tl-project-field
           (macro-segmented-program-view-data address)
           generation))
       (=
-        (tc-macro-import-index-control state 25)
+        (tc-macro-import-index-control state 13)
         tc-top-env-resolution-generation)
       (=
-        (tc-macro-import-index-control state 26)
+        (tc-macro-import-index-control state 14)
         (tc-lazy-import-stub-count-for-state state)))))
 
 (define (macro-alias-cache-put-target!
@@ -127501,15 +126923,13 @@
 (define (macro-unqualified-imported-target-call-decl
   [ctx : TcContext]
   [target-module-id : i64]
-  [lookup-name-id : i64]
-  [_call-expr : (& ast.AstExpr)]) : ResultMacroCallDecl
+  [lookup-name-id : i64]) : ResultMacroCallDecl
   (let
     [handle : i64
-      (csym.compiler-symbols-lookup-macro-in-module-id-or
+      (csym.compiler-symbols-module-own-macro-handle
         (tc-context-symbols ctx)
         target-module-id
-        lookup-name-id
-        (csym.compiler-symbols-missing-handle))]
+        lookup-name-id)]
     ;; Resolve an imported macro that exists in the target module directly from
     ;; the symbol table.
     (if (csym.compiler-symbols-handle-found? handle)
@@ -127581,140 +127001,44 @@
                   retry-body))]
             [(No) (Ok (No))])]))))
 
-(define (macro-unqualified-imported-call-decl-cached
+;; The macro a bare `lookup-name-id` means in `module-id`, if any: one the module
+;; declares or an import binds (SPEC 4.4), else the prelude's. The symbol table
+;; holds both kinds under the module's key. Only a qualified import can leave its
+;; target unloaded, so the surface summaries add the module's own macros alone.
+(define (macro-visible-decl-in-module
   [ctx : TcContext]
-  [decls : (& ast.AstDeclList)]
   [module-id : i64]
-  [lookup-name-id : i64]
-  [call-expr : (& ast.AstExpr)]) : ResultMacroCallDecl
-  (macro-unqualified-import-cache-ensure! (tc-context-macro-state ctx))
+  [lookup-name-id : i64]) : ResultMacroCallDecl
   (let
-    [cached : i64
-      (macro-unqualified-import-cache-get
-        (tc-context-macro-state ctx)
-        module-id
-        lookup-name-id)]
-    [target : i64
-      (if (= cached -2)
-        (let
-          [resolved : i64
-            (let
-              [targets : MacroFlatImportTargetList
-                (let
-                  [state : TcMacroState (tc-context-macro-state ctx)]
-                  [current-module-id : i64 module-id]
-                  (if (not (macro-generation-any-live? state))
-                    (macro-flat-import-targets-into-current
-                      state
-                      decls
-                      current-module-id)
-                    (in-arena
-                      (unsafe
-                        (arena.from-raw-handle
-                          (macro-expand-scratch-arena-get state)))
-                      (macro-flat-import-targets-into-current
-                        state
-                        decls
-                        current-module-id))))]
-              [slots : (__tl_dyn-array i64) targets.slots]
-              [len : i64 targets.len]
-              [index : i64 0]
-              [target : i64 -1]
-              (while (if (= target -1)
-                (< index len)
-                false)
-                (set!
-                  target
-                  (let
-                    [target-module-id : i64 (array-ref slots index)]
-                    (if (csym.compiler-symbols-handle-found?
-                      (csym.compiler-symbols-lookup-macro-in-module-id-or
-                        (tc-context-symbols ctx)
-                        target-module-id
-                        lookup-name-id
-                        (csym.compiler-symbols-missing-handle)))
-                      target-module-id
-                      (if (macro-surface-macro-in-module?
-                        target-module-id
-                        lookup-name-id)
-                        target-module-id
-                        -1))))
-                (+= index 1))
-              target)]
-          (macro-unqualified-import-cache-put!
-            (tc-context-macro-state ctx)
-            module-id
-            lookup-name-id
-            resolved)
-          resolved)
-        cached)]
-    [inlined-result : ResultMacroCallDecl
-      (if (>= target 0)
-        (macro-unqualified-imported-target-call-decl
-          ctx
-          target
-          lookup-name-id
-          call-expr)
-        (Ok (No)))]
-    inlined-result))
-
-(define (macro-unqualified-call-decl-in-module
-  [ctx : TcContext]
-  [decls : (& ast.AstDeclList)]
-  [module : String]
-  [module-id : i64]
-  [_ : String]
-  [lookup-name-id : i64]
-  [call-expr : (& ast.AstExpr)]) : ResultMacroCallDecl
-  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [handle : i64
       (csym.compiler-symbols-lookup-macro-in-module-id-or
-        (tc-context-symbols ctx)
+        symbols
         module-id
         lookup-name-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? handle)
-      (match (macro-decl-at-index-with-owner-module
-        ctx
-        (tc-context-symbols ctx)
-        (csym.compiler-symbol-handle-index handle)
-        module-id)
-        [(Some macro-name def-module declaration-id params ret body)
-          (Ok (Some macro-name def-module declaration-id params ret body))]
-        [(No) (Ok (No))])
-      (match (macro-surface-call-decl-in-module
-        (tc-context-expr-bases ctx)
-        (tc-context-macro-state ctx)
-        module-id
-        lookup-name-id)
-        [(Some macro-name def-module declaration-id params ret body)
-          (Ok (Some macro-name def-module declaration-id params ret body))]
-        [(No)
-          (let
-            [imported-decl
-              (try
-                (macro-unqualified-imported-call-decl-cached
-                  ctx
-                  decls
-                  module-id
-                  lookup-name-id
-                  call-expr))]
-            (match (& imported-decl)
-              [(No)
-                (let
-                  [ctx : TcContext
-                    (tc-context-with-module-id ctx module module-id)]
-                  (macro-prelude-resolve
-                    ctx
-                    (tc-context-symbols ctx)
-                    lookup-name-id))]
-              [_ (Ok imported-decl)]))]))))
+      (Ok
+        (macro-decl-at-index-with-owner-module
+          ctx
+          symbols
+          (csym.compiler-symbol-handle-index handle)
+          module-id))
+      (let
+        [surface : MacroMaybeDecl
+          (macro-surface-call-decl-in-module
+            (tc-context-expr-bases ctx)
+            (tc-context-macro-state ctx)
+            module-id
+            lookup-name-id)]
+        (match (& surface)
+          [(No) (macro-prelude-resolve ctx symbols lookup-name-id)]
+          [_ (Ok surface)])))))
 
 ;; `lookup-name-id` is resolved: its qualifier is a module identity, which an
 ;; import alias with the same spelling must not capture.
 (define (macro-call-decl-from-name
   [ctx : TcContext]
-  [decls : (& ast.AstDeclList)]
   [module : String]
   [module-id : i64]
   [lookup-name : String]
@@ -127731,11 +127055,10 @@
         (if (and (>= target-module-id 0) (>= base-id 0))
           (let
             [macro-handle : i64
-              (csym.compiler-symbols-lookup-macro-in-module-id-or
+              (csym.compiler-symbols-module-own-macro-handle
                 (tc-context-symbols ctx)
                 target-module-id
-                base-id
-                (csym.compiler-symbols-missing-handle))]
+                base-id)]
             ;; A macro that exists in the target module resolves directly from the
             ;; symbol table.
             (if (csym.compiler-symbols-handle-found? macro-handle)
@@ -127781,14 +127104,7 @@
               (str_cat.str-cat
                 "typecheck: qualified macro has no source id: "
                 name)))))
-      (macro-unqualified-call-decl-in-module
-        ctx
-        decls
-        module
-        module-id
-        lookup-name
-        lookup-name-id
-        call-expr))))
+      (macro-visible-decl-in-module ctx module-id lookup-name-id))))
 
 (define (macro-call-decl-from-source-name
   [ctx : TcContext]
@@ -127805,7 +127121,6 @@
     ;; This spelling skips the source lookup, so resolve its alias here.
     (macro-call-decl-from-name
       ctx
-      decls
       module
       module-id
       lookup-name
@@ -127830,7 +127145,6 @@
         [(Ok resolved-name resolved-id)
           (macro-call-decl-from-name
             ctx
-            decls
             module
             module-id
             resolved-name
@@ -127878,7 +127192,6 @@
         false)
       (macro-call-decl-from-name
         ctx
-        decls
         definition-module
         definition-module-id
         lookup-name
@@ -127906,7 +127219,6 @@
           (csym.compiler-composite-triple-key-id? name))
           (macro-call-decl-from-name
             ctx
-            decls
             (tc-context-module ctx)
             (macro-source-module-id (tc-context-module-id ctx))
             (tc-nominal-name-id-display name)
@@ -133487,7 +132799,6 @@
   [decls : (& ast.AstDeclList)]
   [module-id : i64]
   [func : (& ast.AstExpr)]
-  [call-expr : (& ast.AstExpr)]
   [func-box : i64]
   [args : ast.AstExprList]
   [env : ctfe_support.CtfeEnv]
@@ -133545,8 +132856,7 @@
                 (match (macro-unqualified-imported-target-call-decl
                   ctx
                   target-id
-                  source-id
-                  call-expr)
+                  source-id)
                   [(Ok maybe-decl)
                     (match (& maybe-decl)
                       [(Some _ _ _ _ _ _)
@@ -133624,7 +132934,6 @@
                       orig-decls
                       module-id
                       lookup-func
-                      call-expr
                       func-box
                       args
                       env
@@ -133635,7 +132944,6 @@
                   orig-decls
                   module-id
                   lookup-func
-                  call-expr
                   func-box
                   args
                   env
@@ -141489,8 +140797,8 @@
             (macro-segmented-program-decl-count (tc-context-job-state cur-ctx)))
           (tc-macro-import-index-control-set!
             state
-            24
-            (+ (tc-macro-import-index-control state 24) 1))
+            12
+            (+ (tc-macro-import-index-control state 12) 1))
           (macro-import-derived-cache-reset-except-alias! state))
         (macro-import-derived-cache-reset-for-state! state))
       (macro-alias-derived-cache-reset-for-state! state))
@@ -152448,9 +151756,7 @@
     [dotted-modules : sym_i64_env.SymI64Env
       (match (tc-context-program ctx)
         [(Program decls-box)
-          (__tl-project-field
-            (csym.compiler-symbols-module-sets (& (deref decls-box)))
-            dotted-modules)])]
+          (csym.compiler-symbols-dotted-modules (& (deref decls-box)))])]
     [cur-decls : ast.AstDeclList decls]
     [cur-paths : ast.AstDeclPathList paths]
     [cur-summary : CompilerTypecheckSummary summary]

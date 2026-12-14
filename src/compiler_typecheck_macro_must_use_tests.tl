@@ -140,7 +140,6 @@
         (TypecheckMacroMustUseDecision "MacroTliFallbackBody" true)
         ;; Cache lookups and replay classifications
         (TypecheckMacroMustUseDecision "MacroSurfaceCallDeclCacheLookup" false)
-        (TypecheckMacroMustUseDecision "MacroFlatImportTargetCacheLookup" false)
         (TypecheckMacroMustUseDecision "MacroGeneratedTargetReplayScan" false)
         (TypecheckMacroMustUseDecision "MacroGeneratedTargetReplay" false)
         ;; Absence observations

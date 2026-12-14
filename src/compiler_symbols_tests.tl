@@ -851,10 +851,8 @@
                   1)
                 1)
               (=
-                (compiler-symbol-lookup-score
-                  (csym.compiler-symbols-lookup-macro-id symbols same-id)
-                  (csym.compiler-symbol-kind-defmacro)
-                  0)
+                (compiler-symbols-miss-score
+                  (csym.compiler-symbols-lookup-macro-id symbols same-id))
                 1)))]
         [(Err _) false])]
     [(Err _) false]))
@@ -1814,18 +1812,7 @@
         [(None) false])
       (match (csym.compiler-symbol-map-lookup-id (& map) structural-b)
         [(Some handle) (= handle 202)]
-        [(None) false])
-      (csym.compiler-symbol-map-remove-id! (&mut map) structural-a)
-      (match (csym.compiler-symbol-map-lookup-id (& map) structural-a)
-        [(Some _) false]
-        [(None) true])
-      (match (csym.compiler-symbol-map-lookup-id (& map) structural-b)
-        [(Some handle) (= handle 202)]
-        [(None) false])
-      (csym.compiler-symbol-map-remove-id! (&mut map) direct-id)
-      (match (csym.compiler-symbol-map-lookup-id (& map) direct-id)
-        [(Some _) false]
-        [(None) true]))))
+        [(None) false]))))
 
 (define (compiler-symbols-direct-qualified-add-ok?) : bool
   (let
@@ -2204,27 +2191,25 @@
 (define (compiler-symbol-map-structure-ok?) : bool
   (let
     [map : csym.CompilerSymbolMap (csym.compiler-symbol-map-with-capacity 4)]
-    ;; These keys share low hash bits, exercising probing, growth, deletion,
-    ;; tombstone reuse, and update without relying on compiler declarations.
+    ;; These keys share low hash bits, exercising probing, growth, and update
+    ;; without relying on compiler declarations.
     (csym.compiler-symbol-map-put! (&mut map) 0 10)
     (csym.compiler-symbol-map-put! (&mut map) 4 20)
     (csym.compiler-symbol-map-put! (&mut map) 8 30)
     (csym.compiler-symbol-map-put! (&mut map) 12 40)
     (csym.compiler-symbol-map-put! (&mut map) 4 21)
-    (unless (csym.compiler-symbol-map-remove-id! (&mut map) 8) (return false))
     (csym.compiler-symbol-map-put! (&mut map) 16 50)
     (and
       (= (array-length map.keys) 8)
-      (= map.len 4)
-      (= map.deleted 0)
+      (= map.len 5)
       (= (csym.compiler-symbol-map-lookup-handle-id (& map) 0) 10)
       (= (csym.compiler-symbol-map-lookup-handle-id (& map) 4) 21)
-      (=
-        (csym.compiler-symbol-map-lookup-handle-id (& map) 8)
-        (csym.compiler-symbol-map-missing-handle))
+      (= (csym.compiler-symbol-map-lookup-handle-id (& map) 8) 30)
       (= (csym.compiler-symbol-map-lookup-handle-id (& map) 12) 40)
       (= (csym.compiler-symbol-map-lookup-handle-id (& map) 16) 50)
-      (not (csym.compiler-symbol-map-remove-id! (&mut map) 24)))))
+      (=
+        (csym.compiler-symbol-map-lookup-handle-id (& map) 24)
+        (csym.compiler-symbol-map-missing-handle)))))
 
 (define (compiler-symbols-dotted-variant-id-paths-ok?) : bool
   (match (parser.parse-ast-source
@@ -2549,69 +2534,127 @@
     (string.int->string (csym.compiler-registry-child-stride))
     " members"))
 
+;; No module's macro reaches the entry module's bare keys without an import of
+;; it, and an import binds only what its target declares (SPEC 4.4).
 (define (compiler-symbols-selected-macro-alias-check!) : unit
   (match (build-compiler-symbols-from-source
-    "(module shadow)
-(defmacro (ft) : Expr `7)
-(module provider)
-(defmacro (answer) : Expr `42)")
+    "(module provider)
+(defmacro (answer) : Expr `42)
+(defmacro (other) : Expr `7)
+(module middle)
+(import provider.*)
+(define (mine) : i64 1)
+(module user)
+(import middle.*)
+(module picker)
+(import provider.answer)")
     [(Ok symbols)
       (let
         [root : i64 (csym.compiler-symbol-root-module-id)]
-        [local-name : i64 (ci.intern "ft")]
+        [provider : i64 (ci.intern "provider")]
+        [middle : i64 (ci.intern "middle")]
+        [answer : i64 (ci.intern "answer")]
+        [other : i64 (ci.intern "other")]
         [missing : i64 (csym.compiler-symbols-missing-handle)]
-        [foreign : i64
-          (csym.compiler-symbols-lookup-macro-in-module-id-or
-            (& symbols)
-            (ci.intern "shadow")
-            local-name
-            missing)]
+        [visible : (-> (& csym.CompilerSymbols) i64 i64 i64)
+          (lambda ([table : (& csym.CompilerSymbols)]
+            [module : i64]
+            [name : i64]) : i64
+            (csym.compiler-symbols-lookup-macro-in-module-id-or
+              table
+              module
+              name
+              (csym.compiler-symbols-missing-handle)))]
         [expected : i64
-          (csym.compiler-symbols-lookup-macro-in-module-id-or
+          (csym.compiler-symbols-module-own-macro-handle
             (& symbols)
-            (ci.intern "provider")
-            (ci.intern "answer")
-            missing)]
-        [before : i64
-          (csym.compiler-symbols-lookup-macro-in-module-id-or
-            (& symbols)
-            root
-            local-name
-            missing)]
-        [selected : csym.CompilerSymbols
-          (csym.compiler-symbols-add-selected-item-alias
-            (& symbols)
-            (ci.intern "provider")
-            (ci.intern "answer")
-            root
-            local-name)]
-        [later-bare : csym.CompilerSymbols
-          (csym.compiler-symbols-add-macro-alias-key-id
-            (& selected)
-            (csym.compiler-symbol-name-id-key local-name)
-            foreign)]
+            provider
+            answer)]
         (unless
           (and
-            (csym.compiler-symbols-handle-found? foreign)
             (csym.compiler-symbols-handle-found? expected)
-            (not (= foreign expected))
-            (= before foreign)
+            (= (visible (& symbols) root answer) missing)
+            (= (visible (& symbols) middle answer) expected)
             (=
-              (csym.compiler-symbols-lookup-macro-in-module-id-or
-                (& later-bare)
-                root
-                local-name
-                missing)
-              expected)
-            (=
-              (csym.compiler-symbols-lookup-macro-in-module-id-or
-                (& later-bare)
-                (ci.intern "shadow")
-                local-name
-                missing)
-              foreign))
-          (io.panic
-            "symbols: selected macro alias lost to a foreign bare alias")))]
+              (csym.compiler-symbols-module-own-macro-handle
+                (& symbols)
+                middle
+                answer)
+              missing)
+            (= (visible (& symbols) (ci.intern "user") answer) missing))
+          (io.panic "symbols: a macro is visible where no import binds it"))
+        (let
+          [through : csym.CompilerSymbols
+            (csym.compiler-symbols-add-selected-item-alias
+              (& symbols)
+              middle
+              other
+              root
+              other)]
+          [selected : csym.CompilerSymbols
+            (csym.compiler-symbols-add-selected-item-alias
+              (& through)
+              provider
+              answer
+              root
+              (ci.intern "ft"))]
+          (unless
+            (and
+              (= (visible (& selected) root other) missing)
+              (= (visible (& selected) root answer) missing)
+              (= (visible (& selected) root (ci.intern "ft")) expected))
+            (io.panic "symbols: a selected import bound the wrong macro"))))]
+    [(Err message) (io.panic message)]))
+
+;; A selected import binds a macro appended in the same batch.
+(define (compiler-symbols-append-selected-macro-check!) : unit
+  (match (parser.parse-ast-source
+    "(module late)
+(defmacro (made) : Expr `42)
+(module taker)
+(import late)")
+    [(Ok program)
+      (match program
+        [(Program decls-box)
+          (let
+            [decls : ast.AstDeclList (deref decls-box)]
+            [late : i64 (ci.intern "late")]
+            [made : i64 (ci.intern "made")]
+            (set!
+              (array-ref decls.slots (+ decls.offset 3))
+              (Import
+                (ast.AstDeclMeta (box (Runtime 0)))
+                (Spec
+                  (ModuleItem made)
+                  "late"
+                  (Some late)
+                  (Some made)
+                  (box (ast.ast-source-span 1 1 1 2)))))
+            (match (csym.compiler-symbols-insert-decls
+              (& (csym.compiler-symbols-empty))
+              (& decls)
+              (& (ast.ast-decl-path-list-new))
+              (csym.compiler-symbol-root-module-id))
+              [(Ok symbols)
+                (let
+                  [bound : i64
+                    (csym.compiler-symbols-lookup-macro-in-module-id-or
+                      (& symbols)
+                      (ci.intern "taker")
+                      made
+                      (csym.compiler-symbols-missing-handle))]
+                  (unless
+                    (and
+                      (csym.compiler-symbols-handle-found? bound)
+                      (=
+                        bound
+                        (csym.compiler-symbols-module-own-macro-handle
+                          (& symbols)
+                          late
+                          made)))
+                    (io.panic
+                      "symbols: an appended selected macro has no binding")))]
+              [(Err message) (io.panic message)]))])]
     [(Err message) (io.panic message)]))
 
 ;; A selected value or type binding replaces an earlier bare alias of the
@@ -2706,6 +2749,7 @@
 (define (compiler-symbols-self-test) : i64
   (cbi.compiler-builtin-refresh!)
   (compiler-symbols-selected-macro-alias-check!)
+  (compiler-symbols-append-selected-macro-check!)
   (compiler-symbols-selected-value-type-alias-check!)
   (match (parser.parse-ast-source
     "(import stdlib.test)

@@ -18,6 +18,7 @@
 (import compiler_typecheck_core as tc)
 (import compiler_ast_types as ast)
 (import compiler_semantic_index as sem)
+(import compiler_symbols as csym)
 (import source_text_core as source_text)
 
 ;; Layout queries need the struct names unqualified. Lint does not count a use
@@ -4386,6 +4387,51 @@
           1)
         false])))
 
+;; How many `macro` candidates the entry module gets from `import-line`, or -1.
+(define (compiler-check-semantic-index-entry-macro-candidates
+  [import-line : (& str)]) : i64
+  (match (compiler-check-source-index-with-roots
+    "src/tests/semantic_entry_macro_candidates.tl"
+    (str_cat.str-cat import-line "\n(define (main) : i64 (function 1))")
+    (svec.new))
+    [(Ok _ index)
+      (let
+        [count : i64 -1]
+        (for [module-index (iterator.range 0 index.module-len)]
+          (let
+            [info : (& index CompilerSemanticModuleInfo)
+              (& (array-ref index.modules module-index))]
+            (when
+              (csym.compiler-symbol-root-module-id? info.module-id)
+              (set! count 0)
+              (for [candidate-index
+                (iterator.range
+                  info.candidate-offset
+                  (+ info.candidate-offset info.candidate-len))]
+                (when
+                  (string.eq
+                    (array-ref index.top-labels candidate-index)
+                    "macro")
+                  (+= count 1))))))
+        (sem.compiler-semantic-source-index-release! (&mut index))
+        count)]
+    [(Partial _ partial)
+      (sem.compiler-semantic-source-index-release! (&mut partial))
+      -1]
+    [(Err _) -1]))
+
+;; The entry module is offered the macros its imports bind, no others.
+(define (compiler-check-semantic-index-entry-macro-candidates-ok?) : bool
+  (and
+    (=
+      (compiler-check-semantic-index-entry-macro-candidates
+        "(import semantic.canonical.shared.*)")
+      1)
+    (=
+      (compiler-check-semantic-index-entry-macro-candidates
+        "(import semantic.canonical.shared.function)")
+      0)))
+
 (define (compiler-check-semantic-index-exact-top-candidate-storage-ok?) : bool
   (let
     [owners-before : i64 (compiler-semantic-source-index-live-owner-count)]
@@ -4829,7 +4875,9 @@
           1))]
     [storage-start : i64 (compiler-semantic-index-smoke-timing-start)]
     [storage-ok : bool
-      (compiler-check-semantic-index-exact-top-candidate-storage-ok?)]
+      (and
+        (compiler-check-semantic-index-exact-top-candidate-storage-ok?)
+        (compiler-check-semantic-index-entry-macro-candidates-ok?))]
     [storage-timing-ok : bool
       (compiler-semantic-index-smoke-timing-record
         "semantic-exact-top-candidate-storage"

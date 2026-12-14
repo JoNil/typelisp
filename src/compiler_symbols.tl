@@ -20,14 +20,13 @@
 
 ;; Top-level and registry symbol keys are non-negative intern/composite ids.
 ;; Store key+1 so a zero-filled scalar key array is immediately a valid empty
-;; table; -1 is the deletion tombstone. Parallel i64 arrays avoid the general
-;; hashmap's enum-slot initialization pass and keep the lookup hot path to two
-;; scalar loads per occupied probe.
+;; table. Parallel i64 arrays avoid the general hashmap's enum-slot
+;; initialization pass and keep the lookup hot path to two scalar loads per
+;; occupied probe.
 (defstruct CompilerSymbolMap
   (keys (__tl_dyn-array i64))
   (values (__tl_dyn-array i64))
   (len i64)
-  (deleted i64)
   (owner u64)
   ;; Read-only aliases share this cell. A copied count cannot hide a mutation.
   (revision (Box u64)))
@@ -425,7 +424,6 @@
       (__tl_make-array i64 capacity)
       (__tl_make-array i64 capacity)
       0
-      0
       (compiler-symbol-map-new-owner!)
       (box (cast 1 : u64)))))
 
@@ -465,9 +463,9 @@
         [encoded : i64 (+ key 1)]
         [slot : i64 (compiler-symbol-map-first-slot key capacity)]
         [mask : i64 (- capacity 1)]
-        ;; Put grows before occupied+tombstone slots reach 75%, so every
-        ;; table always contains an empty slot. Probing therefore terminates
-        ;; on zero without a redundant full-capacity counter in this hot loop.
+        ;; Put grows before occupied slots reach 75%, so every table always
+        ;; contains an empty slot. Probing therefore terminates on zero without
+        ;; a redundant full-capacity counter in this hot loop.
         (while true
           (let
             [present : i64
@@ -499,7 +497,6 @@
     [mask : i64 (- capacity 1)]
     [encoded : i64 (+ key 1)]
     [slot : i64 (compiler-symbol-map-first-slot key capacity)]
-    [first-deleted : i64 -1]
     (compiler-symbol-map-mutated! map)
     ;; Growth keeps one empty slot in every probe sequence.
     (while true
@@ -509,24 +506,11 @@
             (ptr-read (ptr-offset key-data slot)))]
         (cond
           [(= present 0)
-            (let
-              [target : i64
-                (if (>= first-deleted 0)
-                  first-deleted
-                  slot)]
-              (unsafe
-                (ptr-write! (ptr-offset key-data target) encoded)
-                (ptr-write! (ptr-offset value-data target) handle))
-              (+= map.len 1)
-              (if (>= first-deleted 0)
-                (-= map.deleted 1)
-                unit)
-              (return unit))]
-          [(= present -1)
-            (if (< first-deleted 0)
-              (set! first-deleted slot)
-              unit)
-            (set! slot (bit-and (+ slot 1) mask))]
+            (unsafe
+              (ptr-write! (ptr-offset key-data slot) encoded)
+              (ptr-write! (ptr-offset value-data slot) handle))
+            (+= map.len 1)
+            (return unit)]
           [(= present encoded)
             (unsafe
               (ptr-write! (ptr-offset value-data slot) handle))
@@ -563,7 +547,6 @@
     ;; Even an empty reallocation invalidates a captured resolver. Appends
     ;; deliberately invalidate too; no prefix-preservation claim is made.
     (compiler-symbol-map-mutated! map)
-    (set! map.deleted 0)
     (for [i (iterator.range 0 old-capacity)]
       (let
         [encoded : i64
@@ -593,9 +576,8 @@
   [handle : i64]) : bool
   (let
     [capacity : i64 (array-length map.keys)]
-    [used : i64 (+ map.len map.deleted)]
     (when
-      (or (<= capacity 0) (>= (* used 4) (* capacity 3)))
+      (or (<= capacity 0) (>= (* map.len 4) (* capacity 3)))
       (compiler-symbol-map-grow! map)
       (set! capacity (array-length map.keys)))
     (let
@@ -608,7 +590,6 @@
       [mask : i64 (- capacity 1)]
       [encoded : i64 (+ key 1)]
       [slot : i64 (compiler-symbol-map-first-slot key capacity)]
-      [first-deleted : i64 -1]
       (while true
         (let
           [present : i64
@@ -616,21 +597,12 @@
               (ptr-read (ptr-offset key-data slot)))]
           (cond
             [(= present 0)
-              (let
-                [target : i64
-                  (if (>= first-deleted 0)
-                    first-deleted
-                    slot)]
-                (compiler-symbol-map-mutated! map)
-                (unsafe
-                  (ptr-write! (ptr-offset key-data target) encoded)
-                  (ptr-write! (ptr-offset value-data target) handle))
-                (+= map.len 1)
-                (when (>= first-deleted 0) (-= map.deleted 1))
-                (return true))]
-            [(= present -1)
-              (when (< first-deleted 0) (set! first-deleted slot))
-              (set! slot (bit-and (+ slot 1) mask))]
+              (compiler-symbol-map-mutated! map)
+              (unsafe
+                (ptr-write! (ptr-offset key-data slot) encoded)
+                (ptr-write! (ptr-offset value-data slot) handle))
+              (+= map.len 1)
+              (return true)]
             [(= present encoded) (return false)]
             [else (set! slot (bit-and (+ slot 1) mask))])))
       false)))
@@ -641,37 +613,10 @@
   [handle : i64]) : unit
   (let
     [capacity : i64 (array-length map.keys)]
-    [used : i64 (+ map.len map.deleted)]
-    (if (or (<= capacity 0) (>= (* used 4) (* capacity 3)))
+    (if (or (<= capacity 0) (>= (* map.len 4) (* capacity 3)))
       (compiler-symbol-map-grow! map)
       unit)
     (compiler-symbol-map-put-no-grow! map key handle)))
-
-(define (compiler-symbol-map-remove-id!
-  [map : (&mut map CompilerSymbolMap)]
-  [key : i64]) : bool
-  (let
-    [capacity : i64 (array-length map.keys)]
-    (if (<= capacity 0)
-      false
-      (let
-        [encoded : i64 (+ key 1)]
-        [slot : i64 (compiler-symbol-map-first-slot key capacity)]
-        (for [walked (iterator.range 0 capacity)]
-          (let
-            [present : i64 (array-ref map.keys slot)]
-            (cond
-              [(= present 0) (return false)]
-              [(= present encoded)
-                (compiler-symbol-map-mutated! map)
-                (set! (array-ref map.keys slot) -1)
-                (-= map.len 1)
-                (+= map.deleted 1)
-                (return true)]
-              [else
-                (set! slot (bit-and (+ slot 1) (- capacity 1)))
-                unit])))
-        false))))
 
 (define (compiler-symbol-map-lookup-id
   [map : (& map CompilerSymbolMap)]
@@ -1180,26 +1125,6 @@
           (compiler-symbol-map-put-if-absent! (&mut macros) key-id handle)]
         (CompilerSymbols values types macros decls owner-names decl-count))]))
 
-(define (compiler-symbols-remove-macro-alias-if-handle
-  [symbols : (& CompilerSymbols)]
-  [name-id : i64]
-  [handle : i64]) : CompilerSymbols
-  (match (compiler-symbols-shared-view symbols)
-    [(CompilerSymbols values types macros decls owner-names decl-count)
-      (match (compiler-symbol-map-lookup-id
-        (& macros)
-        (compiler-symbol-name-id-key name-id))
-        [(Some existing)
-          (if (= existing handle)
-            (begin
-              (compiler-symbol-map-remove-id!
-                (&mut macros)
-                (compiler-symbol-name-id-key name-id))
-              (CompilerSymbols values types macros decls owner-names decl-count))
-            (CompilerSymbols values types macros decls owner-names decl-count))]
-        [(None)
-          (CompilerSymbols values types macros decls owner-names decl-count)])]))
-
 (define (compiler-registries-add-variant-alias-key-id
   [registries : (& CompilerRegistries)]
   [key-id : i64]
@@ -1317,6 +1242,22 @@
         (compiler-symbols-handle-decl-index handle)
         (compiler-symbol-root-module-id)))))
 
+;; Whether `module-id` itself declares the declaration `handle` names, rather
+;; than binding it through an import.
+(define (compiler-symbols-handle-declared-in?
+  [symbols : (& symbols CompilerSymbols)]
+  [handle : i64]
+  [module-id : i64]) : bool
+  (let
+    [owner-id : i64
+      (compiler-symbols-owner-module-id-at-index-or
+        symbols
+        (compiler-symbols-handle-decl-index handle)
+        (compiler-symbol-root-module-id))]
+    (if (compiler-symbol-root-module-id? module-id)
+      (compiler-symbol-root-module-id? owner-id)
+      (= owner-id module-id))))
+
 ;; The declaration index of `module-id`'s own value declaration of `name-id`,
 ;; or -1 when the module's binding of that name is missing or an import alias.
 ;; Such a declaration shadows the same name brought in by an unaliased
@@ -1332,20 +1273,31 @@
         module-id
         name-id
         -1)]
-    (if (< handle 0)
-      -1
-      (let
-        [decl-index : i64 (compiler-symbols-handle-decl-index handle)]
-        [owner-id : i64
-          (compiler-symbols-owner-module-id-at-index-or
-            symbols
-            decl-index
-            (compiler-symbol-root-module-id))]
-        (if (if (compiler-symbol-root-module-id? module-id)
-          (compiler-symbol-root-module-id? owner-id)
-          (= owner-id module-id))
-          decl-index
-          -1)))))
+    (if (and
+      (>= handle 0)
+      (compiler-symbols-handle-declared-in? symbols handle module-id))
+      (compiler-symbols-handle-decl-index handle)
+      -1)))
+
+;; The macro `module-id` itself declares as `name-id`, or the missing handle.
+;; An import of the module binds only these: it does not re-export what the
+;; module imported (SPEC 4.4).
+(define (compiler-symbols-module-own-macro-handle
+  [symbols : (& symbols CompilerSymbols)]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (let
+    [handle : i64
+      (compiler-symbols-lookup-macro-in-module-id-or
+        symbols
+        module-id
+        name-id
+        (compiler-symbols-missing-handle))]
+    (if (and
+      (compiler-symbols-handle-found? handle)
+      (compiler-symbols-handle-declared-in? symbols handle module-id))
+      handle
+      (compiler-symbols-missing-handle))))
 
 (define (compiler-symbols-add-value-in-module-id
   [symbols : (& CompilerSymbols)]
@@ -1530,16 +1482,14 @@
   [module-id : i64]
   [name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (let
-    [key-id : i64 (compiler-symbol-module-key-id-by-id module-id name-id)]
-    [next
-      (try
-        (compiler-symbols-add-macro-id symbols key-id module-id name-id handle))]
-    (Ok
-      (compiler-symbols-add-macro-alias-key-id
-        (& next)
-        (compiler-symbol-name-id-key name-id)
-        handle))))
+  ;; Like a type, a macro is keyed by its own module only. The entry module's
+  ;; keys are bare, so a bare key here would expose every loaded macro to it.
+  (compiler-symbols-add-macro-id
+    symbols
+    (compiler-symbol-module-key-id-by-id module-id name-id)
+    module-id
+    name-id
+    handle))
 
 (define (compiler-symbols-lookup-value-in-module-id
   [symbols : (& symbols CompilerSymbols)]
@@ -1936,64 +1886,6 @@
     [(ModuleBody _ _) symbols]
     [_ symbols]))
 
-(define (compiler-symbols-remove-decl-macro-alias
-  [symbols : CompilerSymbols]
-  [decl : (& ast.AstDecl)]
-  [index : i64]) : CompilerSymbols
-  (match (ast.ast-decl-unwrapped-ref decl)
-    [(DefMacro _ name _ _ _)
-      (compiler-symbols-remove-macro-alias-if-handle
-        (& symbols)
-        name
-        (compiler-symbol-make-handle (compiler-symbol-kind-defmacro) index))]
-    [_ symbols]))
-
-(define (compiler-symbols-macro-module-set-add-decl
-  [modules : sym_i64_env.SymI64Env]
-  [module-id : i64]
-  [decl : (& ast.AstDecl)]) : sym_i64_env.SymI64Env
-  (match decl
-    [(DefMacro decl-meta _ _ _ _)
-      (if (sym_i64_env.sym-i64-contains-id modules module-id)
-        modules
-        (sym_i64_env.sym-i64-bind-id modules module-id 1))]
-    [(Unsafe inner)
-      (compiler-symbols-macro-module-set-add-decl modules module-id inner)]
-    [(ModuleBody name body)
-      (compiler-symbols-macro-module-set-list body name modules)]
-    [_ modules]))
-
-(define (compiler-symbols-macro-module-set-list
-  [decls : (& ast.AstDeclList)]
-  [module-id : i64]
-  [modules : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (let
-    [cur-modules : sym_i64_env.SymI64Env modules]
-    [cur-module : i64 module-id]
-    [decl-count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range 0 decl-count)]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        (match decl
-          [(Module next-module) (set! cur-module next-module)]
-          [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
-               (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
-            unit]
-          [_
-            (set!
-              cur-modules
-              (compiler-symbols-macro-module-set-add-decl
-                cur-modules
-                cur-module
-                decl))])))
-    cur-modules))
-
-(define (compiler-symbols-macro-module-set [decls : (& ast.AstDeclList)]) : sym_i64_env.SymI64Env
-  (compiler-symbols-macro-module-set-list
-    decls
-    (compiler-symbol-root-module-id)
-    (sym_i64_env.sym-i64-empty)))
-
 (define (compiler-symbols-module-owner-map-add
   [modules : sym_i64_env.SymI64Env]
   [module-id : i64]
@@ -2048,58 +1940,28 @@
       (compiler-symbols-dotted-suffix-owner-module-id modules path-owner-id)]
     (cond [(>= exact-owner 0) exact-owner] [else suffix-owner])))
 
-(defstruct CompilerSymbolsModuleSets
-  (macro-modules sym_i64_env.SymI64Env)
-  (dotted-modules sym_i64_env.SymI64Env))
-
-(define (compiler-symbols-module-sets-list
+(define (compiler-symbols-dotted-modules-list
   [decls : (& ast.AstDeclList)]
-  [module-id : i64]
-  [sets : CompilerSymbolsModuleSets]) : CompilerSymbolsModuleSets
+  [modules : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
   (let
-    [macro-modules : sym_i64_env.SymI64Env sets.macro-modules]
-    [dotted-modules : sym_i64_env.SymI64Env sets.dotted-modules]
-    [cur-module : i64 module-id]
-    [decl-count : i64 (ast.ast-decl-list-len decls)]
-    (for [index (iterator.range 0 decl-count)]
-      (let
-        [decl (ast.ast-decl-list-ref-borrowed decls index)]
-        (match decl
-          [(Module next-module) (set! cur-module next-module)]
-          [(Import decl-meta (Spec _ _ (Some target-module) _ _))
-            (set!
+    [dotted-modules : sym_i64_env.SymI64Env modules]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Import _ (Spec _ _ (Some target-module) _ _))
+          (set!
+            dotted-modules
+            (compiler-symbols-dotted-import-module-set-add-target
               dotted-modules
-              (compiler-symbols-dotted-import-module-set-add-target
-                dotted-modules
-                target-module))]
-          [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
-               (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
-            unit]
-          [(ModuleBody name body-box)
-            (let
-              [nested : CompilerSymbolsModuleSets
-                (compiler-symbols-module-sets-list
-                  body-box
-                  name
-                  (CompilerSymbolsModuleSets macro-modules dotted-modules))]
-              (set! macro-modules nested.macro-modules)
-              (set! dotted-modules nested.dotted-modules))]
-          [_
-            (set!
-              macro-modules
-              (compiler-symbols-macro-module-set-add-decl
-                macro-modules
-                cur-module
-                decl))])))
-    (CompilerSymbolsModuleSets macro-modules dotted-modules)))
+              target-module))]
+        [(ModuleBody _ body)
+          (set!
+            dotted-modules
+            (compiler-symbols-dotted-modules-list body dotted-modules))]
+        [_ unit]))
+    dotted-modules))
 
-(define (compiler-symbols-module-sets [decls : (& ast.AstDeclList)]) : CompilerSymbolsModuleSets
-  (compiler-symbols-module-sets-list
-    decls
-    (compiler-symbol-root-module-id)
-    (CompilerSymbolsModuleSets
-      (sym_i64_env.sym-i64-empty)
-      (sym_i64_env.sym-i64-empty))))
+(define (compiler-symbols-dotted-modules [decls : (& ast.AstDeclList)]) : sym_i64_env.SymI64Env
+  (compiler-symbols-dotted-modules-list decls (sym_i64_env.sym-i64-empty)))
 
 ;; Real (non-Import/Module/Test) decls grouped by their enclosing module, built
 ;; once so alias installation touches only a module's own decls instead of
@@ -2222,118 +2084,6 @@
             (+= i 1)))
         head)]))
 
-(define (compiler-symbols-defmacro-decl? [decl : (& ast.AstDecl)]) : bool
-  (match decl
-    [(DefMacro _ _ _ _ _) true]
-    [(Unsafe inner-box) (compiler-symbols-defmacro-decl? (& (deref inner-box)))]
-    [_ false]))
-
-;; Modules that own an indexed macro declaration, one bit per intern name id,
-;; set by `compiler-symbols-index-decl` (the only writer of declarations and
-;; their owners). Every macro-map handle names such a declaration, so a clear
-;; bit proves a module has no macro in any table. A set bit may be stale (the
-;; table was dropped, or the alias pass removed the module's aliases); the
-;; caller then removes aliases that are not there, which changes nothing.
-(define compiler-symbols-macro-owner-bits : (__tl_dyn-array i64)
-  (__tl_make-array i64 (shr (ci.intern-capacity) 6)))
-
-(define (compiler-symbols-macro-owner-bit-in-range? [module-id : i64]) : bool
-  (and (>= module-id 0) (< module-id (ci.intern-capacity))))
-
-(define (compiler-symbols-note-macro-owner! [module-id : i64]) : unit
-  (when
-    (compiler-symbols-macro-owner-bit-in-range? module-id)
-    (let
-      [word : i64 (shr module-id 6)]
-      (set!
-        (array-ref compiler-symbols-macro-owner-bits word)
-        (bit-or
-          (array-ref compiler-symbols-macro-owner-bits word)
-          (shl 1 (bit-and module-id 63)))))))
-
-;; Whether `module-id` may own a macro of the table: false only when no table
-;; ever indexed a macro declaration it owns. Ids outside the name range
-;; answer true.
-(define (compiler-symbols-module-may-own-macro? [module-id : i64]) : bool
-  (if (compiler-symbols-macro-owner-bit-in-range? module-id)
-    (!=
-      (bit-and
-        (array-ref compiler-symbols-macro-owner-bits (shr module-id 6))
-        (shl 1 (bit-and module-id 63)))
-      0)
-    true))
-
-(define (compiler-symbols-remove-module-macro-aliases-from-map
-  [symbols : (& CompilerSymbols)]
-  [target-module-id : i64]) : CompilerSymbols
-  (let
-    [cur-symbols : CompilerSymbols (compiler-symbols-shared-view symbols)]
-    (match (compiler-symbols-shared-view cur-symbols)
-      [(CompilerSymbols _ _ macros decls _ _)
-        (let
-          [capacity : i64 (array-length macros.keys)]
-          (for [index (iterator.range 0 capacity)]
-            (if (> (array-ref macros.keys index) 0)
-              (let
-                [handle : i64 (array-ref macros.values index)]
-                [decl-index : i64 (compiler-symbol-handle-index handle)]
-                (if (and
-                  (>= decl-index 0)
-                  (< decl-index (compiler-symbols-decl-count cur-symbols))
-                  (=
-                    (compiler-symbol-handle-kind handle)
-                    (compiler-symbol-kind-defmacro))
-                  (=
-                    (compiler-symbols-owner-module-id-at-index-or
-                      cur-symbols
-                      decl-index
-                      (compiler-symbol-root-module-id))
-                    target-module-id))
-                  (set!
-                    cur-symbols
-                    (compiler-symbols-remove-decl-macro-alias
-                      cur-symbols
-                      (& (array-ref decls decl-index))
-                      decl-index))
-                  unit))
-              unit))
-          cur-symbols)])))
-
-;; An explicit `module ... as alias` import resolves dotted uses through the
-;; import target directly. It should not leave the module's legacy bare macro
-;; alias in the importer.
-(define (compiler-symbols-remove-module-macro-aliases-indexed
-  [symbols : CompilerSymbols]
-  [decls : (& decls ast.AstDeclList)]
-  [index : (& ModuleDeclIndex)]
-  [target-module-id : i64]
-  [handle-index-offset : i64]) : CompilerSymbols
-  (let
-    [head : i64 (compiler-module-decl-index-head index target-module-id)]
-    (match index
-      [(ModuleDeclIndex _ _ _ ent-pos ent-ridx ent-next)
-        (let
-          [decl-offset : i64 decls.offset]
-          [slots : (__tl_dyn-array ast.AstDecl) decls.slots]
-          [cur-symbols : CompilerSymbols symbols]
-          [k : i64 head]
-          (if (< k 0)
-            (set!
-              cur-symbols
-              (compiler-symbols-remove-module-macro-aliases-from-map
-                (& cur-symbols)
-                target-module-id))
-            unit)
-          (while (>= k 0)
-            (set!
-              cur-symbols
-              (compiler-symbols-remove-decl-macro-alias
-                cur-symbols
-                (& (array-ref slots (+ decl-offset (array-ref ent-pos k))))
-                (+ handle-index-offset (array-ref ent-ridx k))))
-            (set! k (array-ref ent-next k)))
-          cur-symbols)])))
-
 (define (compiler-symbols-add-module-aliases-indexed
   [symbols : CompilerSymbols]
   [decls : (& decls ast.AstDeclList)]
@@ -2368,15 +2118,13 @@
     importer-module
     alias))
 
-;; Replay a retained module import over just the appended handles. Bare
-;; cleanup is handle-specific, so it cannot erase a different provider's
-;; selected binding. Wildcard aliases are installed after bare cleanup.
+;; Bind the macros a wildcard import of `target-module-id` brings into the
+;; importer, over just the handles appended from `first` on.
 (define (compiler-symbols-replay-module-macro-import
   [symbols : CompilerSymbols]
   [first : i64]
   [target-module-id : i64]
-  [importer-module-id : i64]
-  [remove-bare? : bool]) : CompilerSymbols
+  [importer-module-id : i64]) : CompilerSymbols
   (let
     [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls (& symbols))]
     ;; Alias edits never move declarations or owners, so the owner lane is
@@ -2395,24 +2143,14 @@
         (= (array-ref owners index) target-module-id)
         (match (ast.ast-decl-unwrapped-ref (& (array-ref decls index)))
           [(DefMacro _ name _ _ _)
-            (let
-              [handle : i64
+            (set!
+              cur-symbols
+              (compiler-symbols-add-macro-alias-key-id
+                (& cur-symbols)
+                (compiler-symbol-module-key-id-by-id importer-module-id name)
                 (compiler-symbol-make-handle
                   (compiler-symbol-kind-defmacro)
-                  index)]
-              (set!
-                cur-symbols
-                (if remove-bare?
-                  (compiler-symbols-remove-macro-alias-if-handle
-                    (& cur-symbols)
-                    name
-                    handle)
-                  (compiler-symbols-add-macro-alias-key-id
-                    (& cur-symbols)
-                    (compiler-symbol-module-key-id-by-id
-                      importer-module-id
-                      name)
-                    handle))))]
+                  index)))]
           [_ unit])))
     cur-symbols))
 
@@ -2435,12 +2173,12 @@
         symbols
         target-module-id
         item-id)]
-    [macro-handle : option_i64.Option
-      (compiler-symbols-lookup-macro-in-module-id
+    [macro-handle : i64
+      (compiler-symbols-module-own-macro-handle
         symbols
         target-module-id
         item-id)]
-    ;; A selected binding takes precedence over tentative bare aliases from
+    ;; A selected value takes precedence over tentative bare aliases from
     ;; other modules, including the target module's own name for the alias.
     ;; The loader diagnoses actual name collisions.
     (match (compiler-symbols-shared-view symbols)
@@ -2453,10 +2191,9 @@
           [(Some handle)
             (compiler-symbol-map-bind-id! (&mut types) alias-key handle)]
           [(None) unit])
-        (match macro-handle
-          [(Some handle)
-            (compiler-symbol-map-bind-id! (&mut macros) alias-key handle)]
-          [(None) unit])
+        (when
+          (compiler-symbols-handle-found? macro-handle)
+          (compiler-symbol-map-bind-id! (&mut macros) alias-key macro-handle))
         (CompilerSymbols values types macros decls owner-names decl-count)])))
 
 (define (build-compiler-symbol-aliases-list-with-index-offset
@@ -2464,7 +2201,6 @@
   [decls : (& ast.AstDeclList)]
   [symbols : CompilerSymbols]
   [module-id : i64]
-  [macro-modules : sym_i64_env.SymI64Env]
   [handle-index-offset : i64]) : CompilerSymbols
   (let
     [cur-symbols : CompilerSymbols symbols]
@@ -2487,35 +2223,18 @@
             [(Import
                 decl-meta
                 (Spec _ _ (Some target-module-id) (Some alias) _))
-              (let
-                [target-has-macros : bool
-                  (or
-                    (sym_i64_env.sym-i64-contains-id
-                      macro-modules
-                      target-module-id)
-                    (compiler-symbols-module-may-own-macro? target-module-id))]
-                [without-bare-macros : CompilerSymbols
-                  (if target-has-macros
-                    (compiler-symbols-remove-module-macro-aliases-indexed
-                      cur-symbols
-                      all-decls
-                      (& decl-index)
-                      target-module-id
-                      handle-index-offset)
-                    cur-symbols)]
-                (if (= alias cbi.compiler-builtin-id-fix-empty)
-                  (compiler-symbols-add-module-aliases-indexed
-                    without-bare-macros
-                    all-decls
-                    (& decl-index)
-                    target-module-id
-                    cur-module-id
-                    handle-index-offset)
-                  without-bare-macros))]
+              (if (= alias cbi.compiler-builtin-id-fix-empty)
+                (compiler-symbols-add-module-aliases-indexed
+                  cur-symbols
+                  all-decls
+                  (& decl-index)
+                  target-module-id
+                  cur-module-id
+                  handle-index-offset)
+                cur-symbols)]
             [_ cur-symbols])]
         (set! cur-symbols next-symbols)))
-    ;; Apply selected-item imports after aliased module imports so a later
-    ;; `(import M as alias)` cannot erase an earlier `(import M.item)`.
+    ;; A selected item binds over the aliases the wildcard imports installed.
     (when
       has-selected-item
       (set! cur-module-id module-id)
@@ -2540,14 +2259,12 @@
   [all-decls : (& ast.AstDeclList)]
   [decls : (& ast.AstDeclList)]
   [symbols : (& CompilerSymbols)]
-  [module-id : i64]
-  [macro-modules : sym_i64_env.SymI64Env]) : CompilerSymbols
+  [module-id : i64]) : CompilerSymbols
   (build-compiler-symbol-aliases-list-with-index-offset
     all-decls
     decls
     (owned_view.compiler-owned-reference-shared-view symbols)
     module-id
-    macro-modules
     0))
 
 (define (compiler-symbol-decl-counts-for-index? [decl : (& ast.AstDecl)]) : bool
@@ -2745,9 +2462,6 @@
         [source (ast.ast-decl-unwrapped-ref decl)]
         (+= compiler-symbols-revision 1)
         (compiler-symbol-map-mutated! (&mut types))
-        (when
-          (compiler-symbols-defmacro-decl? source)
-          (compiler-symbols-note-macro-owner! module-id))
         (set!
           (array-ref decls index)
           (owned_view.compiler-owned-reference-shared-view source))
@@ -3069,15 +2783,12 @@
               0
               (compiler-symbol-root-module-id)
               cbi.compiler-builtin-id-fix-empty))]
-        [macro-modules : sym_i64_env.SymI64Env
-          (compiler-symbols-macro-module-set decls)]
         [aliased : CompilerSymbols
           (build-compiler-symbol-aliases-list
             decls
             decls
             (& symbols)
-            (compiler-symbol-root-module-id)
-            macro-modules)]
+            (compiler-symbol-root-module-id))]
         (Ok aliased))]))
 
 (define (build-compiler-symbols-with-paths-and-capacity
@@ -3087,8 +2798,8 @@
   (match program
     [(Program decls)
       (let
-        [module-sets : CompilerSymbolsModuleSets
-          (compiler-symbols-module-sets decls)]
+        [dotted-modules : sym_i64_env.SymI64Env
+          (compiler-symbols-dotted-modules decls)]
         [decl-count : i64 (compiler-decl-list-index-count decls)]
         [symbols
           (try
@@ -3102,7 +2813,7 @@
                 (if (> requested-capacity decl-count)
                   requested-capacity
                   decl-count))
-              module-sets.dotted-modules
+              dotted-modules
               0
               (compiler-symbol-root-module-id)))]
         [aliased : CompilerSymbols
@@ -3110,8 +2821,7 @@
             decls
             decls
             (& symbols)
-            (compiler-symbol-root-module-id)
-            module-sets.macro-modules)]
+            (compiler-symbol-root-module-id))]
         (Ok aliased))]))
 
 (define (build-compiler-symbols-with-paths
@@ -3226,18 +2936,16 @@
           old-count
           module-id
           cbi.compiler-builtin-id-fix-empty))]
-    [macro-modules : sym_i64_env.SymI64Env
-      (compiler-symbols-macro-module-set decls)]
-    [aliased : CompilerSymbols
+    ;; The alias pass reads the owner of each appended declaration.
+    (Ok
       (build-compiler-symbol-aliases-list-with-index-offset
         decls
         decls
-        appended
+        (compiler-symbols-with-decl-count
+          (& appended)
+          (+ old-count added-count))
         module-id
-        macro-modules
-        old-count)]
-    (Ok
-      (compiler-symbols-with-decl-count (& aliased) (+ old-count added-count)))))
+        old-count))))
 
 (define (compiler-registries-lookup-variant-id
   [registries : (& registries CompilerRegistries)]

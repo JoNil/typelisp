@@ -47,9 +47,8 @@ in the source text was hidden from both parses, for example by a new cfg name.
 
 Exclusions:
 
-- `MacroSurfaceCallDeclCacheLookup`, `MacroFlatImportTargetCacheLookup`,
-  `MacroGeneratedTargetReplayScan` and `MacroGeneratedTargetReplay` are cache
-  lookups and replay classifications.
+- `MacroSurfaceCallDeclCacheLookup`, `MacroGeneratedTargetReplayScan` and
+  `MacroGeneratedTargetReplay` are cache lookups and replay classifications.
 - `MacroMaybeDecl`, `TcMaybeMacroCallHead`,
   `MacroMaybeGeneratedModuleExtension`, `MacroMaybeDeclList`,
   `MacroMaybeHygieneName`, `MacroMaybeAstDecl`, `MacroMaybeSpliceDecls` and
