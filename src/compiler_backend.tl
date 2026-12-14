@@ -17438,7 +17438,7 @@
             [lo-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [hi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [disp-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [win64-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
+            [abi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [em-lo-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [em-hi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             (for [i (iterator.range 0 data.sweep-count)]
@@ -17447,7 +17447,7 @@
               (set! (array-ref lo-arr i) (array-ref data.sweep-lo-arr i))
               (set! (array-ref hi-arr i) (array-ref data.sweep-hi-arr i))
               (set! (array-ref disp-arr i) (array-ref data.sweep-disp-arr i))
-              (set! (array-ref win64-arr i) (array-ref data.sweep-win64-arr i))
+              (set! (array-ref abi-arr i) (array-ref data.sweep-abi-arr i))
               (set! (array-ref em-lo-arr i) (array-ref data.sweep-em-lo-arr i))
               (set! (array-ref em-hi-arr i) (array-ref data.sweep-em-hi-arr i)))
             (set! data.sweep-sym-off sym-off)
@@ -17455,7 +17455,7 @@
             (set! data.sweep-lo-arr lo-arr)
             (set! data.sweep-hi-arr hi-arr)
             (set! data.sweep-disp-arr disp-arr)
-            (set! data.sweep-win64-arr win64-arr)
+            (set! data.sweep-abi-arr abi-arr)
             (set! data.sweep-em-lo-arr em-lo-arr)
             (set! data.sweep-em-hi-arr em-hi-arr)
             (if (> (array-length data.sweep-addr-rbp) 0)
@@ -17694,10 +17694,17 @@
           (set! (array-ref (deref current).sweep-hi-arr idx) hi)
           (set! (array-ref (deref current).sweep-disp-arr idx) disp)
           (set!
-            (array-ref (deref current).sweep-win64-arr idx)
-            (if win64
-              1
-              0))
+            (array-ref (deref current).sweep-abi-arr idx)
+            (bit-or
+              (if win64
+                1
+                0)
+              (bit-and
+                (be_state.compiler-backend-function-state-i64
+                  (be_state.compiler-backend-state-function-state backend-state)
+                  be_state.compiler-backend-function-i64-emit-plan-reg-mask)
+                (shl 65535 32))
+              (shl 1 48)))
           (set! (array-ref (deref current).sweep-em-lo-arr idx) em-lo)
           (set! (array-ref (deref current).sweep-em-hi-arr idx) em-hi)
           (if (> (array-length (deref current).sweep-addr-start-arr) 0)
@@ -17708,7 +17715,7 @@
               (set!
                 (array-ref (deref current).sweep-addr-len-arr idx)
                 (if (deref current).sweep-addr-overflow
-                  0
+                  -1
                   (-
                     (deref current).sweep-addr-count
                     (deref current).sweep-addr-flushed))))
@@ -17848,6 +17855,21 @@
       em-hi
       true)))
 
+;; Record a function whose stores are not swept: both slot windows are empty.
+(define (compiler-backend-sweep-record-unswept!
+  [backend-state : be_state.CompilerBackendState]
+  [symbol : (& str)]) : unit
+  (compiler-backend-sweep-record!
+    backend-state
+    (be_state.compiler-backend-state-stream-state backend-state)
+    symbol
+    8
+    0
+    0
+    8
+    0
+    (be_state.compiler-backend-current-fn-win64? backend-state)))
+
 ;; Commit census and sweep state only for the layout that emit-function returns.
 ;; Shrink-wrap fallback retries can change the prologue push count and frame
 ;; displacement, so a discarded attempt must never enter the ordered sweep
@@ -17895,7 +17917,8 @@
   ;; tracks %rsp-relative var slots; keep shrink-wrapped interior prologues
   ;; and fixed %rbp-anchored frames conservatively excluded.
   (cond
-    [(or shrinkwrap-active? rbp-anchored?) unit]
+    [(or shrinkwrap-active? rbp-anchored?)
+      (compiler-backend-sweep-record-unswept! backend-state symbol)]
     [fpo-ok
       (compiler-backend-sweep-addr-lift!
         (be_state.compiler-backend-state-stream-state backend-state)
@@ -17935,7 +17958,7 @@
           (be_state.compiler-backend-state-function-state backend-state)
           be_state.compiler-backend-scratch-i64-emergency-used-count)
         outgoing)]
-    [else unit]))
+    [else (compiler-backend-sweep-record-unswept! backend-state symbol)]))
 
 ;; Arena for the address-extent tables. It is created on
 ;; first use and rewound by `sweep-reset!` at the end of every program's sweep,

@@ -1,0 +1,2 @@
+# Format: id|host|opt-levels|source|exit|stdout|stderr|source-imports|stdin
+peephole_call_facts|all|0,1,2|tests/integration/peephole_call_facts.tl|42|-|-|-|-

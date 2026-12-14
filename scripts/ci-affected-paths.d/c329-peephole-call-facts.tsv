@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/peephole_call_facts.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The register a zero-store run borrows beside forwarded floats is pinned through asm-shape.d/c329-peephole-call-facts.cases.
