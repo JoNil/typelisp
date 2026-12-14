@@ -1938,18 +1938,14 @@
 
 (define (compiler-symbols-remove-decl-macro-alias
   [symbols : CompilerSymbols]
-  [decl : ast.AstDecl]
+  [decl : (& ast.AstDecl)]
   [index : i64]) : CompilerSymbols
-  (match decl
-    [(DefMacro decl-meta name _ _ _)
+  (match (ast.ast-decl-unwrapped-ref decl)
+    [(DefMacro _ name _ _ _)
       (compiler-symbols-remove-macro-alias-if-handle
         (& symbols)
         name
         (compiler-symbol-make-handle (compiler-symbol-kind-defmacro) index))]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (compiler-symbols-remove-decl-macro-alias symbols inner index))]
     [_ symbols]))
 
 (define (compiler-symbols-macro-module-set-add-decl
@@ -2297,7 +2293,7 @@
                     cur-symbols
                     (compiler-symbols-remove-decl-macro-alias
                       cur-symbols
-                      (ast.ast-array-shared-view decls decl-index)
+                      (& (array-ref decls decl-index))
                       decl-index))
                   unit))
               unit))
@@ -2333,9 +2329,7 @@
               cur-symbols
               (compiler-symbols-remove-decl-macro-alias
                 cur-symbols
-                (ast.ast-array-shared-view
-                  slots
-                  (+ decl-offset (array-ref ent-pos k)))
+                (& (array-ref slots (+ decl-offset (array-ref ent-pos k))))
                 (+ handle-index-offset (array-ref ent-ridx k))))
             (set! k (array-ref ent-next k)))
           cur-symbols)])))
@@ -2399,7 +2393,7 @@
         count)]
       (when
         (= (array-ref owners index) target-module-id)
-        (match (ast.ast-decl-unwrapped (& (array-ref decls index)))
+        (match (ast.ast-decl-unwrapped-ref (& (array-ref decls index)))
           [(DefMacro _ name _ _ _)
             (let
               [handle : i64
@@ -2748,10 +2742,7 @@
   (match symbols
     [(CompilerSymbols values types macros decls owner-module-ids decl-count)
       (let
-        [source
-          (match decl
-            [(Unsafe inner) inner]
-            [_ decl])]
+        [source (ast.ast-decl-unwrapped-ref decl)]
         (+= compiler-symbols-revision 1)
         (compiler-symbol-map-mutated! (&mut types))
         (when
@@ -2845,7 +2836,7 @@
       [module-id : i64
         (array-ref (compiler-symbols-owner-module-ids symbols) target)]
       (match (compiler-symbol-owner-decl-name-id
-        (& (ast.ast-array-shared-view (compiler-symbols-decls symbols) target)))
+        (compiler-symbols-decl-unwrapped-ref-at-index symbols target))
         [(Some owner-name-id)
           (if (or
             (compiler-symbol-root-module-id? module-id)
@@ -3736,8 +3727,7 @@
       (if (>= position decl-count)
         (return (Ok cur-registries))
         (let
-          [decl : ast.AstDecl
-            (ast.ast-array-shared-view decls.slots (+ decl-offset position))]
+          [decl (& (array-ref decls.slots (+ decl-offset position)))]
           [decl-path : String (ast.ast-decl-path-list-get paths position "")]
           (match decl
             [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
@@ -3746,9 +3736,8 @@
             [(Module next-module)
               (+= position 1)
               (set! cur-module-id next-module)]
-            [(ModuleBody name body-box)
+            [(ModuleBody name body)
               (let
-                [body : ast.AstDeclList (deref body-box)]
                 [body-count : i64 (compiler-decl-list-index-count body)]
                 [body-paths : ast.AstDeclPathList
                   (compiler-symbol-path-list-repeat
@@ -3759,7 +3748,7 @@
                       position
                       cbi.compiler-builtin-id-fix-empty))]
                 (match (build-compiler-registry-list-in-module
-                  (& body)
+                  body
                   (& body-paths)
                   (compiler-registries-shared-view cur-registries)
                   cur-index
@@ -3774,7 +3763,7 @@
             [(or (DefEnum _ name _ variants)
                  (DefEnumLifetimes _ name _ _ variants))
               (match (build-compiler-variant-registry-list-in-module
-                (& variants)
+                variants
                 (compiler-registries-shared-view cur-registries)
                 cur-module-id
                 decl-path
@@ -3791,11 +3780,11 @@
             [(or (DefStruct _ name _ _ fields)
                  (DefStructLifetimes _ name _ _ _ fields))
               (match (build-compiler-field-registry-list
-                (& fields)
+                fields
                 (compiler-registries-shared-view cur-registries)
                 (&mut
                   (compiler-symbol-map-with-capacity
-                    (* 2 (ast.ast-field-def-list-len (& fields)))))
+                    (* 2 (ast.ast-field-def-list-len fields))))
                 cur-module-id
                 decl-path
                 name
@@ -3891,6 +3880,23 @@
   (let
     [symbols (try (build-compiler-symbols program))]
     (build-compiler-registries-with-symbols program (& symbols))))
+
+(define (compiler-symbols-decl-valid-index?
+  [symbols : (& symbols CompilerSymbols)]
+  [target : i64]) : bool
+  (and (>= target 0) (< target (compiler-symbols-decl-count symbols))))
+
+(define (compiler-symbols-decl-ref-at-index
+  [symbols : (& symbols CompilerSymbols)]
+  [target : i64]) : (& symbols ast.AstDecl)
+  (match symbols
+    [(CompilerSymbols _ _ _ decls _ _) (& (array-ref decls target))]))
+
+(define (compiler-symbols-decl-unwrapped-ref-at-index
+  [symbols : (& symbols CompilerSymbols)]
+  [target : i64]) : (& symbols ast.AstDecl)
+  (ast.ast-decl-unwrapped-ref
+    (compiler-symbols-decl-ref-at-index symbols target)))
 
 (define (compiler-symbols-decl-at-index
   [symbols : (& symbols CompilerSymbols)]
