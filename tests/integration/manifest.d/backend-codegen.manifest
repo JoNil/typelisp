@@ -76,5 +76,6 @@ register_float_aggregate_f64|all|-|tests/integration/register_float_aggregate_f6
 register_float_aggregate_f32|all|-|tests/integration/register_float_aggregate_f32.tl|42|-|-|-|-
 runtime_leaf_aliases|all|0,1,2|tests/integration/runtime_leaf_aliases.tl|42|-|-|-|stage-stdlib
 runtime_memchr|all|0,1,2|tests/integration/runtime_memchr.tl|42|-|-|-|stage-stdlib
+folded_index_spilled_base|all|0,1,2|tests/integration/folded_index_spilled_base.tl|183|-|-|-|-
 tail_call_stack_param_borrow|all|0,1,2|tests/integration/tail_call_stack_param_borrow.tl|7|-|-|-|-
 register_view_match_write|all|0,1,2|tests/integration/register_view_match_write.tl|42|-|-|-|-

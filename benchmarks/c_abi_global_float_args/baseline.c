@@ -24,7 +24,18 @@ typedef struct {
   double c;
 } Mixed24;
 
+typedef struct {
+  double a;
+} Float8;
+
+typedef struct {
+  float a;
+  float b;
+} Pair8;
+
 double tl_cabi_extern_f64 = 6.0;
+Float8 tl_cabi_extern_float8 = {6.0};
+Pair8 tl_cabi_extern_pair8 = {6.0f, 7.0f};
 
 int64_t tl_cabi_gf_f64(int64_t a, int64_t b, double c) {
   return a * 100 + b * 10 + (int64_t)c;

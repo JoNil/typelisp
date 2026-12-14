@@ -1,6 +1,6 @@
-# A global f32 or f64 argument keeps the other arguments of its call right
-# (#11767).
+# A global f32 or f64, or global struct of one such word, as an argument keeps the
+# other arguments of its call right (#11767).
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
-c_abi_global_float_args|all|0,1,2|tests/integration/c_abi_global_float_args.tl|0|219 281 216 27198 2197\n1239456 1239 1238 91827\n|-|benchmarks/c_abi_global_float_args/baseline.c stdlib/io.tl|-
+c_abi_global_float_args|all|0,1,2|tests/integration/c_abi_global_float_args.tl|0|219 281 216 27198 2197\n1239456 1239 1238 91827\n6932 6932 6932\n67932 67932 67932\n|-|benchmarks/c_abi_global_float_args/baseline.c stdlib/io.tl|-
 global_float_args|all|0,1,2|tests/integration/global_float_args.tl|0|23981\n23981\n32981\n|-|stdlib/io.tl|-

@@ -34,6 +34,7 @@ rules, the bounds and how expectations are derived.
 | 4 | 4000000-4999999 | `arena.tl` (#7861) | nested `with-arena` regions holding Box-backed cells and borrows two aggregate levels deep, first-class arenas with phases, rewind, `with-escape`/`with-scratch` clone-out; a poisoned-memory canary | region value escaping to a binding, field, tuple, enum, closure, result or `in-arena` store; clone-out of a reference; #8171/#8173 shapes; use after rewind or `destroy-safe!` (E0208) |
 | 5 | 5000000-5999999 | `conc.tl` (#7862) | escaping and non-escaping closures with by-value and `&`/`&mut` captures, typed spawn/join, `spawn-i64-vec` arena tasks, bounded channels with one sender; confluent by construction | capture of a moved place, double join, use after send (E0208); escaping reference capture, spawned reference (E0205); cleanup-owner capture (E0211); non-sendable spawn captures (E0217) |
 | 6 | 6000000-6999999 | `metamorphic.tl` (#7863) | core seed `n` re-emitted through hygienic macros, `for` loops and `: Decls`-spliced declarations | the core seed's class and code, unchanged |
+| 7 | 7000000-7999999 | `value_bind.tl` (#11763) | copyable i64, f64 and one- or two-word struct locals bound whole or by field in `match` and `let`, also from a branch result, while any of them is written by `set!`, through `&mut` or by a later call argument; nested `if` and counted `while` | use of a Box a `match` bound (E0208) |
 
 ## Running
 
@@ -65,7 +66,7 @@ scripts/run-soundness-fuzz.sh --replay 42   # one seed, keeps its work files
 Failing seeds are copied to `<out-dir>/failures/seed_<n>/`. The run also
 fails when the number of result rows differs from `--cases`. The
 `soundness-fuzz-smoke` CI gate runs fixed, known-clean seed ranges: 16 core
-seeds from 219 and 8 seeds from the start of each of families 1-6.
+seeds from 219 and 8 seeds from the start of each of families 1-7.
 
 Not generated: let-bound `&mut` of a whole register-resident local (rejected
 by design, SPEC 3.10) and by-value `Box` closure captures (check accepts but
@@ -262,3 +263,19 @@ Known failure: a `use-after-closure-capture` twin under `macro-shadow` (or
 macro-introduced binder named like the captured local breaks the caller
 lambda's capture (#10963). Such seeds (e.g. 6000014) report
 `reject-wrong-reason` until #10963 is fixed.
+
+## Family 7: value bindings
+
+Seeds 7000000..7999999 (`value_bind.tl`, #11763) check that a binding of a
+copyable value keeps the value it had when it was bound.
+
+- **Grammar.** Locals are `i64`, `f64`, `One` (one i64), `Outer` (a `One`),
+  `Real` (one f64) and `Two` (two i64). `match` binds one whole, by field or
+  from a chosen branch, and `let` copies one. Every local and binding in scope
+  can then be written: a field or the whole value by `set!`, the whole value by
+  a callee through `&mut`, or by a call argument after an earlier argument read
+  it. Statements nest in bindings, `if` and counted `while`.
+- **Model.** Every binding has slots of its own, copied when it is bound. The
+  generator records the statements and runs them on the slots, so loops and
+  branches need no static state.
+- **Invalid twin.** One line reads a `Box` after a `match` bound it (E0208).

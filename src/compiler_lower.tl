@@ -18259,6 +18259,16 @@
       (lower-type-align ctx (& ty)))
     (ir.CompilerIrGlobalStorage.Word)))
 
+;; The IR type of a global's cell, defined here or by another object. A struct of
+;; one SSE word is an f64, as in every read of it: a read that is forwarded into a
+;; call leaves this type to pick the argument register.
+(define (lower-global-cell-type
+  [ctx : tc_core.TcContext]
+  [ty : (& ty ast.AstType)]) : ast.AstType
+  (if (lower-type-register-resident? ctx ty)
+    (lower-one-word-register-storage-type ctx ty)
+    (deref ty)))
+
 (define (lower-local-storage-value
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -66353,9 +66363,11 @@
 ;; the written-roots scan shows that neither the binding's name nor the name
 ;; owning that root is ever written (a written alias gets its own copy, so
 ;; writes never go through a shared alias). Otherwise the binding gets a copy,
-;; a fresh root it owns. Reference and register bindings are values. A
-;; move-only binding of a view's match is the viewed storage itself
-;; (`lower-state-view-match`): writes through a mutable view's land there.
+;; a fresh root it owns. Reference and register bindings are values held in a
+;; var: one that would share a local's var gets its own when either is written
+;; (`lower-binding-needs-own-var?`). A move-only binding of a view's match is
+;; the viewed storage itself (`lower-state-view-match`): writes through a
+;; mutable view's land there.
 (define (lower-register-view-pattern?
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -66373,6 +66385,32 @@
     (lower-register-view-pattern? ctx state ty)
     (not (tc_core.tc-type-copyable? ctx (deref ty)))))
 
+;; Whether a new binding `name` of a value held in `var-id` itself (a scalar, a
+;; reference or a register-resident aggregate) needs a var of its own: a binding
+;; in `env` already names `var-id`, and it or `name` may be written. `env` still
+;; lists the bindings of every live name, and a var none of them names was made
+;; for this value, so nothing else can write it.
+(define (lower-binding-needs-own-var?
+  [state : LowerState]
+  [env : (& env sym_i64_env.SymI64Env)]
+  [name : i64]
+  [var-id : i64]) : bool
+  (let
+    [function-state : CompilerLowerFunctionState
+      (lower-state-function-state state)]
+    [cursor : i64 env.head]
+    [owner : i64 (sym_i64_env.sym-i64-next-key-of! env (&mut cursor) var-id -1)]
+    (while (>= owner 0)
+      (when
+        (or
+          (compiler-lower-function-state-name-written? function-state owner)
+          (compiler-lower-function-state-name-written? function-state name))
+        (return true))
+      (set!
+        owner
+        (sym_i64_env.sym-i64-next-key-of! env (&mut cursor) var-id -1)))
+    false))
+
 (define (lower-bind-owned-pattern-name
   [scope : LowerExprScope]
   [state : LowerState]
@@ -66387,10 +66425,23 @@
         (sym_i64_env.sym-i64-bind-id scope.env name var-id)
         (tc_core.tc-bind-id scope.type-env name ty))))
   (if (not (lower-inline-aggregate-abi-copy-needed? scope.ctx ty))
-    (ResultLowerEnv.Ok
-      (lower-mark-loop-borrowed-home! scope.ctx state name var-id (& ty))
-      (sym_i64_env.sym-i64-bind-id scope.env name var-id)
-      (tc_core.tc-bind-id scope.type-env name ty))
+    (match (if (lower-binding-needs-own-var? state (& scope.env) name var-id)
+      (lower-snapshot-one-word scope.ctx state (& (Var var-id)) (& ty))
+      (Expr state (Var var-id) ty))
+      [(Expr bound-state (Var bound-var) _)
+        (Ok
+          (lower-mark-loop-borrowed-home!
+            scope.ctx
+            bound-state
+            name
+            bound-var
+            (& ty))
+          (sym_i64_env.sym-i64-bind-id scope.env name bound-var)
+          (tc_core.tc-bind-id scope.type-env name ty))]
+      [_
+        (Err
+          (lower-err
+            "lower: pattern binding copy did not materialize a variable"))])
     (if (or
       ;; A view's move-only binding is a view too, the viewed storage; a
       ;; copyable one is a copy (SPEC 3.9, `lower-view-binder-type?`).
@@ -76499,6 +76550,10 @@
               decl-ctx
               (tc_core.tc-type-without-regions (deref (& resolved-ty))))
             (ir.CompilerIrGlobalStorage.Word))]
+        [ir-ty : ast.AstType
+          (if c-abi?
+            (tc_core.tc-type-without-regions resolved-ty)
+            (lower-internal-extern-type decl-ctx mode resolved-ty))]
         (ir.compiler-ir-extern-builder-push!
           cur-externs
           (ir.CompilerIrExtern.Extern
@@ -76510,9 +76565,9 @@
               (& (deref metadata)))
             name
             logical-name
-            (if c-abi?
-              (tc_core.tc-type-without-regions resolved-ty)
-              (lower-internal-extern-type decl-ctx mode resolved-ty))
+            (match (& kind)
+              [(Value) (lower-global-cell-type decl-ctx (& ir-ty))]
+              [(Function) ir-ty])
             abi
             (ci.intern-id-value
               (ast.ast-extern-metadata-symbol-id (& (deref metadata))))
@@ -77316,13 +77371,9 @@
                                             (&mut cur-globals)
                                             (ir.CompilerIrGlobal.Global
                                               global-symbol
-                                              (if (lower-type-register-resident?
+                                              (lower-global-cell-type
                                                 decl-ctx
-                                                global-ty)
-                                                (lower-one-word-register-storage-type
-                                                  decl-ctx
-                                                  (& global-ty))
-                                                (deref (& global-ty)))
+                                                (& global-ty))
                                               (RuntimeGlobal init-symbol)
                                               (lower-runtime-global-storage
                                                 decl-ctx
