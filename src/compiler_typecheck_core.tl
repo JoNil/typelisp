@@ -87627,37 +87627,6 @@
                                 (tc-selected-return checked syntax source after)])
                             (tc-selected-return child syntax source flow-sink))))])))])])]))
 
-(define (tc-variant-owner-name-list
-  [decls : ast.AstDeclList]
-  [target : i64]
-  [index : i64]
-  [module : String]) : ResultTcString
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) (Err "typecheck: variant owner is not enum")]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match (& decl)
-          [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
-               (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
-            (tc-variant-owner-name-list rest target index module)]
-          [(Module next-module)
-            (tc-variant-owner-name-list
-              rest
-              target
-              index
-              (tc-env-key-name-text next-module))]
-          [_
-            (if (= target index)
-              (match decl
-                [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
-                  (Ok
-                    (csym.compiler-symbol-module-key
-                      module
-                      (tc-env-key-name-text name)))]
-                [_ (Err "typecheck: variant owner is not enum")])
-              (tc-variant-owner-name-list rest target (+ index 1) module))]))]))
-
 (define (tc-variant-constructor-type-for-handle
   [ctx : TcContext]
   [handle : i64]) : ResultTcType
@@ -92300,65 +92269,6 @@
           "; write `("
           (ci.intern-str name-id)
           ")` to match that variant or rename the binder")))))
-
-(define (tc-source-variant-name-for-enum-id
-  [ctx : TcContext]
-  [enum-name : String]
-  [variant-name : String]
-  [variant-id : i64]) : String
-  (cond
-    [(< variant-id 0)
-      (if (>= (tc-name-first-char variant-name '.') 0)
-        variant-name
-        (tc-qualified-variant-name enum-name variant-name))]
-    [(tc-name-qualified-id? (tc-context-structural-session ctx) variant-id)
-      variant-name]
-    [(>=
-        (tc-name-first-dot-id (tc-context-structural-session ctx) variant-id)
-        0)
-      (let
-        [current-module-id : i64 (tc-context-module-id ctx)]
-        (match (tc-enum-qualified-variant-lookup-key-from-id
-          ctx
-          (tc-global-shared-view variant-name)
-          variant-id
-          current-module-id)
-          [(Ok lookup-name) lookup-name]
-          [(Err _)
-            (match (tc-dotted-type-name-lookup-key-from-id
-              ctx
-              (tc-global-shared-view variant-name)
-              variant-id)
-              [(Ok lookup-name) lookup-name]
-              [(Err _) variant-name])]))]
-    [else
-      (let
-        [handle : i64
-          (csym.compiler-registries-lookup-variant-id-or
-            (tc-context-registries ctx)
-            variant-id
-            (csym.compiler-symbols-missing-handle))]
-        (if (csym.compiler-symbols-handle-found? handle)
-          (match (match (csym.compiler-symbols-owner-name-at-index
-            (tc-context-symbols ctx)
-            (csym.compiler-registry-handle-owner-index handle))
-            [(CompilerSomeString name) (ResultTcString.Ok name)]
-            [(CompilerNoString)
-              (match (tc-context-program ctx)
-                [(Program decls-box)
-                  (let
-                    [decls : ast.AstDeclList (deref decls-box)]
-                    (tc-variant-owner-name-list
-                      decls
-                      (csym.compiler-registry-handle-owner-index handle)
-                      0
-                      ""))])])
-            [(Ok owner)
-              (if (string.eq owner enum-name)
-                variant-name
-                (tc-qualified-variant-name enum-name variant-name))]
-            [(Err _) (tc-qualified-variant-name enum-name variant-name)])
-          (tc-qualified-variant-name enum-name variant-name)))]))
 
 ;; The variant a dotted name spells, also through an import alias. A macro's
 ;; name resolves in the module that defines the macro.

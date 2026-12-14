@@ -5868,7 +5868,8 @@
             type-env
             source-name
             source-id
-            true)
+            ;; A local of the use site never heads the template's dotted name.
+            false)
             [(Ok lookup-name lookup-id)
               ;; `Enum.Variant` resolves to a registry key the type cache
               ;; never binds; its type is the variant's constructor type.
@@ -20295,7 +20296,6 @@
   [values : ir.CompilerIrValueSeq]
   [types : ast.AstTypeList]
   [layout : tc_core.TcInlineAggregateLayout]
-  [variant-name : String]
   [variant-name-id : i64]
   [index : i64]) : ResultLowerState
   (let
@@ -20322,7 +20322,7 @@
               (lower-err
                 (str_cat.str-cat
                   "lower: inline enum layout missing payload for "
-                  (string.copy (& variant-name)))))))
+                  (ci.intern-str variant-name-id))))))
         (set!
           state
           (try
@@ -20525,22 +20525,6 @@
       (lower-type-debug-kind (& resolved))
       " "
       (tc_core.tc-type-render resolved))))
-
-(define (lower-member-name-base [name : String]) : String
-  (let
-    [source : String
-      (if (tc_core.tc-name-qualified? name)
-        (tc_core.tc-qualified-name-base name)
-        name)]
-    [last-dot : i64 -1]
-    [n : i64 (string.string-length source)]
-    (for [i (iterator.range 0 n)]
-      (if (string.char-eq (string.string-ref source i) '.')
-        (set! last-dot i)
-        unit))
-    (if (and (>= last-dot 0) (< last-dot (- n 1)))
-      (string.substring source (+ last-dot 1) (- n (+ last-dot 1)))
-      source)))
 
 (define (lower-variant-payload-offset
   [ctx : tc_core.TcContext]
@@ -24995,7 +24979,6 @@
                       scope.ctx
                       state
                       (Var sret-var)
-                      err-name
                       handle
                       values
                       field-types
@@ -25006,7 +24989,6 @@
                 (lower-construct-enum-inline-from-values
                   scope.ctx
                   state
-                  err-name
                   handle
                   values
                   field-types
@@ -28685,19 +28667,11 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [dst : (& ir.CompilerIrValue)]
-  [variant-name : String]
   [handle : i64]
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstTypeList]
   [layout : tc_core.TcInlineAggregateLayout]) : ResultLowerState
   (let
-    [layout-variant-name : String (lower-member-name-base variant-name)]
-    [layout-variant-name-id : i64
-      (match (csym.compiler-registries-variant-name-id-indexed
-        (tc_core.tc-context-symbols ctx)
-        handle)
-        [(Some name-id) name-id]
-        [(None) -1])]
     [tag-state : LowerState
       (lower-store-at-offset
         state
@@ -28712,14 +28686,12 @@
       values
       fields
       layout
-      layout-variant-name
-      layout-variant-name-id
+      (lower-variant-handle-name-id-or ctx handle -1)
       0)))
 
 (define (lower-construct-enum-inline-from-values
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [variant-name : String]
   [handle : i64]
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstTypeList]
@@ -28754,7 +28726,6 @@
                         ctx
                         base-state
                         (& base)
-                        variant-name
                         handle
                         values
                         fields
@@ -28772,7 +28743,6 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [dst : ir.CompilerIrValue]
-  [variant-name : String]
   [handle : i64]
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstTypeList]
@@ -28786,7 +28756,6 @@
             ctx
             state
             (& dst)
-            variant-name
             handle
             values
             fields
@@ -28836,7 +28805,6 @@
 (define (lower-construct-enum-with-name
   [scope : LowerExprScope]
   [state : LowerState]
-  [variant-name : String]
   [handle : i64]
   [args : ast.AstExprList]
   [enum-name : String]
@@ -28862,7 +28830,6 @@
               (lower-construct-enum-inline-from-values
                 scope.ctx
                 args-state
-                variant-name
                 handle
                 values
                 resolved-fields
@@ -28873,30 +28840,21 @@
 
 (define (lower-resolve-enum-constructor-type
   [ctx : tc_core.TcContext]
-  [variant-name : (& str)]
   [result-ty : ast.AstType]) : tc_core.ResultTcType
   (let
     [enum-ty : ast.AstType
       (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx result-ty))]
     (match (& enum-ty)
       [(or (Enum _) (EnumArgs _ _)) (Ok enum-ty)]
-      [_
-        (Err
-          (str_cat.str-cat
-            "lower: enum constructor result is not enum: "
-            (string.copy variant-name)))])))
+      [_ (Err "lower: enum constructor result is not enum")])))
 
 (define (lower-construct-enum-with-handle
   [scope : LowerExprScope]
   [state : LowerState]
-  [variant-name : String]
   [handle : i64]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-resolve-enum-constructor-type
-    scope.ctx
-    (& variant-name)
-    result-ty)
+  (match (lower-resolve-enum-constructor-type scope.ctx result-ty)
     [(Ok enum-ty)
       (let
         [enum-name : String
@@ -28905,7 +28863,6 @@
         (lower-construct-enum-with-name
           scope
           state
-          variant-name
           handle
           args
           enum-name
@@ -28916,7 +28873,6 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [dst : LowerStoreDestination]
-  [variant-name : String]
   [handle : i64]
   [args : ast.AstExprList]
   [enum-name : String]
@@ -28948,7 +28904,6 @@
                     scope.ctx
                     store-state
                     store-address
-                    variant-name
                     handle
                     values
                     resolved-fields
@@ -28961,14 +28916,10 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [dst : LowerStoreDestination]
-  [variant-name : String]
   [handle : i64]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]) : ResultLowerState
-  (match (lower-resolve-enum-constructor-type
-    scope.ctx
-    (& variant-name)
-    result-ty)
+  (match (lower-resolve-enum-constructor-type scope.ctx result-ty)
     [(Ok enum-ty)
       (let
         [enum-name : String
@@ -28978,7 +28929,6 @@
           scope
           state
           dst
-          variant-name
           handle
           args
           enum-name
@@ -29200,24 +29150,16 @@
 (define (lower-nullary-variant-or-function-value
   [scope : LowerExprScope]
   [state : LowerState]
-  [name : (& str)]
   [raw-name-id : i64]
   [lookup-name-id : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (if (lower-nullary-variant-result-type? (& expr-ty))
     (let
-      [lookup-name : String
-        (lower-variant-constructor-lookup-name
-          scope.ctx
-          name
-          raw-name-id
-          (& expr-ty))]
       [symbols : (& scope csym.CompilerSymbols)
         (tc_core.tc-context-symbols scope.ctx)]
       [handle : i64
         (lower-variant-constructor-handle-id-or
           scope.ctx
-          name
           raw-name-id
           (& expr-ty)
           (csym.compiler-symbols-missing-handle))]
@@ -29228,7 +29170,6 @@
               (lower-construct-enum-with-handle
                 scope
                 state
-                lookup-name
                 handle
                 (ast.ast-expr-list-new)
                 expr-ty)
@@ -29329,7 +29270,7 @@
             name
             name-id
             true)
-            [(Ok lookup-name lookup-name-id)
+            [(Ok _ lookup-name-id)
               (lower-nullary-variant-or-function-value
                 (LowerExprScope
                   scope.ctx
@@ -29345,7 +29286,6 @@
                     scope.env)
                   scope.type-env)
                 state
-                lookup-name
                 name-id
                 (lower-hygiene-root-lookup-id
                   scope.ctx
@@ -38960,187 +38900,21 @@
         (tc_core.tc-context-module ctx))
       (tc_core.tc-qualified-name-base-eq? nominal-name name))))
 
-(define (lower-variant-constructor-lookup-name
-  [ctx : tc_core.TcContext]
-  [name : (& str)]
-  [name-id : i64]
-  [result-ty : (& ast.AstType)]) : String
-  (let
-    [source-id : i64
-      (tc_core.macro-hygiene-global-source-name-id-or
-        (tc_core.tc-context-structural-session ctx)
-        name-id
-        name-id)]
-    (match (tc_core.tc-type-strip-region (deref result-ty))
-      [(or (Enum enum-name) (EnumArgs enum-name _))
-        (let
-          [enum-name-str : String
-            (tc_core.tc-nominal-name-id-display enum-name)]
-          (if (or
-            (tc_core.tc-name-qualified? name)
-            (string.eq
-              (tc_core.tc-qualified-name-module enum-name-str)
-              (tc_core.tc-context-module ctx)))
-            (tc_core.tc-source-variant-name-for-enum-id
-              ctx
-              enum-name-str
-              (string.copy name)
-              source-id)
-            (lower-module-lookup-name ctx (string.copy name))))]
-      [_ ""])))
-
-(define (lower-variant-handle-owner-matches-enum?
-  [session : cis.InternStructuralSessionHandle]
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [handle : i64]
-  [enum-name-id : i64]) : bool
-  (if (not (csym.compiler-symbols-handle-found? handle))
-    false
-    (let
-      [owner-index : i64 (csym.compiler-registry-handle-owner-index handle)]
-      [owner-id : i64
-        (csym.compiler-symbols-owner-id-at-index-or symbols owner-index -1)]
-      [module-id : i64
-        (csym.compiler-symbols-owner-module-id-at-index-or
-          symbols
-          owner-index
-          -1)]
-      (and
-        (or
-          (= owner-id (csym.compiler-symbol-name-id-key enum-name-id))
-          (tc_core.tc-current-module-owner-name-matches-id?
-            session
-            enum-name-id
-            owner-id))
-        (if (csym.compiler-composite-pair-key-id? enum-name-id)
-          (= module-id (csym.compiler-composite-pair-left-id enum-name-id))
-          (if (tc_core.tc-name-qualified-id? session enum-name-id)
-            (= module-id (tc_core.tc-qualified-name-module-id enum-name-id))
-            (csym.compiler-symbol-root-module-id? module-id)))))))
-
+;; The variant that `raw-name-id` constructs for a result of type `result-ty`,
+;; by the typechecker's own lookup, or `fallback`.
 (define (lower-variant-constructor-handle-id-or
   [ctx : tc_core.TcContext]
-  [_ : (& str)]
   [raw-name-id : i64]
   [result-ty : (& ast.AstType)]
   [fallback : i64]) : i64
-  (let
-    [session : cis.InternStructuralSessionHandle
-      (tc_core.tc-context-structural-session ctx)]
-    [hygiene-global? : bool
-      (and
-        (tc_core.macro-hygiene-global-id? session raw-name-id)
-        (not (tc_core.macro-hygiene-global-legacy-id? session raw-name-id)))]
-    [source-name-id : i64
-      (tc_core.macro-hygiene-global-source-name-id-or
-        session
+  (match (tc_core.tc-type-strip-region-ref result-ty)
+    [(or (Enum enum-name-id) (EnumArgs enum-name-id _))
+      (tc_core.tc-source-variant-handle-for-enum-id-or
+        ctx
+        enum-name-id
         raw-name-id
-        raw-name-id)]
-    [source-module-id : i64
-      (if hygiene-global?
-        (tc_core.macro-hygiene-global-module-id session raw-name-id)
-        (tc_core.tc-context-module-id ctx))]
-    [source-key-id : i64
-      (csym.compiler-symbol-dotted-variant-key-id-in-module-or
-        source-name-id
-        source-module-id
-        -1)]
-    [source-handle : i64
-      (if (>= source-key-id 0)
-        (csym.compiler-registries-lookup-variant-key-id-or
-          (tc_core.tc-context-registries ctx)
-          source-key-id
-          fallback)
         fallback)]
-    [enum-name-id : i64
-      (match (tc_core.tc-type-strip-region (deref result-ty))
-        [(or (Enum name) (EnumArgs name _)) name]
-        [_ -1])]
-    [variant-name-id : i64
-      (if (and
-        (>= source-name-id 0)
-        (<
-          source-name-id
-          (ci.intern-source-name-session-handle-capacity
-            (tc_core.tc-context-source-names ctx))))
-        (ci.intern-source-name-session-handle-dotted-final-id
-          (tc_core.tc-context-source-names ctx)
-          (if (ci.intern-source-name-session-handle-qualified?
-            (tc_core.tc-context-source-names ctx)
-            source-name-id)
-            (ci.intern-source-name-session-handle-qualified-base-id
-              (tc_core.tc-context-source-names ctx)
-              source-name-id)
-            source-name-id))
-        -1)]
-    [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-    [source-handle-owner-matches : bool
-      (and
-        (csym.compiler-symbols-handle-found? source-handle)
-        (or
-          (< enum-name-id 0)
-          (lower-variant-handle-owner-matches-enum?
-            session
-            symbols
-            source-handle
-            enum-name-id)))]
-    [direct-variant-handle : i64
-      (csym.compiler-registries-lookup-variant-id-or
-        (tc_core.tc-context-registries ctx)
-        source-name-id
-        fallback)]
-    [direct-variant-owner-matches : bool
-      (lower-variant-handle-owner-matches-enum?
-        session
-        symbols
-        direct-variant-handle
-        enum-name-id)]
-    (cond
-      [direct-variant-owner-matches direct-variant-handle]
-      [source-handle-owner-matches source-handle]
-      [(and (>= enum-name-id 0) (>= variant-name-id 0))
-        (let
-          [direct-enum-handle : i64
-            (csym.compiler-symbols-lookup-type-id-or
-              symbols
-              enum-name-id
-              fallback)]
-          [enum-base-id : i64
-            (if (>= enum-name-id 0)
-              (tc_core.tc-qualified-name-base-id enum-name-id)
-              -1)]
-          [enum-handle : i64
-            (cond
-              [(csym.compiler-symbols-handle-found? direct-enum-handle)
-                direct-enum-handle]
-              [(>= enum-base-id 0)
-                (csym.compiler-symbols-lookup-type-id-or
-                  symbols
-                  (csym.compiler-symbol-module-key-id-by-id
-                    (tc_core.tc-context-module-id ctx)
-                    enum-base-id)
-                  fallback)]
-              [else fallback])]
-          (if (csym.compiler-symbols-handle-found? enum-handle)
-            (let
-              [enum-index : i64 (csym.compiler-symbol-handle-index enum-handle)]
-              [module-id : i64
-                (csym.compiler-symbols-owner-module-id-at-index-or
-                  symbols
-                  enum-index
-                  (csym.compiler-symbol-root-module-id))]
-              [key-id : i64
-                (csym.compiler-symbol-module-key-id-by-id
-                  module-id
-                  (csym.compiler-enum-qualified-variant-name-id
-                    enum-base-id
-                    variant-name-id))]
-              (csym.compiler-registries-lookup-variant-key-id-or
-                (tc_core.tc-context-registries ctx)
-                key-id
-                fallback))
-            fallback))]
-      [else fallback])))
+    [_ fallback]))
 
 (define (lower-variable-or-direct-call-id
   [scope : LowerExprScope]
@@ -39215,12 +38989,6 @@
           (lower-callable-lookup-id scope.ctx names.source-id names.lookup-id)]
         [function-value : bool
           (lower-top-level-callable-defined-id? scope.ctx callable-lookup-id)]
-        [variant-name : String
-          (lower-variant-constructor-lookup-name
-            scope.ctx
-            (& source-name)
-            names.source-id
-            (& result-ty))]
         [struct-name : String
           (match (lower-type-strip-region-borrowed (& result-ty))
             [(or (Struct resolved-struct) (StructArgs resolved-struct _))
@@ -39239,7 +39007,6 @@
         [variant-handle : i64
           (lower-variant-constructor-handle-id-or
             scope.ctx
-            source-name
             names.source-id
             (& result-ty)
             (csym.compiler-symbols-missing-handle))]
@@ -39257,7 +39024,6 @@
           (lower-construct-enum-with-handle
             scope
             state
-            variant-name
             variant-handle
             args
             result-ty)
@@ -39348,12 +39114,6 @@
         (lower-callable-lookup-id scope.ctx raw-name-id lookup-name-id)]
       [function-value : bool
         (lower-top-level-callable-defined-id? scope.ctx callable-lookup-id)]
-      [variant-name : String
-        (lower-variant-constructor-lookup-name
-          scope.ctx
-          (& source-name)
-          raw-name-id
-          (& result-ty))]
       [struct-name : String
         (match (lower-type-strip-region-borrowed (& result-ty))
           [(or (Struct resolved-struct) (StructArgs resolved-struct _))
@@ -39372,7 +39132,6 @@
       [variant-handle : i64
         (lower-variant-constructor-handle-id-or
           scope.ctx
-          source-name
           raw-name-id
           (& result-ty)
           (csym.compiler-symbols-missing-handle))]
@@ -39392,7 +39151,6 @@
             scope
             state
             dst
-            variant-name
             variant-handle
             args
             result-ty))
@@ -39416,29 +39174,20 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [dst : LowerStoreDestination]
-  [name : String]
   [raw-name-id : i64]
   [result-ty : ast.AstType]) : LowerMaybeDirectStore
   (if (sym_i64_env.sym-i64-contains-id scope.env raw-name-id)
     (No)
     (let
-      [source-name : String (lower-hygiene-source-name name)]
       [symbols : (& scope csym.CompilerSymbols)
         (tc_core.tc-context-symbols scope.ctx)]
       [function-value : bool
         (or
           (lower-top-level-callable-defined-id? scope.ctx raw-name-id)
           (lower-symbol-function-value-id? scope.ctx raw-name-id))]
-      [variant-name : String
-        (lower-variant-constructor-lookup-name
-          scope.ctx
-          (& source-name)
-          raw-name-id
-          (& result-ty))]
       [handle : i64
         (lower-variant-constructor-handle-id-or
           scope.ctx
-          source-name
           raw-name-id
           (& result-ty)
           (csym.compiler-symbols-missing-handle))]
@@ -39453,7 +39202,6 @@
                   scope
                   state
                   dst
-                  variant-name
                   handle
                   (ast.ast-expr-list-new)
                   result-ty))
@@ -39504,12 +39252,6 @@
             scope
             state
             dst
-            (lower-context-intern-str
-              scope.ctx
-              (tc_core.macro-hygiene-global-source-name-id-or
-                (tc_core.tc-context-structural-session scope.ctx)
-                name
-                name))
             name
             (deref result-ty)))]
       [_ (No)])
@@ -70617,12 +70359,6 @@
   (let
     [source-name : String
       (lower-hygiene-source-name (lower-global-shared-view name))]
-    [variant-name : String
-      (lower-variant-constructor-lookup-name
-        scope.ctx
-        (& source-name)
-        raw-name-id
-        (& ret-ty))]
     [struct-name : String
       (match (lower-type-strip-region-borrowed (& ret-ty))
         [(or (ast.AstType.Struct resolved-struct)
@@ -70642,7 +70378,6 @@
     [variant-handle : i64
       (lower-variant-constructor-handle-id-or
         scope.ctx
-        source-name
         raw-name-id
         (& ret-ty)
         (csym.compiler-symbols-missing-handle))]
@@ -70653,7 +70388,6 @@
             scope
             state
             (LowerStoreDestination.FixedAddress dst)
-            variant-name
             variant-handle
             args
             ret-ty)
@@ -71652,7 +71386,6 @@
     [handle : i64
       (lower-variant-constructor-handle-id-or
         ctx
-        (& variant-name)
         variant-name-id
         (& resolved-scrut-ty)
         (csym.compiler-symbols-missing-handle))]
@@ -73644,7 +73377,6 @@
       (if (>= name-id 0)
         (lower-variant-constructor-handle-id-or
           ctx
-          ""
           name-id
           ty
           (csym.compiler-symbols-missing-handle))
