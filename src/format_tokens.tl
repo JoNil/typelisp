@@ -356,8 +356,8 @@
                   (Quote)])]
             [(= c '`') (Backtick)]
             [(fmt-starts-ellipsis data start n)
-              (+= i 3)
-              (Symbol "...")]
+              (set! i (fmt-scan-symbol-end data start n))
+              (Symbol (string.substring src start (- i start)))]
             [(= c '.') (Dot)]
             [(= c ',')
               (if (and
