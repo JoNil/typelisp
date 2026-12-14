@@ -36747,7 +36747,11 @@
                     (Ok
                       rest-state
                       (ir.compiler-ir-value-seq-prepend
-                        (& value)
+                        ;; `(Unit)` marks a struct passed in memory, below.
+                        (&
+                          (match arg-ty
+                            [(Unit) (I64 0)]
+                            [_ value]))
                         (& rest-values)))]
                   [(Err message) (Err message)])]
               [(Integer scalar-ty size)

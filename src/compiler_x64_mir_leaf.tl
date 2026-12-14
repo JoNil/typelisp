@@ -607,20 +607,6 @@
       fast-sz
       0)))
 
-;; A global's own type says so for a variadic argument, which no parameter type
-;; describes.
-(define (global-float?
-  [pi : bs.CompilerBackendProgramIndex]
-  [v : (& ir.CompilerIrValue)]) : bool
-  (match v
-    [(Global g)
-      (match (ir.compiler-ir-representation-index-global-type
-        (& (bs.compiler-backend-program-index-representations pi))
-        g)
-        [(Some ty) (bo.compiler-backend-float-type? (& ty))]
-        [(No) false])]
-    [_ false]))
-
 (define (call-ok?
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -648,9 +634,7 @@
     (for [i (it.range 0 ac)]
       (let
         [av : ir.CompilerIrValue (call-arg-at args i)]
-        (unless
-          (and (sval-ok? (& av) vars) (not (global-float? pi (& av))))
-          (return false))))
+        (unless (sval-ok? (& av) vars) (return false))))
     (when
       (or
         (bsc.compiler-backend-spmd-varying-return-function? st name)
@@ -690,32 +674,17 @@
           (return false)))
       (let
         [ext-info : i64 (bo.compiler-backend-index-extern-call-info pi name)]
-        [fixed-cnt : i64
-          (bc.compiler-backend-extern-call-info-fixed-count ext-info)]
         [ptypes : ast.AstTypeList
           (bc.compiler-backend-call-param-types-index name pi)]
         (when
-          (bf.compiler-backend-extern-call-info-aggregate-params? ext-info)
+          (bf.compiler-backend-extern-call-info-memory-args? ext-info)
           (return false))
-        (when
-          (or
-            (and (>= fixed-cnt 0) (< ac fixed-cnt))
-            (and (< fixed-cnt 0) (> ptypes.len 0) (!= ptypes.len ac)))
-          (return false))
-        (let
-          [lim : i64
-            (if (>= fixed-cnt 0)
-              (if (< fixed-cnt ptypes.len)
-                fixed-cnt
-                ptypes.len)
-              ptypes.len)]
-          (for [i (it.range 0 lim)]
-            (let
-              [pt : ast.AstType
-                (ast.ast-type-segment-bases-get
-                  bases
-                  (array-ref ptypes.slots i))]
-              (when (= (ty-of bases pi (& pt) false) 0) (return false)))))
+        (when (and (> ptypes.len 0) (!= ptypes.len ac)) (return false))
+        (for [i (it.range 0 ptypes.len)]
+          (let
+            [pt : ast.AstType
+              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i))]
+            (when (= (ty-of bases pi (& pt) false) 0) (return false))))
         true))))
 
 (define (instr-ok?
@@ -1066,15 +1035,11 @@
   (let
     [conv : abi.CompilerCallConvention
       (regalloc.compiler-reg-direct-call-convention name)]
-    [fixed-cnt : i64
-      (bc.compiler-backend-extern-call-info-fixed-count
-        (bo.compiler-backend-index-extern-call-info pi name))]
     [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
     [tstack : i64 (pick (> ac rcnt) (- ac rcnt) 0)]
     (and
       (not has-alloc?)
       (abi.compiler-abi-internal? conv)
-      (< fixed-cnt 0)
       (bo.compiler-backend-index-function-defines? pi name)
       (<= tstack in-stack-args))))
 
@@ -4291,14 +4256,6 @@
     (unless
       (par-flush! b ctx pi (&mut pm) (bit-or call-clob-gp (ctx-free-mask ctx)))
       (return false))
-    (when
-      (and
-        (>=
-          (bc.compiler-backend-extern-call-info-fixed-count
-            (bo.compiler-backend-index-extern-call-info pi name))
-          0)
-        (not ctx.win?))
-      (mov! b mo.mir-op-mov-ri 8 r-rax 0 0 0))
     true))
 
 (define (lower-call!

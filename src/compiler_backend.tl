@@ -8372,15 +8372,13 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
       (be_calls.compiler-backend-call-param-types-for-call
-        type-segment-bases
         name
         args
         types
         extern-call-info
         program-index)]
     [c-abi? : bool
-      (be_facts.compiler-backend-extern-call-info-aggregate-params?
-        extern-call-info)]
+      (be_facts.compiler-backend-extern-call-info-memory-args? extern-call-info)]
     [call-space : i64
       (be_operand.compiler-backend-call-arg-space
         target
@@ -9040,15 +9038,13 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
       (be_calls.compiler-backend-call-param-types-for-call
-        type-segment-bases
         name
         args
         types
         extern-call-info
         program-index)]
     [c-abi? : bool
-      (be_facts.compiler-backend-extern-call-info-aggregate-params?
-        extern-call-info)]
+      (be_facts.compiler-backend-extern-call-info-memory-args? extern-call-info)]
     [call-space : i64
       (be_calls.compiler-backend-call-stack-arg-layout-space
         type-segment-bases

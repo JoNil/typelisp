@@ -1607,6 +1607,12 @@
 (define (compiler-backend-extern-call-info-aggregate-params? [info : i64]) : bool
   (>= (% info 4) 2))
 
+;; May a C call pass a struct in memory? A declared parameter says so; a
+;; variadic call may also pass one after its declared parameters. Bits 2 and up
+;; hold the fixed argument count plus one, and are zero otherwise.
+(define (compiler-backend-extern-call-info-memory-args? [info : i64]) : bool
+  (>= info 2))
+
 (define (compiler-backend-index-function-signature
   [index : be_state.CompilerBackendProgramIndex]
   [name : i64]) : be_state.CompilerBackendMaybeSignature
