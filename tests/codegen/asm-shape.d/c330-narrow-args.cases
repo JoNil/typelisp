@@ -84,6 +84,30 @@ tl_cabi_narrow_u8_pointer:
 .globl tl_cabi_narrow_i16_pointer
 tl_cabi_narrow_i16_pointer:
     .quad tl_cabi_narrow_i16
+.globl tl_cabi_narrow_global_u8
+tl_cabi_narrow_global_u8:
+    .byte 200
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_i8
+tl_cabi_narrow_global_i8:
+    .byte 200
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_u16
+tl_cabi_narrow_global_u16:
+    .short 60000
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_i16
+tl_cabi_narrow_global_i16:
+    .short 60000
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_char
+tl_cabi_narrow_global_char:
+    .byte 200
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
+.globl tl_cabi_narrow_global_bool
+tl_cabi_narrow_global_bool:
+    .byte 1
+    .byte 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a
 .section .note.GNU-stack,"",@progbits
 end-file
 

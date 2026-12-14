@@ -24,6 +24,19 @@ long long tl_cabi_narrow_char(NARROW(char) x) { return x; }
 long long (*tl_cabi_narrow_u8_pointer)(NARROW(unsigned char)) = tl_cabi_narrow_u8;
 long long (*tl_cabi_narrow_i16_pointer)(NARROW(short)) = tl_cabi_narrow_i16;
 
+/* Nonzero bytes follow each value. */
+#define GLOBAL(type, name, value)                                              \
+  struct {                                                                     \
+    type value_;                                                               \
+    unsigned char after[7];                                                    \
+  } name = {value, {0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a}}
+GLOBAL(unsigned char, tl_cabi_narrow_global_u8, 200);
+GLOBAL(signed char, tl_cabi_narrow_global_i8, -56);
+GLOBAL(unsigned short, tl_cabi_narrow_global_u16, 60000);
+GLOBAL(short, tl_cabi_narrow_global_i16, -5536);
+GLOBAL(char, tl_cabi_narrow_global_char, -56);
+GLOBAL(bool, tl_cabi_narrow_global_bool, true);
+
 long long tl_cabi_narrow_mixed(long long a, NARROW(unsigned char) b,
                                NARROW(short) c, double d, NARROW(signed char) e,
                                NARROW(unsigned short) f, NARROW(bool) g,

@@ -31,7 +31,15 @@
 (extern (give-u8 [x : i64]) : u8 (:symbol "tl_cabi_narrow_identity"))
 (extern (give-i16 [x : i64]) : i16 (:symbol "tl_cabi_narrow_identity"))
 (extern (give-bool [x : i64]) : bool (:symbol "tl_cabi_narrow_identity"))
+(extern c-u8 (:symbol "tl_cabi_narrow_global_u8") : u8)
+(extern c-i8 (:symbol "tl_cabi_narrow_global_i8") : i8)
+(extern c-u16 (:symbol "tl_cabi_narrow_global_u16") : u16)
+(extern c-i16 (:symbol "tl_cabi_narrow_global_i16") : i16)
+(extern c-char (:symbol "tl_cabi_narrow_global_char") : char)
+(extern c-bool (:symbol "tl_cabi_narrow_global_bool") : bool)
 
+(define own-char : char
+  (cast 200 : char))
 (define global-value : (-> u8 i64)
   take-u8)
 (define failures : i64
@@ -56,6 +64,29 @@
 (define (call-constants)
   (:cold) : i64
   (+ (* 1000 (take-u8 (cast 456 : u8))) (take-i8 (cast -3 : i8))))
+
+;; C globals, which have only the bytes of their type, passed straight through.
+(define (globals-single)
+  (:cold) : i64
+  (+
+    (+ (take-u8 c-u8) (* 1000 (take-i8 c-i8)))
+    (+
+      (* 1000000 (take-u16 c-u16))
+      (+
+        (* 100000000000 (take-i16 c-i16))
+        (* 1000000000000000 (take-char c-char))))))
+
+(define (globals-mixed)
+  (:cold) : i64
+  (mixed 1 c-u8 c-i16 5.0 c-i8 c-u16 c-bool c-char c-u8 c-i16))
+
+(define (globals-variadic)
+  (:cold) : i64
+  (variadic 1 c-u8 c-i16 c-i8 c-u16 c-bool c-u8 c-i16))
+
+(define (own-global)
+  (:cold) : i64
+  (take-char own-char))
 
 ;; Constants on both sides of 128, which C's `char` and TypeLisp's read differently.
 (define (call-char-low)
@@ -151,6 +182,12 @@
     (check (call-char-recursive (identity 3)) -168)
     (check (call-char-stack) -53816)
     (check (internal-char (cast 200 : char)) 200)
+    (check (globals-single) -56553540000055800)
+    (check (globals-mixed) 44766243452963)
+    (check (globals-variadic) 48258114824)
+    (check (own-global) -56)
+    (check (u8-pointer c-u8) 200)
+    (check (i16-pointer c-i16) -5536)
     (check (call-loaded (& bytes)) 154)
     (check (call-mixed x) 61714582558972)
     (check (call-variadic x) 65912022751)
