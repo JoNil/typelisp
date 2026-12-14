@@ -1,0 +1,44 @@
+# System V passes a two-word struct to C wholly in registers or wholly on the
+# stack (#11727). The integration rows run both fixtures in scalar mode at -O0,
+# -O1 and -O2; these cases add -Os and AVX2, which that manifest cannot select.
+
+args --stdlib-root {{root}}/stdlib
+
+case c326-two-word-struct-export-size-run
+source tests/integration/c_abi_two_word_struct_export.tl
+target linux-x86_64
+opt s
+mode scalar
+do build-run
+exit 42
+
+case c326-two-word-struct-export-avx2-run
+source tests/integration/c_abi_two_word_struct_export.tl
+target linux-x86_64
+opt 0 1 2 s
+mode avx2
+do build-run
+exit 42
+
+case c326-two-word-struct-args-linux
+source tests/integration/c_abi_two_word_struct_args.tl
+target linux-x86_64
+opt 0 1 2 s
+mode scalar avx2
+# Both words are on the stack, and the double takes the first vector register.
+in fn _tl_c_abi_two_word_struct_args_call_mixed
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 0\(%rsp\)$
+count = 1 ^[[:space:]]+movq %[a-z0-9]+, 8\(%rsp\)$
+count = 1 ^[[:space:]]+v?movsd [0-9]+\(%r[bs]p\), %xmm0$
+# The words of two structs and one double are in vector registers.
+in fn _tl_c_abi_two_word_struct_args_call_variadic_fits
+count = 1 ^[[:space:]]+movb \$4, %al$
+
+# Win64 passes the address of a copy.
+case c326-two-word-struct-args-win64
+source tests/integration/c_abi_two_word_struct_args.tl
+target windows-x86_64
+opt 2 s
+in fn _tl_c_abi_two_word_struct_args_call_ints
+count = 1 ^[[:space:]]+leaq [0-9]*\(%r[bs]p\), %r[a-z0-9]+$
+count = 1 ^[[:space:]]+call tl_cabi_two_ints$

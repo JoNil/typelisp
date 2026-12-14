@@ -36039,6 +36039,52 @@
               result-ref
               ret-ty))))]))
 
+;; Count the registers of the next System V C argument in `used`, which holds the
+;; integer and vector registers that earlier ones take. Returns whether it is a
+;; two-word struct that does not fit. Such a struct goes whole on the stack and
+;; takes no register, so a later argument may still use those left. It is one
+;; register group in IR, while a struct that fits is two scalars. The backend
+;; counts the same way. Win64 has no two-word class.
+(define (lower-c-abi-pair-on-stack!
+  [ctx : tc_core.TcContext]
+  [used : (&mut used (Array i64 2))]
+  [ty : (& ast.AstType)]
+  [class : (& LowerCAbiAggregate)]) : bool
+  (let
+    [ints : i64 (array-ref used 0)]
+    [floats : i64 (array-ref used 1)]
+    [words : i64 1]
+    (match class
+      [(No)
+        (if (lower-c-export-sse-slot-type? ty)
+          (+= floats 1)
+          ;; A type that is not a struct can be two words too: a `String`.
+          (+=
+            ints
+            (if (lower-type-register-group? ctx ty)
+              2
+              1)))]
+      [(Register slots _)
+        (set! words (lower-c-abi-slot-list-count slots))
+        (for [index (iterator.range 0 words)]
+          (match (lower-c-abi-slot-list-ref slots index)
+            [(Slot scalar-ty _)
+              (if (lower-c-export-sse-slot-type? (& scalar-ty))
+                (+= floats 1)
+                (+= ints 1))]))]
+      [(Memory _) unit]
+      [_ (+= ints 1)])
+    (if (and
+      (<= ints (cabi.compiler-abi-gp-arg-register-count (Linux) (Platform)))
+      (<=
+        floats
+        (cabi.compiler-abi-float-arg-register-count (Linux) (Platform))))
+      (begin
+        (set! (array-ref used 0) ints)
+        (set! (array-ref used 1) floats)
+        false)
+      (= words 2))))
+
 ;; Record the physical C parameter list using the classifier that emits those
 ;; arguments. A memory argument has the existing pointer/size/Unit carrier;
 ;; this declaration records that carrier, not a guessed source argument count.
@@ -36049,13 +36095,19 @@
   [physical : (&mut physical ast.AstTypeList)]) : bool
   (let
     [i : i64 0]
+    [used : (Array i64 2) (make-array i64 2)]
+    (set! (array-ref used 0) 1)
     (while (< i (ast.ast-type-list-len source))
       (let
         [ty : ast.AstType
           (tc_core.tc-context-type-get
             ctx
             (ast.ast-type-list-get source i (ast.ast-type-id-fallback)))]
-        (match (lower-c-abi-aggregate-class ctx mode (& ty))
+        [class : LowerCAbiAggregate
+          (lower-c-abi-aggregate-class ctx mode (& ty))]
+        [on-stack? : bool
+          (lower-c-abi-pair-on-stack! ctx (&mut used) (& ty) (& class))]
+        (match (& class)
           [(LowerCAbiAggregate.No)
             (ast.ast-type-list-push
               physical
@@ -36065,16 +36117,22 @@
               physical
               (tc_core.tc-context-type-push-value ctx scalar))]
           [(LowerCAbiAggregate.Register slots _)
-            (let
-              [slot : i64 0]
-              (while (< slot (lower-c-abi-slot-list-count slots))
-                (begin
-                  (match (lower-c-abi-slot-list-ref slots slot)
-                    [(LowerCAbiSlot.Slot scalar _)
-                      (ast.ast-type-list-push
-                        physical
-                        (tc_core.tc-context-type-push-value ctx scalar))])
-                  (set! slot (+ slot 1)))))]
+            (if on-stack?
+              (ast.ast-type-list-push
+                physical
+                (tc_core.tc-context-type-push-value
+                  ctx
+                  (lower-internal-register-group-type ctx (& ty) slots)))
+              (let
+                [slot : i64 0]
+                (while (< slot (lower-c-abi-slot-list-count slots))
+                  (begin
+                    (match (lower-c-abi-slot-list-ref slots slot)
+                      [(LowerCAbiSlot.Slot scalar _)
+                        (ast.ast-type-list-push
+                          physical
+                          (tc_core.tc-context-type-push-value ctx scalar))])
+                    (set! slot (+ slot 1))))))]
           [(LowerCAbiAggregate.ByRef _)
             (ast.ast-type-list-push
               physical
@@ -36678,14 +36736,25 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [args : ast.AstExprList]
-  [types : ast.AstTypeList]) : ResultLowerArgs
-  (lower-c-abi-args-as-at scope state (& args) (& types) 0 -1))
+  [types : ast.AstTypeList]
+  [result-ty : (& ast.AstType)]) : ResultLowerArgs
+  (let
+    [used : (Array i64 2) (make-array i64 2)]
+    ;; A hidden result pointer is the first integer argument.
+    (match (lower-c-abi-return-aggregate-class
+      scope.ctx
+      (lower-state-mode state)
+      result-ty)
+      [(Sret _) (set! (array-ref used 0) 1)]
+      [_ unit])
+    (lower-c-abi-args-as-at scope state (& args) (& types) (&mut used) 0 -1)))
 
 (define (lower-c-abi-args-as-at
   [scope : LowerExprScope]
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
+  [used : (&mut (Array i64 2))]
   [index : i64]
   [writes : i64]) : ResultLowerArgs
   (if (>= index args.len)
@@ -36703,6 +36772,13 @@
         [arg-ty : ast.AstType
           (tc_core.tc-type-without-regions
             (tc_core.tc-resolve-type scope.ctx expected))]
+        [class : LowerCAbiAggregate
+          (lower-c-abi-aggregate-class
+            scope.ctx
+            (lower-state-mode state)
+            (& arg-ty))]
+        [on-stack? : bool
+          (lower-c-abi-pair-on-stack! scope.ctx used (& arg-ty) (& class))]
         [first-var : i64 (lower-state-next-var state)]
         [lowered
           (try (lower-expr-expected-id scope state arg-id (& arg-ty) arg-id))]
@@ -36723,16 +36799,14 @@
                 (& arg-ty))])]
         (match snapshot
           [(Snapshot arg-state value later-writes)
-            (match (lower-c-abi-aggregate-class
-              scope.ctx
-              (lower-state-mode arg-state)
-              (& arg-ty))
+            (match class
               [(No)
                 (match (lower-c-abi-args-as-at
                   scope
                   arg-state
                   args
                   types
+                  used
                   (+ index 1)
                   later-writes)
                   [(Ok rest-state rest-values)
@@ -36770,6 +36844,7 @@
                       scalar-state
                       args
                       types
+                      used
                       (+ index 1)
                       later-writes)
                       [(Ok rest-state rest-values)
@@ -36780,18 +36855,26 @@
                             (& rest-values)))]
                       [(Err message) (Err message)])])]
               [(Register slots _)
-                (match (lower-c-abi-register-arg-slot-values
-                  scope.ctx
-                  arg-state
-                  value
-                  arg-ty
-                  slots)
+                (match (if on-stack?
+                  (lower-internal-call-register-two
+                    scope.ctx
+                    arg-state
+                    value
+                    (& arg-ty)
+                    slots)
+                  (lower-c-abi-register-arg-slot-values
+                    scope.ctx
+                    arg-state
+                    value
+                    arg-ty
+                    slots))
                   [(Ok slot-state slot-values)
                     (match (lower-c-abi-args-as-at
                       scope
                       slot-state
                       args
                       types
+                      used
                       (+ index 1)
                       later-writes)
                       [(Ok rest-state rest-values)
@@ -36807,6 +36890,7 @@
                   arg-state
                   args
                   types
+                  used
                   (+ index 1)
                   later-writes)
                   [(Ok rest-state rest-values)
@@ -36834,6 +36918,7 @@
                       copy-state
                       args
                       types
+                      used
                       (+ index 1)
                       later-writes)
                       [(Ok rest-state rest-values)
@@ -37039,7 +37124,7 @@
   [param-types : ast.AstTypeList]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-c-abi-args-as scope state args param-types)
+  (match (lower-c-abi-args-as scope state args param-types (& result-ty))
     [(Ok args-state values)
       (lower-c-abi-call-values
         scope.ctx
@@ -38124,7 +38209,9 @@
         args
         (tc_core.tc-resolve-type-list
           scope.ctx
-          (tc_core.tc-context-type-list scope.ctx param-types)))
+          (tc_core.tc-context-type-list scope.ctx param-types))
+        (&
+          (lower-call-declared-result-type scope.ctx declared-result result-ty)))
         [(ResultLowerArgs.Ok args-state values)
           (lower-c-abi-call-values
             scope.ctx

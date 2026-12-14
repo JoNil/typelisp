@@ -30571,6 +30571,10 @@
       (compiler-reg-group-pair-add-call-args set (& payload.args))]
     [(CallIndirectC payload)
       (compiler-reg-group-pair-add-call-args set (& payload.args))]
+    [(CallCAbiStoreResult payload)
+      (compiler-reg-group-pair-add-call-args set (& payload.args))]
+    [(CallIndirectCAbiStoreResult payload)
+      (compiler-reg-group-pair-add-call-args set (& payload.args))]
     [_ set]))
 
 ;; Read-only fold over the instruction stream: scan the sequence in place
