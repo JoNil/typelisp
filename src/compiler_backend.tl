@@ -27852,7 +27852,8 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     ;; The adapter is entered as an Internal closure, then forwards with its
     ;; target's own convention: a C extern target receives a Platform call.
-    ;; `lower-c-extern-function-value` wraps an extern with an aggregate instead.
+    ;; `lower-c-extern-function-value` wraps an extern with an aggregate or a
+    ;; narrow integer argument instead.
     [convention : compiler_abi.CompilerCallConvention
       (compiler_regalloc.compiler-reg-direct-call-convention name)]
     ;; Group params spill word1 at -(8*(vars+rank+1))(%rbp) in the compact map
