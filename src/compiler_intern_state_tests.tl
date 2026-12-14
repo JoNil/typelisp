@@ -420,8 +420,8 @@
           (*
             (array-length table.generated-symbol-handles)
             (comptime (size-of (type ci.InternSlotId))))
-          (* (array-length table.map-slots) 8)
-          (* (array-length table.structural-cache-raws) 8)
+          (* (array-length table.map-slots) 4)
+          (* (array-length table.structural-cache-raws) 4)
           (* (array-length core.table-id-cell) 8)
           (* (array-length state.reset-generation) 8)
           (*
@@ -433,7 +433,7 @@
                     structural-table-cell)
                   0)
                 structural-cache-raws))
-            8)))]
+            4)))]
     [cursor : i64 0]
     (set! (array-ref image cursor) table.owner)
     (+= cursor 1)
@@ -500,8 +500,8 @@
       cursor
       table.generated-symbol-handles
       (comptime (size-of (type ci.InternSlotId))))
-    (intern-lookup-image-array! image cursor table.map-slots 8)
-    (intern-lookup-image-array! image cursor table.structural-cache-raws 8)
+    (intern-lookup-image-array! image cursor table.map-slots 4)
+    (intern-lookup-image-array! image cursor table.structural-cache-raws 4)
     (intern-lookup-image-array! image cursor core.table-id-cell 8)
     (intern-lookup-image-array! image cursor state.reset-generation 8)
     (intern-lookup-image-array!
@@ -514,7 +514,7 @@
             structural-table-cell)
           0)
         structural-cache-raws)
-      8)
+      4)
     (test.assert-i64-eq cursor (array-length image) "complete snapshot")
     image))
 
