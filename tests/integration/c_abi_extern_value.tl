@@ -166,6 +166,157 @@
     (lambda ([_k : i64] [_t : dep.Triple] [_m : i64]) : i64
       0)))
 
+;; A struct of two words goes wholly in registers or wholly on the stack (#11727).
+;; Each call leaves it fewer registers than it needs.
+(defstruct Flipped
+  (:repr c)
+  (a f64)
+  (b i64))
+
+(extern (split-ints
+  [i1 : i64]
+  [i2 : i64]
+  [i3 : i64]
+  [i4 : i64]
+  [i5 : i64]
+  [s : Pair]
+  [t : i64]) : i64 (:symbol "cabi_value_split_ints"))
+(extern (split-ints-pair
+  [i1 : i64]
+  [i2 : i64]
+  [i3 : i64]
+  [i4 : i64]
+  [i5 : i64]
+  [s : Pair]
+  [t : i64]) : Pair (:symbol "cabi_value_split_ints_pair"))
+(extern (split-floats
+  [d1 : f64]
+  [d2 : f64]
+  [d3 : f64]
+  [d4 : f64]
+  [d5 : f64]
+  [d6 : f64]
+  [d7 : f64]
+  [s : Doubles]
+  [t : f64]) : i64 (:symbol "cabi_value_split_floats"))
+(extern (mixed-no-ints
+  [i1 : i64]
+  [i2 : i64]
+  [i3 : i64]
+  [i4 : i64]
+  [i5 : i64]
+  [i6 : i64]
+  [s : Mixed]
+  [t : f64]
+  [u : i64]) : i64 (:symbol "cabi_value_mixed_no_ints"))
+(extern (mixed-no-floats
+  [d1 : f64]
+  [d2 : f64]
+  [d3 : f64]
+  [d4 : f64]
+  [d5 : f64]
+  [d6 : f64]
+  [d7 : f64]
+  [d8 : f64]
+  [s : Mixed]
+  [t : f64]
+  [u : i64]) : i64 (:symbol "cabi_value_mixed_no_floats"))
+(extern (flipped-no-ints
+  [i1 : i64]
+  [i2 : i64]
+  [i3 : i64]
+  [i4 : i64]
+  [i5 : i64]
+  [i6 : i64]
+  [s : Flipped]
+  [t : f64]
+  [u : i64]) : i64 (:symbol "cabi_value_flipped_no_ints"))
+(extern (flipped-no-floats
+  [d1 : f64]
+  [d2 : f64]
+  [d3 : f64]
+  [d4 : f64]
+  [d5 : f64]
+  [d6 : f64]
+  [d7 : f64]
+  [d8 : f64]
+  [s : Flipped]
+  [t : f64]
+  [u : i64]) : i64 (:symbol "cabi_value_flipped_no_floats"))
+(extern (ints-triple [i1 : i64] [i2 : i64] [i3 : i64]) : dep.Triple (:symbol "cabi_value_ints_triple"))
+(extern (pair-triple [i1 : i64] [i2 : i64] [s : Pair]) : dep.Triple (:symbol "cabi_value_pair_triple"))
+
+(define (call-split-ints [f : (-> i64 i64 i64 i64 i64 Pair i64 i64)] [s : Pair])
+  (:cold) : i64
+  (f 1 2 3 4 5 s 8))
+
+(define (call-split-ints-pair
+  [f : (-> i64 i64 i64 i64 i64 Pair i64 Pair)]
+  [s : Pair])
+  (:cold) : Pair
+  (f 1 2 3 4 5 s 8))
+
+(define (call-split-floats
+  [f : (-> f64 f64 f64 f64 f64 f64 f64 Doubles f64 i64)]
+  [s : Doubles])
+  (:cold) : i64
+  (f 1.0 2.0 3.0 4.0 5.0 6.0 7.0 s 8.0))
+
+(define (call-mixed-no-ints
+  [f : (-> i64 i64 i64 i64 i64 i64 Mixed f64 i64 i64)]
+  [s : Mixed])
+  (:cold) : i64
+  (f 1 2 3 4 5 6 s 8.0 9))
+
+(define (call-mixed-no-floats
+  [f : (-> f64 f64 f64 f64 f64 f64 f64 f64 Mixed f64 i64 i64)]
+  [s : Mixed])
+  (:cold) : i64
+  (f 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 s 8.0 9))
+
+(define (call-flipped-no-ints
+  [f : (-> i64 i64 i64 i64 i64 i64 Flipped f64 i64 i64)]
+  [s : Flipped])
+  (:cold) : i64
+  (f 1 2 3 4 5 6 s 8.0 9))
+
+(define (call-flipped-no-floats
+  [f : (-> f64 f64 f64 f64 f64 f64 f64 f64 Flipped f64 i64 i64)]
+  [s : Flipped])
+  (:cold) : i64
+  (f 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 s 8.0 9))
+
+(define (call-ints-triple [f : (-> i64 i64 i64 dep.Triple)])
+  (:cold) : dep.Triple
+  (f 1 2 3))
+
+(define (call-pair-triple [f : (-> i64 i64 Pair dep.Triple)] [s : Pair])
+  (:cold) : dep.Triple
+  (f 1 2 s))
+
+(define (split-args) : i64
+  (let
+    [pair : Pair (Pair (cast 6 : u64) (cast 7 : u64))]
+    [mixed : Mixed (Mixed 6 7.0)]
+    [flipped : Flipped (Flipped 6.0 7)]
+    [result-pair : Pair (call-split-ints-pair split-ints-pair pair)]
+    [ints : dep.Triple (call-ints-triple ints-triple)]
+    [paired : dep.Triple (call-pair-triple pair-triple pair)]
+    (cond
+      [(!= (call-split-ints split-ints pair) 15678) 22]
+      [(or
+          (!= result-pair.a (cast 1567 : u64))
+          (!= result-pair.b (cast 8 : u64)))
+        23]
+      [(!= (call-split-floats split-floats (Doubles 6.0 7.0)) 28678) 24]
+      [(!= (call-mixed-no-ints mixed-no-ints mixed) 216789) 25]
+      [(!= (call-mixed-no-floats mixed-no-floats mixed) 366789) 26]
+      [(!= (call-flipped-no-ints flipped-no-ints flipped) 216789) 27]
+      [(!= (call-flipped-no-floats flipped-no-floats flipped) 366789) 28]
+      [(or (!= ints.a 1) (!= ints.b 2) (!= ints.c 3)) 29]
+      [(or (!= paired.a 3) (!= paired.b 6) (!= paired.c 7)) 30]
+      [else 42])))
+
 (define (main) : i64
   (let
     [pair : Pair (make-pair pair-make)]
@@ -223,4 +374,4 @@
       [(!= early 3047) 19]
       [(!= decoy.triple-make 7) 20]
       [(!= (score-single single-score (Single 5.0)) 92045) 21]
-      [else 42])))
+      [else (split-args)])))

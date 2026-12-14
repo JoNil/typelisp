@@ -96,6 +96,57 @@ int64_t cabi_value_single_score(Single s, double a, double b, double c,
   return (int64_t)(s.a + 10 * sum + 18000 * last.a);
 }
 
+typedef struct {
+  double a;
+  int64_t b;
+} Flipped;
+
+#define INTS5 int64_t a, int64_t b, int64_t c, int64_t d, int64_t e
+#define FLOATS7 double a, double b, double c, double d, double e, double f, double g
+
+int64_t cabi_value_split_ints(INTS5, Pair s, int64_t t) {
+  return (a + b + c + d + e) * 1000 + (int64_t)(s.a * 100 + s.b * 10) + t;
+}
+
+Pair cabi_value_split_ints_pair(INTS5, Pair s, int64_t t) {
+  Pair out = {(uint64_t)(a + b + c + d + e) * 100 + s.a * 10 + s.b, (uint64_t)t};
+  return out;
+}
+
+int64_t cabi_value_split_floats(FLOATS7, Doubles s, double t) {
+  return (int64_t)((a + b + c + d + e + f + g) * 1000 + s.a * 100 + s.b * 10 + t);
+}
+
+int64_t cabi_value_mixed_no_ints(INTS5, int64_t f, Mixed s, double t, int64_t u) {
+  return (a + b + c + d + e + f) * 10000 + (int64_t)s.a * 1000 +
+         (int64_t)s.b * 100 + (int64_t)t * 10 + u;
+}
+
+int64_t cabi_value_mixed_no_floats(FLOATS7, double h, Mixed s, double t, int64_t u) {
+  return (int64_t)(a + b + c + d + e + f + g + h) * 10000 + (int64_t)s.a * 1000 +
+         (int64_t)s.b * 100 + (int64_t)t * 10 + u;
+}
+
+int64_t cabi_value_flipped_no_ints(INTS5, int64_t f, Flipped s, double t, int64_t u) {
+  return (a + b + c + d + e + f) * 10000 + (int64_t)s.a * 1000 +
+         (int64_t)s.b * 100 + (int64_t)t * 10 + u;
+}
+
+int64_t cabi_value_flipped_no_floats(FLOATS7, double h, Flipped s, double t, int64_t u) {
+  return (int64_t)(a + b + c + d + e + f + g + h) * 10000 + (int64_t)s.a * 1000 +
+         (int64_t)s.b * 100 + (int64_t)t * 10 + u;
+}
+
+Triple cabi_value_ints_triple(int64_t a, int64_t b, int64_t c) {
+  Triple out = {a, b, c};
+  return out;
+}
+
+Triple cabi_value_pair_triple(int64_t a, int64_t b, Pair s) {
+  Triple out = {a + b, (int64_t)s.a, (int64_t)s.b};
+  return out;
+}
+
 /* A C function defines only the low bits of a narrow result; optimized C often
    leaves the rest of the return register dirty. Returning the whole register
    does so on every target and at every C optimization level. The TypeLisp side
