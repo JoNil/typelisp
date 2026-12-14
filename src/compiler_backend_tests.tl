@@ -36757,8 +36757,31 @@ entry:
           (asm-lacks? asm "    ret\n")))]
     [(Err _) false]))
 
+;; C leaves the bits above a bool result undefined, so the call must return here
+;; to be extended and cannot become a tail jump.
+(define (compiler-backend-non-direct-tail-call-bool-target-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (compiler-backend-non-direct-tail-call-emit
+    target
+    "tail_bool_target"
+    "tl_tail_bool_target"
+    (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))
+    (Bool)
+    (C)
+    (One (I64 42)))
+    [(Ok asm)
+      (and
+        (asm-has? asm "    call tl_tail_bool_target\n    movzbl %al, %eax\n")
+        (asm-lacks? asm "    jmp tl_tail_bool_target\n")
+        (asm-has? asm "    ret\n"))]
+    [(Err _) false]))
+
 (define (compiler-backend-indirect-tail-call-ok?) : bool
   (and
+    (compiler-backend-non-direct-tail-call-bool-target-ok?
+      (be_state.CompilerBackendTarget.Linux))
+    (compiler-backend-non-direct-tail-call-bool-target-ok?
+      (be_state.CompilerBackendTarget.Windows))
     (compiler-backend-indirect-tail-call-target-ok?
       (be_state.CompilerBackendTarget.Linux))
     (compiler-backend-indirect-tail-call-target-ok?
@@ -40264,6 +40287,56 @@ entry:
   (let [p : Wide (value arg)] [q : Wide (tl_div_abort arg)]
     (+ (cast p.a : i64) (cast q.b : i64))))
 (define (main) : i64 (sum (Large 1 2 3)))"))
+
+;; A C extern used as a function value follows the Win64 C ABI (#11657): a
+;; 16-, 12- or 24-byte struct result comes back through a writable pointer in
+;; RCX and such an argument goes by reference, while an 8-byte struct travels in
+;; a general-purpose register both ways.
+(test
+  backend-extern-function-value-win64
+  (for [row (iterator.range 0 4)]
+    (let
+      [fields : String
+        (cond
+          [(= row 0) "(a u64) (b u64)"]
+          [(= row 1) "(a i32) (b i32) (c i32)"]
+          [(= row 2) "(a i64) (b i64) (c i64)"]
+          [else "(a f32) (b f32)"])]
+      [source : String
+        (str_cat.str-cat
+          "(defstruct S (:repr c) "
+          fields
+          ")
+(extern (make [n : u64]) : S (:symbol \"c_make\"))
+(extern (score [k : i64] [s : S]) : i64 (:symbol \"c_score\"))
+(define (apply-make [f : (-> u64 S)]) (:cold) : S (f (cast 17 : u64)))
+(define (apply-score [f : (-> i64 S i64)] [s : S]) (:cold) : i64 (f 5 s))
+(define (main) : i64 (apply-score score (apply-make make)))")]
+      [asm : String
+        (match (compiler-backend-emit-source-opt2-for-target source (Windows))
+          [(Ok text) text]
+          [(Err _) ""])]
+      ;; Each provider has one call, in the wrapper. The caller reads a 12- or
+      ;; 16-byte result through RAX. A 24-byte result already has an internal
+      ;; result pointer, which must reach RCX; `n`, spilled or in RDX, must not.
+      (test.assert-true
+        (cond
+          [(< row 2)
+            (asm-has? asm ", %rcx\n    call c_make\n    movq (%rax), ")]
+          [(= row 2)
+            (and
+              (asm-has? asm ", %rcx\n    call c_make\n")
+              (asm-lacks?
+                asm
+                "movq %rdx, %rcx\n    call c_make\n"
+                "(%rsp), %rcx\n    call c_make\n"))]
+          [else (asm-has? asm "    call c_make\n    movq %rax, %xmm")])
+        (str_cat.str-cat "extern value result ABI: " fields))
+      (test.assert-true
+        (if (< row 3)
+          (asm-has? asm "    movq %rax, %rdx\n    call c_score\n")
+          (asm-has? asm "    movq %xmm" ", %rdx\n    call c_score\n"))
+        (str_cat.str-cat "extern value argument ABI: " fields)))))
 
 ;; (1) The `table_invalidate_var` shape: the early exit is guarded by a GLOBAL
 ;; load, so form (a) -- which admits only compares on parameters and constants --
