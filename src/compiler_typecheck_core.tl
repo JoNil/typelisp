@@ -60787,19 +60787,94 @@
       (tc-bind-unsafe-id env key ty)
       (tc-bind-id env key ty))))
 
-;; The parser rejects declared functions and parameters a bare call cannot
-;; reach. Any other value may take its function type from its initializer.
-(define (tc-callable-name-check [name : i64] [ty : (& ast.AstType)]) : ResultTcUnit
+;; A bare call to a visible macro's name always expands the macro (#11747). A
+;; module's symbols hold its own macros and its unqualified imports.
+(define (tc-macro-name-check [ctx : TcContext] [name : i64]) : ResultTcUnit
+  (for [module-id
+    (array
+      (macro-source-module-id (tc-context-module-id ctx))
+      cbi.compiler-builtin-id-core-macros-module)]
+    (match (macro-prelude-resolve-module
+      ctx
+      (tc-context-symbols ctx)
+      module-id
+      name)
+      [(Ok (Some _ _ _ _ _ _))
+        (return
+          (tc-err-unit
+            (TypeMismatch)
+            (str_cat.str-cat
+              "typecheck: `"
+              (tc-env-key-name-text name)
+              "` is a macro here and cannot be declared as a function")))]
+      [_ unit]))
+  Ok)
+
+;; The parser rejects declared functions and parameters a form hides. Any other
+;; value may take its function type from its initializer.
+(define (tc-callable-name-check
+  [ctx : TcContext]
+  [name : i64]
+  [ty : (& ast.AstType)]) : ResultTcUnit
   (unless (parser.compiler-parse-callable-type? ty) (return Ok))
   (let
     [form : i64 (parser.compiler-parse-form-name-id name)]
     (if (< form 0)
-      Ok
+      (tc-macro-name-check ctx name)
       (tc-err-unit
         (TypeMismatch)
         (str_cat.str-cat
           "typecheck: "
           (parser.compiler-parse-form-head-message (ci.intern-str form)))))))
+
+(define (tc-callable-params-check
+  [ctx : TcContext]
+  [params : (& params ast.AstParamList)]) : ResultTcUnit
+  (for [index (iterator.range 0 params.len)]
+    (match (& (array-ref params.slots index))
+      [(Param name ty _) (try (tc-callable-name-check ctx name ty))]))
+  Ok)
+
+;; `item` of module `owner`, bound as `name` in the context's module.
+(define (tc-callable-value-check
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owner : i64]
+  [item : i64]
+  [name : i64]) : ResultTcUnit
+  (match (tc-import-alias-source-value-type env owner item)
+    [(Ok ty)
+      (if (parser.compiler-parse-callable-type? (& ty))
+        (tc-macro-name-check ctx name)
+        Ok)]
+    [(Err _) Ok]))
+
+(define (tc-names-check
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decl : (& ast.AstDecl)]) : ResultTcUnit
+  (let
+    [owner : i64 (tc-context-module-id ctx)]
+    (match (ast.ast-decl-unwrapped decl)
+      [(DefFn _ name params _ _ _)
+        (try (tc-callable-params-check ctx (& params)))
+        (tc-callable-value-check ctx env owner name name)]
+      [(Def _ name _ _)
+        (let
+          [ty (try (tc-import-alias-source-value-type env owner name))]
+          (tc-callable-name-check ctx name (& ty)))]
+      [(or (Extern _ name _ _ _) (DefDispatch _ name _) (DefStruct _ name _ _ _)
+           (DefStructLifetimes _ name _ _ _ _))
+        (tc-callable-value-check ctx env owner name name)]
+      [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
+        (for [index (iterator.range 0 variants.len)]
+          (match (& (array-ref variants.slots index))
+            [(Def name _ _)
+              (try (tc-callable-value-check ctx env owner name name))]))
+        Ok]
+      [(Import _ (Spec (ModuleItem item) _ (Some target) (Some alias) _))
+        (tc-callable-value-check ctx env target item alias)]
+      [_ Ok])))
 
 (define (tc-build-top-env-bind-decl-in-module
   [ctx : TcContext]
@@ -60833,7 +60908,7 @@
                     inner))]
               (Ok (tc-bind-top-signature ctx env module-id name ty true)))]
           [_ (Ok env)]))]
-    [(Def decl-meta name _ expr-box)
+    [(Def decl-meta name _ _)
       (let
         [ty : ast.AstType
           (try
@@ -60841,12 +60916,7 @@
               (tc-context-with-module-id ctx module module-id)
               env
               decl))]
-        (match (tc-callable-name-check name (& ty))
-          [(Ok) (Ok (tc-bind-top-signature ctx env module-id name ty false))]
-          [(Err message)
-            (let
-              [init : ast.AstExpr (tc-context-expr-get ctx expr-box)]
-              (Err (tc-ctx-locate-error ctx init message)))]))]
+        (Ok (tc-bind-top-signature ctx env module-id name ty false)))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _))
       (let
         [dispatch? : bool (tc-decl-dispatch? (& decl))]
@@ -76387,7 +76457,7 @@
               init-ty
               resolved-want))]
         [(ast.AstMaybeType.No) init-ty])]
-    (match (tc-callable-name-check name (& binding-ty))
+    (match (tc-callable-name-check ctx name (& binding-ty))
       [(ResultTcUnit.Err message)
         (return (ResultTcLetBinding.Err (tc-ctx-locate-error ctx init message)))]
       [(ResultTcUnit.Ok) unit])
@@ -89653,7 +89723,7 @@
   (match pattern
     [(Wildcard) (Ok env)]
     [(Binding name)
-      (try (tc-callable-name-check name (& scrut-ty)))
+      (try (tc-callable-name-check ctx name (& scrut-ty)))
       (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
     [(Literal lit) (tc-bind-literal-pattern env lit scrut-ty)]
     [(Variant name _)
@@ -91286,7 +91356,7 @@
     [(Var name maybe-ty)
       (let
         [actual : ast.AstType (tc-resolve-type ctx scrut-ty)]
-        (try (tc-callable-name-check name (& actual)))
+        (try (tc-callable-name-check ctx name (& actual)))
         (match maybe-ty
           [(No) (Ok (tc-bind-pattern-var-id ctx env name actual))]
           [(Some annotation)
@@ -92294,7 +92364,7 @@
   [ctx : TcContext]
   [name-id : i64]
   [payload-ty : (& payload-ty ast.AstType)]) : ResultTcUnit
-  (try (tc-callable-name-check name-id payload-ty))
+  (try (tc-callable-name-check ctx name-id payload-ty))
   (let
     [enum-id : i64
       (if (or
@@ -97319,6 +97389,9 @@
               (ast.ast-expr-ref-span-wrapper-inner (& body)))
             (tc-global-shared-view params)
             ret))))
+    (match (tc-callable-params-check ctx (& params))
+      [(ResultTcUnit.Err message) (return (TcSelectedResult.Err message sink))]
+      [(ResultTcUnit.Ok) unit])
     (let
       [saved : TcTypeEnvScopedRuntimeSave (tc-type-env-scoped-runtime-save env)]
       [result : (TcSelectedResult store lease intern bind)
@@ -116335,25 +116408,6 @@
       (- len drop)
       false)))
 
-(define (macro-segmented-decl-copy-current [decls : ast.AstDeclList]) : ast.AstDeclList
-  (let
-    [count : i64 (ast.ast-decl-list-len (& decls))]
-    [capacity : i64
-      (if (< count 1)
-        1
-        count)]
-    [slots : (__tl_dyn-array ast.AstDecl)
-      (__tl_make-array ast.AstDecl capacity)]
-    [src-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
-    [src-offset : i64 decls.offset]
-    [index : i64 0]
-    (while (< index count)
-      (set!
-        (array-ref slots index)
-        (owned_view.compiler-owned-element-view src-slots (+ src-offset index)))
-      (set! index (+ index 1)))
-    (ast.AstDeclList slots 0 count true)))
-
 (define (macro-segmented-program-splice-current-in-scratch!
   [state : TcJobState]
   [middle : ast.AstDeclList]
@@ -116386,7 +116440,15 @@
           node.next)
         node.next)]
     [middle-count : i64 (ast.ast-decl-list-len (& middle))]
-    [stable-middle : ast.AstDeclList (macro-segmented-decl-copy-current middle)]
+    [stable-middle : ast.AstDeclList
+      (macro-decl-list-append (& middle) (ast.ast-decl-list-new))]
+    ;; A generated declaration is located at the call that emitted it.
+    [_origins : unit
+      (when
+        macro-expansion?
+        (macro-segmented-program-register-current-origin!
+          state
+          (& stable-middle)))]
     [middle-events : (__tl_dyn-array i64)
       (macro-decl-list-events (& stable-middle))]
     [stable-paths : ast.AstDeclPathList
@@ -152686,11 +152748,20 @@
                         (tc-global-shared-view decl))))
                   (let
                     [checked : ResultTcUnit
-                      (tc-check-decl-with-global-env
-                        decl-ctx
-                        cur-local-env
-                        cur-global-env
-                        (tc-global-shared-view decl))]
+                      (match (tc-names-check decl-ctx cur-global-env (& decl))
+                        [(Ok)
+                          (tc-check-decl-with-global-env
+                            decl-ctx
+                            cur-local-env
+                            cur-global-env
+                            (tc-global-shared-view decl))]
+                        [(Err message)
+                          (Err
+                            (match (parser.compiler-parse-decl-origin-span
+                              (& cur-decls)
+                              0)
+                              [(Some span) (tc-located-error span message)]
+                              [(None) message]))])]
                     (when
                       skip-observation?
                       (tc-context-set-semantic-observer! decl-ctx observer))

@@ -1,0 +1,26 @@
+# A callable cannot take the name of a macro its module sees: a bare call
+# expands the macro whatever the name is bound to (#11747). Plain values may.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_name_dispatch_reject|check-fail|tests/safety/macro_name_dispatch_reject.tl|tests/safety/macro_name_dispatch_reject.tl:5:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_extern_reject|check-fail|tests/safety/macro_name_extern_reject.tl|tests/safety/macro_name_extern_reject.tl:2:1|error[E0206]: typecheck: `when` is a macro here and cannot be declared as a function
+macro_name_function_reject|check-fail|tests/safety/macro_name_function_reject.tl|tests/safety/macro_name_function_reject.tl:2:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_generated_reject|check-fail|tests/safety/macro_name_generated_reject.tl|tests/safety/macro_name_generated_reject.tl:6:1|error[E0206]: typecheck: `or` is a macro here and cannot be declared as a function
+macro_name_generated_macro_reject|check-fail|tests/safety/macro_name_generated_macro_reject.tl|tests/safety/macro_name_generated_macro_reject.tl:8:1|error[E0206]: typecheck: `add-one` is a macro here and cannot be declared as a function
+macro_name_generated_module_reject|check-fail|tests/safety/macro_name_generated_module_reject.tl|tests/safety/macro_name_generated_module_reject.tl:8:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_global_reject|check-fail|tests/safety/macro_name_global_reject.tl|tests/safety/macro_name_global_reject.tl:5:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_lambda_reject|check-fail|tests/safety/macro_name_lambda_reject.tl|tests/safety/macro_name_lambda_reject.tl:9:3|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_let_reject|check-fail|tests/safety/macro_name_let_reject.tl|tests/safety/macro_name_let_reject.tl:7:10|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_let_import_reject|check-fail|tests/safety/macro_name_let_import_reject.tl|tests/safety/macro_name_let_import_reject.tl:9:14|error[E0206]: typecheck: `add-one` is a macro here and cannot be declared as a function
+macro_name_let_star_import_reject|check-fail|tests/safety/macro_name_let_star_import_reject.tl|tests/safety/macro_name_let_star_import_reject.tl:9:14|error[E0206]: typecheck: `add-one` is a macro here and cannot be declared as a function
+macro_name_local_macro_reject|check-fail|tests/safety/macro_name_local_macro_reject.tl|tests/safety/macro_name_local_macro_reject.tl:5:1|error[E0206]: typecheck: `add-one` is a macro here and cannot be declared as a function
+macro_name_match_reject|check-fail|tests/safety/macro_name_match_reject.tl|tests/safety/macro_name_match_reject.tl:10:6|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_parameter_reject|check-fail|tests/safety/macro_name_parameter_reject.tl|tests/safety/macro_name_parameter_reject.tl:5:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_struct_reject|check-fail|tests/safety/macro_name_struct_reject.tl|tests/safety/macro_name_struct_reject.tl:2:1|error[E0206]: typecheck: `or` is a macro here and cannot be declared as a function
+macro_name_variant_reject|check-fail|tests/safety/macro_name_variant_reject.tl|tests/safety/macro_name_variant_reject.tl:2:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_import_alias_reject|check-fail|tests/safety/macro_name_import/alias_reject.tl|tests/safety/macro_name_import/alias_reject.tl:2:1|error[E0206]: typecheck: `or` is a macro here and cannot be declared as a function
+macro_name_import_dependency_reject|check-fail|tests/safety/macro_name_import/dependency_reject.tl|tests/safety/macro_name_import/hidden_lib.tl:5:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_values_ok|run-exit|tests/safety/macro_name_values_ok.tl|42|-
+macro_name_replace_ok|run-exit|tests/safety/macro_name_replace_ok.tl|42|-
+macro_name_template_binding_ok|run-exit|tests/safety/macro_name_template_binding_ok.tl|42|-
+macro_name_import_macro_alias_ok|run-exit|tests/safety/macro_name_import/macro_alias_ok.tl|42|-

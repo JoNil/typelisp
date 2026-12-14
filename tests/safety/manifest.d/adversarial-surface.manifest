@@ -24,7 +24,7 @@ adversarial_surface_opaque_struct_equality|check-fail|tests/safety/adversarial_s
 adversarial_surface_opaque_array_element_projection|check-fail|tests/safety/adversarial_surface_opaque_array_element_projection.tl|-|cannot access a private field
 adversarial_surface_opaque_ptr_read_sealed|check-fail|tests/safety/adversarial_surface_opaque_ptr_read_sealed.tl|-|cannot read through a pointer to the opaque type
 adversarial_surface_opaque_enum_variant_match|check-fail|tests/safety/adversarial_surface_opaque_enum_variant_match.tl|-|cannot match the opaque type
-adversarial_surface_opaque_decls_macro_by_value|check-fail|tests/safety/adversarial_surface_opaque_decls_macro_by_value.tl|-|cannot hold by value
+adversarial_surface_opaque_decls_macro_by_value|check-fail|tests/safety/adversarial_surface_opaque_decls_macro_by_value.tl|tests/safety/adversarial_surface_opaque_decls_macro_by_value.tl:8:1|cannot hold by value
 adversarial_surface_opaque_decls_macro_projection|check-fail|tests/safety/adversarial_surface_opaque_decls_macro_projection.tl|-|cannot access a private field
 adversarial_surface_opaque_family_macro_ok|run-exit|tests/safety/adversarial_surface_opaque_family_macro_ok.tl|99|-
 adversarial_surface_opaque_public_field_ok|run-exit|tests/safety/adversarial_surface_opaque_public_field_ok.tl|99|-

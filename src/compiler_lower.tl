@@ -79094,6 +79094,15 @@
       [out-program : ast.AstProgram
         (match compaction
           [(AstProgramCompaction out _) out])]
+      ;; The copy keeps every declaration's slot, and so its source position.
+      (match (& program)
+        [(Program source)
+          (match (& out-program)
+            [(Program out)
+              (parser.compiler-parse-decl-origin-register-list-aliases!
+                out
+                0
+                source)])])
       (LowerDriverDetachedPayload
         out-pools
         out-program
