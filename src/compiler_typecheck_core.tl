@@ -3652,7 +3652,9 @@
   (let-lambda-pretyped-lease u64)
   ;; Active during post-typecheck SPMD classification passes that re-query
   ;; already-validated subexpressions without outer expected types.
-  (spmd-classifying? bool))
+  (spmd-classifying? bool)
+  ;; Whether a name is being typed as a callee (`tc-call-target-typed`).
+  (callee-typing? bool))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -29143,6 +29145,7 @@
         false
         (__tl_make-array i64 0)
         (cast 0 : u64)
+        false
         false))
     (TcBodyState
       (cast
@@ -29223,6 +29226,14 @@
 
 (define (tc-selected-lowering? [state : TcBodyState]) : bool
   (__tl-project-field (tc-body-state-data-value state) selected-lowering?))
+
+(define (tc-body-callee-typing? [state : TcBodyState]) : bool
+  (unsafe
+    (deref (tc-body-state-view state)).callee-typing?))
+
+(define (tc-body-callee-typing-set! [state : TcBodyState] [typing? : bool]) : unit
+  (unsafe
+    (set! (deref (tc-body-state-ptr state)).callee-typing? typing?)))
 
 (define (tc-body-spmd-classifying? [state : TcBodyState]) : bool
   (unsafe
@@ -73156,7 +73167,10 @@
     (string.contains
       message
       " ends an arena and cannot be used as a function value; call it directly or name it as a with cleanup function")
-    (string.contains message "safe thread spawn must be called directly")))
+    (string.contains message "safe thread spawn must be called directly")
+    (string.contains
+      message
+      " cannot be used as a function value; wrap it in a lambda")))
 
 ;; `arena.rewind-safe!` and `arena.destroy-safe!` end an arena, which their
 ;; ordinary function type cannot carry: a call through a value of it would end
@@ -73202,11 +73216,28 @@
         (Err fallback-message))]
     [_ (Err fallback-message)]))
 
+;; The type of callee FUNC-ID. While a name is typed as one, a constructor is not
+;; taken for a function value (`tc-constructor-reference-ok`).
+(define (tc-call-target-typed
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]) : ResultTcType
+  (let
+    [state : TcBodyState (tc-context-body-state ctx)]
+    [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
+    [_
+      (tc-body-callee-typing-set!
+        state
+        (>= (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) func) 0))]
+    [typed : ResultTcType (tc-expr-id ctx env func-id)]
+    (tc-body-callee-typing-set! state false)
+    typed))
+
 (define (tc-call-target-expr-id
   [ctx : TcContext]
   [env : TcTypeEnv]
   [func-id : i64]) : ResultTcType
-  (match (tc-expr-id ctx env func-id)
+  (match (tc-call-target-typed ctx env func-id)
     [(Ok ty) (Ok ty)]
     [(Err message)
       (if (or
@@ -98220,7 +98251,12 @@
                               "typecheck: safe thread spawn must be called directly so captures and global accesses can be checked"))))]
                     [_ unit]))]
               [_ unit]))
-          (match (tc-sealed-constructor-reference-ok ctx env name (& ty))
+          (match (tc-constructor-reference-ok
+            ctx
+            env
+            name
+            (& ty)
+            direct-call-target)
             [(ResultTcUnit.Ok) (ResultTcBinding.Ok ty unsafe origin)]
             [(ResultTcUnit.Err message) (ResultTcBinding.Err message)])])]
     [(ResultTcBinding.Fault error) (ResultTcBinding.Fault error)]
@@ -102554,12 +102590,14 @@
 ;; E0209 when NAME, a global of type TY, is a constructor of a sealed handle
 ;; type named outside its module family and outside `unsafe`. A foreign opaque
 ;; aggregate is left to its representation rule (E0221), which `unsafe` does
-;; not lift.
-(define (tc-sealed-constructor-reference-ok
+;; not lift. A constructor with fields is no function either: it is built only by
+;; a direct call, so `DIRECT-CALL-TARGET` false rejects it (#11811).
+(define (tc-constructor-reference-ok
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [ty : (& ast.AstType)]) : ResultTcUnit
+  [ty : (& ast.AstType)]
+  [direct-call-target : bool]) : ResultTcUnit
   (let
     [nominal : i64
       (match ty
@@ -102578,14 +102616,38 @@
         (tc-foreign-field-construction? ctx nominal)
         (tc-sealed-constructor-name? ctx name nominal))
       (return (Err (tc-field-opacity-message nominal "cannot construct"))))
+    (when
+      (and
+        (>= nominal 0)
+        ;; Sealedness is cached per nominal, so it runs before the name test,
+        ;; which resolves NAME: this runs on every global binding lookup.
+        (tc-sealed-handle-foreign? ctx env nominal)
+        (tc-sealed-constructor-name? ctx name nominal)
+        (< (tc-opaque-decl-index ctx nominal) 0))
+      (try (tc-sealed-handle-require-unsafe ctx env nominal "construction")))
     (if (and
+      (not direct-call-target)
       (>= nominal 0)
-      ;; Sealedness is cached per nominal, so it runs before the name test,
-      ;; which resolves NAME: this runs on every global binding lookup.
-      (tc-sealed-handle-foreign? ctx env nominal)
-      (tc-sealed-constructor-name? ctx name nominal)
-      (< (tc-opaque-decl-index ctx nominal) 0))
-      (tc-sealed-handle-require-unsafe ctx env nominal "construction")
+      (not (tc-body-callee-typing? (tc-context-body-state ctx)))
+      (match ty
+        [(Func _ _) true]
+        [_ false])
+      (not
+        (tc-selected-symbol-kind?
+          ctx
+          name
+          (csym.compiler-symbol-kind-function-define)))
+      (tc-sealed-constructor-name? ctx name nominal))
+      (tc-err-unit
+        (TypeMismatch)
+        (str_cat.str-cat
+          "typecheck: constructor "
+          (tc-nominal-name-id-display
+            (macro-hygiene-global-source-name-id-or
+              (tc-context-structural-session ctx)
+              name
+              name))
+          " cannot be used as a function value; wrap it in a lambda"))
       Ok)))
 
 (define (tc-move-global-owner-module-id [ctx : TcContext] [handle : i64]) : i64

@@ -22454,9 +22454,23 @@
             (& (ast.ast-extern-metadata-abi (deref metadata))))]
         [_ false]))))
 
+;; Whether the C extern `name-id` links to a volatile pointer helper.
+(define (lower-volatile-helper-extern?
+  [ctx : tc_core.TcContext]
+  [name-id : i64]) : bool
+  (match (csym.compiler-symbols-decl-at-index
+    (tc_core.tc-context-symbols ctx)
+    (csym.compiler-symbol-handle-index
+      (lower-top-level-value-handle-id ctx name-id)))
+    [(Ok (Extern _ _ _ metadata _))
+      (cabi.compiler-abi-volatile-helper-symbol?
+        (ast.ast-extern-metadata-symbol (& (deref metadata))))]
+    [_ false]))
+
 ;; Whether `name-id`, a value of function type `ty`, is a C extern with an
-;; aggregate parameter or result or a narrow integer parameter, which the C call
-;; must extend. The closure adapter serves any other extern.
+;; aggregate parameter or result, a narrow integer parameter, which the C call
+;; must extend, or a link to a volatile pointer helper, whose calls are emitted
+;; inline (#11809). The closure adapter serves any other extern.
 ;; No type is an aggregate on one target only, so any C target's class tells.
 (define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
@@ -22469,6 +22483,7 @@
       [(Func params ret)
         (let
           [count : i64 (tc_core.tc-context-type-list-len ctx params)]
+          (when (lower-volatile-helper-extern? ctx name-id) (return true))
           (for [index (iterator.range 0 (+ count 1))]
             (let
               [value-ty : ast.AstType
@@ -22492,8 +22507,8 @@
           false)]
       [_ false])))
 
-;; A C extern with an aggregate signature as a function value. Closure calls use
-;; the internal convention, so the value is an internal function
+;; Such a C extern as a function value. Closure calls use the internal
+;; convention and need a body to call, so the value is an internal function
 ;; `(lambda (params) (extern params))`, whose body is an ordinary direct C call.
 (define (lower-c-extern-function-value
   [scope : LowerExprScope]
