@@ -14806,13 +14806,7 @@
       (set! cursor (tc-name-id-list-rest cursor)))
     (TcSelectedPatternResult.Ok
       (typed.TypedOccurrenceId
-        (typed.TypedHandle
-          (ownership.OwnershipBodyId
-            (cast 0 : u64)
-            (cast 0 : u64)
-            (cast 0 : u64))
-          0
-          (cast 0 : u64))))))
+        (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))))
 
 ;; Splice `tracks` immediately after `stage-pos` in `children`.
 (define (tc-selected-splice-children
@@ -91646,57 +91640,39 @@
   (let
     [session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
+    [registries : (& ctx csym.CompilerRegistries) (tc-context-registries ctx)]
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
+    [qualified? : bool (tc-name-qualified-id? session variant-name-id)]
     ;; A qualifier names its own enum, never the expected one.
     (when
       (and
         (>= (tc-name-first-dot-id session variant-name-id) 0)
-        (or
-          (macro-hygiene-global-id? session variant-name-id)
-          (not (tc-name-qualified-id? session variant-name-id))))
+        (or (macro-hygiene-global-id? session variant-name-id) (not qualified?)))
       (return
         (match (tc-dotted-alias-variant-handle ctx variant-name-id)
           [(Some handle) handle]
-          [(None) fallback]))))
-  (let
-    [handle : i64
-      (let
-        [fallback : i64 (csym.compiler-symbols-missing-handle)]
-        [registries : (& ctx csym.CompilerRegistries)
-          (tc-context-registries ctx)]
-        (if (tc-name-qualified-id?
-          (tc-context-structural-session ctx)
-          variant-name-id)
+          [(None) fallback])))
+    ;; A bare name means the variant of `enum-name-id` alone: the registry's own
+    ;; binding of it is whichever enum was declared first.
+    (let
+      [handle : i64
+        (if qualified?
           (csym.compiler-registries-lookup-variant-id-or
             registries
             variant-name-id
-            fallback)
-          (let
-            [handle : i64
-              (csym.compiler-registries-lookup-variant-id-or
-                registries
-                variant-name-id
-                (csym.compiler-symbols-missing-handle))]
-            (if (and
-              (csym.compiler-symbols-handle-found? handle)
-              (let
-                [owner-id : i64 (tc-variant-owner-id-or ctx handle -1)]
-                (or
-                  (tc-nominal-name-id-eq? owner-id enum-name-id)
-                  (tc-nominal-name-id-canonical-eq? ctx owner-id enum-name-id))))
-              handle
-              (csym.compiler-registries-lookup-variant-key-id-or
-                registries
-                (tc-qualified-variant-key-id-by-id enum-name-id variant-name-id)
-                fallback)))))]
-    (cond
-      [(csym.compiler-symbols-handle-found? handle) handle]
-      [else
+            missing)
+          (csym.compiler-registries-lookup-variant-key-id-or
+            registries
+            (tc-qualified-variant-key-id-by-id enum-name-id variant-name-id)
+            missing))]
+      (if (csym.compiler-symbols-handle-found? handle)
+        handle
         (match (tc-variant-handle-for-enum-id-and-name-id
           ctx
           enum-name-id
           variant-name-id)
           [(Some enum-handle) enum-handle]
-          [(None) fallback])])))
+          [(None) fallback])))))
 
 ;; --- Bare variant names (SPEC 3.5.1, 4.4.3, 5.12.1) -------------------------
 ;; Where an enum type is expected, a bare variant name means that enum's
@@ -149043,25 +149019,13 @@
                       -1
                       false
                       (typed.TypedTypeId
-                        (typed.TypedHandle
-                          (ownership.OwnershipBodyId
-                            (cast 0 : u64)
-                            (cast 0 : u64)
-                            (cast 0 : u64))
-                          0
-                          (cast 0 : u64))))])]
+                        (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))])]
               [(typed.TypedCallResult.Err _)
                 (tuple
                   -1
                   false
                   (typed.TypedTypeId
-                    (typed.TypedHandle
-                      (ownership.OwnershipBodyId
-                        (cast 0 : u64)
-                        (cast 0 : u64)
-                        (cast 0 : u64))
-                      0
-                      (cast 0 : u64))))])]
+                    (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))])]
           [callee : i64
             (if (tuple-ref resolved 1)
               (tc-plain-effect-typed-call-node!

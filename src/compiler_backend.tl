@@ -8355,6 +8355,7 @@
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [name : i64]
   [args : compiler_ir_types.CompilerIrCallArgs]
+  [ty : (& compiler_ast_types.AstType)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [vars : i64]
@@ -8483,6 +8484,11 @@
                       "    call "
                       call-symbol
                       "\n"
+                      (be_calls.compiler-backend-call-result-normalize
+                        (be_operand.compiler-backend-extern-call-info-c-abi?
+                          extern-call-info)
+                        "%rax"
+                        ty)
                       (be_operand.compiler-backend-emit-call-space-add
                         call-space)
                       (be_scalar.compiler-backend-return-tail
@@ -11531,6 +11537,7 @@
                           ctx.blocks
                           name
                           args
+                          (& ty)
                           ctx.assignments
                           ctx.types
                           ctx.vars
@@ -17438,7 +17445,7 @@
             [lo-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [hi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [disp-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
-            [win64-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
+            [abi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [em-lo-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             [em-hi-arr : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
             (for [i (iterator.range 0 data.sweep-count)]
@@ -17447,7 +17454,7 @@
               (set! (array-ref lo-arr i) (array-ref data.sweep-lo-arr i))
               (set! (array-ref hi-arr i) (array-ref data.sweep-hi-arr i))
               (set! (array-ref disp-arr i) (array-ref data.sweep-disp-arr i))
-              (set! (array-ref win64-arr i) (array-ref data.sweep-win64-arr i))
+              (set! (array-ref abi-arr i) (array-ref data.sweep-abi-arr i))
               (set! (array-ref em-lo-arr i) (array-ref data.sweep-em-lo-arr i))
               (set! (array-ref em-hi-arr i) (array-ref data.sweep-em-hi-arr i)))
             (set! data.sweep-sym-off sym-off)
@@ -17455,7 +17462,7 @@
             (set! data.sweep-lo-arr lo-arr)
             (set! data.sweep-hi-arr hi-arr)
             (set! data.sweep-disp-arr disp-arr)
-            (set! data.sweep-win64-arr win64-arr)
+            (set! data.sweep-abi-arr abi-arr)
             (set! data.sweep-em-lo-arr em-lo-arr)
             (set! data.sweep-em-hi-arr em-hi-arr)
             (if (> (array-length data.sweep-addr-rbp) 0)
@@ -17694,10 +17701,17 @@
           (set! (array-ref (deref current).sweep-hi-arr idx) hi)
           (set! (array-ref (deref current).sweep-disp-arr idx) disp)
           (set!
-            (array-ref (deref current).sweep-win64-arr idx)
-            (if win64
-              1
-              0))
+            (array-ref (deref current).sweep-abi-arr idx)
+            (bit-or
+              (if win64
+                1
+                0)
+              (bit-and
+                (be_state.compiler-backend-function-state-i64
+                  (be_state.compiler-backend-state-function-state backend-state)
+                  be_state.compiler-backend-function-i64-emit-plan-reg-mask)
+                (shl 65535 32))
+              (shl 1 48)))
           (set! (array-ref (deref current).sweep-em-lo-arr idx) em-lo)
           (set! (array-ref (deref current).sweep-em-hi-arr idx) em-hi)
           (if (> (array-length (deref current).sweep-addr-start-arr) 0)
@@ -17708,7 +17722,7 @@
               (set!
                 (array-ref (deref current).sweep-addr-len-arr idx)
                 (if (deref current).sweep-addr-overflow
-                  0
+                  -1
                   (-
                     (deref current).sweep-addr-count
                     (deref current).sweep-addr-flushed))))
@@ -17848,6 +17862,21 @@
       em-hi
       true)))
 
+;; Record a function whose stores are not swept: both slot windows are empty.
+(define (compiler-backend-sweep-record-unswept!
+  [backend-state : be_state.CompilerBackendState]
+  [symbol : (& str)]) : unit
+  (compiler-backend-sweep-record!
+    backend-state
+    (be_state.compiler-backend-state-stream-state backend-state)
+    symbol
+    8
+    0
+    0
+    8
+    0
+    (be_state.compiler-backend-current-fn-win64? backend-state)))
+
 ;; Commit census and sweep state only for the layout that emit-function returns.
 ;; Shrink-wrap fallback retries can change the prologue push count and frame
 ;; displacement, so a discarded attempt must never enter the ordered sweep
@@ -17895,7 +17924,8 @@
   ;; tracks %rsp-relative var slots; keep shrink-wrapped interior prologues
   ;; and fixed %rbp-anchored frames conservatively excluded.
   (cond
-    [(or shrinkwrap-active? rbp-anchored?) unit]
+    [(or shrinkwrap-active? rbp-anchored?)
+      (compiler-backend-sweep-record-unswept! backend-state symbol)]
     [fpo-ok
       (compiler-backend-sweep-addr-lift!
         (be_state.compiler-backend-state-stream-state backend-state)
@@ -17935,7 +17965,7 @@
           (be_state.compiler-backend-state-function-state backend-state)
           be_state.compiler-backend-scratch-i64-emergency-used-count)
         outgoing)]
-    [else unit]))
+    [else (compiler-backend-sweep-record-unswept! backend-state symbol)]))
 
 ;; Arena for the address-extent tables. It is created on
 ;; first use and rewound by `sweep-reset!` at the end of every program's sweep,
@@ -27802,6 +27832,7 @@
   [target : be_state.CompilerBackendTarget]
   [name : i64]
   [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (let
@@ -27821,6 +27852,7 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     ;; The adapter is entered as an Internal closure, then forwards with its
     ;; target's own convention: a C extern target receives a Platform call.
+    ;; `lower-c-extern-function-value` wraps an extern with an aggregate instead.
     [convention : compiler_abi.CompilerCallConvention
       (compiler_regalloc.compiler-reg-direct-call-convention name)]
     ;; Group params spill word1 at -(8*(vars+rank+1))(%rbp) in the compact map
@@ -27937,6 +27969,11 @@
               plan
               program-index)
             "\n"
+            (be_calls.compiler-backend-call-result-normalize
+              (be_operand.compiler-backend-extern-call-info-c-abi?
+                extern-call-info)
+              "%rax"
+              ret-type)
             (be_operand.compiler-backend-emit-call-space-add call-space)
             "    movq %rbp, %rsp\n    popq %rbp\n"
             (if (and
@@ -27960,6 +27997,7 @@
   [target : be_state.CompilerBackendTarget]
   [name : i64]
   [param-types : compiler_ast_types.AstTypeList]
+  [ret-type : (& compiler_ast_types.AstType)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (let
@@ -27982,6 +28020,7 @@
         target
         name
         param-types
+        ret-type
         plan
         program-index)]
     [wrapped : be_state.ResultCompilerBackend
@@ -28010,7 +28049,7 @@
       (let
         [name (array-ref names.slots index)]
         (match (be_facts.compiler-backend-index-signature program-index name)
-          [(Some param-types _)
+          [(Some param-types ret-type)
             (let
               [caller-arena (arena.current)]
               (when
@@ -28023,6 +28062,7 @@
                 target
                 name
                 param-types
+                (& ret-type)
                 plan
                 program-index)
                 [(Ok head)

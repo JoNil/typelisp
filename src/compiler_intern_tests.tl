@@ -400,17 +400,21 @@
   (let
     [clear? : bool (= table.len 0)]
     (for [index (iterator.range 0 (array-length table.map-slots))]
-      (if (= (array-ref table.map-slots index) 0)
+      (if (= (array-ref table.map-slots index) (cast 0 : u32))
         unit
         (set! clear? false)))
     (for [index (iterator.range 0 (array-length table.structural-cache-raws))]
-      (if (= (array-ref table.structural-cache-raws index) 0)
+      (if (= (array-ref table.structural-cache-raws index) (cast 0 : u32))
         unit
         (set! clear? false)))
-    (for [index (iterator.range 0 (shr (array-length table.pair-fast-cache) 2))]
-      (if (= (array-ref table.pair-fast-cache (+ (shl index 2) 2)) 0)
-        unit
-        (set! clear? false)))
+    (let
+      [fast-len : i64 (array-length table.pair-fast-cache)]
+      [fast-offset : i64 2]
+      (while (< fast-offset fast-len)
+        (if (= (array-ref table.pair-fast-cache fast-offset) 0)
+          unit
+          (set! clear? false))
+        (+= fast-offset 3)))
     clear?))
 
 ;; Pairs and triples through the composite paths, which write the cache.
@@ -435,7 +439,9 @@
       (array-length table.map-slots)
       (+
         (array-length table.structural-cache-raws)
-        (shr (array-length table.pair-fast-cache) 2)))))
+        (if (> (array-length table.pair-fast-cache) 0)
+          (ci.intern-structural-pair-fast-cache-capacity)
+          0)))))
 
 ;; Colliding primary slots retain their other placement. Exercise lazy
 ;; small-table behavior first, then grow records past 2048 to activate the full
@@ -534,11 +540,19 @@
             left
             0
             triple-other-right))
-        (= (ci.intern-active-i64-ref raws-addr pair-slot) pair-other)
+        (=
+          (ci.intern-active-u32-ref raws-addr pair-slot)
+          (ci.intern-structural-cache-encode-raw pair-other))
         (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair-other)
-        (= (ci.intern-active-i64-ref raws-addr pair-secondary) pair)
-        (= (ci.intern-active-i64-ref raws-addr triple-slot) triple-other)
-        (= (ci.intern-active-i64-ref raws-addr triple-secondary) triple)
+        (=
+          (ci.intern-active-u32-ref raws-addr pair-secondary)
+          (ci.intern-structural-cache-encode-raw pair))
+        (=
+          (ci.intern-active-u32-ref raws-addr triple-slot)
+          (ci.intern-structural-cache-encode-raw triple-other))
+        (=
+          (ci.intern-active-u32-ref raws-addr triple-secondary)
+          (ci.intern-structural-cache-encode-raw triple))
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
@@ -550,9 +564,13 @@
         ok
         (= (ci.intern-composite-pair-id left right) pair)
         (= (ci.intern-composite-triple-id left 0 right) triple)
-        (= (ci.intern-active-i64-ref raws-addr pair-slot) pair)
+        (=
+          (ci.intern-active-u32-ref raws-addr pair-slot)
+          (ci.intern-structural-cache-encode-raw pair))
         (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair)
-        (= (ci.intern-active-i64-ref raws-addr triple-slot) triple)
+        (=
+          (ci.intern-active-u32-ref raws-addr triple-slot)
+          (ci.intern-structural-cache-encode-raw triple))
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
@@ -561,10 +579,10 @@
     ;; Clear all cache placements without removing records to require canonical
     ;; table lookup, then require publication to every placement again.
     (ci.intern-active-i64-set! fast-addr pair-fast-raw-slot 0)
-    (ci.intern-active-i64-set! raws-addr pair-slot 0)
-    (ci.intern-active-i64-set! raws-addr pair-secondary 0)
-    (ci.intern-active-i64-set! raws-addr triple-slot 0)
-    (ci.intern-active-i64-set! raws-addr triple-secondary 0)
+    (ci.intern-active-u32-set! raws-addr pair-slot (cast 0 : u32))
+    (ci.intern-active-u32-set! raws-addr pair-secondary (cast 0 : u32))
+    (ci.intern-active-u32-set! raws-addr triple-slot (cast 0 : u32))
+    (ci.intern-active-u32-set! raws-addr triple-secondary (cast 0 : u32))
     (set!
       ok
       (and
@@ -572,10 +590,18 @@
         (= (ci.intern-composite-pair-id left right) pair)
         (= (ci.intern-composite-triple-id left 0 right) triple)
         (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair)
-        (= (ci.intern-active-i64-ref raws-addr pair-slot) pair)
-        (= (ci.intern-active-i64-ref raws-addr pair-secondary) pair)
-        (= (ci.intern-active-i64-ref raws-addr triple-slot) triple)
-        (= (ci.intern-active-i64-ref raws-addr triple-secondary) triple)
+        (=
+          (ci.intern-active-u32-ref raws-addr pair-slot)
+          (ci.intern-structural-cache-encode-raw pair))
+        (=
+          (ci.intern-active-u32-ref raws-addr pair-secondary)
+          (ci.intern-structural-cache-encode-raw pair))
+        (=
+          (ci.intern-active-u32-ref raws-addr triple-slot)
+          (ci.intern-structural-cache-encode-raw triple))
+        (=
+          (ci.intern-active-u32-ref raws-addr triple-secondary)
+          (ci.intern-structural-cache-encode-raw triple))
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)

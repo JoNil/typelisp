@@ -6715,6 +6715,165 @@ out:
         (string.eq (& mir-out) (& txt-out))
         "entries must match the legacy exit code"))))
 
+;; Build `src` at -O2 through MIR and through the text backend, and run both.
+(define (assert-runs-like-legacy [src : (& str)] [want : (& str)]) : unit
+  (let
+    [mir-out (checked-ops-build-run src 2 true 0)]
+    [txt-out (checked-ops-build-run src 2 false 0)]
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "the program must match the legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true (string.eq (& mir-out) want) "program exit code"))))
+
+;; Two arms of `route` end in the same call and go on to different blocks.
+(test
+  mir-cold-arms-keep-the-block-they-go-on-to
+  (assert-runs-like-legacy
+    "(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (route [a : i64] [b : i64]) (:cold) : i64
+  (let [r : i64 (note 1)]
+    (if (= a 1) (begin (note 5) (note 777)) (begin (note 6) (note 9)))
+    (set! r (+ r seen))
+    (if (if (= b 1) (< seen 100000) false) (begin (note 7) (note 777)) (begin (note 8) (note 11)))
+    (+ r seen)))
+(define (main) : i64 (% (+ (route 1 1) (+ (route 2 1) (route 1 2))) 251))
+"
+    "104|"))
+
+;; Each String of `mix` has its address taken and lives in two slots.
+(test
+  mir-cold-frame-pairs-own-both-slots
+  (let
+    [src
+      "(import stdlib.string as str)
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (pick [k : i64]) (:cold) : String (match (bit-and (note k) 3) [0 \"a\"] [1 \"bcd\"] [2 \"xy\"] [_ \"efghijk\"]))
+(define (size [s : (& str)] [k : i64]) (:cold) : i64 (+ (* k (str.string-length s)) (cast (str.string-ref s 0) : i64)))
+(define (mix [n : i64]) (:cold) : i64
+  (let [a : String (pick n)] [b : String (pick (+ n 1))] [c : String (pick (+ n 2))]
+    (let [r : i64 (+ (size (& a) 4) (+ (size (& b) 6) (size (& c) 9)))]
+      (set! a (pick r))
+      (+ r (+ (size (& a) 3) (+ (size (& b) 5) (size (& c) 7)))))))
+(define (main) : i64 (% (+ (mix 5) (* 3 (mix 8))) 251))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-true
+      (>= (unit-fn-frame (& u) "mix") 48)
+      "the frame holds three pairs")
+    (assert-runs-like-legacy (& src) "188|")))
+
+;; `left` and `right` have one body, and callers of each take its own entry. An
+;; entry runs on into the body behind it, so `right` cannot fold into `left`.
+(test
+  mir-cold-argument-entry-keeps-its-body
+  (let
+    [src
+      "(define (left [k : i64]) (:cold) : i64
+  (let [a : i64 (* k 7)] [b : i64 (+ 1 (* a k))] [c : i64 (bit-xor (* b a) 2)] [d : i64 (+ 3 (* c b))]
+       [e : i64 (bit-xor (* d c) 5)] [f : i64 (+ 7 (* e d))] [g : i64 (bit-xor (* f e) 9)] [h : i64 (+ 11 (* g f))]
+    (bit-xor (bit-xor (* a h) (+ (* b g) (bit-xor (* c f) (+ (* d e) k)))) (+ (* a b) (bit-xor (* c d) (+ (* e f) (* g h)))))))
+(define (right [k : u64]) (:cold) : u64
+  (let [a : u64 (* k 7)] [b : u64 (+ 1 (* a k))] [c : u64 (bit-xor (* b a) 2)] [d : u64 (+ 3 (* c b))]
+       [e : u64 (bit-xor (* d c) 5)] [f : u64 (+ 7 (* e d))] [g : u64 (bit-xor (* f e) 9)] [h : u64 (+ 11 (* g f))]
+    (bit-xor (bit-xor (* a h) (+ (* b g) (bit-xor (* c f) (+ (* d e) k)))) (+ (* a b) (bit-xor (* c d) (+ (* e f) (* g h)))))))
+(define (one [x : i64]) (:cold) : i64 (+ (left x) (* 3 x)))
+(define (two [x : i64]) (:cold) : i64 (+ (left x) (* 5 x)))
+(define (three [x : u64]) (:cold) : u64 (+ (right x) (* 7 x)))
+(define (four [x : u64]) (:cold) : u64 (+ (right x) (* 9 x)))
+(define (main) : i64 (bit-and (+ (one 7) (+ (two 3) (cast (+ (three 4) (four 5)) : i64))) 127))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    [lens : (Array i64 2) (array 0 0)]
+    [entries : i64 0]
+    (for [f (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots f))]
+        (when
+          (> (string.string-length (& fu.entry)) 0)
+          (test.assert-true
+            (or (= u.fn-fold.len 0) (< (array-ref u.fn-fold.slots f) 0))
+            "a function with an entry keeps its body")
+          (set! (array-ref lens entries) fu.instr-len)
+          (+= entries 1))))
+    (test.assert-i64-eq entries 2 "both have an entry")
+    (test.assert-i64-eq
+      (array-ref lens 0)
+      (array-ref lens 1)
+      "the bodies match")
+    (assert-runs-like-legacy (& src) "20|")))
+
+;; `busy` has more live values than registers, so its scratch register is %rbp.
+;; Its frame is large enough to be addressed off %rbp otherwise.
+(test
+  mir-cold-frame-stays-on-rsp-when-rbp-is-scratch
+  (let
+    [src
+      "(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (fill [p : (&mut (Array i64 12))] [k : i64]) (:cold) : i64 (set! (array-ref p (bit-and k 7)) (+ k 1)) (note k))
+(define (busy [p : (& (Array i64 14))]) (:cold) : i64
+  (let [xs : (Array i64 12) (array 1 2 3 4 5 6 7 8 9 10 11 12)] [t : i64 (fill (&mut xs) 3)]
+       [a : i64 (array-ref p 0)] [b : i64 (array-ref p 1)] [c : i64 (array-ref p 2)] [d : i64 (array-ref p 3)]
+       [e : i64 (array-ref p 4)] [f : i64 (array-ref p 5)] [g : i64 (array-ref p 6)] [h : i64 (array-ref p 7)]
+       [i : i64 (array-ref p 8)] [j : i64 (array-ref p 9)] [k : i64 (array-ref p 10)] [l : i64 (array-ref p 11)]
+       [m : i64 (array-ref p 12)] [n : i64 (array-ref p 13)]
+    (set! a (bit-xor a b)) (set! b (bit-xor b c)) (set! c (bit-xor c d)) (set! d (bit-xor d e)) (set! e (bit-xor e f))
+    (set! f (bit-xor f g)) (set! g (bit-xor g h)) (set! h (bit-xor h i)) (set! i (bit-xor i j)) (set! j (bit-xor j k))
+    (set! k (bit-xor k l)) (set! l (bit-xor l m)) (set! m (bit-xor m n)) (set! n (bit-xor n a))
+    (let [r : i64 a]
+      (set! r (+ (* 3 r) b)) (set! r (+ (* 3 r) c)) (set! r (+ (* 3 r) d)) (set! r (+ (* 3 r) e)) (set! r (+ (* 3 r) f))
+      (set! r (+ (* 3 r) g)) (set! r (+ (* 3 r) h)) (set! r (+ (* 3 r) i)) (set! r (+ (* 3 r) j)) (set! r (+ (* 3 r) k))
+      (set! r (+ (* 3 r) l)) (set! r (+ (* 3 r) m)) (set! r (+ (* 3 r) n))
+      (+ r (+ (fill (&mut xs) 4) (+ (array-ref xs 3) (array-ref xs 4)))))))
+(define (main) : i64
+  (let [p : (Array i64 14) (array 3 1 4 1 5 9 2 6 5 3 5 8 9 7)]
+    (bit-and (+ (busy (& p)) seen) 127)))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        [scratch : i64 0]
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "busy") 80)
+          "the frame is large enough for %rbp")
+        (for [f (iterator.range 0 u.fn-units.len)]
+          (let
+            [fu (& (array-ref u.fn-units.slots f))]
+            (when
+              (string.contains (& fu.symbol) "busy")
+              (for [i
+                (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+                (let
+                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                  [op : i64 (cast ins.op : i64)]
+                  (when
+                    (and
+                      (= (cast ins.dst : i64) mir_leaf.r-rbp)
+                      (or
+                        (= op mir_obj.mir-op-load)
+                        (= op mir_obj.mir-op-mov-rr)
+                        (= op mir_obj.mir-op-lea-idx)))
+                    (+= scratch 1))
+                  (test.assert-true
+                    (not
+                      (and
+                        (= op mir_obj.mir-op-lea-idx)
+                        (= (cast ins.dst : i64) mir_leaf.r-rbp)
+                        (= ins.imm 112)))
+                    "%rbp does not hold the frame"))))))
+        (test.assert-true (> scratch 0) "%rbp is the scratch register")))
+    (assert-runs-like-legacy (& src) "126|")))
+
 (test
   mir-switch-in-a-loop-keeps-its-index
   ;; `outer` and `tagged` compute the index before the loop: its one use runs

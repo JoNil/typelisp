@@ -1,0 +1,227 @@
+# A dependency's global is the same variable it is inside its own package: its
+# symbol is data, so a call of it is a closure call (#11699) and a read of it
+# loads every word of the value (#11700). Each main returns 0, or the number of
+# its first wrong check.
+do none
+target -
+opt 0 1 2 s
+
+case package-dep-global-calls
+file provider/typelisp.pkg
+(package (name "gcalls") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file provider/src/inner.tl
+(define (twice [x : i64]) : i64
+  (* x 2))
+
+(define doubler : (-> i64 i64) twice)
+end-file
+file provider/src/lib.tl
+(module gcalls.src.lib)
+(import inner as inner)
+
+(defstruct P (x i64) (y i64))
+
+(defstruct T (a i64) (b i64) (c i64))
+
+(define (id [x : i64]) : i64
+  x)
+
+(define (inc [x : i64]) : i64
+  (+ x 1))
+
+(define (half [x : f64]) : f64
+  (/ x 2.0))
+
+(define (swap [p : P]) : P
+  (P p.y p.x))
+
+(define (triple [x : i64]) : T
+  (T x (+ x 1) (+ x 2)))
+
+(define call-one : (-> i64 i64) id)
+
+(define call-float : (-> f64 f64) half)
+
+(define call-pair : (-> P P) swap)
+
+(define call-triple : (-> i64 T) triple)
+
+(define call-lambda : (-> i64 i64) (lambda ([x : i64]) : i64 (* x 3)))
+
+(define replaced : (-> i64 i64) id)
+
+(define (inner-call [x : i64]) : i64
+  (inner.doubler x))
+
+(define (template-call [comptime k : i64] [x : i64]) : i64
+  (+ k (call-one x)))
+
+(define (template-replace [comptime k : i64]) : i64
+  (set! replaced inc)
+  (replaced k))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (gcalls "../provider")))
+end-file
+file app/src/main.tl
+(import gcalls.src.lib as dep)
+(import gcalls.src.lib.*)
+(import gcalls.src.inner as inner)
+
+(define (apply-to [f : (-> i64 i64)] [x : i64]) : i64
+  (f x))
+
+(define (main) : i64
+  (let
+    [pair (dep.call-pair (dep.P 3 8))]
+    [wide (dep.call-triple 5)]
+    [held dep.call-one]
+    (cond
+      [(!= (dep.call-one 21) 21) 1]
+      [(!= (call-one 21) 21) 2]
+      [(!= (dep.call-float 8.0) 4.0) 3]
+      [(!= (+ (* pair.x 10) pair.y) 83) 4]
+      [(!= (+ wide.a (+ wide.b wide.c)) 18) 5]
+      [(!= (dep.call-lambda 4) 12) 6]
+      [(!= (inner.doubler 21) 42) 7]
+      [(!= (dep.inner-call 5) 10) 8]
+      [(!= (apply-to dep.call-one 21) 21) 9]
+      [(!= (held 21) 21) 10]
+      [(!= (dep.template-call 2 3) 5) 11]
+      [(!= (dep.replaced 7) 7) 12]
+      [(!= (dep.template-replace 7) 8) 13]
+      [(!= (dep.replaced 7) 8) 14]
+      [else 0])))
+end-file
+step manifest
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+
+case package-dep-global-reads
+file provider/typelisp.pkg
+(package (name "greads") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file provider/src/lib.tl
+(module greads.src.lib)
+
+(defstruct P (x i64) (y i64))
+
+(defstruct F (v f64))
+
+(defstruct G (a f64) (b f64))
+
+(defstruct T (a i64) (b i64) (c i64))
+
+(defenum Color (Red) (Green) (Blue))
+
+(defenum Shape (Dot) (Line i64) (Rect i64 i64))
+
+(define (swap [p : P]) : P
+  (P p.y p.x))
+
+(define (sum [p : (& P)]) : i64
+  (+ p.x p.y))
+
+(define (raise! [p : (&mut P)]) : unit
+  (+= p.y 100))
+
+(define count : i64 5)
+
+(define small : i32 (cast -7 : i32))
+
+(define scale : f64 1.5)
+
+(define name : String "hello")
+
+(define pair : P (P 4 5))
+
+(define started : P (swap (P 30 40)))
+
+(define float : F (F 2.5))
+
+(define floats : G (G 1.25 3.5))
+
+(define wide : T (T 1 2 3))
+
+(define color : Color (Green))
+
+(define shape : Shape (Line 12))
+
+(define target : P (P 4 5))
+
+(define (target-x) : i64
+  target.x)
+
+(define (template-field [comptime k : i64] [d : i64]) : i64
+  (set! target.x (+ target.x d))
+  (+ k target.x))
+
+(define (template-borrow [comptime k : i64]) : i64
+  (raise! (&mut target))
+  (+ k target.y))
+
+(define (template-copy [comptime k : i64]) : i64
+  (let
+    [before target]
+    (set! target (P 8 9))
+    (+ k (+ (* before.x 10) target.y))))
+
+(define (template-name [comptime k : i64]) : i64
+  (set! name "ab")
+  (+ k (string-length name)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (greads "../provider")))
+end-file
+file app/src/main.tl
+(import greads.src.lib as dep)
+
+(define (main) : i64
+  (let
+    [copy dep.pair]
+    [swapped (dep.swap dep.pair)]
+    (cond
+      [(!= dep.pair.x 4) 1]
+      [(!= dep.pair.y 5) 2]
+      [(!= (+ (* copy.x 10) copy.y) 45) 3]
+      [(!= swapped.x 5) 4]
+      [(!= (dep.sum (& dep.pair)) 9) 5]
+      [(!= dep.started.x 40) 6]
+      [(!= (string-length dep.name) 5) 7]
+      [(!= dep.float.v 2.5) 8]
+      [(!= dep.floats.b 3.5) 9]
+      [(!= dep.wide.c 3) 10]
+      [(!= dep.count 5) 11]
+      [(!= (cast dep.small : i64) -7) 12]
+      [(!= dep.scale 1.5) 13]
+      [(!=
+          (match dep.color
+            [(Red) 1]
+            [(Green) 2]
+            [(Blue) 3])
+          2)
+        14]
+      [(!=
+          (match dep.shape
+            [(Dot) 1]
+            [(Line length) length]
+            [(Rect width height) (+ width height)])
+          12)
+        15]
+      [(!= (dep.template-field 2 3) 9) 16]
+      [(!= (dep.target-x) 7) 17]
+      [(!= dep.target.x 7) 18]
+      [(!= (dep.template-borrow 1) 106) 19]
+      [(!= (dep.template-copy 1) 80) 20]
+      [(!= dep.target.y 9) 21]
+      [(!= (dep.template-name 1) 3) 22]
+      [else 0])))
+end-file
+step manifest
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0

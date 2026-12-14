@@ -120,6 +120,7 @@
   (sub-bytes i64)
   (saved-regs (Array i64 8))
   (saved-cnt i64)
+  (anchor? bool)
   (in-stack-args i64)
   (has-alloc? bool)
   (ipra-ctx i64)
@@ -7613,12 +7614,7 @@
     (drop-dead-spill-stores! b dse (&mut tails))
     (when ctx.framed? (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b ctx))
-    (when
-      (and
-        (not dbg?)
-        (> ctx.saved-cnt 0)
-        (= (array-ref ctx.saved-regs (- ctx.saved-cnt 1)) r-rbp))
-      (anchor-frame! b))
+    (when ctx.anchor? (anchor-frame! b))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
     ;; `ud2`, keeping the return address inside the function's unwind range.
     (when
@@ -7978,6 +7974,7 @@
                       sub-bytes
                       saved-regs
                       saved-cnt
+                      anchor?
                       in-stack-args
                       scan.has-alloc?
                       ipra-ctx

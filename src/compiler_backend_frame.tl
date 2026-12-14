@@ -107,7 +107,7 @@
       (+= f.cursor 1)
       (set! f.matched true)
       (set! f.tail false)
-      (set! f.win64 (= (array-ref (deref data).sweep-win64-arr i) 1))
+      (set! f.win64 (= (bit-and (array-ref (deref data).sweep-abi-arr i) 1) 1))
       (set! f.delta (- 0 (array-ref (deref data).sweep-disp-arr i)))
       (set! f.lo (array-ref (deref data).sweep-lo-arr i))
       (set! f.hi (array-ref (deref data).sweep-hi-arr i))
@@ -226,6 +226,34 @@
               [hi (+ lo (array-ref (deref data).sweep-addr-ext j))]
               (when (and (<= lo c) (< c hi)) (set! found true) (mark! f lo hi))))
           (unless found (mark! f c f.whi)))))))
+
+;; May a callee write the slot at `raw`, a displacement off %rsp or else %rbp?
+;; Every local whose address a callee can receive has a recorded extent. A slot
+;; above the locals may belong to a by-value parameter, whose address has none.
+;; Without an audited frame, as in --pic output, the answer is unknown.
+(define (callee-writes? [f : (& Facts)] [raw : i64] [rsp? : bool]) : bool
+  (unsafe
+    (let
+      [data
+        (be_state.compiler-backend-stream-state-view
+          (be_state.CompilerBackendStreamState f.stream-address))]
+      ;; Like a recorded offset, relative to the end of the locals.
+      [c (- (- raw f.delta) (+ f.hi 8))]
+      (unless f.active (return true))
+      (when (or (not rsp?) (>= c 0)) (return true))
+      (when (= (array-length (deref data).sweep-addr-len-arr) 0) (return false))
+      (let
+        [start (array-ref (deref data).sweep-addr-start-arr (- f.cursor 1))]
+        [len (array-ref (deref data).sweep-addr-len-arr (- f.cursor 1))]
+        (for [j (iterator.range start (+ start len))]
+          (let
+            [lo (array-ref (deref data).sweep-addr-rbp j)]
+            (when
+              (and
+                (< lo (+ c 8))
+                (< c (+ lo (array-ref (deref data).sweep-addr-ext j))))
+              (return true))))
+        (< len 0)))))
 
 (define (slot? [c : i64] [lo : i64] [hi : i64]) : bool
   (and (>= c lo) (<= c hi) (= (bit-and (- c lo) 7) 0)))
