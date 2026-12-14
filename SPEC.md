@@ -4190,6 +4190,10 @@ example, `data.value` projects `value` when `data` is a local binding, even if
 value wins; if none exists, a visible ordinary global leading segment also
 selects projection. Remaining names follow the qualified lookup rules below.
 
+An import alias can share its name with an enum of the importing module. In an
+expression, `Op.C` is then the value `C` of the module that `Op` names, if it
+has one, and otherwise the enum's variant. In a pattern it is always a variant.
+
 Qualified lookup applies to:
 
 - Values: `(vec.dot a b)`, `config.default-timeout`.

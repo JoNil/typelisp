@@ -1,0 +1,6 @@
+# #11721: a bare call in a `foreach` runs the `.*` import's function, not
+# another module's function of that name.
+foreach_star_import_star_last|all|0,1,2|tests/integration/foreach_star_import/star_last.tl|4|-|-|star.tl other.tl|-
+foreach_star_import_star_first|all|0,1,2|tests/integration/foreach_star_import/star_first.tl|4|-|-|star.tl other.tl|-
+foreach_star_import_masked|all|0,1,2|tests/integration/foreach_star_import/masked.tl|10|-|-|star.tl other.tl|-
+foreach_star_import_helper|all|0,1,2|tests/integration/foreach_star_import/helper_entry.tl|10|-|-|helper.tl star.tl other.tl|-
