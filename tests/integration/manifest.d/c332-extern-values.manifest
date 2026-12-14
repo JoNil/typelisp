@@ -1,0 +1,6 @@
+# A String in a C extern signature is a C struct by value on System V (#11806).
+# Win64 passes the two words separately, which is not the struct, so this runs on
+# Linux alone.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_string|linux|0,1,2|tests/integration/c_abi_string.tl|42|-|-|benchmarks/c_abi_string/baseline.c stdlib/string.tl|-

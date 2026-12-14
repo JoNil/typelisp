@@ -81,7 +81,8 @@ cli_transcripts_files() {
                 tests/cli/public-package-metadata.cases \
                 tests/cli/public-package-fetched-link-args.cases \
                 tests/cli/public-cond-diagnostics.cases \
-                tests/cli/public-reserved-form-names.cases
+                tests/cli/public-reserved-form-names.cases \
+                tests/cli/public-extern-value-types.cases
             ;;
         3)
             printf '%s\n' \

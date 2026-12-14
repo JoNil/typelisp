@@ -586,13 +586,19 @@ lane_sha256() {
 
 # lane_download_artifact ARTIFACT_ID OUT NAME
 #   Download one run artifact's zip to OUT/set.zip and extract it into OUT;
-#   fails on a download or extract error, with its stderr tail.
+#   fails on a download or extract error, with its stderr tail. A 404 is
+#   retried too: the run listed this artifact, but a new one can lag.
 lane_download_artifact() {
-    if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" > "$2/set.zip" 2> "$2/download.stderr"; then
-        echo "[ci-lane] artifact $3 download failed" >&2
+    _lda_attempt=1
+    until gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip" > "$2/set.zip" 2> "$2/download.stderr"; do
+        echo "[ci-lane] artifact $3 download failed (attempt $_lda_attempt/$LANE_API_ATTEMPTS)" >&2
         tail -n 5 "$2/download.stderr" >&2
-        return 1
-    fi
+        [ "$_lda_attempt" -lt "$LANE_API_ATTEMPTS" ] || return 1
+        grep -Eq '^gh: (.* \(HTTP 404\)|HTTP 404)$' "$2/download.stderr" ||
+            lane_api_retryable "$2/download.stderr" /dev/null || return 1
+        sleep "$(lane_api_delay "$_lda_attempt")"
+        _lda_attempt=$((_lda_attempt + 1))
+    done
     if command -v unzip > /dev/null 2>&1; then
         unzip -q -o "$2/set.zip" -d "$2" 2> "$2/unzip.stderr"
     else
