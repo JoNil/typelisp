@@ -1896,11 +1896,7 @@
   ;; A branch condition or switch index.
   (Condition))
 
-;; The macro templates below name roles through these functions. A
-;; module-qualified nullary variant written in a template,
-;; `(compiler_ir_types.CompilerIrOperandRole.Scalar)`, misresolves when this
-;; module is the compilation root: the checker takes the first enum of the
-;; module with a variant of that name (CompilerIrSpmdBackend.Scalar).
+;; The macro templates below name roles through these functions.
 (define (compiler-ir-role-scalar) : CompilerIrOperandRole
   (Scalar))
 

@@ -57824,7 +57824,7 @@ entry:
     (let
       [abi : ir.CompilerIrSpmdPrivateAbi
         (ir.CompilerIrSpmdPrivateAbi
-          (ir.CompilerIrSpmdPrivateSchema.V1)
+          (ir.CompilerIrSpmdPrivateAbiSchema.V1)
           callee
           (ir.CompilerIrSpmdBackend.Scalar)
           1

@@ -1,0 +1,6 @@
+# A module-qualified enum variant names that module's enum (#11654).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+qualified_enum_gen_first|all|0,1,2|tests/integration/qualified_enum/gen_first.tl|42|-|-|gen.tl other.tl nested/gen.tl|-
+qualified_enum_other_first|all|0,1,2|tests/integration/qualified_enum/other_first.tl|42|-|-|gen.tl other.tl nested/gen.tl|-
+qualified_enum_swapped_gen_first|all|0,1,2|tests/integration/qualified_enum/swapped_gen_first.tl|42|-|-|gen.tl other.tl|-
+qualified_enum_swapped_other_first|all|0,1,2|tests/integration/qualified_enum/swapped_other_first.tl|42|-|-|gen.tl other.tl|-
