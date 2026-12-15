@@ -1,0 +1,10 @@
+# A macro cannot take the name of a top-level declaration keyword: a bare top
+# level use would be read as that declaration and never expand (#11814).
+# Functions, parameters and longer macro names keep the names.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+reserved_decl_keyword_macro_test_reject|check-fail|tests/safety/reserved_decl_keyword_macro_test_reject.tl|tests/safety/reserved_decl_keyword_macro_test_reject.tl:2:12|error[E0103]: parse: `test` is a declaration keyword and cannot be declared as a macro
+reserved_decl_keyword_macro_define_reject|check-fail|tests/safety/reserved_decl_keyword_macro_define_reject.tl|tests/safety/reserved_decl_keyword_macro_define_reject.tl:2:12|error[E0103]: parse: `define` is a declaration keyword and cannot be declared as a macro
+reserved_decl_keyword_macro_defstruct_reject|check-fail|tests/safety/reserved_decl_keyword_macro_defstruct_reject.tl|tests/safety/reserved_decl_keyword_macro_defstruct_reject.tl:2:12|error[E0103]: parse: `defstruct` is a declaration keyword and cannot be declared as a macro
+reserved_decl_keyword_macro_prefix_ok|run-exit|tests/safety/reserved_decl_keyword_macro_prefix_ok.tl|42|-
+reserved_decl_keyword_function_ok|run-exit|tests/safety/reserved_decl_keyword_function_ok.tl|42|-
