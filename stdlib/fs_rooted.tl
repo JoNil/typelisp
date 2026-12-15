@@ -397,20 +397,35 @@
       Closed)
     (linux-outcome (native.linux-rooted-read-file-close! (&mut identity.pin)))))
 
+;: Open a standalone read-only query's root with the same final-component
+;: policy as open-root, without requiring a cancellation source.
+(define (inspect-root [path : (& str)]) : Directory
+  (cfg
+    windows
+    (Directory (native.inspect-root path))
+    (let
+      [len (string.string-length path)]
+      (Directory
+        (if (and (> len 1) (= (string.char-at path (- len 1)) '/'))
+          (native.linux-rooted-failed-directory
+            native.LinuxRootedInvalidComponent)
+          (native.linux-rooted-inspect-root path))
+        Ok))))
+
+;: Poll for a non-interruptible read-only walk.
+(define (continue-read [_step : fs.RootedReadStep]) : bool
+  false)
+
 ;: Open an existing physical directory relative to the retained parent.
 (define (reopen-directory [parent : (& Directory)] [name : (& str)]) : Directory
   (cfg
     windows
-    (Directory
-      (native.reopen-directory (& parent.owner) name 255 never-cancelled))
+    (Directory (native.inspect-directory (& parent.owner) name 255))
     (let
       [validation : Outcome (linux-component-outcome name)]
       (Directory
         (if (ok? validation)
-          (native.linux-rooted-reopen-directory
-            (& parent.owner)
-            name
-            never-cancelled)
+          (native.linux-rooted-inspect-directory (& parent.owner) name)
           (native.linux-rooted-failed-directory
             native.LinuxRootedInvalidComponent))
         validation))))
@@ -428,7 +443,7 @@
   [dir : (& Directory)]
   [byte-limit : i64]
   [name-limit : i64]
-  [cancel : (-> bool)]) : Listing
+  [cancel : (-> fs.RootedReadStep bool)]) : Listing
   (when
     (or (< byte-limit 0) (< name-limit 0))
     (return (Listing (Status LengthMismatch Closed) "" 0)))
@@ -450,7 +465,9 @@
     [count : i64 0]
     (unless (ok? status.operation) (return (Listing status "" 0)))
     (while (< start (string.string-length (& names)))
-      (when (cancel) (return (Listing (Status Cancelled status.close) "" 0)))
+      (when
+        (cancel fs.CheckName)
+        (return (Listing (Status Cancelled status.close) "" 0)))
       (when
         (>= count name-limit)
         (return (Listing (Status LengthMismatch status.close) "" 0)))
@@ -481,15 +498,18 @@
 (define (open-reader
   [parent : (& Directory)]
   [name : (& str)]
-  [cancel : (-> bool)]) : Reader
+  [cancel : (-> fs.RootedReadStep bool)]) : Reader
   (cfg
     windows
-    (Reader (native.open-reader (& parent.owner) name 255 cancel))
+    (Reader
+      (native.inspect-reader (& parent.owner) name 255 (cancel fs.OpenReader)))
     (let
       [validation (linux-component-outcome name)]
       (Reader
         (if (ok? validation)
-          (native.linux-rooted-reopen-file (& parent.owner) name cancel)
+          (if (cancel fs.OpenReader)
+            (native.linux-rooted-failed-read-file native.LinuxRootedCancelled)
+            (native.linux-rooted-inspect-file (& parent.owner) name))
           (native.linux-rooted-failed-read-file
             native.LinuxRootedInvalidComponent))
         validation))))
@@ -514,11 +534,12 @@
   [reader : (& Reader)]
   [length : i64]
   [_executable : bool]
-  [cancel : (-> bool)]) : Outcome
+  [cancel : (-> fs.RootedReadStep bool)]) : Outcome
+  (when (cancel fs.CheckReader) (return Cancelled))
   (cfg
     windows
     (let
-      [result (native.reader-info (& reader.owner) cancel)]
+      [result (native.reader-info (& reader.owner))]
       [info (tuple-ref result 1)]
       (cond
         [(not (native.ok-outcome? (tuple-ref result 0)))
@@ -526,7 +547,7 @@
         [(!= length info.length) LengthMismatch]
         [else Ok]))
     (let
-      [info (native.linux-rooted-read-file-metadata (& reader.owner) cancel)]
+      [info (native.linux-rooted-inspect-metadata (& reader.owner))]
       (cond
         [(not (native.linux-rooted-result-ok? info.result))
           (linux-outcome info.result)]
@@ -545,26 +566,34 @@
   [reader : (&mut Reader)]
   [storage : (&mut bytes)]
   [count : i64]
-  [cancel : (-> bool)]) : ReadResult
+  [cancel : (-> fs.RootedReadStep bool)]) : ReadResult
   (when (or (<= count 0) (> count 1048576)) (return (Err LengthMismatch)))
   (cfg
     windows
-    (match (native.read-into! (&mut reader.owner) storage count cancel)
+    (match (native.read-once!
+      (&mut reader.owner)
+      storage
+      count
+      (cancel fs.ReadBytes))
       [(Progress n) (Ok n)]
       [(EndOfFile) (Ok 0)]
       [(ZeroRequest) (Err LengthMismatch)]
       [(ReadError reason) (Err (windows-outcome reason))])
-    (let
-      [result
-        (native.linux-rooted-read-file-into!
+    (begin
+      (while (not (cancel fs.ReadBytes))
+        (match (native.linux-rooted-read-once!
           (&mut reader.owner)
           storage
-          count
-          cancel)]
-      (if (native.linux-rooted-read-into-ok? (& result))
-        (Ok (native.linux-rooted-read-into-count (& result)))
-        (Err
-          (linux-outcome (native.linux-rooted-read-into-operation (& result))))))))
+          count)
+          [(Interrupted) unit]
+          [(Complete result)
+            (return
+              (if (native.linux-rooted-read-into-ok? (& result))
+                (Ok (native.linux-rooted-read-into-count (& result)))
+                (Err
+                  (linux-outcome
+                    (native.linux-rooted-read-into-operation (& result))))))]))
+      (Err Cancelled))))
 
 ;: Release a reader once. A second call returns Closed.
 (define (close-reader! [reader : (&mut Reader)]) : Outcome

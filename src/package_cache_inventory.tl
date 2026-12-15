@@ -10,7 +10,6 @@
 (cfg windows (import stdlib.env))
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
-(import stdlib.clone as clone_gen)
 (import stdlib.hashmap)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -47,7 +46,7 @@
   (:lifetimes dir)
   (directory (& dir rooted.Directory))
   (policy CheckoutPolicy)
-  (cancel (-> bool)))
+  (cancel (-> fs.RootedReadStep bool)))
 
 (define (package-inventory-build-output? [normalized : (& str)])
   (:cold) : bool
@@ -217,7 +216,7 @@
   [use-sha1 : bool]
   [entry : (& inv.GitInventoryEntry)]
   [chunk : (&mut bytes.ByteBuf)]
-  [cancel : (-> bool)])
+  [cancel : (-> fs.RootedReadStep bool)])
   (:cold) : BlobVerification
   (let
     [executable : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 3)]
@@ -274,7 +273,7 @@
   [name : (& str)]
   [entry : (& inv.GitInventoryEntry)]
   [chunk : (&mut bytes.ByteBuf)]
-  [cancel : (-> bool)])
+  [cancel : (-> fs.RootedReadStep bool)])
   (:cold) : (Tuple BlobVerification rooted.Outcome)
   (with
     ([file (rooted.open-reader parent name cancel) rooted.drop-reader])
@@ -303,14 +302,10 @@
   (Ok i64)
   (Err VerificationError))
 
-(clone_gen.gen-clone VerificationError)
-
 (defenum ResultPackageListing
   (:must-use)
   (Ok (Tuple String i64))
   (Err VerificationError))
-
-(clone_gen.gen-clone ResultPackageListing)
 
 (define (invalid [reason : String]) : VerificationError
   (VerificationError reason "" false))
@@ -451,13 +446,11 @@
             opened.close
             "target")]))))
 
-;; Only the bounded payload escapes the scan. Drop the native query page,
-;; conversion buffers and listing cursor before descending into any child.
 (define (package-inventory-list
   [dir : (& rooted.Directory)]
   [display : (& str)]
   [remaining : i64]
-  [cancel : (-> bool)]) : ResultPackageListing
+  [cancel : (-> fs.RootedReadStep bool)]) : ResultPackageListing
   (let
     [listing (rooted.list-directory dir 4194304 remaining cancel)]
     (unless
@@ -504,16 +497,7 @@
     [root : bool (= depth 0)]
     [display : String (package-inventory-directory-kind relative root)]
     [listing
-      (try
-        (with-scratch
-          ;; Check the callback under scratch rules. The arena checker
-          ;; attributes growth of the private name buffer to this callback,
-          ;; but the scan only polls it and closes its cursor locally.
-          (if (cancel)
-            (ResultPackageListing.Err
-              (package-inventory-mismatch "cancelled" (& display) true))
-            (unsafe
-              (package-inventory-list dir (& display) walk.remaining cancel)))))]
+      (try (package-inventory-list dir (& display) walk.remaining cancel))]
     [names (tuple-ref listing 0)]
     [count (tuple-ref listing 1)]
     (-= walk.remaining count)
@@ -531,7 +515,7 @@
       [raw : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
       (for [_i (iterator.range 0 count)]
         (when
-          (cancel)
+          (cancel fs.CheckEntry)
           (return
             (Err (package-inventory-mismatch "cancelled" (& display) true))))
         (let
@@ -579,7 +563,7 @@
             (+= cursor 1)
             (+= expected-count 1)
             (when
-              (cancel)
+              (cancel fs.CheckEntry)
               (return
                 (Err
                   (package-inventory-mismatch "cancelled" (& entry.path) true))))

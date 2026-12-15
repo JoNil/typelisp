@@ -254,7 +254,7 @@
   (inventory.Checkout
     (& stage.directory)
     inventory.Initial
-    (lambda () : bool
+    (lambda ([_step : fs.RootedReadStep]) : bool
       (cancel phase))))
 
 (define (write-proof!
@@ -659,7 +659,7 @@
                 (inventory.Checkout
                   (& observed)
                   inventory.Cached
-                  (lambda () : bool
+                  (lambda ([_step : fs.RootedReadStep]) : bool
                     (cancel ValidateWinner))))]
             [closed : rooted.Outcome (rooted.close-directory! (&mut observed))]
             (if (rooted.ok? closed)

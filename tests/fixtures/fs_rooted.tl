@@ -275,7 +275,7 @@
 (define listing-polls : i64
   0)
 
-(define (cancel-open-listing) : bool
+(define (cancel-open-listing [_step : fs.RootedReadStep]) : bool
   (+= listing-polls 1)
   (= listing-polls 2))
 
@@ -284,7 +284,7 @@
 (define (listing-tests [dir : (& rooted.Directory)]) : i64
   (let
     [before (close-count)]
-    [limited (rooted.list-directory dir 15 1 rooted.never-cancelled)]
+    [limited (rooted.list-directory dir 15 1 rooted.continue-read)]
     (unless
       (and
         (match limited.status.operation
@@ -313,7 +313,7 @@
             [_ false]))
         (return 72)))
     (let
-      [short (rooted.list-directory dir 14 2 rooted.never-cancelled)]
+      [short (rooted.list-directory dir 14 2 rooted.continue-read)]
       (unless
         (and
           (match short.status.operation
@@ -325,7 +325,7 @@
       [i : i64 0]
       (while (< i 2)
         (let
-          [scan (rooted.list-directory dir 15 2 rooted.never-cancelled)]
+          [scan (rooted.list-directory dir 15 2 rooted.continue-read)]
           [names (fs.read-dir-split scan.names (cast 0 : char))]
           [a (fs.string-vector-get (& names) 0 "")]
           [b (fs.string-vector-get (& names) 1 "")]
@@ -350,7 +350,7 @@
     [before (close-count)]
     (with
       ([reader
-          (rooted.open-reader dir "regular" rooted.never-cancelled)
+          (rooted.open-reader dir "regular" rooted.continue-read)
           rooted.drop-reader])
       (unless
         (rooted.ok? (rooted.reader-status (& reader)).operation)
@@ -366,26 +366,27 @@
         (unless
           (and
             (rooted.ok?
-              (rooted.check-reader (& reader) 7 false rooted.never-cancelled))
+              (rooted.check-reader (& reader) 7 false rooted.continue-read))
             (not
               (rooted.ok?
-                (rooted.check-reader (& reader) 12 false rooted.never-cancelled)))
+                (rooted.check-reader (& reader) 12 false rooted.continue-read)))
             (=
               (rooted.ok?
-                (rooted.check-reader (& reader) 7 true rooted.never-cancelled))
+                (rooted.check-reader (& reader) 7 true rooted.continue-read))
               (cfg windows true false))
             (match (rooted.read-into!
               (&mut reader)
               (byte_buf.as-mut-bytes (&mut storage))
               8
-              cancel)
+              (lambda ([_step : fs.RootedReadStep]) : bool
+                true))
               [(Err (Cancelled)) true]
               [_ false])
             (match (rooted.read-into!
               (&mut reader)
               (byte_buf.as-mut-bytes (&mut storage))
               8
-              rooted.never-cancelled)
+              rooted.continue-read)
               [(Ok count) (= count 7)]
               [_ false])
             (string.eq
@@ -400,7 +401,7 @@
               (&mut reader)
               (byte_buf.as-mut-bytes (&mut storage))
               1
-              rooted.never-cancelled)
+              rooted.continue-read)
               [(Ok count) (= count 0)]
               [_ false])
             (rooted.ok? (rooted.close-reader! (&mut reader)))

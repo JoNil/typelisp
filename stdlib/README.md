@@ -1090,11 +1090,18 @@ publication work in [#7410](https://github.com/JoNil-Botta/typelisp/issues/7410)
 
 ### Portable rooted reads
 
+Use `fs_rooted.inspect-root` for a standalone query without a cancellation
+source. For listings and readers, supply a callback taking a
+`fs.RootedReadStep` and returning true to cancel, or use
+`fs_rooted.continue-read` for an uninterrupted query. The callback can
+stop a scan between pages, during name validation or between reads.
+
 `fs_rooted.list-directory` borrows a directory and opens a fresh read-only
 cursor for each call. Supply limits for the total name bytes (including a
 NUL terminator per name) and the number of names, plus a cancellation
 callback. Check both `status.operation` and `status.close` before using the
-NUL-delimited listing. Directory order is host-dependent.
+NUL-delimited listing. Directory order is host-dependent. The scan releases
+its scratch buffers before returning the names.
 
 Bind `open-reader` with `drop-reader` and check `reader-status`. The reader
 opens a regular file relative to the retained directory. `check-reader`

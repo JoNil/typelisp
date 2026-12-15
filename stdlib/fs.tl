@@ -1406,6 +1406,17 @@
                 (set! offset (+ offset reclen)))))
           true)))))
 
+;: A cancellation boundary within one read-only directory walk.
+(defenum RootedReadStep
+  (OpenListing)
+  (CheckListing)
+  (ReadPage)
+  (CheckName)
+  (OpenReader)
+  (CheckReader)
+  (ReadBytes)
+  (CheckEntry))
+
 ;: Reuse one getdents64 buffer while accumulating directory names.
 (cfg
   (not windows)

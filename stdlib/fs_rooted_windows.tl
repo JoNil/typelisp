@@ -315,44 +315,68 @@
 (define child-share : u32
   (cast 7 : u32))
 
+;: SYNCHRONIZE, FILE_READ_DATA and FILE_READ_ATTRIBUTES for a reader.
+(define reader-access : u32
+  (bit-or fs.fs-windows-synchronize (cast 0x81 : u32)))
+
+;: Read the tag on the acquired handle. Interpret it only after a successful
+;: query, before checking that the underlying object is a disk file.
+(cfg
+  windows
+  (unsafe
+    (define (read-tag [handle : i64] [info : (MutPtr AttributeTag)]) : Outcome
+      (cfg
+        rooted-windows-test
+        (when
+          (match test-fault
+            [(Query) true]
+            [_ false])
+          (return IoFailure)))
+      (if (=
+        (unsafe
+          (query-tag
+            handle
+            (cast 9 : i32)
+            (ptr-cast info : (MutPtr u8))
+            (cast (comptime (size-of (type AttributeTag))) : u32)))
+        0)
+        (win32-outcome (io.io-win-get-last-error) IoFailure)
+        Ok))))
+
+(cfg
+  windows
+  (unsafe
+    (define (check-tag [handle : i64] [directory : bool] [info : AttributeTag]) : Outcome
+      (cond
+        [(!= (bit-and info.attributes (cast 0x400 : u32)) (cast 0 : u32))
+          UnsafeResolution]
+        [(!=
+            directory
+            (!= (bit-and info.attributes (cast 0x10 : u32)) (cast 0 : u32)))
+          WrongKind]
+        [(!=
+            (unsafe
+              (file-type handle))
+            (cast 1 : u32))
+          WrongKind]
+        [else Ok]))))
+
 (cfg
   windows
   (unsafe
     (define (verify-kind [handle : i64] [directory : bool] [cancel : (-> bool)]) : Outcome
       (when (cancel) (return Cancelled))
       (let
-        [info : AttributeTag (AttributeTag (cast 0 : u32) (cast 0 : u32))]
-        (cfg
-          rooted-windows-test
-          (when
-            (match test-fault
-              [(Query) true]
-              [_ false])
-            (return IoFailure)))
-        (when
-          (=
-            (unsafe
-              (query-tag
-                handle
-                (cast 9 : i32)
-                (ptr-cast (ptr-addr-of info) : (MutPtr u8))
-                (cast (comptime (size-of (type AttributeTag))) : u32)))
-            (cast 0 : i32))
-          (return (win32-outcome (io.io-win-get-last-error) IoFailure)))
+        [info (AttributeTag (cast 0 : u32) (cast 0 : u32))]
+        [queried
+          (unsafe
+            (read-tag handle (ptr-addr-of info)))]
         (cond
+          [(not (ok-outcome? queried)) queried]
           [(cancel) Cancelled]
-          [(!= (bit-and info.attributes (cast 0x400 : u32)) (cast 0 : u32))
-            UnsafeResolution]
-          [(!=
-              directory
-              (!= (bit-and info.attributes (cast 0x10 : u32)) (cast 0 : u32)))
-            WrongKind]
-          [(!=
-              (unsafe
-                (file-type handle))
-              (cast 1 : u32))
-            WrongKind]
-          [else Ok])))))
+          [else
+            (unsafe
+              (check-tag handle directory info))])))))
 
 ;: Turn one acquired handle into state, disposing of it before returning any
 ;: post-open error. The operation and close outcome remain available together.
@@ -368,6 +392,37 @@
             unit])
         state))))
 
+;: Admit a read-only open as one synchronous step. It never grants the
+;: exclusive creation or mutation authority represented by owned-child.
+(cfg
+  windows
+  (unsafe
+    (define (inspect-handle [handle : i64] [directory : bool]) : (MutPtr
+        HandleState)
+      (unsafe
+        (let
+          [info (AttributeTag (cast 0 : u32) (cast 0 : u32))]
+          [queried (read-tag handle (ptr-addr-of info))]
+          (admit
+            handle
+            (if (ok-outcome? queried)
+              (check-tag handle directory info)
+              queried)))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (open-root-handle [name : (& (__tl_dyn-array u16))]) : i64
+      (unsafe
+        (open-wide
+          (ptr-cast (__tl_array-data (deref name)) : (Ptr u16))
+          root-access
+          (cast 7 : u32)
+          0
+          (cast 3 : u32)
+          (cast 0x02200000 : u32)
+          0)))))
+
 ;: Open and verify the caller-selected directory, rejecting a final reparse point.
 (cfg
   windows
@@ -376,24 +431,109 @@
       (match (wide-name path false 32766)
         [(Rejected reason) (Directory (new-state -1 reason))]
         [(Encoded name)
-          (if (cancel)
-            (Directory (new-state -1 Cancelled))
-            (let
-              [handle : i64
-                (open-wide
-                  (ptr-cast (__tl_array-data name) : (Ptr u16))
-                  root-access
-                  (cast 7 : u32)
-                  0
-                  (cast 3 : u32)
-                  (cast 0x02200000 : u32)
-                  0)]
-              (if (= handle -1)
-                (Directory
-                  (new-state
-                    -1
-                    (win32-outcome (io.io-win-get-last-error) IoFailure)))
-                (Directory (admit handle (verify-kind handle true cancel))))))]))))
+          (when (cancel) (return (Directory (new-state -1 Cancelled))))
+          (let
+            [handle (open-root-handle (& name))]
+            (if (= handle -1)
+              (Directory
+                (new-state
+                  -1
+                  (win32-outcome (io.io-win-get-last-error) IoFailure)))
+              (Directory (admit handle (verify-kind handle true cancel)))))]))))
+
+;: Open an existing physical root for a standalone read.
+(cfg
+  windows
+  (define (inspect-root [path : (& str)]) : Directory
+    (unsafe
+      (match (wide-name path false 32766)
+        [(Rejected reason) (Directory (new-state -1 reason))]
+        [(Encoded name)
+          (let
+            [handle (open-root-handle (& name))]
+            (if (= handle -1)
+              (Directory
+                (new-state
+                  -1
+                  (win32-outcome (io.io-win-get-last-error) IoFailure)))
+              (Directory (inspect-handle handle true))))]))))
+
+(cfg
+  windows
+  (unsafe
+    (define (open-child-handle
+      [handle : i64]
+      [name : (& (__tl_dyn-array u16))]
+      [directory : bool]
+      [disposition : u32]
+      [access : u32]) : fs.FsWindowsNtCreateResult
+      (unsafe
+        (fs.windows-nt-create-file-relative
+          handle
+          (__tl_array-data (deref name))
+          (cast (* 2 (array-length (deref name))) : u16)
+          access
+          child-share
+          disposition
+          (bit-or
+            fs.fs-windows-file-synchronous-io-nonalert
+            (if directory
+              fs.fs-windows-file-directory-file
+              fs.fs-windows-file-non-directory-file)))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (inspect-child
+      [parent : (& Directory)]
+      [text : (& str)]
+      [budget : i64]
+      [directory : bool]) : (MutPtr HandleState)
+      (unsafe
+        (let
+          [handle (deref parent.state).handle]
+          (when (= handle -1) (return (new-state -1 Closed)))
+          (match (wide-name text true budget)
+            [(Rejected reason) (new-state -1 reason)]
+            [(Encoded name)
+              (let
+                [result
+                  (open-child-handle
+                    handle
+                    (& name)
+                    directory
+                    fs.fs-windows-file-open
+                    (if directory
+                      directory-access
+                      reader-access))]
+                (match result
+                  [(OkWindowsNtCreate child) (inspect-handle child directory)]
+                  [_ (new-state -1 (relative-open-error result))]))]))))))
+
+;: Reopen a physical directory without granting mutation authority.
+(cfg
+  windows
+  (define (inspect-directory
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]) : Directory
+    (Directory
+      (unsafe
+        (inspect-child parent name budget true)))))
+
+;: Acquire an ordinary file from an existing directory for bounded reads.
+(cfg
+  windows
+  (define (inspect-reader
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [cancelled : bool]) : Reader
+    (Reader
+      (unsafe
+        (if cancelled
+          (new-state -1 Cancelled)
+          (inspect-child parent name budget false))))))
 
 (cfg
   windows
@@ -417,18 +557,12 @@
               (when (cancel) (return (new-state -1 Cancelled)))
               (let
                 [result : fs.FsWindowsNtCreateResult
-                  (fs.windows-nt-create-file-relative
+                  (open-child-handle
                     handle
-                    (__tl_array-data name)
-                    (cast (* 2 (array-length name)) : u16)
-                    access
-                    child-share
+                    (& name)
+                    directory
                     disposition
-                    (bit-or
-                      fs.fs-windows-file-synchronous-io-nonalert
-                      (if directory
-                        fs.fs-windows-file-directory-file
-                        fs.fs-windows-file-non-directory-file)))]
+                    access)]
                 (match result
                   [(OkWindowsNtCreate child)
                     (let
@@ -754,7 +888,7 @@
           budget
           false
           fs.fs-windows-file-open
-          (bit-or fs.fs-windows-synchronize (cast 0x81 : u32))
+          reader-access
           cancel)))))
 
 ;: Return acquisition and close results for a retained reader.
@@ -782,11 +916,11 @@
 ;: Reuse the initialized prefix of storage. Positive short reads are progress.
 (cfg
   windows
-  (define (read-into!
+  (define (read-once!
     [reader : (&mut Reader)]
     [storage : (&mut bytes)]
     [count : i64]
-    [cancel : (-> bool)]) : ReadResult
+    [cancelled : bool]) : ReadResult
     (unsafe
       (let
         [handle : i64 (deref reader.state).handle]
@@ -798,7 +932,7 @@
               (> count (byte_buf.bytes-mut-length storage))
               (> count 0x7fffffff))
             (ReadError LengthMismatch)]
-          [(cancel) (ReadError Cancelled)]
+          [cancelled (ReadError Cancelled)]
           [(= count 0) ZeroRequest]
           [(cfg
               rooted-windows-test
@@ -824,6 +958,26 @@
           [(or (< received 0) (> (cast received : i64) count))
             (ReadError IoFailure)]
           [else (Progress (cast received : i64))])))))
+
+;: Check cancellation before issuing a bounded read.
+(cfg
+  windows
+  (define (read-into!
+    [reader : (&mut Reader)]
+    [storage : (&mut bytes)]
+    [count : i64]
+    [cancel : (-> bool)]) : ReadResult
+    (read-once!
+      reader
+      storage
+      count
+      (and
+        (unsafe
+          (!= (deref reader.state).handle -1))
+        (>= count 0)
+        (<= count (byte_buf.bytes-mut-length storage))
+        (<= count 0x7fffffff)
+        (cancel)))))
 
 (cfg
   windows
@@ -1476,7 +1630,8 @@
   (defenum DirectoryItem
     (Name (MutPtr u16) i64)
     (End)
-    (Failed Outcome)))
+    (QueryFailed i32)
+    (Malformed)))
 
 (cfg
   windows
@@ -1496,10 +1651,10 @@
                 (return
                   (if (= error 18)
                     End
-                    (Failed (win32-outcome error IoFailure))))))
+                    (QueryFailed error)))))
             (set! cursor.offset 0)
             (set! cursor.class (cast 14 : i32)))
-          (when (> cursor.offset (- 32768 68)) (return (Failed IoFailure)))
+          (when (> cursor.offset (- 32768 68)) (return Malformed))
           (let
             [record : (MutPtr u8) (ptr-offset base cursor.offset)]
             [next : i64 (cast (ptr-read (ptr-cast record : (Ptr u32))) : i64)]
@@ -1519,7 +1674,7 @@
                 (!= (% length 2) 0)
                 (> (+ 68 length) extent)
                 (!= (% next 8) 0))
-              (return (Failed IoFailure)))
+              (return Malformed))
             (set!
               cursor.offset
               (if (= next 0)
@@ -1536,7 +1691,7 @@
                     (= length 2)
                     (= (ptr-read (ptr-offset name 1)) (cast 46 : u16))))
                 (return (Name name length))))))
-        (Failed IoFailure)))))
+        Malformed))))
 
 (cfg
   windows
@@ -1556,7 +1711,9 @@
           (when (= handle -1) (return (Status Closed Closed)))
           (while true
             (match (next-directory-item! handle base (&mut cursor))
-              [(Failed reason) (return (Status reason Closed))]
+              [(Malformed) (return (Status IoFailure Closed))]
+              [(QueryFailed code)
+                (return (Status (win32-outcome code IoFailure) Closed))]
               [(End) (return (Status Ok Closed))]
               [(Name name length)
                 (when
@@ -1578,64 +1735,102 @@
                 (set! cursor.class (cast 15 : i32))]))
           (Status IoFailure Closed))))))
 
-;: Decode exact UTF-8 bytes from counted names, without the ANSI file API's
-;: substitutions. Reuse one page and one 255-unit conversion buffer.
+;: Decode a counted name into the reusable UTF-8 conversion buffer. Reject
+;: substitutions and embedded NULs before appending the terminator.
+(cfg
+  windows
+  (unsafe
+    (define (append-directory-name!
+      [name : (MutPtr u16)]
+      [length : i64]
+      [utf8 : (&mut (__tl_dyn-array u8))]
+      [out : (&mut buffer.ByteBufBuilder)]
+      [byte-limit : i64]) : Outcome
+      (let
+        [size : i64
+          (cast
+            (unsafe
+              (fs.fs-win-wide-char-to-multi-byte
+                (cast 65001 : u32)
+                (cast 0x80 : u32)
+                (ptr-cast name : (Ptr u16))
+                (cast (/ length 2) : i32)
+                (__tl_array-data (deref utf8))
+                (cast (array-length (deref utf8)) : i32)
+                0
+                0))
+            : i64)]
+        [index : i64 0]
+        (when (<= size 0) (return IoFailure))
+        (when (> (+ out.len (+ size 1)) byte-limit) (return LengthMismatch))
+        (while (< index size)
+          (let
+            [byte (array-ref (deref utf8) index)]
+            (when (= byte (cast 0 : u8)) (return IoFailure))
+            (buffer.byte-buf-builder-push out byte))
+          (+= index 1))
+        (buffer.byte-buf-builder-push out (cast 0 : u8))
+        Ok))))
+
+;: Only the bounded payload crosses the scratch rewind. The cursor page and
+;: the conversion storage are reused for every query on this handle.
 (cfg
   windows
   (define (directory-names
     [scan : (& Directory)]
     [byte-limit : i64]
-    [cancel : (-> bool)]) : (Tuple Outcome String)
-    (unsafe
-      (let
-        [handle : i64 (deref scan.state).handle]
-        [storage : (__tl_dyn-array u64) (__tl_make-array u64 4096)]
-        [base : (MutPtr u8) (ptr-cast (__tl_array-data storage) : (MutPtr u8))]
-        [cursor (DirectoryCursor -1 (cast 15 : i32))]
-        [utf8 : (__tl_dyn-array u8) (__tl_make-array u8 765)]
-        [out (buffer.byte-buf-builder-new)]
-        (while true
-          (when (cancel) (return (tuple Cancelled "")))
-          (match (next-directory-item! handle base (&mut cursor))
-            [(Failed reason) (return (tuple reason ""))]
-            [(End)
-              (return
-                (tuple Ok (buffer.byte-buf-builder-finish-string (& out))))]
-            [(Name name length)
-              (let
-                [size : i64
-                  (cast
-                    (fs.fs-win-wide-char-to-multi-byte
-                      (cast 65001 : u32)
-                      (cast 0x80 : u32)
-                      (ptr-cast name : (Ptr u16))
-                      (cast (/ length 2) : i32)
-                      (__tl_array-data utf8)
-                      (cast 765 : i32)
-                      0
-                      0)
-                    : i64)]
-                [index : i64 0]
-                (when (<= size 0) (return (tuple IoFailure "")))
-                (when
-                  (> (+ out.len (+ size 1)) byte-limit)
-                  (return (tuple LengthMismatch "")))
-                (while (< index size)
-                  (let
-                    [byte (array-ref utf8 index)]
-                    (when (= byte (cast 0 : u8)) (return (tuple IoFailure "")))
-                    (buffer.byte-buf-builder-push (&mut out) byte))
-                  (+= index 1))
-                (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8)))]))
-        (tuple IoFailure "")))))
+    [cancel : (-> fs.RootedReadStep bool)]) : (Tuple Outcome String)
+    (let
+      [handle : i64
+        (unsafe
+          (deref scan.state).handle)]
+      (with-scratch
+        (let
+          [result : Outcome Cancelled]
+          [storage : (__tl_dyn-array u64) (__tl_make-array u64 4096)]
+          [base : (MutPtr u8)
+            (unsafe
+              (ptr-cast (__tl_array-data storage) : (MutPtr u8)))]
+          [cursor (DirectoryCursor -1 (cast 15 : i32))]
+          [utf8 : (__tl_dyn-array u8) (__tl_make-array u8 765)]
+          [out (buffer.byte-buf-builder-new)]
+          (while true
+            (when (cancel fs.ReadPage) (set! result Cancelled) (break))
+            (match (unsafe
+              (next-directory-item! handle base (&mut cursor)))
+              [(Malformed)
+                (set! result IoFailure)
+                (break)]
+              [(QueryFailed code)
+                (set! result (win32-outcome code IoFailure))
+                (break)]
+              [(End)
+                (set! result Ok)
+                (break)]
+              [(Name name length)
+                (set!
+                  result
+                  (unsafe
+                    (append-directory-name!
+                      name
+                      length
+                      (&mut utf8)
+                      (&mut out)
+                      byte-limit)))
+                (unless (ok-outcome? result) (break))]))
+          (tuple
+            result
+            (if (ok-outcome? result)
+              (buffer.byte-buf-builder-finish-string (& out))
+              "")))))))
 
 (cfg
   windows
   (define (list-directory
     [dir : (& Directory)]
     [byte-limit : i64]
-    [cancel : (-> bool)]) : (Tuple Status String)
-    (when (cancel) (return (tuple (Status Cancelled Closed) "")))
+    [cancel : (-> fs.RootedReadStep bool)]) : (Tuple Status String)
+    (when (cancel fs.OpenListing) (return (tuple (Status Cancelled Closed) "")))
     (with
       ([scan
           (unsafe
@@ -1884,15 +2079,12 @@
 ;: passed the physical disk file and reparse checks on this same handle.
 (cfg
   windows
-  (define (reader-info [reader : (& Reader)] [cancel : (-> bool)]) : (Tuple
-      Outcome
-      StandardInfo)
+  (define (reader-info [reader : (& Reader)]) : (Tuple Outcome StandardInfo)
     (unsafe
       (let
         [handle : i64 (deref reader.state).handle]
         [standard (StandardInfo 0 0 (cast 0 : u32) (cast 0 : u8) (cast 0 : u8))]
         (when (= handle -1) (return (tuple Closed standard)))
-        (when (cancel) (return (tuple Cancelled standard)))
         (let
           [queried
             (query-info
@@ -1903,7 +2095,6 @@
           (tuple
             (cond
               [(not (ok-outcome? queried)) queried]
-              [(cancel) Cancelled]
               [(!= standard.directory (cast 0 : u8)) WrongKind]
               [(!= standard.delete-pending (cast 0 : u8)) NotFound]
               [(< standard.length 0) IoFailure]
@@ -1946,9 +2137,13 @@
           (unless
             (ok-outcome? queried)
             (return (failed-source-snapshot queried))))
+        (when (cancel) (return (failed-source-snapshot Cancelled)))
         (let
-          [info (reader-info reader cancel)]
+          [info (reader-info reader)]
           [standard (tuple-ref info 1)]
+          (when
+            (and (ok-outcome? (tuple-ref info 0)) (cancel))
+            (return (failed-source-snapshot Cancelled)))
           (if (ok-outcome? (tuple-ref info 0))
             (SourceSnapshot
               (if (source-attributes-admitted? basic.attributes)
@@ -2126,7 +2321,7 @@
             budget
             false
             sidecar-disposition
-            (bit-or fs.fs-windows-synchronize (cast 0x81 : u32))
+            reader-access
             cancel)]
         (when
           (ok-outcome? (deref state).status.operation)

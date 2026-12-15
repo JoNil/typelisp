@@ -397,9 +397,7 @@
   ;; Standalone queries own their root. Transaction admission already has
   ;; one open and borrows it through package-cache-verify-checkout.
   (with
-    ([dir
-        (rooted.open-root entry-path rooted.never-cancelled)
-        rooted.drop-directory])
+    ([dir (rooted.inspect-root entry-path) rooted.drop-directory])
     (let
       [opened (rooted.directory-status (& dir))]
       (unless
@@ -421,7 +419,7 @@
           (package-cache-verify-checkout
             entry-path
             key
-            (inventory.Checkout (& dir) policy rooted.never-cancelled))]
+            (inventory.Checkout (& dir) policy rooted.continue-read))]
         [closed (rooted.close-directory! (&mut dir))]
         (if (rooted.ok? closed)
           result
