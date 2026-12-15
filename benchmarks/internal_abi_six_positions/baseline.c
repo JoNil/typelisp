@@ -102,7 +102,8 @@ int64_t tl_abi_c_macro(void) {
     if (result != 70 || !preserved) return 0;
     return 1;
 }
-int64_t tl_abi_c_thread(Closure *callback) {
+int64_t tl_abi_c_thread(Closure **slot) {
+    Closure *callback = *slot;
 #ifdef _WIN32
     int64_t result = 0;
     int32_t complete = 0;

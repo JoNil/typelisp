@@ -485,6 +485,7 @@ tl_linux_clone:
     jb .L_tl_linux_clone_einval
     testq %rcx, %rcx
     jz .L_tl_linux_clone_einval
+    movq (%rcx), %rcx
     andq $-16, %rsi
     subq $32, %rsi
     movq 0(%rcx), %r8
