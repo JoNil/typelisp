@@ -880,11 +880,11 @@
       "fresh"
       (array 0 0 tli.tli-call-flow-own 0))
     (extract-assert-call-flow (& row) "call" (array 0 0 0 1))
-    ;; What the stored function keeps is up to the program that reads the row.
+    ;; A stored function may keep and return all it is given or holds.
     (extract-assert-call-flow
       (& row)
       "hook"
-      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
+      (array (+ tli.tli-call-flow-own 3) 0 (+ tli.tli-call-flow-own 3) 0))
     (extract-assert-call-flow
       (& row)
       "foreign"

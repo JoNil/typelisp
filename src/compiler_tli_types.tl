@@ -304,11 +304,6 @@
 (define tli-call-flow-mask : i64
   4611686018427387903)
 
-;; In the first fact: it may also keep what the function values it calls keep,
-;; which the program that reads the row knows.
-(define tli-call-flow-values : i64
-  576460752303423488)
-
 ;; The `call-flow` of a function nothing is known of.
 (define (tli-call-flow-opaque) : (Array i64 4)
   (let

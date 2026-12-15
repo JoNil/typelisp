@@ -107939,8 +107939,9 @@
                             (&mut collector.graph)
                             index
                             global))))))))
-            ;; The package path already connected the whole callable union.
-            (when package? (return true))
+            ;; The package path already connected the whole callable union, but
+            ;; not its functions to it.
+            (when (and package? (not collector.arena)) (return true))
             ;; The arena graph reaches the union only through what the
             ;; interface names: all of it, or the call buckets by type.
             (when
@@ -108258,7 +108259,7 @@
                           index
                           collector.graph.indirect)
                         (unless
-                          (or collector.arena (!= collector.spawn-state 0))
+                          (!= collector.spawn-state 0)
                           (let
                             [_ : bool
                               (tc-tli-hydrated-seed-global-effects!
@@ -110611,11 +110612,6 @@
         (begin
           (for [role (iterator.range 0 4)]
             (tc-flow-add! c index role (array-ref row role)))
-          (when
-            (and
-              (!= (bit-and (array-ref row 0) tli.tli-call-flow-values) 0)
-              (tc-flow-node-keeps? ctx c.graph.indirect index))
-            (tc-flow-add! c index 0 tc-flow-unknown))
           0)
         3))))
 
@@ -110782,11 +110778,7 @@
   (let
     [out : i64
       (bit-or
-        (bit-and
-          origin
-          (if (= c.subject -2)
-            (bit-or tc-flow-unknown tli.tli-call-flow-values)
-            tc-flow-unknown))
+        (bit-and origin tc-flow-unknown)
         (if (= (bit-and origin tc-flow-own) 0)
           0
           (tc-flow-allocated c)))]
@@ -110982,10 +110974,8 @@
               [(not calls?) true]
               [(>= function 0) true]
               [builtin? false]
-              ;; The reader of a row knows which functions there are.
-              [(= c.subject -2)
-                (tc-flow-add! c at 0 tli.tli-call-flow-values)
-                false]
+              ;; Its reader's program may have others that keep it.
+              [(= c.subject -2) true]
               [else
                 (tc-flow-value-keeps?
                   ctx
