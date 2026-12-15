@@ -6351,7 +6351,18 @@
               dispatch
               s
               CompilerParseSemanticOriginKind.BindingDefinition)
-            (Ok (ast.ast-pat-binding-id name-id))]))]
+            ;; A dotted name written in a pattern is never a binder: `E.B` is the
+            ;; nullary variant pattern `(E.B)` (SPEC 3.5.1). Only written names
+            ;; pass here, so a computed binder keeps its name. Slash-qualified
+            ;; names are not handled here (#11808).
+            (Ok
+              (if (or
+                (< (ci.intern-first-dot name-id) 0)
+                (> (ci.intern-qualified-last-slash name-id) 0))
+                (ast.ast-pat-binding-id name-id)
+                (ast.ast-pat-variant-id
+                  name-id
+                  (ast.ast-pattern-list-with-capacity 0))))]))]
     [(List (slice (Sym name _) & args))
       (let
         [name-id : i64 (ci.intern-syntax-id-value name)]

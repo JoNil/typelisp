@@ -745,8 +745,8 @@ Examples:
   payload. Write `(V)` to match that variant, or choose another binder name.
 - A dotted name written in a pattern, at any depth, is never a binder: `E.B`
   is the nullary variant pattern `(E.B)`, and a name that is no such variant
-  is an error. The name of a binding clause and of `pattern-binding` (§3.7.1)
-  stays a binder.
+  is an error. The name of a binding clause, and the names `pattern-binding`
+  and `pattern-list-bindings` (§3.7.1) build, stay binders.
 
 ```lisp test=run name=enum-expected-variant exit=42 stdout=""
 (defenum Reply (Ok i64) (Err i64))
