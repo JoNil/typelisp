@@ -136,10 +136,15 @@ grep -E '(%zmm|%k[0-7])' "$CONSUMER_ASM" >/dev/null \
 if grep -E 'vpbroadcastd .*%ymm' "$PRODUCER_ASM" >/dev/null; then
     fail "avx512 uniform i64 package helper used a dword/ymm splat"
 fi
+# A uniform result is defined only in active lanes, so each uniform helper
+# reads its lowest active lane rather than reducing across the gang (#11828).
 for mnemonic in vpminsw vpminuw vpminsb vpminub; do
-    grep -E "[[:space:]]$mnemonic[[:space:]]" "$PRODUCER_ASM" >/dev/null \
-        || fail "avx512 producer assembly has no $mnemonic narrow uniform reduction"
+    if grep -E "[[:space:]]$mnemonic[[:space:]]" "$PRODUCER_ASM" >/dev/null; then
+        fail "avx512 uniform package helper reduced across inactive lanes with $mnemonic"
+    fi
 done
-grep -E 'vpsrldq \$1,' "$PRODUCER_ASM" >/dev/null \
-    || fail "avx512 byte uniform reduction did not collapse the final byte pair"
+uniform_helpers=$(grep -c '(result uniform)' "$PRODUCER/src/lib.tl")
+active_lane_reads=$(grep -cE '[[:space:]]bsrq[[:space:]]' "$PRODUCER_ASM" || true)
+[ "$active_lane_reads" -ge "$uniform_helpers" ] \
+    || fail "avx512 producer reads the lowest active lane in $active_lane_reads of $uniform_helpers uniform helpers"
 simd_execution_summary spmd-package-calls
