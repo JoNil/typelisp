@@ -1,0 +1,31 @@
+# Win64 passes a String to C as the address of a copy of the struct, and returns
+# it through a hidden pointer, in C externs and C exports alike (#11824).
+
+args --stdlib-root {{root}}/stdlib
+
+case c344-win64-string-calls
+source tests/integration/c_abi_string_export.tl
+target windows-x86_64
+opt 0 1 2 s
+# One copy for each of the two String arguments.
+in fn _tl_c_abi_string_export_call_write
+count = 2 ^[[:space:]]+leaq [0-9]+\(%r[bs]p\), %r[a-z0-9]+$
+count = 1 ^[[:space:]]+call tl_string_export_write$
+# The C entry of an export reads its String argument through the pointer.
+in fn tl_string_export_first$typelisp
+count = 1 ^[[:space:]]+movq \(%r[a-z0-9]+\), %r[a-z0-9]+$
+# It writes its String result through the hidden pointer.
+in fn tl_string_export_make$typelisp
+count = 1 ^[[:space:]]+movq %r[a-z0-9]+, \(%r([0-9]+|[a-d]x|[sd]i)\)$
+count = 1 ^[[:space:]]+movq %r[a-z0-9]+, 8\(%r([0-9]+|[a-d]x|[sd]i)\)$
+
+# System V passes the two words, which is the struct, so a C entry is the
+# function itself.
+case c344-win64-string-linux
+source tests/integration/c_abi_string_export.tl
+target linux-x86_64
+opt 0 1 2 s
+in fn _tl_c_abi_string_export_call_write
+count = 0 ^[[:space:]]+leaq
+in fn tl_string_export_first
+count = 0 ^[[:space:]]+call tl_string_export_first
