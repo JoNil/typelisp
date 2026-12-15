@@ -7587,3 +7587,108 @@ out:
         (test.assert-true
           (string.eq (& mir-out) (& txt-out))
           "a switch in a loop must match the legacy exit code")))))
+
+;; `name`'s first compare with memory as `w << 40 | imm << 8 | cc`, the
+;; condition being the one the next instruction reads; -1 without one.
+(define (mem-cmp [u : (& mir_obj.MirObjectUnit)] [name : (& str)]) : i64
+  (for [fu (& u.fn-units)]
+    (when
+      (string.contains (& fu.symbol) name)
+      (for [i (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+        (let
+          [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+          [w : i64 (cast ins.width : i64)]
+          (when
+            (= (cast ins.op : i64) mir_obj.mir-op-cmp-mi)
+            (return
+              (bit-or
+                (shl w 40)
+                (bit-or
+                  (shl (mir_obj.mir-unpack-imm ins.imm w) 8)
+                  (cast (array-ref u.fn-instrs.slots (+ i 1)).cc : i64)))))))))
+  -1)
+
+;; A narrow load widened only to be compared with a constant is compared in
+;; memory when the constant is the widening of its own low bytes: zero
+;; extension compares unsigned, sign extension keeps the compare's own order.
+(test
+  mir-narrow-loads-compare-in-memory
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @nc_zx_lt(p=%0:(Ptr u8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : u8
+  %2 = cast %1 : u8 to i64
+  %3 = lt %2, 200 : i64
+  return %3
+}
+function @nc_sx_gt(p=%0:(Ptr i8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i8
+  %2 = cast %1 : i8 to i32
+  %3 = gt -1, %2 : i32
+  return %3
+}
+function @nc_sx_below(p=%0:(Ptr i16)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i16
+  %2 = cast %1 : i16 to u64
+  %3 = lt %2, -32768 : u64
+  return %3
+}
+function @nc_zx_wide(p=%0:(Ptr u8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : u8
+  %2 = cast %1 : u8 to i64
+  %3 = lt %2, 256 : i64
+  return %3
+}
+function @nc_sx_wide(p=%0:(Ptr i32)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i32
+  %2 = cast %1 : i32 to i64
+  %3 = ge %2, 2147483648 : i64
+  return %3
+}
+function @nc_twice(p=%0:(Ptr u16)) -> i64 vars 4 cold {
+entry:
+  %1 = load %0 : u16
+  %2 = cast %1 : u16 to i64
+  %3 = ne %2, 9 : i64
+  branch %3, other, nine
+other:
+  return %2
+nine:
+  return 0
+}
+function @nc_flag(p=%0:(Ptr bool)) -> i64 vars 2 cold {
+entry:
+  %1 = load %0 : bool
+  branch %1, yes, no
+yes:
+  return 3
+no:
+  return 4
+}"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) lvl true)]
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_zx_lt")
+          (bit-or (shl 1 40) (bit-or (shl 200 8) 2))
+          "zero extension compares below")
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_sx_gt")
+          (bit-or (shl 1 40) (bit-or (shl 255 8) 12))
+          "-1 > x is a signed x < -1")
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_sx_below")
+          (bit-or (shl 2 40) (bit-or (shl 32768 8) 2))
+          "sign extension keeps the unsigned order")
+        (test.assert-i64-eq
+          (shr (mem-cmp (& u) "nc_flag") 8)
+          (shl 1 32)
+          "a flag is tested in memory")
+        (for [k (array "nc_zx_wide" "nc_sx_wide" "nc_twice")]
+          (test.assert-i64-eq (mem-cmp (& u) k) -1 k))))))
