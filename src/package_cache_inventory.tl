@@ -36,7 +36,11 @@
     (string.eq name (& package-cache-metadata-name))
     (string.eq name (& package-cache-complete-marker-name))))
 
-;; The root target directory permits generated files alongside tracked entries.
+;; Only an already published checkout can contain generated build outputs.
+(defenum CheckoutPolicy
+  (Initial)
+  (Cached))
+
 (define (package-inventory-build-output? [normalized : (& str)])
   (:cold) : bool
   (let
@@ -335,6 +339,7 @@
   [tree : (& str)]
   [index : i64]
   [depth : i64]
+  [outputs : bool]
   [derived : bool])
   (:cold) : ResultPackageInventoryWalk
   (let
@@ -394,7 +399,8 @@
                 (+ parent-length 1)
                 (- (string.string-length (& entry.path)) (+ parent-length 1)))]
             [directory : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 1)]
-            [target : bool (and root (package-inventory-build-output? name))]
+            [target : bool
+              (and outputs root (package-inventory-build-output? name))]
             (unless
               (and
                 (name_map.contains-borrowed? (& actual) name)
@@ -422,6 +428,7 @@
                         (& entry.object-id)
                         cursor
                         (+ depth 1)
+                        outputs
                         (or derived target)))]
                   (set! cursor next))
                 (match (package-inventory-check-blob
@@ -455,6 +462,7 @@
               (string.copy (& entry.object-id))))))
       (when
         (and
+          outputs
           root
           (not tracked-target)
           (name_map.contains-borrowed? (& actual) "target"))
@@ -496,7 +504,8 @@
   [root : (& str)]
   [commit : (& str)]
   [raw : (& str)]
-  [inventory : (& inv.GitCheckoutInventory)])
+  [inventory : (& inv.GitCheckoutInventory)]
+  [policy : CheckoutPolicy])
   (:cold) : ResultPackageInventoryWalk
   (let
     [decoded
@@ -530,6 +539,9 @@
             (& inventory.tree)
             0
             0
+            (match policy
+              [(Initial) false]
+              [(Cached) true])
             false))]
       (if (= count (array-length inventory.entries))
         (Ok count)

@@ -72,7 +72,7 @@
   [digest : (-> String String)]
   [cancel : (-> bool)]
   [options : (& Options)]
-  [executable : bool]) : Step
+  [mode : rooted.FileMode]) : Step
   (match (plan.verify-planned-blob row found digest)
     [(Err failure) (Err (Blob index failure))]
     [(Ok content)
@@ -92,7 +92,7 @@
                 (&mut file)
                 (bytes.str-as-bytes (& content))
                 (plan.entry-blob-length row)
-                executable
+                mode
                 options.flush-files
                 cancel)]
             (if (rooted.finished? finished)
@@ -129,10 +129,10 @@
             (match (plan.entry-kind row)
               [(Directory) true]
               [_ false])]
-          [executable : bool
+          [mode : rooted.FileMode
             (match (plan.entry-kind row)
-              [(Executable) true]
-              [_ false])]
+              [(Executable) rooted.ExecutableFile]
+              [_ rooted.RegularFile])]
           (try
             (with-scratch
               ;; Rooted operations allocate only in this scope. The borrowed
@@ -170,7 +170,7 @@
                         digest
                         cancel
                         options
-                        executable)))])))
+                        mode)))])))
           (set!
             index
             (if (< subtree-end 0)

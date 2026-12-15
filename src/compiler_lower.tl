@@ -750,6 +750,10 @@
     : lower_i64_i64_map.Map
     (lower_i64_i64_map.with-capacity 16)]
   [alias-overlay-valid : bool true]
+  [alias-overlay-dirty-keys
+    : (__tl_dyn-array i64)
+    (unobserved (__tl_make-array i64 0))]
+  [alias-overlay-dirty-len : i64 (unobserved 0)]
   [alias-symbol-memo : (__tl_dyn-array i64) (__tl_make-array i64 0)]
   [canonical-path-count : i64 0]
   [canonical-path-memo-arena : i64 0]
@@ -6074,28 +6078,71 @@
   [ids : (&mut ids lower_i64_i64_map.Map)]
   [source-id : i64]
   [logical-id : i64]) : unit
-  (if (>= ids.len ids.growth-limit)
-    (in-arena
-      (lower-alias-overlay-owner-arena lower-state)
+  (let
+    [before-len : i64 ids.len]
+    [grew? : bool (>= before-len ids.growth-limit)]
+    (if grew?
+      (in-arena
+        (lower-alias-overlay-owner-arena lower-state)
+        (lower_i64_i64_map.insert-ref! ids source-id logical-id))
       (lower_i64_i64_map.insert-ref! ids source-id logical-id))
-    (lower_i64_i64_map.insert-ref! ids source-id logical-id)))
+    (when
+      (> ids.len before-len)
+      (let
+        [dlen : i64 (compiler-lower-state-alias-overlay-dirty-len lower-state)]
+        (if (or grew? (< dlen 0) (>= dlen 256))
+          (compiler-lower-state-set-alias-overlay-dirty-len! lower-state -1)
+          (let
+            [dkeys-box : (Box (__tl_dyn-array i64))
+              (compiler-lower-state-alias-overlay-dirty-keys-box lower-state)]
+            (if (= (array-length (__tl-box-place dkeys-box)) 0)
+              (let
+                [fresh : (__tl_dyn-array i64)
+                  (in-arena
+                    (lower-alias-overlay-owner-arena lower-state)
+                    (__tl_make-array i64 256))]
+                (set! (array-ref fresh dlen) source-id)
+                (compiler-lower-state-set-alias-overlay-dirty-keys!
+                  lower-state
+                  fresh))
+              (set! (array-ref (__tl-box-place dkeys-box) dlen) source-id))
+            (compiler-lower-state-set-alias-overlay-dirty-len!
+              lower-state
+              (+ dlen 1))))))))
 
 ;; The overlay set is insert-only, so an empty table has no tombstones and
-;; already has its full growth limit. Clearing costs its whole capacity, so
-;; skip it for a table that is already empty; when non-empty, stage the 4-word
-;; header in a local so `clear-ref!` keeps its bounds-check-eliminated 8x
-;; unrolled clear loop.
+;; already has its full growth limit. Skip already-empty tables, and when only
+;; a small set of distinct keys was inserted without resizing, clear their
+;; exact slots in reverse insertion order instead of memsetting the entire
+;; high-water-mark backing table.
 (define (lower-alias-overlay-clear-state! [lower-state : CompilerLowerState]) : unit
   (let
     [ids-box : (Box lower_i64_i64_map.Map)
       (compiler-lower-state-alias-overlay-ids-box lower-state)]
+    [dlen : i64 (compiler-lower-state-alias-overlay-dirty-len lower-state)]
     (when
       (> (__tl-project-field (__tl-box-place ids-box) len) 0)
       (let
         [ids : lower_i64_i64_map.Map
           (compiler-lower-state-alias-overlay-ids lower-state)]
-        (lower_i64_i64_map.clear-ref! (&mut ids))
-        (compiler-lower-state-set-alias-overlay-ids! lower-state ids)))))
+        [cap : i64 (lower_i64_i64_map.capacity (& ids))]
+        (if (and (>= dlen 0) (< (* dlen 8) cap))
+          (let
+            [dkeys : (__tl_dyn-array i64)
+              (compiler-lower-state-alias-overlay-dirty-keys lower-state)]
+            [i : i64 (- dlen 1)]
+            (while (>= i 0)
+              (let
+                [slot : i64
+                  (lower_i64_i64_map.find-index (& ids) (array-ref dkeys i))]
+                (when (>= slot 0) (set! (array-ref ids.slots slot).key 0)))
+              (-= i 1))
+            (set! ids.len 0))
+          (lower_i64_i64_map.clear-ref! (&mut ids)))
+        (compiler-lower-state-set-alias-overlay-ids! lower-state ids)))
+    (when
+      (!= dlen 0)
+      (compiler-lower-state-set-alias-overlay-dirty-len! lower-state 0))))
 
 (define (lower-alias-overlay-reset! [lower-state : CompilerLowerState]) : unit
   ;; The set is consulted only while constructing the current overlay.
@@ -17644,13 +17691,31 @@
       (lower-register-word-sse-type? (& (ast.ty-node-get inner)))]
     [_ false]))
 
+;; A global operand carries only its symbol. Give the load an explicit f64
+;; definition so Pack and one-word struct users see the same SSE class.
+(define (lower-materialize-sse-global
+  [state : LowerState]
+  [name : i64]
+  [ty : ast.AstType]) : LowerExpr
+  (match (lower-state-alloc-var state)
+    [(Alloc allocated var-id)
+      (Expr
+        (lower-state-emit allocated (Mov var-id (Global name) (F64)))
+        (Var var-id)
+        ty)]))
+
 (define (lower-materialize-register-word
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [from-ty : ast.AstType]
   [word-ty : ast.AstType]) : LowerExpr
   (if (lower-type-eq-borrowed (& from-ty) (& word-ty))
-    (Expr state value word-ty)
+    (match (& value)
+      [(Global name)
+        (if (lower-register-word-sse-type? (& word-ty))
+          (lower-materialize-sse-global state name word-ty)
+          (Expr state value word-ty))]
+      [_ (Expr state value word-ty)])
     (if (lower-register-word-sse-type? (& word-ty))
       (lower-bitcast-value state value (U64) word-ty)
       (Expr state value word-ty))))
@@ -29316,15 +29381,7 @@
                   (= words 1)
                   (lower-register-word-sse-type?
                     (& (lower-register-word-type ctx (& t) 0))))
-                (match (lower-state-alloc-var s)
-                  [(Alloc allocated var-id)
-                    (Ok
-                      (Expr
-                        (lower-state-emit
-                          allocated
-                          (Mov var-id (Global name) (F64)))
-                        (Var var-id)
-                        t))])]
+                (Ok (lower-materialize-sse-global s name t))]
               [else (Ok (Expr s (Global name) t))]))]
         [_ (Ok (Expr s v t))])]))
 

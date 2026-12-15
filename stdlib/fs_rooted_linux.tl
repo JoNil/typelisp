@@ -73,7 +73,8 @@
 ;: Portable file-mode intent owned by the Linux leaf.
 (defenum FsLinuxRootedFileMode
   (LinuxRootedRegularFile)
-  (LinuxRootedExecutableFile))
+  (LinuxRootedExecutableFile)
+  (LinuxRootedPrivateFile))
 
 ;: File completion preserves an operation failure and an independent close
 ;: failure. This avoids hiding a failed write/flush when close also fails.
@@ -2612,6 +2613,57 @@
           (linux-rooted-failed-source-snapshot LinuxRootedCancelled)]
         [else (linux-rooted-fd-source-snapshot state.fd)]))))
 
+;: Pin a newly created file against inode reuse. Compare the relative reader
+;: with the live writer before transferring ownership to the empty pin.
+(define (linux-rooted-pin-created-file!
+  [pin : (&mut FsLinuxRootedReadFile)]
+  [parent : (& FsLinuxRootedDirectory)]
+  [name : (& str)]
+  [file : (& FsLinuxRootedFile)]
+  [cancel : (-> bool)]) : FsLinuxRootedFinishResult
+  (unsafe
+    (let
+      [writer (linux-rooted-state-read file.state)]
+      (when
+        (or (< writer.fd 0) (not (linux-rooted-result-ok? writer.result)))
+        (return (FsLinuxRootedFinishResult LinuxRootedClosed LinuxRootedClosed)))
+      (when
+        (or (ptr-null? pin.state) (>= (linux-rooted-state-read pin.state).fd 0))
+        (return
+          (FsLinuxRootedFinishResult LinuxRootedAlreadyExists LinuxRootedClosed)))
+      (let
+        [created (linux-rooted-fd-source-snapshot writer.fd)]
+        (unless
+          (linux-rooted-result-ok? created.result)
+          (return (FsLinuxRootedFinishResult created.result LinuxRootedClosed)))
+        (with
+          ([reader
+              (linux-rooted-reopen-file parent name cancel)
+              cleanup-linux-rooted-read-file])
+          (let
+            [state (linux-rooted-state-read reader.state)]
+            (unless
+              (linux-rooted-result-ok? state.result)
+              (return (FsLinuxRootedFinishResult state.result state.close)))
+            (let
+              [current (linux-rooted-fd-source-snapshot state.fd)]
+              [result (linux-rooted-source-compare (& created) (& current))]
+              (unless
+                (linux-rooted-result-ok? result)
+                (return
+                  (FsLinuxRootedFinishResult
+                    result
+                    (linux-rooted-read-file-close! (&mut reader)))))
+              ;; Poison the temporary owner before giving the pin its descriptor.
+              (linux-rooted-state-write!
+                reader.state
+                (FsLinuxRootedHandleState
+                  -1
+                  LinuxRootedClosed
+                  LinuxRootedClosed))
+              (linux-rooted-state-write! pin.state state)
+              (FsLinuxRootedFinishResult LinuxRootedOk LinuxRootedClosed))))))))
+
 ;: Compare a fresh snapshot of a name with the admitted one. A different
 ;: physical file is `IdentityChanged`, whether or not it carries a special bit;
 ;: the same file with any other admitted field changed, or newly carrying a
@@ -3654,7 +3706,8 @@
 (define (linux-rooted-file-mode-value [mode : FsLinuxRootedFileMode]) : u64
   (match mode
     [(LinuxRootedRegularFile) fs-linux-rooted-regular-file-mode]
-    [(LinuxRootedExecutableFile) fs-linux-rooted-executable-file-mode]))
+    [(LinuxRootedExecutableFile) fs-linux-rooted-executable-file-mode]
+    [(LinuxRootedPrivateFile) fs-linux-rooted-private-file-mode]))
 
 ;: Finish a child file. Every path attempts one close after the optional
 ;: write/mode/flush work; close status is returned independently. The state fd

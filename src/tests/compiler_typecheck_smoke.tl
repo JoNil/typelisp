@@ -5460,12 +5460,12 @@
           (=
             (ci.intern-structural-record-slot-bytes)
             (+ 36 (comptime (size-of (type String)))))
-          (=
+          (>=
             (array-length
               (__tl-project-field
                 (array-ref intern-a.structural-table-cell 0)
-                structural-cache-raws))
-            (ci.intern-structural-cache-capacity))
+                map-slots))
+            2048)
           (=
             (ci.intern-active-table-id)
             (ci.intern-compat-state-table-id intern-b)))))
