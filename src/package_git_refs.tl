@@ -5,6 +5,8 @@
 (import git_object_core as git)
 (import git_protocol_core as proto)
 (import package_dep_core as dep)
+(import stdlib.byte_buf)
+(cfg test (import stdlib.test))
 (import stdlib.clone)
 (import stdlib.net)
 (import stdlib.net.http_connector as connector)
@@ -104,9 +106,17 @@
         [(Err) (return (Err "has an invalid Git endpoint"))])]
     [origin (url.http-url-origin repository)]
     [config
-      (match snapshot
-        [(Loaded data) (resolver_config.clone-resolver-config-result data)]
-        [(Unloaded) (return (Err "could not load the system resolver"))])]
+      (match (& repository.host)
+        [(UrlHostName _)
+          (match snapshot
+            [(Loaded data) (resolver_config.clone-resolver-config-result data)]
+            [(Unloaded) (return (Err "could not load the system resolver"))])]
+        [_
+          (match (resolver_config.parse-hosts (byte_buf.str-as-bytes ""))
+            [(HostsSnapshotOk hosts)
+              (resolver_config.ResolverConfigOk
+                (resolver_config.from-hosts hosts))]
+            [(HostsSnapshotErr error) (resolver_config.ResolverConfigErr error)])])]
     [dns
       (match (resolver.open config 0)
         [(OpenFailed _) (return (Err "could not load the system resolver"))]
@@ -230,3 +240,50 @@
             (& name)
             (connector.saturating-add-ms (sockets.now-ms 0) 60000)
             cancelled?)]))))
+
+(cfg
+  test
+  (define (package-git-refs-test-unavailable) : SystemDns
+    (Loaded
+      (resolver_config.ResolverConfigErr
+        (resolver_config.ConfigError
+          (resolver_config.ConfigExplicit)
+          0
+          0
+          (resolver_config.ConfigUnavailable)
+          5)))))
+
+(cfg
+  test
+  (define (package-git-refs-test-error
+    [snapshot : (& SystemDns)]
+    [mirror : (& str)]) : String
+    (match (resolve
+      snapshot
+      "https://github.com/a/b.git"
+      mirror
+      false
+      "main"
+      (lambda () : bool
+        false))
+      [(Ok _) "ok"]
+      [(Err message) message])))
+
+(test
+  package-git-refs-literal-mirror-ignores-unavailable-system-resolver
+  (let
+    [snapshot : SystemDns (package-git-refs-test-unavailable)]
+    (test.assert-true
+      (!=
+        (package-git-refs-test-error (& snapshot) "http://127.0.0.1:1")
+        "could not load the system resolver")
+      "IPv4 literal mirror consulted the system resolver")
+    (test.assert-true
+      (!=
+        (package-git-refs-test-error (& snapshot) "http://[::1]:1")
+        "could not load the system resolver")
+      "IPv6 literal mirror consulted the system resolver")
+    (test.assert-string-eq
+      (& (package-git-refs-test-error (& snapshot) "https://example.invalid"))
+      "could not load the system resolver"
+      "named mirror did not report the unavailable system resolver")))

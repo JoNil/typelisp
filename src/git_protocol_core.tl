@@ -1546,6 +1546,23 @@
           (Refs refs)])]
     [_ (git-session-fail! session (UnexpectedPacket))]))
 
+;; Maximum advertisement packets: one per ref and one per peeled legacy ref,
+;; plus the capability and framing packets.
+(define (git-session-advertisement-packet-limit
+  [limits : (& limits GitProtocolLimits)]) : i64
+  (let
+    [max-refs : i64 limits.max-refs]
+    [max-capabilities : i64 limits.max-capabilities]
+    (cond
+      [(or (< max-refs 0) (< max-capabilities 0)) 0]
+      [(> max-capabilities (- 9223372036854775807 2)) 9223372036854775807]
+      [else
+        (let
+          [room : i64 (- (- 9223372036854775807 max-capabilities) 2)]
+          (if (> max-refs (/ room 2))
+            9223372036854775807
+            (+ (* max-refs 2) max-capabilities 2)))])))
+
 ;: Collect one advertisement packet.
 (define (git-session-advertisement!
   [session : (&mut session GitSession)]
@@ -1554,7 +1571,7 @@
     [(Data payload)
       (if (>=
         (git_lines.len (& session.lines))
-        (+ session.limits.max-refs session.limits.max-capabilities 2))
+        (git-session-advertisement-packet-limit (& session.limits)))
         (git-session-fail! session (RefLimit))
         (begin
           (git_lines.push-ref! (&mut session.lines) payload)
