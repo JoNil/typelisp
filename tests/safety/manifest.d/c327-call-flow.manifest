@@ -61,3 +61,4 @@ call_flow_wide_global_reject|check-fail|tests/safety/call_flow_wide_global_rejec
 call_flow_wide_function_value_reject|check-fail|tests/safety/call_flow_wide_function_value_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_wide_ok|run-exit|tests/safety/call_flow_wide_ok.tl|42|-
 call_flow_take_assigned_lambda_reject|check-fail|tests/safety/call_flow_take_assigned_lambda_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_assigned_lambda_ok|run-exit|tests/safety/call_flow_assigned_lambda_ok.tl|11|-

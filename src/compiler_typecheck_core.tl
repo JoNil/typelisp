@@ -110757,7 +110757,10 @@
         [lambda : i64 (tc-arena-store-local-lambda ctx c name)]
         [handle : i64 (tc-global-effect-collector-handle! ctx c name)]
         (cond
-          [(>= lambda 0) (- -2 lambda)]
+          [(>= lambda 0)
+            (if (= (bit-and (tc-flow-read! c (- -2 lambda) tc-flow-slot) 1) 0)
+              (- -2 lambda)
+              -1)]
           [(or
               (tc-global-function-symbol? ctx handle)
               (and
@@ -111229,7 +111232,8 @@
         unit)]
     [_ unit]))
 
-;; `name`, assigned or mutably borrowed, may from here on be any function.
+;; `name`, assigned or mutably borrowed, may be any function: mark the lambda it
+;; names, for `tc-flow-function`.
 (define (tc-flow-retarget!
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
@@ -111238,7 +111242,7 @@
     [lambda : i64 (tc-arena-store-local-lambda ctx c name)]
     [called : i64 (tc-flow-read! c c.function tc-flow-called)]
     [named : i64 (bit-and called (tc-flow-param c name))]
-    (when (>= lambda 0) (tc-flow-opaque! c (- -2 lambda)))
+    (when (>= lambda 0) (tc-flow-add! c (- -2 lambda) tc-flow-slot 1))
     (when (!= named 0) (tc-flow-opaque! c c.function))))
 
 ;; Build flow `c` for the functions the queries from `head` on are in.
