@@ -39,7 +39,8 @@
   (set! (array-ref set i) (bit-or (array-ref set i) bits)))
 
 ;; Merge the bits of each edge's source into its target, but for those the
-;; target has in `stop`, until nothing changes.
+;; target has in `stop`, until nothing changes. Edges go both ways in turn,
+;; so a long chain settles in a few rounds whichever way it points.
 (define (spread!
   [from : (& ir.CompilerIrIdList)]
   [to : (& ir.CompilerIrIdList)]
@@ -49,8 +50,12 @@
     [again? : bool true]
     (while again?
       (set! again? false)
-      (for [e (it.range 0 to.len)]
+      (for [k (it.range 0 (* 2 to.len))]
         (let
+          [e : i64
+            (if (< k to.len)
+              k
+              (- (* 2 to.len) (+ k 1)))]
           [t : i64 (array-ref to.slots e)]
           [old : i64 (array-ref set t)]
           (merge!
@@ -91,6 +96,7 @@
     [preds : (__tl_dyn-array i64) (zeros 0)]
     [entry : (Array i64 3) (array -1 -1 -1)]
     [k : i64 0]
+    [rounds : i64 0]
     [used : i64 0]
     [at : i64 0]
     [framed? : bool false]
@@ -246,6 +252,9 @@
                 (set! ok? false)))
             (when ok? (set! reg split))))
         (when ok? (break))
+        ;; Each round moves the prologues one block up: a few must do.
+        (+= rounds 1)
+        (when (> rounds 8) (return unit))
         ;; No prologue fits there: start one block earlier on each way in.
         (for [e (it.range 0 to.len)]
           (let
