@@ -252,12 +252,17 @@ now address `72(%rsp)`/`64(%rsp)` directly.
 
 The optimizer now preserves every `RuntimeGlobal` row so its startup call is
 scheduled even when the cell is unread. Windows `main` is the PE entry and
-emits the global initializer prologue, so the AES and GCM Windows opt1 pins
-now include the four `stdlib.format_writer_core` registry initializer calls
-and their `.comm` cell stores (opt2 folds the three identical i64-table
-initializers onto `states`). The contract allows RIP-relative stores only to
-those four named cells and requires the exact initializer calls that appear
-per opt level. No AES, GHASH, GCM, secret or scrub body changes.
+emits the global initializer prologue, so the AES and GCM Windows pins now
+require four ordered initializer-call/store pairs: each initializer call is
+immediately followed by `movq %rax, <cell>(%rip)` for `states`, `generations`,
+`addresses`, and `keys` in that order. At opt1 each cell calls its matching
+initializer; at opt2 the three identical i64-table initializers fold onto
+`states`, so three `states` calls precede the `keys` call. Those exact pairs
+must end the Windows entry prologue before the first local label, and registry
+calls or RIP-relative registry accesses elsewhere are rejected. The self-test
+covers store-to-load reversal at both opt levels, omitted `states` calls at
+opt2, and registry accesses outside the prologue. No AES, GHASH, GCM, secret
+or scrub body changes.
 
 ## Structural constant-time shape contracts
 

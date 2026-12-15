@@ -108,6 +108,85 @@ test_generation() {
     done
 }
 
+# Windows main is the PE entry and must run the four format-writer registry
+# initializers in order, storing each returned table exactly once. O2 folds
+# the three identical i64-table initializers onto `states`. No registry call
+# or access may appear outside the entry prologue.
+verify_win_main_init() {
+    [ -f "$1" ] || { echo "missing Windows main body: $1" >&2; return 1; }
+    awk -v opt="$2" '
+    function fail(msg) {
+        print "crypto shape contract violation (windows-x86_64/opt" opt "): main: " msg > "/dev/stderr"
+        failed = 1
+    }
+    BEGIN {
+        F = "_tl___global_init_stdlib_format_writer_core_stdlib_format_writer_core_format_writer_registry_"
+        R = "_tl_stdlib_format_writer_core_stdlib_format_writer_core_format_writer_registry_"
+        expected_n = 0
+        if (opt == "2") {
+            expected[++expected_n] = "call " F "states"
+            expected[++expected_n] = "movq %rax, " R "states(%rip)"
+            expected[++expected_n] = "call " F "states"
+            expected[++expected_n] = "movq %rax, " R "generations(%rip)"
+            expected[++expected_n] = "call " F "states"
+            expected[++expected_n] = "movq %rax, " R "addresses(%rip)"
+            expected[++expected_n] = "call " F "keys"
+            expected[++expected_n] = "movq %rax, " R "keys(%rip)"
+        } else {
+            expected[++expected_n] = "call " F "states"
+            expected[++expected_n] = "movq %rax, " R "states(%rip)"
+            expected[++expected_n] = "call " F "generations"
+            expected[++expected_n] = "movq %rax, " R "generations(%rip)"
+            expected[++expected_n] = "call " F "addresses"
+            expected[++expected_n] = "movq %rax, " R "addresses(%rip)"
+            expected[++expected_n] = "call " F "keys"
+            expected[++expected_n] = "movq %rax, " R "keys(%rip)"
+        }
+        prologue_open = 1
+        pro_n = 0
+        ref_n = 0
+    }
+    {
+        line = $0
+        sub(/\r$/, "", line)
+        sub(/^[[:space:]]+/, "", line)
+        sub(/[[:space:]]+$/, "", line)
+        if (line ~ /:$/) {
+            label = substr(line, 1, length(line) - 1)
+            if (label != "main") prologue_open = 0
+            next
+        }
+        if (line == "" || line ~ /^[#;]/ || line ~ /^\./) next
+        if (prologue_open) pro[++pro_n] = line
+        if (line ~ /format_writer_registry_/) ref[++ref_n] = line
+    }
+    END {
+        if (ref_n != expected_n) {
+            fail("Windows global-initializer prologue requires " expected_n " ordered call/store pairs, found " ref_n " registry instructions")
+        } else {
+            for (i = 1; i <= expected_n; i++) {
+                if (ref[i] != expected[i]) {
+                    fail("Windows global-initializer prologue registry instruction " i " is `" ref[i] "`, expected `" expected[i] "`")
+                    break
+                }
+            }
+        }
+        if (pro_n < expected_n) {
+            fail("Windows entry prologue is missing the " expected_n " ordered initializer call/store instructions")
+        } else {
+            start = pro_n - expected_n + 1
+            for (i = 1; i <= expected_n; i++) {
+                if (pro[start + i - 1] != expected[i]) {
+                    fail("Windows entry prologue does not end with the " expected_n " ordered initializer call/store instructions")
+                    break
+                }
+            }
+        }
+        exit failed
+    }
+    ' "$1"
+}
+
 verify_shape() {
     v_assembly=$1
     v_work=$2
@@ -224,6 +303,9 @@ verify_shape() {
     ' "$v_assembly" || return 1
 
     [ -s "$v_work/symbols" ] || { echo 'missing crypto audit roots' >&2; return 1; }
+    if [ "$v_target" = windows-x86_64 ] && [ -f "$v_work/main.body" ]; then
+        verify_win_main_init "$v_work/main.body" "$v_opt" || return 1
+    fi
     LC_ALL=C sort "$v_work/symbols" > "$v_work/sorted-symbols" || return 1
 
     # Resolve private __tl_arg_entry calls in every audited body.
@@ -304,22 +386,22 @@ verify_shape() {
         out[++n] = cur
         return n
     }
-    function win_main_init_store_allowed(op, operand) {
-        if (op != "movq") return 0
+    function win_main_init_store_allowed(op, ops, operand, oi) {
+        if (op != "movq" || oi != 2 || ops !~ /^%rax[[:space:]]*,/) return 0
         return operand ~ /^_tl_stdlib_format_writer_core_stdlib_format_writer_core_format_writer_registry_(states|generations|addresses|keys)\([[:space:]]*%rip[[:space:]]*\)$/
     }
-    function rip_allowed(sym, rule, op, operand,   open_idx, prefix) {
+    function rip_allowed(sym, rule, op, operand, ops, oi,   open_idx, prefix) {
         if (rule == "none") return 0
         if (rule == "str") {
             if (op ~ /^lea[lq]?$/ && operand ~ /^\.L_tl_str_[A-Za-z0-9_]+\([[:space:]]*%rip[[:space:]]*\)$/) return 1
             return op ~ /^mov(l|q|absq)?$/ && operand ~ /^\$\.L_tl_str_[A-Za-z0-9_]+$/
         }
         if (rule == "win_main") {
-            return operand ~ /^\.L_tl_(argc|argv)\([[:space:]]*%rip[[:space:]]*\)$/ || win_main_init_store_allowed(op, operand)
+            return operand ~ /^\.L_tl_(argc|argv)\([[:space:]]*%rip[[:space:]]*\)$/ || win_main_init_store_allowed(op, ops, operand, oi)
         }
         if (rule == "win_main_str") {
             if (operand ~ /^\.L_tl_(argc|argv)\([[:space:]]*%rip[[:space:]]*\)$/) return 1
-            if (win_main_init_store_allowed(op, operand)) return 1
+            if (win_main_init_store_allowed(op, ops, operand, oi)) return 1
             if (op ~ /^lea[lq]?$/ && operand ~ /^\.L_tl_str_[A-Za-z0-9_]+\([[:space:]]*%rip[[:space:]]*\)$/) return 1
             return op ~ /^mov(l|q|absq)?$/ && operand ~ /^\$\.L_tl_str_[A-Za-z0-9_]+$/
         }
@@ -820,26 +902,26 @@ verify_shape() {
                         sub(/^\*[[:space:]]*/, "", operand)
                     }
                     if (operand ~ /\([[:space:]]*%rip[[:space:]]*\)/) {
-                        if (!rip_allowed(sym, s_rip_rule[sym], op, operand)) {
+                        if (!rip_allowed(sym, s_rip_rule[sym], op, operand, ops, oi)) {
                             rip_bad++
                             fail(sym ": disallowed RIP-relative operand: " line)
                         }
                     } else if (operand ~ /^\$/) {
                         if (operand !~ /^\$[-+]?(0[xXbB][0-9A-Fa-f]+|[0-9]+)$/) {
-                            if (!rip_allowed(sym, s_rip_rule[sym], op, operand)) {
+                            if (!rip_allowed(sym, s_rip_rule[sym], op, operand, ops, oi)) {
                                 rip_bad++
                                 fail(sym ": disallowed static symbol immediate: " line)
                             }
                         }
                     } else if (operand ~ /\(/) {
                         if (operand !~ /^(%[a-z0-9]+:)?[-+]?(0[xXbB][0-9A-Fa-f]+|[0-9]+)?\(/) {
-                            if (!rip_allowed(sym, s_rip_rule[sym], op, operand)) {
+                            if (!rip_allowed(sym, s_rip_rule[sym], op, operand, ops, oi)) {
                                 rip_bad++
                                 fail(sym ": disallowed symbol-prefixed memory operand: " line)
                             }
                         }
                     } else if (operand !~ /^%/ && operand !~ /^[-+]?(0[xXbB][0-9A-Fa-f]+|[0-9]+)$/ && op !~ /^(rep|repe|repz|repne|repnz|lock)$/) {
-                        if (!rip_allowed(sym, s_rip_rule[sym], op, operand)) {
+                        if (!rip_allowed(sym, s_rip_rule[sym], op, operand, ops, oi)) {
                             rip_bad++
                             fail(sym ": disallowed static symbol operand: " line)
                         }
@@ -1457,6 +1539,76 @@ run_self_test() {
     ' "$work/gcm.s" > "$work/benign-gcm-wipe.s"
     verify_shape "$work/benign-gcm-wipe.s" "$work/pos-benign-gcm-wipe" linux-x86_64 2 gcm || fail_st "benign opt2 folded wipe_words_bang rejected"
 
+    # Windows entry global-initializer prologue: exactly four ordered call/store
+    # pairs, with three `states` calls at O2, and no registry access elsewhere.
+    win_init_prefix="_tl___global_init_stdlib_format_writer_core_stdlib_format_writer_core_format_writer_registry_"
+    win_cell_prefix="_tl_stdlib_format_writer_core_stdlib_format_writer_core_format_writer_registry_"
+    emit_win_main_body() {
+        {
+            printf 'main:\n'
+            printf '    subq $408, %%rsp\n'
+            printf '    movq %%rcx, .L_tl_argc(%%rip)\n'
+            printf '    movq %%rdx, .L_tl_argv(%%rip)\n'
+            if [ "$1" = 2 ]; then
+                for cell in states generations addresses; do
+                    printf '    call %sstates\n    movq %%rax, %s%s(%%rip)\n' "$win_init_prefix" "$win_cell_prefix" "$cell"
+                done
+                printf '    call %skeys\n    movq %%rax, %skeys(%%rip)\n' "$win_init_prefix" "$win_cell_prefix"
+            else
+                for cell in states generations addresses keys; do
+                    printf '    call %s%s\n    movq %%rax, %s%s(%%rip)\n' "$win_init_prefix" "$cell" "$win_cell_prefix" "$cell"
+                done
+            fi
+            printf '.Lf1_entry:\n    ret\n'
+        } > "$2"
+    }
+    emit_win_main_body 1 "$work/win-main-o1.body"
+    emit_win_main_body 2 "$work/win-main-o2.body"
+    verify_win_main_init "$work/win-main-o1.body" 1 || fail_st "positive Windows opt1 initializer prologue rejected"
+    verify_win_main_init "$work/win-main-o2.body" 2 || fail_st "positive Windows opt2 initializer prologue rejected"
+
+    expect_win_init_reject() {
+        name=$1
+        body=$2
+        win_opt=$3
+        expected_err=$4
+        if ( verify_win_main_init "$body" "$win_opt" ) > "$work/win-neg-$name.out" 2> "$work/win-neg-$name.err"; then
+            fail_st "planted Windows initializer violation accepted: $name"
+        fi
+        if ! grep -Fq -- "$expected_err" "$work/win-neg-$name.err"; then
+            fail_st "planted Windows initializer violation $name rejected with unexpected stderr (expected '$expected_err'): $(cat "$work/win-neg-$name.err")"
+        fi
+    }
+
+    for win_opt in 1 2; do
+        awk '
+            !done && /movq %rax, .*_format_writer_registry_states\(%rip\)$/ {
+                line = $0
+                sub(/^[[:space:]]*movq %rax, /, "    movq ", line)
+                sub(/\(%rip\)$/, "(%rip), %rax", line)
+                print line
+                done = 1
+                next
+            }
+            { print }
+        ' "$work/win-main-o$win_opt.body" > "$work/win-main-reverse-o$win_opt.body"
+        expect_win_init_reject "store-load-reversal-o$win_opt" "$work/win-main-reverse-o$win_opt.body" "$win_opt" "Windows global-initializer prologue registry instruction"
+    done
+    awk '
+        /^[[:space:]]+call .*_format_writer_registry_states$/ {
+            seen++
+            if (seen == 2 || seen == 3) next
+        }
+        { print }
+    ' "$work/win-main-o2.body" > "$work/win-main-missing-states.body"
+    expect_win_init_reject missing-states-calls-o2 "$work/win-main-missing-states.body" 2 "Windows global-initializer prologue requires 8 ordered call/store pairs"
+    cp "$work/win-main-o2.body" "$work/win-main-extra-store.body"
+    printf '    movq %%rax, %sstates(%%rip)\n' "$win_cell_prefix" >> "$work/win-main-extra-store.body"
+    expect_win_init_reject registry-store-outside-prologue "$work/win-main-extra-store.body" 2 "Windows global-initializer prologue requires 8 ordered call/store pairs"
+    cp "$work/win-main-o2.body" "$work/win-main-extra-load.body"
+    printf '    movq %sstates(%%rip), %%rax\n' "$win_cell_prefix" >> "$work/win-main-extra-load.body"
+    expect_win_init_reject registry-load-outside-prologue "$work/win-main-extra-load.body" 2 "Windows global-initializer prologue requires 8 ordered call/store pairs"
+
     expect_reject() {
         name=$1
         fam=$2
@@ -1711,7 +1863,7 @@ EOF
     expect_reject generation-spill-overlaps-storage gcm "$work/m-gen-spill-overlap.s" "construct_key_operation: generation ticket does not reach storage and the retained handle"
 
     rm -rf -- "${work:?}"
-    echo 'crypto-shape self-test passed (5 positive/benign controls + 48 fail-closed mutations)'
+    echo 'crypto-shape self-test passed (8 positive/benign controls + 53 fail-closed mutations)'
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test ]; then
