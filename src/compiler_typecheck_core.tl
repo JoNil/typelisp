@@ -150173,8 +150173,9 @@
                 (!= (bit-and parts 14) 0)
                 (set! handles (bit-or handles bit)))
               (when (!= parts 0) (set! held (bit-or held bit)))
+              ;; Past 64 parameters a bit stands for several.
               (when
-                (tc-call-flow-owner? (& param) (not construct?))
+                (and (< at 64) (tc-call-flow-owner? (& param) (not construct?)))
                 (set! owners (bit-or owners bit)))
               ;; Anything can be allocated through a handle, or held by a function.
               (when
@@ -150209,17 +150210,25 @@
           (let
             [site : i64 (tc-call-flow-site ctx c store node)]
             [seen : i64 (bit-not tc-flow-seen)]
+            ;; Every function that takes an owner `:invalidate` must end the
+            ;; arena, so the check of its body rejects whatever it keeps of it.
+            ;; That check does not see what it stores through an argument, nor
+            ;; what a function value it is passed keeps.
             [kept : i64
               (cond
-                [(not known?)
-                  (if (and
+                [(and
+                    (not known?)
                     (= mode 2)
                     (= callee indirect)
                     (not (tc-call-flow-site-keeps? c site)))
-                    0
+                  0]
+                [(not known?)
+                  (if (= functions 0)
+                    (bit-not owners)
                     -1)]
                 [(tc-call-flow-passes? ctx c store node callee functions) -1]
-                [else (tc-call-flow-fact c callee 0 held)])]
+                [else
+                  (bit-and (tc-call-flow-fact c callee 0 held) (bit-not owners))])]
             ;; Where a type names the arena selected, the arena-store queries
             ;; answer for what the callee keeps of its own.
             [own? : bool
@@ -150245,10 +150254,6 @@
             (when
               (and (= callee indirect) (!= kept 0))
               (set! flags (bit-or flags 8)))
-            ;; Every function that takes an owner `:invalidate` must end the arena,
-            ;; so the check of its body rejects whatever it keeps of it. That
-            ;; check does not see what it stores through an argument.
-            (set! kept (bit-and kept (bit-not owners)))
             (set! (array-ref out (+ (* 6 record) 1)) (bit-and held kept))
             (set! (array-ref out (+ (* 6 record) 5)) flags))
           (set!

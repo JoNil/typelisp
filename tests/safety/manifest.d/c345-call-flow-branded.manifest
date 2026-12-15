@@ -18,3 +18,5 @@ call_flow_invalidate_function_value_reject|check-fail|tests/safety/call_flow_inv
 call_flow_cleanup_writer_reject|check-fail|tests/safety/call_flow_cleanup_writer_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_cleanup_writer_ok|run-exit|tests/safety/call_flow_cleanup_writer_ok.tl|4|-
 call_flow_cleanup_writer_callee_reject|check-fail|tests/safety/call_flow_cleanup_writer_callee_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_invalidate_wide_reject|check-fail|tests/safety/call_flow_invalidate_wide_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_invalidate_wide_ok|run-exit|tests/safety/call_flow_invalidate_wide_ok.tl|4|-

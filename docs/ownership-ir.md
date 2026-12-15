@@ -884,7 +884,8 @@ call may bind that name to another arena, and it says nothing of phases. Only an
 arena owner by itself, whose type is invariant, is left to the types when a
 constructor takes it, and a function value that takes one `:invalidate` is not
 taken to keep it, as each such function's own body is checked to end that arena
-(what it stores through another argument is still followed). Not followed: a
+(what it stores through another argument, or what a function value it is given
+keeps, is still followed, and past 64 parameters nothing is exempt). Not followed: a
 handle of a `with-arena` scope
 (`arena.current`) that leaves in a value whose type names no arena, and what
 `unsafe` code stores.

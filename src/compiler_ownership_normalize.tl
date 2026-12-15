@@ -19735,6 +19735,28 @@
       (set! call (+ call 1)))
     (Ok -1)))
 
+;; Whether an `ArenaEnd` ends a binder that may hold lender `id`.
+(define (normalize-lender-arena-ended?
+  [state : (& state NormalizeState)]
+  [rows : (& rows (__tl_dyn-array i64))]
+  [words : i64]
+  [id : i64]) : bool
+  (for [cell (iterator.range 0 (array-length state.arena-ends.cells))]
+    (let
+      [place : i64 (- (array-ref state.arena-ends.cells cell) 1)]
+      (when
+        (and
+          (>= place 0)
+          (!=
+            (bit-and
+              (array-ref
+                rows
+                (+ (* (normalize-region-root state place) words) (shr id 6)))
+              (shl 1 (bit-and id 63)))
+            0))
+        (return true))))
+  false)
+
 ;; For call `call`, whose operand `operand` an `:invalidate` parameter of
 ;; lifetime `lifetime` takes: the first operand that holds one of that
 ;; operand's lenders under a lifetime the callee takes to outlive the call,
@@ -19763,6 +19785,23 @@
     [solved? : bool false]
     [other : i64 0]
     (when (< ended 0) (return (Ok -1)))
+    ;; What a call keeps past the body outlives this one: an arena that no
+    ;; `ArenaEnd` ends is found here. Past 63 operands a call's masks alias.
+    (when
+      (and (>= nodes.program 0) (< operand 63))
+      (for [id (iterator.range 0 (* words 64))]
+        (when
+          (and
+            (!=
+              (bit-and
+                (bit-and
+                  (array-ref bits (+ (* nodes.program words) (shr id 6)))
+                  (array-ref rows (+ (* ended words) (shr id 6))))
+                (shl 1 (bit-and id 63)))
+              0)
+            (not (normalize-lender-arena-ended? state rows words id)))
+          (set! (deref lender) id)
+          (return (Ok ended)))))
     (try (normalize-charge! state 0 (* operands words) 0))
     (while (< other operands)
       (let
