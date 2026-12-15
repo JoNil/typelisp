@@ -5,16 +5,19 @@ blocked-call-closure	function:stdlib.fs_rooted_windows/create-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/create-file	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/create-population-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/directory-at	unknown
+blocked-call-closure	function:stdlib.fs_rooted_windows/directory-names	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/dispose-child!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/finish!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/finish-with-source-attributes!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/flush-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/guard-acquire	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/guard-revalidate	unknown
+blocked-call-closure	function:stdlib.fs_rooted_windows/list-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/open-reader	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/open-root	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/publish-owned-directory!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/read-into!	unknown
+blocked-call-closure	function:stdlib.fs_rooted_windows/reader-info	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/remove-directory!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/remove-file!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_windows/rename-child!	unknown
@@ -44,11 +47,9 @@ call	function:stdlib.fs_rooted_windows/apply-attributes	function:stdlib.fs_roote
 call	function:stdlib.fs_rooted_windows/apply-attributes	function:stdlib.fs_rooted_windows/ok-outcome?
 call	function:stdlib.fs_rooted_windows/apply-attributes	function:stdlib.fs_rooted_windows/query-info
 call	function:stdlib.fs_rooted_windows/apply-attributes	function:stdlib.fs_rooted_windows/win32-outcome
-call	function:stdlib.fs_rooted_windows/clear-owned-directory	extern:stdlib.fs_rooted_windows/query-tag
-call	function:stdlib.fs_rooted_windows/clear-owned-directory	extern:stdlib.io/io-win-get-last-error
+call	function:stdlib.fs_rooted_windows/clear-owned-directory	function:stdlib.fs_rooted_windows/next-directory-item!
 call	function:stdlib.fs_rooted_windows/clear-owned-directory	function:stdlib.fs_rooted_windows/remove-tree-entry!
 call	function:stdlib.fs_rooted_windows/clear-owned-directory	function:stdlib.fs_rooted_windows/status-success?
-call	function:stdlib.fs_rooted_windows/clear-owned-directory	function:stdlib.fs_rooted_windows/win32-outcome
 call	function:stdlib.fs_rooted_windows/close-directory!	function:stdlib.fs_rooted_windows/close-state!
 call	function:stdlib.fs_rooted_windows/close-file!	function:stdlib.fs_rooted_windows/close-state!
 call	function:stdlib.fs_rooted_windows/close-reader!	function:stdlib.fs_rooted_windows/close-state!
@@ -66,6 +67,11 @@ call	function:stdlib.fs_rooted_windows/directory-at	function:stdlib.fs_rooted_wi
 call	function:stdlib.fs_rooted_windows/directory-at	function:stdlib.fs_rooted_windows/ok-outcome?
 call	function:stdlib.fs_rooted_windows/directory-at	function:stdlib.fs_rooted_windows/reopen-directory
 call	function:stdlib.fs_rooted_windows/directory-at	function:stdlib.fs_rooted_windows/same-object
+call	function:stdlib.fs_rooted_windows/directory-names	extern:stdlib.fs/fs-win-wide-char-to-multi-byte
+call	function:stdlib.fs_rooted_windows/directory-names	function:stdlib.byte_buf_core/byte-buf-builder-finish-string
+call	function:stdlib.fs_rooted_windows/directory-names	function:stdlib.byte_buf_core/byte-buf-builder-new
+call	function:stdlib.fs_rooted_windows/directory-names	function:stdlib.byte_buf_core/byte-buf-builder-push
+call	function:stdlib.fs_rooted_windows/directory-names	function:stdlib.fs_rooted_windows/next-directory-item!
 call	function:stdlib.fs_rooted_windows/dispose-child!	extern:stdlib.fs/fs-win-set-file-information
 call	function:stdlib.fs_rooted_windows/dispose-child!	extern:stdlib.io/io-win-get-last-error
 call	function:stdlib.fs_rooted_windows/dispose-child!	function:stdlib.fs_rooted_windows/close-state!
@@ -102,14 +108,19 @@ call	function:stdlib.fs_rooted_windows/guard-revalidate	function:stdlib.fs_roote
 call	function:stdlib.fs_rooted_windows/guard-revalidate	function:stdlib.fs_rooted_windows/ok-outcome?
 call	function:stdlib.fs_rooted_windows/guard-revalidate	function:stdlib.fs_rooted_windows/reader-status
 call	function:stdlib.fs_rooted_windows/guard-revalidate	function:stdlib.fs_rooted_windows/same-object
+call	function:stdlib.fs_rooted_windows/list-directory	function:stdlib.fs_rooted_windows/close-directory!
+call	function:stdlib.fs_rooted_windows/list-directory	function:stdlib.fs_rooted_windows/directory-names
+call	function:stdlib.fs_rooted_windows/list-directory	function:stdlib.fs_rooted_windows/directory-status
+call	function:stdlib.fs_rooted_windows/list-directory	function:stdlib.fs_rooted_windows/ok-outcome?
+call	function:stdlib.fs_rooted_windows/list-directory	function:stdlib.fs_rooted_windows/reopen-self
 call	function:stdlib.fs_rooted_windows/local-publication-volume?	extern:stdlib.fs_rooted_windows/guid-path-length
 call	function:stdlib.fs_rooted_windows/local-publication-volume?	extern:stdlib.fs_rooted_windows/volume-info
+call	function:stdlib.fs_rooted_windows/next-directory-item!	extern:stdlib.fs_rooted_windows/query-tag
+call	function:stdlib.fs_rooted_windows/next-directory-item!	extern:stdlib.io/io-win-get-last-error
+call	function:stdlib.fs_rooted_windows/next-directory-item!	function:stdlib.fs_rooted_windows/win32-outcome
 call	function:stdlib.fs_rooted_windows/open-mutation-entry	function:stdlib.fs/windows-nt-create-file-relative
 call	function:stdlib.fs_rooted_windows/open-mutation-entry	function:stdlib.fs_rooted_windows/new-state
 call	function:stdlib.fs_rooted_windows/open-mutation-entry	function:stdlib.fs_rooted_windows/relative-open-error
-call	function:stdlib.fs_rooted_windows/open-owned-mutation	function:stdlib.fs/windows-nt-create-file-relative
-call	function:stdlib.fs_rooted_windows/open-owned-mutation	function:stdlib.fs_rooted_windows/new-state
-call	function:stdlib.fs_rooted_windows/open-owned-mutation	function:stdlib.fs_rooted_windows/relative-open-error
 call	function:stdlib.fs_rooted_windows/open-reader	function:stdlib.fs_rooted_windows/acquire-child
 call	function:stdlib.fs_rooted_windows/open-root	extern:stdlib.fs_rooted_windows/open-wide
 call	function:stdlib.fs_rooted_windows/open-root	extern:stdlib.io/io-win-get-last-error
@@ -124,8 +135,8 @@ call	function:stdlib.fs_rooted_windows/publication-volume	function:stdlib.fs_roo
 call	function:stdlib.fs_rooted_windows/publish-owned-directory!	function:stdlib.fs_rooted_windows/close-directory!
 call	function:stdlib.fs_rooted_windows/publish-owned-directory!	function:stdlib.fs_rooted_windows/directory-status
 call	function:stdlib.fs_rooted_windows/publish-owned-directory!	function:stdlib.fs_rooted_windows/ok-outcome?
-call	function:stdlib.fs_rooted_windows/publish-owned-directory!	function:stdlib.fs_rooted_windows/open-owned-mutation
 call	function:stdlib.fs_rooted_windows/publish-owned-directory!	function:stdlib.fs_rooted_windows/rename-directory!
+call	function:stdlib.fs_rooted_windows/publish-owned-directory!	function:stdlib.fs_rooted_windows/reopen-self
 call	function:stdlib.fs_rooted_windows/query-info	extern:stdlib.fs_rooted_windows/query-tag
 call	function:stdlib.fs_rooted_windows/query-info	extern:stdlib.io/io-win-get-last-error
 call	function:stdlib.fs_rooted_windows/query-info	function:stdlib.fs_rooted_windows/win32-outcome
@@ -134,6 +145,8 @@ call	function:stdlib.fs_rooted_windows/read-into!	extern:stdlib.io/io-win-read-f
 call	function:stdlib.fs_rooted_windows/read-into!	function:stdlib.byte_buf/bytes-mut-data
 call	function:stdlib.fs_rooted_windows/read-into!	function:stdlib.byte_buf/bytes-mut-length
 call	function:stdlib.fs_rooted_windows/read-into!	function:stdlib.fs_rooted_windows/win32-outcome
+call	function:stdlib.fs_rooted_windows/reader-info	function:stdlib.fs_rooted_windows/ok-outcome?
+call	function:stdlib.fs_rooted_windows/reader-info	function:stdlib.fs_rooted_windows/query-info
 call	function:stdlib.fs_rooted_windows/remove-directory!	function:stdlib.fs_rooted_windows/dispose-child!
 call	function:stdlib.fs_rooted_windows/remove-entry-tree!	function:stdlib.fs_rooted_windows/remove-tree-entry!
 call	function:stdlib.fs_rooted_windows/remove-entry-tree!	function:stdlib.fs_rooted_windows/wide-name
@@ -146,8 +159,8 @@ call	function:stdlib.fs_rooted_windows/remove-owned-tree!	function:stdlib.fs_roo
 call	function:stdlib.fs_rooted_windows/remove-owned-tree!	function:stdlib.fs_rooted_windows/close-directory!
 call	function:stdlib.fs_rooted_windows/remove-owned-tree!	function:stdlib.fs_rooted_windows/directory-status
 call	function:stdlib.fs_rooted_windows/remove-owned-tree!	function:stdlib.fs_rooted_windows/ok-outcome?
-call	function:stdlib.fs_rooted_windows/remove-owned-tree!	function:stdlib.fs_rooted_windows/open-owned-mutation
 call	function:stdlib.fs_rooted_windows/remove-owned-tree!	function:stdlib.fs_rooted_windows/remove-open-entry!
+call	function:stdlib.fs_rooted_windows/remove-owned-tree!	function:stdlib.fs_rooted_windows/reopen-self
 call	function:stdlib.fs_rooted_windows/remove-owned-tree!	function:stdlib.fs_rooted_windows/status-success?
 call	function:stdlib.fs_rooted_windows/remove-tree-entry!	function:stdlib.fs_rooted_windows/clear-owned-directory
 call	function:stdlib.fs_rooted_windows/remove-tree-entry!	function:stdlib.fs_rooted_windows/close-directory!
@@ -173,6 +186,9 @@ call	function:stdlib.fs_rooted_windows/rename-entry-no-replace	function:stdlib.f
 call	function:stdlib.fs_rooted_windows/rename-entry-replace	function:stdlib.fs_rooted_windows/rename-entry
 call	function:stdlib.fs_rooted_windows/rename-file!	function:stdlib.fs_rooted_windows/rename-child!
 call	function:stdlib.fs_rooted_windows/reopen-directory	function:stdlib.fs_rooted_windows/acquire-child
+call	function:stdlib.fs_rooted_windows/reopen-self	function:stdlib.fs/windows-nt-create-file-relative
+call	function:stdlib.fs_rooted_windows/reopen-self	function:stdlib.fs_rooted_windows/new-state
+call	function:stdlib.fs_rooted_windows/reopen-self	function:stdlib.fs_rooted_windows/relative-open-error
 call	function:stdlib.fs_rooted_windows/rewind!	extern:stdlib.io/io-win-get-last-error
 call	function:stdlib.fs_rooted_windows/rewind!	extern:stdlib.io/io-win-set-file-pointer-ex
 call	function:stdlib.fs_rooted_windows/rewind!	function:stdlib.fs_rooted_windows/win32-outcome
@@ -188,6 +204,7 @@ call	function:stdlib.fs_rooted_windows/source-same-file?	function:stdlib.fs_root
 call	function:stdlib.fs_rooted_windows/source-snapshot	function:stdlib.fs_rooted_windows/failed-source-snapshot
 call	function:stdlib.fs_rooted_windows/source-snapshot	function:stdlib.fs_rooted_windows/ok-outcome?
 call	function:stdlib.fs_rooted_windows/source-snapshot	function:stdlib.fs_rooted_windows/query-info
+call	function:stdlib.fs_rooted_windows/source-snapshot	function:stdlib.fs_rooted_windows/reader-info
 call	function:stdlib.fs_rooted_windows/source-snapshot	function:stdlib.fs_rooted_windows/source-attributes-admitted?
 call	function:stdlib.fs_rooted_windows/status-success?	function:stdlib.fs_rooted_windows/ok-outcome?
 call	function:stdlib.fs_rooted_windows/unlink-entry	function:stdlib.fs_rooted_windows/close-directory!
@@ -216,118 +233,125 @@ call	function:stdlib.fs_rooted_windows/write-contents	function:stdlib.fs_rooted_
 call	function:stdlib.fs_rooted_windows/write-contents	function:stdlib.fs_rooted_windows/win32-outcome
 call	function:stdlib.fs_rooted_windows/write-contents	function:stdlib.fs_rooted_windows/write-chunk
 call	function:stdlib.fs_rooted_windows/write-file!	function:stdlib.fs_rooted_windows/write-contents
-decl	enum:stdlib.fs_rooted_windows/Durability	enum	stdlib/fs_rooted_windows.tl	855	1	ordinary	-	-	-
-decl	enum:stdlib.fs_rooted_windows/EntryKind	enum	stdlib/fs_rooted_windows.tl	1733	1	ordinary	-	-	-
-decl	enum:stdlib.fs_rooted_windows/Outcome	enum	stdlib/fs_rooted_windows.tl	18	1	ordinary	-	-	-
-decl	enum:stdlib.fs_rooted_windows/ReadResult	enum	stdlib/fs_rooted_windows.tl	771	1	ordinary	-	-	-
-decl	enum:stdlib.fs_rooted_windows/RenamePolicy	enum	stdlib/fs_rooted_windows.tl	845	1	ordinary	-	-	-
-decl	enum:stdlib.fs_rooted_windows/WideName	enum	stdlib/fs_rooted_windows.tl	60	1	ordinary	-	-	-
-decl	extern:stdlib.fs_rooted_windows/file-type	extern	stdlib/fs_rooted_windows.tl	291	5	unsafe	-	-	-
-decl	extern:stdlib.fs_rooted_windows/guid-path-length	extern	stdlib/fs_rooted_windows.tl	865	5	unsafe	-	-	-
-decl	extern:stdlib.fs_rooted_windows/nt-rename-information	extern	stdlib/fs_rooted_windows.tl	921	5	unsafe	-	-	-
-decl	extern:stdlib.fs_rooted_windows/open-wide	extern	stdlib/fs_rooted_windows.tl	264	5	unsafe	-	-	-
-decl	extern:stdlib.fs_rooted_windows/query-tag	extern	stdlib/fs_rooted_windows.tl	282	5	unsafe	-	-	-
-decl	extern:stdlib.fs_rooted_windows/volume-info	extern	stdlib/fs_rooted_windows.tl	874	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/acquire-child	function	stdlib/fs_rooted_windows.tl	396	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/admit	function	stdlib/fs_rooted_windows.tl	355	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/apply-attributes	function	stdlib/fs_rooted_windows.tl	1852	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/clear-owned-directory	function	stdlib/fs_rooted_windows.tl	1461	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/close-directory!	function	stdlib/fs_rooted_windows.tl	257	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/close-file!	function	stdlib/fs_rooted_windows.tl	766	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/close-reader!	function	stdlib/fs_rooted_windows.tl	761	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/close-state!	function	stdlib/fs_rooted_windows.tl	213	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/create-directory	function	stdlib/fs_rooted_windows.tl	559	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/create-file	function	stdlib/fs_rooted_windows.tl	598	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/create-population-directory	function	stdlib/fs_rooted_windows.tl	579	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/created-file-id	function	stdlib/fs_rooted_windows.tl	1764	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/directory-at	function	stdlib/fs_rooted_windows.tl	515	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/directory-status	function	stdlib/fs_rooted_windows.tl	247	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/dispose-child!	function	stdlib/fs_rooted_windows.tl	1124	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/drop-guard-state	function	stdlib/fs_rooted_windows.tl	1986	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/drop-state	function	stdlib/fs_rooted_windows.tl	241	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/entry-kind	function	stdlib/fs_rooted_windows.tl	1742	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/failed-source-snapshot	function	stdlib/fs_rooted_windows.tl	1644	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/file-status	function	stdlib/fs_rooted_windows.tl	252	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/finish!	function	stdlib/fs_rooted_windows.tl	718	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/finish-with-source-attributes!	function	stdlib/fs_rooted_windows.tl	1905	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/flush-directory	function	stdlib/fs_rooted_windows.tl	1089	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/flush-handle	function	stdlib/fs_rooted_windows.tl	637	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/guard-acquire	function	stdlib/fs_rooted_windows.tl	1999	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/guard-release!	function	stdlib/fs_rooted_windows.tl	2095	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/guard-revalidate	function	stdlib/fs_rooted_windows.tl	2053	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/guard-status	function	stdlib/fs_rooted_windows.tl	2043	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/local-publication-volume?	function	stdlib/fs_rooted_windows.tl	887	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/never-cancel	function	stdlib/fs_rooted_windows.tl	1552	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/new-state	function	stdlib/fs_rooted_windows.tl	154	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/ok-outcome?	function	stdlib/fs_rooted_windows.tl	1556	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/open-mutation-entry	function	stdlib/fs_rooted_windows.tl	1240	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/open-owned-mutation	function	stdlib/fs_rooted_windows.tl	1174	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/open-reader	function	stdlib/fs_rooted_windows.tl	739	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/open-root	function	stdlib/fs_rooted_windows.tl	369	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/publication-volume	function	stdlib/fs_rooted_windows.tl	1105	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/publish-owned-directory!	function	stdlib/fs_rooted_windows.tl	1205	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/query-info	function	stdlib/fs_rooted_windows.tl	1719	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/read-into!	function	stdlib/fs_rooted_windows.tl	780	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/reader-status	function	stdlib/fs_rooted_windows.tl	756	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/relative-open-error	function	stdlib/fs_rooted_windows.tl	542	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/remove-directory!	function	stdlib/fs_rooted_windows.tl	1165	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/remove-entry-tree!	function	stdlib/fs_rooted_windows.tl	1402	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/remove-file!	function	stdlib/fs_rooted_windows.tl	1159	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/remove-open-entry!	function	stdlib/fs_rooted_windows.tl	1333	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/remove-owned-tree!	function	stdlib/fs_rooted_windows.tl	1572	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/remove-tree-entry!	function	stdlib/fs_rooted_windows.tl	1353	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/rename-child!	function	stdlib/fs_rooted_windows.tl	957	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/rename-directory!	function	stdlib/fs_rooted_windows.tl	1076	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/rename-entry	function	stdlib/fs_rooted_windows.tl	1271	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/rename-entry-no-replace	function	stdlib/fs_rooted_windows.tl	1311	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/rename-entry-replace	function	stdlib/fs_rooted_windows.tl	1323	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/rename-file!	function	stdlib/fs_rooted_windows.tl	1055	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/rename-outcome	function	stdlib/fs_rooted_windows.tl	929	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/reopen-directory	function	stdlib/fs_rooted_windows.tl	447	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/rewind!	function	stdlib/fs_rooted_windows.tl	825	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/same-id?	function	stdlib/fs_rooted_windows.tl	472	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/same-object	function	stdlib/fs_rooted_windows.tl	482	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-attributes	function	stdlib/fs_rooted_windows.tl	1666	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-attributes-admitted?	function	stdlib/fs_rooted_windows.tl	1640	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-compare	function	stdlib/fs_rooted_windows.tl	1691	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-identified?	function	stdlib/fs_rooted_windows.tl	1671	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-length	function	stdlib/fs_rooted_windows.tl	1658	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-links	function	stdlib/fs_rooted_windows.tl	1662	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-result	function	stdlib/fs_rooted_windows.tl	1653	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-same-file?	function	stdlib/fs_rooted_windows.tl	1679	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/source-snapshot	function	stdlib/fs_rooted_windows.tl	1786	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/status-success?	function	stdlib/fs_rooted_windows.tl	1562	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/unlink-entry	function	stdlib/fs_rooted_windows.tl	1426	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/unlock-guard!	function	stdlib/fs_rooted_windows.tl	1960	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/verify-kind	function	stdlib/fs_rooted_windows.tl	316	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/wide-name	function	stdlib/fs_rooted_windows.tl	65	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/win32-outcome	function	stdlib/fs_rooted_windows.tl	193	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_windows/write-chunk	function	stdlib/fs_rooted_windows.tl	617	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/write-contents	function	stdlib/fs_rooted_windows.tl	655	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_windows/write-file!	function	stdlib/fs_rooted_windows.tl	697	3	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/AttributeTag	struct	stdlib/fs_rooted_windows.tl	274	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/BasicInfo	struct	stdlib/fs_rooted_windows.tl	1597	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/Directory	struct	stdlib/fs_rooted_windows.tl	139	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/File	struct	stdlib/fs_rooted_windows.tl	144	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/FileId	struct	stdlib/fs_rooted_windows.tl	465	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/Finished	struct	stdlib/fs_rooted_windows.tl	54	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/Guard	struct	stdlib/fs_rooted_windows.tl	1937	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/GuardRelease	struct	stdlib/fs_rooted_windows.tl	1942	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/HandleState	struct	stdlib/fs_rooted_windows.tl	132	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/Overlapped	struct	stdlib/fs_rooted_windows.tl	1947	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/Publication	struct	stdlib/fs_rooted_windows.tl	850	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/Reader	struct	stdlib/fs_rooted_windows.tl	149	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/SourceSnapshot	struct	stdlib/fs_rooted_windows.tl	1620	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/StandardInfo	struct	stdlib/fs_rooted_windows.tl	1606	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted_windows/Status	struct	stdlib/fs_rooted_windows.tl	49	1	ordinary	-	-	-
-decl	value:stdlib.fs_rooted_windows/admitted-attributes	value	stdlib/fs_rooted_windows.tl	1631	1	ordinary	-	-	-
-decl	value:stdlib.fs_rooted_windows/child-share	value	stdlib/fs_rooted_windows.tl	310	1	ordinary	-	-	-
-decl	value:stdlib.fs_rooted_windows/directory-access	value	stdlib/fs_rooted_windows.tl	298	1	ordinary	-	-	-
-decl	value:stdlib.fs_rooted_windows/directory-mutation-access	value	stdlib/fs_rooted_windows.tl	302	1	ordinary	-	-	-
-decl	value:stdlib.fs_rooted_windows/directory-tree-access	value	stdlib/fs_rooted_windows.tl	306	1	ordinary	-	-	-
-decl	value:stdlib.fs_rooted_windows/preserved-attributes	value	stdlib/fs_rooted_windows.tl	1636	1	ordinary	-	-	-
-decl	value:stdlib.fs_rooted_windows/root-access	value	stdlib/fs_rooted_windows.tl	294	1	ordinary	-	-	-
-decl	value:stdlib.fs_rooted_windows/sidecar-disposition	value	stdlib/fs_rooted_windows.tl	1955	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted_windows/DirectoryItem	enum	stdlib/fs_rooted_windows.tl	1476	3	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted_windows/Durability	enum	stdlib/fs_rooted_windows.tl	860	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted_windows/EntryKind	enum	stdlib/fs_rooted_windows.tl	1834	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted_windows/Outcome	enum	stdlib/fs_rooted_windows.tl	19	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted_windows/ReadResult	enum	stdlib/fs_rooted_windows.tl	776	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted_windows/RenamePolicy	enum	stdlib/fs_rooted_windows.tl	850	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted_windows/WideName	enum	stdlib/fs_rooted_windows.tl	61	1	ordinary	-	-	-
+decl	extern:stdlib.fs_rooted_windows/file-type	extern	stdlib/fs_rooted_windows.tl	292	5	unsafe	-	-	-
+decl	extern:stdlib.fs_rooted_windows/guid-path-length	extern	stdlib/fs_rooted_windows.tl	870	5	unsafe	-	-	-
+decl	extern:stdlib.fs_rooted_windows/nt-rename-information	extern	stdlib/fs_rooted_windows.tl	926	5	unsafe	-	-	-
+decl	extern:stdlib.fs_rooted_windows/open-wide	extern	stdlib/fs_rooted_windows.tl	265	5	unsafe	-	-	-
+decl	extern:stdlib.fs_rooted_windows/query-tag	extern	stdlib/fs_rooted_windows.tl	283	5	unsafe	-	-	-
+decl	extern:stdlib.fs_rooted_windows/volume-info	extern	stdlib/fs_rooted_windows.tl	879	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/acquire-child	function	stdlib/fs_rooted_windows.tl	401	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/admit	function	stdlib/fs_rooted_windows.tl	360	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/apply-attributes	function	stdlib/fs_rooted_windows.tl	1968	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/clear-owned-directory	function	stdlib/fs_rooted_windows.tl	1544	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/close-directory!	function	stdlib/fs_rooted_windows.tl	258	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/close-file!	function	stdlib/fs_rooted_windows.tl	771	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/close-reader!	function	stdlib/fs_rooted_windows.tl	766	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/close-state!	function	stdlib/fs_rooted_windows.tl	214	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/create-directory	function	stdlib/fs_rooted_windows.tl	564	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/create-file	function	stdlib/fs_rooted_windows.tl	603	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/create-population-directory	function	stdlib/fs_rooted_windows.tl	584	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/created-file-id	function	stdlib/fs_rooted_windows.tl	1865	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/directory-at	function	stdlib/fs_rooted_windows.tl	520	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/directory-names	function	stdlib/fs_rooted_windows.tl	1585	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/directory-status	function	stdlib/fs_rooted_windows.tl	248	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/dispose-child!	function	stdlib/fs_rooted_windows.tl	1129	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/drop-guard-state	function	stdlib/fs_rooted_windows.tl	2102	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/drop-state	function	stdlib/fs_rooted_windows.tl	242	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/entry-kind	function	stdlib/fs_rooted_windows.tl	1843	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/failed-source-snapshot	function	stdlib/fs_rooted_windows.tl	1745	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/file-status	function	stdlib/fs_rooted_windows.tl	253	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/finish!	function	stdlib/fs_rooted_windows.tl	723	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/finish-with-source-attributes!	function	stdlib/fs_rooted_windows.tl	2021	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/flush-directory	function	stdlib/fs_rooted_windows.tl	1094	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/flush-handle	function	stdlib/fs_rooted_windows.tl	642	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/guard-acquire	function	stdlib/fs_rooted_windows.tl	2115	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/guard-release!	function	stdlib/fs_rooted_windows.tl	2211	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/guard-revalidate	function	stdlib/fs_rooted_windows.tl	2169	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/guard-status	function	stdlib/fs_rooted_windows.tl	2159	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/list-directory	function	stdlib/fs_rooted_windows.tl	1634	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/local-publication-volume?	function	stdlib/fs_rooted_windows.tl	892	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/never-cancel	function	stdlib/fs_rooted_windows.tl	1653	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/new-state	function	stdlib/fs_rooted_windows.tl	155	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/next-directory-item!	function	stdlib/fs_rooted_windows.tl	1484	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/ok-outcome?	function	stdlib/fs_rooted_windows.tl	1657	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/open-mutation-entry	function	stdlib/fs_rooted_windows.tl	1248	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/open-reader	function	stdlib/fs_rooted_windows.tl	744	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/open-root	function	stdlib/fs_rooted_windows.tl	374	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/publication-volume	function	stdlib/fs_rooted_windows.tl	1110	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/publish-owned-directory!	function	stdlib/fs_rooted_windows.tl	1213	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/query-info	function	stdlib/fs_rooted_windows.tl	1820	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/read-into!	function	stdlib/fs_rooted_windows.tl	785	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/reader-info	function	stdlib/fs_rooted_windows.tl	1887	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/reader-status	function	stdlib/fs_rooted_windows.tl	761	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/relative-open-error	function	stdlib/fs_rooted_windows.tl	547	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/remove-directory!	function	stdlib/fs_rooted_windows.tl	1170	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/remove-entry-tree!	function	stdlib/fs_rooted_windows.tl	1410	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/remove-file!	function	stdlib/fs_rooted_windows.tl	1164	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/remove-open-entry!	function	stdlib/fs_rooted_windows.tl	1341	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/remove-owned-tree!	function	stdlib/fs_rooted_windows.tl	1673	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/remove-tree-entry!	function	stdlib/fs_rooted_windows.tl	1361	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/rename-child!	function	stdlib/fs_rooted_windows.tl	962	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/rename-directory!	function	stdlib/fs_rooted_windows.tl	1081	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/rename-entry	function	stdlib/fs_rooted_windows.tl	1279	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/rename-entry-no-replace	function	stdlib/fs_rooted_windows.tl	1319	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/rename-entry-replace	function	stdlib/fs_rooted_windows.tl	1331	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/rename-file!	function	stdlib/fs_rooted_windows.tl	1060	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/rename-outcome	function	stdlib/fs_rooted_windows.tl	934	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/reopen-directory	function	stdlib/fs_rooted_windows.tl	452	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/reopen-self	function	stdlib/fs_rooted_windows.tl	1180	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/rewind!	function	stdlib/fs_rooted_windows.tl	830	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/same-id?	function	stdlib/fs_rooted_windows.tl	477	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/same-object	function	stdlib/fs_rooted_windows.tl	487	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-attributes	function	stdlib/fs_rooted_windows.tl	1767	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-attributes-admitted?	function	stdlib/fs_rooted_windows.tl	1741	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-compare	function	stdlib/fs_rooted_windows.tl	1792	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-identified?	function	stdlib/fs_rooted_windows.tl	1772	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-length	function	stdlib/fs_rooted_windows.tl	1759	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-links	function	stdlib/fs_rooted_windows.tl	1763	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-result	function	stdlib/fs_rooted_windows.tl	1754	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-same-file?	function	stdlib/fs_rooted_windows.tl	1780	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/source-snapshot	function	stdlib/fs_rooted_windows.tl	1917	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/status-success?	function	stdlib/fs_rooted_windows.tl	1663	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/unlink-entry	function	stdlib/fs_rooted_windows.tl	1434	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/unlock-guard!	function	stdlib/fs_rooted_windows.tl	2076	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/verify-kind	function	stdlib/fs_rooted_windows.tl	321	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/wide-name	function	stdlib/fs_rooted_windows.tl	66	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/win32-outcome	function	stdlib/fs_rooted_windows.tl	194	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_windows/write-chunk	function	stdlib/fs_rooted_windows.tl	622	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/write-contents	function	stdlib/fs_rooted_windows.tl	660	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_windows/write-file!	function	stdlib/fs_rooted_windows.tl	702	3	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/AttributeTag	struct	stdlib/fs_rooted_windows.tl	275	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/BasicInfo	struct	stdlib/fs_rooted_windows.tl	1698	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/Directory	struct	stdlib/fs_rooted_windows.tl	140	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/DirectoryCursor	struct	stdlib/fs_rooted_windows.tl	1470	3	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/File	struct	stdlib/fs_rooted_windows.tl	145	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/FileId	struct	stdlib/fs_rooted_windows.tl	470	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/Finished	struct	stdlib/fs_rooted_windows.tl	55	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/Guard	struct	stdlib/fs_rooted_windows.tl	2053	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/GuardRelease	struct	stdlib/fs_rooted_windows.tl	2058	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/HandleState	struct	stdlib/fs_rooted_windows.tl	133	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/Overlapped	struct	stdlib/fs_rooted_windows.tl	2063	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/Publication	struct	stdlib/fs_rooted_windows.tl	855	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/Reader	struct	stdlib/fs_rooted_windows.tl	150	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/SourceSnapshot	struct	stdlib/fs_rooted_windows.tl	1721	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/StandardInfo	struct	stdlib/fs_rooted_windows.tl	1707	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted_windows/Status	struct	stdlib/fs_rooted_windows.tl	50	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/admitted-attributes	value	stdlib/fs_rooted_windows.tl	1732	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/child-share	value	stdlib/fs_rooted_windows.tl	315	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/directory-access	value	stdlib/fs_rooted_windows.tl	299	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/directory-list-access	value	stdlib/fs_rooted_windows.tl	307	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/directory-mutation-access	value	stdlib/fs_rooted_windows.tl	303	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/directory-tree-access	value	stdlib/fs_rooted_windows.tl	311	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/preserved-attributes	value	stdlib/fs_rooted_windows.tl	1737	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/root-access	value	stdlib/fs_rooted_windows.tl	295	1	ordinary	-	-	-
+decl	value:stdlib.fs_rooted_windows/sidecar-disposition	value	stdlib/fs_rooted_windows.tl	2071	1	ordinary	-	-	-
 extern-link	extern:stdlib.fs_rooted_windows/file-type	GetFileType
 extern-link	extern:stdlib.fs_rooted_windows/guid-path-length	GetFinalPathNameByHandleW
 extern-link	extern:stdlib.fs_rooted_windows/nt-rename-information	NtSetInformationFile
@@ -359,24 +383,16 @@ operation	function:stdlib.fs_rooted_windows/apply-attributes	surface:ptr-addr-of
 operation	function:stdlib.fs_rooted_windows/apply-attributes	surface:ptr-cast
 operation	function:stdlib.fs_rooted_windows/apply-attributes	surface:return
 operation	function:stdlib.fs_rooted_windows/apply-attributes	surface:unsafe
-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:!=
-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:%
-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:+
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:-
-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:<
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:<=
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:=
-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:>
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:__tl_array-data
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:__tl_box-take
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:__tl_make-array
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:begin
-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:break
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:cast
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:if
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:ptr-cast
-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:ptr-offset
-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:ptr-read
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:return
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:unsafe
 operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:while
@@ -411,6 +427,24 @@ operation	function:stdlib.fs_rooted_windows/directory-at	surface:__tl_box-take
 operation	function:stdlib.fs_rooted_windows/directory-at	surface:if
 operation	function:stdlib.fs_rooted_windows/directory-at	surface:not
 operation	function:stdlib.fs_rooted_windows/directory-at	surface:unsafe
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:+
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:/
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:<
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:<=
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:=
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:>
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:__tl_array-data
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:__tl_box-take
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:__tl_make-array
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:array-ref
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:begin
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:cast
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:if
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:ptr-cast
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:return
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:tuple
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:unsafe
+operation	function:stdlib.fs_rooted_windows/directory-names	surface:while
 operation	function:stdlib.fs_rooted_windows/directory-status	surface:__tl_box-take
 operation	function:stdlib.fs_rooted_windows/directory-status	surface:unsafe
 operation	function:stdlib.fs_rooted_windows/dispose-child!	surface:=
@@ -482,6 +516,11 @@ operation	function:stdlib.fs_rooted_windows/guard-revalidate	surface:return
 operation	function:stdlib.fs_rooted_windows/guard-revalidate	surface:unsafe
 operation	function:stdlib.fs_rooted_windows/guard-status	surface:__tl_box-take
 operation	function:stdlib.fs_rooted_windows/guard-status	surface:unsafe
+operation	function:stdlib.fs_rooted_windows/list-directory	surface:begin
+operation	function:stdlib.fs_rooted_windows/list-directory	surface:if
+operation	function:stdlib.fs_rooted_windows/list-directory	surface:return
+operation	function:stdlib.fs_rooted_windows/list-directory	surface:tuple
+operation	function:stdlib.fs_rooted_windows/list-directory	surface:unsafe
 operation	function:stdlib.fs_rooted_windows/local-publication-volume?	surface:!=
 operation	function:stdlib.fs_rooted_windows/local-publication-volume?	surface:=
 operation	function:stdlib.fs_rooted_windows/local-publication-volume?	surface:array-ref
@@ -495,6 +534,23 @@ operation	function:stdlib.fs_rooted_windows/new-state	surface:__tl_array-set!
 operation	function:stdlib.fs_rooted_windows/new-state	surface:__tl_make-array
 operation	function:stdlib.fs_rooted_windows/new-state	surface:begin
 operation	function:stdlib.fs_rooted_windows/new-state	surface:unsafe
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:!=
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:%
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:+
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:-
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:<
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:<=
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:=
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:>
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:begin
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:cast
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:if
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:ptr-cast
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:ptr-offset
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:ptr-read
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:return
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:unsafe
+operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:while
 operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:=
 operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:__tl_box-take
 operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:begin
@@ -502,15 +558,6 @@ operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:cast
 operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:if
 operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:return
 operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:unsafe
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:=
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:__tl_box-take
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:begin
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:bit-or
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:cast
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:if
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:int->ptr
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:return
-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:unsafe
 operation	function:stdlib.fs_rooted_windows/open-reader	surface:bit-or
 operation	function:stdlib.fs_rooted_windows/open-reader	surface:cast
 operation	function:stdlib.fs_rooted_windows/open-reader	surface:unsafe
@@ -542,6 +589,20 @@ operation	function:stdlib.fs_rooted_windows/read-into!	surface:cast
 operation	function:stdlib.fs_rooted_windows/read-into!	surface:if
 operation	function:stdlib.fs_rooted_windows/read-into!	surface:ptr-addr-of
 operation	function:stdlib.fs_rooted_windows/read-into!	surface:unsafe
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:!=
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:<
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:=
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:__tl_box-take
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:begin
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:cast
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:comptime
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:if
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:not
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:ptr-addr-of
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:ptr-cast
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:return
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:tuple
+operation	function:stdlib.fs_rooted_windows/reader-info	surface:unsafe
 operation	function:stdlib.fs_rooted_windows/reader-status	surface:__tl_box-take
 operation	function:stdlib.fs_rooted_windows/reader-status	surface:unsafe
 operation	function:stdlib.fs_rooted_windows/remove-directory!	surface:unsafe
@@ -603,6 +664,16 @@ operation	function:stdlib.fs_rooted_windows/rename-outcome	surface:=
 operation	function:stdlib.fs_rooted_windows/rename-outcome	surface:cast
 operation	function:stdlib.fs_rooted_windows/rename-outcome	surface:if
 operation	function:stdlib.fs_rooted_windows/reopen-directory	surface:unsafe
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:!=
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:=
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:__tl_box-take
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:begin
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:bit-or
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:cast
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:if
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:int->ptr
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:return
+operation	function:stdlib.fs_rooted_windows/reopen-self	surface:unsafe
 operation	function:stdlib.fs_rooted_windows/rewind!	surface:!=
 operation	function:stdlib.fs_rooted_windows/rewind!	surface:=
 operation	function:stdlib.fs_rooted_windows/rewind!	surface:__tl_box-take
@@ -628,8 +699,6 @@ operation	function:stdlib.fs_rooted_windows/source-compare	surface:bit-and
 operation	function:stdlib.fs_rooted_windows/source-compare	surface:if
 operation	function:stdlib.fs_rooted_windows/source-compare	surface:not
 operation	function:stdlib.fs_rooted_windows/source-same-file?	surface:if
-operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:!=
-operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:<
 operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:=
 operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:__tl_box-take
 operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:begin
@@ -714,6 +783,8 @@ operation	function:stdlib.fs_rooted_windows/write-file!	surface:unsafe
 operation	value:stdlib.fs_rooted_windows/admitted-attributes	surface:cast
 operation	value:stdlib.fs_rooted_windows/child-share	surface:cast
 operation	value:stdlib.fs_rooted_windows/directory-access	surface:bit-or
+operation	value:stdlib.fs_rooted_windows/directory-list-access	surface:bit-or
+operation	value:stdlib.fs_rooted_windows/directory-list-access	surface:cast
 operation	value:stdlib.fs_rooted_windows/directory-mutation-access	surface:bit-or
 operation	value:stdlib.fs_rooted_windows/directory-mutation-access	surface:cast
 operation	value:stdlib.fs_rooted_windows/directory-tree-access	surface:bit-or
@@ -791,7 +862,6 @@ reaches-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surfac
 reaches-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:begin
 reaches-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:bit-or
-reaches-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:break
 reaches-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:cast
 reaches-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:comptime
 reaches-operation	function:stdlib.fs_rooted_windows/clear-owned-directory	surface:if
@@ -975,6 +1045,32 @@ reaches-operation	function:stdlib.fs_rooted_windows/directory-at	surface:shr
 reaches-operation	function:stdlib.fs_rooted_windows/directory-at	surface:string-data
 reaches-operation	function:stdlib.fs_rooted_windows/directory-at	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_windows/directory-at	surface:while
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:!=
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:%
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:+
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:-
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:/
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:<
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:<=
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:=
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:>
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:__tl_box-take
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:array-length
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:array-ref
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:begin
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:cast
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:if
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:return
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:string-from-bytes
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:tuple
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_windows/directory-names	surface:while
 reaches-operation	function:stdlib.fs_rooted_windows/directory-status	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_windows/directory-status	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_windows/dispose-child!	surface:=
@@ -1142,6 +1238,36 @@ reaches-operation	function:stdlib.fs_rooted_windows/guard-revalidate	surface:uns
 reaches-operation	function:stdlib.fs_rooted_windows/guard-revalidate	surface:while
 reaches-operation	function:stdlib.fs_rooted_windows/guard-status	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_windows/guard-status	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:!=
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:%
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:+
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:-
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:/
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:<
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:<=
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:=
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:>
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:__tl_box-take
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:array-length
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:array-ref
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:begin
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:bit-or
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:cast
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:if
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:int->ptr
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:return
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:string-from-bytes
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:tuple
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_windows/list-directory	surface:while
 reaches-operation	function:stdlib.fs_rooted_windows/local-publication-volume?	surface:!=
 reaches-operation	function:stdlib.fs_rooted_windows/local-publication-volume?	surface:=
 reaches-operation	function:stdlib.fs_rooted_windows/local-publication-volume?	surface:array-ref
@@ -1155,6 +1281,23 @@ reaches-operation	function:stdlib.fs_rooted_windows/new-state	surface:__tl_array
 reaches-operation	function:stdlib.fs_rooted_windows/new-state	surface:__tl_make-array
 reaches-operation	function:stdlib.fs_rooted_windows/new-state	surface:begin
 reaches-operation	function:stdlib.fs_rooted_windows/new-state	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:!=
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:%
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:+
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:-
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:<
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:<=
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:=
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:>
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:begin
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:cast
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:if
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:return
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_windows/next-directory-item!	surface:while
 reaches-operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:!=
 reaches-operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:=
 reaches-operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:__tl_array-data
@@ -1170,22 +1313,6 @@ reaches-operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:
 reaches-operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:ptr-cast
 reaches-operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:return
 reaches-operation	function:stdlib.fs_rooted_windows/open-mutation-entry	surface:unsafe
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:!=
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:=
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:__tl_array-set!
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:__tl_box-take
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:__tl_make-array
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:begin
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:bit-or
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:cast
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:if
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:int->ptr
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:ptr->int
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:ptr-addr-of
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:ptr-cast
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:return
-reaches-operation	function:stdlib.fs_rooted_windows/open-owned-mutation	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_windows/open-reader	surface:!=
 reaches-operation	function:stdlib.fs_rooted_windows/open-reader	surface:*
 reaches-operation	function:stdlib.fs_rooted_windows/open-reader	surface:+
@@ -1314,6 +1441,20 @@ reaches-operation	function:stdlib.fs_rooted_windows/read-into!	surface:ptr-cast
 reaches-operation	function:stdlib.fs_rooted_windows/read-into!	surface:string-data
 reaches-operation	function:stdlib.fs_rooted_windows/read-into!	surface:string-length
 reaches-operation	function:stdlib.fs_rooted_windows/read-into!	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:!=
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:<
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:=
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:__tl_box-take
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:begin
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:cast
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:comptime
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:if
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:not
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:return
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:tuple
+reaches-operation	function:stdlib.fs_rooted_windows/reader-info	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_windows/reader-status	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_windows/reader-status	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_windows/remove-directory!	surface:=
@@ -1345,7 +1486,6 @@ reaches-operation	function:stdlib.fs_rooted_windows/remove-entry-tree!	surface:a
 reaches-operation	function:stdlib.fs_rooted_windows/remove-entry-tree!	surface:begin
 reaches-operation	function:stdlib.fs_rooted_windows/remove-entry-tree!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted_windows/remove-entry-tree!	surface:bit-or
-reaches-operation	function:stdlib.fs_rooted_windows/remove-entry-tree!	surface:break
 reaches-operation	function:stdlib.fs_rooted_windows/remove-entry-tree!	surface:cast
 reaches-operation	function:stdlib.fs_rooted_windows/remove-entry-tree!	surface:comptime
 reaches-operation	function:stdlib.fs_rooted_windows/remove-entry-tree!	surface:if
@@ -1393,7 +1533,6 @@ reaches-operation	function:stdlib.fs_rooted_windows/remove-owned-tree!	surface:_
 reaches-operation	function:stdlib.fs_rooted_windows/remove-owned-tree!	surface:begin
 reaches-operation	function:stdlib.fs_rooted_windows/remove-owned-tree!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted_windows/remove-owned-tree!	surface:bit-or
-reaches-operation	function:stdlib.fs_rooted_windows/remove-owned-tree!	surface:break
 reaches-operation	function:stdlib.fs_rooted_windows/remove-owned-tree!	surface:cast
 reaches-operation	function:stdlib.fs_rooted_windows/remove-owned-tree!	surface:comptime
 reaches-operation	function:stdlib.fs_rooted_windows/remove-owned-tree!	surface:if
@@ -1422,7 +1561,6 @@ reaches-operation	function:stdlib.fs_rooted_windows/remove-tree-entry!	surface:_
 reaches-operation	function:stdlib.fs_rooted_windows/remove-tree-entry!	surface:begin
 reaches-operation	function:stdlib.fs_rooted_windows/remove-tree-entry!	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted_windows/remove-tree-entry!	surface:bit-or
-reaches-operation	function:stdlib.fs_rooted_windows/remove-tree-entry!	surface:break
 reaches-operation	function:stdlib.fs_rooted_windows/remove-tree-entry!	surface:cast
 reaches-operation	function:stdlib.fs_rooted_windows/remove-tree-entry!	surface:comptime
 reaches-operation	function:stdlib.fs_rooted_windows/remove-tree-entry!	surface:if
@@ -1693,6 +1831,22 @@ reaches-operation	function:stdlib.fs_rooted_windows/reopen-directory	surface:shr
 reaches-operation	function:stdlib.fs_rooted_windows/reopen-directory	surface:string-data
 reaches-operation	function:stdlib.fs_rooted_windows/reopen-directory	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_windows/reopen-directory	surface:while
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:!=
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:=
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:__tl_box-take
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:begin
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:bit-or
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:cast
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:if
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:int->ptr
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:return
+reaches-operation	function:stdlib.fs_rooted_windows/reopen-self	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_windows/rewind!	surface:!=
 reaches-operation	function:stdlib.fs_rooted_windows/rewind!	surface:=
 reaches-operation	function:stdlib.fs_rooted_windows/rewind!	surface:__tl_box-take
@@ -1732,6 +1886,7 @@ reaches-operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:not
 reaches-operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:ptr-cast
 reaches-operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:return
+reaches-operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:tuple
 reaches-operation	function:stdlib.fs_rooted_windows/source-snapshot	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_windows/status-success?	surface:if
 reaches-operation	function:stdlib.fs_rooted_windows/unlink-entry	surface:!=
@@ -1854,6 +2009,8 @@ reaches-operation	function:stdlib.fs_rooted_windows/write-file!	surface:while
 reaches-operation	value:stdlib.fs_rooted_windows/admitted-attributes	surface:cast
 reaches-operation	value:stdlib.fs_rooted_windows/child-share	surface:cast
 reaches-operation	value:stdlib.fs_rooted_windows/directory-access	surface:bit-or
+reaches-operation	value:stdlib.fs_rooted_windows/directory-list-access	surface:bit-or
+reaches-operation	value:stdlib.fs_rooted_windows/directory-list-access	surface:cast
 reaches-operation	value:stdlib.fs_rooted_windows/directory-mutation-access	surface:bit-or
 reaches-operation	value:stdlib.fs_rooted_windows/directory-mutation-access	surface:cast
 reaches-operation	value:stdlib.fs_rooted_windows/directory-tree-access	surface:bit-or
@@ -1861,6 +2018,7 @@ reaches-operation	value:stdlib.fs_rooted_windows/directory-tree-access	surface:c
 reaches-operation	value:stdlib.fs_rooted_windows/preserved-attributes	surface:cast
 reaches-operation	value:stdlib.fs_rooted_windows/root-access	surface:cast
 reaches-operation	value:stdlib.fs_rooted_windows/sidecar-disposition	surface:cast
+scc	enum:stdlib.fs_rooted_windows/DirectoryItem	enum:stdlib.fs_rooted_windows/DirectoryItem
 scc	enum:stdlib.fs_rooted_windows/Durability	enum:stdlib.fs_rooted_windows/Durability
 scc	enum:stdlib.fs_rooted_windows/EntryKind	enum:stdlib.fs_rooted_windows/EntryKind
 scc	enum:stdlib.fs_rooted_windows/Outcome	enum:stdlib.fs_rooted_windows/Outcome
@@ -1886,6 +2044,7 @@ scc	function:stdlib.fs_rooted_windows/create-file	function:stdlib.fs_rooted_wind
 scc	function:stdlib.fs_rooted_windows/create-population-directory	function:stdlib.fs_rooted_windows/create-population-directory
 scc	function:stdlib.fs_rooted_windows/created-file-id	function:stdlib.fs_rooted_windows/created-file-id
 scc	function:stdlib.fs_rooted_windows/directory-at	function:stdlib.fs_rooted_windows/directory-at
+scc	function:stdlib.fs_rooted_windows/directory-names	function:stdlib.fs_rooted_windows/directory-names
 scc	function:stdlib.fs_rooted_windows/directory-status	function:stdlib.fs_rooted_windows/directory-status
 scc	function:stdlib.fs_rooted_windows/dispose-child!	function:stdlib.fs_rooted_windows/dispose-child!
 scc	function:stdlib.fs_rooted_windows/drop-guard-state	function:stdlib.fs_rooted_windows/drop-guard-state
@@ -1901,18 +2060,20 @@ scc	function:stdlib.fs_rooted_windows/guard-acquire	function:stdlib.fs_rooted_wi
 scc	function:stdlib.fs_rooted_windows/guard-release!	function:stdlib.fs_rooted_windows/guard-release!
 scc	function:stdlib.fs_rooted_windows/guard-revalidate	function:stdlib.fs_rooted_windows/guard-revalidate
 scc	function:stdlib.fs_rooted_windows/guard-status	function:stdlib.fs_rooted_windows/guard-status
+scc	function:stdlib.fs_rooted_windows/list-directory	function:stdlib.fs_rooted_windows/list-directory
 scc	function:stdlib.fs_rooted_windows/local-publication-volume?	function:stdlib.fs_rooted_windows/local-publication-volume?
 scc	function:stdlib.fs_rooted_windows/never-cancel	function:stdlib.fs_rooted_windows/never-cancel
 scc	function:stdlib.fs_rooted_windows/new-state	function:stdlib.fs_rooted_windows/new-state
+scc	function:stdlib.fs_rooted_windows/next-directory-item!	function:stdlib.fs_rooted_windows/next-directory-item!
 scc	function:stdlib.fs_rooted_windows/ok-outcome?	function:stdlib.fs_rooted_windows/ok-outcome?
 scc	function:stdlib.fs_rooted_windows/open-mutation-entry	function:stdlib.fs_rooted_windows/open-mutation-entry
-scc	function:stdlib.fs_rooted_windows/open-owned-mutation	function:stdlib.fs_rooted_windows/open-owned-mutation
 scc	function:stdlib.fs_rooted_windows/open-reader	function:stdlib.fs_rooted_windows/open-reader
 scc	function:stdlib.fs_rooted_windows/open-root	function:stdlib.fs_rooted_windows/open-root
 scc	function:stdlib.fs_rooted_windows/publication-volume	function:stdlib.fs_rooted_windows/publication-volume
 scc	function:stdlib.fs_rooted_windows/publish-owned-directory!	function:stdlib.fs_rooted_windows/publish-owned-directory!
 scc	function:stdlib.fs_rooted_windows/query-info	function:stdlib.fs_rooted_windows/query-info
 scc	function:stdlib.fs_rooted_windows/read-into!	function:stdlib.fs_rooted_windows/read-into!
+scc	function:stdlib.fs_rooted_windows/reader-info	function:stdlib.fs_rooted_windows/reader-info
 scc	function:stdlib.fs_rooted_windows/reader-status	function:stdlib.fs_rooted_windows/reader-status
 scc	function:stdlib.fs_rooted_windows/relative-open-error	function:stdlib.fs_rooted_windows/relative-open-error
 scc	function:stdlib.fs_rooted_windows/remove-directory!	function:stdlib.fs_rooted_windows/remove-directory!
@@ -1929,6 +2090,7 @@ scc	function:stdlib.fs_rooted_windows/rename-entry-replace	function:stdlib.fs_ro
 scc	function:stdlib.fs_rooted_windows/rename-file!	function:stdlib.fs_rooted_windows/rename-file!
 scc	function:stdlib.fs_rooted_windows/rename-outcome	function:stdlib.fs_rooted_windows/rename-outcome
 scc	function:stdlib.fs_rooted_windows/reopen-directory	function:stdlib.fs_rooted_windows/reopen-directory
+scc	function:stdlib.fs_rooted_windows/reopen-self	function:stdlib.fs_rooted_windows/reopen-self
 scc	function:stdlib.fs_rooted_windows/rewind!	function:stdlib.fs_rooted_windows/rewind!
 scc	function:stdlib.fs_rooted_windows/same-id?	function:stdlib.fs_rooted_windows/same-id?
 scc	function:stdlib.fs_rooted_windows/same-object	function:stdlib.fs_rooted_windows/same-object
@@ -1953,6 +2115,7 @@ scc	function:stdlib.fs_rooted_windows/write-file!	function:stdlib.fs_rooted_wind
 scc	struct:stdlib.fs_rooted_windows/AttributeTag	struct:stdlib.fs_rooted_windows/AttributeTag
 scc	struct:stdlib.fs_rooted_windows/BasicInfo	struct:stdlib.fs_rooted_windows/BasicInfo
 scc	struct:stdlib.fs_rooted_windows/Directory	struct:stdlib.fs_rooted_windows/Directory
+scc	struct:stdlib.fs_rooted_windows/DirectoryCursor	struct:stdlib.fs_rooted_windows/DirectoryCursor
 scc	struct:stdlib.fs_rooted_windows/File	struct:stdlib.fs_rooted_windows/File
 scc	struct:stdlib.fs_rooted_windows/FileId	struct:stdlib.fs_rooted_windows/FileId
 scc	struct:stdlib.fs_rooted_windows/Finished	struct:stdlib.fs_rooted_windows/Finished
@@ -1968,6 +2131,7 @@ scc	struct:stdlib.fs_rooted_windows/Status	struct:stdlib.fs_rooted_windows/Statu
 scc	value:stdlib.fs_rooted_windows/admitted-attributes	value:stdlib.fs_rooted_windows/admitted-attributes
 scc	value:stdlib.fs_rooted_windows/child-share	value:stdlib.fs_rooted_windows/child-share
 scc	value:stdlib.fs_rooted_windows/directory-access	value:stdlib.fs_rooted_windows/directory-access
+scc	value:stdlib.fs_rooted_windows/directory-list-access	value:stdlib.fs_rooted_windows/directory-list-access
 scc	value:stdlib.fs_rooted_windows/directory-mutation-access	value:stdlib.fs_rooted_windows/directory-mutation-access
 scc	value:stdlib.fs_rooted_windows/directory-tree-access	value:stdlib.fs_rooted_windows/directory-tree-access
 scc	value:stdlib.fs_rooted_windows/preserved-attributes	value:stdlib.fs_rooted_windows/preserved-attributes
@@ -1977,17 +2141,21 @@ unresolved-call	function:stdlib.fs_rooted_windows/acquire-child	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/acquire-child	unknown#2
 unresolved-call	function:stdlib.fs_rooted_windows/apply-attributes	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/apply-attributes	unknown#2
+unresolved-call	function:stdlib.fs_rooted_windows/directory-names	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/dispose-child!	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/flush-directory	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/guard-acquire	unknown#1
+unresolved-call	function:stdlib.fs_rooted_windows/list-directory	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/open-root	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/publish-owned-directory!	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/read-into!	unknown#1
+unresolved-call	function:stdlib.fs_rooted_windows/reader-info	unknown#1
+unresolved-call	function:stdlib.fs_rooted_windows/reader-info	unknown#2
+unresolved-call	function:stdlib.fs_rooted_windows/reader-info	unknown#3
 unresolved-call	function:stdlib.fs_rooted_windows/rename-child!	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/rename-child!	unknown#2
 unresolved-call	function:stdlib.fs_rooted_windows/rewind!	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/source-snapshot	unknown#1
-unresolved-call	function:stdlib.fs_rooted_windows/source-snapshot	unknown#2
 unresolved-call	function:stdlib.fs_rooted_windows/unlink-entry	unknown#1
 unresolved-call	function:stdlib.fs_rooted_windows/unlink-entry	unknown#2
 unresolved-call	function:stdlib.fs_rooted_windows/verify-kind	unknown#1
@@ -2013,6 +2181,7 @@ unsafe-declaration-path	function:stdlib.fs_rooted_windows/create-file	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/create-population-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/created-file-id	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/directory-at	present
+unsafe-declaration-path	function:stdlib.fs_rooted_windows/directory-names	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/dispose-child!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/drop-guard-state	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/drop-state	present
@@ -2023,16 +2192,18 @@ unsafe-declaration-path	function:stdlib.fs_rooted_windows/flush-handle	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/guard-acquire	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/guard-release!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/guard-revalidate	present
+unsafe-declaration-path	function:stdlib.fs_rooted_windows/list-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/local-publication-volume?	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/new-state	present
+unsafe-declaration-path	function:stdlib.fs_rooted_windows/next-directory-item!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/open-mutation-entry	present
-unsafe-declaration-path	function:stdlib.fs_rooted_windows/open-owned-mutation	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/open-reader	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/open-root	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/publication-volume	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/publish-owned-directory!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/query-info	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/read-into!	present
+unsafe-declaration-path	function:stdlib.fs_rooted_windows/reader-info	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/remove-directory!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/remove-entry-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/remove-file!	present
@@ -2046,6 +2217,7 @@ unsafe-declaration-path	function:stdlib.fs_rooted_windows/rename-entry-no-replac
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/rename-entry-replace	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/rename-file!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/reopen-directory	present
+unsafe-declaration-path	function:stdlib.fs_rooted_windows/reopen-self	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/rewind!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/same-object	present
 unsafe-declaration-path	function:stdlib.fs_rooted_windows/source-snapshot	present

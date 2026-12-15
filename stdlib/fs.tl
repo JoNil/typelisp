@@ -1406,37 +1406,72 @@
                 (set! offset (+ offset reclen)))))
           true)))))
 
+;: Reuse one getdents64 buffer while accumulating directory names.
+(cfg
+  (not windows)
+  (defstruct FsLinuxDirectoryScan
+    (buf (__tl_dyn-array u8))
+    (out byte_buf_core.ByteBufBuilder)))
+
+;: Start a scan with no entries.
+(cfg
+  (not windows)
+  (define (linux-directory-scan) : FsLinuxDirectoryScan
+    (FsLinuxDirectoryScan
+      (__tl_make-array u8 fs-read-dir-buffer-size)
+      (byte_buf_core.byte-buf-builder-new))))
+
+;: A page was appended, or the scan reached EOF or failed.
+(cfg
+  (not windows)
+  (defenum FsLinuxDirectoryPage
+    (DirectoryMore)
+    (DirectoryDone FsDirectoryPayload)))
+
+;: Read one bounded page from a borrowed descriptor. The caller owns the
+;: close and decides whether to continue between pages.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-read-dir-page!
+      [fd : i64]
+      [separator : u8]
+      [scan : (&mut FsLinuxDirectoryScan)]) : FsLinuxDirectoryPage
+      (let
+        [count : i64
+          (unsafe
+            (linux-syscall-getdents64
+              fd
+              (io.array-ptr scan.buf)
+              (array-length scan.buf)))]
+        (cond
+          [(< count 0) (DirectoryDone (DirectoryError (io.last-error-code)))]
+          [(= count 0)
+            (DirectoryDone
+              (DirectoryPayload (read-dir-bytes-string (& scan.out))))]
+          [(linux-read-dir-append-page!
+              (& scan.buf)
+              count
+              (&mut scan.out)
+              separator)
+            (DirectoryMore)]
+          [else (DirectoryDone (DirectoryError io.io-status-io-error))])))))
+
 ;: List a retained readable directory descriptor. The caller owns its close.
 (cfg
   (not windows)
   (unsafe
     (define (linux-read-dir-fd [fd : i64] [separator : u8] [byte-limit : i64]) : FsDirectoryPayload
       (let
-        [buf : (__tl_dyn-array u8) (__tl_make-array u8 fs-read-dir-buffer-size)]
-        [out : byte_buf_core.ByteBufBuilder
-          (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
+        [scan (linux-directory-scan)]
         (while true
-          (let
-            [count : i64
-              (unsafe
-                (linux-syscall-getdents64
-                  fd
-                  (io.array-ptr buf)
-                  fs-read-dir-buffer-size))]
-            (cond
-              [(< count 0) (return (DirectoryError (io.last-error-code)))]
-              [(= count 0)
-                (return (DirectoryPayload (read-dir-bytes-string (& out))))]
-              [(not
-                  (linux-read-dir-append-page!
-                    (& buf)
-                    count
-                    (&mut out)
-                    separator))
-                (return (DirectoryError io.io-status-io-error))]
-              [(> out.len byte-limit)
-                (return (DirectoryError io.io-status-io-error))]
-              [else unit])))
+          (match (unsafe
+            (linux-read-dir-page! fd separator (&mut scan)))
+            [(DirectoryDone result) (return result)]
+            [(DirectoryMore)
+              (when
+                (> scan.out.len byte-limit)
+                (return (DirectoryError io.io-status-io-error)))]))
         (DirectoryError io.io-status-io-error)))))
 
 ;: Return the Linux directory listing payload.

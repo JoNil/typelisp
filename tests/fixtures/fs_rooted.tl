@@ -272,6 +272,150 @@
     0
     25))
 
+(define listing-polls : i64
+  0)
+
+(define (cancel-open-listing) : bool
+  (+= listing-polls 1)
+  (= listing-polls 2))
+
+;; The retained directory has moved twice. Reading it must neither visit the
+;; replacement nor advance the next scan (including after a failed scan).
+(define (listing-tests [dir : (& rooted.Directory)]) : i64
+  (let
+    [before (close-count)]
+    [limited (rooted.list-directory dir 15 1 rooted.never-cancelled)]
+    (unless
+      (and
+        (match limited.status.operation
+          [(LengthMismatch) true]
+          [_ false])
+        (rooted.ok? limited.status.close))
+      (return 71))
+    (set! listing-polls 0)
+    (cfg
+      windows
+      (native.inject! native.FlushAndClose)
+      (native.linux-rooted-test-fail-on!
+        native.fs-linux-rooted-syscall-kind-close
+        (+ (close-count) 1)
+        5))
+    (let
+      [stopped (rooted.list-directory dir 15 2 cancel-open-listing)]
+      (cfg windows (native.inject! native.Normal))
+      (unless
+        (and
+          (match stopped.status.operation
+            [(Cancelled) true]
+            [_ false])
+          (match stopped.status.close
+            [(CloseFailure) true]
+            [_ false]))
+        (return 72)))
+    (let
+      [short (rooted.list-directory dir 14 2 rooted.never-cancelled)]
+      (unless
+        (and
+          (match short.status.operation
+            [(LengthMismatch) true]
+            [_ false])
+          (rooted.ok? short.status.close))
+        (return 73)))
+    (let
+      [i : i64 0]
+      (while (< i 2)
+        (let
+          [scan (rooted.list-directory dir 15 2 rooted.never-cancelled)]
+          [names (fs.read-dir-split scan.names (cast 0 : char))]
+          [a (fs.string-vector-get (& names) 0 "")]
+          [b (fs.string-vector-get (& names) 1 "")]
+          (unless
+            (and
+              (rooted.ok? scan.status.operation)
+              (rooted.ok? scan.status.close)
+              (= scan.count 2)
+              (or
+                (and (string.eq (& a) "regular") (string.eq (& b) "é😀"))
+                (and (string.eq (& b) "regular") (string.eq (& a) "é😀"))))
+            (return 74)))
+        (+= i 1)))
+    (if (= (close-count) (+ before 5))
+      0
+      75)))
+
+;; Change the name after acquisition. Both metadata and bytes must describe
+;; the original reader, and a cancelled read must not consume any bytes.
+(define (reader-tests [dir : (& rooted.Directory)]) : i64
+  (let
+    [before (close-count)]
+    (with
+      ([reader
+          (rooted.open-reader dir "regular" rooted.never-cancelled)
+          rooted.drop-reader])
+      (unless
+        (rooted.ok? (rooted.reader-status (& reader)).operation)
+        (return 76))
+      (when
+        (!= (fs.rename-status "claim/moved/regular" "claim/moved/original") 0)
+        (return 77))
+      (when
+        (!= (fs.rename-status "claim/second/regular" "claim/moved/regular") 0)
+        (return 78))
+      (let
+        [storage (byte_buf.from-array (__tl_make-array u8 8))]
+        (unless
+          (and
+            (rooted.ok?
+              (rooted.check-reader (& reader) 7 false rooted.never-cancelled))
+            (not
+              (rooted.ok?
+                (rooted.check-reader (& reader) 12 false rooted.never-cancelled)))
+            (=
+              (rooted.ok?
+                (rooted.check-reader (& reader) 7 true rooted.never-cancelled))
+              (cfg windows true false))
+            (match (rooted.read-into!
+              (&mut reader)
+              (byte_buf.as-mut-bytes (&mut storage))
+              8
+              cancel)
+              [(Err (Cancelled)) true]
+              [_ false])
+            (match (rooted.read-into!
+              (&mut reader)
+              (byte_buf.as-mut-bytes (&mut storage))
+              8
+              rooted.never-cancelled)
+              [(Ok count) (= count 7)]
+              [_ false])
+            (string.eq
+              (&
+                (byte_buf.bytes-to-string
+                  (byte_buf.bytes-slice-view
+                    (byte_buf.as-bytes (& storage))
+                    0
+                    7)))
+              "payload")
+            (match (rooted.read-into!
+              (&mut reader)
+              (byte_buf.as-mut-bytes (&mut storage))
+              1
+              rooted.never-cancelled)
+              [(Ok count) (= count 0)]
+              [_ false])
+            (rooted.ok? (rooted.close-reader! (&mut reader)))
+            (closed? (rooted.close-reader! (&mut reader))))
+          (return 79))))
+    (when
+      (!= (fs.rename-status "claim/moved/regular" "claim/second/regular") 0)
+      (return 80))
+    (when
+      (!= (fs.rename-status "claim/moved/original" "claim/moved/regular") 0)
+      (return 81))
+    (if (= (close-count) (+ before 1))
+      0
+      82)))
+
 (define (materialize
   [claim : (& rooted.Directory)]
   [dir : (& rooted.Directory)]) : i64
@@ -296,6 +440,10 @@
         (native.linux-rooted-test-set-write-max! 0))
       (unless (and (rooted.finished? r) r.executable) (return 5))))
   (let
+    [list-code (listing-tests dir)]
+    [_ (unless (= list-code 0) (return list-code))]
+    [read-code (reader-tests dir)]
+    [_ (unless (= read-code 0) (return read-code))]
     [component-code : i64 (component-tests dir)]
     (unless (= component-code 0) (return component-code)))
   (finish-tests dir))

@@ -247,6 +247,16 @@
 (define (stage-path [stage : (& stage Stage)]) : (& stage str)
   (& stage.path))
 
+(define (stage-checkout
+  [stage : (& owner Stage)]
+  [cancel : (-> Checkpoint bool)]
+  [phase : Checkpoint]) : (inventory.Checkout owner)
+  (inventory.Checkout
+    (& stage.directory)
+    inventory.Initial
+    (lambda () : bool
+      (cancel phase))))
+
 (define (write-proof!
   [dir : (& rooted.Directory)]
   [name : (& str)]
@@ -491,7 +501,7 @@
     : (->
       (& candidate str)
       (& identity cache.PackageCacheKey)
-      inventory.CheckoutPolicy
+      (inventory.Checkout dir)
       Admission)]) : PublishAttempt
   (when
     (cancel ValidateStage)
@@ -500,7 +510,10 @@
     [before (stage-identity-error stage staging)]
     [_ (unless (string.eq (& before) "") (return (Done (Err before))))]
     [proof : cache.PackageVerifiedInventory
-      (match (admit (& stage.path) key inventory.Initial)
+      (match (admit
+        (& stage.path)
+        key
+        (stage-checkout stage cancel ValidateStage))
         [(Admitted proof) proof]
         [(or (Invalid reason) (Unavailable reason))
           (return
@@ -553,7 +566,7 @@
     : (->
       (& candidate str)
       (& identity cache.PackageCacheKey)
-      inventory.CheckoutPolicy
+      (inventory.Checkout dir)
       Admission)]) : ResultPublication
   (match admission
     [(Miss _) (Err "cache publish race: winner disappeared")]
@@ -620,11 +633,12 @@
   [component : (& str)]
   [path : (& str)]
   [key : (& identity cache.PackageCacheKey)]
+  [cancel : (-> Checkpoint bool)]
   [validate
     : (->
       (& candidate str)
       (& identity cache.PackageCacheKey)
-      inventory.CheckoutPolicy
+      (inventory.Checkout dir)
       Admission)]) : cache.PackageCacheEntryState
   (with
     ([observed
@@ -638,7 +652,15 @@
       (match status.operation
         [(Ok)
           (let
-            [admission : Admission (validate path key inventory.Cached)]
+            [admission : Admission
+              (validate
+                path
+                key
+                (inventory.Checkout
+                  (& observed)
+                  inventory.Cached
+                  (lambda () : bool
+                    (cancel ValidateWinner))))]
             [closed : rooted.Outcome (rooted.close-directory! (&mut observed))]
             (if (rooted.ok? closed)
               (match admission
@@ -675,15 +697,16 @@
   [component : (& str)]
   [path : (& str)]
   [key : (& identity cache.PackageCacheKey)]
+  [cancel : (-> Checkpoint bool)]
   [validate
     : (->
       (& candidate str)
       (& identity cache.PackageCacheKey)
-      inventory.CheckoutPolicy
+      (inventory.Checkout dir)
       Admission)]) : cache.PackageCacheEntryState
   (when
     (cache.package-cache-entry-pinned? path)
-    (return (observe destination component path key validate)))
+    (return (observe destination component path key cancel validate)))
   (let
     [lease-path : String (cache.package-cache-lease-path path)]
     [problem : String (cache.package-cache-guard-path-error (& lease-path))]
@@ -702,7 +725,7 @@
                   "pin cache entry: "
                   (io.error-message error))))])]
       [state : cache.PackageCacheEntryState
-        (observe destination component path key validate)]
+        (observe destination component path key cancel validate)]
       [hit : bool
         (match (& state)
           [(CompleteHit _) true]
@@ -725,11 +748,12 @@
   [component : (& str)]
   [path : (& str)]
   [key : (& identity cache.PackageCacheKey)]
+  [cancel : (-> Checkpoint bool)]
   [validate
     : (->
       (& candidate str)
       (& identity cache.PackageCacheKey)
-      inventory.CheckoutPolicy
+      (inventory.Checkout dir)
       Admission)]) : cache.PackageCacheEntryState
   (let
     [guard : String (str_cat.str-cat-scoped (string.copy path) ".lock")]
@@ -749,7 +773,7 @@
                   "lock cache entry: "
                   (io.error-message error))))])]
       [state : cache.PackageCacheEntryState
-        (lookup-held destination component path key validate)]
+        (lookup-held destination component path key cancel validate)]
       (match (fs.file-lock-release lock)
         [(OkIoUnit) state]
         [(ErrIoUnit error)
@@ -787,7 +811,7 @@
     : (->
       (& candidate str)
       (& identity cache.PackageCacheKey)
-      inventory.CheckoutPolicy
+      (inventory.Checkout dir)
       Admission)]) : ResultPublication
   (match stage.state
     [(Active) unit]
@@ -831,7 +855,7 @@
               component
               (if (cancel ValidateWinner)
                 (Unavailable (cancel-message ValidateWinner))
-                (lookup-held destination component (& entry) key admit))
+                (lookup-held destination component (& entry) key cancel admit))
               key
               cancel
               admit)])]

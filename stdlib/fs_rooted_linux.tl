@@ -85,7 +85,8 @@
 ;: Exact descriptor metadata returned without exposing the descriptor.
 (defstruct FsLinuxRootedFileMetadata
   (result FsLinuxRootedResult)
-  (length i64))
+  (length i64)
+  (executable bool))
 
 ;: Owned identity and admission metadata of one regular source file, captured
 ;: by `fstat` of an acquired descriptor. `device` and `inode` are its physical
@@ -1675,9 +1676,7 @@
     [(= raw -39) LinuxRootedDirectoryNotEmpty]
     [else (linux-rooted-result-from-raw raw)]))
 
-;: Guard-acquire open normalization: the sidecar is opened for I/O so it can
-;: be locked, and opening a socket reports ENXIO, which for a sidecar name
-;: means the name is not a regular file.
+;: Opening a socket for I/O reports ENXIO before fstat can reject its kind.
 (define (linux-rooted-guard-open-result-from-raw [raw : i64]) : FsLinuxRootedResult
   (if (= raw -6)
     LinuxRootedWrongKind
@@ -2351,6 +2350,84 @@
               true
               cancel-check))]))))
 
+;: Poll only the rooted scan, including before the first page. Keep budget
+;: exhaustion distinct from a malformed page or a failed syscall.
+(cfg
+  linux
+  (define (linux-rooted-list-pages
+    [cursor : (& FsLinuxRootedDirectory)]
+    [byte-limit : i64]
+    [cancel : (-> bool)]) : (Tuple FsLinuxRootedResult String)
+    (let
+      [fd
+        (unsafe
+          (linux-rooted-state-read cursor.state).fd)]
+      [scan (fs.linux-directory-scan)]
+      (while (not (cancel))
+        (match (unsafe
+          (fs.linux-read-dir-page! fd (cast 0 : u8) (&mut scan)))
+          [(DirectoryDone (DirectoryPayload names))
+            (return (tuple LinuxRootedOk names))]
+          [(DirectoryDone (DirectoryError code))
+            (return (tuple (linux-rooted-result-from-errno code) ""))]
+          [(DirectoryMore)
+            (when
+              (> scan.out.len byte-limit)
+              (return (tuple LinuxRootedLengthMismatch "")))]))
+      (tuple LinuxRootedCancelled ""))))
+
+;: Listing must not consume the retained descriptor's directory offset. Open
+;: "." internally with the same resolution policy as a physical child.
+(cfg
+  linux
+  (define (linux-rooted-list-directory
+    [dir : (& FsLinuxRootedDirectory)]
+    [byte-limit : i64]
+    [cancel : (-> bool)]) : (Tuple FsLinuxRootedFinishResult String)
+    (let
+      [state
+        (unsafe
+          (linux-rooted-state-read dir.state))]
+      (when
+        (or (< state.fd 0) (not (linux-rooted-result-ok? state.result)))
+        (return
+          (tuple
+            (FsLinuxRootedFinishResult LinuxRootedClosed LinuxRootedClosed)
+            "")))
+      (when
+        (cancel)
+        (return
+          (tuple
+            (FsLinuxRootedFinishResult LinuxRootedCancelled LinuxRootedClosed)
+            "")))
+      (let
+        [dot (linux-rooted-c-string ".")]
+        (with
+          ([scan
+              (unsafe
+                (linux-rooted-acquire-directory
+                  state.fd
+                  (io.array-const-ptr dot)
+                  true
+                  cancel))
+              cleanup-linux-rooted-directory])
+          (let
+            [opened (linux-rooted-directory-result (& scan))]
+            (unless
+              (linux-rooted-result-ok? opened)
+              (return
+                (tuple
+                  (FsLinuxRootedFinishResult
+                    opened
+                    (linux-rooted-directory-close-result (& scan)))
+                  "")))
+            (let
+              [payload (linux-rooted-list-pages (& scan) byte-limit cancel)]
+              [closed (linux-rooted-directory-close! (&mut scan))]
+              (tuple
+                (FsLinuxRootedFinishResult (tuple-ref payload 0) closed)
+                (tuple-ref payload 1)))))))))
+
 ;: Create one regular child file atomically through one openat2 call. O_EXCL
 ;: means an existing file, directory, symlink, or other node is never reopened
 ;: as success. The file remains private 0600 until explicit finish applies its
@@ -2429,7 +2506,8 @@
                 (io.array-const-ptr component-bytes)
                 how)]
             (if (< fd 0)
-              (linux-rooted-failed-read-file (linux-rooted-result-from-raw fd))
+              (linux-rooted-failed-read-file
+                (linux-rooted-guard-open-result-from-raw fd))
               (let
                 [kind-result : FsLinuxRootedResult
                   (linux-rooted-verify-kind
@@ -2477,8 +2555,9 @@
       [state : FsLinuxRootedHandleState (linux-rooted-state-read file.state)]
       (cond
         [(or (< state.fd 0) (not (linux-rooted-result-ok? state.result)))
-          (FsLinuxRootedFileMetadata LinuxRootedClosed -1)]
-        [(cancel-check) (FsLinuxRootedFileMetadata LinuxRootedCancelled -1)]
+          (FsLinuxRootedFileMetadata LinuxRootedClosed -1 false)]
+        [(cancel-check)
+          (FsLinuxRootedFileMetadata LinuxRootedCancelled -1 false)]
         [else
           (let
             [stat-bytes : (__tl_dyn-array u8)
@@ -2486,26 +2565,33 @@
             [statbuf : (MutPtr u8) (__tl_array-data stat-bytes)]
             [raw : i64 (linux-rooted-raw-fstat state.fd statbuf)]
             (if (< raw 0)
-              (FsLinuxRootedFileMetadata (linux-rooted-result-from-raw raw) -1)
+              (FsLinuxRootedFileMetadata
+                (linux-rooted-result-from-raw raw)
+                -1
+                false)
               (let
                 [mode : i64
-                  (bit-and
-                    (cast
-                      (linux-rooted-stat-u32
-                        statbuf
-                        fs-linux-rooted-stat-mode-offset)
-                      : i64)
-                    fs-linux-rooted-stat-kind-mask)]
+                  (cast
+                    (linux-rooted-stat-u32
+                      statbuf
+                      fs-linux-rooted-stat-mode-offset)
+                    : i64)]
                 [length : i64
                   (linux-rooted-stat-i64
                     statbuf
                     fs-linux-rooted-stat-size-offset)]
                 (cond
-                  [(not (= mode fs-linux-rooted-stat-regular-mode))
-                    (FsLinuxRootedFileMetadata LinuxRootedWrongKind -1)]
+                  [(!=
+                      (bit-and mode fs-linux-rooted-stat-kind-mask)
+                      fs-linux-rooted-stat-regular-mode)
+                    (FsLinuxRootedFileMetadata LinuxRootedWrongKind -1 false)]
                   [(< length 0)
-                    (FsLinuxRootedFileMetadata LinuxRootedIoFailure -1)]
-                  [else (FsLinuxRootedFileMetadata LinuxRootedOk length)]))))]))))
+                    (FsLinuxRootedFileMetadata LinuxRootedIoFailure -1 false)]
+                  [else
+                    (FsLinuxRootedFileMetadata
+                      LinuxRootedOk
+                      length
+                      (!= (bit-and mode 64) 0))]))))]))))
 
 ;: Check one caller-promised exact length against descriptor metadata.
 (define (linux-rooted-read-file-check-length

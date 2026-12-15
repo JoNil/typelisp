@@ -1087,9 +1087,23 @@ A cancellation or I/O error can leave entries in the private tree. This
 creation API only releases handles. Directory publication and owned-tree
 cleanup require separate policy and native operations such as the Windows
 publication work in [#7410](https://github.com/JoNil-Botta/typelisp/issues/7410).
-Portable retained reads, identity and mode snapshots, and cursor reset for
-[#7614](https://github.com/JoNil-Botta/typelisp/issues/7614) also remain
-outside this creation surface.
+
+### Portable rooted reads
+
+`fs_rooted.list-directory` borrows a directory and opens a fresh read-only
+cursor for each call. Supply limits for the total name bytes (including a
+NUL terminator per name) and the number of names, plus a cancellation
+callback. Check both `status.operation` and `status.close` before using the
+NUL-delimited listing. Directory order is host-dependent.
+
+Bind `open-reader` with `drop-reader` and check `reader-status`. The reader
+opens a regular file relative to the retained directory. `check-reader`
+checks its length and, on Linux, owner execute bit. `read-into!` uses the
+same handle and caller-owned storage. Request one byte to one MiB at a
+time and consume only the returned prefix. Zero bytes indicate EOF.
+Check `close-reader!` independently of the read result. Renaming a file
+does not redirect a live reader. Writes through another handle can still
+change its contents.
 
 ### Windows rooted staging and publication
 

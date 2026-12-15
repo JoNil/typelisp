@@ -9,6 +9,7 @@
 ;#     [_ 1]))
 ;# ```
 (import stdlib.byte_buf)
+(cfg windows (import stdlib.byte_buf_core as buffer))
 (import stdlib.fs)
 (cfg windows (import stdlib.io))
 (import stdlib.string)
@@ -302,7 +303,11 @@
 (define directory-mutation-access : u32
   (bit-or directory-access (cast 0x10000 : u32)))
 
-;: FILE_LIST_DIRECTORY is needed only for a handle used to walk a tree.
+;: FILE_LIST_DIRECTORY for a read-only scan with its own cursor.
+(define directory-list-access : u32
+  (bit-or directory-access (cast 1 : u32)))
+
+;: Cleanup also needs DELETE on the exclusive claim.
 (define directory-tree-access : u32
   (bit-or directory-mutation-access (cast 1 : u32)))
 
@@ -1166,18 +1171,19 @@
     (unsafe
       (dispose-child! dir.state cancel))))
 
-;: Acquire mutation rights on the retained exclusive claim. An empty NT name
-;: reopens the object identified by the root handle without resolving a path.
+;: An empty NT name reopens the retained object without resolving a path.
+;: Only an exclusive claim can grant mutation rights. A listing handle never
+;: owns the claim, even when opened through one.
 (cfg
   windows
   (unsafe
-    (define (open-owned-mutation [dir : (& Directory)] [access : u32]) : Directory
+    (define (reopen-self [dir : (& Directory)] [access : u32]) : Directory
       (unsafe
         (let
           [handle : i64 (deref dir.state).handle]
           (when (= handle -1) (return (Directory (new-state -1 Closed))))
           (unless
-            (deref dir.state).owned-child
+            (or (= access directory-list-access) (deref dir.state).owned-child)
             (return (Directory (new-state -1 Unsupported))))
           (let
             [result : fs.FsWindowsNtCreateResult
@@ -1195,7 +1201,9 @@
               [(OkWindowsNtCreate child)
                 (let
                   [state : (MutPtr HandleState) (new-state child Ok)]
-                  (set! (deref state).owned-child true)
+                  (set!
+                    (deref state).owned-child
+                    (!= access directory-list-access))
                   (Directory state))]
               [_ (Directory (new-state -1 (relative-open-error result)))])))))))
 
@@ -1211,7 +1219,7 @@
     (with
       ([entry
           (unsafe
-            (open-owned-mutation dir directory-mutation-access))
+            (reopen-self dir directory-mutation-access))
           drop-directory])
       (let
         [status : Status (directory-status (& entry))]
@@ -1455,6 +1463,81 @@
                   (unsafe
                     (remove-open-entry! (&mut entry))))])))])))
 
+;; FILE_FULL_DIR_INFO. Class 15 restarts a query, 14 continues it. A negative
+;; offset requests a new page. Names borrow the page until the next query.
+(cfg
+  windows
+  (defstruct DirectoryCursor
+    (offset i64)
+    (class i32)))
+
+(cfg
+  windows
+  (defenum DirectoryItem
+    (Name (MutPtr u16) i64)
+    (End)
+    (Failed Outcome)))
+
+(cfg
+  windows
+  (unsafe
+    (define (next-directory-item!
+      [handle : i64]
+      [base : (MutPtr u8)]
+      [cursor : (&mut DirectoryCursor)]) : DirectoryItem
+      (unsafe
+        (while true
+          (when
+            (< cursor.offset 0)
+            (when
+              (= (query-tag handle cursor.class base (cast 32768 : u32)) 0)
+              (let
+                [error : i32 (io.io-win-get-last-error)]
+                (return
+                  (if (= error 18)
+                    End
+                    (Failed (win32-outcome error IoFailure))))))
+            (set! cursor.offset 0)
+            (set! cursor.class (cast 14 : i32)))
+          (when (> cursor.offset (- 32768 68)) (return (Failed IoFailure)))
+          (let
+            [record : (MutPtr u8) (ptr-offset base cursor.offset)]
+            [next : i64 (cast (ptr-read (ptr-cast record : (Ptr u32))) : i64)]
+            [length : i64
+              (cast
+                (ptr-read (ptr-cast (ptr-offset record 60) : (Ptr u32)))
+                : i64)]
+            [extent : i64
+              (if (= next 0)
+                (- 32768 cursor.offset)
+                next)]
+            (when
+              (or
+                (> (+ cursor.offset extent) 32768)
+                (< length 2)
+                (> length 510)
+                (!= (% length 2) 0)
+                (> (+ 68 length) extent)
+                (!= (% next 8) 0))
+              (return (Failed IoFailure)))
+            (set!
+              cursor.offset
+              (if (= next 0)
+                -1
+                (+ cursor.offset next)))
+            (let
+              [name : (MutPtr u16)
+                (ptr-cast (ptr-offset record 68) : (MutPtr u16))]
+              (unless
+                (and
+                  (<= length 4)
+                  (= (ptr-read name) (cast 46 : u16))
+                  (or
+                    (= length 2)
+                    (= (ptr-read (ptr-offset name 1)) (cast 46 : u16))))
+                (return (Name name length))))))
+        (Failed IoFailure)))))
+
 (cfg
   windows
   (unsafe
@@ -1469,84 +1552,102 @@
           [storage : (__tl_dyn-array u64) (__tl_make-array u64 4096)]
           [base : (MutPtr u8)
             (ptr-cast (__tl_array-data storage) : (MutPtr u8))]
-          [class : i32 (cast 15 : i32)]
+          [cursor (DirectoryCursor -1 (cast 15 : i32))]
           (when (= handle -1) (return (Status Closed Closed)))
           (while true
-            (when
-              (= (query-tag handle class base (cast 32768 : u32)) 0)
-              (let
-                [error : i32 (io.io-win-get-last-error)]
-                (return
-                  (Status
-                    (if (= error 18)
-                      Ok
-                      (win32-outcome error IoFailure))
-                    Closed))))
-            (let
-              [offset : i64 0]
-              [removed-any : bool false]
-              (while true
-                ;; FILE_FULL_DIR_INFO has a 68-byte fixed header.
+            (match (next-directory-item! handle base (&mut cursor))
+              [(Failed reason) (return (Status reason Closed))]
+              [(End) (return (Status Ok Closed))]
+              [(Name name length)
                 (when
-                  (> offset (- 32768 68))
-                  (return (Status IoFailure Closed)))
+                  (<= (deref budget) 0)
+                  (return (Status LengthMismatch Closed)))
+                (set! (deref budget) (- (deref budget) 1))
                 (let
-                  [record : (MutPtr u8) (ptr-offset base offset)]
-                  [next : i64
-                    (cast (ptr-read (ptr-cast record : (Ptr u32))) : i64)]
-                  [length : i64
-                    (cast
-                      (ptr-read (ptr-cast (ptr-offset record 60) : (Ptr u32)))
-                      : i64)]
-                  [extent : i64
-                    (if (= next 0)
-                      (- 32768 offset)
-                      next)]
-                  (when
-                    (or
-                      (> (+ offset extent) 32768)
-                      (< length 2)
-                      (> length 510)
-                      (!= (% length 2) 0)
-                      (> (+ 68 length) extent)
-                      (!= (% next 8) 0))
-                    (return (Status IoFailure Closed)))
-                  (let
-                    [name : (MutPtr u16)
-                      (ptr-cast (ptr-offset record 68) : (MutPtr u16))]
-                    (unless
-                      (and
-                        (<= length 4)
-                        (= (ptr-read name) (cast 46 : u16))
-                        (or
-                          (= length 2)
-                          (= (ptr-read (ptr-offset name 1)) (cast 46 : u16))))
-                      (when
-                        (<= (deref budget) 0)
-                        (return (Status LengthMismatch Closed)))
-                      (set! (deref budget) (- (deref budget) 1))
-                      (let
-                        [removed : Status
-                          (with-scratch
-                            (remove-tree-entry!
-                              dir
-                              name
-                              (cast length : u16)
-                              (- depth 1)
-                              budget
-                              false))]
-                        (unless (status-success? removed) (return removed))
-                        (set! removed-any true))))
-                  (when (= next 0) (break))
-                  (+= offset next)))
-              ;; After deleting a page, restart enumeration so directory
-              ;; cursor changes cannot skip an entry.
-              (set!
-                class
-                (if removed-any
-                  (cast 15 : i32)
-                  (cast 14 : i32)))))
+                  [removed : Status
+                    (with-scratch
+                      (remove-tree-entry!
+                        dir
+                        name
+                        (cast length : u16)
+                        (- depth 1)
+                        budget
+                        false))]
+                  (unless (status-success? removed) (return removed)))
+                ;; After deleting a page, restart so cursor changes cannot skip an entry.
+                (set! cursor.class (cast 15 : i32))]))
           (Status IoFailure Closed))))))
+
+;: Decode exact UTF-8 bytes from counted names, without the ANSI file API's
+;: substitutions. Reuse one page and one 255-unit conversion buffer.
+(cfg
+  windows
+  (define (directory-names
+    [scan : (& Directory)]
+    [byte-limit : i64]
+    [cancel : (-> bool)]) : (Tuple Outcome String)
+    (unsafe
+      (let
+        [handle : i64 (deref scan.state).handle]
+        [storage : (__tl_dyn-array u64) (__tl_make-array u64 4096)]
+        [base : (MutPtr u8) (ptr-cast (__tl_array-data storage) : (MutPtr u8))]
+        [cursor (DirectoryCursor -1 (cast 15 : i32))]
+        [utf8 : (__tl_dyn-array u8) (__tl_make-array u8 765)]
+        [out (buffer.byte-buf-builder-new)]
+        (while true
+          (when (cancel) (return (tuple Cancelled "")))
+          (match (next-directory-item! handle base (&mut cursor))
+            [(Failed reason) (return (tuple reason ""))]
+            [(End)
+              (return
+                (tuple Ok (buffer.byte-buf-builder-finish-string (& out))))]
+            [(Name name length)
+              (let
+                [size : i64
+                  (cast
+                    (fs.fs-win-wide-char-to-multi-byte
+                      (cast 65001 : u32)
+                      (cast 0x80 : u32)
+                      (ptr-cast name : (Ptr u16))
+                      (cast (/ length 2) : i32)
+                      (__tl_array-data utf8)
+                      (cast 765 : i32)
+                      0
+                      0)
+                    : i64)]
+                [index : i64 0]
+                (when (<= size 0) (return (tuple IoFailure "")))
+                (when
+                  (> (+ out.len (+ size 1)) byte-limit)
+                  (return (tuple LengthMismatch "")))
+                (while (< index size)
+                  (let
+                    [byte (array-ref utf8 index)]
+                    (when (= byte (cast 0 : u8)) (return (tuple IoFailure "")))
+                    (buffer.byte-buf-builder-push (&mut out) byte))
+                  (+= index 1))
+                (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8)))]))
+        (tuple IoFailure "")))))
+
+(cfg
+  windows
+  (define (list-directory
+    [dir : (& Directory)]
+    [byte-limit : i64]
+    [cancel : (-> bool)]) : (Tuple Status String)
+    (when (cancel) (return (tuple (Status Cancelled Closed) "")))
+    (with
+      ([scan
+          (unsafe
+            (reopen-self dir directory-list-access))
+          drop-directory])
+      (let
+        [opened (directory-status (& scan))]
+        (unless (ok-outcome? opened.operation) (return (tuple opened "")))
+        (let
+          [result (directory-names (& scan) byte-limit cancel)]
+          [closed (close-directory! (&mut scan))]
+          (tuple (Status (tuple-ref result 0) closed) (tuple-ref result 1)))))))
 
 ;: Supply a cancellation callback for operations that must run to completion.
 (define (never-cancel) : bool
@@ -1573,7 +1674,7 @@
     (with
       ([entry
           (unsafe
-            (open-owned-mutation dir directory-tree-access))
+            (reopen-self dir directory-tree-access))
           drop-directory])
       (let
         [opened : Status (directory-status (& entry))]
@@ -1779,6 +1880,36 @@
           (when (ok-outcome? result) (set! (deref id) value))
           result)))))
 
+;: Query only FileStandardInfo for read-only consumers. The reader already
+;: passed the physical disk file and reparse checks on this same handle.
+(cfg
+  windows
+  (define (reader-info [reader : (& Reader)] [cancel : (-> bool)]) : (Tuple
+      Outcome
+      StandardInfo)
+    (unsafe
+      (let
+        [handle : i64 (deref reader.state).handle]
+        [standard (StandardInfo 0 0 (cast 0 : u32) (cast 0 : u8) (cast 0 : u8))]
+        (when (= handle -1) (return (tuple Closed standard)))
+        (when (cancel) (return (tuple Cancelled standard)))
+        (let
+          [queried
+            (query-info
+              handle
+              (cast 1 : i32)
+              (ptr-cast (ptr-addr-of standard) : (MutPtr u8))
+              (cast (comptime (size-of (type StandardInfo))) : u32))]
+          (tuple
+            (cond
+              [(not (ok-outcome? queried)) queried]
+              [(cancel) Cancelled]
+              [(!= standard.directory (cast 0 : u8)) WrongKind]
+              [(!= standard.delete-pending (cast 0 : u8)) NotFound]
+              [(< standard.length 0) IoFailure]
+              [else Ok])
+            standard))))))
+
 ;: Snapshot the source behind a live reader. Taking it from the handle the
 ;: caller reads through ties the identity to those bytes.
 (cfg
@@ -1789,8 +1920,6 @@
         [handle : i64 (deref reader.state).handle]
         [id : FileId (FileId (cast 0 : u64) (cast 0 : u64) (cast 0 : u64))]
         [basic : BasicInfo (BasicInfo 0 0 0 0 (cast 0 : u32))]
-        [standard : StandardInfo
-          (StandardInfo 0 0 (cast 0 : u32) (cast 0 : u8) (cast 0 : u8))]
         (when
           (or
             (= handle -1)
@@ -1818,23 +1947,9 @@
             (ok-outcome? queried)
             (return (failed-source-snapshot queried))))
         (let
-          [queried : Outcome
-            (query-info
-              handle
-              (cast 1 : i32)
-              (ptr-cast (ptr-addr-of standard) : (MutPtr u8))
-              (cast (comptime (size-of (type StandardInfo))) : u32))]
-          (unless
-            (ok-outcome? queried)
-            (return (failed-source-snapshot queried))))
-        (cond
-          [(cancel) (failed-source-snapshot Cancelled)]
-          [(!= standard.directory (cast 0 : u8))
-            (failed-source-snapshot WrongKind)]
-          [(!= standard.delete-pending (cast 0 : u8))
-            (failed-source-snapshot NotFound)]
-          [(< standard.length 0) (failed-source-snapshot IoFailure)]
-          [else
+          [info (reader-info reader cancel)]
+          [standard (tuple-ref info 1)]
+          (if (ok-outcome? (tuple-ref info 0))
             (SourceSnapshot
               (if (source-attributes-admitted? basic.attributes)
                 Ok
@@ -1842,7 +1957,8 @@
               id
               standard.length
               (cast standard.links : u64)
-              basic.attributes)])))))
+              basic.attributes)
+            (failed-source-snapshot (tuple-ref info 0))))))))
 
 ;: Set the preserved source attributes plus ARCHIVE on the stage, read them
 ;: back and require the preserved bits to match before the optional flush.

@@ -162,6 +162,7 @@ coverage	enum:stdlib.format/FormatLayout	unreviewed
 coverage	enum:stdlib.format/FormatResult	unreviewed
 coverage	enum:stdlib.fs/FsDirectoryPayload	unreviewed
 coverage	enum:stdlib.fs/FsFileKind	unreviewed
+coverage	enum:stdlib.fs/FsLinuxDirectoryPage	unreviewed
 coverage	enum:stdlib.fs/FsWindowsNtCreateResult	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileIdentity	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileKind	unreviewed
@@ -171,8 +172,10 @@ coverage	enum:stdlib.fs/ResultFsMetadata	unreviewed
 coverage	enum:stdlib.fs/ResultIoStringVector	unreviewed
 coverage	enum:stdlib.fs_rooted/FileMode	unreviewed
 coverage	enum:stdlib.fs_rooted/Outcome	unreviewed
+coverage	enum:stdlib.fs_rooted/ReadResult	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedResult	unreviewed
+coverage	enum:stdlib.fs_rooted_windows/DirectoryItem	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/Durability	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/EntryKind	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/Outcome	unreviewed
@@ -504,8 +507,10 @@ coverage	function:stdlib.fs/fs-windows-file-kind-from-attributes	unreviewed
 coverage	function:stdlib.fs/fs-windows-nonzero-status	unreviewed
 coverage	function:stdlib.fs/fs-windows-transient-error-code?	unreviewed
 coverage	function:stdlib.fs/last-separator-index	unreviewed
+coverage	function:stdlib.fs/linux-directory-scan	unreviewed
 coverage	function:stdlib.fs/linux-file-kind-from-mode	unreviewed
 coverage	function:stdlib.fs/linux-read-dir-fd	unreviewed
+coverage	function:stdlib.fs/linux-read-dir-page!	unreviewed
 coverage	function:stdlib.fs/metadata-byte-at	unreviewed
 coverage	function:stdlib.fs/metadata-kind	unreviewed
 coverage	function:stdlib.fs/metadata-read-i64-from	unreviewed
@@ -527,7 +532,9 @@ coverage	function:stdlib.fs/windows-nt-create-not-found?	unreviewed
 coverage	function:stdlib.fs/windows-nt-create-ok?	unreviewed
 coverage	function:stdlib.fs/windows-nt-create-reparse-point?	unreviewed
 coverage	function:stdlib.fs/windows-nt-create-result-normalize	unreviewed
+coverage	function:stdlib.fs_rooted/check-reader	unreviewed
 coverage	function:stdlib.fs_rooted/close-file-identity!	unreviewed
+coverage	function:stdlib.fs_rooted/close-reader!	unreviewed
 coverage	function:stdlib.fs_rooted/create-population-directory	unreviewed
 coverage	function:stdlib.fs_rooted/directory-at	unreviewed
 coverage	function:stdlib.fs_rooted/directory-control	unreviewed
@@ -535,10 +542,14 @@ coverage	function:stdlib.fs_rooted/empty-file-identity	unreviewed
 coverage	function:stdlib.fs_rooted/file-at	unreviewed
 coverage	function:stdlib.fs_rooted/finished?	unreviewed
 coverage	function:stdlib.fs_rooted/linux-outcome	unreviewed
+coverage	function:stdlib.fs_rooted/list-directory	unreviewed
 coverage	function:stdlib.fs_rooted/never-cancelled	unreviewed
 coverage	function:stdlib.fs_rooted/ok?	unreviewed
+coverage	function:stdlib.fs_rooted/open-reader	unreviewed
 coverage	function:stdlib.fs_rooted/publish-directory!	unreviewed
 coverage	function:stdlib.fs_rooted/quarantine-entry	unreviewed
+coverage	function:stdlib.fs_rooted/read-into!	unreviewed
+coverage	function:stdlib.fs_rooted/reader-status	unreviewed
 coverage	function:stdlib.fs_rooted/record-file!	unreviewed
 coverage	function:stdlib.fs_rooted/remove-entry-tree!	unreviewed
 coverage	function:stdlib.fs_rooted/remove-owned-tree!	unreviewed
@@ -569,6 +580,8 @@ coverage	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-close	unrevi
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-ok?	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-unlock	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-injected-result	unreviewed
+coverage	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	unreviewed
+coverage	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-metadata-length	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-metadata-result	unreviewed
@@ -604,6 +617,7 @@ coverage	function:stdlib.fs_rooted_windows/clear-owned-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/create-population-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/created-file-id	unreviewed
 coverage	function:stdlib.fs_rooted_windows/directory-at	unreviewed
+coverage	function:stdlib.fs_rooted_windows/directory-names	unreviewed
 coverage	function:stdlib.fs_rooted_windows/drop-guard-state	unreviewed
 coverage	function:stdlib.fs_rooted_windows/entry-kind	unreviewed
 coverage	function:stdlib.fs_rooted_windows/failed-source-snapshot	unreviewed
@@ -613,13 +627,15 @@ coverage	function:stdlib.fs_rooted_windows/guard-acquire	unreviewed
 coverage	function:stdlib.fs_rooted_windows/guard-release!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/guard-revalidate	unreviewed
 coverage	function:stdlib.fs_rooted_windows/guard-status	unreviewed
+coverage	function:stdlib.fs_rooted_windows/list-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/never-cancel	unreviewed
+coverage	function:stdlib.fs_rooted_windows/next-directory-item!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/ok-outcome?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/open-mutation-entry	unreviewed
-coverage	function:stdlib.fs_rooted_windows/open-owned-mutation	unreviewed
 coverage	function:stdlib.fs_rooted_windows/publication-volume	unreviewed
 coverage	function:stdlib.fs_rooted_windows/publish-owned-directory!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/query-info	unreviewed
+coverage	function:stdlib.fs_rooted_windows/reader-info	unreviewed
 coverage	function:stdlib.fs_rooted_windows/relative-open-error	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-entry-tree!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-open-entry!	unreviewed
@@ -630,6 +646,7 @@ coverage	function:stdlib.fs_rooted_windows/rename-entry-no-replace	unreviewed
 coverage	function:stdlib.fs_rooted_windows/rename-entry-replace	unreviewed
 coverage	function:stdlib.fs_rooted_windows/rename-outcome	unreviewed
 coverage	function:stdlib.fs_rooted_windows/reopen-directory	unreviewed
+coverage	function:stdlib.fs_rooted_windows/reopen-self	unreviewed
 coverage	function:stdlib.fs_rooted_windows/same-id?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/same-object	unreviewed
 coverage	function:stdlib.fs_rooted_windows/source-attributes	unreviewed
@@ -1514,6 +1531,7 @@ coverage	struct:stdlib.format/Formatter	unreviewed
 coverage	struct:stdlib.fs/FsFileIdentity	unreviewed
 coverage	struct:stdlib.fs/FsFileLock	unreviewed
 coverage	struct:stdlib.fs/FsFileMetadataProbe	unreviewed
+coverage	struct:stdlib.fs/FsLinuxDirectoryScan	unreviewed
 coverage	struct:stdlib.fs/FsMetadata	unreviewed
 coverage	struct:stdlib.fs/FsStringVector	unreviewed
 coverage	struct:stdlib.fs/FsWindowsIoStatusBlock	unreviewed
@@ -1524,7 +1542,9 @@ coverage	struct:stdlib.fs_rooted/Directory	unreviewed
 coverage	struct:stdlib.fs_rooted/File	unreviewed
 coverage	struct:stdlib.fs_rooted/FileIdentity	unreviewed
 coverage	struct:stdlib.fs_rooted/Finished	unreviewed
+coverage	struct:stdlib.fs_rooted/Listing	unreviewed
 coverage	struct:stdlib.fs_rooted/Mutation	unreviewed
+coverage	struct:stdlib.fs_rooted/Reader	unreviewed
 coverage	struct:stdlib.fs_rooted/Status	unreviewed
 coverage	struct:stdlib.fs_rooted_linux/FsLinuxOpenHow	unreviewed
 coverage	struct:stdlib.fs_rooted_linux/FsLinuxRootedDirectory	unreviewed
@@ -1542,6 +1562,7 @@ coverage	struct:stdlib.fs_rooted_linux/FsLinuxRootedSourceSnapshot	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/AttributeTag	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/BasicInfo	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/Directory	unreviewed
+coverage	struct:stdlib.fs_rooted_windows/DirectoryCursor	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/File	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/FileId	unreviewed
 coverage	struct:stdlib.fs_rooted_windows/Finished	unreviewed
@@ -1799,6 +1820,7 @@ coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-write	unreviewed
 coverage	value:stdlib.fs_rooted_windows/admitted-attributes	unreviewed
 coverage	value:stdlib.fs_rooted_windows/child-share	unreviewed
 coverage	value:stdlib.fs_rooted_windows/directory-access	unreviewed
+coverage	value:stdlib.fs_rooted_windows/directory-list-access	unreviewed
 coverage	value:stdlib.fs_rooted_windows/directory-mutation-access	unreviewed
 coverage	value:stdlib.fs_rooted_windows/directory-tree-access	unreviewed
 coverage	value:stdlib.fs_rooted_windows/preserved-attributes	unreviewed

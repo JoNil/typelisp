@@ -10,6 +10,7 @@
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.crypto_sha256 as sha256)
@@ -393,24 +394,47 @@
   [key : (& PackageCacheKey)]
   [policy : inventory.CheckoutPolicy])
   (:cold) : ResultPackageVerifiedInventory
-  (match (fs.try-file-kind-no-follow entry-path)
-    [(OkFsFileKind kind)
+  ;; Standalone queries own their root. Transaction admission already has
+  ;; one open and borrows it through package-cache-verify-checkout.
+  (with
+    ([dir
+        (rooted.open-root entry-path rooted.never-cancelled)
+        rooted.drop-directory])
+    (let
+      [opened (rooted.directory-status (& dir))]
       (unless
-        (fs.file-kind-directory? kind)
-        (return
-          (Err
-            (inventory.invalid
-              "checkout inventory: cache root is not a physical directory"))))]
-    [(ErrFsFileKind (IoNotFound _))
-      (return
-        (Err
-          (inventory.invalid
-            "checkout inventory: cache root is not a physical directory")))]
-    [(ErrFsFileKind _)
-      (return
-        (Err
-          (inventory.unavailable
-            "checkout inventory: cannot inspect cache root")))])
+        (rooted.ok? opened.operation)
+        (let
+          [failure
+            (if (inventory.physical-mismatch? opened.operation)
+              (inventory.invalid
+                "checkout inventory: cache root is not a physical directory")
+              (inventory.unavailable
+                "checkout inventory: cannot inspect cache root"))]
+          (return
+            (Err
+              (if (inventory.close-failed? opened.close)
+                (inventory.with-close-error failure)
+                failure)))))
+      (let
+        [result
+          (package-cache-verify-checkout
+            entry-path
+            key
+            (inventory.Checkout (& dir) policy rooted.never-cancelled))]
+        [closed (rooted.close-directory! (&mut dir))]
+        (if (rooted.ok? closed)
+          result
+          (match result
+            [(Ok _)
+              (Err (inventory.unavailable "checkout inventory: close failed"))]
+            [(Err failure) (Err (inventory.with-close-error failure))]))))))
+
+(define (package-cache-verify-checkout
+  [entry-path : (& str)]
+  [key : (& PackageCacheKey)]
+  [checkout : (inventory.Checkout dir)])
+  (:cold) : ResultPackageVerifiedInventory
   (match (package-cache-check-regular
     (& (fs.path-join entry-path "typelisp.pkg"))
     "typelisp.pkg")
@@ -462,11 +486,10 @@
             [(Ok value) value]
             [(Err message) (return (Err (inventory.invalid message)))])]
         (match (inventory.package-inventory-verify
-          entry-path
+          (& checkout)
           (& key.commit)
           (& raw)
-          (& decoded)
-          policy)
+          (& decoded))
           [(Ok _) (Ok (PackageVerifiedInventory decoded digest))]
           [(Err message) (Err message)])))))
 
