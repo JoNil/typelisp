@@ -854,9 +854,12 @@
 (define (spec-state-expr-get [state : (& state SpecState)] [id : i64]) : ast.AstExpr
   (spec-owner-expr-get (spec-state-owner state) id))
 
+;; Evaluate a comptime argument at its parameter's type, as the checker types
+;; a run-time argument.
 (define (spec-ctfe-eval
   [state : (& state SpecState)]
   [expr : (& ast.AstExpr)]
+  [param-ty : (& ast.AstType)]
   [module : i64]
   [fuel : i64]) : ctfe.ResultCtfe
   (let
@@ -869,7 +872,8 @@
           (ctfe.ctfe-reflect-info-list-in-scope
             (ctfe.ctfe-env-reflections (& ctfe-env))
             module)))]
-    (ctfe.compiler-ctfe-eval expr scoped fuel)))
+    [expected : ast.AstMaybeType (ctfe.ctfe-literal-context-type param-ty)]
+    (ctfe.ctfe-eval-expected expr scoped fuel (& expected))))
 
 (define (spec-type-kind? [ty : (& ast.AstType)]) : bool
   (cbi.compiler-builtin-refresh!)
@@ -4354,6 +4358,7 @@
               (match (spec-ctfe-eval
                 state
                 (& arg)
+                (& param-ty)
                 arg-module
                 (ctfe.ctfe-fuel-limit))
                 [(Ok value _)

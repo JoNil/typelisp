@@ -16145,16 +16145,15 @@
             (Var var-id)
             ty)))]))
 
+;; A folded cast can take a literal past the f32 range: it rounds to an
+;; infinity as cvtsd2ss does.
 (define (lower-float-literal-bits [text : String] [ty : (& ast.AstType)]) : u64
-  (match ty
-    [(F32)
-      (match (cfloat.compiler-float-parse-f32-bits text)
-        [(CompilerFloatSomeBits bits) bits]
-        [(CompilerFloatNoBits) (cast 0 : u64)])]
-    [_
-      (match (cfloat.compiler-float-parse-f64-bits text)
-        [(CompilerFloatSomeBits bits) bits]
-        [(CompilerFloatNoBits) (cast 0 : u64)])]))
+  (match (cfloat.compiler-float-parse-f64 text)
+    [(CompilerFloatSomeF64 value)
+      (match ty
+        [(F32) (cast (cfloat.compiler-float-f32-bits-from-f64 value) : u64)]
+        [_ (cfloat.compiler-float-f64-bits value)])]
+    [(CompilerFloatNoF64) (cast 0 : u64)]))
 
 (define (lower-literal-value-with-type
   [source-names : ci.InternSourceNameSessionHandle]

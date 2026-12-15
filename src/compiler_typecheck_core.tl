@@ -62849,11 +62849,11 @@
       (TcSelectedBinOpResult.Err message next)]
     [(TcSelectedResult.Ok left-ty left-child next)
       (match (let
-        ;; A shift's computed count keeps its own type, as with an expected
-        ;; result (`tc-infer-selected-binary`); a literal count takes the
-        ;; shifted value's.
+        ;; As with an expected result (`tc-infer-selected-binary`).
         [own-count? : bool
-          (and (tc-shift-binop? op) (not (tc-integer-literal-expr? ctx right)))]
+          (ast.ast-binop-count-own-type?
+            op
+            (tc-integer-literal-expr? ctx right))]
         (tc-infer-selected
           ctx
           env
@@ -63995,10 +63995,9 @@
                   env
                   (& (tc-context-expr-get ctx right-id))
                   (typed.TypedSyntax.Source right-id)
-                  ;; A shift's computed count keeps its own type; only the shifted
-                  ;; value takes the result's. A literal count takes it too, as
-                  ;; legacy typing gives it (`(shl 1 -1)` shifts by an i64).
-                  (if (and (tc-shift-binop? op) (not literal-right?))
+                  ;; Only the shifted value takes the result's type. A literal
+                  ;; count takes it too (`(shl 1 -1)` shifts by an i64).
+                  (if (ast.ast-binop-count-own-type? op literal-right?)
                     ast.AstMaybeType.No
                     (ast.AstMaybeType.Some operand-ty))
                   source
