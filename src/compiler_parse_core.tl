@@ -3774,6 +3774,11 @@
       name-id
       -1)))
 
+(define (compiler-parse-declaration-name? [name : i64]) : bool
+  (compiler-parse-dispatch-decls-tag?
+    (compiler-parse-default-dispatch-tag-id
+      (ci.intern-active-syntax-source-name-id-or name true name))))
+
 (define (compiler-parse-callable-type? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (Func _ _) (CFunc _ _) (Invalidate _ _)) true]

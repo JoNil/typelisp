@@ -585,8 +585,8 @@ decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set
 decl	struct:stdlib.json/JsonMember	struct	stdlib/json.tl	62	1	ordinary	-	-	-
 decl	struct:stdlib.json/JsonMemberSeq	struct	stdlib/json.tl	68	1	ordinary	-	-	-
 decl	struct:stdlib.json/JsonSeq	struct	stdlib/json.tl	57	1	ordinary	-	-	-
-decl	struct:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/Vec	struct	stdlib/json.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	struct:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/Vec	struct	stdlib/json.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	struct:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/Vec	struct	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	struct:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/Vec	struct	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
 decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	300	1	ordinary	-	-	-
 operation	function:stdlib.json/char-code	surface:cast
 operation	function:stdlib.json/char-code-at	surface:string-ref
@@ -4838,8 +4838,8 @@ decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set
 decl	struct:stdlib.json/JsonMember	struct	stdlib/json.tl	62	1	ordinary	-	-	-
 decl	struct:stdlib.json/JsonMemberSeq	struct	stdlib/json.tl	68	1	ordinary	-	-	-
 decl	struct:stdlib.json/JsonSeq	struct	stdlib/json.tl	57	1	ordinary	-	-	-
-decl	struct:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/Vec	struct	stdlib/json.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	struct:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/Vec	struct	stdlib/json.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	struct:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/Vec	struct	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	struct:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/Vec	struct	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
 decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	300	1	ordinary	-	-	-
 operation	function:stdlib.json/char-code	surface:cast
 operation	function:stdlib.json/char-code-at	surface:string-ref

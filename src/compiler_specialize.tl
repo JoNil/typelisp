@@ -5817,114 +5817,51 @@
   [state : (&mut state SpecState)]) : ResultSpecDeclsWithPaths
   (let
     [count : i64 (ast.ast-decl-list-len (& decls))]
-    [decl-cursor : ast.AstDeclList decls]
-    [path-cursor : ast.AstDeclPathList
-      (owned_view.compiler-owned-reference-shared-view paths)]
     [out : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
-    [out-paths : ast.AstDeclPathList
-      (ast.ast-decl-path-list-with-capacity count)]
-    ;; Per kept declaration: the declaration it came from, for its origin.
-    [sources : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
-    [source-keys : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-    [source-slots : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    ;; Per kept declaration: its input index.
+    [kept-sources : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
     ;; Per dropped template, by order: the kept count before it and its input
     ;; index.
     [drop-positions : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
     [drop-sources : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
     [drops : i64 0]
-    [input-index : i64 0]
     [module : i64 cbi.compiler-builtin-id-fix-empty]
-    [result : ResultSpecDeclsWithPaths
-      (Err
-        (box
-          (cdiag.compiler-diagnostic-simple
-            "<internal>"
-            1
-            1
-            "specialization rewrite with paths did not finish")))]
-    [done : bool false]
-    (while (not done)
-      (match (ast.ast-decl-list-step decl-cursor)
-        [(Nil)
-          (let
-            [placement : SpecInstancePlacement
-              (spec-instance-placement
-                owner
-                (ast.ast-decl-list-len (& out))
-                (& drop-positions)
-                drops
-                (& state.generated))]
-            (set!
-              result
-              (Ok
-                (spec-splice-instances
-                  (& out)
-                  (& sources)
-                  (& source-keys)
-                  (& source-slots)
-                  (& state.generated)
-                  (& placement))
-                (spec-splice-instance-paths
-                  (& out-paths)
-                  paths
-                  fallback-path
-                  (& drop-sources)
-                  (& placement)))))
-          (set! done true)]
-        [(Cons decl rest)
-          (let
-            [decl-path : String
-              (gen-path-list-head-or (& path-cursor) fallback-path)]
-            [owner-id : i64
-              (ast.ast-decl-path-list-owner-id
-                (& path-cursor)
-                0
-                cbi.compiler-builtin-id-fix-empty)]
-            [provenance-id : i64
-              (ast.ast-decl-path-list-provenance-id
-                (& path-cursor)
-                0
-                cbi.compiler-builtin-id-fix-empty)]
-            (match (& decl)
-              [(Module next-module) (set! module next-module)]
-              [_ unit])
-            (match (spec-rewrite-decl-with-owner
-              owner
-              (ast.ast-place-shared-view decl)
-              (& (spec-template-env-in-module templates module))
-              state)
-              [(Ok maybe-decl)
-                (match maybe-decl
-                  ;; Only a template is dropped.
-                  [(None)
-                    (set!
-                      (array-ref drop-positions drops)
-                      (ast.ast-decl-list-len (& out)))
-                    (set! (array-ref drop-sources drops) input-index)
-                    (+= drops 1)]
-                  [(Some rewritten-decl)
-                    (let
-                      [kept : i64 (ast.ast-decl-list-len (& out))]
-                      (set!
-                        (array-ref source-keys kept)
-                        (parser.compiler-parse-decl-list-storage-key (& rest)))
-                      (set! (array-ref source-slots kept) (- rest.offset 1))
-                      (ast.ast-decl-list-push
-                        (&mut sources)
-                        (ast.ast-place-shared-view decl))
-                      (ast.ast-decl-list-push (&mut out) rewritten-decl)
-                      (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-                        (&mut out-paths)
-                        decl-path
-                        owner-id
-                        provenance-id))])
-                (+= input-index 1)
-                (set! decl-cursor rest)
-                (set! path-cursor (gen-path-list-tail (& path-cursor)))]
-              [(Err diag)
-                (set! result (Err diag))
-                (set! done true)]))]))
-    result))
+    (for [index (iterator.range 0 count)]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed (& decls) index)]
+        [kept : i64 (ast.ast-decl-list-len (& out))]
+        (match decl
+          [(Module next-module) (set! module next-module)]
+          [_ unit])
+        (match (try
+          (spec-rewrite-decl-with-owner
+            owner
+            (owned_view.compiler-owned-reference-shared-view decl)
+            (& (spec-template-env-in-module templates module))
+            state))
+          ;; Only a template is dropped.
+          [(None)
+            (set! (array-ref drop-positions drops) kept)
+            (set! (array-ref drop-sources drops) index)
+            (+= drops 1)]
+          [(Some rewritten)
+            (set! (array-ref kept-sources kept) index)
+            (ast.ast-decl-list-push (&mut out) rewritten)])))
+    (spec-splice-instances
+      (& decls)
+      paths
+      fallback-path
+      (& out)
+      (& kept-sources)
+      (& drop-sources)
+      (& state.generated)
+      (&
+        (spec-instance-placement
+          owner
+          (ast.ast-decl-list-len (& out))
+          (& drop-positions)
+          drops
+          (& state.generated))))))
 
 (defstruct SpecInstancePlacement
   ;; Per instance: its template's order.
@@ -5998,99 +5935,73 @@
         (set! (array-ref tails position) index)))
     (SpecInstancePlacement orders heads tails nexts)))
 
-;; The kept declarations with the instances spliced in, and the kept
-;; declarations' origin aliases registered at their final positions.
+;; The kept declarations with the instances spliced in. Each takes the path,
+;; owner, provenance and origin of the input declaration it came from: an
+;; instance, of its template, whose input index `drop-sources` holds by order.
 (define (spec-splice-instances
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [fallback-path : (& str)]
   [kept : (& kept ast.AstDeclList)]
-  [sources : (& sources ast.AstDeclList)]
-  [source-keys : (& source-keys (__tl_dyn-array i64))]
-  [source-slots : (& source-slots (__tl_dyn-array i64))]
+  [kept-sources : (& kept-sources (__tl_dyn-array i64))]
+  [drop-sources : (& drop-sources (__tl_dyn-array i64))]
   [generated : (& generated ast.AstDeclList)]
-  [placement : (& placement SpecInstancePlacement)]) : ast.AstDeclList
+  [placement : (& placement SpecInstancePlacement)]) : ResultSpecDeclsWithPaths
   (let
     [kept-count : i64 (ast.ast-decl-list-len kept)]
-    [out : ast.AstDeclList
-      (ast.ast-decl-list-with-capacity
-        (+ kept-count (ast.ast-decl-list-len generated)))]
+    [count : i64 (+ kept-count (ast.ast-decl-list-len generated))]
+    [out : ast.AstDeclList (ast.ast-decl-list-with-capacity count)]
+    [out-paths : ast.AstDeclPathList
+      (ast.ast-decl-path-list-with-capacity count)]
     [origins : parser.CompilerParseDeclOriginAliasVec
-      (parser.compiler-parse-decl-origin-alias-vec-with-capacity kept-count)]
-    (for [position (iterator.range 0 (+ kept-count 1))]
+      (parser.compiler-parse-decl-origin-alias-vec-with-capacity count)]
+    [position : i64 0]
+    [instance : i64 (array-ref placement.heads 0)]
+    (while (or (>= instance 0) (< position kept-count))
       (let
-        [instance : i64 (array-ref placement.heads position)]
-        (while (>= instance 0)
-          (ast.ast-decl-list-push
-            (&mut out)
-            (ast.ast-decl-list-get generated instance (ast.ast-decl-fallback)))
-          (set! instance (array-ref placement.nexts instance))))
-      (when
-        (< position kept-count)
-        (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
-          (&mut origins)
-          (ast.ast-decl-list-len (& out))
-          1
-          (array-ref source-keys position)
-          (array-ref source-slots position)
-          (& (ast.ast-decl-list-get sources position (ast.ast-decl-fallback)))
-          false)
-        (ast.ast-decl-list-push
-          (&mut out)
-          (ast.ast-decl-list-get kept position (ast.ast-decl-fallback)))))
-    (parser.compiler-parse-decl-origin-alias-vec-register! (& out) (& origins))
-    out))
-
-;; The paths of `spec-splice-instances`' result: an instance takes its
-;; template's path, owner and provenance. `drop-sources` holds, per template
-;; order, the template's index in the input paths.
-(define (spec-splice-instance-paths
-  [kept-paths : (& kept-paths ast.AstDeclPathList)]
-  [input-paths : (& input-paths ast.AstDeclPathList)]
-  [fallback-path : (& str)]
-  [drop-sources : (& drop-sources (__tl_dyn-array i64))]
-  [placement : (& placement SpecInstancePlacement)]) : ast.AstDeclPathList
-  (let
-    [kept-count : i64 (ast.ast-decl-path-list-len kept-paths)]
-    [out : ast.AstDeclPathList
-      (ast.ast-decl-path-list-with-capacity
-        (+ kept-count (array-length placement.orders)))]
-    (for [position (iterator.range 0 (+ kept-count 1))]
-      (let
-        [instance : i64 (array-ref placement.heads position)]
-        (while (>= instance 0)
-          (let
-            [order : i64 (array-ref placement.orders instance)]
-            [source : i64
+        [instance? : bool (>= instance 0)]
+        [decl : ast.AstDecl
+          (if instance?
+            (ast.ast-decl-list-get generated instance (ast.ast-decl-fallback))
+            (ast.ast-decl-list-get kept position (ast.ast-decl-fallback)))]
+        [source : i64
+          (if instance?
+            (let
+              [order : i64 (array-ref placement.orders instance)]
               (if (>= order 0)
                 (array-ref drop-sources order)
-                -1)]
-            (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-              (&mut out)
-              (ast.ast-decl-path-list-get
-                input-paths
-                source
-                (string.copy fallback-path))
-              (ast.ast-decl-path-list-owner-id
-                input-paths
-                source
-                cbi.compiler-builtin-id-fix-empty)
-              (ast.ast-decl-path-list-provenance-id
-                input-paths
-                source
-                cbi.compiler-builtin-id-fix-empty)))
-          (set! instance (array-ref placement.nexts instance))))
-      (when
-        (< position kept-count)
+                -1))
+            (array-ref kept-sources position))]
+        (when
+          (>= source 0)
+          (parser.compiler-parse-decl-origin-alias-vec-push-key-slot!
+            (&mut origins)
+            (ast.ast-decl-list-len (& out))
+            1
+            (parser.compiler-parse-decl-list-storage-key decls)
+            (+ decls.offset source)
+            (& decl)
+            instance?))
+        (ast.ast-decl-list-push (&mut out) decl)
         (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-          (&mut out)
-          (ast.ast-decl-path-list-get kept-paths position "")
+          (&mut out-paths)
+          (ast.ast-decl-path-list-get paths source (string.copy fallback-path))
           (ast.ast-decl-path-list-owner-id
-            kept-paths
-            position
+            paths
+            source
             cbi.compiler-builtin-id-fix-empty)
           (ast.ast-decl-path-list-provenance-id
-            kept-paths
-            position
-            cbi.compiler-builtin-id-fix-empty))))
-    out))
+            paths
+            source
+            cbi.compiler-builtin-id-fix-empty))
+        (unless instance? (+= position 1))
+        (set!
+          instance
+          (if instance?
+            (array-ref placement.nexts instance)
+            (array-ref placement.heads position)))))
+    (parser.compiler-parse-decl-origin-alias-vec-register! (& out) (& origins))
+    (Ok out out-paths)))
 
 ;; Explicit production entrypoints.  The owner is assembled once and is
 ;; threaded through normalization, template collection, and the rewrite

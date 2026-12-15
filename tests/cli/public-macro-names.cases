@@ -1,0 +1,279 @@
+# A callable that a macro of its module hides is rejected once, at its own
+# declaration, by `check`, `build` and `test` at every optimization level,
+# whether or not anything reaches it (#11747).
+do none
+opt 0 1 2 s
+
+case macro-name-function
+step check
+run check "{{root}}/tests/safety/macro_name_function_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr count = 1 ^error
+stderr contains error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+stderr after ^error\[E0206\]:
+next-line .*macro_name_function_reject.tl:2:1$
+step build
+run build "{{root}}/tests/safety/macro_name_function_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr count = 1 ^error
+stderr after ^error\[E0206\]:
+next-line .*macro_name_function_reject.tl:2:1$
+
+case macro-name-local-macro
+run build "{{root}}/tests/safety/macro_name_local_macro_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `add-one` is a macro here
+next-line .*macro_name_local_macro_reject.tl:5:1$
+
+# A declaration without a body has no other position to fall back on.
+case macro-name-generated-struct
+run build "{{root}}/tests/safety/macro_name_generated_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `or` is a macro here
+next-line .*macro_name_generated_reject.tl:6:1$
+
+# `test` drops what no case reaches, and specialization drops templates, before
+# typechecking. Each file's case passes only if the macro runs.
+case macro-name-unreached
+sh printf '%s\n' '(define (and [a : bool] [b : bool]) : bool true)' > "{{dir}}/function.tl"
+sh printf '%s\n' '(define (and [comptime N : bool] [b : bool]) : bool true)' > "{{dir}}/template.tl"
+sh printf '%s\n' '(extern (and [a : bool] [b : bool]) : bool)' > "{{dir}}/extern.tl"
+sh printf '%s\n' '(define (f [a : bool] [b : bool]) : bool true)' '(define and f)' > "{{dir}}/global.tl"
+sh printf '%s\n' '(defstruct and (a bool) (b bool))' > "{{dir}}/struct.tl"
+sh printf '%s\n' '(define (f [a : bool] [b : bool]) : bool true)' '(defdispatch and (scalar f))' > "{{dir}}/dispatch.tl"
+sh printf '%s\n' '(defenum E (and bool bool) (N))' > "{{dir}}/variant.tl"
+sh for CCV_f in function template extern global struct dispatch variant; do printf '%s\n' '(test shown (if (and false false) (begin (array-ref (array 1 2) (- 0 1)) unit) unit))' '(define (main) : i64 1)' >> "{{dir}}/$CCV_f.tl"; done
+step check-function
+run check "{{dir}}/function.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*function.tl:1:1$
+step build-function
+run build "{{dir}}/function.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*function.tl:1:1$
+step test-function
+run test "{{dir}}/function.tl" --opt-level {{opt}}
+exit 2
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*function.tl:1:1$
+step check-template
+run check "{{dir}}/template.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*template.tl:1:1$
+step build-template
+run build "{{dir}}/template.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*template.tl:1:1$
+step test-template
+run test "{{dir}}/template.tl" --opt-level {{opt}}
+exit 2
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*template.tl:1:1$
+step check-extern
+run check "{{dir}}/extern.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*extern.tl:1:1$
+step build-extern
+run build "{{dir}}/extern.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*extern.tl:1:1$
+step test-extern
+run test "{{dir}}/extern.tl" --opt-level {{opt}}
+exit 2
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*extern.tl:1:1$
+step check-global
+run check "{{dir}}/global.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*global.tl:2:1$
+step build-global
+run build "{{dir}}/global.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*global.tl:2:1$
+step test-global
+run test "{{dir}}/global.tl" --opt-level {{opt}}
+exit 2
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*global.tl:2:1$
+step check-struct
+run check "{{dir}}/struct.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*struct.tl:1:1$
+step build-struct
+run build "{{dir}}/struct.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*struct.tl:1:1$
+step test-struct
+run test "{{dir}}/struct.tl" --opt-level {{opt}}
+exit 2
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*struct.tl:1:1$
+step check-dispatch
+run check "{{dir}}/dispatch.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*dispatch.tl:2:1$
+step build-dispatch
+run build "{{dir}}/dispatch.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*dispatch.tl:2:1$
+step test-dispatch
+run test "{{dir}}/dispatch.tl" --opt-level {{opt}}
+exit 2
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*dispatch.tl:2:1$
+step check-variant
+run check "{{dir}}/variant.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*variant.tl:1:1$
+step build-variant
+run build "{{dir}}/variant.tl" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*variant.tl:1:1$
+step test-variant
+run test "{{dir}}/variant.tl" --opt-level {{opt}}
+exit 2
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*variant.tl:1:1$
+
+case macro-name-values
+run build "{{root}}/tests/safety/macro_name_values_ok.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/values{{exe}}"
+stderr empty
+exec "{{dir}}/values{{exe}}"
+exit 42
+
+case macro-name-enum-template
+run build "{{root}}/tests/safety/macro_name_enum_template_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `or` is a macro here
+next-line .*macro_name_enum_template_reject.tl:6:1$
+
+# An import exposes the macros it binds, and a module's own function shadows a
+# macro of a flat generated import: these names are no macros here.
+case macro-name-item-only
+run build "{{root}}/tests/safety/macro_name_import/item_only_ok.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/out{{exe}}"
+stderr empty
+exec "{{dir}}/out{{exe}}"
+exit 42
+
+case macro-name-star-of-star
+run build "{{root}}/tests/safety/macro_name_import/star_of_star_ok.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/out{{exe}}"
+stderr empty
+exec "{{dir}}/out{{exe}}"
+exit 42
+
+case macro-name-flat-generated
+run build "{{root}}/tests/safety/macro_name_import/flat_generated_ok.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/out{{exe}}"
+stderr empty
+exec "{{dir}}/out{{exe}}"
+exit 42
+
+case macro-name-declaration-alias
+run build "{{root}}/tests/safety/macro_name_import/declaration_alias_ok.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/out{{exe}}"
+stderr empty
+exec "{{dir}}/out{{exe}}"
+exit 42
+
+# `(test answer unit)` is a test declaration whatever `test` is bound to.
+case macro-name-declaration-alias-reject
+run build "{{root}}/tests/safety/macro_name_import/declaration_alias_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `test` is a declaration keyword
+next-line .*declaration_alias_reject.tl:2:1$
+
+# The type of the imported function comes from the stdlib's prebuilt interface,
+# then from its source.
+case macro-name-stdlib-alias
+file alias.tl
+(define (main) : i64 1)
+(import stdlib.string.string-length as or)
+end-file
+step prebuilt
+run compile "{{dir}}/alias.tl" --opt-level {{opt}} -o "{{dir}}/alias.s"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `or` is a macro here
+next-line .*alias.tl:2:1$
+step source
+run compile "{{dir}}/alias.tl" --opt-level {{opt}} --no-prebuilt-stdlib -o "{{dir}}/alias.s"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `or` is a macro here
+next-line .*alias.tl:2:1$
+
+# A dependency is checked when its interface is made, so the error names its
+# file; a consumer of the finished interface is checked against it.
+case macro-name-package
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(define (twice [a : i64]) : i64
+  (+ a a))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib.twice)
+(define (main) : i64 (twice 21))
+end-file
+step interface
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step alias
+sh printf '%s\n' '(define (main) : i64 1)' '(import dep.src.lib.twice as or)' > "{{dir}}/app/src/main.tl"
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `or` is a macro here
+next-line .*main.tl:2:1$
+step dependency
+sh printf '%s\n' '(define (twice [a : i64]) : i64 (+ a a))' '(define (and [a : i64]) : i64 a)' > "{{dir}}/dep/src/lib.tl"
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*lib.tl:2:1$

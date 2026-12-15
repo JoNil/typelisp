@@ -1642,9 +1642,9 @@ reference path, for example `macro -> helper -> extern-name`.
 
 Expansion runs after parsing/import loading and before runtime typechecking.
 The expander resolves a list head in the macro namespace first; if no macro
-is found, the form is left for ordinary value-call checking. A module may not
-declare a local value/function and a local macro with the same unqualified
-name. Macro expansion is hygienic (section 3.7.2); parser-owned
+is found, the form is left for ordinary value-call checking. Nothing callable
+may therefore take the name of a macro its module sees (section 5.3). Macro
+expansion is hygienic (section 3.7.2); parser-owned
 guard/conditional forms such as `when`, `unless`, and `cond` introduce no
 user-visible bindings.
 
@@ -4125,7 +4125,8 @@ remain in separate namespaces.
 - Types: enum and struct type names.
 - Macros: top-level `defmacro` declarations. Macros live in a separate
   compile-time namespace and are looked up only while expanding expression
-  heads, so a macro and a value may share a spelling.
+  heads, so a macro and a value that is not callable may share a spelling
+  (section 5.3).
 - Enum variant constructors and struct constructors/field accessors.
 
 Cross-module access therefore requires only that the item exist and that the
@@ -4241,7 +4242,8 @@ path.
 The compile driver loads `stdlib.core_macros` as an implicit macro prelude.
 Bare `when`, `unless`, `and`, `or`, scalar `for`, `any?`, `all?`, `+=`, `-=`,
 and bracket-arm `cond` resolve to the prelude macros of `stdlib.core_macros`
-unless a local or imported macro with the same name takes precedence. The core `cond` surface is
+unless a local or imported macro with the same name takes precedence. A
+function with such a name is rejected (section 5.3). The core `cond` surface is
 `(cond [test expr ...] ... [else fallback ...])`; flat
 `(cond test expr ... fallback)` calls are rejected. The module can also be
 imported explicitly, for example `(import stdlib.core_macros as core)`, and its
@@ -6010,14 +6012,23 @@ the name. An item import may not bind one of these names, whatever the item is;
 a module alias may, because its members are called qualified.
 A `define` function or `defmacro` may be named `set!` or `replace!` so that a
 module can export it; it is reached only by a qualified call such as
-`byte_buf.set!`. Prelude macros such as `when` and `and` are not built-in forms.
-A program may declare the name, but only a `defmacro` replaces the prelude
-macro: a bare call still expands the macro when the name is a function.
+`byte_buf.set!`.
 Top-level declaration keywords (`define`, `test`, `defstruct`, ...) are
 reserved for macros: a `defmacro` with one of those names is an error, because
-a bare top-level use is that declaration and never expands. A function,
-parameter or other binding may use the name, since an expression-position call
-is not a declaration.
+a bare top-level use is that declaration and never expands. An item import may
+not bind a macro under one of those names. A function, parameter or other
+binding may use the name, since an expression-position call is not a
+declaration.
+
+A callable may not take the name of a macro that a bare call would expand
+either: one the module declares or imports, or a prelude macro such as `when` or
+`and`. A function (with or without `comptime` parameters), extern, dispatch,
+struct, variant with a payload, or binding or item import of a function value
+with that name is an error, also when a macro generated it or nothing uses it. A
+value that is not callable, a field, a variant without a payload or a module
+alias may use the name, and a `defmacro` or an imported macro may replace a
+prelude macro. A flat generated import is not checked: the module's own
+declarations shadow the macros it brings in (section 4.4).
 
 ### 5.4 Arithmetic and logical operators
 

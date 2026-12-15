@@ -60829,19 +60829,105 @@
       (tc-bind-unsafe-id env key ty)
       (tc-bind-id env key ty))))
 
-;; The parser rejects declared functions and parameters a bare call cannot
-;; reach. Any other value may take its function type from its initializer.
-(define (tc-callable-name-check [name : i64] [ty : (& ast.AstType)]) : ResultTcUnit
+;; A bare call to a macro's name always expands the macro, so nothing callable
+;; may take it (#11747). A flat generated import is no obstacle: the module's
+;; own declarations shadow what it brings in (SPEC 4.4).
+(define (tc-macro-name-check [ctx : TcContext] [name : i64]) : ResultTcUnit
+  (let
+    [symbols (tc-context-symbols ctx)]
+    [handle : i64
+      (macro-visible-handle-in-module
+        symbols
+        (macro-source-module-id (tc-context-module-id ctx))
+        name)]
+    (if (or
+      (not (csym.compiler-symbols-handle-found? handle))
+      (tc-flat-import-of?
+        ctx
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          symbols
+          (csym.compiler-symbol-handle-index handle)
+          (csym.compiler-symbol-root-module-id))))
+      Ok
+      (tc-err-unit
+        (TypeMismatch)
+        (str_cat.str-cat
+          "typecheck: `"
+          (tc-env-key-name-text name)
+          (if (parser.compiler-parse-declaration-name? name)
+            "` is a declaration keyword and cannot name an imported macro"
+            "` is a macro here and cannot be declared as a function"))))))
+
+;; Only a flat import binds a generated module's macros bare elsewhere.
+(define (tc-flat-import-of? [ctx : TcContext] [target : i64])
+  (:cold) : bool
+  (match (tc-context-program ctx)
+    [(Program decls)
+      (for [index (iterator.range 0 (ast.ast-decl-list-len (deref decls)))]
+        (match (ast.ast-decl-list-ref-borrowed (deref decls) index)
+          [(Import _ (Spec (Module) _ (Some source) (Some alias) _))
+            (when
+              (and
+                (= source target)
+                (= alias cbi.compiler-builtin-id-fix-empty))
+              (return (!= target (tc-context-module-id ctx))))]
+          [_ unit]))])
+  false)
+
+;; The parser rejects declared names a form hides, but cannot type a value.
+(define (tc-callable-name-check
+  [ctx : TcContext]
+  [name : i64]
+  [ty : (& ast.AstType)]) : ResultTcUnit
   (unless (parser.compiler-parse-callable-type? ty) (return Ok))
   (let
     [form : i64 (parser.compiler-parse-form-name-id name)]
     (if (< form 0)
-      Ok
+      (tc-macro-name-check ctx name)
       (tc-err-unit
         (TypeMismatch)
         (str_cat.str-cat
           "typecheck: "
           (parser.compiler-parse-form-head-message (ci.intern-str form)))))))
+
+(define (tc-callable-params-check
+  [ctx : TcContext]
+  [params : (& params ast.AstParamList)]) : ResultTcUnit
+  (for [index (iterator.range 0 params.len)]
+    (match (& (array-ref params.slots index))
+      [(Param name ty _) (try (tc-callable-name-check ctx name ty))]))
+  Ok)
+
+(define (tc-declared-names-check
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decl : (& ast.AstDecl)]) : ResultTcUnit
+  (match (ast.ast-decl-unwrapped decl)
+    [(DefFn _ name params _ _ _)
+      (try (tc-callable-params-check ctx (& params)))
+      (tc-macro-name-check ctx name)]
+    [(or (DefDispatch _ name _) (DefStruct _ name _ _ _)
+         (DefStructLifetimes _ name _ _ _ _))
+      (tc-macro-name-check ctx name)]
+    [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
+      (for [index (iterator.range 0 variants.len)]
+        (match (& (array-ref variants.slots index))
+          [(Def name fields _)
+            (when (> fields.len 0) (try (tc-macro-name-check ctx name)))]))
+      Ok]
+    [(or (Def _ name _ _) (Extern _ name _ _ _))
+      (match (tc-lookup-id env (tc-check-decl-scoped-name-id ctx name))
+        [(Ok ty) (tc-callable-name-check ctx name (& ty))]
+        [(Err _) Ok])]
+    [(Import _ (Spec (ModuleItem item) _ (Some target) (Some name) _))
+      (match (tc-import-alias-source-value-type env target item)
+        [(Ok ty) (tc-callable-name-check ctx name (& ty))]
+        ;; A bare top-level use would be that declaration (#11814).
+        [(Err _)
+          (if (parser.compiler-parse-declaration-name? name)
+            (tc-macro-name-check ctx name)
+            Ok)])]
+    [_ Ok]))
 
 (define (tc-build-top-env-bind-decl-in-module
   [ctx : TcContext]
@@ -60875,7 +60961,7 @@
                     inner))]
               (Ok (tc-bind-top-signature ctx env module-id name ty true)))]
           [_ (Ok env)]))]
-    [(Def decl-meta name _ expr-box)
+    [(Def decl-meta name _ _)
       (let
         [ty : ast.AstType
           (try
@@ -60883,12 +60969,7 @@
               (tc-context-with-module-id ctx module module-id)
               env
               decl))]
-        (match (tc-callable-name-check name (& ty))
-          [(Ok) (Ok (tc-bind-top-signature ctx env module-id name ty false))]
-          [(Err message)
-            (let
-              [init : ast.AstExpr (tc-context-expr-get ctx expr-box)]
-              (Err (tc-ctx-locate-error ctx init message)))]))]
+        (Ok (tc-bind-top-signature ctx env module-id name ty false)))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _))
       (let
         [dispatch? : bool (tc-decl-dispatch? (& decl))]
@@ -76533,7 +76614,7 @@
               init-ty
               resolved-want))]
         [(ast.AstMaybeType.No) init-ty])]
-    (match (tc-callable-name-check name (& binding-ty))
+    (match (tc-callable-name-check ctx name (& binding-ty))
       [(ResultTcUnit.Err message)
         (return (ResultTcLetBinding.Err (tc-ctx-locate-error ctx init message)))]
       [(ResultTcUnit.Ok) unit])
@@ -89769,7 +89850,7 @@
   (match pattern
     [(Wildcard) (Ok env)]
     [(Binding name)
-      (try (tc-callable-name-check name (& scrut-ty)))
+      (try (tc-callable-name-check ctx name (& scrut-ty)))
       (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
     [(Literal lit) (tc-bind-literal-pattern env lit scrut-ty)]
     [(Variant name _)
@@ -91402,7 +91483,7 @@
     [(Var name maybe-ty)
       (let
         [actual : ast.AstType (tc-resolve-type ctx scrut-ty)]
-        (try (tc-callable-name-check name (& actual)))
+        (try (tc-callable-name-check ctx name (& actual)))
         (match maybe-ty
           [(No) (Ok (tc-bind-pattern-var-id ctx env name actual))]
           [(Some annotation)
@@ -92395,7 +92476,7 @@
   [ctx : TcContext]
   [name-id : i64]
   [payload-ty : (& payload-ty ast.AstType)]) : ResultTcUnit
-  (try (tc-callable-name-check name-id payload-ty))
+  (try (tc-callable-name-check ctx name-id payload-ty))
   (let
     [enum-id : i64
       (if (or
@@ -97420,6 +97501,9 @@
               (ast.ast-expr-ref-span-wrapper-inner (& body)))
             (tc-global-shared-view params)
             ret))))
+    (match (tc-callable-params-check ctx (& params))
+      [(ResultTcUnit.Err message) (return (TcSelectedResult.Err message sink))]
+      [(ResultTcUnit.Ok) unit])
     (let
       [saved : TcTypeEnvScopedRuntimeSave (tc-type-env-scoped-runtime-save env)]
       [result : (TcSelectedResult store lease intern bind)
@@ -116449,25 +116533,6 @@
       (- len drop)
       false)))
 
-(define (macro-segmented-decl-copy-current [decls : ast.AstDeclList]) : ast.AstDeclList
-  (let
-    [count : i64 (ast.ast-decl-list-len (& decls))]
-    [capacity : i64
-      (if (< count 1)
-        1
-        count)]
-    [slots : (__tl_dyn-array ast.AstDecl)
-      (__tl_make-array ast.AstDecl capacity)]
-    [src-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
-    [src-offset : i64 decls.offset]
-    [index : i64 0]
-    (while (< index count)
-      (set!
-        (array-ref slots index)
-        (owned_view.compiler-owned-element-view src-slots (+ src-offset index)))
-      (set! index (+ index 1)))
-    (ast.AstDeclList slots 0 count true)))
-
 (define (macro-segmented-program-splice-current-in-scratch!
   [state : TcJobState]
   [middle : ast.AstDeclList]
@@ -116500,7 +116565,15 @@
           node.next)
         node.next)]
     [middle-count : i64 (ast.ast-decl-list-len (& middle))]
-    [stable-middle : ast.AstDeclList (macro-segmented-decl-copy-current middle)]
+    [stable-middle : ast.AstDeclList
+      (macro-decl-list-append (& middle) (ast.ast-decl-list-new))]
+    ;; A generated declaration is located at the call that emitted it.
+    [_origins : unit
+      (when
+        macro-expansion?
+        (macro-segmented-program-register-current-origin!
+          state
+          (& stable-middle)))]
     [middle-events : (__tl_dyn-array i64)
       (macro-decl-list-events (& stable-middle))]
     [stable-paths : ast.AstDeclPathList
@@ -142093,6 +142166,48 @@
           incremental?)]
       [(Err diag) (ResultMacroSpliceApply.Err diag)])))
 
+;; Every macro is known and no template is specialized away yet.
+(define (macro-check-declared-names
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [result : ResultMacroDeclsWithPaths]) : ResultMacroDeclsWithPaths
+  (match (& result)
+    [(Ok decls paths)
+      (set!
+        ctx
+        (tc-context-with-program
+          ctx
+          (ast.ast-program
+            (owned_view.compiler-owned-reference-shared-view decls))))
+      (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+        (let
+          [decl (ast.ast-decl-list-ref-borrowed decls index)]
+          (match decl
+            [(Module next) (set! ctx (tc-context-with-module-id ctx "" next))]
+            [_ unit])
+          (match (tc-declared-names-check ctx env decl)
+            [(Err message)
+              ;; A name an import binds too is reported at the import.
+              (try
+                (cload.compiler-load-check-expanded-unqualified-imports
+                  ""
+                  decls
+                  paths))
+              (return
+                (Err
+                  (box
+                    (tc-typecheck-diag-with-origin-and-path
+                      (tc-context-pools-ref ctx)
+                      (parser.compiler-parse-decl-list-storage-key decls)
+                      (+ decls.offset index)
+                      decl
+                      (ast.ast-decl-path-list-get paths index "")
+                      ;; 1:1 stands for the declaration's own position.
+                      (tc-located-error (ast.ast-source-span 1 1 1 1) message)))))]
+            [(Ok) unit])))]
+    [(Err _) unit])
+  result)
+
 ;; context (stdlib-roots + cfgs) -- there is no deferred
 ;; fallback pass and no follow-up worklist.
 (define (macro-expand-decls
@@ -142176,18 +142291,21 @@
                   (ast.ast-decl-list-len (& final-decls)))
                 (set!
                   result
-                  (if (= (effect_words.len output-deferred) 0)
-                    (Ok final-decls final-paths)
-                    (macro-decl-output-finish
-                      cur-ctx
-                      cur-top-env
-                      (& cur-orig-decls)
-                      final-decls
-                      final-paths
-                      (& output-scopes)
-                      (& output-keys)
-                      (& output-deferred)
-                      cfgs)))
+                  (macro-check-declared-names
+                    cur-ctx
+                    cur-top-env
+                    (if (= (effect_words.len output-deferred) 0)
+                      (Ok final-decls final-paths)
+                      (macro-decl-output-finish
+                        cur-ctx
+                        cur-top-env
+                        (& cur-orig-decls)
+                        final-decls
+                        final-paths
+                        (& output-scopes)
+                        (& output-keys)
+                        (& output-deferred)
+                        cfgs))))
                 (set! done true)))]
           [else
             (let
@@ -150780,6 +150898,8 @@
   (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
   (match decl
     [(DefFn decl-meta name params ret body-box _)
+      ;; A template's parameter may be callable only in an instance.
+      (try (tc-callable-params-check ctx (& params)))
       (let
         [signature
           (try
