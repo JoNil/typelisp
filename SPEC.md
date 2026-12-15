@@ -7628,6 +7628,7 @@ all it is given or holds. So these are rejected although they are safe:
 | Rejected | Why | Instead |
 |---|---|---|
 | Arena content put into a struct, a global or a loop's outer variable and overwritten before the arena ends | a place holds whatever was ever put into it | put it into a local of the arena's scope, or store a `string.copy` |
+| Arena content left in a global when the arena ends, though nothing reads it again | any later function may read a global | store a `string.copy`, or nothing |
 | Another field of a struct that held arena content, read or moved out after the end | a struct is one place | read the field, or copy it, before the end |
 | A copy returned through a function value, such as a callback or the function given to a vector's `map` | a function value's result may be its argument | call the copying function by name, or copy the result |
 | A handle stored during a phase and used after its `arena.rewind-safe!` | what a phase's calls store may be allocated in it | store the handle before the phase is taken |

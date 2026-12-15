@@ -150476,9 +150476,15 @@
         (deref flow).moves)]
     [owner? : bool false]
     [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+    ;; No callee is -3.
     [current : i64
-      (tc-arena-safe-handle-index
-        (tc-arena-safe-declaration-handle ctx (ci.intern "current")))]
+      (let
+        [index : i64
+          (tc-arena-safe-handle-index
+            (tc-arena-safe-declaration-handle ctx (ci.intern "current")))]
+        (if (< index 0)
+          -3
+          index))]
     (for [at (iterator.range 0 store.call-count)]
       (match (& (array-ref store.calls at).kind)
         [(typed.TypedCallKind.ArenaOwner _) (set! owner? true)]
