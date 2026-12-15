@@ -73432,7 +73432,7 @@ done:
               abort)))))
     (ir.compiler-ir-function-builder-to-seq builder)))
 
-(define (opt-le-raw-test-cells [writer : String]) : opt.OptGlobalCellSummary
+(define (opt-le-raw-test-checks [writer : String] [reader : String]) : i64
   (match (irt.program
     (str_cat.str-cat
       "global @raw-a : (__tl_dyn-array i64) = runtime-init@init-a
@@ -73457,9 +73457,10 @@ done:
          store_ptr %3, 8 : i64
          return %1
        }
-       function @read-raw(i=%0:i64) -> i64 vars 1 {
-       entry:
-         return %0
+       function @read-raw(i=%0:i64) -> i64 vars 64 {
+       "
+      reader
+      "
        }
        "
       writer))
@@ -73469,21 +73470,24 @@ done:
         [functions (opt-le-raw-test-functions (& functions))]
         [facts (opt.opt-program-facts-build functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
-        (opt.opt-global-cell-summary-build-with-call-memory
-          type-segment-bases
-          (& globals)
-          functions
-          facts
-          call-memory))]))
-
-(define (opt-le-raw-test-checks [writer : String] [checks : String]) : i64
-  (let
-    [cells (opt-le-raw-test-cells writer)]
-    (opt-le-check-count
-      (opt-le-bounds-dom
-        (& cells)
-        (opt-test-symbol "read-raw")
-        (irt.blocks checks)))))
+        [cells
+          (opt.opt-global-cell-summary-build-with-call-memory
+            type-segment-bases
+            (& globals)
+            functions
+            facts
+            call-memory)]
+        (match (opt-function-seq-find functions "read-raw")
+          [(No) -1]
+          [(Some func)
+            (test.assert-true
+              (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+              "valid input to bounds_dom")
+            (opt-le-check-count
+              (opt-le-bounds-dom
+                (& cells)
+                (opt.opt-function-name (& func))
+                (opt.opt-function-blocks (& func))))]))]))
 
 (test
   len-eq-raw-reset-families
@@ -73615,6 +73619,71 @@ done:
            return %0")
       1
       "index 8 is out of bounds at length 8")))
+
+(test
+  len-eq-mutated-local
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = gep @raw-a, 1 : i64
+         %2 = load %1 : i64
+         %3 = addr_of %2
+         store_ptr %3, 0 : i64
+         bounds_check 7, %2 message \"must-trap\"
+         return %0")
+    1
+    "store_ptr changed the local length to zero"))
+
+(test
+  len-eq-mutated-address
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = gep @raw-a, 1 : i64
+         %2 = addr_of %1
+         %3 = addr_of %0
+         store_ptr %2, %3 : u64
+         %4 = load %1 : i64
+         bounds_check 7, %4 message \"check-argument\"
+         return %0")
+    1
+    "the load now reads the argument instead of the descriptor length"))
+
+(test
+  len-eq-mutated-handle
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = mov @raw-a : (__tl_dyn-array i64)
+         %2 = addr_of %1
+         %3 = call tl_alloc(16) : u64
+         %4 = gep %3, 8 : u8
+         store_ptr %4, 0 : i64
+         store_ptr %2, %3 : u64
+         %5 = gep %1, 1 : i64
+         %6 = load %5 : i64
+         bounds_check 7, %6 message \"empty\"
+         return %0")
+    1
+    "the local handle now points to a zero-length descriptor"))
+
+(test
+  len-eq-stable-local
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = mov @raw-a : (__tl_dyn-array i64)
+         %2 = gep %1, 1 : i64
+         %3 = load %2 : i64
+         %4 = mov %3 : i64
+         bounds_check 7, %4 message \"in-range\"
+         return %0")
+    0
+    "a stable descriptor and a copy of its length retain the constant bound"))
 
 ;; Two boxed cells reset from hidden result slots filled by the same
 ;; constructor at one length. `between` runs after the second cell's slot is
@@ -73769,6 +73838,7 @@ done:
         (& cells.arg-global)
         (& (opt-le-params 1)))]
     [copies (opt.OptBoundsDomVarRows (__tl_make-array i64 0))]
+    [sources (opt.opt-bounds-dom-sources 64 (& (opt-le-params 1)) (& blocks))]
     [cmp-facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
     (opt.opt-dom-cmp-facts-push!
       (&mut cmp-facts)
@@ -73776,6 +73846,7 @@ done:
     (opt.opt-len-eq-field-guarded?
       type-segment-bases
       use
+      sources
       copies
       (& cmp-facts)
       0
@@ -76747,6 +76818,15 @@ return 0" true)
     [orphan : opt_i64_i64_map.Map (opt-ag-facts symbols cells false)]
     [slots : (__tl_dyn-array i64)
       (opt.opt-arg-global-slots facts symbols.helper (& (opt-ag-params)) 64)]
+    [sources
+      (opt.opt-bounds-dom-sources
+        64
+        (& (opt-ag-params))
+        (&
+          (irt.blocks
+            "entry:
+             %6 = mov 0 : i64
+             return %6")))]
     [retired : i64
       (opt-ag-swept-checks
         cells
@@ -76800,11 +76880,11 @@ return 0" true)
       [(not (= (opt-ag-fact facts symbols.cabi 2) 0)) 17]
       [(not (= (opt-ag-fact facts symbols.drift 2) (+ 1 le.b))) 11]
       ;; --- the per-var slot table the LE lookups read ---
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 1))) le.a)) 12]
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 2))) le.b)) 13]
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 0))) (- 0 1))) 14]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 1))) le.a) 12]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 2))) le.b) 13]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 0))) -1) 14]
       ;; no var the body defines inherits it
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 6))) (- 0 1))) 15]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 6))) -1) 15]
       ;; --- the decision the class moves ---
       ;; both checks reach their lengths through parameters; with the facts the
       ;; second is retired on the first exactly as if the globals were named
