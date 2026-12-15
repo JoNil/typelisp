@@ -68,8 +68,9 @@ independently, so a failed import can leave earlier modes saved.
 `toolchain show` lists profile IDs and modes in byte order with schema,
 target, runtime, SHA-256, files, tools, search directories and logical roots.
 `--machine` returns JSON with `version` 1 and a `profiles` array. Both views
-redact root paths by default. `--local` reveals the bindings. Import reports
-themselves include local paths.
+redact root paths by default. `--local` reveals the bindings. Each invalid
+UTF-8 byte displays as U+FFFD. The record retains the original path bytes.
+Import reports themselves include local paths.
 
 A missing store lists as empty. A directory error fails the command.
 An unreadable `.profile` produces a diagnostic on stderr and exit status 1,
@@ -77,9 +78,11 @@ while valid records remain on stdout. Move stray backups out of the store
 and reimport damaged or unsupported records. Readers and writers share
 [record admission](../src/toolchain_profile_store.tl). They check the
 canonical round trip, supported schema and extension, root coverage and
-import identity. Windows modes must agree with the CRT startup, library
-schedule and entry point. Listing also checks the filename. It neither
-executes discovery nor tests whether the sealed files are still current.
+import identity. Explicit imports require a linker and archiver, plus an
+assembler on Linux. Each tool role can appear only once. Windows modes must
+agree with the CRT startup, library schedule and entry point. Listing also
+checks the filename. It neither executes discovery nor tests whether the
+sealed files are still current.
 
 Saving a profile does not select it for builds. The separate Linux driver
 discovery cache retains its existing use-time checks. [#7368](https://github.com/JoNil/typelisp/issues/7368)

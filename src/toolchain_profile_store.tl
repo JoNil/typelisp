@@ -219,6 +219,28 @@
   (Admitted n.NativeToolchainProfile String)
   (Rejected String))
 
+;; Ordinary Windows discovery returns tool identities separately. An explicit
+;; import must carry each required role in the frame itself, exactly once.
+(define (valid-import-tools? [profile : (& n.NativeToolchainProfile)]) : bool
+  (let
+    [seen : (Array bool 4) (make-array bool 4)]
+    (for [tool (& profile.tools)]
+      (let
+        [role
+          (match tool.role
+            [(n.AssemblerRole) 0]
+            [(n.ArchiverRole) 1]
+            [(n.LinkerRole) 2]
+            [(n.DriverRole) 3])]
+        (when (array-ref seen role) (return false))
+        (set! (array-ref seen role) true)))
+    (and
+      (array-ref seen 1)
+      (array-ref seen 2)
+      (match profile.target
+        [(n.LinuxX86_64) (array-ref seen 0)]
+        [(n.WindowsX86_64) true]))))
+
 ;; Writers and readers check the same canonical bytes, versions, bindings
 ;; and import identity. No inspection of the local files is needed here.
 (define (admit-frame
@@ -246,6 +268,8 @@
             [(string.eq (& mode) "") (Rejected "unknown profile mode")]
             [(not (string.eq key (& (import-key (& profile.id) (& mode)))))
               (Rejected "import key differs")]
+            [(not (valid-import-tools? (& profile)))
+              (Rejected "invalid import tool roles")]
             [else (Admitted profile mode)]))])))
 
 ;: Decode `data` as a record under any key. The frame must re-encode

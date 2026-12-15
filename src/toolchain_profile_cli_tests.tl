@@ -1,12 +1,13 @@
 ;; A valid record digest and canonical frame do not establish that the entry
 ;; belongs to the explicit import store.
 (import native_link_manifest_types as n)
-(import native_link_manifest_profiles as profiles)
 (import native_link_manifest_core as core)
 (import native_link_manifest_codec as codec)
 (import toolchain_profile_store as store)
 (import toolchain_profile_show as show)
 (import toolchain_profile_revalidate as rv)
+(import toolchain_profile_linux_import as li)
+(import tests.toolchain_profile_linux_import_tests as linux-fixture)
 (import toolchain_profile_windows_import_core as wi)
 (import toolchain_profile_windows_import_tests as fixture)
 (import stdlib.byte_buf)
@@ -65,24 +66,109 @@
         (string.eq (& saved) (& expected))
         (str_cat.str-cat "save " (string.copy (& profile.id)) ": " saved)))))
 
-(define (check-entry [id : String] [mode : String] [expected : String]) : unit
+;; Remove each role in isolation. Keep all mandatory roles present when
+;; duplicating the assembler under a second, distinct tool id.
+(define (check-tools
+  [original : (& n.NativeToolchainProfile)]
+  [bindings : (& rv.ToolchainRootBindings)]
+  [mode : (& str)]
+  [windows? : bool]) : unit
   (let
-    [profile (profiles.freestanding-profile (n.LinuxX86_64))]
-    [bindings
-      (rv.ToolchainRootBindings
-        rv.bindings-version
-        (__tl_make-array n.NativeRootBinding 0))]
-    (set! profile.id id)
-    (set! profile.outputs (__tl_make-array (n.PieExecutable)))
-    (check-record (& profile) (& bindings) mode expected)))
+    [profile (n.clone-native-toolchain-profile original)]
+    [count (array-length (& original.tools))]
+    (test.assert-true (= count 4) "fixture has all four tool roles")
+    (for [i (iterator.range 0 count)]
+      (match (array-ref original.tools i).role
+        [(n.DriverRole)
+          (set! (array-ref profile.tools i).role (n.AssemblerRole))]
+        [_ unit]))
+    (check-record
+      (& profile)
+      bindings
+      (string.copy mode)
+      "invalid import tool roles")
+    (for [i (iterator.range 0 count)]
+      (let
+        [optional?
+          (match (array-ref original.tools i).role
+            [(n.DriverRole) true]
+            [(n.AssemblerRole) windows?]
+            [_ false])]
+        (set! profile.tools (__tl_make-array n.ProfileTool (- count 1)))
+        (for [j (iterator.range 0 (- count 1))]
+          (set!
+            (array-ref profile.tools j)
+            (clone.deep
+              (array-ref
+                original.tools
+                (if (< j i)
+                  j
+                  (+ j 1))))))
+        (check-record
+          (& profile)
+          bindings
+          (string.copy mode)
+          (if optional?
+            "listed"
+            "invalid import tool roles"))))))
 
 (test
   toolchain-show-checks-mode-and-import-key
-  (check-entry "linux.pie" "pie" "listed")
-  (check-entry "linux.unknown" "unknown" "unknown profile mode")
-  (check-entry "linux.static" "static" "unknown profile mode")
-  (check-entry "linux.pie" "static" "import key differs")
-  (check-entry "linux.pie" "pie.extra" "import key differs"))
+  (let
+    [req (linux-fixture.fake-request false)]
+    [bound (linux-fixture.fake-binding (& req) (cfg windows "C:/sdk" "/sdk"))]
+    [bindings
+      (rv.ToolchainRootBindings
+        rv.bindings-version
+        (rv.copy-roots (& bound.roots)))]
+    [result
+      (linux-fixture.imported (li.import-linux-profiles (& req) (& bound)))]
+    (match (& (array-ref result.modes 2).status)
+      [(ModeProfile original _ _)
+        (check-record original (& bindings) "pie" "listed")
+        (check-record original (& bindings) "static" "import key differs")
+        (check-record original (& bindings) "pie.extra" "import key differs")
+        (let
+          [profile (clone.deep (deref original))]
+          (set! profile.id "linux.unknown")
+          (check-record
+            (& profile)
+            (& bindings)
+            "unknown"
+            "unknown profile mode")
+          (set! profile.id "linux.static")
+          (check-record
+            (& profile)
+            (& bindings)
+            "static"
+            "unknown profile mode"))
+        (check-tools original (& bindings) "pie" false)]
+      [_ (io.panic "missing Linux PIE profile")])))
+
+(test
+  toolchain-store-rejects-ordinary-windows-frame
+  (let
+    [req (fixture.request false)]
+    [bound (fixture.binding (& req) (cfg windows "C:/sdk/" "/sdk/"))]
+    [bindings
+      (rv.ToolchainRootBindings
+        rv.bindings-version
+        (rv.copy-roots (& bound.roots)))]
+    [variants (array true false)]
+    (for [seal? (& variants)]
+      (match (wi.import-request (& req) (& bound) (deref seal?))
+        [(OkWindowsImport result)
+          (match (& (array-ref result.profiles 0).status)
+            [(WindowsProfile profile _ _)
+              (check-record
+                profile
+                (& bindings)
+                "md.console"
+                (if (deref seal?)
+                  "listed"
+                  "invalid import tool roles"))]
+            [_ (io.panic "missing Windows MD profile")])]
+        [_ (io.panic "cannot import Windows fixture")]))))
 
 (test
   toolchain-store-checks-windows-crt
@@ -99,6 +185,9 @@
         (for [crt (iterator.range 0 4)]
           (match (& (array-ref result.profiles (* crt wi.output-count)).status)
             [(WindowsProfile original _ _)
+              (when
+                (= crt 0)
+                (check-tools original (& bindings) "md.console" true))
               (let
                 [profile (clone.deep (deref original))]
                 [mode (wi.profile-mode crt 0)]

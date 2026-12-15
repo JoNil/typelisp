@@ -49,13 +49,18 @@
 (define (quoted [text : (& str)]) : String
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
+    [start : i64 0]
     (text_buf.append! out "\"")
     (for [i (iterator.range 0 (string.string-length text))]
       (let
         [c : char (string.string-ref text i)]
         (when
           (or (string.char-eq c '"') (string.char-eq c '\\'))
-          (text_buf.append! out "\\"))
-        (text_buf.append-char! out c)))
+          (text_buf.append! out (string.substring text start (- i start)))
+          (text_buf.append! out "\\")
+          (set! start i))))
+    (text_buf.append!
+      out
+      (string.substring text start (- (string.string-length text) start)))
     (text_buf.append! out "\"")
     (text_buf.render out)))

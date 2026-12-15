@@ -2,6 +2,7 @@
 ;# the key and rendered text (or the diagnostic) survive the record's scratch
 ;# arena. The CLI orders these rows by key and diagnostics by file name.
 (import native_link_manifest_types as n)
+(import cli_event_core as events)
 (import toolchain_profile_store as store)
 (import stdlib.byte_buf)
 (import stdlib.clone)
@@ -28,7 +29,7 @@
       [_ ""])))
 
 (define (quoted [text : (& str)]) : String
-  (str_cat.str-cat "\"" (json.escape-string text) "\""))
+  (str_cat.str-cat "\"" (json.escape-string (& (events.json-utf8 text))) "\""))
 
 ;: One logical file row: id (or "" for a search root), root id and path.
 (define (row-text

@@ -243,20 +243,9 @@
           : u8)))
     (n.ContentIdentity (cast 1 : u32) bytes)))
 
-(define (leaf-of [path : (& str)]) : String
-  (let
-    [length : i64 (string.string-length path)]
-    [start : i64 0]
-    (for [i (iterator.range 0 length)]
-      (let
-        [c : i64 (cast (string.string-ref path i) : i64)]
-        (when (or (= c 47) (= c 92)) (set! start (+ i 1)))))
-    (string.substring path start (- length start))))
-
 (define (parent-of [path : (& str)]) : String
   (let
-    [leaf : String (leaf-of path)]
-    [cut : i64 (- (string.string-length path) (string.string-length (& leaf)))]
+    [cut (+ 1 (fs.last-separator-index path))]
     (string.substring
       path
       0
@@ -387,6 +376,8 @@
               (str_cat.str-cat
                 "tool-"
                 (string.copy (& (array-ref tool-keys k))))]
+            [parent (parent-of path)]
+            [leaf (fs.basename path)]
             (when
               (not (fs.path-absolute? path))
               (return
@@ -394,12 +385,22 @@
                   (str_cat.str-cat
                     "tool path must be absolute: "
                     (string.copy path)))))
+            ;; The path helpers accept both Windows separators. A literal
+            ;; backslash on Linux must not make us seal a different leaf.
+            (cfg
+              linux
+              (when
+                (and
+                  seal-tools?
+                  (not (string.eq path (& (fs.path-join (& parent) (& leaf))))))
+                (return
+                  (fail-import "stored tool path differs from its binding"))))
             (set!
               (array-ref roots root-count)
               (t.WindowsImportRoot (string.copy (& id)) (t.ToolRoot)))
             (set!
               (array-ref bindings root-count)
-              (n.NativeRootBinding (string.copy (& id)) (parent-of path)))
+              (n.NativeRootBinding (string.copy (& id)) parent))
             (set! root-count (+ root-count 1))
             (set!
               (array-ref files file-count)
@@ -407,7 +408,7 @@
                 (string.copy (& (array-ref tool-keys k)))
                 (tool-role k)
                 id
-                (leaf-of path)))
+                leaf))
             (set!
               (array-ref pins file-count)
               (Pin (string.copy path) "" (probe.image-failure "")))
