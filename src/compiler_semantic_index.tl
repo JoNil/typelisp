@@ -5664,7 +5664,7 @@
   [count-only : bool])
   (:cold) : unit
   (match (tc.tc-context-symbols ctx)
-    [(CompilerSymbols values types macros _ _ _)
+    [(CompilerSymbols values types macros _ _ _ _)
       (let
         [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
         [session : cis.InternStructuralSessionHandle

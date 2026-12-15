@@ -38740,12 +38740,20 @@
   [is-unsafe : bool]) : TcTypeEnv
   (if (and
     import-unqualified
-    (>=
-      (csym.compiler-symbols-module-own-value-decl-index
-        (tc-context-symbols (& ctx))
-        importer-module-id
-        name-id)
-      0))
+    (let
+      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols (& ctx))]
+      (or
+        (>=
+          (csym.compiler-symbols-module-own-value-decl-index
+            symbols
+            importer-module-id
+            name-id)
+          0)
+        (csym.compiler-symbols-handle-found?
+          (csym.compiler-symbols-module-own-macro-handle
+            symbols
+            importer-module-id
+            name-id)))))
     env
     (begin
       (tc-unqualified-import-note-value!
@@ -44025,48 +44033,105 @@
                   second-module)
                 "; use an explicit alias or qualified access"))))))))
 
+(define (tc-flat-import-ambiguity-message
+  [env : TcTypeEnv]
+  [name : String]
+  [pair : i64]) : TcMaybeString
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-type-env-structural-session env)]
+    [first-module : i64 (- (csym.compiler-composite-pair-left-id pair) 1)]
+    [second-module : i64 (- (csym.compiler-composite-pair-right-id pair) 1)]
+    (if (or (< first-module 0) (< second-module 0))
+      (No)
+      (Some
+        (str_cat.str-cat
+          "typecheck: ambiguous unqualified import for value "
+          name
+          " between modules "
+          (tc-env-key-name-text-for-session session first-module)
+          " and "
+          (tc-env-key-name-text-for-session session second-module)
+          "; use an explicit alias or qualified access")))))
+
 (define (tc-unqualified-import-ambiguity-message
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]) : TcMaybeString
-  (if (and
-    tc-unqualified-import-has-ambiguity
-    (not
-      (tc-structural-local-name-id?
-        (tc-type-env-structural-session env)
-        name-id)))
-    (let
-      [source-id : i64
-        (macro-hygiene-global-source-name-id-or
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols (& ctx))]
+    [flat? : bool (csym.compiler-symbols-import-sources-present? symbols)]
+    (if (and
+      (or tc-unqualified-import-has-ambiguity flat?)
+      (not
+        (tc-structural-local-name-id?
           (tc-type-env-structural-session env)
-          name-id
-          name-id)]
-      [name : String (ci.intern-str source-id)]
-      [module-id : i64
-        (if (macro-hygiene-global-id?
-          (tc-type-env-structural-session env)
-          name-id)
-          (macro-hygiene-global-module-id
+          name-id)))
+      (let
+        [source-id : i64
+          (macro-hygiene-global-source-name-id-or
+            (tc-type-env-structural-session env)
+            name-id
+            name-id)]
+        [name : String (ci.intern-str source-id)]
+        [module-id : i64
+          (if (macro-hygiene-global-id?
             (tc-type-env-structural-session env)
             name-id)
-          (tc-context-module-id ctx))]
-      (if (tc-name-qualified-id? (tc-context-structural-session ctx) source-id)
-        (No)
-        (let
-          [module : String
-            (if (csym.compiler-symbol-root-module-id? module-id)
-              ""
-              (tc-env-key-name-text-for-session
-                (tc-type-env-structural-session env)
-                module-id))]
-          (tc-unqualified-import-ambiguity-message-for-key
-            ctx
-            env
-            module
-            name
-            source-id
-            (tc-module-name-id-by-id module-id source-id)))))
-    (No)))
+            (macro-hygiene-global-module-id
+              (tc-type-env-structural-session env)
+              name-id)
+            (tc-context-module-id ctx))]
+        (if (tc-name-qualified-id?
+          (tc-context-structural-session ctx)
+          source-id)
+          (No)
+          (let
+            [module : String
+              (if (csym.compiler-symbol-root-module-id? module-id)
+                ""
+                (tc-env-key-name-text-for-session
+                  (tc-type-env-structural-session env)
+                  module-id))]
+            [key-id : i64 (tc-module-name-id-by-id module-id source-id)]
+            (match (if tc-unqualified-import-has-ambiguity
+              (tc-unqualified-import-ambiguity-message-for-key
+                ctx
+                env
+                module
+                (string.copy (& name))
+                source-id
+                key-id)
+              TcMaybeString.No)
+              [(TcMaybeString.Some message) (TcMaybeString.Some message)]
+              [(TcMaybeString.No)
+                (if (not flat?)
+                  TcMaybeString.No
+                  (let
+                    [pair : i64
+                      (csym.compiler-symbols-import-ambiguity-pair-id
+                        symbols
+                        module-id
+                        source-id)]
+                    (if (or
+                      (< pair 0)
+                      (tc-name-bound-before-hygiene-global-boundary-id?
+                        env
+                        source-id)
+                      (>=
+                        (csym.compiler-symbols-module-own-value-decl-index
+                          symbols
+                          module-id
+                          source-id)
+                        0)
+                      (csym.compiler-symbols-handle-found?
+                        (csym.compiler-symbols-module-own-macro-handle
+                          symbols
+                          module-id
+                          source-id)))
+                      TcMaybeString.No
+                      (tc-flat-import-ambiguity-message env name pair))))]))))
+      (No))))
 
 ;; Keep the winning lexical coordinate through the existing module-selection
 ;; policy. Persistent/module winners have no executable local binder identity;
@@ -53115,7 +53180,7 @@
               (and
                 (> (deref fact).tag 0)
                 (match (tc-context-symbols ctx)
-                  [(CompilerSymbols _ types _ _ _ _)
+                  [(CompilerSymbols _ types _ _ _ _ _)
                     (let
                       [revision (deref fact).symbol-revision]
                       (csym.compiler-symbol-map-revision-current?
@@ -61263,6 +61328,8 @@
             (csym.compiler-symbols-add-decl-alias-in-module
               symbols
               alias
+              target
+              true
               (& (array-ref decls i))
               i)))
         (set!
@@ -61492,7 +61559,14 @@
           (match (csym.compiler-symbols-ensure-decl-capacity
             (& symbols)
             (+ base count))
-            [(CompilerSymbols values types macros entries owners _)
+            [(CompilerSymbols
+              values
+              types
+              macros
+              entries
+              owners
+              _
+              import-sources)
               (for [i (iterator.range 0 count)]
                 (let
                   [entry : tli_hydrate.TliDeferredFn
@@ -61570,7 +61644,8 @@
                   macros
                   entries
                   owners
-                  (+ base count)))
+                  (+ base count)
+                  import-sources))
               (Ok (tc-macro-walk-field state macro-live-symbols-value))]))))))
 
 (define (tc-interface-bindings
@@ -112402,6 +112477,10 @@
   ;; Lazy surface-only macros use -1 because they have no symbol-table entry.
   (Some i64 i64 i64 ast.AstMacroParamList ast.AstType ast.AstExpr))
 
+(defenum MacroVisibleDecl
+  (Decl MacroMaybeDecl)
+  (Ambiguous i64 i64))
+
 (defstruct MacroHygieneContext
   (macro-name-id i64)
   (definition-module-id i64)
@@ -126331,7 +126410,7 @@
             cur-module-id
             alias)))
       cur-module-id]
-    [(Import _ (Spec _ _ (Some target) (Some alias) _))
+    [(Import _ (Spec kind _ (Some target) (Some alias) _))
       (when
         (= alias cbi.compiler-builtin-id-fix-empty)
         (tc-macro-walk-set!
@@ -126341,7 +126420,10 @@
             (tc-macro-walk-field state macro-live-symbols-value)
             (tc-macro-walk-field state macro-live-symbols-last-insert-index)
             target
-            cur-module-id)))
+            cur-module-id
+            (match kind
+              [(Module) true]
+              [_ false]))))
       cur-module-id]
     [_ cur-module-id]))
 
@@ -126824,39 +126906,83 @@
     (macro-decl-module-display module-id)
     (tc-env-key-name-text name-id)))
 
+;; Encoded return of `macro-visible-handle-in-module`: a found handle is
+;; non-negative, the missing handle is -1, and an ambiguous flat generated
+;; import overlap is `-2 - pair`, where `pair` interns the two module ids.
+(define (macro-visible-ambiguous-handle? [handle : i64]) : bool
+  (<= handle -2))
+
+(define (macro-visible-ambiguous-pair [handle : i64]) : i64
+  (- (- 0 handle) 2))
+
+(define (macro-visible-encode-ambiguous [pair : i64]) : i64
+  (- -2 pair))
+
 ;; The macro a bare `name-id` means in `module-id`, or the missing handle: one
 ;; the module declares or an import binds (SPEC 4.4), else the implicit prelude's
 ;; (stdlib/core_macros.tl). The symbol table holds the first two under the
-;; module's key.
+;; module's key. With flat generated imports present, the importer's own
+;; declarations shadow their items and overlaps with other unqualified imports
+;; resolve to the encoded ambiguity.
 (define (macro-visible-handle-in-module
   [symbols : (& symbols csym.CompilerSymbols)]
   [module-id : i64]
   [name-id : i64]) : i64
   (let
     [missing : i64 (csym.compiler-symbols-missing-handle)]
-    [handle : i64
+    [raw-handle : i64
       (csym.compiler-symbols-lookup-macro-in-module-id-or
         symbols
         module-id
         name-id
         missing)]
-    [prelude-handle : i64
-      (if (csym.compiler-symbols-handle-found? handle)
-        handle
-        (csym.compiler-symbols-lookup-macro-in-module-id-or
-          symbols
-          cbi.compiler-builtin-id-core-macros-module
-          name-id
-          missing))]
-    (if (csym.compiler-symbols-handle-found? prelude-handle)
-      prelude-handle
-      ;; Compatibility fallback for sources loaded with the old module
-      ;; identity before the core_macros spelling migration.
-      (csym.compiler-symbols-lookup-macro-in-module-id-or
-        symbols
-        cbi.compiler-builtin-id-core-macros-legacy-module
-        name-id
-        missing))))
+    [handle : i64
+      (cond
+        [(not (csym.compiler-symbols-handle-found? raw-handle)) raw-handle]
+        [(not (csym.compiler-symbols-import-sources-present? symbols))
+          raw-handle]
+        [(csym.compiler-symbols-handle-declared-in?
+            symbols
+            raw-handle
+            module-id)
+          raw-handle]
+        [(>=
+            (csym.compiler-symbols-module-own-value-decl-index
+              symbols
+              module-id
+              name-id)
+            0)
+          missing]
+        [else
+          (let
+            [pair : i64
+              (csym.compiler-symbols-import-ambiguity-pair-id
+                symbols
+                module-id
+                name-id)]
+            (cond
+              [(>= pair 0) (macro-visible-encode-ambiguous pair)]
+              [else raw-handle]))])]
+    (if (macro-visible-ambiguous-handle? handle)
+      handle
+      (let
+        [prelude-handle : i64
+          (if (csym.compiler-symbols-handle-found? handle)
+            handle
+            (csym.compiler-symbols-lookup-macro-in-module-id-or
+              symbols
+              cbi.compiler-builtin-id-core-macros-module
+              name-id
+              missing))]
+        (if (csym.compiler-symbols-handle-found? prelude-handle)
+          prelude-handle
+          ;; Compatibility fallback for sources loaded with the old module
+          ;; identity before the core_macros spelling migration.
+          (csym.compiler-symbols-lookup-macro-in-module-id-or
+            symbols
+            cbi.compiler-builtin-id-core-macros-legacy-module
+            name-id
+            missing))))))
 
 (defstruct TcMacroResultIdentityStateData
   (table-id i64)
@@ -126979,37 +127105,65 @@
 (define (macro-visible-decl-in-module
   [ctx : TcContext]
   [module-id : i64]
-  [lookup-name-id : i64]) : MacroMaybeDecl
+  [lookup-name-id : i64]) : MacroVisibleDecl
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [handle : i64
       (macro-visible-handle-in-module symbols module-id lookup-name-id)]
-    [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
-    [surface : MacroMaybeDecl
-      (if (and
-        (csym.compiler-symbols-handle-found? handle)
-        (not
-          (macro-hygiene-prelude-macro-module?
-            (csym.compiler-symbols-owner-module-id-at-index-or
-              symbols
-              decl-index
-              (csym.compiler-symbol-root-module-id)))))
-        (No)
-        (macro-surface-call-decl-in-module
-          (tc-context-expr-bases ctx)
-          (tc-context-macro-state ctx)
-          module-id
-          lookup-name-id))]
-    (match (& surface)
-      [(No)
-        (if (csym.compiler-symbols-handle-found? handle)
-          (macro-decl-at-index-with-owner-module
-            ctx
-            symbols
-            decl-index
-            module-id)
-          (No))]
-      [_ surface])))
+    (if (macro-visible-ambiguous-handle? handle)
+      (let
+        [pair : i64 (macro-visible-ambiguous-pair handle)]
+        (Ambiguous
+          (- (csym.compiler-composite-pair-left-id pair) 1)
+          (- (csym.compiler-composite-pair-right-id pair) 1)))
+      (let
+        [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+        [surface : MacroMaybeDecl
+          (if (and
+            (csym.compiler-symbols-handle-found? handle)
+            (not
+              (macro-hygiene-prelude-macro-module?
+                (csym.compiler-symbols-owner-module-id-at-index-or
+                  symbols
+                  decl-index
+                  (csym.compiler-symbol-root-module-id)))))
+            (No)
+            (macro-surface-call-decl-in-module
+              (tc-context-expr-bases ctx)
+              (tc-context-macro-state ctx)
+              module-id
+              lookup-name-id))]
+        (Decl
+          (match (& surface)
+            [(No)
+              (if (csym.compiler-symbols-handle-found? handle)
+                (macro-decl-at-index-with-owner-module
+                  ctx
+                  symbols
+                  decl-index
+                  module-id)
+                (No))]
+            [_ surface]))))))
+
+(define (macro-ambiguous-import-diag
+  [ctx : TcContext]
+  [origin : (& ast.AstExpr)]
+  [name : String]
+  [first-module : i64]
+  [second-module : i64]) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (tc-diag-at-start
+      (tc-ctx-locate-error
+        ctx
+        origin
+        (str_cat.str-cat
+          "typecheck: ambiguous unqualified import for value "
+          name
+          " between modules "
+          (macro-decl-module-display first-module)
+          " and "
+          (macro-decl-module-display second-module)
+          "; use an explicit alias or qualified access")))))
 
 ;; `lookup-name-id` is resolved: its qualifier is a module identity, which an
 ;; import alias with the same spelling must not capture.
@@ -127080,7 +127234,16 @@
               (str_cat.str-cat
                 "typecheck: qualified macro has no source id: "
                 name)))))
-      (Ok (macro-visible-decl-in-module ctx module-id lookup-name-id)))))
+      (match (macro-visible-decl-in-module ctx module-id lookup-name-id)
+        [(Decl maybe-decl) (Ok maybe-decl)]
+        [(Ambiguous first-module second-module)
+          (Err
+            (macro-ambiguous-import-diag
+              ctx
+              call-expr
+              lookup-name
+              first-module
+              second-module))]))))
 
 (define (macro-call-decl-from-source-name
   [ctx : TcContext]
