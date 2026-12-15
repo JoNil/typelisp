@@ -7617,9 +7617,13 @@ where no type names that arena. That covers content moved out through `&mut`,
 what a callee allocates through a handle it was given, a kept handle, what a
 closure captured or keeps between calls, and what a cleanup function keeps.
 What the callee does decides, not its signature; foreign code may keep whatever
-it is given. `unsafe` code answers for what it stores itself, not for what a
-function it calls keeps. The handle `arena.current` gives inside `with-scratch`
-or `with-arena` ends with that scope in the same way.
+it is given. `unsafe` does not turn this check off: unsafe code answers for what
+it stores itself, but a safe function it calls is followed as anywhere else, so
+one that leaves arena content in a global is rejected even if nothing reads the
+global. The exception is a value that unsafe code allocates directly in the
+active arena of a `with-arena` or `with-scratch` scope and passes to such a
+function: unsafe code must not let it leave. The handle `arena.current` gives inside `with-scratch` or `with-arena`
+ends with that scope in the same way.
 
 The rule over-approximates: it follows places, not the order of writes or the
 parts of a value, and takes a function value it cannot name to keep and return
@@ -11064,7 +11068,7 @@ scalarized extensions.
 | Feature | Status |
 |---------|--------|
 | Garbage collection / general `free` | Not planned: arenas are the reclamation model. |
-| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653), except a handle of a `with-arena` scope that leaves in a value whose type names no arena. Between distinct brand parameters the brands stay invariant (E0206). |
+| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653), except arena content that `replace!` takes out of a local inside `with-escape` (#11916). Between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
 | Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |
