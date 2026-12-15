@@ -1,10 +1,10 @@
 # Bounded raw DEFLATE and zlib encoding adapters
 
-Import `stdlib.compress.zlib` for `encode-push!` and `encode-pull!`.
+Import `stdlib.compress.zlib_encode` for `encode-push!` and `encode-pull!`.
 Construct an encoder with [raw](deflate.md#streaming-and-finish) or
 [zlib](zlib.md#encoding) options and limits. For each call, pass its
-mutable borrow as `zlib.RawEncodeMember (&mut raw)` or
-`zlib.ZlibEncodeMember (&mut framed)`. Keep the encoder across calls.
+mutable borrow as `zlib_encode.RawEncodeMember (&mut raw)` or
+`zlib_encode.ZlibEncodeMember (&mut framed)`. Keep the encoder across calls.
 The block mode, dictionary and budgets come from its constructor.
 Input and output splits preserve the bytes of a one-shot encode with the
 same options and input.
@@ -27,7 +27,7 @@ from the reader. These counts can differ on any call.
 | `EncodeCanceled` | The cancellation flag was set at entry. The call leaves the encoder and cursors alone. Drop the job arena to abandon the encoder or keep its state and staging to resume. |
 | `EncodeInvalidStaging`, `EncodeInvalidReadCount`, `EncodeInvalidWriteCount` | Correct the staging range or the callback. A progress count must be between 1 and the offered length. |
 
-Callbacks use the same `DecodeRead` and `DecodeWrite` transfer contract as
+Import `stdlib.compress.zlib` for the shared staging types. Callbacks use the same `DecodeRead` and `DecodeWrite` transfer contract as
 the [decoding adapters](decode-adapters.md). They receive a nonempty
 borrowed transfer view and perform at most one synchronous attempt.
 The caller owns handles, buffers, cursors and arenas, and controls

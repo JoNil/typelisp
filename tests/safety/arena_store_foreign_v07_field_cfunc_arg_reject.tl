@@ -16,13 +16,16 @@
   (on-step (-> i64 i64)))
 
 (defstruct Api
-  (reg (CFunc non-null (-> (-> i64 i64) i32))))
+  (reg (CFunc non-null (-> (MutPtr (-> i64 i64)) i32))))
 
 (define api : Api
-  (Api (c-fn-check (ptr-null : (CFunc nullable (-> (-> i64 i64) i32))))))
+  (Api
+    (c-fn-check (ptr-null : (CFunc nullable (-> (MutPtr (-> i64 i64)) i32))))))
 
 (define (go2 [f : (CFunc non-null (-> i32 i32))] [e : (-> i64 i64)]) : i32
-  (api.reg e)
+  (api.reg
+    (unsafe
+      (ptr-addr-of e)))
   (f (cast 1 : i32)))
 
 (define (main) : i64

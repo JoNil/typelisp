@@ -783,16 +783,12 @@
         "library"
         (& manifest-dir)
         (& owner)
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view prefix)
-          "libraries")
+        (str_cat.str-cat (& prefix) "libraries")
         (& set.libraries))
       "search-path"
       (& manifest-dir)
       (& owner)
-      (str_cat.str-cat
-        (owned_view.compiler-owned-shared-view prefix)
-        "search-paths")
+      (str_cat.str-cat (& prefix) "search-paths")
       (& set.search-paths))
     "arg"
     (& manifest-dir)
@@ -1066,7 +1062,7 @@
     (io.stderr-write (byte_buf.str-as-bytes (& text)))))
 
 (define (source-tool-replace-extension
-  [input-path : String]
+  [input-path : (& input-path str)]
   [extension : String])
   (:cold) : String
   (let
@@ -1087,7 +1083,7 @@
       (str_cat.str-cat input-path extension))))
 
 (define (source-tool-default-output
-  [source : String]
+  [source : (& source str)]
   [target : be_state.CompilerBackendTarget])
   (:cold) : String
   (match target
@@ -1389,13 +1385,13 @@
                   "library")
                 (string.eq
                   (process.args-ref origins.values origin-index)
-                  (owned_view.compiler-owned-shared-view name)))
+                  (& name)))
               (set!
                 out
                 (str_cat.str-cat
                   out
                   "\nnote: native library `"
-                  (owned_view.compiler-owned-shared-view name)
+                  (& name)
                   "` is required by "
                   (process.args-ref origins.declared-by origin-index)))
               (set! named true)))
@@ -1716,10 +1712,7 @@
   (if (>= index (process.args-count items))
     (process.args-empty)
     (process.args-cons
-      (str_cat.str-cat
-        (owned_view.compiler-owned-shared-view prefix)
-        (process.args-ref items index)
-        (owned_view.compiler-owned-shared-view suffix))
+      (str_cat.str-cat (& prefix) (process.args-ref items index) (& suffix))
       (source-tool-decorated-args items prefix suffix (+ index 1)))))
 
 ;; The GNU driver arguments of the native inputs, as `typelisp metadata`
@@ -1855,7 +1848,7 @@
 (define (source-tool-windows-linker-args
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : (& SourceToolLinkInputs)]
   [debug? : bool]
   [pdb-name : String])
   (:cold) : process.ProcessStringList
@@ -1881,7 +1874,7 @@
                     (process.args-cons
                       (source-tool-windows-stack-reserve-arg)
                       (process.args-append
-                        (source-tool-link-inputs-windows-args (& link-inputs))
+                        (source-tool-link-inputs-windows-args link-inputs)
                         (source-tool-windows-link-libs))))))))))]
     (process.args-cons
       "/NOLOGO"
@@ -1903,7 +1896,7 @@
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs]
+  [link-inputs : (& SourceToolLinkInputs)]
   [debug? : bool]
   [pdb-name : String])
   (:cold) : ResultSourceToolCommand
@@ -2129,7 +2122,7 @@
 (define (source-tool-assemble
   [target : be_state.CompilerBackendTarget]
   [asm-path : String]
-  [obj-path : String])
+  [obj-path : (& obj-path str)])
   (:cold) : SourceToolCommandStatus
   ;; Assembly input and serialized object belong to this write, including
   ;; when a caller links many programs in one compiler process.
@@ -2152,7 +2145,7 @@
               (string-from-bytes
                 (byte_buf.bytes-data bytes)
                 (byte_buf.bytes-length bytes)))]
-          (source-tool-assemble-text target (& asm-path) (& obj-path) (& asm)))])))
+          (source-tool-assemble-text target (& asm-path) obj-path (& asm)))])))
 
 (define (source-tool-package-archive?
   [origins : (& SourceToolLinkOrigins)]
@@ -2611,7 +2604,7 @@
                 tools
                 obj-path
                 bin-path
-                (owned_view.compiler-owned-shared-view link-inputs)
+                (& link-inputs)
                 debug?
                 pdb-name))]
           [manifest : byte_buf.ByteBuf
@@ -2654,12 +2647,7 @@
   [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (let
-    [_
-      (try
-        (source-tool-assemble
-          target
-          asm-path
-          (owned_view.compiler-owned-shared-view obj-path)))]
+    [_ (try (source-tool-assemble target asm-path (& obj-path)))]
     (source-tool-link
       tools
       target
@@ -3101,8 +3089,7 @@
   (:cold) : SourceToolRunOutcome
   (let
     [target : be_state.CompilerBackendTarget request.target]
-    [bin-path : String
-      (owned_view.compiler-owned-shared-view request.files.bin)]
+    [bin-path : String (string.copy (& request.files.bin))]
     (match (source-tool-link-program request)
       [(Err message) (LinkFailed message)]
       [(Ok)
@@ -3255,14 +3242,12 @@
     [destination : String
       (if has-output
         output
-        (source-tool-default-output
-          (owned_view.compiler-owned-shared-view source)
-          target))]
+        (source-tool-default-output source target))]
     [link-dir : SourceToolLinkDestination
       (source-tool-link-destination (& destination))]
     [debug? : bool (load.compiler-load-invocation-debug-info?)]
     [status : i64
-      (match (owned_view.compiler-owned-shared-view link-dir)
+      (match (& link-dir)
         [(Failed message)
           ;; An inaccessible source directory can also block creation of the
           ;; private link directory for the default output.
@@ -3278,9 +3263,9 @@
         [_
           (set!
             files.bin
-            (match (owned_view.compiler-owned-shared-view link-dir)
+            (match (& link-dir)
               [(Private dir)
-                (fs.path-join (& dir) (& (fs.basename (& destination))))]
+                (fs.path-join dir (& (fs.basename (& destination))))]
               [_ (string.copy destination)]))
           (match (source-tool-link-program
             (SourceToolLinkRequest
@@ -3440,7 +3425,7 @@
           (events.report-error
             (str_cat.str-cat
               "Error: failed to run executable '"
-              (owned_view.compiler-owned-shared-view files.bin)
+              (& files.bin)
               "' for target "
               (source-tool-target-name target)
               ": "

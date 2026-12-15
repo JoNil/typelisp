@@ -17,9 +17,11 @@
 
 (define (go2 [f : (CFunc non-null (-> i32 i32))] [e : (-> i64 i64)]) : i32
   (let
-    [r : (CFunc non-null (-> (-> i64 i64) i32))
-      (c-fn-check (ptr-null : (CFunc nullable (-> (-> i64 i64) i32))))]
-    (r e))
+    [r : (CFunc non-null (-> (MutPtr (-> i64 i64)) i32))
+      (c-fn-check (ptr-null : (CFunc nullable (-> (MutPtr (-> i64 i64)) i32))))]
+    (r
+      (unsafe
+        (ptr-addr-of e))))
   (f (cast 1 : i32)))
 
 (define (main) : i64

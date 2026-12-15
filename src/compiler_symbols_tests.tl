@@ -557,15 +557,17 @@
           (csym.compiler-symbols-decl-name-id-at-index lib-symbols 0)]
         [lib-module-id : i64
           (compiler-symbols-owner-module-id-at-index lib-symbols 0)]
+        [imported-handle : i64
+          (csym.compiler-symbols-lookup-type-in-module-id-or
+            lib-symbols
+            lib-module-id
+            name-id
+            -1)]
         [imported : csym.CompilerSymbols
           (csym.compiler-symbols-add-type-alias-key-id
             lib-symbols
             (csym.compiler-symbol-name-id-key name-id)
-            (csym.compiler-symbols-lookup-type-in-module-id-or
-              lib-symbols
-              lib-module-id
-              name-id
-              -1))]
+            imported-handle)]
         (match (parser.parse-ast-source (& root-src))
           [(Ok (Program root-box))
             (match (csym.compiler-symbols-insert-decls
@@ -1279,7 +1281,7 @@
                           (csym.compiler-symbol-root-module-id))
                           [(Ok appended-symbols)
                             (match (csym.compiler-registries-append-decls
-                              (& base-registries)
+                              base-registries
                               (& splice-decls)
                               (& splice-paths)
                               append-index
@@ -1838,7 +1840,7 @@
         cbi.compiler-builtin-id-fix-left
         cbi.compiler-builtin-id-fix-same)]
     (match (csym.compiler-symbols-add-value-id
-      (& (csym.compiler-symbols-empty))
+      (csym.compiler-symbols-empty)
       key-id
       cbi.compiler-builtin-id-fix-left
       cbi.compiler-builtin-id-fix-same
@@ -2489,7 +2491,7 @@
       (not (csym.compiler-registry-indexes-encodable? -1 0))
       (not (csym.compiler-registry-indexes-encodable? 0 -1))
       (match (csym.compiler-registries-add-field-in-module-id
-        (& (csym.compiler-registries-empty))
+        (csym.compiler-registries-empty)
         cbi.compiler-builtin-id-fix-empty
         (ci.intern "Wide")
         (ci.intern "tail")
@@ -2506,7 +2508,7 @@
               " members"))]
         [(Ok _) false])
       (match (csym.compiler-registries-add-field-in-module-id
-        (& (csym.compiler-registries-empty))
+        (csym.compiler-registries-empty)
         cbi.compiler-builtin-id-fix-empty
         (ci.intern "Wide")
         (ci.intern "f0")
@@ -2521,7 +2523,7 @@
               "-declaration limit for structs and enums"))]
         [(Ok _) false])
       (match (csym.compiler-registries-add-variant-in-module-id
-        (& (csym.compiler-registries-empty))
+        (csym.compiler-registries-empty)
         cbi.compiler-builtin-id-fix-empty
         (ci.intern "Big")
         (ci.intern "Last")
@@ -2531,7 +2533,7 @@
           (string.eq message (compiler-registry-variant-limit-message-for-test))]
         [(Ok _) false])
       (match (csym.compiler-symbols-add-variant-value-in-module-id
-        (& (csym.compiler-symbols-empty))
+        (csym.compiler-symbols-empty)
         cbi.compiler-builtin-id-fix-empty
         (ci.intern "Big")
         (ci.intern "Last")
@@ -2580,14 +2582,14 @@
             missing)]
         [selected : csym.CompilerSymbols
           (csym.compiler-symbols-add-selected-item-alias
-            (& symbols)
+            symbols
             (ci.intern "provider")
             (ci.intern "answer")
             root
             local-name)]
         [later-bare : csym.CompilerSymbols
           (csym.compiler-symbols-add-macro-alias-key-id
-            (& selected)
+            selected
             (csym.compiler-symbol-name-id-key local-name)
             foreign)]
         (unless
@@ -2656,25 +2658,25 @@
             missing)]
         [with-bare-value : csym.CompilerSymbols
           (csym.compiler-symbols-add-value-alias-key-id
-            (& symbols)
+            symbols
             provider
             (csym.compiler-symbol-module-key-id-by-id root value-name)
             bare-value)]
         [with-bare : csym.CompilerSymbols
           (csym.compiler-symbols-add-type-alias-key-id
-            (& with-bare-value)
+            with-bare-value
             (csym.compiler-symbol-module-key-id-by-id root type-name)
             bare-type)]
         [with-value : csym.CompilerSymbols
           (csym.compiler-symbols-add-selected-item-alias
-            (& with-bare)
+            with-bare
             provider
             (ci.intern "answer")
             root
             value-name)]
         [selected : csym.CompilerSymbols
           (csym.compiler-symbols-add-selected-item-alias
-            (& with-value)
+            with-value
             provider
             (ci.intern "Answer")
             root
