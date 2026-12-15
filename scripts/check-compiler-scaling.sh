@@ -149,7 +149,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 # Budget rows: dimension phase small medium large marginal_ir growth_milli owner
-#   phase         check | opt0 | opt1 | opt2
+#   phase         check | opt0 | opt1 | opt2 | build0 | build1 | build2
+#                 (build writes an object: typed MIR runs only there)
 #   marginal_ir   checked instructions per added unit between medium and large
 #   growth_milli  checked growth x 1000
 #   owner         `-`, or the issue that owns a row whose growth is not linear
@@ -163,7 +164,7 @@ validate_budgets() {
         {
             if (NF != 8) { bad("expected 8 tab-separated fields, found " NF); next }
             if ($1 !~ /^[a-z][a-z0-9-]*$/) bad("invalid dimension: " $1)
-            if ($2 !~ /^(check|opt0|opt1|opt2)$/) bad("invalid phase: " $2)
+            if ($2 !~ /^(check|opt[012]|build[012])$/) bad("invalid phase: " $2)
             for (i = 3; i <= 7; i++)
                 if ($i !~ /^[1-9][0-9]*$/) bad("field " i " is not a positive integer: " $i)
             if (!($3 + 0 < $4 + 0 && $4 + 0 < $5 + 0)) bad("sizes must increase: " $3 " " $4 " " $5)
@@ -378,7 +379,7 @@ validate_reference() {
         {
             if (NF != 8) { bad("expected 8 tab-separated fields, found " NF); next }
             if ($1 !~ /^[a-z][a-z0-9-]*$/) bad("invalid dimension: " $1)
-            if ($2 !~ /^(check|opt0|opt1|opt2)$/) bad("invalid phase: " $2)
+            if ($2 !~ /^(check|opt[012]|build[012])$/) bad("invalid phase: " $2)
             for (i = 3; i <= 8; i++)
                 if ($i !~ /^[1-9][0-9]*$/) bad("field " i " is not a positive integer: " $i)
             if (seen[$1 SUBSEP $2]++) bad("duplicate row: " $1 " " $2)
@@ -886,6 +887,10 @@ while IFS='	' read -r dimension phase small medium large _marginal _growth _owne
         if [ "$phase" = check ]; then
             count=$(instructions "$log" "$COMPILER" check "$source") ||
                 fail "$dimension $phase $size: check failed"
+        elif [ "${phase#build}" != "$phase" ]; then
+            count=$(instructions "$log" "$COMPILER" build "$source" \
+                --opt-level "${phase#build}" -o "$WORKDIR/out/measure") ||
+                fail "$dimension $phase $size: build failed"
         else
             count=$(instructions "$log" "$COMPILER" compile "$source" \
                 --opt-level "${phase#opt}" -o "$WORKDIR/out/measure.s") ||
