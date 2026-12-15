@@ -1669,7 +1669,7 @@
               (check_core.compiler-check-language-cfgs)
               (tc_api.compiler-typecheck-prefix-cache-scope
                 "typecheck-prefix-check"
-                (svec.new)
+                (& (svec.new))
                 (check_core.compiler-check-language-cfgs))
               (tc_core.tc-serial-job-state))]))]
     [(Fatal diagnostics)

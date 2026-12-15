@@ -3,10 +3,8 @@
 ;; Package emission selects metadata-only or deterministic multi-entry native
 ;; images, and this module also assembles the focused dispatch proof used by
 ;; the loader smoke.
-(import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.byte_buf_core)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_le)
 (import stdlib.comptime)
 (import stdlib.string)
@@ -105,20 +103,16 @@
 
 (define (tlci-spmd-specializations-push
   [items : TlciSpmdSpecializations]
-  [item : (& TlciSpmdSpecialization)]) : TlciSpmdSpecializations
+  [item : TlciSpmdSpecialization]) : TlciSpmdSpecializations
   (let
     [next : TlciSpmdSpecializations items]
-    (tlci_specialization_vec.push-ref!
-      (&mut next.items)
-      (owned_view.compiler-owned-reference-shared-view item))
+    (tlci_specialization_vec.push-ref! (&mut next.items) item)
     next))
 
 (define (tlci-spmd-specializations-push!
   [items : (&mut items TlciSpmdSpecializations)]
-  [item : (& TlciSpmdSpecialization)]) : unit
-  (tlci_specialization_vec.push-ref!
-    (&mut items.items)
-    (owned_view.compiler-owned-reference-shared-view item)))
+  [item : TlciSpmdSpecialization]) : unit
+  (tlci_specialization_vec.push-ref! (&mut items.items) item))
 
 (define (tlci-make-spmd-callable
   [name : String]
@@ -144,20 +138,16 @@
 
 (define (tlci-spmd-callables-push
   [items : TlciSpmdCallables]
-  [item : (& TlciSpmdCallable)]) : TlciSpmdCallables
+  [item : TlciSpmdCallable]) : TlciSpmdCallables
   (let
     [next : TlciSpmdCallables items]
-    (tlci_callable_vec.push-ref!
-      (&mut next.items)
-      (owned_view.compiler-owned-reference-shared-view item))
+    (tlci_callable_vec.push-ref! (&mut next.items) item)
     next))
 
 (define (tlci-spmd-callables-push!
   [items : (&mut items TlciSpmdCallables)]
-  [item : (& TlciSpmdCallable)]) : unit
-  (tlci_callable_vec.push-ref!
-    (&mut items.items)
-    (owned_view.compiler-owned-reference-shared-view item)))
+  [item : TlciSpmdCallable]) : unit
+  (tlci_callable_vec.push-ref! (&mut items.items) item))
 
 (defstruct TlciMetadata
   (version String)
@@ -459,13 +449,15 @@
 ;; Platform is an execution-time trust boundary only for native code. Parsed
 ;; metadata remains portable, including metadata from another host platform.
 ;; Unknown constructed values fail closed; parsed images already reject them.
-(define (tlci-image-admit-host [image : TlciImage] [host-platform : i64]) : TlciImageHostAdmission
+(define (tlci-image-admit-host
+  [image : (& image TlciImage)]
+  [host-platform : i64]) : TlciImageHostAdmission
   (cond
     [(not (tlci-host-platform-supported? image.host-platform))
       (Rejected
         (str_cat.str-cat
           "tlci: package `"
-          image.metadata.package-name
+          (& image.metadata.package-name)
           "` image uses unsupported host platform "
           (string.int->string image.host-platform)))]
     [(not (tlci-host-platform-supported? host-platform))
@@ -475,24 +467,24 @@
         [(MetadataOnly) MetadataOnly]
         [(CodeBearing)
           (cond
-            [(not (= image.callback-abi-version tlci-callback-abi-version))
+            [(!= image.callback-abi-version tlci-callback-abi-version)
               (Rejected
                 (str_cat.str-cat
                   "tlci: package `"
-                  image.metadata.package-name
+                  (& image.metadata.package-name)
                   "` code-bearing image uses unsupported callback ABI version "
                   (string.int->string image.callback-abi-version)))]
             [(= image.host-platform tlci-host-platform-x86-64-legacy)
               (Rejected
                 (str_cat.str-cat
                   "tlci: package `"
-                  image.metadata.package-name
+                  (& image.metadata.package-name)
                   "` code-bearing image uses legacy/ambiguous host platform"))]
-            [(not (= image.host-platform host-platform))
+            [(!= image.host-platform host-platform)
               (Rejected
                 (str_cat.str-cat
                   "tlci: package `"
-                  image.metadata.package-name
+                  (& image.metadata.package-name)
                   "` code-bearing image host platform mismatch: image="
                   (tlci-host-platform-name image.host-platform)
                   ", host="
@@ -1448,7 +1440,7 @@
 
 ;; Assemble a native package image from normal-backend layout output.
 (define (tlci-emit-native-package-image
-  [metadata : (& TlciMetadata)]
+  [metadata : TlciMetadata]
   [compiler-build-hash : String]
   [host-platform : i64]
   [input : (& TlciNativePackageInput)]) : ResultTlciBytes
@@ -1461,15 +1453,13 @@
               host-platform
               tlci-callback-abi-version
               compiler-build-hash
-              (owned_view.compiler-owned-reference-shared-view metadata)
+              metadata
               (tlci-copy-bytes (& input.rodata))
               (tlci-native-package-extend-code input)
               (tlci-native-package-fixups input)
               (tlci-native-package-entries input)
               (tlci-native-package-symbols)
-              (clone.deep
-                (owned_view.compiler-owned-reference-shared-view
-                  (& input.imports)))))))]
+              (tlci-copy-bytes (& input.imports))))))]
     (tlci-native-package-patch! (&mut bytes) input)
     (Ok bytes)))
 
@@ -2446,7 +2436,7 @@
                     (try (tlci-spmd-specialization-from-field ftail))]
                   (tlci-spmd-specializations-push!
                     (&mut specializations)
-                    (& specialization)))]
+                    specialization))]
               [_
                 (return
                   (Err
@@ -2495,7 +2485,7 @@
         [callable (try (tlci-spmd-helper-from-form item))]
         (tlci-spmd-callables-from-fields
           rest
-          (tlci-spmd-callables-push items (& callable))))]))
+          (tlci-spmd-callables-push items callable)))]))
 
 (define (tlci-spmd-callables-from-field
   [fields : (& program (Slice reader.SpannedSexpr))]) : ResultTlciSpmdCallables
