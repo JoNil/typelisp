@@ -103511,7 +103511,8 @@
   [id : i64]) : unit
   (when
     (and (< id 0) (> collector.flowing 0))
-    (tc-flow-retarget! ctx collector name))
+    (tc-flow-retarget! ctx collector name)
+    (when (= collector.outside 0) (return unit)))
   (when
     (and
       (or (< id 0) (tc-arena-store-fact? collector id 2))
