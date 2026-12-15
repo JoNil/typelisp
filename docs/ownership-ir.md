@@ -879,7 +879,13 @@ bodies are typed (`tc-recheck-assumed!`), by what the callees do: the
 callee-store flow asked where the content of a function's parameters goes
 (`tc-flow-*`). A function with no body here has that in its interface row
 ([prebuilt module interfaces](prebuilt-module-interfaces.md)); foreign code may
-keep what it is given. Not followed: a handle of a `with-arena` scope
+keep what it is given. A parameter type that names an arena exempts nothing: the
+call may bind that name to another arena, and it says nothing of phases. Only an
+arena owner by itself, whose type is invariant, is left to the types when a
+constructor takes it, and a function value that takes one `:invalidate` is not
+taken to keep it, as each such function's own body is checked to end that arena
+(what it stores through another argument is still followed). Not followed: a
+handle of a `with-arena` scope
 (`arena.current`) that leaves in a value whose type names no arena, and what
 `unsafe` code stores.
 

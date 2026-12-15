@@ -110801,15 +110801,16 @@
     [args : effect_words.Vec (effect_words.new)]
     (effect_words.push-ref! (&mut args) value)
     (tc-flow-want! c cleanup (& args) 0)
-    (let
-      [kept : i64
-        (if (= (tc-flow-kind! ctx c cleanup) 1)
-          (let
-            [origin : i64 (tc-flow-callee c cleanup 0)]
-            (tc-flow-at-call c origin (& args) 0))
-          value)]
-      (when (>= cleanup 0) (effect_words.push-ref! (&mut c.reads) cleanup))
-      (tc-flow-add! c c.function 0 kept))))
+    (when (>= cleanup 0) (effect_words.push-ref! (&mut c.reads) cleanup))
+    (if (!= (tc-flow-kind! ctx c cleanup) 1)
+      (tc-flow-add! c c.function 0 value)
+      (for [role (iterator.range 0 2)]
+        (let
+          [origin : i64 (tc-flow-callee c cleanup role)]
+          [moved : i64 (tc-flow-at-call c origin (& args) 0)]
+          (tc-flow-add! c c.function role moved)
+          ;; What it stores through a `&mut` in `value` may be in any local.
+          (when (= role 1) (tc-flow-add! c c.function tc-flow-aliased moved)))))))
 
 ;; What calls of each of the first `count` declarations do in any program, for
 ;; its interface row.
@@ -150021,7 +150022,8 @@
                     (array-ref out (+ (* 6 record) 5))
                     (bit-or (array-ref out (+ (* 6 record) 5)) 16))))]
             [_ unit])))
-      ;; What cleans up a `with` binding or a temporary may keep its content.
+      ;; What cleans up a `with` binding or a temporary may keep its content, or
+      ;; store it through a `&mut` field.
       (for [at (iterator.range 0 store.binder-count)]
         (let
           [binder : (& store typed.TypedBinder)
@@ -150054,7 +150056,7 @@
               (not (tc-call-flow-end? ctx cleanup))
               (or
                 (= mode 0)
-                (tc-call-flow-keeps? ctx (&mut facts) cleanup (No) 0)))
+                (tc-call-flow-keeps? ctx (&mut facts) cleanup (No) 1)))
             (set! (array-ref out (+ (* 6 store.call-count) at)) 1)))))
     out))
 
@@ -150144,6 +150146,7 @@
         (let
           [result : i64 (tc-flow-parts ctx (& (ast.ty-node-get ret)) false)]
           [held : i64 0]
+          [owners : i64 0]
           [fits : i64 0]
           [written : i64 0]
           [handles : i64 0]
@@ -150169,11 +150172,10 @@
               (when
                 (!= (bit-and parts 14) 0)
                 (set! handles (bit-or handles bit)))
-              ;; A parameter that names its arena says where its content goes,
-              ;; but not which phase of it that was allocated in.
+              (when (!= parts 0) (set! held (bit-or held bit)))
               (when
-                (and (!= parts 0) (not (tc-call-flow-branded? (& param))))
-                (set! held (bit-or held bit)))
+                (tc-call-flow-owner? (& param) (not construct?))
+                (set! owners (bit-or owners bit)))
               ;; Anything can be allocated through a handle, or held by a function.
               (when
                 (or
@@ -150191,7 +150193,11 @@
                 (set! fits (bit-or fits bit)))))
           (when
             construct?
-            (set! (array-ref out (* 6 record)) held)
+            ;; A type that names an arena proves neither that the content is of
+            ;; that arena nor of which phase, but an owner by itself holds one
+            ;; handle and its type is invariant, so it names the very arena, and
+            ;; the result has it in a field of the same type.
+            (set! (array-ref out (* 6 record)) (bit-and held (bit-not owners)))
             (set! (array-ref out (+ (* 6 record) 5)) 1)
             (return unit))
           (when (= kind 0) (return unit))
@@ -150239,6 +150245,10 @@
             (when
               (and (= callee indirect) (!= kept 0))
               (set! flags (bit-or flags 8)))
+            ;; Every function that takes an owner `:invalidate` must end the arena,
+            ;; so the check of its body rejects whatever it keeps of it. That
+            ;; check does not see what it stores through an argument.
+            (set! kept (bit-and kept (bit-not owners)))
             (set! (array-ref out (+ (* 6 record) 1)) (bit-and held kept))
             (set! (array-ref out (+ (* 6 record) 5)) flags))
           (set!
@@ -150289,13 +150299,13 @@
       (bit-and origin held)
       held)))
 
-;; Whether parameter type `ty` names its arena.
-(define (tc-call-flow-branded? [ty : (& ty ast.AstType)]) : bool
+;; Whether parameter type `ty` is an arena owner by itself, one that the call
+;; ends if `ends?`.
+(define (tc-call-flow-owner? [ty : (& ty ast.AstType)] [ends? : bool]) : bool
   (match ty
-    [(or (Region _ _) (Invalidate _ _)) true]
-    [(or (Ref _ inner) (MutRef _ inner))
-      (tc-call-flow-branded? (& (ast.ty-node-get inner)))]
-    [(StructArgs name _) (tc-arena-nominal-name-id? name)]
+    [(StructArgs name _) (and (not ends?) (tc-arena-nominal-name-id? name))]
+    [(Invalidate _ inner)
+      (and ends? (tc-call-flow-owner? (& (ast.ty-node-get inner)) false))]
     [_ false]))
 
 ;; Whether `function` (`tc-flow-function`), else some function value of type

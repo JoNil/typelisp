@@ -7620,9 +7620,12 @@ A call is followed too (#11653): what it returns, stores into a global or
 stores through another argument still depends on the arena it came from, also
 where no type names that arena. That covers content moved out through `&mut`,
 what a callee allocates through a handle it was given, a kept handle, what a
-closure captured or keeps between calls, and what a cleanup function keeps.
-What the callee does decides, not its signature; foreign code may keep whatever
-it is given. `unsafe` does not turn this check off: unsafe code answers for what
+closure captured or keeps between calls, and what a cleanup function keeps or
+stores through a `&mut` field (#11921). Not covered is what the cleanup of a
+`with` in the body that rewinds a phase allocates in that phase, through a
+handle in the value it cleans up, and keeps. What the callee does decides, not
+its signature, even where a parameter's type names an arena; foreign code may
+keep whatever it is given. `unsafe` does not turn this check off: unsafe code answers for what
 it stores itself, but a safe function it calls is followed as anywhere else, so
 one that leaves arena content in a global is rejected even if nothing reads the
 global. The exception is a value that unsafe code allocates directly in the
@@ -7644,6 +7647,7 @@ all it is given or holds. So these are rejected although they are safe:
 | A lambda that holds only a scalar, stored by a function that has an arena value in a local | a closure may hold what its function's locals do | make the lambda in a function that is given only the scalar, or name a function |
 | A lambda bound to a local and then passed on next to a value that holds a handle, when it stores an allocation in a global | the local may be any function | pass the lambda or a named function directly |
 | Arena content given to a function of a package dependency that calls a function value which is not its parameter, when it, or a function such a value can be, stores an allocation in a global | the dependency's interface does not say which argument the call keeps | take the function as a parameter |
+| Arena content in a `with` value whose cleanup stores it through a `&mut` field, if the arena ends in the same function, though nothing reads it after that | the cleanup is taken to keep it | let the cleanup store a `string.copy`, or call a function that has the `with` |
 | An argument that the callee keeps, right after a `(&mut x)` argument where `x` holds arena content | the borrow is taken to reach the next argument | bind the borrow to a local first |
 
 A value allocated through a handle kept in a struct does not take the arena's
