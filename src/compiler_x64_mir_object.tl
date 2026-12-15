@@ -278,7 +278,9 @@
   (block-count i64)
   (seh-push-count i64)
   (seh-stack-alloc i64)
+  ;; In instructions from its block.
   (seh-prolog-end i64)
+  (seh-at i64)
   (row-start i64)
   (row-count i64)
   (debug-fn i64)
@@ -641,6 +643,7 @@
   (seh-push-count i64)
   (seh-stack-alloc i64)
   (seh-prolog-end i64)
+  (seh-at i64)
   (labels i64)
   (thunk-keys mir_strings.Vec)
   (thunk-bodies mir_strings.Vec)
@@ -659,6 +662,7 @@
     (mir_strings.new)
     (mir_rows.new)
     -1
+    0
     0
     0
     0
@@ -695,14 +699,26 @@
     (&mut b.rows)
     (MirAbortRow kind loc (string.copy path) (string.copy text))))
 
+;; The block just begun opens with the prologue, now emitted: it starts the
+;; unwind range.
 (define (mir-fn-builder-set-seh!
   [b : (&mut MirFnBuilder)]
   [push-count : i64]
   [stack-alloc : i64]
   [prolog-end : i64]) : unit
-  (set! b.seh-push-count push-count)
-  (set! b.seh-stack-alloc stack-alloc)
-  (set! b.seh-prolog-end prolog-end))
+  (let
+    [at : i64 (- b.block-starts.len 1)]
+    (set! b.seh-at at)
+    (set! b.seh-push-count push-count)
+    (set! b.seh-stack-alloc stack-alloc)
+    (set! b.seh-prolog-end (- prolog-end (array-ref b.block-starts.slots at)))))
+
+;; The first block of the unwind range that block `b` of `fu` lies in, or -1
+;; ahead of the prologue.
+(define (mir-seh-range [fu : (& MirFunctionUnit)] [b : i64]) : i64
+  (if (>= b fu.seh-at)
+    fu.seh-at
+    -1))
 
 (define (mir-fn-builder-push-instr!
   [b : (&mut MirFnBuilder)]
@@ -1053,6 +1069,7 @@
               b.seh-push-count
               b.seh-stack-alloc
               b.seh-prolog-end
+              b.seh-at
               row-base
               b.rows.len
               b.debug-fn
@@ -2274,24 +2291,6 @@
           image
           (& object-unit.debug)
           fn-unit.debug-fn)))
-    (when
-      seh?
-      (try
-        (unwind.record!
-          unwind-state
-          image
-          ".seh_proc"
-          (& fn-unit.symbol)
-          (arena.current)))
-      (when
-        (= fn-unit.seh-prolog-end 0)
-        (try
-          (unwind.record!
-            unwind-state
-            image
-            ".seh_endprologue"
-            ""
-            (arena.current)))))
     (let
       [bcount : i64 fn-unit.block-count]
       [i-end : i64 (+ fn-unit.instr-start fn-unit.instr-len)]
@@ -2345,6 +2344,18 @@
         (when
           (>= (array-ref block-labels b) 0)
           (try (asm.define-label-id! image (array-ref block-labels b))))
+        (when
+          (and seh? (= (mir-seh-range fn-unit b) b))
+          (try (unwind.begin-range! unwind-state image))
+          (when
+            (= fn-unit.seh-prolog-end 0)
+            (try
+              (unwind.record!
+                unwind-state
+                image
+                ".seh_endprologue"
+                ""
+                (arena.current)))))
         (let
           [lo : i64
             (array-ref
@@ -2431,9 +2442,9 @@
                   (set! (array-ref row-labels (- ri fn-unit.row-start)) lid)
                   (+= ri 1)))
               (when
-                (and seh? (= b 0))
+                (and seh? (= (mir-seh-range fn-unit b) b))
                 (let
-                  [rel : i64 (- k fn-unit.instr-start)]
+                  [rel : i64 (- k lo)]
                   (when
                     (< rel fn-unit.seh-prolog-end)
                     (when

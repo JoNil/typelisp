@@ -402,8 +402,8 @@
           [test-facts : arena.Arena (arena.make)]
           [inline : test_cli_core.ResultTlTestInlineCheck
             (test_cli_core.tltest-inline-typecheck-file-with-cfg-result
-              (string.copy (& input-path))
-              (svec.clone-vec (& options.stdlib-bindings))
+              (& input-path)
+              (& options.stdlib-bindings)
               (target_cfg.compiler-target-cfgs-with-names
                 target
                 (svec.clone-vec (& options.values.cfgs)))

@@ -82,12 +82,10 @@
   `(unsafe
     (ptr-read (ptr-addr-of ,place))))
 
-(defmacro (compiler-profile-state-storage-field-shared-view
-  [state : Expr]
-  [field : Expr]) : Expr
+(defmacro (compiler-profile-state-storage-field [state : Expr] [field : Expr]) : Expr
   `(let
     [storage (compiler-profile-state-storage ,state)]
-    (compiler-profile-state-shared-view (__tl-project-field storage ,field))))
+    (__tl-project-field storage ,field)))
 
 (define (compiler-profile-state-new) : CompilerProfileState
   (compiler-profile-state-new-with-allocation-profile
@@ -173,7 +171,7 @@
   (cfg
     (any compile-profile test)
     (CompilerProfileMetrics
-      (compiler-profile-state-storage-field-shared-view _state metrics))
+      (compiler-profile-state-storage-field _state metrics))
     (CompilerProfileMetrics 0)))
 
 ;; Leaf compiler subsystems cannot import this module without creating a cycle.
@@ -324,91 +322,85 @@
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-keys [state : CompilerProfileState]) : (__tl_dyn-array
       i64)
-    (compiler-profile-state-storage-field-shared-view state summary-keys)))
+    (compiler-profile-state-storage-field state summary-keys)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-names [state : CompilerProfileState]) : (__tl_dyn-array
       String)
-    (compiler-profile-state-storage-field-shared-view state summary-names)))
+    (compiler-profile-state-storage-field state summary-names)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-elapsed
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view state summary-elapsed)))
+    (compiler-profile-state-storage-field state summary-elapsed)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-calls [state : CompilerProfileState]) : (__tl_dyn-array
       i64)
-    (compiler-profile-state-storage-field-shared-view state summary-calls)))
+    (compiler-profile-state-storage-field state summary-calls)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-counts [state : CompilerProfileState]) : (__tl_dyn-array
       i64)
-    (compiler-profile-state-storage-field-shared-view state summary-counts)))
+    (compiler-profile-state-storage-field state summary-counts)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-total-elapsed
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view
-      state
-      summary-total-elapsed)))
+    (compiler-profile-state-storage-field state summary-total-elapsed)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-total-calls
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view state summary-total-calls)))
+    (compiler-profile-state-storage-field state summary-total-calls)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-exact-slots
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view state summary-exact-slots)))
+    (compiler-profile-state-storage-field state summary-exact-slots)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-exact-counts
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view
-      state
-      summary-exact-counts)))
+    (compiler-profile-state-storage-field state summary-exact-counts)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-exact-names
     [state : CompilerProfileState]) : (__tl_dyn-array String)
-    (compiler-profile-state-storage-field-shared-view state summary-exact-names)))
+    (compiler-profile-state-storage-field state summary-exact-names)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-exact-keys
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view state summary-exact-keys)))
+    (compiler-profile-state-storage-field state summary-exact-keys)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-exact-elapsed
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view
-      state
-      summary-exact-elapsed)))
+    (compiler-profile-state-storage-field state summary-exact-elapsed)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-exact-calls
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view state summary-exact-calls)))
+    (compiler-profile-state-storage-field state summary-exact-calls)))
 
 (cfg
   (any compile-profile-summary test)
   (define (compiler-profile-state-summary-exact-top
     [state : CompilerProfileState]) : (__tl_dyn-array i64)
-    (compiler-profile-state-storage-field-shared-view state summary-exact-top)))
+    (compiler-profile-state-storage-field state summary-exact-top)))
 
 (cfg
   test

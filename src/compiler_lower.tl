@@ -9452,22 +9452,13 @@
 
 (define (lower-spmd-float-sqrt-callee?
   [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [func : (& func ast.AstExpr)]) : bool
-  ;; A parameter or local that shadows a sqrt name is an ordinary call.
-  (match (ast.ast-expr-unspan-with-segment-bases
-    (tc_core.tc-context-expr-bases ctx)
-    func)
-    [(Var name)
-      (and
-        (not (lower-spmd-name-locally-bound? env type-env name))
-        (or
-          (>= (lower-spmd-float-sqrt-call-id ctx env type-env func 1) 0)
-          (match (lower-spmd-float-sqrt-helper ctx type-env func)
-            [(Some _ _ _ _) true]
-            [_ false])))]
-    [_ false]))
+  (or
+    (>= (lower-spmd-float-sqrt-call-id ctx type-env func 1) 0)
+    (match (lower-spmd-float-sqrt-helper ctx type-env func)
+      [(Some _ _ _ _) true]
+      [_ false])))
 
 (define (lower-spmd-float-sqrt-of-var?
   [ctx : tc_core.TcContext]
@@ -9487,7 +9478,6 @@
         (>=
           (lower-spmd-float-sqrt-call-id
             ctx
-            (sym_i64_env.sym-i64-empty)
             type-env
             (& (lower-context-expr-get ctx func-box))
             1)
@@ -9511,7 +9501,9 @@
 
 ;; The lookup id of a helper call's callee. Callers only test the name for
 ;; emptiness, so a hygiene-global callee keeps its source spelling; its id keeps
-;; the macro module's declaration.
+;; the macro module's declaration. Every SPMD callee lookup resolves here, so
+;; TYPE-ENV must be the scope of the body that holds the call: a parameter or
+;; local hides any declaration of the same name (#11871).
 (define (lower-spmd-inline-helper-name-id
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
@@ -9529,7 +9521,10 @@
               raw-name)]
           [raw-text : String (lower-context-intern-str ctx source-id)]
           (cond
-            [(lower-id-set-contains? shadowed raw-name) (Err "")]
+            [(or
+                (lower-id-set-contains? shadowed raw-name)
+                (tc_core.tc-name-lexically-bound-id? type-env raw-name))
+              (Err "")]
             [(tc_core.macro-hygiene-global-id?
                 (tc_core.tc-context-structural-session ctx)
                 raw-name)
@@ -9870,7 +9865,15 @@
     (set!
       result
       (let
-        [shadowed (lower-id-set-empty)]
+        [shadowed : LowerIdSet (lower-id-set-empty)]
+        [_ : unit
+          (for [index (iterator.range 0 (ast.ast-param-list-len (& params)))]
+            (match (ast.ast-param-list-get
+              (& params)
+              index
+              (ast.ast-param-fallback))
+              [(Param name _ _)
+                (set! shadowed (lower-id-set-insert shadowed name))]))]
         ;; The body's own calls name its module's declarations.
         [helper-ctx : tc_core.TcContext (lower-spmd-helper-context ctx handle)]
         (lower-spmd-inline-expr-with-children
@@ -10151,7 +10154,8 @@
   [name : i64]) : bool
   (and
     (not (lower-id-set-contains? caller-shadowed name))
-    (not (lower-spmd-name-locally-bound? caller-env caller-type-env name))))
+    (not (sym_i64_env.sym-i64-contains-id caller-env name))
+    (not (tc_core.tc-name-lexically-bound-id? caller-type-env name))))
 
 (define (lower-bitcast-global-fixed-array?
   [ctx : tc_core.TcContext]
@@ -29862,14 +29866,14 @@
                 (tc_core.tc-unop-type op actual-ty))]))])))
 
 (define (lower-pattern-list-bind-local-names
-  [env : sym_i64_env.SymI64Env]
-  [patterns : ast.AstPatternList]) : sym_i64_env.SymI64Env
+  [env : tc_core.TcTypeEnv]
+  [patterns : ast.AstPatternList]) : tc_core.TcTypeEnv
   (lower-pattern-list-bind-local-names-at env (& patterns) 0))
 
 (define (lower-pattern-list-bind-local-names-at
-  [env : sym_i64_env.SymI64Env]
+  [env : tc_core.TcTypeEnv]
   [patterns : (& patterns ast.AstPatternList)]
-  [index : i64]) : sym_i64_env.SymI64Env
+  [index : i64]) : tc_core.TcTypeEnv
   (if (>= index patterns.len)
     env
     (lower-pattern-list-bind-local-names-at
@@ -29880,10 +29884,10 @@
       (+ index 1))))
 
 (define (lower-pattern-bind-local-names
-  [env : sym_i64_env.SymI64Env]
-  [pattern : ast.AstPattern]) : sym_i64_env.SymI64Env
+  [env : tc_core.TcTypeEnv]
+  [pattern : ast.AstPattern]) : tc_core.TcTypeEnv
   (match pattern
-    [(or (Var name _) (Binding name)) (sym_i64_env.sym-i64-bind-id env name 0)]
+    [(or (Var name _) (Binding name)) (tc_core.tc-bind-id env name (Unit))]
     [(or (Tuple patterns-box) (Array patterns-box) (Slice patterns-box _)
          (Or patterns-box) (Fields patterns-box) (Field _ patterns-box))
       (let
@@ -49366,6 +49370,23 @@
     [(LinuxAvx512) (LinuxAvx512)]
     [(WindowsAvx512) (WindowsAvx512)]))
 
+;; The scope of a helper's body: its module's declarations under its own
+;; parameters, without the locals of the body that calls it.
+(define (lower-spmd-helper-body-scope
+  [ctx : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
+  [handle : i64]
+  [params : (& params ast.AstParamList)]) : LowerSpmdScope
+  (let
+    [helper-ctx : tc_core.TcContext (lower-spmd-helper-context ctx handle)]
+    (LowerSpmdScope
+      helper-ctx
+      (sym_i64_env.sym-i64-empty)
+      (tc_core.tc-bind-top-params
+        helper-ctx
+        (lower-spmd-helper-type-env helper-ctx type-env)
+        params))))
+
 (define (lower-spmd-analysis-fn-state [analysis : (& LowerSpmdAnalysis)]) : CompilerLowerFunctionState
   (CompilerLowerFunctionState analysis.function-state.address))
 
@@ -51077,39 +51098,37 @@
   [arg : (& ast.AstExpr)]) : LowerSpmdBitcastTypes
   (match (lower-context-unspan (& scope.ctx) func)
     [(Var name)
-      (if (lower-spmd-name-locally-bound? scope.env scope.type-env name)
-        (No)
-        (let
-          [kind : i64
-            (lower-spmd-bitcast-callee-kind
+      (let
+        [kind : i64
+          (lower-spmd-bitcast-callee-kind
+            scope.ctx
+            scope.type-env
+            (& (lower-id-set-empty))
+            func)]
+        (cond
+          [(= kind 1) (Some (F64) (U64))]
+          [(= kind 2) (Some (F32) (U32))]
+          [(= kind 3) (Some (U64) (F64))]
+          [(= kind 4) (Some (U32) (F32))]
+          [(= kind 5)
+            (match (lower-spmd-masked-expr-ann-or-type
               scope.ctx
+              scope.env
               scope.type-env
-              (& (lower-id-set-empty))
-              func)]
-          (cond
-            [(= kind 1) (Some (F64) (U64))]
-            [(= kind 2) (Some (F32) (U32))]
-            [(= kind 3) (Some (U64) (F64))]
-            [(= kind 4) (Some (U32) (F32))]
-            [(= kind 5)
-              (match (lower-spmd-masked-expr-ann-or-type
-                scope.ctx
-                scope.env
-                scope.type-env
-                arg)
-                [(Some (F64)) (Some (F64) (U64))]
-                [(Some (F32)) (Some (F32) (U32))]
-                [_ (No)])]
-            [(= kind 6)
-              (match (lower-spmd-masked-expr-ann-or-type
-                scope.ctx
-                scope.env
-                scope.type-env
-                arg)
-                [(Some (U64)) (Some (U64) (F64))]
-                [(Some (U32)) (Some (U32) (F32))]
-                [_ (No)])]
-            [else (No)])))]
+              arg)
+              [(Some (F64)) (Some (F64) (U64))]
+              [(Some (F32)) (Some (F32) (U32))]
+              [_ (No)])]
+          [(= kind 6)
+            (match (lower-spmd-masked-expr-ann-or-type
+              scope.ctx
+              scope.env
+              scope.type-env
+              arg)
+              [(Some (U64)) (Some (U64) (F64))]
+              [(Some (U32)) (Some (U32) (F32))]
+              [_ (No)])]
+          [else (No)]))]
     [_ (No)]))
 
 ;; Element type (`f32`/`f64`) of a 1-arg float sqrt call in masked SPMD lowering.
@@ -51117,7 +51136,7 @@
   [scope : LowerSpmdScope]
   [func : (& ast.AstExpr)]
   [arg : (& ast.AstExpr)]) : ast.AstMaybeType
-  (if (lower-spmd-float-sqrt-callee? scope.ctx scope.env scope.type-env func)
+  (if (lower-spmd-float-sqrt-callee? scope.ctx scope.type-env func)
     (match (lower-spmd-float-sqrt-helper scope.ctx scope.type-env func)
       [(Some _ _ ret _)
         (let
@@ -51599,111 +51618,115 @@
     [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
     (match (ast.ast-expr-unspan-with-pools (& pools) (& func))
       [(Var raw-name)
-        (if (sym_i64_env.sym-i64-contains-id env raw-name)
-          -1
-          (let
-            [mode : CompilerLowerMode (lower-clone-mode (& analysis.mode))]
-            [type-env : tc_core.TcTypeEnv
-              (lower-spmd-scope-type-env (& analysis.scope))]
-            (when
-              (and (lower-mode-simd? mode) (= args.len 1))
-              (let
-                [scope : LowerSpmdScope (LowerSpmdScope ctx env type-env)]
-                [arg : ast.AstExpr
-                  (lower-context-expr-get ctx (ast.ast-expr-list-get args 0 0))]
-                (match (lower-spmd-masked-sqrt-type scope (& func) (& arg))
-                  [(Some elem-ty)
-                    (let
-                      [elem-lanes : i64
-                        (lower-simd-lanes-for-elem-type mode (& elem-ty))]
-                      [arg-lanes : i64
-                        (lower-masked-expr-lanes analysis index lane-locals arg)]
-                      (return
-                        (if (or (<= elem-lanes 0) (< arg-lanes 0))
-                          -1
-                          (lower-masked-vector-lanes-merge arg-lanes elem-lanes))))]
-                  [(No)
-                    (match (lower-spmd-masked-bitcast-types
-                      scope
-                      (& func)
-                      (& arg))
-                      [(Some _ to-ty)
-                        (let
-                          [to-lanes : i64
-                            (lower-simd-lanes-for-elem-type mode (& to-ty))]
-                          [arg-lanes : i64
-                            (lower-masked-expr-lanes
-                              analysis
-                              index
-                              lane-locals
-                              arg)]
-                          (return
-                            (if (or (<= to-lanes 0) (< arg-lanes 0))
-                              -1
-                              (lower-masked-vector-lanes-merge
-                                arg-lanes
-                                to-lanes))))]
-                      [(No) unit])])))
-            (match (lower-spmd-inline-helper-lookup
-              ctx
-              fn-state
-              env
-              type-env
-              (lower-id-set-empty)
-              (lower-clone-ast-expr (& func)))
-              [(Ok helper)
-                (match helper
-                  [(Some name params _ body)
-                    (let
-                      [arg-lanes : i64
-                        (lower-spmd-expr-list-lanes
-                          analysis
-                          index
-                          lane-locals
-                          args)]
-                      (if (< arg-lanes 0)
+        (let
+          [mode : CompilerLowerMode (lower-clone-mode (& analysis.mode))]
+          [type-env : tc_core.TcTypeEnv
+            (lower-spmd-scope-type-env (& analysis.scope))]
+          (when
+            (and (lower-mode-simd? mode) (= args.len 1))
+            (let
+              [scope : LowerSpmdScope (LowerSpmdScope ctx env type-env)]
+              [arg : ast.AstExpr
+                (lower-context-expr-get ctx (ast.ast-expr-list-get args 0 0))]
+              (match (lower-spmd-masked-sqrt-type scope (& func) (& arg))
+                [(Some elem-ty)
+                  (let
+                    [elem-lanes : i64
+                      (lower-simd-lanes-for-elem-type mode (& elem-ty))]
+                    [arg-lanes : i64
+                      (lower-masked-expr-lanes analysis index lane-locals arg)]
+                    (return
+                      (if (or (<= elem-lanes 0) (< arg-lanes 0))
                         -1
-                        (let
-                          [previous : LowerIdSet
-                            (compiler-lower-function-state-inline-helper-stack
-                              fn-state)]
-                          [result : i64 -1]
-                          (compiler-lower-function-state-inline-helper-stack-set!
-                            fn-state
-                            (lower-id-set-insert-ref (& previous) name))
-                          (set!
-                            result
-                            (let
-                              [lane-locals-arg
-                                (lower-spmd-helper-param-locals
-                                  analysis
-                                  index
-                                  lane-locals
-                                  (& params)
-                                  args)]
-                              (lower-masked-expr-lanes
+                        (lower-masked-vector-lanes-merge arg-lanes elem-lanes))))]
+                [(No)
+                  (match (lower-spmd-masked-bitcast-types
+                    scope
+                    (& func)
+                    (& arg))
+                    [(Some _ to-ty)
+                      (let
+                        [to-lanes : i64
+                          (lower-simd-lanes-for-elem-type mode (& to-ty))]
+                        [arg-lanes : i64
+                          (lower-masked-expr-lanes
+                            analysis
+                            index
+                            lane-locals
+                            arg)]
+                        (return
+                          (if (or (<= to-lanes 0) (< arg-lanes 0))
+                            -1
+                            (lower-masked-vector-lanes-merge arg-lanes to-lanes))))]
+                    [(No) unit])])))
+          (match (lower-spmd-inline-helper-lookup
+            ctx
+            fn-state
+            env
+            type-env
+            (lower-id-set-empty)
+            (lower-clone-ast-expr (& func)))
+            [(Ok helper)
+              (match helper
+                [(Some name params _ body)
+                  (let
+                    [arg-lanes : i64
+                      (lower-spmd-expr-list-lanes
+                        analysis
+                        index
+                        lane-locals
+                        args)]
+                    (if (< arg-lanes 0)
+                      -1
+                      (let
+                        [previous : LowerIdSet
+                          (compiler-lower-function-state-inline-helper-stack
+                            fn-state)]
+                        [result : i64 -1]
+                        (compiler-lower-function-state-inline-helper-stack-set!
+                          fn-state
+                          (lower-id-set-insert-ref (& previous) name))
+                        (set!
+                          result
+                          (let
+                            [lane-locals-arg
+                              (lower-spmd-helper-param-locals
                                 analysis
-                                ""
-                                (& lane-locals-arg)
-                                body)))
-                          (compiler-lower-function-state-inline-helper-stack-set!
-                            fn-state
-                            previous)
-                          (if (< result 0)
-                            arg-lanes
-                            result))))]
-                  [(Imported _ _ canonical-name fn-ty callables)
-                    (lower-imported-spmd-direct-call-result-lanes
-                      analysis
-                      index
-                      lane-locals
-                      func
-                      args
-                      canonical-name
-                      fn-ty
-                      (deref callables))]
-                  [(or (Scalar) (No)) -1])]
-              [(Err _) -1])))]
+                                index
+                                lane-locals
+                                (& params)
+                                args)]
+                            (lower-masked-expr-lanes
+                              (&
+                                (LowerSpmdAnalysis
+                                  (lower-spmd-helper-body-scope
+                                    ctx
+                                    type-env
+                                    name
+                                    (& params))
+                                  fn-state
+                                  mode))
+                              ""
+                              (& lane-locals-arg)
+                              body)))
+                        (compiler-lower-function-state-inline-helper-stack-set!
+                          fn-state
+                          previous)
+                        (if (< result 0)
+                          arg-lanes
+                          result))))]
+                [(Imported _ _ canonical-name fn-ty callables)
+                  (lower-imported-spmd-direct-call-result-lanes
+                    analysis
+                    index
+                    lane-locals
+                    func
+                    args
+                    canonical-name
+                    fn-ty
+                    (deref callables))]
+                [(or (Scalar) (No)) -1])]
+            [(Err _) -1]))]
       [_ -1])))
 
 (define (lower-masked-vector-expr-lanes-with-locals
@@ -52157,7 +52180,7 @@
   [expr : ast.AstExpr]) : bool
   (set! expr (lower-context-unspan (& ctx) (& expr)))
   (if (match (& expr)
-    [(or (Ann _ _) (Cast _ _) (Unary _ _) (Binary _ _ _) (ArrayRef _ _) (Let _)
+    [(or (Ann _ _) (Cast _ _) (Unary _ _) (Binary _ _ _) (ArrayRef _ _)
          (If _ _ _) (ArraySet _ _ _) (Begin _))
       true]
     [(StructSet _ _ _)
@@ -52175,6 +52198,32 @@
       type-env
       probe)
     (match expr
+      [(Let let-box)
+        (match (__tl-box-place let-box)
+          [(Let bindings body)
+            (for [index (iterator.range 0 bindings.len)]
+              (match (ast.ast-let-binding-list-get
+                (& bindings)
+                index
+                (ast.ast-let-binding-fallback))
+                [(Binding name _ init)
+                  (when
+                    (lower-spmd-expr-has-call?
+                      ctx
+                      function-state
+                      env
+                      type-env
+                      probe
+                      (lower-context-expr-get ctx init))
+                    (return true))
+                  (set! type-env (tc_core.tc-bind-id type-env name (Unit)))]))
+            (lower-spmd-expr-has-call?
+              ctx
+              function-state
+              env
+              type-env
+              probe
+              (lower-context-expr-get ctx body))])]
       [(Call func-box args)
         (let
           [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
@@ -52280,7 +52329,7 @@
 
 (defstruct LowerMaskedFactsScan
   (state LowerState)
-  (sse2-type-env tc_core.TcTypeEnv)
+  (type-env tc_core.TcTypeEnv)
   (lane-locals lower_i64_i64_map.Map)
   (enum-locals LowerIdSet)
   (facts LowerMaskedVectorFacts))
@@ -52428,9 +52477,9 @@
                             (lower-spmd-scope-env (& a.scope))]
                           [sse2-env : tc_core.TcTypeEnv
                             (tc_core.TcTypeEnv
-                              s.sse2-type-env.store
-                              s.sse2-type-env.head
-                              s.sse2-type-env.abi-pad)]
+                              s.type-env.store
+                              s.type-env.head
+                              s.type-env.abi-pad)]
                           (and
                             (match (lower-expr-result-type-or-check
                               (LowerExprScope ctx env sse2-env)
@@ -52470,9 +52519,9 @@
                     (lower-id-set-empty))]
                 [saved-sse2 : tc_core.TcTypeEnv
                   (tc_core.TcTypeEnv
-                    s.sse2-type-env.store
-                    s.sse2-type-env.head
-                    s.sse2-type-env.abi-pad)]
+                    s.type-env.store
+                    s.type-env.head
+                    s.type-env.abi-pad)]
                 (for [i
                   (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
                   (match (ast.ast-let-binding-list-get
@@ -52511,14 +52560,14 @@
                             s.enum-locals
                             (lower-id-set-insert-ref (& s.enum-locals) name))))]))
                 (when
-                  (!= (bit-and active 64) 0)
+                  (!= (bit-and active 96) 0)
                   (set!
-                    s.sse2-type-env
+                    s.type-env
                     (lower-spmd-numeric-let-type-env ctx saved-sse2 bindings)))
                 (lower-masked-facts-scan-id! a idx s active body-box)
                 (when track-lanes? (set! s.lane-locals saved-lanes))
                 (when track-enums? (set! s.enum-locals saved-enums))
-                (set! s.sse2-type-env saved-sse2))])]
+                (set! s.type-env saved-sse2))])]
         [(or (ArrayRef arr-box idx-box) (ArraySet arr-box idx-box _))
           (let
             [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
@@ -52549,7 +52598,10 @@
                 ctx
                 (lower-spmd-analysis-fn-state a)
                 (lower-spmd-scope-env (& a.scope))
-                (lower-spmd-scope-type-env (& a.scope))
+                (tc_core.TcTypeEnv
+                  s.type-env.store
+                  s.type-env.head
+                  s.type-env.abi-pad)
                 (lower-id-set-empty)
                 (lower-context-expr-get ctx func-box))
                 [(Ok helper)
@@ -52567,14 +52619,14 @@
 (define (lower-masked-vector-facts
   [analysis : (& LowerSpmdAnalysis)]
   [state : LowerState]
-  [sse2-type-env : tc_core.TcTypeEnv]
+  [index-type-env : tc_core.TcTypeEnv]
   [index : (& str)]
   [body : (& ast.AstExpr)]) : LowerMaskedVectorFacts
   (let
     [scan : LowerMaskedFactsScan
       (LowerMaskedFactsScan
         state
-        sse2-type-env
+        index-type-env
         (lower-masked-vector-empty-lane-locals)
         (lower-id-set-empty)
         (LowerMaskedVectorFacts false false false false false false false))]
@@ -52708,7 +52760,7 @@
     func)
     [(Ok helper)
       (match helper
-        [(Some name _ _ body)
+        [(Some name params _ body)
           (if (let
             [helper-stack
               (compiler-lower-function-state-inline-helper-stack function-state)]
@@ -52724,13 +52776,16 @@
                 (lower-id-set-insert-ref (& previous) name))
               (set!
                 result
-                (lower-spmd-expr-has-call?
-                  ctx
-                  function-state
-                  env
-                  type-env
-                  (Atomic)
-                  body))
+                (let
+                  [scope : LowerSpmdScope
+                    (lower-spmd-helper-body-scope ctx type-env name (& params))]
+                  (lower-spmd-expr-has-call?
+                    scope.ctx
+                    function-state
+                    scope.env
+                    scope.type-env
+                    (Atomic)
+                    body)))
               (compiler-lower-function-state-inline-helper-stack-set!
                 function-state
                 previous)
@@ -52975,10 +53030,11 @@
                   [helper-body-id : i64 (lower-spmd-helper-body-id ctx name)]
                   [helper-analysis : LowerSpmdAnalysis
                     (LowerSpmdAnalysis
-                      (LowerSpmdScope
+                      (lower-spmd-helper-body-scope
                         ctx
-                        env
-                        (tc_core.tc-bind-params ctx type-env params))
+                        type-env
+                        name
+                        (& params))
                       function-state
                       mode)]
                   [result : LowerMaybeSpmdNumericFailure (No)]
@@ -53658,63 +53714,61 @@
     (tc_core.tc-context-expr-bases scope.ctx)
     func)
     [(Var name)
-      (if (lower-spmd-name-locally-bound? scope.env scope.type-env name)
-        (No)
-        (let
-          [kind : i64
-            (lower-spmd-bitcast-callee-kind
-              scope.ctx
-              scope.type-env
-              (& (lower-id-set-empty))
-              func)]
-          [source : ast.AstMaybeType
-            (match dst-elem
-              [(U64)
-                (if (or (= kind 1) (= kind 5))
-                  (Some (F64))
-                  (No))]
-              [(U32)
-                (if (or (= kind 2) (= kind 5))
-                  (Some (F32))
-                  (No))]
-              [(F64)
-                (if (or (= kind 3) (= kind 6))
-                  (Some (U64))
-                  (No))]
-              [(F32)
-                (if (or (= kind 4) (= kind 6))
-                  (Some (U32))
-                  (No))]
-              [_ (No)])]
-          (match source
-            [(Some from-ty)
-              (if (or (= kind 5) (= kind 6))
-                (match (ast.ast-expr-unspan-with-segment-bases
-                  (tc_core.tc-context-expr-bases scope.ctx)
-                  arg)
-                  [(Ann _ ann-ty-id)
-                    (if (tc_core.tc-type-eq
-                      (tc_core.tc-type-without-regions
-                        (tc_core.tc-resolve-type
-                          scope.ctx
-                          (tc_core.tc-context-type-get scope.ctx ann-ty-id)))
-                      (deref (& from-ty)))
-                      (Some from-ty)
-                      (No))]
-                  [_
-                    (match (lower-query-with-visible-lifetimes
-                      scope.type-env
-                      (tc_core.tc-expr scope.ctx scope.type-env arg))
-                      [(Ok arg-ty)
-                        (if (tc_core.tc-type-eq
-                          (tc_core.tc-type-without-regions
-                            (tc_core.tc-resolve-type scope.ctx arg-ty))
-                          (deref (& from-ty)))
-                          (Some from-ty)
-                          (No))]
-                      [(Err _) (No)])])
-                (Some from-ty))]
-            [(No) (No)])))]
+      (let
+        [kind : i64
+          (lower-spmd-bitcast-callee-kind
+            scope.ctx
+            scope.type-env
+            (& (lower-id-set-empty))
+            func)]
+        [source : ast.AstMaybeType
+          (match dst-elem
+            [(U64)
+              (if (or (= kind 1) (= kind 5))
+                (Some (F64))
+                (No))]
+            [(U32)
+              (if (or (= kind 2) (= kind 5))
+                (Some (F32))
+                (No))]
+            [(F64)
+              (if (or (= kind 3) (= kind 6))
+                (Some (U64))
+                (No))]
+            [(F32)
+              (if (or (= kind 4) (= kind 6))
+                (Some (U32))
+                (No))]
+            [_ (No)])]
+        (match source
+          [(Some from-ty)
+            (if (or (= kind 5) (= kind 6))
+              (match (ast.ast-expr-unspan-with-segment-bases
+                (tc_core.tc-context-expr-bases scope.ctx)
+                arg)
+                [(Ann _ ann-ty-id)
+                  (if (tc_core.tc-type-eq
+                    (tc_core.tc-type-without-regions
+                      (tc_core.tc-resolve-type
+                        scope.ctx
+                        (tc_core.tc-context-type-get scope.ctx ann-ty-id)))
+                    (deref (& from-ty)))
+                    (Some from-ty)
+                    (No))]
+                [_
+                  (match (lower-query-with-visible-lifetimes
+                    scope.type-env
+                    (tc_core.tc-expr scope.ctx scope.type-env arg))
+                    [(Ok arg-ty)
+                      (if (tc_core.tc-type-eq
+                        (tc_core.tc-type-without-regions
+                          (tc_core.tc-resolve-type scope.ctx arg-ty))
+                        (deref (& from-ty)))
+                        (Some from-ty)
+                        (No))]
+                    [(Err _) (No)])])
+              (Some from-ty))]
+          [(No) (No)]))]
     [_ (No)]))
 
 (define (lower-simple-vector-map-value
@@ -53822,7 +53876,7 @@
               (match dst-elem
                 [(or (F32) (F64)) true]
                 [_ false])
-              (lower-spmd-float-sqrt-callee? ctx env type-env (& func)))
+              (lower-spmd-float-sqrt-callee? ctx type-env (& func)))
               (match (lower-simple-vector-map-value
                 mctx
                 index
@@ -61909,8 +61963,9 @@
             (match (& lowered)
               [(Expr body-state value _)
                 (let
-                  ;; Masked lowering represents a uniform result as identical
-                  ;; lanes; the private uniform ABI returns one scalar value.
+                  ;; The private uniform ABI returns one scalar value. Masked
+                  ;; lowering defines a uniform result only in active lanes
+                  ;; (#11828), so read it from an active lane.
                   [return-expr : LowerExpr
                     (cond
                       [(or
@@ -61918,14 +61973,27 @@
                           (tc_core.tc-type-eq (deref (& ret-ty)) (Unit)))
                         lowered]
                       [(lower-type-bool? ret-ty)
-                        (lower-emit-mask-reduce body-state (Any) value lanes)]
-                      [else
-                        (lower-emit-vector-reduce
+                        (lower-emit-mask-reduce
                           body-state
-                          (Min)
-                          value
+                          (Any)
+                          (&
+                            (lower-built-value
+                              (lower-emit-mask-binop
+                                body-state
+                                (And)
+                                (& (Var 0))
+                                value
+                                lanes)))
+                          lanes)]
+                      [else
+                        (match (lower-first-active-lane
+                          body-state
+                          (Var 0)
+                          (lower-ir-copy-value value)
                           lanes
-                          (& ret-ty))])]
+                          (& ret-ty))
+                          [(Err message) (return (Err message))]
+                          [(Ok first) first])])]
                   [source-params : ir.CompilerIrParamSeq
                     (match (& return-expr)
                       [(Expr return-state _ _)
@@ -65403,19 +65471,9 @@
       body)
     scan))
 
-;; A call target name bound by a parameter or local, not a global function.
-(define (lower-spmd-name-locally-bound?
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [name : i64]) : bool
-  (or
-    (sym_i64_env.sym-i64-contains-id env name)
-    (tc_core.tc-name-lexically-bound-id? type-env name)))
-
 ;; The builtin id of a call to a float sqrt intrinsic, or -1.
 (define (lower-spmd-float-sqrt-call-id
   [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [func : (& func ast.AstExpr)]
   [arg-count : i64]) : i64
@@ -65423,14 +65481,12 @@
     (tc_core.tc-context-expr-bases ctx)
     func)
     [(Var name)
-      (if (lower-spmd-name-locally-bound? env type-env name)
-        -1
-        (let
-          [id : i64
-            (tc_core.tc-spmd-float-intrinsic-id ctx type-env name arg-count)]
-          (if (and (>= id 0) (cbi.compiler-builtin-typecheck-float-sqrt-id? id))
-            id
-            -1)))]
+      (let
+        [id : i64
+          (tc_core.tc-spmd-float-intrinsic-id ctx type-env name arg-count)]
+        (if (and (>= id 0) (cbi.compiler-builtin-typecheck-float-sqrt-id? id))
+          id
+          -1))]
     [_ -1]))
 
 (define (lower-spmd-float-scan-call!
@@ -65445,7 +65501,6 @@
     (tc_core.tc-context-expr-bases ctx)
     (& func))
     [(Var name)
-      (when (lower-spmd-name-locally-bound? env type-env name) (return unit))
       (let
         [id : i64
           (tc_core.tc-spmd-float-intrinsic-id ctx type-env name arg-count)]
@@ -65614,8 +65669,8 @@
                 (lower-spmd-float-scan-expr!
                   ctx
                   function-state
-                  (lower-pattern-bind-local-names env pattern)
-                  type-env
+                  env
+                  (lower-pattern-bind-local-names type-env pattern)
                   scan
                   (lower-context-expr-get ctx body))]))])]
     [(Lambda _) unit]
@@ -65901,18 +65956,90 @@
         (lower-built-value
           (lower-vector-loop-i64-compare s (Ne) (& (Var bits)) (& (I64 0))))]
       (lower-spmd-branch-to-body s any run exit))
-    ;; bit_length(bits & -bits) - 1 is ctz for every nonzero u64.
+    (lower-emit-lowest-lane s (Var bits) low lane-var)
     (let
-      [neg
-        (lower-built-value (lower-emit-binop s (Sub) (I64 0) (Var bits) (U64)))]
-      [length (lower-fresh-var-id s)]
       [minus-one
         (lower-built-value (lower-emit-binop s (Sub) (Var bits) (I64 1) (U64)))]
-      (lower-state-emit s (BinOp low (BitAnd) neg (Var bits) (U64)))
-      (lower-state-emit s (UnOp length (BitLength) (Var low) (U64)))
-      (lower-state-emit s (BinOp lane-var (Sub) (Var length) (I64 1) (I64)))
       (lower-state-emit s (BinOp bits (BitAnd) (Var bits) minus-one (U64))))
     (LowerActiveLoop lane-var low header exit)))
+
+;; Set `low` to the lowest set bit of `bits` and `lane` to its index:
+;; bit_length(bits & -bits) - 1 is ctz for every nonzero u64.
+(define (lower-emit-lowest-lane
+  [s : LowerState]
+  [bits : ir.CompilerIrValue]
+  [low : i64]
+  [lane : i64]) : unit
+  (let
+    [neg
+      (lower-built-value
+        (lower-emit-binop s (Sub) (I64 0) (lower-ir-copy-value (& bits)) (U64)))]
+    [length (lower-fresh-var-id s)]
+    (lower-state-emit s (BinOp low (BitAnd) neg bits (U64)))
+    (lower-state-emit s (UnOp length (BitLength) (Var low) (U64)))
+    (lower-state-emit s (BinOp lane (Sub) (Var length) (I64 1) (I64)))
+    unit))
+
+;; Spill a gang value to a frame slot so single lanes can be loaded.
+(define (lower-spill-gang
+  [s : LowerState]
+  [value : ir.CompilerIrValue]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (let
+    [home
+      (lower-built-value
+        (try
+          (lower-reserve-inline-storage
+            s
+            (lower-simd-vector-bytes (lower-state-mode s))
+            (& (U64)))))]
+    (lower-emit-vector-store-data
+      s
+      (lower-ir-copy-value (& home))
+      (I64 0)
+      value
+      lanes
+      ty)
+    (Ok (Expr s home (U64)))))
+
+(define (lower-load-spilled-lane
+  [s : LowerState]
+  [value : i64]
+  [home : (& ir.CompilerIrValue)]
+  [lane : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : LowerState
+  (let
+    [addr (lower-built-value (lower-emit-gep s home lane ty))]
+    (lower-state-emit s (Load value addr (deref ty)))))
+
+;; A uniform value computed by masked code is only meaningful in active lanes;
+;; read it from the lowest one (the highest lane when none is active).
+(define (lower-first-active-lane
+  [s : LowerState]
+  [active : ir.CompilerIrValue]
+  [value : ir.CompilerIrValue]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (let
+    [bits
+      (lower-built-value
+        (lower-emit-binop
+          s
+          (BitOr)
+          (lower-active-bits s (Some active) lanes)
+          (I64 (shl 1 (- lanes 1)))
+          (U64)))]
+    [low (lower-fresh-var-id s)]
+    [lane (lower-fresh-var-id s)]
+    [home (lower-built-value (try (lower-spill-gang s value lanes ty)))]
+    [value (lower-fresh-var-id s)]
+    (lower-emit-lowest-lane s bits low lane)
+    (Ok
+      (Expr
+        (lower-load-spilled-lane s value (& home) (Var lane) ty)
+        (Var value)
+        (deref ty)))))
 
 (defstruct LowerLaneCapture
   (name i64)
@@ -65962,17 +66089,7 @@
                     [addr
                       (lower-built-value
                         (try
-                          (lower-reserve-inline-storage
-                            s
-                            (lower-simd-vector-bytes (lower-state-mode s))
-                            (& (U64)))))]
-                    (lower-emit-vector-store-data
-                      s
-                      (lower-ir-copy-value (& addr))
-                      (I64 0)
-                      (Var v)
-                      lanes
-                      (& (deref (& ty))))
+                          (lower-spill-gang s (Var v) lanes (& (deref (& ty))))))]
                     (__tl_array-push! captures (LowerLaneCapture name addr ty)))]
                 [else unit]))])))
     (let
@@ -66009,15 +66126,12 @@
                 (lower-ir-copy-value (& capture.home))
                 (Var loop.low)
                 (U64)))
-            (let
-              [addr
-                (lower-built-value
-                  (lower-emit-gep
-                    s
-                    (& (lower-ir-copy-value (& capture.home)))
-                    (Var lane-var)
-                    (& capture.ty)))]
-              (lower-state-emit s (Load value addr (deref (& capture.ty))))))
+            (lower-load-spilled-lane
+              s
+              value
+              (& capture.home)
+              (Var lane-var)
+              (& capture.ty)))
           (set!
             scalar-env
             (sym_i64_env.sym-i64-bind-id scalar-env capture.name value))))

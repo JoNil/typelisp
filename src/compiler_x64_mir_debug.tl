@@ -510,7 +510,8 @@
             image
             (dbg.Action.RegisterOffset (dwarf-register reg) (+ st.pushes 2)))
           (+= st.pushes 1)]
-        [else (set! st.prologue? false)])]
+        ;; Code ahead of the prologue keeps the caller's frame.
+        [else (when (> st.pushes 0) (set! st.prologue? false))])]
     [(< st.pushes 1) unit]
     [(= kind mir-debug-kind-leave)
       (dbg.record-action! debug image (dbg.Action.Leave))

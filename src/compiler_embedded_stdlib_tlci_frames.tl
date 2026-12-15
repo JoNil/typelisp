@@ -686,7 +686,7 @@
             (array-ref offsets index)
             (tlci.tlci-read-u64 (& fixup-bytes) (* index 8))))
         (tlci.tlci-emit-native-package-image
-          (& surface.metadata)
+          surface.metadata
           surface.compiler-build-hash
           surface.host-platform
           (&

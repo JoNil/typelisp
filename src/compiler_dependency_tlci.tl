@@ -47,7 +47,7 @@
 (cfg
   dependency-tlci-verification
   (define (compiler-dependency-tlci-verification-record!
-    [state : load.CompilerLoadSessionState]
+    [state : (& state load.CompilerLoadSessionState)]
     [phase : String]
     [requests : i64]) : unit
     (if (not state.invocation-paths.verify-dependency-tlci)
@@ -98,7 +98,7 @@
             "\n"))))))
 
 (define (compiler-dependency-tlci-verification-finish!
-  [_state : load.CompilerLoadSessionState]) : unit
+  [_state : (& _state load.CompilerLoadSessionState)]) : unit
   (cfg
     dependency-tlci-verification
     (compiler-dependency-tlci-verification-record! _state "finished" -1)
@@ -283,7 +283,7 @@
                   key
                   (StaleSource source-digest digest))
                 (match (tlci.tlci-image-admit-host
-                  (owned_view.compiler-owned-shared-view image)
+                  (& image)
                   (tlci.tlci-build-host-platform))
                   [(MetadataOnly)
                     ;; Metadata-only images are trusted for later metadata
@@ -492,20 +492,20 @@
     unit))
 
 (define (compiler-dependency-tlci-prepare-deps!
-  [state : load.CompilerLoadSessionState]
+  [state : (& state load.CompilerLoadSessionState)]
   [manifest-dir : String]
   [deps : load.CompilerPkgDeps]) : unit
   (let
     [items : load.CompilerPkgDepList (load.compiler-pkg-deps-list deps)]
     (begin
       (load.compiler-load-session-state-set-dependency-tlci-force-source!
-        (owned_view.compiler-owned-shared-view state)
+        state
         state.invocation-paths.force-dependency-source)
-      (compiler-dependency-tlci-prepare-deps-from! (& state) manifest-dir items)
+      (compiler-dependency-tlci-prepare-deps-from! state manifest-dir items)
       (cfg
         dependency-tlci-verification
         (compiler-dependency-tlci-verification-record!
-          (owned_view.compiler-owned-shared-view state)
+          state
           "prepared"
           (load.compiler-pkg-dep-list-count items))
         unit))))
@@ -703,7 +703,7 @@
         (unless
           (compiler-dependency-tlci-test-write-bytes
             artifact
-            (owned_view.compiler-owned-shared-view good-bytes))
+            (tlci.tlci-copy-bytes (& good-bytes)))
           (return (io.panic "dependency tlci: unable to write trusted image")))
         (let
           [first : i64
