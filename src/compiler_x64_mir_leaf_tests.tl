@@ -3517,60 +3517,6 @@
     (test.assert-i64-eq (array-ref order 4) 3 "the noreturn block sinks last")
     (test.assert-i64-eq (array-ref pos 3) 4 "pos is the inverse of order")))
 
-(test
-  mir-block-layout-falls-into-a-late-prologue
-  ;; The entry branches to a block that only jumps into the framed region
-  ;; (block 3) and to a return: the jump goes last, right ahead of the region.
-  (let
-    [bb (ir.compiler-ir-block-builder-with-capacity 4)]
-    [ls : (Array i64 4)
-      (array
-        (ir.compiler-ir-label "entry")
-        (ir.compiler-ir-label "jump")
-        (ir.compiler-ir-label "out")
-        (ir.compiler-ir-label "framed"))]
-    [want : (Array i64 4) (array 0 2 1 3)]
-    [lbls : lmap.Map (lmap.with-capacity 4)]
-    [group : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-    [order : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-    [pos : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-    (for [k (iterator.range 0 4)]
-      (let
-        [ib (ir.compiler-ir-instr-builder-with-capacity 1)]
-        (ir.compiler-ir-instr-builder-push!
-          (&mut ib)
-          (cond
-            [(= k 0)
-              (ir.CompilerIrInstr.Branch
-                (ir.CompilerIrValue.Var 0)
-                (array-ref ls 1)
-                (array-ref ls 2))]
-            [(= k 1) (ir.CompilerIrInstr.Jump (array-ref ls 3))]
-            [else (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No))]))
-        (ir.compiler-ir-block-builder-push!
-          (&mut bb)
-          (ir.CompilerIrBlock.Block
-            (array-ref ls k)
-            (ir.compiler-ir-instr-builder-to-seq ib)))
-        (lmap.insert-ref! (&mut lbls) (array-ref ls k) k)
-        (set! (array-ref group k) (/ k 3))))
-    (let
-      [blocks : ir.CompilerIrBlockList
-        (ir.compiler-ir-block-builder-to-list bb)]
-      (match (& blocks)
-        [(Array seq)
-          (mir_leaf.layout-blocks!
-            seq
-            (& group)
-            (& lbls)
-            (&mut order)
-            (&mut pos))]))
-    (for [k (iterator.range 0 4)]
-      (test.assert-i64-eq
-        (array-ref order k)
-        (array-ref want k)
-        "the jump falls into the region"))))
-
 ;; C293: noreturn block ends, Global Gep offsets and fixed-size `tl_alloc` bump
 ;; stubs through -O1 MIR. `(:cold)` keeps each shape out of line.
 (define (noreturn-gep-alloc-program-source [die? : bool]) : String

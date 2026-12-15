@@ -7736,9 +7736,7 @@
 
 ;; Fill `order` (and its inverse `pos`) with the layout of `seq`: frameless
 ;; blocks first, then the framed ones. The Win64 unwind range covers those,
-;; and --debug rows and an anchored frame hold from the prologue on. A
-;; frameless block that only leads to the framed ones goes last, to fall into
-;; them.
+;; and --debug rows and an anchored frame hold from the prologue on.
 (define (layout-blocks!
   [seq : (& ir.CompilerIrBlockSeq)]
   [group : (& (__tl_dyn-array i64))]
@@ -7771,19 +7769,7 @@
         (let
           [ins (blk-instrs seq bi)]
           [sink? : bool
-            (and
-              (> bi 0)
-              (match (& (array-ref ins.slots (- ins.len 1)))
-                [(Jump l)
-                  (and
-                    wrapped?
-                    (= (array-ref group bi) 0)
-                    (!=
-                      (array-ref
-                        group
-                        (lmap.lookup-value-or (lmap.get-borrowed lbls l) 0))
-                      0))]
-                [_ (and (= (layout-class ins) 1) (> (array-ref span bi) 0))]))]
+            (and (> bi 0) (= (layout-class ins) 1) (> (array-ref span bi) 0))]
           (when
             (=
               (+
