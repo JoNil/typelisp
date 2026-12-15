@@ -296,9 +296,14 @@ locked ID, then verifies the checkout's names, file contents, and Git mode
 intent. Git line-ending or filter conversions that change committed bytes are
 rejected.
 
-The root `.git` and cache bookkeeping are outside the inventory. Additional
-files under the root `target/` directory are derived outputs. Tracked files
-there can serve as the manifest entry or as imported sources. The compiler
+The root `.git` and cache bookkeeping are outside the inventory. Before
+each publication attempt, the checkout must match the inventory even under
+the root `target/` directory. TypeLisp exclusively creates the four proof
+files in the staging directory and checks their identities under the slot
+lock before publication. Git creates the tracked checkout files, which
+TypeLisp verifies by name, content and mode. After publication, additional
+files under the root `target/` directory are allowed as derived outputs.
+Tracked files there can serve as the manifest entry or as imported sources. The compiler
 checks the path and blob of every source or include it loads from the fetched
 checkout, including transitive imports. Only exact tracked file names qualify.
 A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is

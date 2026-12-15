@@ -188,24 +188,58 @@
     [(Char) (cast (cast (cast value : char) : f32) : f64)]
     [_ (cast (cast value : f32) : f64)]))
 
-(define (compiler-finite-cast-int-to-float-result
-  [value : i64]
+;; The payload `(cast value : to-ty)` has at run time (SPEC 3.8), from the payload
+;; of a `from-ty` value: an integer or `char` as an i64, a float as its bits.
+;; Total over the scalar numeric types: the casts here are the ones the backend
+;; emits, so a float that is not finite or not in the target range converts as
+;; the compiled program converts it.
+(define (compiler-cast-payload
+  [payload : i64]
   [from-ty : (& ast.AstType)]
-  [to-ty : (& ast.AstType)]) : CompilerFiniteCastResult
-  (match to-ty
-    [(F64)
+  [to-ty : (& ast.AstType)]) : i64
+  (if (compiler-finite-cast-float-type? from-ty)
+    (let
+      [value : f64 (compiler-float-payload-to-f64 payload from-ty)]
+      (match to-ty
+        [(F64) (cast (compiler-float-f64-bits value) : i64)]
+        [(F32) (cast (compiler-float-f32-bits-from-f64 value) : i64)]
+        [(U64) (cast (cast value : u64) : i64)]
+        [_ (compiler-finite-cast-normalize-i64 (cast value : i64) to-ty)]))
+    (let
+      [value : i64 (compiler-finite-cast-normalize-i64 payload from-ty)]
+      (match to-ty
+        [(F64)
+          (cast
+            (compiler-float-f64-bits
+              (compiler-finite-cast-int-to-f64 value from-ty))
+            : i64)]
+        [(F32)
+          (cast
+            (compiler-float-f32-bits-from-f64
+              (compiler-finite-cast-int-to-f32-as-f64 value from-ty))
+            : i64)]
+        [_ (compiler-finite-cast-normalize-i64 value to-ty)]))))
+
+(define (compiler-float-payload-to-f64 [payload : i64] [ty : (& ast.AstType)]) : f64
+  (match ty
+    [(F32) (compiler-float-f32-bits-to-f64 (cast payload : u64))]
+    [_ (compiler-float-f64-from-bits (cast payload : u64))]))
+
+(define (compiler-finite-cast-result [payload : i64] [ty : (& ast.AstType)]) : CompilerFiniteCastResult
+  (match ty
+    [(Char) (CompilerFiniteCastResultChar (cast payload : char))]
+    [(or (F64) (F32))
       (let
-        [as-f64 : f64 (compiler-finite-cast-int-to-f64 value from-ty)]
-        (if (compiler-float-f64-finite? as-f64)
-          (CompilerFiniteCastResultF64 as-f64)
+        [value : f64 (compiler-float-payload-to-f64 payload ty)]
+        (if (compiler-float-f64-finite? value)
+          (match ty
+            [(F32) (CompilerFiniteCastResultF32 value)]
+            [_ (CompilerFiniteCastResultF64 value)])
           (CompilerFiniteCastNoResult)))]
-    [(F32)
-      (let
-        [rounded : f64 (compiler-finite-cast-int-to-f32-as-f64 value from-ty)]
-        (if (compiler-float-f64-finite? rounded)
-          (CompilerFiniteCastResultF32 rounded)
-          (CompilerFiniteCastNoResult)))]
-    [_ (CompilerFiniteCastNoResult)]))
+    [_
+      (if (compiler-finite-cast-integer-type? ty)
+        (CompilerFiniteCastResultI64 payload)
+        (CompilerFiniteCastNoResult))]))
 
 (define (compiler-finite-cast-u64-f32-bits-eq? [value : u64] [want : u32]) : bool
   (match (compiler-finite-cast-fold
@@ -233,61 +267,6 @@
       [(or (U8) (Char)) (and (>= value 0.0) (< value 256.0))]
       [_ false])))
 
-(define (compiler-finite-cast-float-to-int-result
-  [value : f64]
-  [to-ty : (& ast.AstType)]) : CompilerFiniteCastResult
-  (if (not (compiler-finite-cast-float-in-target-range? value to-ty))
-    (CompilerFiniteCastNoResult)
-    (match to-ty
-      [(I64) (CompilerFiniteCastResultI64 (cast (cast value : i64) : i64))]
-      [(I32) (CompilerFiniteCastResultI64 (cast (cast value : i32) : i64))]
-      [(I16) (CompilerFiniteCastResultI64 (cast (cast value : i16) : i64))]
-      [(I8) (CompilerFiniteCastResultI64 (cast (cast value : i8) : i64))]
-      [(U64)
-        ;; Keep the host execution of the compiler inside signed conversion's
-        ;; defined range too. The payload is stored as i64, so restoring bit 63
-        ;; produces the exact u64 bits consumed by the optimizer/backend.
-        (CompilerFiniteCastResultI64
-          (if (< value 9223372036854775808.0)
-            (cast value : i64)
-            (bit-or
-              (cast (- value 9223372036854775808.0) : i64)
-              -9223372036854775808)))]
-      [(U32) (CompilerFiniteCastResultI64 (cast (cast value : u32) : i64))]
-      [(U16) (CompilerFiniteCastResultI64 (cast (cast value : u16) : i64))]
-      [(U8) (CompilerFiniteCastResultI64 (cast (cast value : u8) : i64))]
-      [(Char) (CompilerFiniteCastResultChar (cast (cast value : u8) : char))]
-      [_ (CompilerFiniteCastNoResult)])))
-
-(define (compiler-finite-cast-float-to-float-result
-  [value : f64]
-  [to-ty : (& ast.AstType)]) : CompilerFiniteCastResult
-  (match to-ty
-    [(F64)
-      (if (compiler-float-f64-finite? value)
-        (CompilerFiniteCastResultF64 value)
-        (CompilerFiniteCastNoResult))]
-    [(F32)
-      (let
-        [rounded : f64 (compiler-float-round-f32-as-f64 value)]
-        (if (compiler-float-f64-finite? rounded)
-          (CompilerFiniteCastResultF32 rounded)
-          (CompilerFiniteCastNoResult)))]
-    [_ (CompilerFiniteCastNoResult)]))
-
-(define (compiler-finite-cast-int-to-int-result
-  [value : i64]
-  [to-ty : (& ast.AstType)]) : CompilerFiniteCastResult
-  (match to-ty
-    [(Char)
-      (CompilerFiniteCastResultChar
-        (cast (compiler-finite-cast-normalize-i64 value to-ty) : char))]
-    [_
-      (if (compiler-finite-cast-integer-type? to-ty)
-        (CompilerFiniteCastResultI64
-          (compiler-finite-cast-normalize-i64 value to-ty))
-        (CompilerFiniteCastNoResult))]))
-
 (define (compiler-finite-cast-fold
   [input : CompilerFiniteCastInput]
   [from-ty : ast.AstType]
@@ -295,22 +274,23 @@
   (if (compiler-finite-cast-int-or-char-type? (& from-ty))
     (match (compiler-finite-cast-input-to-i64 input (& from-ty))
       [(Some n)
-        (if (compiler-finite-cast-int-or-char-type? (& to-ty))
-          (compiler-finite-cast-int-to-int-result n (& to-ty))
-          (if (compiler-finite-cast-float-type? (& to-ty))
-            (compiler-finite-cast-int-to-float-result n (& from-ty) (& to-ty))
-            (CompilerFiniteCastNoResult)))]
+        (compiler-finite-cast-result
+          (compiler-cast-payload n (& from-ty) (& to-ty))
+          (& to-ty))]
       [(None) (CompilerFiniteCastNoResult)])
-    (if (compiler-finite-cast-float-type? (& from-ty))
-      (match (compiler-finite-cast-input-to-f64 input (& from-ty))
-        [(CompilerFloatSomeF64 n)
-          (if (compiler-finite-cast-int-or-char-type? (& to-ty))
-            (compiler-finite-cast-float-to-int-result n (& to-ty))
-            (if (compiler-finite-cast-float-type? (& to-ty))
-              (compiler-finite-cast-float-to-float-result n (& to-ty))
-              (CompilerFiniteCastNoResult)))]
-        [(CompilerFloatNoF64) (CompilerFiniteCastNoResult)])
-      (CompilerFiniteCastNoResult))))
+    (match (compiler-finite-cast-input-to-f64 input (& from-ty))
+      [(CompilerFloatSomeF64 n)
+        (if (or
+          (compiler-finite-cast-float-type? (& to-ty))
+          (compiler-finite-cast-float-in-target-range? n (& to-ty)))
+          (compiler-finite-cast-result
+            (compiler-cast-payload
+              (cast (compiler-float-f64-bits n) : i64)
+              (& (ast.AstType.F64))
+              (& to-ty))
+            (& to-ty))
+          (CompilerFiniteCastNoResult))]
+      [(CompilerFloatNoF64) (CompilerFiniteCastNoResult)])))
 
 (define (compiler-float-format-f64 [value : f64]) : String
   (format.format-float-core value))
@@ -323,15 +303,13 @@
         (CompilerFloatNoBits))]
     [(CompilerFloatNoF64) (CompilerFloatNoBits)]))
 
+;; A literal past the binary32 range rounds to an infinity, as its cast does at
+;; run time.
 (define (compiler-float-parse-f32-bits [text : String]) : CompilerFloatMaybeBits
   (match (compiler-float-parse-f64 text)
     [(CompilerFloatSomeF64 value)
-      (let
-        [rounded : f64 (compiler-float-round-f32-as-f64 value)]
-        (if (compiler-float-f64-finite? rounded)
-          (CompilerFloatSomeBits
-            (cast (compiler-float-f32-bits-from-f64 rounded) : u64))
-          (CompilerFloatNoBits)))]
+      (CompilerFloatSomeBits
+        (cast (compiler-float-f32-bits-from-f64 value) : u64))]
     [(CompilerFloatNoF64) (CompilerFloatNoBits)]))
 
 (define (compiler-float-parse-bits-eq? [text : String] [want : u64]) : bool
@@ -369,9 +347,7 @@
     (match (compiler-float-parse-f64-bits "1e+309")
       [(CompilerFloatSomeBits _) false]
       [(CompilerFloatNoBits) true])
-    (match (compiler-float-parse-f32-bits "3.5e+38")
-      [(CompilerFloatSomeBits _) false]
-      [(CompilerFloatNoBits) true])
+    (compiler-float-parse-f32-bits-eq? "3.5e+38" 0x7f800000)
     (compiler-float-decimal-syntax? "1e+309")
     (not (compiler-float-decimal-syntax? "not-a-float"))
     (not (compiler-float-decimal-syntax? "1."))

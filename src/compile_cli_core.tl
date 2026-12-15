@@ -1798,7 +1798,6 @@
     (tc_core.tc-lazy-import-stub-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-agg-layout-cache-table-storage-ensure-for-job! typecheck-state)
     (tc_core.tc-type-handle-cache-storage-ensure-for-job! typecheck-state)
-    (tc_core.macro-unqualified-import-cache-storage-ensure! macro-state)
     (tc_core.macro-alias-cache-storage-ensure! macro-state)
     (lower.compiler-lower-function-memo-storage-ensure!
       (compiler_driver_core.compiler-driver-state-owned-lower-state state))

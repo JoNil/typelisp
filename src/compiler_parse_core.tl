@@ -3102,6 +3102,27 @@
       (define (,function [out : sym_i64_env.SymI64Env] [control : i64]) : sym_i64_env.SymI64Env
         ,bindings))))
 
+;; Add a tag-membership predicate to one dispatch table. Parsing needs to test
+;; whether a name belongs to the declaration table without consulting the
+;; active interner during an owner-isolated parse.
+(defmacro (define-parse-dispatch-with-tag-predicate
+  [function : Expr]
+  [tag-predicate : Expr]
+  [rows : Expr ...]) : Decls
+  (let
+    [tag-checks : Expr `false]
+    [index : i64 (comptime.expr-list-length rows)]
+    (while (> index 0)
+      (set! index (- index 1))
+      (match (comptime.expr-list-nth rows index)
+        [(Expr.Call tag fields)
+          (set! tag-checks `(or (= tag (,tag)) ,tag-checks))]
+        [_ (comptime-error "expected (tag spelling [value])")]))
+    `(begin
+      (define-parse-dispatch ,function ,@rows)
+      (define (,tag-predicate [tag : i64]) : bool
+        ,tag-checks))))
+
 (define-parse-dispatch
   compiler-parse-dispatch-binops
   (compiler-parse-tag-bin-add "+" 10)
@@ -3251,8 +3272,9 @@
   (compiler-parse-tag-lit-false "false" 301)
   (compiler-parse-tag-pattern-wildcard "_" 302))
 
-(define-parse-dispatch
+(define-parse-dispatch-with-tag-predicate
   compiler-parse-dispatch-decls
+  compiler-parse-dispatch-decls-tag?
   (compiler-parse-tag-decl-define "define" 400)
   (compiler-parse-tag-decl-extern "extern" 401)
   (compiler-parse-tag-decl-defenum "defenum" 402)
@@ -3794,6 +3816,32 @@
           "parse: "
           (compiler-parse-form-head-message
             (compiler-parse-dispatch-name-text dispatch name-id)))))))
+
+;; A `defmacro` named like a top-level declaration keyword would be read as
+;; that declaration by a bare top-level use and never expand (#11814). A
+;; function or parameter of that name is still called in expression position,
+;; so only macros reserve the declaration keywords.
+(define (parse-ast-check-macro-declaration-name
+  [dispatch : sym_i64_env.SymI64Env]
+  [name : ci.InternSyntaxId]
+  [span : token.SourceSpan]) : ResultParseAstDeclVec
+  (let
+    ;; A name in macro output carries its hygiene identity.
+    [raw : i64 (ci.intern-syntax-id-value name)]
+    [name-id : i64 (ci.intern-active-syntax-source-name-id-or raw true raw)]
+    (when
+      (not
+        (compiler-parse-dispatch-decls-tag?
+          (compiler-parse-dispatch-tag dispatch name-id)))
+      (return (Ok)))
+    (parse-ast-error-span-note! dispatch span)
+    (Err
+      (parse-kind-message
+        (MalformedForm)
+        (str_cat.str-cat
+          "parse: `"
+          (compiler-parse-dispatch-name-text dispatch name-id)
+          "` is a declaration keyword and cannot be declared as a macro")))))
 
 (define (ast-binop-tag? [tag : i64]) : bool
   (or
@@ -6329,6 +6377,17 @@
             (InvalidPattern)
             "parse: slice pattern `&` must be followed by exactly one rest binding or `_`"))))))
 
+;; A dotted name written in a pattern is never a binder: `E.B` is the nullary
+;; variant pattern `(E.B)` (SPEC 3.5.1). The name may carry a hygiene identity.
+;; Slash-qualified names are not handled here (#11808).
+(define (parse-ast-dotted-pattern-name? [name-id : i64]) : bool
+  (let
+    [written : i64
+      (ci.intern-active-syntax-source-name-id-or name-id true name-id)]
+    (and
+      (>= (ci.intern-first-dot written) 0)
+      (<= (ci.intern-qualified-last-slash written) 0))))
+
 (define (parse-ast-pattern
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -6351,7 +6410,14 @@
               dispatch
               s
               CompilerParseSemanticOriginKind.BindingDefinition)
-            (Ok (ast.ast-pat-binding-id name-id))]))]
+            ;; `macro-pattern-to-spanned-sexpr` marks a computed dotted binder
+            ;; by complementing its end column, and it stays a binder.
+            (Ok
+              (if (and
+                (parse-ast-dotted-pattern-name? name-id)
+                (>= (reader.spanned-sexpr-span s).end-col 0))
+                (ast.ast-pat-variant-id name-id (ast.ast-pattern-list-new))
+                (ast.ast-pat-binding-id name-id)))]))]
     [(List (slice (Sym name _) & args))
       (let
         [name-id : i64 (ci.intern-syntax-id-value name)]
@@ -8454,16 +8520,17 @@
               [parsed-pattern (try (parse-ast-pattern dispatch pools pattern))]
               (compiler-parse-semantic-pattern-origins! dispatch pattern)
               (let
+                [at : token.SourceSpan (reader.spanned-sexpr-span pattern)]
                 [parsed-body
                   (try (parse-ast-match-arm-body dispatch pools body-tail))]
+                (when (< at.end-col 0) (set! at.end-col (bit-not at.end-col)))
                 (Ok
                   (ast.ast-match-arm
                     parsed-pattern
                     (ast.ast-expr-spanned-with-pools
                       pools
                       parsed-body
-                      (ast-source-span-from-source-span
-                        (reader.spanned-sexpr-span pattern)))))))]
+                      (ast-source-span-from-source-span at))))))]
           [_
             (Err
               (parse-kind-message (MalformedForm) "parse: malformed match arm"))]))]
@@ -9800,6 +9867,7 @@
       (match (reader.spanned-sexpr-view header)
         [(List (slice (Sym name span) & params) _)
           (try (parse-ast-check-callable-name dispatch true name span))
+          (try (parse-ast-check-macro-declaration-name dispatch name span))
           (if (sexpr-colon? colon)
             (let
               [parsed-params

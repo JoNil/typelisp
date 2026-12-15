@@ -2375,10 +2375,11 @@ only on failure and adds no namespace scan to successful environment builds.
 An append that introduces a `defmacro` replays the existing alias pass over
 the segmented module/import event index before publishing its next context.
 Selected macro aliases then bind in the ordinary symbol map even when their import
-preceded the generator. Their explicit binding replaces a tentative bare macro
-alias from another module; actual import/local collisions still fail namespace
-validation. Ordinary value/function splices do not replay this
-pass; no pending alias registry or full declaration rescan is needed.
+preceded the generator. A macro has no bare key of its own: its module's key
+and the keys these imports bind are the whole visible set, and an import binds
+only macros its target declares, never ones the target imported. Import/local
+collisions still fail namespace validation. Ordinary value/function splices do
+not replay this pass; no pending alias registry or full declaration rescan is needed.
 Errors use the marker's physical
 path and span. Each scan uses temporary maps that are not cached; composite-key
 interning is published to the job's intern owner before handoff. The generated

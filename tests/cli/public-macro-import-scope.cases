@@ -1,0 +1,273 @@
+# An import exposes to the expander only the macros it binds (SPEC 4.4): `.item`
+# one item, `.*` the items the module itself declares, and nothing the module
+# imported in turn. A bare call to a function the importer declares itself
+# therefore calls that function (#11836).
+do none
+target -
+opt 0 1 2 s
+
+# Each call of the leaked macro `bar` would add 1 instead of 2.
+case item-import-hides-other-macros
+file mlib.tl
+(defmacro (bar [a : i64]) : i64
+  `(+ ,a 1))
+
+(define (plain [a : i64]) : i64
+  a)
+end-file
+file inner.tl
+(define (bar [a : i64]) : i64
+  (+ a 2))
+
+(define (go) : i64
+  (bar (plain 40)))
+
+(import mlib.plain)
+end-file
+file main.tl
+(import mlib.plain)
+(import inner)
+
+(define (bar [a : i64]) : i64
+  (+ a 2))
+
+(define (main) : i64
+  (if (= (inner.go) 42) (bar (plain 40)) 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+
+# `midstar` sees `bar` through its own wildcard import and does not pass it on.
+case nested-star-import-hides-macros
+file mlib.tl
+(defmacro (bar [a : i64]) : i64
+  `(+ ,a 1))
+
+(define (plain [a : i64]) : i64
+  a)
+end-file
+file midstar.tl
+(import mlib.*)
+
+(define (mids [a : i64]) : i64
+  (bar (plain a)))
+end-file
+file main.tl
+(import midstar.*)
+
+(define (bar [a : i64]) : i64
+  (+ a 2))
+
+(define (main) : i64
+  (bar (mids 39)))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+
+# The same in a module the entry imports, which does bind the macro itself.
+case nested-star-import-in-imported-module
+file mlib.tl
+(defmacro (bar [a : i64]) : i64
+  `(+ ,a 1))
+
+(define (plain [a : i64]) : i64
+  a)
+end-file
+file midstar.tl
+(import mlib.*)
+
+(define (mids [a : i64]) : i64
+  (bar (plain a)))
+end-file
+file inner.tl
+(import midstar.*)
+
+(define (bar [a : i64]) : i64
+  (+ a 2))
+
+(define (go) : i64
+  (bar (mids 39)))
+end-file
+file main.tl
+(import mlib.*)
+(import inner)
+
+(define (main) : i64
+  (bar (- (inner.go) 1)))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+
+# A compile-time parameter makes the hidden function a template.
+case item-import-hides-macro-named-like-template
+file mlib.tl
+(defmacro (foo [n : bool] [a : bool]) : bool
+  `(not ,n))
+
+(define (plain [a : i64]) : i64
+  a)
+end-file
+file main.tl
+(import mlib.plain)
+
+(define (foo [comptime N : bool] [a : bool]) : bool
+  true)
+
+(define (main) : i64
+  (if (foo true false) (plain 42) 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+
+# What an import does bind still expands: the macro itself, with and without
+# `as`, through `.*` and qualified, beside imports that hide it, and a template
+# that calls a helper the importer does not see.
+case bound-macros-still-expand
+file mlib.tl
+(defmacro (inner [a : i64]) : i64
+  `(+ ,a 1))
+
+(defmacro (outer [a : i64]) : i64
+  `(inner (bump ,a)))
+
+(define (bump [a : i64]) : i64
+  (+ a 1))
+
+(define (plain [a : i64]) : i64
+  a)
+end-file
+file far.tl
+(import mlib.*)
+
+(defmacro (far [a : i64]) : i64
+  `(outer (inner ,a)))
+end-file
+file starred.tl
+(import mlib.plain)
+(import mlib.*)
+
+(define (go) : i64
+  (inner (plain 0)))
+end-file
+file main.tl
+(import mlib.outer)
+(import mlib as m)
+(import mlib.inner as add-one)
+(import mlib.plain)
+(import far.far)
+(import starred)
+
+(define (inner [a : i64]) : i64
+  (* a 100))
+
+(define (bump [a : i64]) : i64
+  (* a 1000))
+
+; 1 + 0 + 2 + 1 + 1 + 3 + 34
+(define (main) : i64
+  (+
+    (starred.go)
+    (inner 0)
+    (outer (bump 0))
+    (add-one 0)
+    (m.inner 0)
+    (far 0)
+    (plain 34)))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+
+# A macro its declaration generator produces reaches the same importers.
+case generated-macro-import-scope
+file gen.tl
+(defmacro (decls) : Decls
+  `(begin
+    (defmacro (same [a : i64]) : i64
+      a)
+    (define (answer) : i64
+      42)))
+end-file
+file made.tl
+(import gen)
+
+(gen.decls)
+end-file
+file item.tl
+(import made.answer)
+
+(define (same [a : i64]) : i64
+  (- a 1))
+
+(define (go) : i64
+  (same (answer)))
+end-file
+file main.tl
+(import made.same)
+(import made as d)
+(import item)
+
+(define (main) : i64
+  (if (= (item.go) 41) (same (d.same (d.answer))) 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 42
+
+# A name no import binds is unbound, and a qualified head names a macro only of
+# a module that declares it (SPEC 4.4.4).
+case unbound-macro-names
+opt -
+file mlib.tl
+(defmacro (bar [a : i64]) : i64
+  `(+ ,a 1))
+
+(define (plain [a : i64]) : i64
+  a)
+end-file
+file midstar.tl
+(import mlib.*)
+
+(define (mids [a : i64]) : i64
+  (bar (plain a)))
+end-file
+file item.tl
+(import mlib.plain)
+
+(define (main) : i64
+  (bar (plain 40)))
+end-file
+file star.tl
+(import midstar.*)
+
+(define (main) : i64
+  (bar (mids 40)))
+end-file
+file qualified.tl
+(import midstar)
+
+(define (main) : i64
+  (midstar.bar 40))
+end-file
+step item
+run check "{{dir}}/item.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name bar
+step star
+run check "{{dir}}/star.tl"
+exit 1
+stderr contains error[E0201]: typecheck: unbound name bar
+step qualified
+run check "{{dir}}/qualified.tl"
+exit 1
+stderr contains error[E0501]: typecheck: missing macro midstar/bar

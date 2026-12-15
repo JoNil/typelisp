@@ -2567,12 +2567,13 @@
 
 (define (build-package-cache-create-proof
   [alias : (& alias str)]
-  [stage : (& stage str)]
+  [attempt : (&mut stage cache_tx.Stage)]
   [key : (& key package_cache_core.PackageCacheKey)]
   [fetch : (& BuildPackageCacheFetch)])
   (:cold) : ResultBuildPackageString
   (let
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
+    [stage : (& stage str) (cache_tx.stage-path attempt)]
     [_
       (try
         (build-package-cache-checkpoint cancel cache_tx.ReadProof alias stage))]
@@ -2613,7 +2614,8 @@
       stage
       (& key.commit)
       (& data.raw)
-      (& inventory))
+      (& inventory)
+      cache_inventory.Initial)
       [(Err failure)
         (return
           (Err
@@ -2642,27 +2644,12 @@
       [_
         (try
           (build-package-validate-fetched-manifest alias stage (& inventory)))]
-      (match (package_cache_core.package-cache-write-complete-marker
-        stage
-        key
-        (& data.raw)
-        (& encoded)
-        (lambda ([phase : package_cache_core.CompletionWrite]) : bool
-          (match phase
-            [(Metadata) (cancel cache_tx.Metadata)]
-            [(Marker) (cancel cache_tx.Marker)])))
-        [(OkIoUnit) (Ok (string.copy stage))]
-        [(ErrIoUnit error)
-          (Err
-            (build-package-failure
-              CacheAdmission
-              (string.copy stage)
-              (build-git-dep-error
-                (string.copy alias)
-                (str_cat.str-cat
-                  "write cache proof"
-                  ": "
-                  (io.error-message error)))))]))))
+      [problem
+        (cache_tx.write-proofs! attempt key (& data.raw) (& encoded) cancel)]
+      [path (cache_tx.stage-path attempt)]
+      (if (string.eq (& problem) "")
+        (Ok (string.copy path))
+        (Err (build-package-cache-problem alias path problem))))))
 
 (define (build-package-cache-problem
   [alias : (& str)]
@@ -2724,8 +2711,9 @@
 
 (define (build-package-cache-inventory-admission
   [entry : (& str)]
-  [key : (& package_cache_core.PackageCacheKey)]) : cache_tx.Admission
-  (match (package_cache_core.package-cache-verify-entry entry key)
+  [key : (& package_cache_core.PackageCacheKey)]
+  [policy : cache_inventory.CheckoutPolicy]) : cache_tx.Admission
+  (match (package_cache_core.package-cache-verify-entry entry key policy)
     [(Err failure)
       (let
         [message
@@ -2737,8 +2725,9 @@
 
 (define (build-package-cache-admission-error
   [entry : (& str)]
-  [key : (& package_cache_core.PackageCacheKey)]) : cache_tx.Admission
-  (match (build-package-cache-inventory-admission entry key)
+  [key : (& package_cache_core.PackageCacheKey)]
+  [policy : cache_inventory.CheckoutPolicy]) : cache_tx.Admission
+  (match (build-package-cache-inventory-admission entry key policy)
     [(Invalid reason) (Invalid reason)]
     [(Unavailable reason) (Unavailable reason)]
     [(Admitted proof)
@@ -2837,8 +2826,7 @@
           [(Unavailable message)
             (return (Err (build-package-cache-problem alias (& entry) message)))]))
       (let
-        [_
-          (try (build-package-cache-create-proof alias (& path) (& key) fetch))]
+        [_ (try (build-package-cache-create-proof alias stage (& key) fetch))]
         (match (cache_tx.publish!
           stage
           staging

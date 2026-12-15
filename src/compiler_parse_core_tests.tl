@@ -2047,6 +2047,43 @@
 (define cfg : bool true)
 (define (main) : i64 (let [return : i64 1] return))")))
 
+;; A macro may not take the name of a top-level declaration keyword, since a
+;; bare top-level use would be read as that declaration and never expand
+;; (#11814). Functions, parameters and longer macro names keep the names.
+(define (compiler-parse-declaration-keyword-macro-tests-ok?) : bool
+  (let
+    [names : (__tl_dyn-array String)
+      (__tl_make-array
+        "define"
+        "extern"
+        "defenum"
+        "defstruct"
+        "import"
+        "module"
+        "test"
+        "defmacro"
+        "include-str"
+        "include-str-comptime"
+        "include-str-lzss"
+        "include-bin"
+        "defdispatch")]
+    (for [index (iterator.range 0 (array-length names))]
+      (let
+        [name (& (array-ref names index))]
+        (unless
+          (compiler-parse-error-ok?
+            (string.concat3-borrowed "(defmacro (" name " [a : Expr]) : i64 a)")
+            (string.concat3-borrowed
+              "parse: `"
+              name
+              "` is a declaration keyword and cannot be declared as a macro"))
+          (return false)))))
+  (compiler-parse-ok?
+    "(define (test [test : i64]) : i64 (+ test 40))
+(define (main) : i64 (test 2))
+(defmacro (testing [a : Expr]) : i64 a)
+(defmacro (define-thing [a : Expr]) : Decls `(define (answer) : i64 ,a))"))
+
 (define (compiler-parse-box-ok?) : bool
   (and
     (compiler-parse-ok? "(define (main) : (Box i64) (box 7))")
@@ -5168,6 +5205,7 @@
         (compiler-parse-raw-pointer-ops-ok?)
         (compiler-parse-removed-init-error-ok?)
         (compiler-parse-form-name-callable-tests-ok?)
+        (compiler-parse-declaration-keyword-macro-tests-ok?)
         (compiler-parse-init-call-name-ok?)
         (reader_tests.symbol-id-preservation-ok?)
         (compiler-parse-source-symbol-ids-preserved-ok?)
