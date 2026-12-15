@@ -5396,6 +5396,8 @@
     [(ast.AstType.Tuple _) true]
     [(ast.AstType.Array _ _) true]
     [(ast.AstType.DynArray _) true]
+    ;; A Win64 C call returns a `String` through a pointer.
+    [(ast.AstType.String) true]
     [_ false]))
 
 ;; Lowering retypes an inline aggregate storage pointer to the physical `u64`

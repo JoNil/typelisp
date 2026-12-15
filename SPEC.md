@@ -3707,13 +3707,13 @@ and owned `String` results for allocation sites.
 
 #### ABI and lowering representation
 
-`String` uses an aggregate-handle representation: a pointer-sized source value
-points at a 16-byte string record containing `(data_ptr, length)`. The record
-may describe static literal bytes or active-arena storage.
+A `String` value is 16 bytes: the two words `(data_ptr, length)`, passed and
+returned as two integer-class words. It may describe static literal bytes or
+active-arena storage.
 
 `(& lifetime str)` is a pointer-sized reference/provenance value whose referent
 is an immutable 16-byte `(data_ptr, length)` string view. Borrowing a `String`
-place may point the reference at the owned `String` record itself; borrowing a
+place may point the reference at the owned `String` itself; borrowing a
 substring/slice view may point at a runtime-created view record whose metadata
 is stable independently of the active arena. The reference does not own, free,
 or extend the lifetime of the bytes. Its lifetime is enforced only by the source
@@ -3893,7 +3893,7 @@ code pointers, raw pointers, structs, enums, `String`, and private dynamic buffe
 Structs and enums are passed and returned by value under the target C ABI. A
 private dynamic buffer is one pointer to its runtime record.
 
-On System V x86_64 a `String` parameter or result is this C struct by value:
+On both targets a `String` parameter or result is this C struct by value:
 
 ```c
 typedef struct { const char *ptr; int64_t len; } String;
@@ -3901,8 +3901,17 @@ typedef struct { const char *ptr; int64_t len; } String;
 
 C must declare the struct, not a pointer parameter followed by a length
 parameter. When only one integer argument register is left, the struct goes
-whole on the stack, but separate parameters are split between that register and
-the stack. `len` counts bytes. The bytes are not NUL-terminated and may be
+whole on the stack on System V x86_64, but separate parameters are split between
+that register and the stack. On Win64 the struct is passed as a pointer to a copy
+in the caller's frame, and returned through a hidden result pointer. A C export
+(`:export-symbol`) takes and returns the same struct. The runtime's own
+`tl_abort_string`, `tl_int_to_string`, `tl_substring`, `tl_string_concat`,
+`tl_string_concat3`, `tl_string_concat4` and `tl_string_concat5` are exceptions:
+on Win64 they take and return the two words separately, and an extern that links
+to one is called that way. Every other symbol, whatever its prefix, follows the
+C rule.
+
+`len` counts bytes. The bytes are not NUL-terminated and may be
 read-only. The call neither copies nor moves the argument, so C borrows the
 bytes and must not free them. A returned `String` is not copied either: its
 bytes must stay valid for as long as the program uses them. An explicit
@@ -10808,8 +10817,9 @@ and not a general manual memory management feature.
 
 ### 7.6 Aggregate handles, moves, and aliasing
 
-- The IR/ABI may represent `String`, dynamic-buffer, tuple, struct, enum, fixed
-  array, and closure values as pointer-sized handles. Bit-copying such a handle
+- The IR/ABI may represent dynamic-buffer, tuple, struct, enum, fixed array, and
+  closure values as pointer-sized handles. A `String` value is two words, a data
+  pointer and a length. Bit-copying such a handle or a `String`
   can alias the same backing storage; representation alone is not a
   source-level copy or mutation permission. The source checker first applies
   the structural Copyable/MoveOnly rules in section 4.7.2 (including every
@@ -11829,7 +11839,8 @@ storage. Target C ABI call/return lowering is a separate backend contract.
 | `i32`/`u32`/`f32` | 4 | 4 |
 | `i64`/`u64`/`f64`/func ptr | 8 | 8 |
 | `(Ptr T)` / `(MutPtr T)` | 8 | 8 |
-| `String`/`DynArray`/`Box`/ordinary references | 8 | 8 |
+| `String` | 16 | 8 |
+| `DynArray`/`Box`/ordinary references | 8 | 8 |
 | Bare `(Slice T)` | unsized (no by-value layout) | — |
 | `(& r (Slice T))` / `(&mut r (Slice T))` | 16 | 8 |
 | Struct values | declaration-dependent | declaration-dependent |
@@ -11839,8 +11850,8 @@ storage. Target C ABI call/return lowering is a separate backend contract.
   padding minimization; fields are placed in declaration order.
 - Enums: tag word (8 bytes) plus max payload storage. Each variant payload is
   laid out from offset 8 using natural alignment for each payload position.
-- `String` and private dynamic-buffer source values are handle-sized in
-  this layout; their backing storage is larger implementation-owned data.
+- A `String` value is two words in this layout and a private dynamic-buffer value
+  is handle-sized; the bytes or elements they describe are separate storage.
 - Ordinary references remain one pointer word (8/8). A borrowed Slice
   reference is two words, pointer first and signed `i64` length second (16/8),
   while bare `(Slice T)` has no runtime by-value layout.

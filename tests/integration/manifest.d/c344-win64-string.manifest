@@ -1,0 +1,11 @@
+# C exports take and return a String as a C struct by value, as C externs do
+# (#11824). The runtime's own symbols take and return its two words, through any
+# extern that links to one, `checked_size.size-abort` included.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c_abi_string_export|all|0,1,2|tests/integration/c_abi_string_export.tl|42|-|-|benchmarks/c_abi_string_export/baseline.c stdlib/string.tl|-
+runtime_string_externs|all|0,1,2|tests/integration/c344_runtime_string_externs.tl|42|-|-|-|stage-stdlib
+runtime_string_externs_direct|all|0,1,2|tests/integration/c344_runtime_string_externs.tl|134|-|1|-|stage-stdlib+expected-stderr:global message\n
+runtime_string_externs_value|all|0,1,2|tests/integration/c344_runtime_string_externs.tl|134|-|1 2|-|stage-stdlib+expected-stderr:global message\n
+runtime_string_externs_global_value|all|0,1,2|tests/integration/c344_runtime_string_externs.tl|134|-|1 2 3|-|stage-stdlib+expected-stderr:global message\n
+runtime_string_externs_own|all|0,1,2|tests/integration/c344_runtime_string_externs.tl|134|-|1 2 3 4|-|stage-stdlib+expected-stderr:joined global message\n

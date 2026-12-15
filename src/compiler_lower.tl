@@ -22526,26 +22526,34 @@
             (& (ast.ast-extern-metadata-abi (deref metadata))))]
         [_ false]))))
 
-;; Whether the C extern `name-id` links to a volatile pointer helper.
-(define (lower-volatile-helper-extern?
-  [ctx : tc_core.TcContext]
-  [name-id : i64]) : bool
+;; The link symbol of the extern `name-id`.
+(define (lower-extern-link-symbol-id [ctx : tc_core.TcContext] [name-id : i64]) : i64
   (match (csym.compiler-symbols-decl-at-index
     (tc_core.tc-context-symbols ctx)
     (csym.compiler-symbol-handle-index
       (lower-top-level-value-handle-id ctx name-id)))
     [(Ok (Extern _ _ _ metadata _))
-      (cabi.compiler-abi-volatile-helper-symbol?
-        (ast.ast-extern-metadata-symbol (& (deref metadata))))]
-    [_ false]))
+      (ci.intern-id-value
+        (ast.ast-extern-metadata-symbol-id (& (deref metadata))))]
+    [_ cbi.compiler-builtin-id-fix-empty]))
+
+;; Whether `symbol-id` is an export of stdlib/runtime.tl that takes or returns a
+;; `String`. The backend calls these with the two words of a `String` on Win64
+;; too, so they and every extern that links to one keep that convention.
+(define (lower-runtime-string-symbol? [symbol-id : i64]) : bool
+  (or
+    (cbi.compiler-builtin-backend-runtime-concat-id? symbol-id)
+    (cbi.compiler-builtin-backend-tl-substring-id? symbol-id)
+    (cbi.compiler-builtin-backend-tl-int-to-string-id? symbol-id)
+    (string.eq (ci.intern-str symbol-id) "tl_abort_string")))
 
 ;; Whether `name-id`, a value of function type `ty`, is a C extern with an
 ;; aggregate parameter or result, a narrow integer parameter, which the C call
 ;; must extend, or a link to a volatile pointer helper, whose calls are emitted
 ;; inline (#11809). The closure adapter serves any other extern.
-;; No type is an aggregate on one target only, so any C target's class tells.
 (define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
   [name-id : i64]
   [ty : (& ast.AstType)]) : bool
   (and
@@ -22555,7 +22563,10 @@
       [(Func params ret)
         (let
           [count : i64 (tc_core.tc-context-type-list-len ctx params)]
-          (when (lower-volatile-helper-extern? ctx name-id) (return true))
+          (when
+            (cabi.compiler-abi-volatile-helper-symbol?
+              (ci.intern-str (lower-extern-link-symbol-id ctx name-id)))
+            (return true))
           (for [index (iterator.range 0 (+ count 1))]
             (let
               [value-ty : ast.AstType
@@ -22567,10 +22578,7 @@
                       (if (= index count)
                         ret
                         (tc_core.tc-context-type-list-get ctx params index)))))]
-              (match (lower-c-abi-aggregate-class
-                ctx
-                (LinuxScalar)
-                (& value-ty))
+              (match (lower-c-abi-aggregate-class ctx mode (& value-ty))
                 [(No)
                   (match (lower-c-abi-narrow-type (& value-ty))
                     [(Some _) (when (< index count) (return true))]
@@ -22662,7 +22670,11 @@
                     (lower-one-word-register-storage-type ctx (& ty))))
                 (Var var-id)
                 ty))])]
-      [(lower-c-extern-value-needs-wrapper? ctx name-id (& ty))
+      [(lower-c-extern-value-needs-wrapper?
+          ctx
+          (lower-state-mode state)
+          name-id
+          (& ty))
         (lower-c-extern-function-value scope state raw-name-id ty)]
       [(and
           (lower-function-type? ty)
@@ -34676,7 +34688,9 @@
   (and
     (lower-mode-c-abi? (lower-state-mode state))
     (not (sym_i64_env.sym-i64-contains-id env name-id))
-    (lower-c-extern-function-id? ctx name-id)))
+    (lower-c-extern-function-id? ctx name-id)
+    (not
+      (lower-runtime-string-symbol? (lower-extern-link-symbol-id ctx name-id)))))
 
 (define (lower-c-abi-integer-field-type?
   [ctx : tc_core.TcContext]
@@ -35342,6 +35356,13 @@
           resolved
           allow-sret?
           allow-byref?)]
+      ;; C's `struct { const char *ptr; int64_t len; }`. System V passes and
+      ;; returns it as the two words a `String` is, Win64 through a pointer.
+      [(String)
+        (cond
+          [(not (lower-mode-windows-c-abi? mode)) (No)]
+          [allow-sret? (Sret 16)]
+          [else (ByRef 16)])]
       [_ (No)])))
 
 (define (lower-c-abi-aggregate-class
@@ -35369,26 +35390,33 @@
     [(Bool) true]
     [_ false]))
 
-(define (lower-c-export-repr-c-struct?
+;; Whether a C export takes or returns `ty` as a C struct: a `(:repr c)` struct,
+;; or a Win64 `String`.
+(define (lower-c-export-c-struct?
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
   [ty : (& ast.AstType)]) : bool
   (match (tc_core.tc-type-strip-region
     (tc_core.tc-type-strip-invalidate (tc_core.tc-resolve-type ctx (deref ty))))
     [(or (Struct name) (StructArgs name _)) (lower-struct-repr-c-id? ctx name)]
+    [(String) (lower-mode-windows-c-abi? mode)]
     [_ false]))
 
 (define (lower-c-export-needs-wrapper?
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [symbol-id : i64]
   [params : (& ast.AstParamList)]
   [ret : (& ast.AstType)]) : bool
-  (when (lower-c-export-repr-c-struct? ctx ret) (return true))
+  (when (lower-runtime-string-symbol? symbol-id) (return false))
+  (when (lower-c-export-c-struct? ctx mode ret) (return true))
   (for [i (iterator.range 0 (ast.ast-param-list-len params))]
     (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
       [(Param _ ty _)
         (when
           (or
             (lower-c-export-bool-type? ctx (& ty))
-            (lower-c-export-repr-c-struct? ctx (& ty)))
+            (lower-c-export-c-struct? ctx mode (& ty)))
           (return true))]))
   false)
 
@@ -35463,7 +35491,7 @@
       (match (lower-cast-value state (& (Var var-id)) (& (U64)) (U8))
         [(Expr cast-state byte-val _)
           (Ok (lower-emit-binop cast-state Ne byte-val (I64 0) (U8)))])]
-    [(not (lower-c-export-repr-c-struct? ctx source-ty))
+    [(not (lower-c-export-c-struct? ctx (lower-state-mode state) source-ty))
       (Ok (Expr state (Var var-id) (deref source-ty)))]
     [else
       (let
@@ -35630,7 +35658,7 @@
   [wrapper-ret-ir-ty : (& ast.AstType)]) : ResultLowerState
   (cond
     [(lower-never-type? ret-ty) (Ok state)]
-    [(not (lower-c-export-repr-c-struct? ctx ret-ty))
+    [(not (lower-c-export-c-struct? ctx (lower-state-mode state) ret-ty))
       (Ok
         (lower-state-emit state (Return (lower-return-maybe call-val ret-ty))))]
     [internal-sret?
@@ -35918,7 +35946,7 @@
       [ret-ty : ast.AstType
         (tc_core.tc-type-without-regions
           (tc_core.tc-resolve-type ctx (deref ret)))]
-      [repr-c-ret? : bool (lower-c-export-repr-c-struct? ctx (& ret-ty))]
+      [repr-c-ret? : bool (lower-c-export-c-struct? ctx mode (& ret-ty))]
       [c-ret-class : LowerCAbiAggregate
         (if repr-c-ret?
           (lower-c-abi-return-aggregate-class ctx mode (& ret-ty))
@@ -36012,7 +36040,7 @@
                       (tc_core.tc-resolve-type ctx pty)))]
                 [var-id : i64 (+ c-param-start i)]
                 [c-class : LowerCAbiAggregate
-                  (if (lower-c-export-repr-c-struct? ctx (& source-ty))
+                  (if (lower-c-export-c-struct? ctx mode (& source-ty))
                     (lower-c-abi-aggregate-class ctx mode (& source-ty))
                     (No))]
                 (match (& c-class)
@@ -36026,7 +36054,7 @@
                           [(Bool) true]
                           [_ false])
                         (U64)]
-                      [(lower-c-export-repr-c-struct? ctx (& source-ty))
+                      [(lower-c-export-c-struct? ctx mode (& source-ty))
                         (lower-internal-transport-type
                           ctx
                           (& source-ty)
@@ -36333,6 +36361,30 @@
           [_ (return false)])
         (set! i (+ i 1))))
     true))
+
+;; The type of a C extern in IR. The backend places arguments by it, so a Win64
+;; struct or `String` parameter is the word that a call passes.
+(define (lower-c-extern-type
+  [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [ty : ast.AstType]) : ast.AstType
+  (match (& ty)
+    [(Func args ret-id)
+      (let
+        [params : ast.AstTypeList (ast.ast-type-list-new)]
+        (if (and
+          (lower-mode-windows-c-abi? mode)
+          (lower-return-storage-c-params!
+            ctx
+            mode
+            (& (tc_core.tc-context-type-list ctx args))
+            (&mut params)))
+          (ast.ast-ty-func-with-pools
+            (tc_core.tc-context-pools ctx)
+            params
+            (& (tc_core.tc-context-type-get ctx ret-id)))
+          ty))]
+    [_ ty]))
 
 (define (lower-return-storage-extern
   [ctx : tc_core.TcContext]
@@ -73618,6 +73670,7 @@
 
 (define (lower-global-value-ref
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
   [names : (& LowerNameCache)]
   [expr : ast.AstExpr]
   [ty : ast.AstType]) : ResultLowerValue
@@ -73625,7 +73678,7 @@
     [(Ann inner-box _)
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-global-value-ref ctx names inner ty))]
+        (lower-global-value-ref ctx mode names inner ty))]
     [(Cast inner-box cast-ty-id)
       (let
         [inner : ast.AstExpr
@@ -73646,7 +73699,7 @@
             [(Literal (Int _ _)) (I64)]
             [(Literal lit) (tc_core.tc-literal-type lit)]
             [_ (deref (& to-ty))])]
-        (match (lower-global-value-ref ctx names inner from-ty)
+        (match (lower-global-value-ref ctx mode names inner from-ty)
           [(Ok value)
             (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
           [(Err message) (Err message)]))]
@@ -73664,7 +73717,7 @@
         [logical-id : i64 (lower-name-cache-resolve-logical-id names name name)]
         ;; The caller lowers the wrapper this C extern's value names.
         (when
-          (lower-c-extern-value-needs-wrapper? ctx logical-id (& ty))
+          (lower-c-extern-value-needs-wrapper? ctx mode logical-id (& ty))
           (return (Ok (RuntimeGlobal logical-id))))
         (if (lower-symbol-function-value-id? ctx logical-id)
           (let
@@ -73717,10 +73770,11 @@
 
 (define (lower-global-value
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
   [names : LowerNameCache]
   [expr : ast.AstExpr]
   [ty : ast.AstType]) : ResultLowerValue
-  (lower-global-value-ref ctx (& names) expr ty))
+  (lower-global-value-ref ctx mode (& names) expr ty))
 
 ;; A compile-time-constant fixed array is static data (#8369): the global's cell
 ;; points at the array's exact inline bytes instead of at storage a startup
@@ -73806,6 +73860,7 @@
         (lower-static-data-pad! data offset)
         (match (lower-global-value-ref
           ctx
+          (Scalar)
           names
           (lower-context-expr-get ctx id)
           (deref (& resolved)))
@@ -73887,7 +73942,7 @@
   [data : (&mut data LowerStaticData)]) : bool
   (match expr
     [(Literal (String _))
-      (match (lower-global-value-ref ctx names expr (ast.AstType.String))
+      (match (lower-global-value-ref ctx (Scalar) names expr (String))
         [(Ok (String payload))
           (let
             [text : String (ir.compiler-ir-payload-text payload)]
@@ -77033,15 +77088,23 @@
           (deref (& resolved-ty)))))
       false
       (let
-        ;; A C extern's return storage comes from its source signature; a
+        ;; A C extern's return storage comes from its own signature; a
         ;; TypeLisp extern's hidden result pointer is part of its internal
         ;; physical type (#8532).
+        [source-ty : ast.AstType
+          (tc_core.tc-type-without-regions (deref (& resolved-ty)))]
+        [c-mode : CompilerLowerMode
+          (if (lower-runtime-string-symbol?
+            (ci.intern-id-value
+              (ast.ast-extern-metadata-symbol-id (& (deref metadata)))))
+            (Scalar)
+            mode)]
+        [signature : ast.AstType
+          (if c-abi?
+            (lower-c-extern-type decl-ctx c-mode source-ty)
+            source-ty)]
         [storage : ir.CompilerIrReturnStorage
-          (lower-return-storage-extern
-            decl-ctx
-            mode
-            (& (tc_core.tc-type-without-regions (deref (& resolved-ty))))
-            abi)]
+          (lower-return-storage-extern decl-ctx c-mode (& signature) abi)]
         ;; C data, or another TypeLisp object's runtime-initialized global: a
         ;; memory-class value is that object's inline cell.
         [cell : ir.CompilerIrGlobalStorage
@@ -77058,7 +77121,7 @@
             (ir.CompilerIrGlobalStorage.Word))]
         [ir-ty : ast.AstType
           (if c-abi?
-            (tc_core.tc-type-without-regions resolved-ty)
+            signature
             (lower-internal-extern-type decl-ctx mode resolved-ty))]
         (ir.compiler-ir-extern-builder-push!
           cur-externs
@@ -77805,6 +77868,7 @@
                                 [static-value : ResultLowerValue
                                   (lower-global-value-ref
                                     decl-ctx
+                                    pass.mode
                                     (& decl-name-cache)
                                     (lower-global-shared-view expr)
                                     (deref (& global-ty)))]
@@ -78027,6 +78091,8 @@
                                                 (ci.intern-id-value symbol)]
                                               (if (lower-c-export-needs-wrapper?
                                                 decl-ctx
+                                                pass.mode
+                                                export-sym-id
                                                 (& params)
                                                 (& ret))
                                                 (let
