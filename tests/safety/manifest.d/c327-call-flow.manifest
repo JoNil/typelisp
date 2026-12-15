@@ -68,9 +68,9 @@ call_flow_global_store_handle_reject|check-fail|tests/safety/call_flow_global_st
 call_flow_global_store_field_reject|check-fail|tests/safety/call_flow_global_store_field_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_global_store_function_reject|check-fail|tests/safety/call_flow_global_store_function_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_function_result_reject|check-fail|tests/safety/call_flow_function_result_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
-call_flow_scope_scratch_reject|check-fail|tests/safety/call_flow_scope_scratch_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle is used later
-call_flow_scope_with_arena_reject|check-fail|tests/safety/call_flow_scope_with_arena_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle is used later
-call_flow_scope_nested_reject|check-fail|tests/safety/call_flow_scope_nested_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle is used later
+call_flow_scope_scratch_reject|check-fail|tests/safety/call_flow_scope_scratch_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+call_flow_scope_with_arena_reject|check-fail|tests/safety/call_flow_scope_with_arena_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+call_flow_scope_nested_reject|check-fail|tests/safety/call_flow_scope_nested_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
 call_flow_scope_ok|run-exit|tests/safety/call_flow_scope_ok.tl|12|-
 call_flow_unsafe_helper_reject|check-fail|tests/safety/call_flow_unsafe_helper_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_scope_constructor_ok|run-exit|tests/safety/call_flow_scope_constructor_ok.tl|7|-

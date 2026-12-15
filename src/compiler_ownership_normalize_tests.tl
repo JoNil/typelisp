@@ -383,9 +383,12 @@
       limits)
       [(norm.OwnershipNormalizeResult.Ok _) (not local?)]
       [(norm.OwnershipNormalizeResult.Err
-          (norm.OwnershipNormalizeFailure.Core failure))
+          (norm.OwnershipNormalizeFailure.Borrowed failure diagnostic))
+        ;; An arena end (8), of a scope: it has no binder to name.
         (and
           local?
+          (= diagnostic.access 8)
+          (= diagnostic.name -1)
           (match failure.kind
             [(own.OwnershipFailureKind.Loan) true]
             [_ false]))]

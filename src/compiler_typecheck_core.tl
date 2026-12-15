@@ -111128,10 +111128,7 @@
       (tc-flow-read! c at tc-flow-result))))
 
 ;; What the variable `name` holds.
-(define (tc-flow-named!
-  [ctx : TcContext]
-  [c : (&mut c TcGlobalEffectCollector)]
-  [name : i64]) : i64
+(define (tc-flow-named! [c : (&mut c TcGlobalEffectCollector)] [name : i64]) : i64
   (let
     [param : i64 (tc-flow-param c name)]
     [wanted : i64
@@ -111193,7 +111190,7 @@
         [origin : i64 (tc-arena-store-origin! ctx c last)]
         (-= c.scoped 1)
         origin)]
-    [(Var name) (tc-flow-named! ctx c (tc-flow-local ctx c name))]
+    [(Var name) (tc-flow-named! c (tc-flow-local ctx c name))]
     [_
       (if (= c.outside 0)
         (tc-flow-moved! ctx c id)
@@ -111245,7 +111242,7 @@
                     (& (tc-context-expr-get ctx id))
                     (tc-env-name-key-id session name)
                     (& (ast.ast-param-list-new))))
-                (set! out (bit-or out (tc-flow-named! ctx c name))))]))
+                (set! out (bit-or out (tc-flow-named! c name))))]))
         out)]
     [(InArena arena items)
       (let
@@ -151415,7 +151412,7 @@
                     (tc-kind-message
                       (cdiag.CompilerTypecheckKind.RegionEscape)
                       (if (< diagnostic.name 0)
-                        "typecheck: a scoped arena ends here while its handle is used later"
+                        "typecheck: a scoped arena ends here while its handle or a value allocated in it is used later"
                         (str_cat.str-cat
                           "typecheck: arena `"
                           (tc-selected-path-text

@@ -1465,7 +1465,7 @@
       (test.assert-true
         (lender-test-same-name-error?
           (lender-test-same-name-source "fresh" (string.copy (& read)))
-          "typecheck: ownership check failed: access conflicts with a live loan")
+          "typecheck: a scoped arena ends here while its handle or a value allocated in it is used later")
         "the inner arena's borrow is read after its reset")
       (test.assert-i64-eq
         (lender-test-mask-at (& unread) 9)
