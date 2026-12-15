@@ -11,10 +11,10 @@
 ;#       1)))
 ;# ```
 (import stdlib.fs)
-(cfg linux (import stdlib.byte_buf))
-(cfg linux (import stdlib.fs_rooted_linux as native))
+(cfg (not windows) (import stdlib.byte_buf))
+(cfg (not windows) (import stdlib.fs_rooted_linux as native))
 (import stdlib.string)
-(cfg linux (import stdlib.string_utf8))
+(cfg (not windows) (import stdlib.string_utf8))
 (cfg windows (import stdlib.fs_rooted_windows as native))
 (cfg test (import stdlib.test))
 
@@ -53,7 +53,7 @@
 
 ;: A move-only owner of one native directory in the active arena.
 (cfg
-  linux
+  (not windows)
   (defstruct Directory
     (:cleanup drop-directory)
     (owner native.FsLinuxRootedDirectory (:opaque) (:owned))
@@ -68,7 +68,7 @@
 
 ;: A move-only owner of one exclusively created file in the active arena.
 (cfg
-  linux
+  (not windows)
   (defstruct File
     (:cleanup drop-file)
     (owner native.FsLinuxRootedFile (:opaque) (:owned))
@@ -97,7 +97,7 @@
 
 ;: Translate Linux creation outcomes into the portable taxonomy.
 (cfg
-  linux
+  (not windows)
   (define (linux-outcome [outcome : native.FsLinuxRootedResult]) : Outcome
     (match outcome
       [(LinuxRootedOk) Ok]
@@ -204,7 +204,7 @@
 
 ;: Extend the Linux leaf's byte-shape checks with the shared UTF-8 decoder and colon rejection.
 (cfg
-  linux
+  (not windows)
   (define (linux-component-outcome [name : (& str)]) : Outcome
     (cond
       [(>
@@ -294,7 +294,7 @@
 ;: Pin one created inode until publication. Keeping the reader live prevents
 ;: an unlink and recreate from recycling the same device and inode numbers.
 (cfg
-  linux
+  (not windows)
   (defstruct FileIdentity
     (:cleanup drop-file-identity)
     (pin native.FsLinuxRootedReadFile (:opaque) (:owned))))
@@ -482,7 +482,7 @@
 
 ;: A move-only read cursor for one existing physical regular file.
 (cfg
-  linux
+  (not windows)
   (defstruct Reader
     (:cleanup drop-reader)
     (owner native.FsLinuxRootedReadFile (:opaque) (:owned))

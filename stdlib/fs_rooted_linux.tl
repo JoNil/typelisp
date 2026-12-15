@@ -1,7 +1,7 @@
 ;# stdlib/fs_rooted_linux.tl - Private rooted staging/publication Linux leaf.
 ;#
-;# This module is the Linux implementation boundary consumed by the future
-;# cross-platform rooted filesystem adapter in `stdlib.fs`. The caller chooses
+;# The portable `stdlib.fs_rooted` adapter selects this leaf in its
+;# non-Windows branch, including checks without target flags. The caller chooses
 ;# and trusts the staging-root prefix. After that root is opened, every child
 ;# operation is relative to a retained directory descriptor and accepts exactly
 ;# one validated component.
@@ -35,8 +35,8 @@
 ;# guard's cleanup, or process death releases it. No writer ever unlinks or
 ;# replaces the sidecar.
 (import stdlib.byte_buf)
-(cfg linux (import stdlib.fs))
-(cfg linux (import stdlib.iterator))
+(cfg (not windows) (import stdlib.fs))
+(cfg (not windows) (import stdlib.iterator))
 (import stdlib.io)
 (import stdlib.string)
 
@@ -2393,7 +2393,7 @@
 
 ;: Poll between pages. Only the bounded payload crosses the scratch rewind.
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-list-pages
     [cursor : (& FsLinuxRootedDirectory)]
     [byte-limit : i64]
@@ -2429,7 +2429,7 @@
 ;: Listing must not consume the retained descriptor's directory offset. Open
 ;: "." internally with the same resolution policy as a physical child.
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-list-directory
     [dir : (& FsLinuxRootedDirectory)]
     [byte-limit : i64]
@@ -3474,7 +3474,7 @@
 
 ;: Only this effective user can mutate entries in a controlled Linux parent.
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-directory-control [dir : (& FsLinuxRootedDirectory)]) : FsLinuxRootedResult
     (with-scratch
       (unsafe
@@ -3507,7 +3507,7 @@
               [else LinuxRootedOk])))))))
 
 (cfg
-  linux
+  (not windows)
   (unsafe
     (define (linux-rooted-same-directory
       [dir : (& FsLinuxRootedDirectory)]
@@ -3544,7 +3544,7 @@
 ;: Revalidate a stage name before a name-based mutation. The caller must
 ;: exclude other mutators of the name until that mutation completes.
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-directory-at
     [parent : (& FsLinuxRootedDirectory)]
     [name : (& str)]
@@ -3584,7 +3584,7 @@
 ;: fails, the entry stays at the target, is never deleted, and the check's
 ;: failure is still returned.
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-publish-directory
     [parent : (& FsLinuxRootedDirectory)]
     [name : (& str)]
@@ -3628,7 +3628,7 @@
           current.close)))))
 
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-clear-owned-entry
     [parent : (& FsLinuxRootedDirectory)]
     [name : (& str)]
@@ -3659,7 +3659,7 @@
         [_ (FsLinuxRootedFinishResult result LinuxRootedClosed)]))))
 
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-clear-owned-directory
     [dir : (& FsLinuxRootedDirectory)]
     [depth : i64]
@@ -3709,7 +3709,7 @@
             (FsLinuxRootedFinishResult LinuxRootedOk LinuxRootedClosed))]))))
 
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-cleanup-status-ok? [status : FsLinuxRootedFinishResult]) : bool
     (and
       (linux-rooted-result-ok? status.operation)
@@ -3720,7 +3720,7 @@
 ;; A filesystem can bound readdir by the directory state at open time.
 ;; Acquire a fresh reader after population and match it to the owned inode.
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-clear-current-tree
     [parent : (& FsLinuxRootedDirectory)]
     [name : (& str)]
@@ -3758,7 +3758,7 @@
             (FsLinuxRootedFinishResult cleared.operation closed)))))))
 
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-remove-tree
     [parent : (& FsLinuxRootedDirectory)]
     [name : (& str)]
@@ -3804,7 +3804,7 @@
 ;: Clear a bounded tree via retained descriptors. The root name must remain
 ;: under exclusive caller control. Descendant opens reject mounts and links.
 (cfg
-  linux
+  (not windows)
   (define (linux-rooted-remove-owned-tree
     [parent : (& FsLinuxRootedDirectory)]
     [name : (& str)]
