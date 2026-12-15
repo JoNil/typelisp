@@ -308,6 +308,15 @@
     [len : i64 (string.string-length symbol)]
     (and (> len 9) (string.is-string-prefix-at symbol "$typelisp" (- len 9)))))
 
+;; The volatile pointer helpers have no definition to link to: a call to one is
+;; emitted inline.
+(define (compiler-abi-volatile-helper-symbol? [name : (& name str)]) : bool
+  (or
+    (string.eq name "tl_volatile_i64_load_ptr")
+    (string.eq name "tl_volatile_i64_store_ptr")
+    (string.eq name "tl_volatile_i32_load_ptr")
+    (string.eq name "tl_volatile_i32_store_ptr")))
+
 (define (compiler-abi-internal-link-symbol
   [abi : CompilerRegTargetAbi]
   [symbol : String]) : String

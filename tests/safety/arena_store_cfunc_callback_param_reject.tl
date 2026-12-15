@@ -10,12 +10,16 @@
   (set! leaked (string.append "leak-" "cb"))
   x)
 
-(define (go [f : (CFunc non-null (-> (-> i64 i64) i64))]) : i64
-  (f leak))
+(define (go [f : (CFunc non-null (-> (MutPtr (-> i64 i64)) i64))]) : i64
+  (let
+    [slot : (-> i64 i64) leak]
+    (f
+      (unsafe
+        (ptr-addr-of slot)))))
 
 (define (main) : i64
   (let
-    [f : (CFunc non-null (-> (-> i64 i64) i64))
-      (c-fn-check (ptr-null : (CFunc nullable (-> (-> i64 i64) i64))))]
+    [f : (CFunc non-null (-> (MutPtr (-> i64 i64)) i64))
+      (c-fn-check (ptr-null : (CFunc nullable (-> (MutPtr (-> i64 i64)) i64))))]
     (with-scratch (go f))
     0))
