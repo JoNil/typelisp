@@ -22480,10 +22480,7 @@
                       (if (= index count)
                         ret
                         (tc_core.tc-context-type-list-get ctx params index)))))]
-              (match (lower-c-abi-aggregate-class
-                ctx
-                mode
-                (& value-ty))
+              (match (lower-c-abi-aggregate-class ctx mode (& value-ty))
                 [(No)
                   (match (lower-c-abi-narrow-type (& value-ty))
                     [(Some _) (when (< index count) (return true))]
