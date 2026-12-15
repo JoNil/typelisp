@@ -1,0 +1,4 @@
+# A diamond of by-value enum payloads shares one visited set during the
+# plain-function walk (#11925). Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+plain_func_type_diamond_40_ok|check-ok|tests/safety/plain_func_type_diamond_40_ok.tl|-|-
