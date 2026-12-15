@@ -7617,7 +7617,28 @@ where no type names that arena. That covers content moved out through `&mut`,
 what a callee allocates through a handle it was given, a kept handle, what a
 closure captured or keeps between calls, and what a cleanup function keeps.
 What the callee does decides, not its signature; foreign code may keep whatever
-it is given, and `unsafe` code answers for what it stores.
+it is given. `unsafe` code answers for what it stores itself, not for what a
+function it calls keeps. The handle `arena.current` gives inside `with-scratch`
+or `with-arena` ends with that scope in the same way.
+
+The rule over-approximates: it follows places, not the order of writes or the
+parts of a value, and takes a function value it cannot name to keep and return
+all it is given or holds. So these are rejected although they are safe:
+
+| Rejected | Why | Instead |
+|---|---|---|
+| Arena content put into a struct, a global or a loop's outer variable and overwritten before the arena ends | a place holds whatever was ever put into it | put it into a local of the arena's scope, or store a `string.copy` |
+| Another field of a struct that held arena content, read or moved out after the end | a struct is one place | read the field, or copy it, before the end |
+| A copy returned through a function value, such as a callback or the function given to a vector's `map` | a function value's result may be its argument | call the copying function by name, or copy the result |
+| A handle stored during a phase and used after its `arena.rewind-safe!` | what a phase's calls store may be allocated in it | store the handle before the phase is taken |
+| A lambda that holds only a scalar, stored by a function that has an arena value in a local | a closure may hold what its function's locals do | make the lambda in a function that is given only the scalar, or name a function |
+| A lambda bound to a local and then passed on next to a value that holds a handle, when it stores an allocation in a global | the local may be any function | pass the lambda or a named function directly |
+| Arena content that a function of a package dependency hands to a function value that is not its parameter, such as a local or a field | the dependency's interface names only parameters | call the parameter itself |
+| An argument that the callee keeps, right after a `(&mut x)` argument where `x` holds arena content | the borrow is taken to reach the next argument | bind the borrow to a local first |
+
+A value allocated through a handle kept in a struct does not take the arena's
+brand, so it cannot flow where a type names that arena: allocate it through the
+arena itself.
 
 **Static escape checking:** Values allocated inside a region are typed as
 `(in r T)` (see §3.9). In addition to the identity rule, the typechecker

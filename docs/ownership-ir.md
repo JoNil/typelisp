@@ -760,8 +760,10 @@ name (`OwnershipArenaLender`, `normalize-lender-sites!`). The lender lane
 solves, per place, the lenders its value may hold, and per use the lenders it
 demands. A demand of a scoped lender becomes a `MayUseLoan` of that scope's
 authority loan (`state.arena-loans`), and the scope's exits end the loan, so a
-value allocated in the scope and used after any exit conflicts there. Two
-forms spelled alike are two lenders: `arena-lender-same-name-field-store`
+value allocated in the scope and used after any exit conflicts there. The
+handle `arena.current` gives in the scope is a lender of kind 3 with the same
+authority loan: no type names its arena, so, as an owner's, it is followed
+through calls and into globals. Two forms spelled alike are two lenders: `arena-lender-same-name-field-store`
 rejects the nested same-name field store read after the inner reset, and
 accepts its twins, with typing's name rule lifted for the test.
 
