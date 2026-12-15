@@ -1453,8 +1453,8 @@ stderr empty
 stdout contains core-macros-api stdlib/core_macros.tl:
 stdout contains TypeLisp tests listed: 1 test(s)
 
-# A `(test ...)` inside an inactive cfg is a discovery prefilter hit that
-# loads with no inline tests; package modes treat it like file mode.
+# The prelude fix keeps the package contradiction: a source whose text has an
+# inline test marker but whose loaded program has no inline tests still fails.
 case package-test-marker-without-tests
 file typelisp.pkg
 (package
@@ -1471,9 +1471,12 @@ file src/lib.tl
 end-file
 step marker-check
 run test --check --target {{host-target}} --manifest-path "{{dir}}/typelisp.pkg"
-stderr empty
-stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+exit 1
+stderr contains test: discovered inline test marker but no inline tests in
+stderr contains lib.tl
+stdout not-contains passed:
 step marker-run
 run test --target {{host-target}} --manifest-path "{{dir}}/typelisp.pkg"
-stderr empty
-stdout contains TypeLisp package tests passed: 0 test(s) in 0 file(s)
+exit 1
+stderr contains test: discovered inline test marker but no inline tests in
+stdout not-contains passed:
