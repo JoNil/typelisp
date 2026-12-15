@@ -28944,84 +28944,46 @@
         in-loop))
     occupancy))
 
-;; Unified Greedy integer register pool: the caller-saved registers
-;; (%rax/%rsi/%rdi/%r9/%rcx/%rdx/%r10/%r11/%r8) FIRST so non-call-spanning
-;; values prefer them -- no prologue/epilogue save/restore, the LLVM CSR-cost
-;; try-order -- then the callee-saved pool.
-(define (compiler-reg-greedy-integer-pool) : CompilerRegIdSeq
+;; The nine volatile homes come first. Both Internal conventions use RSI/RDI
+;; as volatile arguments, preserved at Win64 Platform entries by the bridge.
+;; Share the nonvolatile preference with pairs, leaving optional FPO RBP last.
+(define (compiler-reg-greedy-gp-pool
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [rbp? : bool]) : CompilerRegIdSeq
   (let
-    [slots : (__tl_dyn-array i64) (__tl_make-array i64 14)]
+    [len : i64
+      (if rbp?
+        15
+        14)]
+    [slots : (__tl_dyn-array i64) (__tl_make-array i64 len)]
     (set! (array-ref slots 0) cabi.compiler-reg-id-rax)
-    (set! (array-ref slots 1) cabi.compiler-reg-id-rsi)
-    (set! (array-ref slots 2) cabi.compiler-reg-id-rdi)
-    (set! (array-ref slots 3) cabi.compiler-reg-id-r9)
-    (set! (array-ref slots 4) cabi.compiler-reg-id-rcx)
-    (set! (array-ref slots 5) cabi.compiler-reg-id-rdx)
-    (set! (array-ref slots 6) cabi.compiler-reg-id-r10)
-    (set! (array-ref slots 7) cabi.compiler-reg-id-r11)
-    (set! (array-ref slots 8) cabi.compiler-reg-id-r8)
-    (set! (array-ref slots 9) cabi.compiler-reg-id-r12)
-    (set! (array-ref slots 10) cabi.compiler-reg-id-r13)
-    (set! (array-ref slots 11) cabi.compiler-reg-id-r14)
-    (set! (array-ref slots 12) cabi.compiler-reg-id-r15)
-    (set! (array-ref slots 13) cabi.compiler-reg-id-rbx)
-    (CompilerRegIdSeq slots 14)))
-
-(define (compiler-reg-greedy-caller-saved-count) : i64
-  9)
-
-;; Every IR function uses Internal. Its volatile pool prefix must match the
-;; Internal clobber count: Windows RSI/RDI are arguments and volatile homes,
-;; while Platform entry bridges preserve their incoming Win64 values.
-(define (compiler-reg-greedy-integer-pool-for-abi
-  [target-abi : cabi.CompilerRegTargetAbi]) : CompilerRegIdSeq
-  (match target-abi
-    [(Linux)
-      (if compiler-reg-rbp-pool-enabled
-        (let
-          [slots : (__tl_dyn-array i64) (__tl_make-array i64 15)]
-          (set! (array-ref slots 0) cabi.compiler-reg-id-rax)
-          (set! (array-ref slots 1) cabi.compiler-reg-id-rsi)
-          (set! (array-ref slots 2) cabi.compiler-reg-id-rdi)
-          (set! (array-ref slots 3) cabi.compiler-reg-id-r9)
-          (set! (array-ref slots 4) cabi.compiler-reg-id-rcx)
-          (set! (array-ref slots 5) cabi.compiler-reg-id-rdx)
-          (set! (array-ref slots 6) cabi.compiler-reg-id-r10)
-          (set! (array-ref slots 7) cabi.compiler-reg-id-r11)
-          (set! (array-ref slots 8) cabi.compiler-reg-id-r8)
-          (set! (array-ref slots 9) cabi.compiler-reg-id-r12)
-          (set! (array-ref slots 10) cabi.compiler-reg-id-r13)
-          (set! (array-ref slots 11) cabi.compiler-reg-id-r14)
-          (set! (array-ref slots 12) cabi.compiler-reg-id-r15)
-          (set! (array-ref slots 13) cabi.compiler-reg-id-rbx)
-          (set! (array-ref slots 14) cabi.compiler-reg-id-rbp)
-          (CompilerRegIdSeq slots 15))
-        (compiler-reg-greedy-integer-pool))]
-    [(Windows)
-      (let
-        [len : i64
-          (if compiler-reg-rbp-pool-enabled
-            15
-            14)]
-        [slots : (__tl_dyn-array i64) (__tl_make-array i64 len)]
-        (set! (array-ref slots 0) cabi.compiler-reg-id-rax)
+    (match target-abi
+      [(Linux)
+        (set! (array-ref slots 1) cabi.compiler-reg-id-rsi)
+        (set! (array-ref slots 2) cabi.compiler-reg-id-rdi)
+        (set! (array-ref slots 3) cabi.compiler-reg-id-r9)
+        (set! (array-ref slots 4) cabi.compiler-reg-id-rcx)
+        (set! (array-ref slots 5) cabi.compiler-reg-id-rdx)]
+      [(Windows)
         (set! (array-ref slots 1) cabi.compiler-reg-id-rcx)
         (set! (array-ref slots 2) cabi.compiler-reg-id-rdx)
         (set! (array-ref slots 3) cabi.compiler-reg-id-rsi)
         (set! (array-ref slots 4) cabi.compiler-reg-id-rdi)
-        (set! (array-ref slots 5) cabi.compiler-reg-id-r9)
-        (set! (array-ref slots 6) cabi.compiler-reg-id-r10)
-        (set! (array-ref slots 7) cabi.compiler-reg-id-r11)
-        (set! (array-ref slots 8) cabi.compiler-reg-id-r8)
-        (set! (array-ref slots 9) cabi.compiler-reg-id-r12)
-        (set! (array-ref slots 10) cabi.compiler-reg-id-r13)
-        (set! (array-ref slots 11) cabi.compiler-reg-id-r14)
-        (set! (array-ref slots 12) cabi.compiler-reg-id-r15)
-        (set! (array-ref slots 13) cabi.compiler-reg-id-rbx)
-        (when
-          compiler-reg-rbp-pool-enabled
-          (set! (array-ref slots 14) cabi.compiler-reg-id-rbp))
-        (CompilerRegIdSeq slots len))]))
+        (set! (array-ref slots 5) cabi.compiler-reg-id-r9)])
+    (set! (array-ref slots 6) cabi.compiler-reg-id-r10)
+    (set! (array-ref slots 7) cabi.compiler-reg-id-r11)
+    (set! (array-ref slots 8) cabi.compiler-reg-id-r8)
+    (for [i (iterator.range 0 5)]
+      (set! (array-ref slots (+ 9 i)) (compiler-reg-group-pair-csr i)))
+    (when rbp? (set! (array-ref slots 14) cabi.compiler-reg-id-rbp))
+    (CompilerRegIdSeq slots len)))
+
+(define (compiler-reg-greedy-caller-saved-count) : i64
+  9)
+
+(define (compiler-reg-greedy-integer-pool-for-abi
+  [target-abi : cabi.CompilerRegTargetAbi]) : CompilerRegIdSeq
+  (compiler-reg-greedy-gp-pool target-abi compiler-reg-rbp-pool-enabled))
 
 (define (compiler-reg-greedy-caller-saved-count-for-abi
   [target-abi : cabi.CompilerRegTargetAbi]) : i64
@@ -30667,12 +30629,14 @@
                   group-vars))]))
         out)]))
 
+;; Prefer r15 over r12 for scalar and pair homes. An unindexed address
+;; based on r12 needs a SIB byte. Frame slots retain their physical order.
 (define (compiler-reg-group-pair-csr [idx : i64]) : i64
   (cond
-    [(= idx 0) cabi.compiler-reg-id-r12]
+    [(= idx 0) cabi.compiler-reg-id-r15]
     [(= idx 1) cabi.compiler-reg-id-r13]
     [(= idx 2) cabi.compiler-reg-id-r14]
-    [(= idx 3) cabi.compiler-reg-id-r15]
+    [(= idx 3) cabi.compiler-reg-id-r12]
     [else cabi.compiler-reg-id-rbx]))
 
 ;; Caller-saved pair candidates derived from the target Internal ABI:
