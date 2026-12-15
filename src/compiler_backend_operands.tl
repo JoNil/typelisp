@@ -2485,6 +2485,9 @@
     (Err (compiler-backend-shared-object-thread-diagnostic))
     (Ok symbol)))
 
+(define (compiler-backend-got-address [symbol : (& str)] [reg : (& str)]) : String
+  (str_cat.str-cat "    movq " symbol "@GOTPCREL(%rip), " reg "\n"))
+
 (define (compiler-backend-emit-load-value-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -2495,62 +2498,68 @@
     [(Var id)
       (compiler-backend-emit-load-var-into out assignments id reg backend-state)
       (Ok "")]
-    [(Global name)
+    [(or (Global name) (GlobalAddr name))
       (let
+        [address? : bool
+          (match value
+            [(Global _) false]
+            [_ true])]
         [symbol : String
-          (compiler-backend-state-global-symbol-id backend-state name)]
-        ;; An inline aggregate global's cell is the aggregate itself.
-        (if (be_state.compiler-backend-inline-aggregate-global?
-          backend-state
-          name)
-          ;; Keep the RIP-relative LEA on the speed path, where it can fold
-          ;; into the following memory operand.
-          (if (be_state.compiler-backend-state-optimize-for-size? backend-state)
+          (if address?
+            (compiler-backend-state-global-addr-symbol-id backend-state name)
+            (compiler-backend-state-global-symbol-id backend-state name))]
+        ;; An inline aggregate is its address. Materialize an import's GOT
+        ;; pointer before the peephole can fold a LEA into a memory operand.
+        [load? : bool
+          (not
+            (or
+              address?
+              (be_state.compiler-backend-inline-aggregate-global?
+                backend-state
+                name)))]
+        (cond
+          [(not (compiler-backend-remat-load-foldable? backend-state name))
+            (be_state.compiler-backend-asm-append
+              out
+              (compiler-backend-got-address symbol reg))
+            (when
+              load?
+              (be_state.compiler-backend-asm-append-movq!
+                out
+                (compiler-backend-mem-base-address 0 reg)
+                reg))]
+          [load?
+            (be_state.compiler-backend-asm-append5
+              out
+              "    movq "
+              symbol
+              "(%rip), "
+              reg
+              "\n")]
+          [(and
+              (be_state.compiler-backend-state-optimize-for-size? backend-state)
+              (or
+                (not address?)
+                (unsafe
+                  (match (deref
+                    (be_state.compiler-backend-state-view backend-state)).emission-symbols
+                    [(be_state.CompilerBackendEmissionSymbols.Program index)
+                      (not
+                        (compiler-backend-index-extern-references? index name))]
+                    [_ false]))))
             (compiler-backend-emit-fixed-symbol-address-into
               out
               symbol
               reg
-              backend-state)
+              backend-state)]
+          [else
             (be_state.compiler-backend-asm-append5
               out
               "    leaq "
               symbol
               "(%rip), "
               reg
-              "\n"))
-          (be_state.compiler-backend-asm-append5
-            out
-            "    movq "
-            symbol
-            "(%rip), "
-            reg
-            "\n")))
-      (Ok "")]
-    [(GlobalAddr name)
-      (let
-        [symbol : String
-          (compiler-backend-state-global-addr-symbol-id backend-state name)]
-        [internal? : bool
-          (unsafe
-            (match (deref (be_state.compiler-backend-state-view backend-state)).emission-symbols
-              [(be_state.CompilerBackendEmissionSymbols.Program index)
-                (not (compiler-backend-index-extern-references? index name))]
-              [_ false]))]
-        (if (and
-          internal?
-          (be_state.compiler-backend-state-optimize-for-size? backend-state))
-          (compiler-backend-emit-fixed-symbol-address-into
-            out
-            symbol
-            reg
-            backend-state)
-          (be_state.compiler-backend-asm-append5
-            out
-            "    leaq "
-            symbol
-            "(%rip), "
-            reg
-            "\n")))
+              "\n")]))
       (Ok "")]
     [(Function name)
       (compiler-backend-emit-fixed-symbol-address-into
@@ -3813,10 +3822,9 @@
   [value : compiler_ir_types.CompilerIrValue]) : String
   (match value
     [(Global name)
-      (if (be_state.compiler-backend-inline-aggregate-global?
-        backend-state
-        name)
-        ;; IAG-1: an inline aggregate read is not a cell read at all.
+      (if (or
+        (be_state.compiler-backend-inline-aggregate-global? backend-state name)
+        (not (compiler-backend-remat-load-foldable? backend-state name)))
         ""
         (let
           [symbol : String

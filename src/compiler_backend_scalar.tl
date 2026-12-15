@@ -7003,36 +7003,52 @@
             reg
             backend-state))]
       [(Global name)
-        (if (be_state.compiler-backend-inline-aggregate-global?
-          program-index.backend-state
-          name)
-          (Ok
-            (asm2-rip
-              "    leaq "
-              (&
-                (be_operand.compiler-backend-global-symbol-index
-                  program-index
+        (let
+          [inline?
+            (be_state.compiler-backend-inline-aggregate-global?
+              backend-state
+              name)]
+          [symbol
+            (be_operand.compiler-backend-global-symbol-index program-index name)]
+          (cond
+            [(not
+                (be_operand.compiler-backend-remat-load-foldable?
+                  backend-state
                   name))
-              reg))
-          (Ok
-            (compiler-backend-emit-load-memory-to-reg
-              type-segment-bases
-              (str_cat.str-cat
-                (be_operand.compiler-backend-global-symbol-index
-                  program-index
-                  name)
-                "(%rip)")
-              ty
-              reg)))]
+              ;; Reuse the destination for the GOT pointer. Only a scalar
+              ;; needs a second load, with its own width and extension.
+              (let
+                [address (be_operand.compiler-backend-got-address symbol reg)]
+                (Ok
+                  (if inline?
+                    address
+                    (str_cat.str-cat
+                      address
+                      (compiler-backend-emit-load-memory-to-reg
+                        type-segment-bases
+                        (compiler-backend-base-deref reg)
+                        ty
+                        reg)))))]
+            [inline? (Ok (asm2-rip "    leaq " symbol reg))]
+            [else
+              (Ok
+                (compiler-backend-emit-load-memory-to-reg
+                  type-segment-bases
+                  (str_cat.str-cat symbol "(%rip)")
+                  ty
+                  reg))]))]
       [(GlobalAddr name)
-        (Ok
-          (asm2-rip
-            "    leaq "
-            (&
-              (be_operand.compiler-backend-function-or-global-addr-symbol
-                program-index
-                name))
-            reg))]
+        (let
+          [symbol
+            (be_operand.compiler-backend-function-or-global-addr-symbol
+              program-index
+              name)]
+          (Ok
+            (if (be_operand.compiler-backend-remat-load-foldable?
+              backend-state
+              name)
+              (asm2-rip "    leaq " symbol reg)
+              (be_operand.compiler-backend-got-address symbol reg))))]
       [_
         (be_operand.compiler-backend-emit-load-value
           assignments
@@ -12614,15 +12630,9 @@
         value
         backend-state)]
     [(Global name)
-      (if (be_state.compiler-backend-inline-aggregate-global?
+      (be_operand.compiler-backend-remat-global-cell-operand
         backend-state
-        name)
-        ""
-        (str_cat.str-cat
-          (be_operand.compiler-backend-state-global-symbol-id
-            backend-state
-            name)
-          "(%rip)"))]
+        (Global name))]
     [_ ""]))
 
 ;; M6-I: the rip-relative memory operand of a scalar GLOBAL read.
@@ -12648,19 +12658,11 @@
       (if (or
         (be_operand.compiler-backend-float-type? ty)
         (not
-          (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8))
-        ;; IAG-1: the cell of an inline aggregate global holds the aggregate,
-        ;; not a word-sized value a compare may read.
-        (be_state.compiler-backend-inline-aggregate-global? backend-state name))
+          (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8)))
         ""
-        (let
-          [symbol : String
-            (be_operand.compiler-backend-state-global-symbol-id
-              backend-state
-              name)]
-          (if (string.eq symbol "")
-            ""
-            (str_cat.str-cat symbol "(%rip)"))))]
+        (be_operand.compiler-backend-remat-global-cell-operand
+          backend-state
+          (Global name)))]
     [_ ""]))
 
 (define (compiler-backend-value-global-memory-operand
