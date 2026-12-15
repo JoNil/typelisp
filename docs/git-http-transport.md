@@ -3,8 +3,9 @@
 `src/git_http_transport_core.tl` runs one `git_protocol_core` fetch session
 over the smart HTTP protocol, composed on the injected-I/O exchange in
 `stdlib/net/http_exchange.tl`. It opens no socket and never performs I/O
-itself. The caller connects, waits and enforces deadlines; the production
-wiring is separate (#7081).
+itself. The caller connects, waits and enforces deadlines.
+[Inactive package pins](packages.md) use this transport through
+`src/package_git_refs.tl`. Active checkout still uses host Git (#7081).
 
 ## Requests
 
@@ -56,8 +57,11 @@ for an exchange step. Each step makes at most one exchange call. If the
 response closes the connection the next request needs, the adapter returns
 `GitHttpNeedConnection`; supply a fresh connection to the same origin with
 `git-http-connect`. An ls-refs session reports the listed refs once as
-`GitHttpRefs` and then returns `GitHttpNeedWants` until the caller picks the
-wants and passes them to `git-http-want`. `GitHttpComplete` returns the
+`GitHttpRefs` after both the Git flush and HTTP body completion. Until
+then, trailing payload, bad chunk framing, truncation or cancellation
+discards the pending listing. A caller that only needs the listing can
+drop the transport here. A fetch continues with `GitHttpNeedWants` until
+the caller passes the wants to `git-http-want`. `GitHttpComplete` returns the
 session facts and the POST's connection disposition.
 
 Passing `HttpExchangeCancel` or `HttpExchangeTimeout` closes the current

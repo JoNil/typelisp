@@ -1,0 +1,195 @@
+# The production CLI runs with an empty PATH. Only the server can invoke Git.
+# One process serves both real upload-pack and byte-exact fault responses.
+do none
+target -
+opt -
+case gr
+sh git init -q --initial-branch=main "{{dir}}/d"
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q --allow-empty -m first
+sh CCV_first=$(git -C "{{dir}}/d" rev-parse HEAD)
+sh git -C "{{dir}}/d" tag stable && git -C "{{dir}}/d" branch café
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a café -m annotated
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+file p/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies
+    (branchpin (github "a/b" (branch "café")) (context test))
+    (tagpin (github "a/b" (tag "café")) (context test))
+    (light (github "a/b" (tag "stable")) (context test))))
+end-file
+step redaction
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" config show --manifest-path "{{dir}}/p/typelisp.pkg"
+stdout contains github-refs-origin = "<redacted>" [user]
+stdout not-contains 127.0.0.1
+step missing
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --locked
+exit 1
+stderr contains error[E0407]:
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --frozen
+exit 1
+stderr contains error[E0407]:
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --offline
+exit 1
+stderr contains error[E0404]:
+test ! -f "{{dir}}/p/typelisp.lock"
+test ! -f "{{dir}}/requests"
+step list
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg"
+stderr empty
+sh cp "{{dir}}/p/typelisp.lock" "{{dir}}/original"
+sh test "$(grep -Fc "(commit \"{{first}}\")" "{{dir}}/original")" = 3
+sh test "$(grep -c '(url "https://github.com/a/b.git")' "{{dir}}/original")" = 3
+sh test "$(grep -c '^POST /a/b.git/git-upload-pack ' "{{dir}}/requests")" = 3
+sh cp "{{dir}}/requests" "{{dir}}/listed"
+in file {{dir}}/original
+contains (pin (branch "café"))
+contains (pin (tag "café"))
+step move
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q --allow-empty -m second
+sh CCV_next=$(git -C "{{dir}}/d" rev-parse HEAD)
+sh git -C "{{dir}}/d" branch -f café && git -C "{{dir}}/d" tag -f stable
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --locked
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --offline
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --frozen
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --offline --update-lock
+exit 1
+stderr contains error[E0404]:
+same "{{dir}}/listed" "{{dir}}/requests"
+same "{{dir}}/original" "{{dir}}/p/typelisp.lock"
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock
+stderr empty
+sh test "$(grep -Fc "(commit \"{{next}}\")" "{{dir}}/p/typelisp.lock")" = 2
+sh test "$(grep -Fc "(commit \"{{first}}\")" "{{dir}}/p/typelisp.lock")" = 1
+test ! -d "{{dir}}/p/target/typelisp/cache"
+step revision
+sh cp "{{dir}}/requests" "{{dir}}/listed"
+file -x p/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies (fixed (github "a/b" (rev "{{first}}")) (context test))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --frozen
+same "{{dir}}/listed" "{{dir}}/requests"
+test ! -d "{{dir}}/p/target/typelisp/cache"
+# The server may ignore the prefix. Accept only the exact, direct ref.
+file p/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies (remote (github "a/b" (branch "main")) (context test))))
+end-file
+file wire
+set -eu
+export LC_ALL=C
+cd "$1"
+rm -f GET POST
+a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+pkt() { printf '%04x%s\n' "$((${#1}+5))" "$1"; }
+legacy() {
+    pkt '# service=git-upload-pack'
+    printf 0000
+    case "$1" in v1*) pkt 'version 1' ;; esac
+    line="$a refs/heads/main"
+    printf '%04x%s\000\n' "$((${#line}+6))" "$line"
+    case "$1" in *-peel) pkt "$b refs/heads/main^{}" ;; esac
+    printf 0000
+}
+headers() { printf 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/x-git-upload-pack-%s\r\n' "$1"; }
+fixed() {
+    headers "$1"
+    printf 'Content-Length: %s\r\n\r\n' "$(($(wc -c < wire.body)+$2))"
+    cat wire.body
+}
+case "$2" in
+    auth) printf 'HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="peer-secret"\r\nContent-Length: 0\r\n\r\n' > GET; exit ;;
+    redirect) printf 'HTTP/1.1 302 Found\r\nLocation: https://peer-secret.example/\r\nContent-Length: 0\r\n\r\n' > GET; exit ;;
+    v0*|v1*) legacy "$2" > wire.body; extra=0; test "$2" != v0-cut || extra=1; fixed advertisement "$extra" > GET; exit ;;
+    sha256) a=${a}aaaaaaaaaaaaaaaaaaaaaaaa; { pkt 'version 2'; pkt 'object-format=sha256'; pkt 'ls-refs'; printf 0000; } > wire.body; fixed advertisement 0 > GET ;;
+esac
+{
+    case "$2" in
+        symbolic) pkt "$a refs/heads/main symref-target:refs/heads/other" ;;
+        peeled) pkt "$a refs/heads/main peeled:$b" ;;
+        err) pkt 'ERR peer-secret' ;;
+        suffix) pkt "$a refs/heads/x/refs/heads/main" ;;
+        duplicate) pkt "$a refs/heads/main"; pkt "$b refs/heads/main" ;;
+        malformed) pkt 'ABC refs/heads/main' ;;
+        wide|limit)
+            n=20000; test "$2" != limit || n=65536
+            awk -v n="$n" -v id="$b" 'BEGIN { for (i=0;i<n;++i) { s=sprintf("%s refs/heads/main-%06d",id,i); printf "%04x%s\n", length(s)+5,s } }'
+            pkt "$a refs/heads/main" ;;
+        *) pkt "$a refs/heads/main" ;;
+    esac
+    test "$2" = no-flush || printf 0000
+    if test "$2" = trailing; then printf 0000; fi
+} > wire.body
+case "$2" in
+    bad-chunk|cut-chunk)
+        { headers result; printf 'Transfer-Encoding: chunked\r\n\r\n%x\r\n' "$(wc -c < wire.body)"; cat wire.body; printf '\r\n'; if test "$2" = bad-chunk; then printf 'X\r\n'; fi; } > POST ;;
+    short) fixed result 1 > POST ;;
+    *) fixed result 0 > POST ;;
+esac
+end-file
+step sha256
+sh sh "{{dir}}/wire" "{{dir}}" sha256
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock
+in file {{dir}}/p/typelisp.lock
+contains (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+step wide
+sh sh "{{dir}}/wire" "{{dir}}" wide
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock
+in file {{dir}}/p/typelisp.lock
+contains (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+sh cp "{{dir}}/p/typelisp.lock" "{{dir}}/saved"
+step legacy
+sh sh "{{dir}}/wire" "{{dir}}" v0
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock
+same "{{dir}}/saved" "{{dir}}/p/typelisp.lock"
+sh sh "{{dir}}/wire" "{{dir}}" v1
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --dependency-context normal --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock
+same "{{dir}}/saved" "{{dir}}/p/typelisp.lock"
+# An active revision would cause a checkout if the failed inactive lookup
+# were skipped. The existing lock must survive every rejected refresh.
+file -x p/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies
+    (active (github "a/b" (rev "{{first}}")))
+    (remote (github "a/b" (branch "main")) (context test))))
+end-file
+step faults
+file faults
+set -eu
+root=$1
+cfg=$2/config
+compiler=$3
+for fault in auth redirect err malformed duplicate symbolic suffix peeled v0-peel v1-peel v0-cut no-flush trailing short bad-chunk cut-chunk limit; do
+    sh "$root/wire" "$root" "$fault"
+    if env PATH="" XDG_CONFIG_HOME="$cfg" APPDATA="$cfg" "$compiler" fetch --dependency-context normal --update-lock --manifest-path "$root/p/typelisp.pkg" > "$root/out" 2>&1; then
+        echo "accepted $fault"; exit 1
+    fi
+    grep -q 'GitHub dependency `remote`' "$root/out" || { echo "$fault"; cat "$root/out"; exit 1; }
+    if grep -Eq 'peer-secret|https?://|127\.0\.0\.1' "$root/out"; then cat "$root/out"; exit 1; fi
+    cmp "$root/saved" "$root/p/typelisp.lock"
+    test ! -d "$root/p/target/typelisp/cache"
+done
+end-file
+exec sh "{{dir}}/faults" "{{dir}}" "{{native-dir}}" "{{compiler}}"
+stdout empty
+stderr empty
+sh kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"
+
+case gr-origin
+each http credentials path query fragment duplicate
+sh mkdir -p "{{dir}}/config/typelisp"
+sh case "{{each}}" in http) CCV_origin=http://peer-secret.example ;; credentials) CCV_origin=https://user:peer-secret@example.org ;; path) CCV_origin=https://example.org/peer-secret/.. ;; query) CCV_origin=https://example.org/?peer-secret ;; fragment) CCV_origin=https://example.org/#peer-secret ;; duplicate) CCV_origin='https://peer-secret.example","github-refs-origin":"https://mirror.example' ;; esac
+file -x config/typelisp/config.json
+{"version":1,"github-refs-origin":"{{origin}}"}
+end-file
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/missing.pkg"
+exit 1
+stderr contains expected one github-refs-origin
+stderr not-contains peer-secret
