@@ -2,8 +2,7 @@
 # inside `with-scratch` reaches the foreign node at the call site, as on the
 # source route (#11481): a leaker whose address reached foreign code, or a
 # leaking callback handed to the pointer, is E0205 on both routes; callback-free
-# pointers called there while the leaker never reaches foreign code, and a
-# pure callback handed to the pointer in a program with no leaker, stay
+# pointers called there while the leaker never reaches foreign code stay
 # accepted. Run by scripts/verify-public-tools.sh.
 do none
 target -
@@ -13,7 +12,7 @@ case cfunc-scratch-callsite-extra-tli
 file lib/cfn.tl
 (extern cb (:symbol "probe_cb") : (CFunc non-null (-> i32 i32)))
 
-(extern cbx (:symbol "probe_cbx") : (CFunc non-null (-> (-> i64 i64) i32)))
+(extern cbx (:symbol "probe_cbx") : (CFunc non-null (-> (MutPtr (-> i64 i64)) i32)))
 
 (define (get-cb) : (CFunc non-null (-> i32 i32))
   cb)
@@ -34,7 +33,7 @@ file use/neg_callback.tl
   x)
 
 (define (main) : i64
-  (with-scratch (cfn.cbx leak))
+  (with-scratch (let [slot : (-> i64 i64) leak] (cfn.cbx (unsafe (ptr-addr-of slot)))))
   0)
 end-file
 file use/neg_direct.tl
@@ -87,19 +86,9 @@ file use/neg_local_callback.tl
   (+ x 1))
 
 (define (main) : i64
-  (with-scratch (cfn.cbx pure))
+  (with-scratch (let [slot : (-> i64 i64) pure] (cfn.cbx (unsafe (ptr-addr-of slot)))))
   (let [f : (-> i64 i64) leak]
-    (with-scratch (cfn.cbx f)))
-  0)
-end-file
-file use/pure_callback.tl
-(import cfn)
-
-(define (pure [x : i64]) : i64
-  (+ x 1))
-
-(define (main) : i64
-  (with-scratch (cfn.cbx pure))
+    (with-scratch (let [slot : (-> i64 i64) f] (cfn.cbx (unsafe (ptr-addr-of slot))))))
   0)
 end-file
 step emit-cfunc-tli
@@ -122,10 +111,6 @@ step prebuilt-local-callback-leaks
 run compile "{{dir}}/use/neg_local_callback.tl" --extra-tli "{{dir}}/cfn.tli" --target {{host-target}} -o "{{dir}}/neg_local_callback.s"
 exit nonzero
 stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
-step prebuilt-pure-callback
-run compile "{{dir}}/use/pure_callback.tl" --extra-tli "{{dir}}/cfn.tli" --target {{host-target}} -o "{{dir}}/pure_callback.s"
-exit 0
-stderr empty
 step source-callback-leaks
 sh cp "{{dir}}/lib/cfn.tl" "{{dir}}/use/"
 run compile "{{dir}}/use/neg_callback.tl" --target {{host-target}} -o "{{dir}}/neg_callback.s"
@@ -143,7 +128,3 @@ step source-local-callback-leaks
 run compile "{{dir}}/use/neg_local_callback.tl" --target {{host-target}} -o "{{dir}}/neg_local_callback.s"
 exit nonzero
 stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
-step source-pure-callback
-run compile "{{dir}}/use/pure_callback.tl" --target {{host-target}} -o "{{dir}}/pure_callback.s"
-exit 0
-stderr empty

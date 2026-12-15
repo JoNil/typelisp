@@ -521,7 +521,7 @@
         input.bss
         input.tbss)]
     [zeroed? (= g.init-arrays.len 0)]
-    [rw-sizes : i64 0]
+    [has-rw? false]
     (for [i (iterator.range 0 g.sections.len)]
       (let
         [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
@@ -543,7 +543,7 @@
                   (string.copy (& s.name))))))
           (when
             (and zeroed? (or (= s.class input.data) (= s.class input.bss)))
-            (set! rw-sizes (bit-or rw-sizes s.size))
+            (when (> s.size 0) (set! has-rw? true))
             ;; Zero RELA placeholders can become nonzero during relocation.
             (when
               (= s.class input.data)
@@ -557,14 +557,8 @@
           (when
             (> s.alignment (array-ref p.ranges s.class).alignment)
             (set! (array-ref p.ranges s.class).alignment s.alignment)))))
-    ;; GNU strip ends RW at the last non-TLS byte. From a page boundary,
-    ;; power-of-two alignments preserve TLS alignment if every size does.
-    ;; Their bitwise union tests this in any placement order.
     (when
-      (and
-        zeroed?
-        (> rw-sizes 0)
-        (= rw-sizes (align rw-sizes (array-ref p.ranges input.tbss).alignment)))
+      (and zeroed? has-rw?)
       (set! (array-ref order 7) input.data)
       (set! (array-ref order 8) input.bss)
       (set! (array-ref order 9) input.tbss)
@@ -608,6 +602,9 @@
       (set! p.entry (+ image-base (+ sec.offset s.value))))
     (let
       [tls : Range (array-ref p.ranges input.tbss)]
+      ;; GNU strip ends RW at the last non-TLS byte. Keep the alignment gap
+      ;; in NOBITS even when there was no input BSS.
+      (set! (array-ref p.ranges input.bss).end tls.start)
       (when
         (or
           (> tls.alignment 16)

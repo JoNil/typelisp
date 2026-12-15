@@ -5625,7 +5625,7 @@
   (and
     (compiler-typecheck-ok?
       "(defstruct Box (value i64))
-(extern (foreign-callback [arg0 : (Ptr i64)] [arg1 : (-> i64 i64)]) : i64 (:abi c) (:symbol \"foreign_callback\") (:link-lib \"ffi_callback\") (:link-search \"native\") (:link-arg \"-Wl,--whole-archive\"))
+(extern (foreign-callback [arg0 : (Ptr i64)] [arg1 : (CFunc non-null (-> i64 i64))]) : i64 (:abi c) (:symbol \"foreign_callback\") (:link-lib \"ffi_callback\") (:link-search \"native\") (:link-arg \"-Wl,--whole-archive\"))
 (extern (foreign-box [arg0 : Box]) : unit (:abi c) (:symbol \"foreign_box\"))")
     (compiler-typecheck-ok?
       "(extern (observe [value : String]) : unit)

@@ -97,7 +97,7 @@ file accept.tl
 (extern (pointer [a : (Ptr (Array i64 3))]) : (MutPtr (Tuple i64 i64)) (:abi c))
 (extern (reference [a : (& a (Array i64 3))]) : i64)
 (extern (text [a : String] [b : (& b str)]) : String)
-(extern (callback [a : (-> (Array i64 3) (Tuple i64 i64))]) : i64)
+(extern (callback [a : (Ptr (-> (Array i64 3) (Tuple i64 i64)))]) : i64)
 (define (main) : i64 0)
 end-file
 run check "{{dir}}/accept.tl"

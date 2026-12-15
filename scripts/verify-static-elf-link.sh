@@ -709,6 +709,53 @@ ASM
 as -mx86-used-note=no "$RUN/mutation.s" -o "$RUN/mutation.o"
 "$RUN/driver" --mutations "$RUN/mutation.o"
 
+# Layout only: .text contains an address and TPOFF32, never execute it.
+# GNU strip ends RW at the last non-TLS byte. The gap belongs to NOBITS
+# even if initialized data is the only input before the TLS template.
+for bytes in 9 16; do
+    for section in bss data; do
+        stem="$RUN/tls-$section-$bytes"
+        case $section in
+            bss) init=".zero $bytes"; rw_file=0 ;;
+            data) init=".fill $bytes,1,1"; rw_file=$bytes ;;
+        esac
+        cat > "$stem.s" <<ASM
+.text
+.globl _tl_start
+_tl_start: .quad space
+    .long word@tpoff
+.$section
+space: $init
+.section .tbss,"awT",@nobits
+.balign 16
+word: .zero 16
+ASM
+        as -mx86-used-note=no "$stem.s" -o "$stem.o"
+        "$RUN/driver" "$stem.o" '' "$stem.bin"
+        strip -o "$stem.stripped" "$stem.bin"
+        for image in "$stem.bin" "$stem.stripped"; do
+            "$RUN/driver" --validate-image "$image"
+            readelf -WSlx .text "$image" > "$RUN/layout"
+            grep -q ' 00000000 f0ffffff ' "$RUN/layout" # TPOFF = -16
+            awk '
+                $3 == ".bss" && $4 == "NOBITS" {print "0x" $7}
+                $1 == "LOAD" && $7 == "RW" {print $3, $5}
+                $1 == "TLS" {print $3, $5, $6, $NF}' "$RUN/layout" | (
+                read -r bss
+                read -r rw filesz
+                read -r tls template block align
+                test "$((bss))" = "$((16 - rw_file))"
+                test "$((filesz))" = "$rw_file"
+                test "$((tls))" = "$((rw + 16))"
+                test "$((template))" = 0
+                test "$((block))" = 16
+                test "$((align))" = 16
+                test "$((tls % align))" = 0
+            )
+        done
+    done
+done
+
 # RW has no file pages. Its empty span and the TLS offset must remain
 # inside the file after ordinary GNU strip, even for a multi-page BSS.
 compact_image() {
@@ -762,19 +809,23 @@ ASM
 sed 's/\.zero 32/.zero 24; .quad _tl_start/' "$RUN/zero.s" > "$RUN/relocated.s"
 sed 's/\.zero 32/.zero 24; .quad 1/' "$RUN/zero.s" > "$RUN/mixed.s"
 sed 's/\.zero 8192/.zero 8193/' "$RUN/zero.s" > "$RUN/tls-gap.s"
+sed 's/\.zero 8192/.zero 8193/' "$RUN/mixed.s" > "$RUN/mixed-gap.s"
 cat "$RUN/zero.s" > "$RUN/constructor.s"
 printf '\n.section .init_array,"aw",@init_array\n.quad 0\n' >> "$RUN/constructor.s"
-for case_name in zero relocated mixed tls-gap constructor; do
+for case_name in zero relocated mixed tls-gap mixed-gap constructor; do
     stem="$RUN/$case_name"
     as -mx86-used-note=no "$stem.s" -o "$stem.o"
     "$RUN/driver" "$stem.o" '' "$stem.bin"
     "$RUN/driver" --mutations "$stem.o"
-    if test "$case_name" = zero; then
+    if test "$case_name" = zero || test "$case_name" = tls-gap; then
         readelf -WS "$stem.bin" | grep -Eq '\.data +NOBITS '
         compact_image "$stem.bin" 42 ''
     else
         readelf -WS "$stem.bin" | grep -Eq '\.data +PROGBITS '
         readelf -Wl "$stem.bin" | awk '$1 == "LOAD" && ++n == 3 && $7 == "RW" && $5 !~ /^0x0+$/ {rw++} END {if (!rw) exit 1}'
+        strip -o "$stem.stripped" "$stem.bin"
+        "$RUN/driver" --validate-image "$stem.bin"
+        "$RUN/driver" --validate-image "$stem.stripped"
     fi
 done
 

@@ -110,7 +110,7 @@
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
-        (build_run.source-tool-link-inputs-empty)
+        (& (build_run.source-tool-link-inputs-empty))
         false
         "")]
     (build_run.source-tool-string-list-contains?
@@ -123,7 +123,7 @@
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
-        (build_run.source-tool-link-inputs-empty)
+        (& (build_run.source-tool-link-inputs-empty))
         false
         "")]
     (build_run.source-tool-string-list-contains? linker-args "/Brepro")))
@@ -134,14 +134,14 @@
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
-        (build_run.source-tool-link-inputs-empty)
+        (& (build_run.source-tool-link-inputs-empty))
         true
         "app.pdb")]
     [release-args
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
-        (build_run.source-tool-link-inputs-empty)
+        (& (build_run.source-tool-link-inputs-empty))
         false
         "")]
     (and
