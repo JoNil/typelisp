@@ -225,6 +225,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:box
@@ -344,6 +345,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:box
@@ -355,6 +357,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-cas
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-read
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:string-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:string-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:unsafe
@@ -369,6 +372,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:>=
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:box
@@ -398,6 +402,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:box
@@ -425,6 +430,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surfa
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:box
@@ -558,6 +564,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/render	surface:>=
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:array-ref
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:begin
@@ -585,6 +592,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/single	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:box
@@ -682,6 +690,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tai
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:box
@@ -693,6 +702,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tai
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:ptr-read
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:string-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-copy-prefix	surface:*
@@ -746,6 +756,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chu
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:box
@@ -757,6 +768,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chu
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:ptr-read
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:string-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:*
@@ -771,6 +783,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-lis
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:array-ref
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:begin
@@ -1131,6 +1144,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:box
@@ -1255,6 +1269,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:box
@@ -1266,6 +1281,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-cas
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-read
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:string-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:string-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:unsafe
@@ -1281,6 +1297,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:>=
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:array-ref
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:atomic-cas!
@@ -1315,6 +1332,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:box
@@ -1342,6 +1360,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surfa
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:box
@@ -1480,6 +1499,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/render	surface:>=
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:array-ref
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:begin
@@ -1507,6 +1527,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/single	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:box
@@ -1604,6 +1625,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tai
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:box
@@ -1615,6 +1637,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tai
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:ptr-read
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:string-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-copy-prefix	surface:*
@@ -1668,6 +1691,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chu
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:begin
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:box
@@ -1679,6 +1703,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chu
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:ptr-read
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:string-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:*
@@ -1693,6 +1718,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-lis
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:array-length
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:array-ref
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:begin

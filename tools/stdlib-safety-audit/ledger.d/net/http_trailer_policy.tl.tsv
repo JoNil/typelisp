@@ -353,6 +353,7 @@ reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	sur
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:array-length
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:array-ref
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:begin
@@ -910,6 +911,7 @@ reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	sur
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:array-length
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:array-ref
 reaches-operation	function:stdlib.net.http_trailer_policy/trailer-policy-add	surface:begin

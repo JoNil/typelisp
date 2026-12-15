@@ -446,6 +446,7 @@ reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surfa
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:begin
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:if
@@ -508,6 +509,7 @@ reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surfac
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:begin
@@ -594,6 +596,7 @@ reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-lengt
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:begin
@@ -645,6 +648,7 @@ reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:begin
@@ -708,6 +712,7 @@ reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:__tl_array-data
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:begin
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:cast
@@ -746,6 +751,7 @@ reaches-operation	function:stdlib.net.http_head_codec/process-completed-response
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:begin
@@ -825,6 +831,7 @@ reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surfa
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:begin
@@ -984,6 +991,7 @@ reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	s
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:begin
@@ -1545,6 +1553,7 @@ reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surfa
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:begin
 reaches-operation	function:stdlib.net.http_head_codec/append-request-field	surface:if
@@ -1607,6 +1616,7 @@ reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surfac
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/apply-trailer-names	surface:begin
@@ -1693,6 +1703,7 @@ reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-lengt
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/canonicalize-content-length	surface:begin
@@ -1744,6 +1755,7 @@ reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/emit-request-head	surface:begin
@@ -1807,6 +1819,7 @@ reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:__tl_array-data
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:begin
 reaches-operation	function:stdlib.net.http_head_codec/parse-status-line	surface:cast
@@ -1845,6 +1858,7 @@ reaches-operation	function:stdlib.net.http_head_codec/process-completed-response
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/process-completed-response-line	surface:begin
@@ -1924,6 +1938,7 @@ reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surfa
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/response-parser-feed	surface:begin
@@ -2083,6 +2098,7 @@ reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	s
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:array-length
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:array-ref
 reaches-operation	function:stdlib.net.http_head_codec/validate-request-headers	surface:begin

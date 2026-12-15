@@ -292,6 +292,7 @@ reaches-operation	function:stdlib.text_buf/append	surface:>
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/append	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/append	surface:array-length
 reaches-operation	function:stdlib.text_buf/append	surface:begin
 reaches-operation	function:stdlib.text_buf/append	surface:box
@@ -303,6 +304,7 @@ reaches-operation	function:stdlib.text_buf/append	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/append	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/append	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/append	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/append	surface:string-data
 reaches-operation	function:stdlib.text_buf/append	surface:string-length
 reaches-operation	function:stdlib.text_buf/append	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/append	surface:unsafe
@@ -378,6 +380,7 @@ reaches-operation	function:stdlib.text_buf/append-int	surface:>=
 reaches-operation	function:stdlib.text_buf/append-int	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/append-int	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/append-int	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/append-int	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/append-int	surface:array-length
 reaches-operation	function:stdlib.text_buf/append-int	surface:begin
 reaches-operation	function:stdlib.text_buf/append-int	surface:box
@@ -390,6 +393,7 @@ reaches-operation	function:stdlib.text_buf/append-int	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/append-int	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/append-int	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/append-int	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/append-int	surface:string-data
 reaches-operation	function:stdlib.text_buf/append-int	surface:string-from-bytes
 reaches-operation	function:stdlib.text_buf/append-int	surface:string-length
 reaches-operation	function:stdlib.text_buf/append-int	surface:tls-current-arena
@@ -426,6 +430,7 @@ reaches-operation	function:stdlib.text_buf/chunk-cons	surface:>
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:array-length
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:begin
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:box
@@ -437,6 +442,7 @@ reaches-operation	function:stdlib.text_buf/chunk-cons	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:string-data
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:unsafe
 reaches-operation	function:stdlib.text_buf/chunk-count	surface:+
@@ -545,6 +551,7 @@ reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:<=
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:>
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:>=
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:__tl_box-get
+reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:array-ref
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:begin
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:if
@@ -650,6 +657,7 @@ reaches-operation	function:stdlib.text_buf/render	surface:>=
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/render	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/render	surface:array-ref
 reaches-operation	function:stdlib.text_buf/render	surface:begin
 reaches-operation	function:stdlib.text_buf/render	surface:if
@@ -674,6 +682,7 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:>=
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:array-ref
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:begin
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:if
@@ -688,7 +697,10 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:while
 reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:-
 reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:>
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:if
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:string-data
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-capacity	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:*
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:+
@@ -699,6 +711,7 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:>
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:begin
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:box
@@ -710,6 +723,7 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:pt
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:string-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:*
@@ -721,6 +735,7 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surfac
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:begin
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:box
@@ -731,6 +746,7 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surfac
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:string-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:=
@@ -761,6 +777,7 @@ reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_box-take
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_bytes-view
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:array-length
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:array-ref
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:atomic-cas!
@@ -897,6 +914,7 @@ unsafe-declaration-path	function:stdlib.text_buf/format-write-raw	present
 unsafe-declaration-path	function:stdlib.text_buf/int-string	present
 unsafe-declaration-path	function:stdlib.text_buf/render	present
 unsafe-declaration-path	function:stdlib.text_buf/render-chunks	present
+unsafe-declaration-path	function:stdlib.text_buf/text-buf-render-start	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-commit-slow	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-copy-and-commit	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-new	present
@@ -1196,6 +1214,7 @@ reaches-operation	function:stdlib.text_buf/append	surface:>
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/append	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/append	surface:array-length
 reaches-operation	function:stdlib.text_buf/append	surface:begin
 reaches-operation	function:stdlib.text_buf/append	surface:box
@@ -1207,6 +1226,7 @@ reaches-operation	function:stdlib.text_buf/append	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/append	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/append	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/append	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/append	surface:string-data
 reaches-operation	function:stdlib.text_buf/append	surface:string-length
 reaches-operation	function:stdlib.text_buf/append	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/append	surface:unsafe
@@ -1287,6 +1307,7 @@ reaches-operation	function:stdlib.text_buf/append-int	surface:>=
 reaches-operation	function:stdlib.text_buf/append-int	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/append-int	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/append-int	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/append-int	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/append-int	surface:array-length
 reaches-operation	function:stdlib.text_buf/append-int	surface:begin
 reaches-operation	function:stdlib.text_buf/append-int	surface:box
@@ -1299,6 +1320,7 @@ reaches-operation	function:stdlib.text_buf/append-int	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/append-int	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/append-int	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/append-int	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/append-int	surface:string-data
 reaches-operation	function:stdlib.text_buf/append-int	surface:string-from-bytes
 reaches-operation	function:stdlib.text_buf/append-int	surface:string-length
 reaches-operation	function:stdlib.text_buf/append-int	surface:tls-current-arena
@@ -1340,6 +1362,7 @@ reaches-operation	function:stdlib.text_buf/chunk-cons	surface:>
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:array-length
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:begin
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:box
@@ -1351,6 +1374,7 @@ reaches-operation	function:stdlib.text_buf/chunk-cons	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:string-data
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:unsafe
 reaches-operation	function:stdlib.text_buf/chunk-count	surface:+
@@ -1459,6 +1483,7 @@ reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:<=
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:>
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:>=
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:__tl_box-get
+reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:array-ref
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:begin
 reaches-operation	function:stdlib.text_buf/fill-rev-into	surface:if
@@ -1564,6 +1589,7 @@ reaches-operation	function:stdlib.text_buf/render	surface:>=
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/render	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/render	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/render	surface:array-ref
 reaches-operation	function:stdlib.text_buf/render	surface:begin
 reaches-operation	function:stdlib.text_buf/render	surface:if
@@ -1588,6 +1614,7 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:>=
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/render-chunks	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:array-ref
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:begin
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:if
@@ -1602,7 +1629,10 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/render-chunks	surface:while
 reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:-
 reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:>
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:if
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:string-data
+reaches-operation	function:stdlib.text_buf/text-buf-render-start	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-capacity	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:*
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:+
@@ -1613,6 +1643,7 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:>
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:begin
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:box
@@ -1624,6 +1655,7 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:pt
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:string-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:*
@@ -1635,6 +1667,7 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surfac
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:begin
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:box
@@ -1645,6 +1678,7 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surfac
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-read
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:ptr-write!
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:string-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:tls-current-arena
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-new	surface:=
@@ -1675,6 +1709,7 @@ reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_box-take
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_bytes-view
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_make-array
+reaches-operation	function:stdlib.text_buf/write-chunks	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:array-length
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:array-ref
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:atomic-cas!
@@ -1809,6 +1844,7 @@ unsafe-declaration-path	function:stdlib.text_buf/format-write-raw	present
 unsafe-declaration-path	function:stdlib.text_buf/int-string	present
 unsafe-declaration-path	function:stdlib.text_buf/render	present
 unsafe-declaration-path	function:stdlib.text_buf/render-chunks	present
+unsafe-declaration-path	function:stdlib.text_buf/text-buf-render-start	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-commit-slow	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-copy-and-commit	present
 unsafe-declaration-path	function:stdlib.text_buf/text-buf-store-new	present

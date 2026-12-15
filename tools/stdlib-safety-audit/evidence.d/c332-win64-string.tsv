@@ -1,0 +1,5 @@
+owner	risk	positive	adversarial
+extern:stdlib.checked_size/size-abort-words	abi-callback	fixture|tests/integration/byte_buf_live_bounds.tl|            (byte_buf.append-bytes buf (byte_buf.str-as-bytes "x"))]	-
+extern:stdlib.checked_size/size-abort-words	lifetime-ownership	-	-
+extern:stdlib.checked_size/size-abort-words	memory-validity	fixture|tests/integration/byte_buf_live_bounds.tl|            (byte_buf.append-bytes buf (byte_buf.str-as-bytes "x"))]	-
+extern:stdlib.checked_size/size-abort-words	resource-state	-	-

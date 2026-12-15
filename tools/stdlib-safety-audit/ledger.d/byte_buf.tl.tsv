@@ -315,6 +315,7 @@ reaches-operation	function:stdlib.byte_buf/append-bytes	surface:>
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/append-bytes	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:array-length
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:begin
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:if
@@ -331,6 +332,7 @@ reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:>
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:array-length
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:begin
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:if
@@ -347,6 +349,7 @@ reaches-operation	function:stdlib.byte_buf/append-string	surface:>
 reaches-operation	function:stdlib.byte_buf/append-string	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/append-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/append-string	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/append-string	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/append-string	surface:array-length
 reaches-operation	function:stdlib.byte_buf/append-string	surface:begin
 reaches-operation	function:stdlib.byte_buf/append-string	surface:if
@@ -363,6 +366,7 @@ reaches-operation	function:stdlib.byte_buf/append-string-range	surface:>
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/append-string-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:array-length
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:begin
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:if
@@ -567,6 +571,7 @@ reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:>
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:array-length
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:begin
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:cast
@@ -595,6 +600,7 @@ reaches-operation	function:stdlib.byte_buf/from-bytes	surface:>
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/from-bytes	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:array-length
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:begin
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:if
@@ -611,6 +617,7 @@ reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:>
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:array-length
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:begin
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:if
@@ -627,6 +634,7 @@ reaches-operation	function:stdlib.byte_buf/from-string	surface:>
 reaches-operation	function:stdlib.byte_buf/from-string	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/from-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/from-string	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/from-string	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/from-string	surface:array-length
 reaches-operation	function:stdlib.byte_buf/from-string	surface:begin
 reaches-operation	function:stdlib.byte_buf/from-string	surface:if
@@ -643,6 +651,7 @@ reaches-operation	function:stdlib.byte_buf/from-string-range	surface:>
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/from-string-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:array-length
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:begin
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:if
@@ -663,11 +672,13 @@ reaches-operation	function:stdlib.byte_buf/grow	surface:>
 reaches-operation	function:stdlib.byte_buf/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/grow	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/grow	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/grow	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/grow	surface:array-length
 reaches-operation	function:stdlib.byte_buf/grow	surface:begin
 reaches-operation	function:stdlib.byte_buf/grow	surface:if
 reaches-operation	function:stdlib.byte_buf/grow	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf/grow	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf/grow	surface:string-data
 reaches-operation	function:stdlib.byte_buf/grow	surface:unsafe
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:+
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:-
@@ -677,11 +688,13 @@ reaches-operation	function:stdlib.byte_buf/grow-to	surface:>
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/grow-to	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:array-length
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:begin
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:if
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf/grow-to	surface:string-data
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:unsafe
 reaches-operation	function:stdlib.byte_buf/new	surface:<
 reaches-operation	function:stdlib.byte_buf/new	surface:__tl_make-array
@@ -695,11 +708,13 @@ reaches-operation	function:stdlib.byte_buf/push	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/push	surface:__tl_array-set!
 reaches-operation	function:stdlib.byte_buf/push	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/push	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/push	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/push	surface:array-length
 reaches-operation	function:stdlib.byte_buf/push	surface:begin
 reaches-operation	function:stdlib.byte_buf/push	surface:if
 reaches-operation	function:stdlib.byte_buf/push	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf/push	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf/push	surface:string-data
 reaches-operation	function:stdlib.byte_buf/push	surface:unsafe
 reaches-operation	function:stdlib.byte_buf/ref	surface:-
 reaches-operation	function:stdlib.byte_buf/ref	surface:<
@@ -715,11 +730,13 @@ reaches-operation	function:stdlib.byte_buf/reserve	surface:>
 reaches-operation	function:stdlib.byte_buf/reserve	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/reserve	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/reserve	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/reserve	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/reserve	surface:array-length
 reaches-operation	function:stdlib.byte_buf/reserve	surface:begin
 reaches-operation	function:stdlib.byte_buf/reserve	surface:if
 reaches-operation	function:stdlib.byte_buf/reserve	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf/reserve	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf/reserve	surface:string-data
 reaches-operation	function:stdlib.byte_buf/reserve	surface:unsafe
 reaches-operation	function:stdlib.byte_buf/set!	surface:-
 reaches-operation	function:stdlib.byte_buf/set!	surface:<
@@ -1163,6 +1180,7 @@ reaches-operation	function:stdlib.byte_buf/append-bytes	surface:>
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/append-bytes	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:array-length
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:begin
 reaches-operation	function:stdlib.byte_buf/append-bytes	surface:if
@@ -1179,6 +1197,7 @@ reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:>
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:array-length
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:begin
 reaches-operation	function:stdlib.byte_buf/append-bytes-range	surface:if
@@ -1195,6 +1214,7 @@ reaches-operation	function:stdlib.byte_buf/append-string	surface:>
 reaches-operation	function:stdlib.byte_buf/append-string	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/append-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/append-string	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/append-string	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/append-string	surface:array-length
 reaches-operation	function:stdlib.byte_buf/append-string	surface:begin
 reaches-operation	function:stdlib.byte_buf/append-string	surface:if
@@ -1211,6 +1231,7 @@ reaches-operation	function:stdlib.byte_buf/append-string-range	surface:>
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/append-string-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:array-length
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:begin
 reaches-operation	function:stdlib.byte_buf/append-string-range	surface:if
@@ -1415,6 +1436,7 @@ reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:>
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:array-length
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:begin
 reaches-operation	function:stdlib.byte_buf/format-write-raw	surface:cast
@@ -1443,6 +1465,7 @@ reaches-operation	function:stdlib.byte_buf/from-bytes	surface:>
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/from-bytes	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:array-length
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:begin
 reaches-operation	function:stdlib.byte_buf/from-bytes	surface:if
@@ -1459,6 +1482,7 @@ reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:>
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:array-length
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:begin
 reaches-operation	function:stdlib.byte_buf/from-bytes-range	surface:if
@@ -1475,6 +1499,7 @@ reaches-operation	function:stdlib.byte_buf/from-string	surface:>
 reaches-operation	function:stdlib.byte_buf/from-string	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/from-string	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/from-string	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/from-string	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/from-string	surface:array-length
 reaches-operation	function:stdlib.byte_buf/from-string	surface:begin
 reaches-operation	function:stdlib.byte_buf/from-string	surface:if
@@ -1491,6 +1516,7 @@ reaches-operation	function:stdlib.byte_buf/from-string-range	surface:>
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/from-string-range	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:array-length
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:begin
 reaches-operation	function:stdlib.byte_buf/from-string-range	surface:if
@@ -1511,11 +1537,13 @@ reaches-operation	function:stdlib.byte_buf/grow	surface:>
 reaches-operation	function:stdlib.byte_buf/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/grow	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/grow	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/grow	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/grow	surface:array-length
 reaches-operation	function:stdlib.byte_buf/grow	surface:begin
 reaches-operation	function:stdlib.byte_buf/grow	surface:if
 reaches-operation	function:stdlib.byte_buf/grow	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf/grow	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf/grow	surface:string-data
 reaches-operation	function:stdlib.byte_buf/grow	surface:unsafe
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:+
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:-
@@ -1525,11 +1553,13 @@ reaches-operation	function:stdlib.byte_buf/grow-to	surface:>
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/grow-to	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:array-length
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:begin
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:if
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf/grow-to	surface:string-data
 reaches-operation	function:stdlib.byte_buf/grow-to	surface:unsafe
 reaches-operation	function:stdlib.byte_buf/new	surface:<
 reaches-operation	function:stdlib.byte_buf/new	surface:__tl_make-array
@@ -1543,11 +1573,13 @@ reaches-operation	function:stdlib.byte_buf/push	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/push	surface:__tl_array-set!
 reaches-operation	function:stdlib.byte_buf/push	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/push	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/push	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/push	surface:array-length
 reaches-operation	function:stdlib.byte_buf/push	surface:begin
 reaches-operation	function:stdlib.byte_buf/push	surface:if
 reaches-operation	function:stdlib.byte_buf/push	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf/push	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf/push	surface:string-data
 reaches-operation	function:stdlib.byte_buf/push	surface:unsafe
 reaches-operation	function:stdlib.byte_buf/ref	surface:-
 reaches-operation	function:stdlib.byte_buf/ref	surface:<
@@ -1563,11 +1595,13 @@ reaches-operation	function:stdlib.byte_buf/reserve	surface:>
 reaches-operation	function:stdlib.byte_buf/reserve	surface:__tl_array-data
 reaches-operation	function:stdlib.byte_buf/reserve	surface:__tl_box-take
 reaches-operation	function:stdlib.byte_buf/reserve	surface:__tl_make-array
+reaches-operation	function:stdlib.byte_buf/reserve	surface:__tl_string_length
 reaches-operation	function:stdlib.byte_buf/reserve	surface:array-length
 reaches-operation	function:stdlib.byte_buf/reserve	surface:begin
 reaches-operation	function:stdlib.byte_buf/reserve	surface:if
 reaches-operation	function:stdlib.byte_buf/reserve	surface:ptr-cast
 reaches-operation	function:stdlib.byte_buf/reserve	surface:ptr-offset
+reaches-operation	function:stdlib.byte_buf/reserve	surface:string-data
 reaches-operation	function:stdlib.byte_buf/reserve	surface:unsafe
 reaches-operation	function:stdlib.byte_buf/set!	surface:-
 reaches-operation	function:stdlib.byte_buf/set!	surface:<

@@ -1,12 +1,6 @@
 owner	risk	positive	adversarial
 enum:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/Result	lifetime-ownership	fixture|tests/integration/format_json_audit_record.tl|    (unless (= (array-ref chosen.samples 1) 19) (return 4))	fixture|tests/integration/format_json_audit_record.tl|        (audit_json_record.error-or (audit_json_record.Err "missing") "backup")
 enum:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/Result	resource-state	fixture|tests/integration/format_json_audit_record.tl|    (unless (= (array-ref chosen.samples 1) 19) (return 4))	fixture|tests/integration/format_json_audit_record.tl|        (audit_json_record.error-or (audit_json_record.Err "missing") "backup")
-extern:stdlib.format/format-runtime-abort-string	abi-callback	-	-
-extern:stdlib.format/format-runtime-abort-string	lifetime-ownership	-	-
-extern:stdlib.format/format-runtime-abort-string	resource-state	-	-
-extern:stdlib.format_writer_core/format-writer-registry-abort	abi-callback	-	-
-extern:stdlib.format_writer_core/format-writer-registry-abort	lifetime-ownership	-	-
-extern:stdlib.format_writer_core/format-writer-registry-abort	resource-state	-	-
 function:stdlib.format/arguments-renderer-call-at	abi-callback	-	-
 function:stdlib.format/arguments-renderer-call-at	aliasing	-	-
 function:stdlib.format/arguments-renderer-call-at	lifetime-ownership	-	-

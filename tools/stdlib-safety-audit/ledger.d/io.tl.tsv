@@ -2181,6 +2181,7 @@ reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:+
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:<
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:=
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:>
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:__tl_string_length
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:atomic-cas!
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:atomic-store!
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:begin
@@ -2190,6 +2191,7 @@ reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:p
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-offset
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-read
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-write!
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:string-data
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:unsafe
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:while
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:+
@@ -2537,6 +2539,7 @@ reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_array-data
 reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_box-take
 reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_make-array
+reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_string_length
 reaches-operation	function:stdlib.io/read-stdin-line	surface:array-length
 reaches-operation	function:stdlib.io/read-stdin-line	surface:array-ref
 reaches-operation	function:stdlib.io/read-stdin-line	surface:begin
@@ -2629,6 +2632,7 @@ reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_array-data
 reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_box-take
 reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_make-array
+reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_string_length
 reaches-operation	function:stdlib.io/stdin-read-line	surface:array-length
 reaches-operation	function:stdlib.io/stdin-read-line	surface:array-ref
 reaches-operation	function:stdlib.io/stdin-read-line	surface:begin
@@ -5963,6 +5967,7 @@ reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:+
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:<
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:=
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:>
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:__tl_string_length
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:atomic-cas!
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:atomic-store!
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:begin
@@ -5972,6 +5977,7 @@ reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:p
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-offset
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-read
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:ptr-write!
+reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:string-data
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:unsafe
 reaches-operation	function:stdlib.io/format-writer-register-FileHandle	surface:while
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:+
@@ -6536,6 +6542,7 @@ reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_array-data
 reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_box-take
 reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_make-array
+reaches-operation	function:stdlib.io/read-stdin-line	surface:__tl_string_length
 reaches-operation	function:stdlib.io/read-stdin-line	surface:array-length
 reaches-operation	function:stdlib.io/read-stdin-line	surface:array-ref
 reaches-operation	function:stdlib.io/read-stdin-line	surface:atomic-cas!
@@ -6655,6 +6662,7 @@ reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_array-data
 reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_box-take
 reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_make-array
+reaches-operation	function:stdlib.io/stdin-read-line	surface:__tl_string_length
 reaches-operation	function:stdlib.io/stdin-read-line	surface:array-length
 reaches-operation	function:stdlib.io/stdin-read-line	surface:array-ref
 reaches-operation	function:stdlib.io/stdin-read-line	surface:atomic-cas!

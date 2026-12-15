@@ -35,7 +35,7 @@ call	function:stdlib.ffi/c-string-interior-nul?	function:stdlib.byte_buf/str-as-
 call	function:stdlib.ffi/c-string-interior-nul?	function:stdlib.ffi/c-bytes-interior-nul?
 call	function:stdlib.ffi/c-string-required-bytes	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.ffi/c-string-required-bytes	function:stdlib.ffi/c-bytes-required-bytes
-call	function:stdlib.ffi/cbytes	extern:stdlib.checked_size/size-abort
+call	function:stdlib.ffi/cbytes	extern:stdlib.checked_size/size-abort-words
 call	function:stdlib.ffi/cbytes	function:stdlib.ffi/c-bytes-alloc
 call	function:stdlib.ffi/cstr	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.ffi/cstr	function:stdlib.ffi/cbytes
@@ -44,7 +44,7 @@ call	function:stdlib.ffi/test-assert-interior-nul	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-too-small	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-u8-eq	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-string-with-nul	function:stdlib.ffi/test-write-u8!
-call	function:stdlib.ffi/test-write-u8!	extern:stdlib.checked_size/size-abort
+call	function:stdlib.ffi/test-write-u8!	extern:stdlib.checked_size/size-abort-words
 decl	enum:stdlib.ffi/FfiCStringCopyResult	enum	stdlib/ffi.tl	31	1	ordinary	-	-	-
 decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	104	1	ordinary	-	-	-
 decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	80	3	unsafe	-	-	-
@@ -102,8 +102,11 @@ operation	function:stdlib.ffi/c-bytes-interior-nul?	surface:while
 operation	function:stdlib.ffi/c-bytes-required-bytes	surface:+
 operation	function:stdlib.ffi/c-string-copy!	surface:unsafe
 operation	function:stdlib.ffi/c-string-copy-bytes!	surface:unsafe
+operation	function:stdlib.ffi/cbytes	surface:__tl_string_length
 operation	function:stdlib.ffi/cbytes	surface:if
 operation	function:stdlib.ffi/cbytes	surface:ptr-null?
+operation	function:stdlib.ffi/cbytes	surface:string-data
+operation	function:stdlib.ffi/cbytes	surface:unsafe
 operation	function:stdlib.ffi/test-assert-copy-ok	surface:=
 operation	function:stdlib.ffi/test-assert-copy-ok	surface:if
 operation	function:stdlib.ffi/test-assert-too-small	surface:=
@@ -127,11 +130,13 @@ operation	function:stdlib.ffi/test-string-with-nul	surface:string-from-bytes
 operation	function:stdlib.ffi/test-string-with-nul	surface:unsafe
 operation	function:stdlib.ffi/test-write-u8!	surface:<
 operation	function:stdlib.ffi/test-write-u8!	surface:>
+operation	function:stdlib.ffi/test-write-u8!	surface:__tl_string_length
 operation	function:stdlib.ffi/test-write-u8!	surface:begin
 operation	function:stdlib.ffi/test-write-u8!	surface:cast
 operation	function:stdlib.ffi/test-write-u8!	surface:if
 operation	function:stdlib.ffi/test-write-u8!	surface:ptr-offset
 operation	function:stdlib.ffi/test-write-u8!	surface:ptr-write!
+operation	function:stdlib.ffi/test-write-u8!	surface:string-data
 operation	function:stdlib.ffi/test-write-u8!	surface:unsafe
 reaches-operation	function:stdlib.ffi/c-bytes-alloc	surface:+
 reaches-operation	function:stdlib.ffi/c-bytes-alloc	surface:-
@@ -274,6 +279,7 @@ reaches-operation	function:stdlib.ffi/cbytes	surface:=
 reaches-operation	function:stdlib.ffi/cbytes	surface:>
 reaches-operation	function:stdlib.ffi/cbytes	surface:__tl_array-data
 reaches-operation	function:stdlib.ffi/cbytes	surface:__tl_make-array
+reaches-operation	function:stdlib.ffi/cbytes	surface:__tl_string_length
 reaches-operation	function:stdlib.ffi/cbytes	surface:begin
 reaches-operation	function:stdlib.ffi/cbytes	surface:cast
 reaches-operation	function:stdlib.ffi/cbytes	surface:if
@@ -294,6 +300,7 @@ reaches-operation	function:stdlib.ffi/cstr	surface:=
 reaches-operation	function:stdlib.ffi/cstr	surface:>
 reaches-operation	function:stdlib.ffi/cstr	surface:__tl_array-data
 reaches-operation	function:stdlib.ffi/cstr	surface:__tl_make-array
+reaches-operation	function:stdlib.ffi/cstr	surface:__tl_string_length
 reaches-operation	function:stdlib.ffi/cstr	surface:begin
 reaches-operation	function:stdlib.ffi/cstr	surface:cast
 reaches-operation	function:stdlib.ffi/cstr	surface:if
@@ -334,21 +341,25 @@ reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:<
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:>
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_array-data
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_make-array
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_string_length
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:begin
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:cast
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:if
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-cast
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-write!
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:string-data
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:string-from-bytes
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:unsafe
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:<
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:>
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:__tl_string_length
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:begin
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:cast
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:if
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:ptr-write!
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:string-data
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:unsafe
 scc	enum:stdlib.ffi/FfiCStringCopyResult	enum:stdlib.ffi/FfiCStringCopyResult
 scc	function:stdlib.ffi/c-bytes-alloc	function:stdlib.ffi/c-bytes-alloc
@@ -424,7 +435,7 @@ call	function:stdlib.ffi/c-string-interior-nul?	function:stdlib.byte_buf/str-as-
 call	function:stdlib.ffi/c-string-interior-nul?	function:stdlib.ffi/c-bytes-interior-nul?
 call	function:stdlib.ffi/c-string-required-bytes	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.ffi/c-string-required-bytes	function:stdlib.ffi/c-bytes-required-bytes
-call	function:stdlib.ffi/cbytes	extern:stdlib.checked_size/size-abort
+call	function:stdlib.ffi/cbytes	extern:stdlib.checked_size/size-abort-words
 call	function:stdlib.ffi/cbytes	function:stdlib.ffi/c-bytes-alloc
 call	function:stdlib.ffi/cstr	function:stdlib.byte_buf/str-as-bytes
 call	function:stdlib.ffi/cstr	function:stdlib.ffi/cbytes
@@ -433,7 +444,7 @@ call	function:stdlib.ffi/test-assert-interior-nul	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-too-small	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-assert-u8-eq	function:stdlib.ffi/test-fail
 call	function:stdlib.ffi/test-string-with-nul	function:stdlib.ffi/test-write-u8!
-call	function:stdlib.ffi/test-write-u8!	extern:stdlib.checked_size/size-abort
+call	function:stdlib.ffi/test-write-u8!	extern:stdlib.checked_size/size-abort-words
 decl	enum:stdlib.ffi/FfiCStringCopyResult	enum	stdlib/ffi.tl	31	1	ordinary	-	-	-
 decl	function:stdlib.ffi/c-bytes-alloc	function	stdlib/ffi.tl	104	1	ordinary	-	-	-
 decl	function:stdlib.ffi/c-bytes-copy!	function	stdlib/ffi.tl	80	3	unsafe	-	-	-
@@ -491,8 +502,11 @@ operation	function:stdlib.ffi/c-bytes-interior-nul?	surface:while
 operation	function:stdlib.ffi/c-bytes-required-bytes	surface:+
 operation	function:stdlib.ffi/c-string-copy!	surface:unsafe
 operation	function:stdlib.ffi/c-string-copy-bytes!	surface:unsafe
+operation	function:stdlib.ffi/cbytes	surface:__tl_string_length
 operation	function:stdlib.ffi/cbytes	surface:if
 operation	function:stdlib.ffi/cbytes	surface:ptr-null?
+operation	function:stdlib.ffi/cbytes	surface:string-data
+operation	function:stdlib.ffi/cbytes	surface:unsafe
 operation	function:stdlib.ffi/test-assert-copy-ok	surface:=
 operation	function:stdlib.ffi/test-assert-copy-ok	surface:if
 operation	function:stdlib.ffi/test-assert-too-small	surface:=
@@ -516,11 +530,13 @@ operation	function:stdlib.ffi/test-string-with-nul	surface:string-from-bytes
 operation	function:stdlib.ffi/test-string-with-nul	surface:unsafe
 operation	function:stdlib.ffi/test-write-u8!	surface:<
 operation	function:stdlib.ffi/test-write-u8!	surface:>
+operation	function:stdlib.ffi/test-write-u8!	surface:__tl_string_length
 operation	function:stdlib.ffi/test-write-u8!	surface:begin
 operation	function:stdlib.ffi/test-write-u8!	surface:cast
 operation	function:stdlib.ffi/test-write-u8!	surface:if
 operation	function:stdlib.ffi/test-write-u8!	surface:ptr-offset
 operation	function:stdlib.ffi/test-write-u8!	surface:ptr-write!
+operation	function:stdlib.ffi/test-write-u8!	surface:string-data
 operation	function:stdlib.ffi/test-write-u8!	surface:unsafe
 reaches-operation	function:stdlib.ffi/c-bytes-alloc	surface:+
 reaches-operation	function:stdlib.ffi/c-bytes-alloc	surface:-
@@ -663,6 +679,7 @@ reaches-operation	function:stdlib.ffi/cbytes	surface:=
 reaches-operation	function:stdlib.ffi/cbytes	surface:>
 reaches-operation	function:stdlib.ffi/cbytes	surface:__tl_array-data
 reaches-operation	function:stdlib.ffi/cbytes	surface:__tl_make-array
+reaches-operation	function:stdlib.ffi/cbytes	surface:__tl_string_length
 reaches-operation	function:stdlib.ffi/cbytes	surface:begin
 reaches-operation	function:stdlib.ffi/cbytes	surface:cast
 reaches-operation	function:stdlib.ffi/cbytes	surface:if
@@ -683,6 +700,7 @@ reaches-operation	function:stdlib.ffi/cstr	surface:=
 reaches-operation	function:stdlib.ffi/cstr	surface:>
 reaches-operation	function:stdlib.ffi/cstr	surface:__tl_array-data
 reaches-operation	function:stdlib.ffi/cstr	surface:__tl_make-array
+reaches-operation	function:stdlib.ffi/cstr	surface:__tl_string_length
 reaches-operation	function:stdlib.ffi/cstr	surface:begin
 reaches-operation	function:stdlib.ffi/cstr	surface:cast
 reaches-operation	function:stdlib.ffi/cstr	surface:if
@@ -723,21 +741,25 @@ reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:<
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:>
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_array-data
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_make-array
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:__tl_string_length
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:begin
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:cast
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:if
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-cast
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:ptr-write!
+reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:string-data
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:string-from-bytes
 reaches-operation	function:stdlib.ffi/test-string-with-nul	surface:unsafe
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:<
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:>
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:__tl_string_length
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:begin
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:cast
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:if
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:ptr-offset
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:ptr-write!
+reaches-operation	function:stdlib.ffi/test-write-u8!	surface:string-data
 reaches-operation	function:stdlib.ffi/test-write-u8!	surface:unsafe
 scc	enum:stdlib.ffi/FfiCStringCopyResult	enum:stdlib.ffi/FfiCStringCopyResult
 scc	function:stdlib.ffi/c-bytes-alloc	function:stdlib.ffi/c-bytes-alloc

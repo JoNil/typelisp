@@ -392,6 +392,7 @@ reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:>
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:__tl_array-data
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:array-length
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:begin
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:if
@@ -408,6 +409,7 @@ reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:>
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:__tl_array-data
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:array-length
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:begin
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:if
@@ -495,6 +497,7 @@ reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__t
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:array-length
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:array-ref
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:begin
@@ -639,6 +642,7 @@ reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__t
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:array-length
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:begin
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:cast
@@ -1192,6 +1196,7 @@ reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:>
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:__tl_array-data
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:array-length
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:begin
 reaches-operation	function:stdlib.net.http_types/copy-byte-range	surface:if
@@ -1208,6 +1213,7 @@ reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:>
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:__tl_array-data
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:array-length
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:begin
 reaches-operation	function:stdlib.net.http_types/copy-field-line-parts	surface:if
@@ -1295,6 +1301,7 @@ reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__t
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:array-length
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:array-ref
 reaches-operation	function:stdlib.net.http_types/header-name-set-add	surface:begin
@@ -1439,6 +1446,7 @@ reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__t
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:array-length
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:begin
 reaches-operation	function:stdlib.net.http_types/validate-field-line	surface:cast

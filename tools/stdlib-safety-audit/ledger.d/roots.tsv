@@ -966,6 +966,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:bit-not
@@ -981,6 +982,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:return
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/find-index	surface:*
@@ -1134,6 +1136,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_a
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:bit-not
@@ -1146,6 +1149,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:ptr-re
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:ptr-write!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:-
@@ -1163,6 +1167,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:array-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:bit-and
@@ -1179,6 +1184,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:return
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:*
@@ -1193,6 +1199,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:bit-not
@@ -1208,6 +1215,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:return
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:*
@@ -1222,6 +1230,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-not
@@ -1237,6 +1246,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:return
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:*
@@ -1251,6 +1261,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:bit-not
@@ -1263,6 +1274,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:ptr-write!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/is-empty?	surface:<=
@@ -1287,10 +1299,13 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:>
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:>=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:if
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:string-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/next-occupied	surface:+
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/next-occupied	surface:<
@@ -1377,9 +1392,12 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surfa
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:>
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:>=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:if
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:string-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	surface:=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	surface:array-ref
@@ -1399,10 +1417,13 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surfac
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:>
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:>=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:if
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:string-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:while
 reaches-operation	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	surface:!=
 reaches-operation	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	surface:+
@@ -2228,11 +2249,13 @@ reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:array-length
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:begin
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:if
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:string-data
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:__tl_make-array
@@ -2246,6 +2269,7 @@ reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:array-length
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:begin
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:cast
@@ -2253,6 +2277,7 @@ reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:if
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:string-data
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:>=
@@ -2335,16 +2360,22 @@ reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:>=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_array-push!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:begin
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:string-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:+
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:-
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-push!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:string-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>=
@@ -2565,6 +2596,15 @@ unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/push!	unkn
 unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/set!	unknown#1
 unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/set!	unknown#2
 unsafe-declaration-path	function:main	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/grow!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/insert-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/new	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/round-capacity	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/with-capacity	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	present
@@ -2603,6 +2643,8 @@ unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	present
 shared	windows
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	unknown
 blocked-call-closure	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/from-json	unknown
@@ -3571,6 +3613,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:bit-not
@@ -3586,6 +3629,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:return
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/find-index	surface:*
@@ -3739,6 +3783,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_a
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:bit-not
@@ -3751,6 +3796,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:ptr-re
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:ptr-write!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/grow!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/growth-limit-for	surface:-
@@ -3768,6 +3814,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:array-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:bit-and
@@ -3784,6 +3831,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:return
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:*
@@ -3798,6 +3846,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:bit-not
@@ -3813,6 +3862,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:return
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:*
@@ -3827,6 +3877,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:bit-not
@@ -3842,6 +3893,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:return
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:*
@@ -3856,6 +3908,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:__tl_array-length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:__tl_box-take
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:bit-not
@@ -3868,6 +3921,7 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:ptr-write!
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:shl
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:string-data
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/is-empty?	surface:<=
@@ -3892,10 +3946,13 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:>
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:>=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:if
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:string-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/new	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/next-occupied	surface:+
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/next-occupied	surface:<
@@ -3982,9 +4039,12 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surfa
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:>
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:>=
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:if
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:string-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/round-capacity	surface:while
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	surface:=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/set-occupied-value!	surface:array-ref
@@ -4004,10 +4064,13 @@ reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surfac
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:>
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:>=
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:__tl_make-array
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:__tl_string_length
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:begin
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:bit-and
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:if
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:shr
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:string-data
+reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:unsafe
 reaches-operation	function:stdlib.hashmap.generated.i64.i64/with-capacity	surface:while
 reaches-operation	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	surface:!=
 reaches-operation	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	surface:+
@@ -4811,11 +4874,13 @@ reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:array-length
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:begin
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:if
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:string-data
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:__tl_make-array
@@ -4829,6 +4894,7 @@ reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:array-length
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:begin
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:cast
@@ -4836,6 +4902,7 @@ reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:if
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:string-data
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:>=
@@ -4918,16 +4985,22 @@ reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:>=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_array-push!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:begin
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:string-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:+
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:-
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_array-push!
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:begin
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:if
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:string-data
+reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.struct_0_11_LedgerToken/set-ref!	surface:>=
@@ -5148,6 +5221,15 @@ unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/push!	unkn
 unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/set!	unknown#1
 unresolved-call	macro:stdlib.vector.generated.struct_0_11_LedgerToken/set!	unknown#2
 unsafe-declaration-path	function:main	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/entry-or-insert-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/grow!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/insert-if-absent-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/insert-or-update-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/insert-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/insert-sentinel-ref!	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/new	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/round-capacity	present
+unsafe-declaration-path	function:stdlib.hashmap.generated.i64.i64/with-capacity	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	present
 unsafe-declaration-path	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	present
@@ -5186,3 +5268,5 @@ unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-iter-state-null?	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-next	present
 unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/into-remaining-len	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-owned	present
+unsafe-declaration-path	function:stdlib.vector.generated.struct_0_11_LedgerToken/push-ref!	present

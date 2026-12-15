@@ -799,6 +799,7 @@ reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:>
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:__tl_array-data
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:__tl_array-set!
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:__tl_make-array
+reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:__tl_string_length
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:array-length
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:begin
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:cast
@@ -806,6 +807,7 @@ reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:i
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:ptr-offset
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:ptr-read
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:ptr-write!
+reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:string-data
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:unsafe
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:+
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:-
@@ -816,6 +818,7 @@ reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:>=
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:__tl_array-data
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:__tl_array-set!
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:__tl_make-array
+reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:__tl_string_length
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:array-length
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:begin
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:cast
@@ -823,6 +826,7 @@ reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:if
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:ptr-offset
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:ptr-read
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:ptr-write!
+reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:string-data
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:unsafe
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:+
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:-
@@ -833,6 +837,7 @@ reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:>=
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:__tl_array-data
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:__tl_array-set!
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:__tl_make-array
+reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:__tl_string_length
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:array-length
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:begin
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:cast
@@ -840,6 +845,7 @@ reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:if
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:ptr-offset
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:ptr-read
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:ptr-write!
+reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:string-data
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:unsafe
 reaches-operation	function:stdlib.random/weight-list-cons	surface:+
 reaches-operation	function:stdlib.random/weight-list-cons	surface:<
@@ -941,6 +947,7 @@ reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:begin
@@ -950,6 +957,7 @@ reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:ptr-off
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:ptr-write!
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/contains?	surface:+
@@ -969,6 +977,7 @@ reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:begin
@@ -977,6 +986,7 @@ reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/copy-range!	surface:+
@@ -1012,6 +1022,7 @@ reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:begin
@@ -1020,6 +1031,7 @@ reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/get	surface:<
@@ -1034,11 +1046,13 @@ reaches-operation	function:stdlib.vector.generated.i64/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/grow	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:begin
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.i64/grow	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/into-iterator	surface:+
 reaches-operation	function:stdlib.vector.generated.i64/into-iterator	surface:<
@@ -1072,6 +1086,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/map	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:begin
@@ -1080,6 +1095,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/map	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:+
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:-
@@ -1090,6 +1106,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:begin
@@ -1098,6 +1115,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:+
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:-
@@ -1108,6 +1126,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:begin
@@ -1116,6 +1135,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/new	surface:<
 reaches-operation	function:stdlib.vector.generated.i64/new	surface:__tl_make-array
@@ -1148,6 +1168,7 @@ reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:begin
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:cast
@@ -1155,6 +1176,7 @@ reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/reverse-range!	surface:+
 reaches-operation	function:stdlib.vector.generated.i64/reverse-range!	surface:-
@@ -2186,6 +2208,7 @@ reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:>
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:__tl_array-data
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:__tl_array-set!
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:__tl_make-array
+reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:__tl_string_length
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:array-length
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:begin
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:cast
@@ -2193,6 +2216,7 @@ reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:i
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:ptr-offset
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:ptr-read
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:ptr-write!
+reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:string-data
 reaches-operation	function:stdlib.random/test-weighted-negative-vector	surface:unsafe
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:+
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:-
@@ -2203,6 +2227,7 @@ reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:>=
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:__tl_array-data
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:__tl_array-set!
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:__tl_make-array
+reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:__tl_string_length
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:array-length
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:begin
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:cast
@@ -2210,6 +2235,7 @@ reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:if
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:ptr-offset
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:ptr-read
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:ptr-write!
+reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:string-data
 reaches-operation	function:stdlib.random/test-weighted-vector-fixture	surface:unsafe
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:+
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:-
@@ -2220,6 +2246,7 @@ reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:>=
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:__tl_array-data
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:__tl_array-set!
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:__tl_make-array
+reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:__tl_string_length
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:array-length
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:begin
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:cast
@@ -2227,6 +2254,7 @@ reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:if
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:ptr-offset
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:ptr-read
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:ptr-write!
+reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:string-data
 reaches-operation	function:stdlib.random/test-weighted-zero-vector	surface:unsafe
 reaches-operation	function:stdlib.random/weight-list-cons	surface:+
 reaches-operation	function:stdlib.random/weight-list-cons	surface:<
@@ -2339,6 +2367,7 @@ reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:begin
@@ -2348,6 +2377,7 @@ reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:ptr-off
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:ptr-write!
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/clone-vec	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/contains?	surface:+
@@ -2367,6 +2397,7 @@ reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:begin
@@ -2375,6 +2406,7 @@ reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/copy-from-slice!	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/copy-range!	surface:+
@@ -2410,6 +2442,7 @@ reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:begin
@@ -2418,6 +2451,7 @@ reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/from-slice	surface:while
 reaches-operation	function:stdlib.vector.generated.i64/get	surface:<
@@ -2432,11 +2466,13 @@ reaches-operation	function:stdlib.vector.generated.i64/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/grow	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:begin
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.i64/grow	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/grow	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/into-iterator	surface:+
 reaches-operation	function:stdlib.vector.generated.i64/into-iterator	surface:<
@@ -2470,6 +2506,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/map	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:begin
@@ -2478,6 +2515,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/map	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/map	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:+
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:-
@@ -2488,6 +2526,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:begin
@@ -2496,6 +2535,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/map-build-from	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:+
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:-
@@ -2506,6 +2546,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:begin
@@ -2514,6 +2555,7 @@ reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/map-from	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/new	surface:<
 reaches-operation	function:stdlib.vector.generated.i64/new	surface:__tl_make-array
@@ -2546,6 +2588,7 @@ reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:__tl_array-set!
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:__tl_string_length
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:array-length
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:begin
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:cast
@@ -2553,6 +2596,7 @@ reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:if
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:ptr-offset
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:ptr-read
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:string-data
 reaches-operation	function:stdlib.vector.generated.i64/push-ref!	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.i64/reverse-range!	surface:+
 reaches-operation	function:stdlib.vector.generated.i64/reverse-range!	surface:-

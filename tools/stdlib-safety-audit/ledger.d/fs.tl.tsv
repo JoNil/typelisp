@@ -1572,6 +1572,7 @@ reaches-operation	function:stdlib.fs/linux-read-dir	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/linux-read-dir	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/linux-read-dir	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/linux-read-dir	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/linux-read-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/linux-read-dir	surface:array-length
 reaches-operation	function:stdlib.fs/linux-read-dir	surface:begin
 reaches-operation	function:stdlib.fs/linux-read-dir	surface:bit-or
@@ -1601,6 +1602,7 @@ reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:__tl_ar
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:array-length
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:begin
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:bit-or
@@ -1612,6 +1614,7 @@ reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:ptr-off
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:ptr-read
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:return
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:shl
+reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:string-data
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:unsafe
 reaches-operation	function:stdlib.fs/linux-read-dir-append-page!	surface:while
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:+
@@ -1625,6 +1628,7 @@ reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:array-length
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:begin
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:bit-or
@@ -1638,6 +1642,7 @@ reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:ptr-read
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:ptr-write!
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:return
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:shl
+reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:string-data
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:string-from-bytes
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:syscall
 reaches-operation	function:stdlib.fs/linux-read-dir-fd	surface:unsafe
@@ -2146,6 +2151,7 @@ reaches-operation	function:stdlib.fs/read-dir	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/read-dir	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/read-dir	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/read-dir	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/read-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/read-dir	surface:array-length
 reaches-operation	function:stdlib.fs/read-dir	surface:begin
 reaches-operation	function:stdlib.fs/read-dir	surface:bit-or
@@ -2175,6 +2181,7 @@ reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:array-length
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:begin
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:cast
@@ -2183,6 +2190,7 @@ reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:not
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:ptr-cast
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:ptr-offset
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:ptr-read
+reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:string-data
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:unsafe
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:while
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:-
@@ -2210,6 +2218,7 @@ reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/read-dir-payload	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:array-length
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:begin
 reaches-operation	function:stdlib.fs/read-dir-payload	surface:bit-or
@@ -2490,6 +2499,7 @@ reaches-operation	function:stdlib.fs/string-vector-push!	surface:>=
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/string-vector-push!	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:array-length
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:begin
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:cast
@@ -2497,6 +2507,7 @@ reaches-operation	function:stdlib.fs/string-vector-push!	surface:if
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:ptr-offset
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:ptr-read
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:ptr-write!
+reaches-operation	function:stdlib.fs/string-vector-push!	surface:string-data
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:unsafe
 reaches-operation	function:stdlib.fs/temp-name	surface:*
 reaches-operation	function:stdlib.fs/temp-name	surface:+
@@ -5884,6 +5895,7 @@ reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl_box-take
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:array-length
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:begin
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:cast
@@ -5892,6 +5904,7 @@ reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:not
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:ptr-cast
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:ptr-offset
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:ptr-read
+reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:string-data
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:unsafe
 reaches-operation	function:stdlib.fs/read-dir-append-bounded-entry!	surface:while
 reaches-operation	function:stdlib.fs/read-dir-bytes-string	surface:-
@@ -6284,6 +6297,7 @@ reaches-operation	function:stdlib.fs/string-vector-push!	surface:>=
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:__tl_make-array
+reaches-operation	function:stdlib.fs/string-vector-push!	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:array-length
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:begin
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:cast
@@ -6291,6 +6305,7 @@ reaches-operation	function:stdlib.fs/string-vector-push!	surface:if
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:ptr-offset
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:ptr-read
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:ptr-write!
+reaches-operation	function:stdlib.fs/string-vector-push!	surface:string-data
 reaches-operation	function:stdlib.fs/string-vector-push!	surface:unsafe
 reaches-operation	function:stdlib.fs/temp-name	surface:*
 reaches-operation	function:stdlib.fs/temp-name	surface:+

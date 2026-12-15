@@ -651,6 +651,7 @@ reaches-operation	function:stdlib.thread/i64-vec-copy	surface:>=
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:__tl_array-data
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:__tl_array-set!
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:__tl_make-array
+reaches-operation	function:stdlib.thread/i64-vec-copy	surface:__tl_string_length
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:array-length
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:array-ref
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:begin
@@ -659,6 +660,7 @@ reaches-operation	function:stdlib.thread/i64-vec-copy	surface:if
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:ptr-offset
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:ptr-read
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:ptr-write!
+reaches-operation	function:stdlib.thread/i64-vec-copy	surface:string-data
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:unsafe
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:while
 reaches-operation	function:stdlib.thread/join	surface:+
@@ -1018,6 +1020,7 @@ reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_array-set!
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_box-take
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_make-array
+reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_string_length
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:array-length
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:array-ref
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:atomic-cas!
@@ -1033,6 +1036,7 @@ reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:ptr-cast
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:ptr-offset
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:ptr-read
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:ptr-write!
+reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:string-data
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:syscall
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:unsafe
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:while
@@ -2240,6 +2244,7 @@ reaches-operation	function:stdlib.thread/i64-vec-copy	surface:>=
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:__tl_array-data
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:__tl_array-set!
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:__tl_make-array
+reaches-operation	function:stdlib.thread/i64-vec-copy	surface:__tl_string_length
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:array-length
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:array-ref
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:begin
@@ -2248,6 +2253,7 @@ reaches-operation	function:stdlib.thread/i64-vec-copy	surface:if
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:ptr-offset
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:ptr-read
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:ptr-write!
+reaches-operation	function:stdlib.thread/i64-vec-copy	surface:string-data
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:unsafe
 reaches-operation	function:stdlib.thread/i64-vec-copy	surface:while
 reaches-operation	function:stdlib.thread/join	surface:=
@@ -2561,6 +2567,7 @@ reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_array-set!
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_box-take
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_make-array
+reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:__tl_string_length
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:array
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:array-length
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:array-ref
@@ -2577,6 +2584,7 @@ reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:ptr-cast
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:ptr-offset
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:ptr-read
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:ptr-write!
+reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:string-data
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:unsafe
 reaches-operation	function:stdlib.thread/spawn-i64-vec	surface:while
 reaches-operation	function:stdlib.thread/spawn-string	surface:!=

@@ -2237,6 +2237,7 @@ reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surfac
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:array-length
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:begin
@@ -2423,6 +2424,7 @@ reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_array
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:array-length
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:begin
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:cast
@@ -2672,6 +2674,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:atomic-load
@@ -2705,6 +2708,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:begin
@@ -2732,6 +2736,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surfac
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:atomic-load
@@ -5581,6 +5586,7 @@ reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__t
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:cast
@@ -5588,6 +5594,7 @@ reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-ref
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:unsafe
@@ -5601,12 +5608,14 @@ reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-arg-encoded-size	surface:+
@@ -5640,6 +5649,7 @@ reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_a
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:begin
@@ -5648,6 +5658,7 @@ reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-from-bytes
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-ref
@@ -8607,6 +8618,7 @@ reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surfac
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:array-length
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/build-override-cstrings	surface:atomic-cas!
@@ -8798,6 +8810,7 @@ reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_array
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/env-cstring	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:array-length
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/env-cstring	surface:atomic-cas!
@@ -9071,6 +9084,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-build-envp	surface:atomic-cas!
@@ -9106,6 +9120,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-build-exact-envp	surface:atomic-cas!
@@ -9136,6 +9151,7 @@ reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surfac
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:atomic-cas!
@@ -10599,6 +10615,7 @@ reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__t
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:cast
@@ -10606,6 +10623,7 @@ reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:string-ref
 reaches-operation	function:stdlib.process_runtime/windows-append-arg	surface:unsafe
@@ -10619,12 +10637,14 @@ reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-append-slashes	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-arg-encoded-size	surface:+
@@ -10659,6 +10679,7 @@ reaches-operation	function:stdlib.process_runtime/windows-build-exact-env	surfac
 reaches-operation	function:stdlib.process_runtime/windows-build-exact-env	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-build-exact-env	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-build-exact-env	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-build-exact-env	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-build-exact-env	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-build-exact-env	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-build-exact-env	surface:atomic-cas!
@@ -10791,6 +10812,7 @@ reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_a
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:begin
@@ -10799,6 +10821,7 @@ reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-from-bytes
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-cmdline	surface:string-ref
@@ -10857,6 +10880,7 @@ reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	sur
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:ptr-read
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:return
+reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-copy-inherited-env	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-create	surface:!=
@@ -11382,6 +11406,7 @@ reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl_box-take
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:array-length
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:cast
@@ -11391,6 +11416,7 @@ reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:ptr-read
+reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-push-cstr	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-read-and-close	surface:!=

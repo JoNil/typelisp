@@ -245,6 +245,7 @@ reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_array-d
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_array-set!
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_box-take
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_make-array
+reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_string_length
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:array-length
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:begin
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:bit-and
@@ -254,6 +255,7 @@ reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:ptr-cast
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:ptr-offset
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:return
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:shr
+reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:string-data
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:string-from-bytes
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:unsafe
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:while
@@ -613,6 +615,7 @@ reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_array-d
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_array-set!
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_box-take
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_make-array
+reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:__tl_string_length
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:array-length
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:begin
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:bit-and
@@ -622,6 +625,7 @@ reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:ptr-cast
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:ptr-offset
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:return
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:shr
+reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:string-data
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:string-from-bytes
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:unsafe
 reaches-operation	function:stdlib.string_utf8/encode-scalar	surface:while

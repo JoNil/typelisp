@@ -119,6 +119,7 @@ reaches-operation	function:stdlib.net.http_trailer/process-completed-response-tr
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:array-length
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:array-ref
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:begin
@@ -177,6 +178,7 @@ reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:array-length
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:array-ref
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:begin
@@ -374,6 +376,7 @@ reaches-operation	function:stdlib.net.http_trailer/process-completed-response-tr
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:array-length
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:array-ref
 reaches-operation	function:stdlib.net.http_trailer/process-completed-response-trailer-line	surface:begin
@@ -432,6 +435,7 @@ reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_box-take
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_bytes-view
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_make-array
+reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:__tl_string_length
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:array-length
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:array-ref
 reaches-operation	function:stdlib.net.http_trailer/response-trailer-parser-feed	surface:begin

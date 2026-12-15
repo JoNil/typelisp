@@ -1747,6 +1747,7 @@ reaches-operation	function:stdlib.process/env-vec-append!	surface:>=
 reaches-operation	function:stdlib.process/env-vec-append!	surface:__tl_array-data
 reaches-operation	function:stdlib.process/env-vec-append!	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-vec-append!	surface:__tl_make-array
+reaches-operation	function:stdlib.process/env-vec-append!	surface:__tl_string_length
 reaches-operation	function:stdlib.process/env-vec-append!	surface:array-length
 reaches-operation	function:stdlib.process/env-vec-append!	surface:begin
 reaches-operation	function:stdlib.process/env-vec-append!	surface:cast
@@ -5259,6 +5260,7 @@ reaches-operation	function:stdlib.process/env-vec-append!	surface:>=
 reaches-operation	function:stdlib.process/env-vec-append!	surface:__tl_array-data
 reaches-operation	function:stdlib.process/env-vec-append!	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-vec-append!	surface:__tl_make-array
+reaches-operation	function:stdlib.process/env-vec-append!	surface:__tl_string_length
 reaches-operation	function:stdlib.process/env-vec-append!	surface:array-length
 reaches-operation	function:stdlib.process/env-vec-append!	surface:array-ref
 reaches-operation	function:stdlib.process/env-vec-append!	surface:atomic-cas!

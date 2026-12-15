@@ -301,7 +301,6 @@ coverage	enum:stdlib.random/ResultSystemSeed	unreviewed
 coverage	enum:stdlib.time/ResultTimeMs	unreviewed
 coverage	enum:stdlib.time/ResultTimeUnit	unreviewed
 coverage	enum:stdlib.time/TimeError	unreviewed
-coverage	extern:stdlib.checked_size/size-abort	unreviewed
 coverage	extern:stdlib.fs/fs-win-wide-char-to-multi-byte	unreviewed
 coverage	extern:stdlib.io/io-win-are-file-apis-ansi	unreviewed
 coverage	extern:stdlib.io/io-win-get-file-attributes-wide	unreviewed
@@ -349,7 +348,6 @@ coverage	extern:stdlib.process_runtime/win-terminate-job	unreviewed
 coverage	extern:stdlib.process_runtime/win-terminate-process	unreviewed
 coverage	extern:stdlib.process_runtime/win-update-attribute	unreviewed
 coverage	extern:stdlib.process_runtime/win-wait-single	unreviewed
-coverage	extern:stdlib.text_buf_family/text-buf-family-abort	unreviewed
 coverage	function:crypto-success?	unreviewed
 coverage	function:main	unreviewed
 coverage	function:release-value	unreviewed
@@ -1429,6 +1427,7 @@ coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMem
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	unreviewed
 coverage	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	unreviewed
 coverage	function:tool-executable	unreviewed
+coverage	macro:stdlib.checked_size/size-abort	unreviewed
 coverage	macro:stdlib.clone/clone-borrowed-value	unreviewed
 coverage	macro:stdlib.clone/clone-enum-root	unreviewed
 coverage	macro:stdlib.clone/clone-fixed-array	unreviewed
@@ -2131,6 +2130,10 @@ evidence	extern:stdlib.byte_buf/tl_bytes_view_from_str_parts	aliasing	-	-
 evidence	extern:stdlib.byte_buf/tl_bytes_view_from_str_parts	lifetime-ownership	-	-
 evidence	extern:stdlib.byte_buf/tl_bytes_view_from_str_parts	memory-validity	-	-
 evidence	extern:stdlib.byte_buf/tl_bytes_view_from_str_parts	resource-state	-	-
+evidence	extern:stdlib.checked_size/size-abort-words	abi-callback	fixture|tests/integration/byte_buf_live_bounds.tl|            (byte_buf.append-bytes buf (byte_buf.str-as-bytes "x"))]	-
+evidence	extern:stdlib.checked_size/size-abort-words	lifetime-ownership	-	-
+evidence	extern:stdlib.checked_size/size-abort-words	memory-validity	fixture|tests/integration/byte_buf_live_bounds.tl|            (byte_buf.append-bytes buf (byte_buf.str-as-bytes "x"))]	-
+evidence	extern:stdlib.checked_size/size-abort-words	resource-state	-	-
 evidence	extern:stdlib.crypto_random/windows-compare-paths	abi-callback	-	-
 evidence	extern:stdlib.crypto_random/windows-compare-paths	lifetime-ownership	-	-
 evidence	extern:stdlib.crypto_random/windows-compare-paths	memory-validity	-	-
@@ -2170,12 +2173,6 @@ evidence	extern:stdlib.env/env-win-set-environment-variable	abi-callback	-	-
 evidence	extern:stdlib.env/env-win-set-environment-variable	lifetime-ownership	-	-
 evidence	extern:stdlib.env/env-win-set-environment-variable	memory-validity	-	-
 evidence	extern:stdlib.env/env-win-set-environment-variable	resource-state	inline|stdlib/tests/env_api.tl|env-api|windows-0	-
-evidence	extern:stdlib.format/format-runtime-abort-string	abi-callback	-	-
-evidence	extern:stdlib.format/format-runtime-abort-string	lifetime-ownership	-	-
-evidence	extern:stdlib.format/format-runtime-abort-string	resource-state	-	-
-evidence	extern:stdlib.format_writer_core/format-writer-registry-abort	abi-callback	-	-
-evidence	extern:stdlib.format_writer_core/format-writer-registry-abort	lifetime-ownership	-	-
-evidence	extern:stdlib.format_writer_core/format-writer-registry-abort	resource-state	-	-
 evidence	extern:stdlib.fs/fs-win-are-file-apis-ansi	abi-callback	-	-
 evidence	extern:stdlib.fs/fs-win-are-file-apis-ansi	lifetime-ownership	-	-
 evidence	extern:stdlib.fs/fs-win-are-file-apis-ansi	memory-validity	-	-
@@ -8103,6 +8100,7 @@ proof	extern:stdlib.atomic/atomic-i64-fetch-add!	safe-wrapper	blocked	Live borro
 proof	extern:stdlib.atomic/atomic-i64-load	safe-wrapper	blocked	Live borrowed i64 atomic buffer. A valid element index is required for normal completion.	Returns the observed value. Access is bounds checked and sequentially consistent on the addressed element.	-	JoNil-Botta/typelisp#7470
 proof	extern:stdlib.atomic/atomic-i64-store!	safe-wrapper	blocked	Live borrowed i64 atomic buffer. A valid element index is required for normal completion.	Stores the supplied value. Access is bounds checked and sequentially consistent on the addressed element.	-	JoNil-Botta/typelisp#7470
 proof	extern:stdlib.byte_buf/tl_bytes_view_from_str_parts	unsafe-public-api	blocked	Unsafe entry. The linked runtime must implement the declared target ABI.	Builds a byte view whose extent comes from the pointer/count pair and whose lifetime comes from the owner argument.	Provide a nonnegative readable initialized subrange of the supplied owner, valid even at empty extent. Keep backing live and immutable throughout the returned borrow.	JoNil-Botta/typelisp#7466
+proof	extern:stdlib.checked_size/size-abort-words	unsafe-public-api	blocked	Unsafe entry. The linked tl_abort_string runtime entry takes a message as two words, data then length, on both targets.	Writes length bytes from data to stderr and exits with status 134. Never returns.	Pass the initialized data of a live String and its exact length. The size-abort macro passes both from one message, a literal or a name.	JoNil-Botta/typelisp#7467
 proof	extern:stdlib.crypto_random/windows-compare-paths	unsafe-public-api	blocked	The arguments use UTF-16 unit lengths.	CompareStringOrdinal returns 2 for equality and 0 on native failure. The path verifier requests case-insensitive comparison.	Retain both readable UTF-16 ranges for their signed unit counts.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.crypto_random/windows-free-library	unsafe-public-api	blocked	A live module reference obtained from the loader.	Release one reference and return the Win32 success indicator.	Own the reference and finish all calls through symbols dependent on it before release.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.crypto_random/windows-get-last-error	safe-wrapper	blocked	The failing kernel32 call has just returned on this thread.	Read thread-local loader diagnostics before another API overwrites them. BCrypt NTSTATUS is a separate result.	-	JoNil-Botta/typelisp#7468
@@ -8115,8 +8113,6 @@ proof	extern:stdlib.env/env-arena-make	safe-wrapper	blocked	The environment publ
 proof	extern:stdlib.env/env-arena-set	unsafe-public-api	blocked	The replacement arena is live.	Allocations during rebuild must survive restoration of the previous arena and remain valid for earlier snapshot readers.	The environment publisher holds the mutation lock and retains the arena for process lifetime. Save the calling thread's prior arena.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.env/env-win-get-environment-strings	safe-wrapper	blocked	The kernel32 environment snapshot API is available.	Returns a host-allocated snapshot pointer or null on acquisition failure. A successful allocation requires matching host release.	-	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.env/env-win-set-environment-variable	safe-wrapper	blocked	Host expects a terminated name and a terminated value or the deletion sentinel.	Return the kernel32 mutation status. Input storage must remain readable for the call.	-	JoNil-Botta/typelisp#7468
-proof	extern:stdlib.format/format-runtime-abort-string	safe-wrapper	blocked	Owned diagnostic message at a formatting failure.	Call the nonreturning tl_abort_string runtime entry.	-	JoNil-Botta/typelisp#7467
-proof	extern:stdlib.format_writer_core/format-writer-registry-abort	safe-wrapper	blocked	Owned diagnostic message on registry exhaustion.	Call the nonreturning tl_abort_string runtime entry.	-	JoNil-Botta/typelisp#7467
 proof	extern:stdlib.fs/fs-win-are-file-apis-ansi	safe-wrapper	blocked	Query the calling process's current file API mode.	Use the result to select the same ANSI or OEM code page for sizing and conversion.	-	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-close-handle	unsafe-public-api	blocked	The handle is owned.	Check CloseHandle's BOOL return. Cleanup can fail after the namespace operation succeeded.	Own the specific live handle with no outstanding use after release.	JoNil-Botta/typelisp#7468
 proof	extern:stdlib.fs/fs-win-create-directory	unsafe-public-api	blocked	The parent directory is accessible.	CreateDirectoryW reports BOOL failure. Last error must be sampled before any other Win32 call.	The terminated UTF-16 path from io.windows-extended-path is readable and the security descriptor is null or valid.	JoNil-Botta/typelisp#7468

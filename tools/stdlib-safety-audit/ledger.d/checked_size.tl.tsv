@@ -1,62 +1,114 @@
 shared	linux
-call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort
-call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort
-call	function:stdlib.checked_size/overflow	extern:stdlib.checked_size/size-abort
-decl	extern:stdlib.checked_size/size-abort	extern	stdlib/checked_size.tl	7	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	10	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	25	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	43	1	ordinary	-	-	-
-extern-link	extern:stdlib.checked_size/size-abort	tl_abort_string
+call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort-words
+call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort-words
+call	function:stdlib.checked_size/overflow	extern:stdlib.checked_size/size-abort-words
+decl	extern:stdlib.checked_size/size-abort-words	extern	stdlib/checked_size.tl	9	3	unsafe	-	-	-
+decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	20	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	35	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	53	1	ordinary	-	-	-
+decl	macro:stdlib.checked_size/size-abort	macro	stdlib/checked_size.tl	14	1	ordinary	-	-	-
+extern-link	extern:stdlib.checked_size/size-abort-words	tl_abort_string
 operation	function:stdlib.checked_size/add	surface:+
 operation	function:stdlib.checked_size/add	surface:-
 operation	function:stdlib.checked_size/add	surface:<
 operation	function:stdlib.checked_size/add	surface:>
+operation	function:stdlib.checked_size/add	surface:__tl_string_length
 operation	function:stdlib.checked_size/add	surface:if
+operation	function:stdlib.checked_size/add	surface:string-data
+operation	function:stdlib.checked_size/add	surface:unsafe
 operation	function:stdlib.checked_size/elements	surface:/
 operation	function:stdlib.checked_size/elements	surface:<
 operation	function:stdlib.checked_size/elements	surface:>
+operation	function:stdlib.checked_size/elements	surface:__tl_string_length
 operation	function:stdlib.checked_size/elements	surface:if
+operation	function:stdlib.checked_size/elements	surface:string-data
+operation	function:stdlib.checked_size/elements	surface:unsafe
+operation	function:stdlib.checked_size/overflow	surface:__tl_string_length
+operation	function:stdlib.checked_size/overflow	surface:string-data
+operation	function:stdlib.checked_size/overflow	surface:unsafe
+operation	macro:stdlib.checked_size/size-abort	surface:quasiquote
 reaches-operation	function:stdlib.checked_size/add	surface:+
 reaches-operation	function:stdlib.checked_size/add	surface:-
 reaches-operation	function:stdlib.checked_size/add	surface:<
 reaches-operation	function:stdlib.checked_size/add	surface:>
+reaches-operation	function:stdlib.checked_size/add	surface:__tl_string_length
 reaches-operation	function:stdlib.checked_size/add	surface:if
+reaches-operation	function:stdlib.checked_size/add	surface:string-data
+reaches-operation	function:stdlib.checked_size/add	surface:unsafe
 reaches-operation	function:stdlib.checked_size/elements	surface:/
 reaches-operation	function:stdlib.checked_size/elements	surface:<
 reaches-operation	function:stdlib.checked_size/elements	surface:>
+reaches-operation	function:stdlib.checked_size/elements	surface:__tl_string_length
 reaches-operation	function:stdlib.checked_size/elements	surface:if
-scc	extern:stdlib.checked_size/size-abort	extern:stdlib.checked_size/size-abort
+reaches-operation	function:stdlib.checked_size/elements	surface:string-data
+reaches-operation	function:stdlib.checked_size/elements	surface:unsafe
+reaches-operation	function:stdlib.checked_size/overflow	surface:__tl_string_length
+reaches-operation	function:stdlib.checked_size/overflow	surface:string-data
+reaches-operation	function:stdlib.checked_size/overflow	surface:unsafe
+reaches-operation	macro:stdlib.checked_size/size-abort	surface:quasiquote
+scc	extern:stdlib.checked_size/size-abort-words	extern:stdlib.checked_size/size-abort-words
 scc	function:stdlib.checked_size/add	function:stdlib.checked_size/add
 scc	function:stdlib.checked_size/elements	function:stdlib.checked_size/elements
 scc	function:stdlib.checked_size/overflow	function:stdlib.checked_size/overflow
+scc	macro:stdlib.checked_size/size-abort	macro:stdlib.checked_size/size-abort
+unsafe-declaration-path	extern:stdlib.checked_size/size-abort-words	present
+unsafe-declaration-path	function:stdlib.checked_size/add	present
+unsafe-declaration-path	function:stdlib.checked_size/elements	present
+unsafe-declaration-path	function:stdlib.checked_size/overflow	present
 shared	windows
-call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort
-call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort
-call	function:stdlib.checked_size/overflow	extern:stdlib.checked_size/size-abort
-decl	extern:stdlib.checked_size/size-abort	extern	stdlib/checked_size.tl	7	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	10	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	25	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	43	1	ordinary	-	-	-
-extern-link	extern:stdlib.checked_size/size-abort	tl_abort_string
+call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort-words
+call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort-words
+call	function:stdlib.checked_size/overflow	extern:stdlib.checked_size/size-abort-words
+decl	extern:stdlib.checked_size/size-abort-words	extern	stdlib/checked_size.tl	9	3	unsafe	-	-	-
+decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	20	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	35	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	53	1	ordinary	-	-	-
+decl	macro:stdlib.checked_size/size-abort	macro	stdlib/checked_size.tl	14	1	ordinary	-	-	-
+extern-link	extern:stdlib.checked_size/size-abort-words	tl_abort_string
 operation	function:stdlib.checked_size/add	surface:+
 operation	function:stdlib.checked_size/add	surface:-
 operation	function:stdlib.checked_size/add	surface:<
 operation	function:stdlib.checked_size/add	surface:>
+operation	function:stdlib.checked_size/add	surface:__tl_string_length
 operation	function:stdlib.checked_size/add	surface:if
+operation	function:stdlib.checked_size/add	surface:string-data
+operation	function:stdlib.checked_size/add	surface:unsafe
 operation	function:stdlib.checked_size/elements	surface:/
 operation	function:stdlib.checked_size/elements	surface:<
 operation	function:stdlib.checked_size/elements	surface:>
+operation	function:stdlib.checked_size/elements	surface:__tl_string_length
 operation	function:stdlib.checked_size/elements	surface:if
+operation	function:stdlib.checked_size/elements	surface:string-data
+operation	function:stdlib.checked_size/elements	surface:unsafe
+operation	function:stdlib.checked_size/overflow	surface:__tl_string_length
+operation	function:stdlib.checked_size/overflow	surface:string-data
+operation	function:stdlib.checked_size/overflow	surface:unsafe
+operation	macro:stdlib.checked_size/size-abort	surface:quasiquote
 reaches-operation	function:stdlib.checked_size/add	surface:+
 reaches-operation	function:stdlib.checked_size/add	surface:-
 reaches-operation	function:stdlib.checked_size/add	surface:<
 reaches-operation	function:stdlib.checked_size/add	surface:>
+reaches-operation	function:stdlib.checked_size/add	surface:__tl_string_length
 reaches-operation	function:stdlib.checked_size/add	surface:if
+reaches-operation	function:stdlib.checked_size/add	surface:string-data
+reaches-operation	function:stdlib.checked_size/add	surface:unsafe
 reaches-operation	function:stdlib.checked_size/elements	surface:/
 reaches-operation	function:stdlib.checked_size/elements	surface:<
 reaches-operation	function:stdlib.checked_size/elements	surface:>
+reaches-operation	function:stdlib.checked_size/elements	surface:__tl_string_length
 reaches-operation	function:stdlib.checked_size/elements	surface:if
-scc	extern:stdlib.checked_size/size-abort	extern:stdlib.checked_size/size-abort
+reaches-operation	function:stdlib.checked_size/elements	surface:string-data
+reaches-operation	function:stdlib.checked_size/elements	surface:unsafe
+reaches-operation	function:stdlib.checked_size/overflow	surface:__tl_string_length
+reaches-operation	function:stdlib.checked_size/overflow	surface:string-data
+reaches-operation	function:stdlib.checked_size/overflow	surface:unsafe
+reaches-operation	macro:stdlib.checked_size/size-abort	surface:quasiquote
+scc	extern:stdlib.checked_size/size-abort-words	extern:stdlib.checked_size/size-abort-words
 scc	function:stdlib.checked_size/add	function:stdlib.checked_size/add
 scc	function:stdlib.checked_size/elements	function:stdlib.checked_size/elements
 scc	function:stdlib.checked_size/overflow	function:stdlib.checked_size/overflow
+scc	macro:stdlib.checked_size/size-abort	macro:stdlib.checked_size/size-abort
+unsafe-declaration-path	extern:stdlib.checked_size/size-abort-words	present
+unsafe-declaration-path	function:stdlib.checked_size/add	present
+unsafe-declaration-path	function:stdlib.checked_size/elements	present
+unsafe-declaration-path	function:stdlib.checked_size/overflow	present
