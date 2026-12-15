@@ -298,8 +298,10 @@
 (define (compiler-abi-internal-gp-register-pool-count) : i64
   (- (+ (- compiler-reg-id-r15 compiler-reg-id-rax) 1) 2))
 
-;; C export identifiers exclude '$'; the private body cannot collide with its
-;; public C entry. Package consumers resolve the same Internal identity.
+;; An importer's link text for the C export X is `X$typelisp`, or
+;; `BODY$X$typelisp` when X is a wrapper that converts arguments for the function
+;; BODY. C export identifiers exclude '$', so neither form is a C symbol and the
+;; last '$' before the suffix ends BODY. Only this file reads or writes the forms.
 (define (compiler-abi-c-export-body-symbol [symbol : String]) : String
   (str_cat.str-cat symbol "$typelisp"))
 
@@ -307,6 +309,32 @@
   (let
     [len : i64 (string.string-length symbol)]
     (and (> len 9) (string.is-string-prefix-at symbol "$typelisp" (- len 9)))))
+
+;; The link text of the C export SYMBOL whose wrapper calls BODY.
+(define (compiler-abi-wrapped-c-export-body-symbol
+  [body : String]
+  [symbol : String]) : String
+  (str_cat.str-cat body "$" (compiler-abi-c-export-body-symbol symbol)))
+
+;; Where the C export's symbol starts in the link text SYMBOL: 0, or past BODY
+;; and its '$'.
+(define (compiler-abi-c-export-symbol-start [symbol : (& str)]) : i64
+  (let
+    [start : i64 (- (string.string-length symbol) 9)]
+    (while (and (> start 0) (!= (string.string-ref symbol (- start 1)) '$'))
+      (-= start 1))
+    start))
+
+;; The C export that the link text SYMBOL names, or "" for any other symbol.
+(define (compiler-abi-c-export-symbol [symbol : (& str)]) : String
+  (if (compiler-abi-c-export-body-symbol? symbol)
+    (let
+      [start : i64 (compiler-abi-c-export-symbol-start symbol)]
+      (string.substring
+        symbol
+        start
+        (- (- (string.string-length symbol) 9) start)))
+    ""))
 
 ;; The volatile pointer helpers have no definition to link to: a call to one is
 ;; emitted inline.
@@ -322,11 +350,16 @@
   [symbol : String]) : String
   ;; Package metadata keeps the target-independent body identity. SysV shares
   ;; its C/Internal convention and resolves that reserved identity to the C
-  ;; symbol; Win64 needs the distinct Internal body and Platform bridge.
-  (if (and
-    (not (compiler-abi-platform-entry-bridge? abi))
-    (compiler-abi-c-export-body-symbol? (& symbol)))
-    (string.substring symbol 0 (- (string.string-length (& symbol)) 9))
+  ;; symbol; Win64 needs the distinct Internal body and Platform bridge. A
+  ;; wrapped export's body is an ordinary function on both.
+  (if (compiler-abi-c-export-body-symbol? (& symbol))
+    (let
+      [start : i64 (compiler-abi-c-export-symbol-start (& symbol))]
+      (cond
+        [(> start 0) (string.substring symbol 0 (- start 1))]
+        [(compiler-abi-platform-entry-bridge? abi) symbol]
+        [else
+          (string.substring symbol 0 (- (string.string-length (& symbol)) 9))]))
     symbol))
 
 (define (compiler-abi-platform-entry-bridge? [abi : CompilerRegTargetAbi]) : bool

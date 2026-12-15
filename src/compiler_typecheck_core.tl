@@ -40,6 +40,7 @@
 (import token)
 (cfg compile-profile (import stdlib.profile))
 (cfg (any compile-profile test) (import compiler_profile_peak as profile_peak))
+(import compiler_abi as cabi)
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (cfg
@@ -107532,8 +107533,7 @@
   [count : i64]
   [symbol : ci.InternId]) : bool
   (let
-    [body : String
-      (str_cat.str-cat (ci.intern-str (ci.intern-id-value symbol)) "$typelisp")]
+    [text : String (ci.intern-str (ci.intern-id-value symbol))]
     (for [index (iterator.range 0 count)]
       (when
         (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) index)
@@ -107547,8 +107547,10 @@
               [(ast.AstExternMetadata.Metadata (TypeLisp) link _ _ _)
                 (when
                   (string.eq
-                    (& (ci.intern-str (ci.intern-id-value link)))
-                    (& body))
+                    (&
+                      (cabi.compiler-abi-c-export-symbol
+                        (& (ci.intern-str (ci.intern-id-value link)))))
+                    (& text))
                   (return true))]
               [_ unit])]
           [_ unit])))
@@ -108077,10 +108079,7 @@
     [(ast.AstExternMetadata.Metadata (TypeLisp) link _ _ _)
       (let
         [text : String (ci.intern-str (ci.intern-id-value link))]
-        [len : i64 (string.string-length (& text))]
-        (if (and
-          (>= len 9)
-          (string.is-string-prefix-at (& text) (& "$typelisp") (- len 9)))
+        (if (cabi.compiler-abi-c-export-body-symbol? (& text))
           true
           (tc-with-tli-facts
             [facts owner]

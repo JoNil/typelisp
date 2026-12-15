@@ -2683,7 +2683,10 @@
     [meta-kind : i64
       (match meta
         [(No) 0]
-        [(Export _) 1]
+        [(Export _)
+          (if (lower.lower-c-export-needs-wrapper? ctx (& params) (& ret))
+            tli.tli-fn-meta-wrapped-export
+            1)]
         [(SpmdCallable _) 2])]
     [export : String
       (match meta
