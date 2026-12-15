@@ -1,5 +1,4 @@
-;; compiler_optimize_must_use_tests.tl - must-use declaration gate, production
-;; zero-finding lint check and verifier-rejection fallback coverage for #7603.
+;; compiler_optimize_must_use_tests.tl - must-use declaration gate for #7603.
 ;;
 ;; See tests/tlci/must-use-inventory.d/optimizer-regalloc.md for the decisions.
 (import stdlib.iterator)
@@ -11,17 +10,6 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 (cfg test (import stdlib.test))
-(cfg test (import compiler_ir_types as ir))
-(cfg test (import compiler_ir_text as irt))
-(cfg test (import compiler_optimize as opt))
-(cfg test (import compiler_check_core))
-(cfg test (import lint_core))
-(cfg test (import lint_driver_core as lint_driver))
-(cfg test (import lint_manual_result))
-(cfg test (import lint_match_coverage))
-(cfg test (import lint_reborrow))
-(cfg test (import stdlib.vector))
-(cfg test (import (vector.vector String) as lint_svec))
 
 (defstruct OptimizeMustUseDecision
   (module String)
@@ -396,118 +384,3 @@
             (string.copy (& (array-ref expected index).name))))))))
 
 (test compiler-optimize-must-use-inventory (optimize-must-use-check-inventory!))
-
-(cfg
-  test
-  (define (optimize-must-use-production-finding-count [path : String]) : i64
-    (let
-      [source : String
-        (byte_buf.to-string (io.read-file (string.copy (& path))))]
-      [roots : lint_svec.Vec (lint_svec.new)]
-      [_src-root : unit (lint_svec.push-ref! (&mut roots) "src")]
-      [cfgs
-        (lint_driver.selfhost-lint-language-cfgs
-          (& (lint_driver.selfhost-lint-default-invocation true)))]
-      [findings : lint_core.LintFindings
-        (lint_driver.selfhost-lint-typed-findings-for-baseline
-          (& path)
-          (& source)
-          (compiler_check_core.CompilerCheckEntry.Text (string.copy (& source)))
-          (& roots)
-          (& (lint_driver.SelfhostLintCheckContext.FileContext))
-          cfgs
-          false
-          true
-          0
-          false
-          (lint_manual_result.manual-result-scan-disabled)
-          (lint_match_coverage.coverage-scan-disabled)
-          (lint_reborrow.reborrow-scan-disabled))]
-      (unless
-        (string.eq (& lint_driver.selfhost-lint-check-error) "")
-        (io.panic
-          (str_cat.str-cat
-            "Optimizer must-use source lint failed for "
-            path
-            ": "
-            (string.copy (& lint_driver.selfhost-lint-check-error)))))
-      (let
-        [count : i64 0]
-        (for [index (iterator.range 0 findings.len)]
-          (let
-            [finding (lint_core.lint-findings-ref (& findings) index)]
-            (when
-              (string.eq
-                (& finding.rule-id)
-                (lint_core.lint-rule-unused-must-use-value-id))
-              (+= count 1))))
-        count))))
-
-(cfg
-  test
-  (test
-    compiler-optimize-must-use-production-zero-findings
-    (:timeout-ms 600000)
-    (let
-      [optimize : i64
-        (optimize-must-use-production-finding-count "src/compiler_optimize.tl")]
-      [regalloc : i64
-        (optimize-must-use-production-finding-count "src/compiler_regalloc.tl")]
-      [ir-types : i64
-        (optimize-must-use-production-finding-count "src/compiler_ir_types.tl")]
-      [float : i64
-        (optimize-must-use-production-finding-count "src/compiler_float.tl")]
-      (unless
-        (and (= optimize 0) (= regalloc 0) (= ir-types 0) (= float 0))
-        (io.panic
-          "optimizer/regalloc production source has unused-must-use-value findings")))
-    (lint_driver.selfhost-lint-reset-file-state!)))
-
-(cfg
-  test
-  (test
-    compiler-optimize-must-use-verifier-rejection-fallback
-    (let
-      [before : ir.CompilerIrFunction
-        (irt.func "function @before() -> unit vars 0 {\nentry:\nreturn\n}")]
-      [broken : ir.CompilerIrFunction
-        (irt.func
-          "function @after() -> unit vars 0 {\nentry:\nreturn\nreturn\n}")]
-      [context : opt.OptCfgContext
-        (opt.opt-cfg-context-build (opt.opt-function-blocks before))]
-      [verdict : opt.ResultCompilerOptimizeVerify
-        (opt.opt-verify-function (& broken))]
-      [_capture : unit (opt.opt-rewrite-ice-capture! true)]
-      [result : opt.OptFunctionRewriteResult
-        (opt.opt-function-rewrite-commit
-          before
-          context
-          (opt.OptBlockRewriteResult.Result
-            (opt.opt-function-blocks broken)
-            0
-            true))]
-      [ice : String (opt.opt-rewrite-ice-last)]
-      [_release : unit (opt.opt-rewrite-ice-capture! false)]
-      (test.assert-true
-        (match verdict
-          [(opt.ResultCompilerOptimizeVerify.Err _) true]
-          [(opt.ResultCompilerOptimizeVerify.Ok) false])
-        "the crafted rewrite is rejected by the verifier")
-      (test.assert-true
-        (string.eq (& ice) "")
-        "a rejected unverified candidate is not an internal error")
-      (match result
-        [(opt.OptFunctionRewriteResult.Result next _ changed?)
-          (test.assert-true
-            (and
-              (not changed?)
-              (opt.opt-function-eq
-                (ast.ast-node-pool-reader-type-segment-bases)
-                before
-                next))
-            "the verifier-rejected fallback returns the exact input")])
-      (test.assert-true
-        (string.eq
-          (& (ir.compiler-ir-symbol-text (opt.opt-function-name (& before))))
-          "before")
-        "the fallback input remains the verified function"))))

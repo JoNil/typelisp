@@ -66,13 +66,18 @@ declaration, every enum with an `Err` variant and every declaration whose name
 contains `Result`; the name only selects the gate's scope, while each row's
 `marked` decision is explicit. It also requires every listed exclusion to stay
 unmarked and every listed declaration to remain present.
-`compiler-optimize-must-use-production-zero-findings` runs the existing typed
-lint collector over all four production modules and requires zero
-`unused-must-use-value` findings.
-`compiler-optimize-must-use-verifier-rejection-fallback` drives an existing
-route: a crafted malformed rewrite through `opt-function-rewrite-commit` with
-the existing `opt-rewrite-ice-capture!` test API, proving the verifier rejects
-it, no internal error fires and the exact verified input is returned.
+
+The repository `typelisp-source-lint` gate (`scripts/check-tl-lint.sh`) already
+enforces zero `unused-must-use-value` findings over the four production
+modules; a discarded `ResultCompilerOptimizeVerify` probe fails it as a new
+baseline finding, so no duplicate inline lint-collector test is checked in.
+
+The verifier-rejection fallback is already covered by
+`unverified-rewrite-commit-falls-back` in
+[`src/compiler_optimize_tests.tl`](../../../src/compiler_optimize_tests.tl)
+(~line 89111): it commits a deliberately broken rewrite through
+`opt-function-rewrite-commit`, requires no internal error and returns the exact
+verified input.
 
 `tests/cli/optimize-regalloc-must-use.cases` (gate
 `stage2-optimize-regalloc-must-use`) verifies a direct discard of
