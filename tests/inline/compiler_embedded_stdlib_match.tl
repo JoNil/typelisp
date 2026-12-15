@@ -623,6 +623,9 @@
             (= count records)
             (string.eq (& text) (& packed))
             (string.eq
+              (& (ces.compiler-embedded-stdlib-header-fingerprint (& text)))
+              (& (ces.compiler-embedded-stdlib-source-fingerprint src)))
+            (string.eq
               src
               (&
                 (ces.compiler-embedded-stdlib-restore-source
@@ -655,3 +658,18 @@
   (test.assert-true
     (packed-views? ";; a\n(test b" ";; a\n(test b" 0)
     "unbalanced source"))
+
+(test
+  embedded-stdlib-pack-gap-limit
+  (test.assert-true
+    (packed-views? ";; a\r\n\r\n\r\n\r\n;; b" "\r\n\r\n\r\n\r\n" 1)
+    "eight bytes replace one header")
+  (test.assert-true
+    (packed-views? ";; a\r\n\r\n\r\n\r\n\n;; b" "\r\n\r\n\r\n\r\n\n" 2)
+    "nine bytes would grow the raw frame")
+  (test.assert-true
+    (packed-views?
+      ";; a\n;; b\r\n;; c\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n;; d"
+      "\n\r\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+      2)
+    "long gap ends a chain of merged records"))

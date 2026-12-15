@@ -695,6 +695,9 @@
                 (let
                   [next : i64 (array-ref ranges (* k 2))]
                   [gap : i64 end]
+                  ;; The gap stays in the projection. Duplicating it in the
+                  ;; body must cost at most the two u32s saved per merge.
+                  (when (> (- next end) 8) (break))
                   (while (and
                     (< gap next)
                     (compiler-embedded-stdlib-omission-retains-byte?
