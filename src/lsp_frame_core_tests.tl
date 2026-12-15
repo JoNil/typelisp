@@ -32,10 +32,6 @@
 (cfg test (import stdlib.byte_buf))
 (cfg test (import compiler_typecheck_api as tc_api))
 (cfg test (import lint_baseline_core as lint_baseline))
-(cfg test (import compiler_check_core))
-(cfg test (import lint_manual_result))
-(cfg test (import lint_match_coverage))
-(cfg test (import lint_reborrow))
 (cfg test (import compiler_parse_core as parser))
 (import cli_option_core as cli_option)
 
@@ -4689,64 +4685,3 @@
               (string.copy (& (array-ref expected index).name)))))))))
 
 (cfg test (test lsp-must-use-inventory (lsp-must-use-check-inventory!)))
-
-(cfg
-  test
-  (define (lsp-must-use-production-finding-count [path : String]) : i64
-    (let
-      [source : String
-        (byte_buf.to-string (io.read-file (string.copy (& path))))]
-      [roots (lsp_svec.new)]
-      [_src-root : unit (lsp_svec.push-ref! (&mut roots) "src")]
-      [cfgs
-        (lint_driver.selfhost-lint-language-cfgs
-          (& (lint_driver.selfhost-lint-default-invocation true)))]
-      [findings : lint_core.LintFindings
-        (lint_driver.selfhost-lint-typed-findings-for-baseline
-          (& path)
-          (& source)
-          (compiler_check_core.CompilerCheckEntry.Text (string.copy (& source)))
-          (& roots)
-          (& (lint_driver.SelfhostLintCheckContext.FileContext))
-          cfgs
-          false
-          true
-          0
-          false
-          (lint_manual_result.manual-result-scan-disabled)
-          (lint_match_coverage.coverage-scan-disabled)
-          (lint_reborrow.reborrow-scan-disabled))]
-      (unless
-        (string.eq (& lint_driver.selfhost-lint-check-error) "")
-        (io.panic
-          (cat.str-cat
-            "LSP must-use source lint failed for "
-            path
-            ": "
-            (string.copy (& lint_driver.selfhost-lint-check-error)))))
-      (let
-        [count : i64 0]
-        (for [index (iterator.range 0 findings.len)]
-          (let
-            [finding (lint_core.lint-findings-ref (& findings) index)]
-            (when
-              (string.eq
-                (& finding.rule-id)
-                (lint_core.lint-rule-unused-must-use-value-id))
-              (+= count 1))))
-        count))))
-
-(cfg
-  test
-  (test
-    lsp-must-use-production-zero-findings
-    (:timeout-ms 300000)
-    (let
-      [frame : i64
-        (lsp-must-use-production-finding-count "src/lsp_frame_core.tl")]
-      [vectors : i64
-        (lsp-must-use-production-finding-count "src/lsp_vector_families.tl")]
-      (unless
-        (and (= frame 0) (= vectors 0))
-        (io.panic "LSP production source has unused-must-use-value findings")))
-    (lint_driver.selfhost-lint-reset-file-state!)))

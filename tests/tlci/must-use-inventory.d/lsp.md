@@ -1,12 +1,16 @@
 ## LSP framing, state, edit and validation results (#7462)
 
-Mark 21 declarations in `src/lsp_frame_core.tl` and
-`src/lsp_vector_families.tl`. Each carries a recoverable failure, the
+The #7462 inventory covers 21 declarations in `src/lsp_frame_core.tl` and
+`src/lsp_vector_families.tl` (the 22 mark decisions in the issue minus the
+deleted `LspTranscriptBatchOption`). Each carries a recoverable failure, the
 authoritative next document/server state, a checked cache outcome or a
 committed edit/validation result, so a discard can lose an error, a state
 transition, the semantic owner or the arena that owns the retained roots.
-`LspResolvedCompilerConfig`, marked earlier as a compiler-configuration error
-carrier under #11227, remains marked and listed by the inventory.
+This change adds the remaining six #7462 marks: `LspTranscriptResult`,
+`LspDocumentHandleResult`, `LspHandleResult`, `LspAnalyzeResult`,
+`LspCheckCache` and `LspServerState`. `LspResolvedCompilerConfig`, marked
+earlier as a compiler-configuration error carrier under #11227, remains marked
+and listed by the inventory, which therefore carries 22 marked decisions.
 
 | Family | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |
@@ -35,12 +39,12 @@ Every existing consumer already matches, binds, returns or passes the value,
 including the single-probe #7557 module-move path and the arena-owner/cache
 lifecycle transitions, so no call site changes.
 
-`lsp-must-use-inventory` and `lsp-must-use-production-zero-findings` in
-[`src/lsp_frame_core_tests.tl`](../../../src/lsp_frame_core_tests.tl) parse
-both modules, require a row for every marked declaration and enum with an
-`Err` variant, reject marked exclusions or missing/duplicate entries, and run
-the typed lint collector over both production files to require zero
-`unused-must-use-value` findings. `tests/cli/lsp-must-use.cases` checks
-discarded, returned, matched, local-binding and `_ack` uses plus unmarked
-controls through source imports, including the imported
-`lsp_vector_families.LspServerState` and `LspCheckCache`.
+`lsp-must-use-inventory` in
+[`src/lsp_frame_core_tests.tl`](../../../src/lsp_frame_core_tests.tl) parses
+both modules, requires a row for every marked declaration and enum with an
+`Err` variant, and rejects marked exclusions or missing/duplicate entries.
+`tests/cli/lsp-must-use.cases` checks discarded, returned, matched,
+local-binding and `_ack` uses plus unmarked controls through source imports,
+including the imported `lsp_vector_families.LspServerState` and
+`LspCheckCache`. The source lint gate keeps both production files free of new
+`unused-must-use-value` findings.
