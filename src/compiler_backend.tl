@@ -13765,7 +13765,8 @@
       ;; A fused emission never reaches compiler-backend-emit-instr, so install
       ;; the reserved homes here: the previous instruction's mask can refuse every
       ;; candidate, and the pick then falls back to an excluded register. A fused
-      ;; gep never writes its result, so only its operands are reserved.
+      ;; gep reserves only its operands: it writes its result only before another
+      ;; gep, and every pick there is given `dst` and so excludes its home.
       (compiler-backend-set-current-instr-reserved-mask!
         function-state
         (match instr
@@ -23527,7 +23528,9 @@
               program-index
               (& params)
               vars
-              (be_calls.compiler-backend-fuse-alloc-zero-blocks raw-blocks)))]
+              (be_calls.compiler-backend-fuse-alloc-zero-blocks
+                program-index
+                raw-blocks)))]
         ;; In SSE2 mode, non-SIMD functions demote to Scalar so every downstream
         ;; check (direct stack params, emergency XMM parking, red-zone leaf
         ;; frames, shrinkwrap, cold-call rewrite, %rbp pool, call-hole/loop
@@ -27866,7 +27869,8 @@
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     ;; The adapter is entered as an Internal closure, then forwards with its
     ;; target's own convention: a C extern target receives a Platform call.
-    ;; `lower-c-extern-function-value` wraps an extern with an aggregate instead.
+    ;; `lower-c-extern-function-value` wraps an extern with an aggregate or a
+    ;; narrow integer argument instead.
     [convention : compiler_abi.CompilerCallConvention
       (compiler_regalloc.compiler-reg-direct-call-convention name)]
     ;; Group params spill word1 at -(8*(vars+rank+1))(%rbp) in the compact map

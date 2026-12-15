@@ -224,9 +224,15 @@ if (-not (Test-Path -LiteralPath $pidFile -PathType Leaf)) {
     Fail 'timeout fixture did not publish its child PID within the startup allowance' $timeout
 }
 $childPid = [int](Get-Content -LiteralPath $pidFile -Raw)
-Start-Sleep -Milliseconds 100
-if (Get-Process -Id $childPid -ErrorAction SilentlyContinue) {
-    Fail "timed-out job left child process $childPid alive" $timeout
+# Job termination is asynchronous, so allow loaded runners bounded time to reap
+# the descendant, while still failing if it genuinely outlives the deadline.
+$cleanupDeadline = [DateTime]::UtcNow.AddSeconds(5)
+while ($true) {
+    if (-not (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) { break }
+    if ([DateTime]::UtcNow -ge $cleanupDeadline) {
+        Fail "timed-out job left child process $childPid alive" $timeout
+    }
+    Start-Sleep -Milliseconds 50
 }
 
 $wrapperFailure = Invoke-BoundedCase 'wrapper-failure' 512 30 @(

@@ -24,6 +24,8 @@
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
+(import linker_pe_manifest as manifest)
+(import linker_pe_static as pe_link)
 (import stdlib.arena)
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
@@ -2404,6 +2406,16 @@
 (test
   mir-deferred-add-requires-a-64-bit-add
   (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))
+        0
+        (& (ir.compiler-ir-global-seq-empty))
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
     [regs (__tl_make-array i64 3)]
     [da (__tl_make-array mir_leaf.MirAddr 3)]
     (set! (array-ref regs 1) abi.compiler-reg-id-rsi)
@@ -2426,10 +2438,10 @@
           (ir.CompilerIrValue.I64 1)
           (ast.AstType.I64))]
       (test.assert-true
-        (not (mir_leaf.defer-cand 0 (& regs) (& da) (& narrow)).ok)
+        (not (mir_leaf.defer-cand (&mut b) pi 0 (& regs) (& da) (& narrow)).ok)
         "a u32 add must not fold into a 64-bit address")
       (test.assert-true
-        (mir_leaf.defer-cand 0 (& regs) (& da) (& wide)).ok
+        (mir_leaf.defer-cand (&mut b) pi 0 (& regs) (& da) (& wide)).ok
         "an i64 add folds into the address"))))
 
 ;; Unsigned constant divisors with bit 63 set take the hardware divide at -O1
@@ -2473,6 +2485,340 @@
       (test.assert-true
         (string.eq (& mir-out) "42|")
         "high-bit unsigned divmod results must be exact"))))
+
+;; High word of the 128-bit product `a * b`.
+(define (mul-high [a : i64] [b : i64] [sgn : bool]) : i64
+  (let
+    [half : u64 (cast 32 : u64)]
+    [low : u64 (cast 0xffffffff : u64)]
+    [ah : u64 (shr (cast a : u64) half)]
+    [bh : u64 (shr (cast b : u64) half)]
+    [al : u64 (bit-and (cast a : u64) low)]
+    [bl : u64 (bit-and (cast b : u64) low)]
+    [m1 : u64 (+ (* ah bl) (shr (* al bl) half))]
+    [m2 : u64 (+ (bit-and m1 low) (* al bh))]
+    [hi : i64 (cast (+ (+ (* ah bh) (shr m1 half)) (shr m2 half)) : i64)]
+    (when (and sgn (< a 0)) (set! hi (- hi b)))
+    (when (and sgn (< b 0)) (set! hi (- hi a)))
+    hi))
+
+;; `x` cut to the width of MIR type `t` and widened by its signedness.
+(define (widen-to [x : i64] [t : i64]) : i64
+  (let
+    [sh : i64 (- 64 (* 8 (mir_leaf.ty-w t)))]
+    [hi : i64 (shl x sh)]
+    (if (= (mir_leaf.ty-s t) 1)
+      (shr hi sh)
+      (cast (shr (cast hi : u64) (cast sh : u64)) : i64))))
+
+;; Replays straight-line division MIR on `r`; a `%rsp` load reads `slot`.
+(define (replay-division!
+  [b : (& mir_obj.MirFnBuilder)]
+  [r : (&mut (__tl_dyn-array i64))]
+  [slot : i64]) : unit
+  (let
+    [carry : i64 0]
+    (for [i (iterator.range 0 b.instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        [w : i64 (cast ins.width : i64)]
+        [cc : i64 (cast ins.cc : i64)]
+        [d : i64 (cast ins.dst : i64)]
+        [s : i64 (cast ins.src1 : i64)]
+        [a : i64 (array-ref r d)]
+        [v : i64 (array-ref r s)]
+        [z : i64 (mir_leaf.pick (= w 8) -1 0xffffffff)]
+        (test.assert-true
+          (or (mir_leaf.imm32? ins.imm) (= op mir_obj.mir-op-mov-ri))
+          "division immediate does not encode")
+        (cond
+          [(or (= op mir_obj.mir-op-mov-rr) (= op mir_obj.mir-op-mov-zx))
+            (set! (array-ref r d) (widen-to v w))]
+          [(= op mir_obj.mir-op-mov-sx)
+            (set! (array-ref r d) (widen-to v (+ w 16)))]
+          [(= op mir_obj.mir-op-mov-ri) (set! (array-ref r d) ins.imm)]
+          [(and (= op mir_obj.mir-op-load) (= s mir_leaf.r-rsp) (= w 8))
+            (set! (array-ref r d) slot)]
+          [(= op mir_obj.mir-op-lea-idx)
+            (set! (array-ref r d) (+ v (array-ref r (cast ins.src2 : i64))))]
+          [(= op mir_obj.mir-op-neg) (set! (array-ref r d) (- 0 a))]
+          [(= op mir_obj.mir-op-imul-ri) (set! (array-ref r d) (* v ins.imm))]
+          [(= op mir_obj.mir-op-imul-rr) (set! (array-ref r d) (* a v))]
+          [(= op mir_obj.mir-op-shift-imm)
+            (set!
+              (array-ref r d)
+              (cond
+                [(= cc mir_obj.mir-shift-shl) (shl a ins.imm)]
+                [(= cc mir_obj.mir-shift-sar) (shr a ins.imm)]
+                [else
+                  (cast
+                    (shr (cast (bit-and a z) : u64) (cast ins.imm : u64))
+                    : i64)]))]
+          [(= op mir_obj.mir-op-muldiv)
+            (let
+              [x : i64 (array-ref r 0)]
+              (set! (array-ref r 2) (mul-high x v (= cc 1)))
+              (set! (array-ref r 0) (* x v)))]
+          [(= cc mir_obj.mir-alu-and)
+            (set! (array-ref r d) (bit-and a ins.imm))]
+          [(= cc mir_obj.mir-alu-adc)
+            (set! (array-ref r d) (+ a (+ ins.imm carry)))]
+          [(= cc mir_obj.mir-alu-sub) (set! (array-ref r d) (- a v))]
+          [else
+            (test.assert-i64-eq
+              op
+              mir_obj.mir-op-alu-rr
+              "unmodelled division op")
+            (test.assert-i64-eq
+              cc
+              mir_obj.mir-alu-add
+              "unmodelled division alu")
+            (set! (array-ref r d) (+ a v))
+            (set!
+              carry
+              (if (< (cast (+ a v) : u64) (cast v : u64))
+                1
+                0))])))))
+
+(define (no-vars) : (__tl_dyn-array i64)
+  (__tl_make-array i64 1))
+
+;; A lowering context that homes value 0 in `lr` and value 1 in `dr`, with
+;; %r8 and %r9 as the function's scratch registers.
+(define (division-ctx [lr : i64] [dr : i64]) : mir_leaf.LeafCtx
+  (let
+    [regs : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    (set! (array-ref regs 0) lr)
+    (set! (array-ref regs 1) dr)
+    (mir_leaf.LeafCtx
+      0
+      false
+      regs
+      (no-vars)
+      (no-vars)
+      (__tl_make-array ir.CompilerIrValue 1)
+      (__tl_make-array ir.CompilerIrValue 1)
+      (no-vars)
+      (no-vars)
+      (no-vars)
+      (no-vars)
+      (no-vars)
+      (lmap.with-capacity 1)
+      8
+      0
+      8
+      9
+      0
+      0
+      (array 0 0 0 0 0 0 0 0)
+      0
+      false
+      0
+      false
+      0
+      0
+      (lmap.with-capacity 1)
+      false
+      0
+      false
+      true
+      true
+      (__tl_make-array mir_leaf.MirAddr 2)
+      false
+      (no-vars)
+      (no-vars))))
+
+;; Every home of the dividend and the result, shared ones included, against
+;; every divisor shape: the result is exact, the dividend is read before its
+;; register is overwritten, and nothing but %rax, %rdx, the two scratches and
+;; the result's home changes.
+(test
+  mir-constant-division-every-register-sharing
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        st
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    ;; MIR types: width, 16 signed, 32 unsigned.
+    [types : (Array i64 8) (array 24 40 20 36 18 34 17 33)]
+    [divisors : (Array i64 30)
+      (array
+        1
+        2
+        4
+        8
+        128
+        (shl 1 31)
+        (shl 1 32)
+        (shl 1 33)
+        (shl 1 62)
+        (shl 1 63)
+        3
+        5
+        7
+        10
+        11
+        100
+        127
+        255
+        641
+        1000003
+        0x7fffffff
+        0x80000001
+        0x100000001
+        0x7fffffffffffffff
+        -2
+        -4
+        -3
+        -7
+        -10
+        -1000003)]
+    [values : (Array i64 18)
+      (array
+        0
+        1
+        -1
+        2
+        -2
+        7
+        -7
+        9
+        10
+        127
+        -128
+        255
+        0x7fffffff
+        (- 0 (shl 1 31))
+        0xffffffff
+        0x123456789abcdef
+        (shl 1 63)
+        0x7fffffffffffffff)]
+    ;; rax, rdx, rbx, r12, a spill slot, and for the result none at all.
+    [homes : (Array i64 6) (array 0 2 3 12 -4 -1)]
+    [v : ir.CompilerIrValue (ir.CompilerIrValue.Var 0)]
+    [r : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+    (for [cfg-i (iterator.range 0 30)]
+      (let
+        [lr : i64 (array-ref homes (/ cfg-i 6))]
+        [dr : i64 (array-ref homes (% cfg-i 6))]
+        [ctx (division-ctx lr dr)]
+        (for [k (iterator.range 0 (* 8 30))]
+          (let
+            [t : i64 (array-ref types (/ k 30))]
+            [d : i64 (widen-to (array-ref divisors (% k 30)) t)]
+            [sgn : bool (= (mir_leaf.ty-s t) 1)]
+            (for [rem
+              (iterator.range
+                0
+                (mir_leaf.pick (or (= d 0) (and sgn (= d -1))) 0 2))]
+              (let
+                [b (mir_obj.mir-fn-builder-new)]
+                [res : i64
+                  (mir_leaf.emit-const-divmod!
+                    (&mut b)
+                    (& ctx)
+                    pi
+                    (& v)
+                    t
+                    dr
+                    (= rem 1)
+                    d)]
+                (if (< res 0)
+                  (test.assert-true
+                    (and (not sgn) (< d 0) (= res -2) (= b.instrs.len 0))
+                    "only a divisor with bit 63 set takes the hardware divide")
+                  (for [vi (iterator.range 0 18)]
+                    (let
+                      ;; Bits above the type's width are garbage in a home.
+                      [raw : i64 (array-ref values vi)]
+                      [x : i64 (widen-to raw t)]
+                      [want : i64
+                        (if sgn
+                          (if (= rem 1)
+                            (% x d)
+                            (/ x d))
+                          (if (= rem 1)
+                            (cast (% (cast x : u64) (cast d : u64)) : i64)
+                            (cast (/ (cast x : u64) (cast d : u64)) : i64)))]
+                      (for [i (iterator.range 0 16)]
+                        (set! (array-ref r i) (+ 0x5a5a5a5a5a5a5a00 i)))
+                      (when (>= lr 0) (set! (array-ref r lr) raw))
+                      (replay-division! (& b) (&mut r) raw)
+                      (unless
+                        (= (widen-to (array-ref r res) t) (widen-to want t))
+                        (io.panic
+                          (str_cat.str-cat
+                            "constant division: homes "
+                            (string.int->string lr)
+                            " -> "
+                            (string.int->string dr)
+                            ", type "
+                            (string.int->string t)
+                            (if (= rem 1)
+                              ", mod "
+                              ", div ")
+                            (string.int->string d)
+                            " of "
+                            (string.int->string x))))
+                      (for [i (iterator.range 0 16)]
+                        (unless
+                          (or (= i 0) (= i 2) (= i 8) (= i 9) (= i dr))
+                          (test.assert-i64-eq
+                            (array-ref r i)
+                            (if (= i lr)
+                              raw
+                              (+ 0x5a5a5a5a5a5a5a00 i))
+                            "constant division wrote a live register"))))))))))))
+    ;; No copy is left beside the multiply, shifts, adds and subtract: a
+    ;; dividend that stays put is multiplied and corrected from its register,
+    ;; and a shared home takes the result in place. (%rbx is 3, %r12 is 12.)
+    (for [dr-i (iterator.range 0 2)]
+      (let
+        [ctx (division-ctx 3 (mir_leaf.pick (= dr-i 0) 3 12))]
+        [lens : (Array i64 12) (array 9 8 6 9 5 6 7 6 5 6 9 6)]
+        [kinds : (Array i64 12) (array 24 24 24 24 24 24 24 24 40 40 20 36)]
+        [divs : (Array i64 12)
+          (array 1000003 7 8 -1000003 3 -8 -7 -8 10 7 10 7)]
+        (for [i (iterator.range 0 12)]
+          (let
+            [b (mir_obj.mir-fn-builder-new)]
+            (mir_leaf.emit-const-divmod!
+              (&mut b)
+              (& ctx)
+              pi
+              (& v)
+              (array-ref kinds i)
+              (array-ref ctx.regs 1)
+              (or (< i 4) (= i 7) (= i 8) (= i 10))
+              (array-ref divs i))
+            (test.assert-i64-eq
+              b.instrs.len
+              (array-ref lens i)
+              "constant division instruction count")))))
+    (let
+      [ctx (division-ctx 0 3)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (mir_leaf.emit-const-divmod! (&mut b) (& ctx) pi (& v) 40 3 false 10)
+      (test.assert-i64-eq
+        b.instrs.len
+        3
+        "a dividend in %rax is multiplied there"))
+    (let
+      [ctx (division-ctx 3 3)]
+      [b (mir_obj.mir-fn-builder-new)]
+      (set! ctx.s2 -1)
+      (test.assert-i64-eq
+        (mir_leaf.emit-const-divmod! (&mut b) (& ctx) pi (& v) 24 3 true 10)
+        -1
+        "no division without both scratch registers"))))
 
 ;; Lower + optimize `src`, then emit it through the MIR object unit (`mir?`) or
 ;; the legacy asm pipeline. Returns the object bytes; `fn-cnt` gets the number
@@ -3448,7 +3794,15 @@
       0
       0
       32)
-    (mir_leaf.rsp-cmp-i! (&mut b) 4 40 0)
+    (mir_leaf.mem-imm!
+      (&mut b)
+      mir_obj.mir-op-cmp-mi
+      4
+      mir_leaf.r-rsp
+      mir_obj.mir-no-reg
+      0
+      40
+      0)
     (mir_obj.mir-fn-builder-note-loc! (&mut b) 3)
     (mir_obj.mir-fn-builder-push-instr!
       (&mut b)
@@ -3710,7 +4064,15 @@
     (mir_obj.mir-fn-builder-begin-block! (&mut b))
     (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax 0)
     (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax 8)
-    (mir_leaf.rsp-cmp-i! (&mut b) 4 8 0)
+    (mir_leaf.mem-imm!
+      (&mut b)
+      mir_obj.mir-op-cmp-mi
+      4
+      mir_leaf.r-rsp
+      mir_obj.mir-no-reg
+      0
+      8
+      0)
     (push-ins! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0)
     (let
       [ends (tail-ends-of (& b))]
@@ -4937,7 +5299,7 @@ entry:
     [prog
       (match (irt.program (string.copy text))
         [(Program globals fns exts auth)
-          ;; IR text has no import storage: give an imported array its own.
+          ;; IR text has no import storage: give an imported array 16 MiB.
           (for [i (iterator.range 0 exts.len)]
             (match (ir.compiler-ir-extern-seq-ref (& exts) i)
               [(Extern
@@ -4966,7 +5328,10 @@ entry:
                     provided
                     storage
                     data?
-                    (ir.CompilerIrGlobalStorage.Inline 32 8)
+                    (match (& ty)
+                      [(Array _ _)
+                        (ir.CompilerIrGlobalStorage.Inline 16777216 8)]
+                      [_ (ir.CompilerIrGlobalStorage.Word)])
                     cold?))]))
           (ir.CompilerIrProgram.Program globals fns exts auth)])]
     (be_state.compiler-backend-state-set-opt-level! st lvl)
@@ -5948,6 +6313,343 @@ entry:
           (test.assert-true
             (string.eq (& mir-out) "47|")
             "absolute address program exit code"))))))
+
+;; The instructions of `needle` with opcode `op` that address a symbol.
+(define (unit-fn-rip-count
+  [u : (& mir_obj.MirObjectUnit)]
+  [needle : (& str)]
+  [op : i64]) : i64
+  (for [fu (& u.fn-units)]
+    (when
+      (string.contains (& fu.symbol) needle)
+      (let
+        [n : i64 0]
+        (for [i (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+            (when
+              (and
+                (= (cast ins.op : i64) op)
+                (= (cast ins.src1 : i64) mir_obj.mir-rip-reg))
+              (+= n 1))))
+        (return n))))
+  -1)
+
+(test
+  mir-global-operands-need-no-address-register
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "global @cell : i64 = 7
+global @small : i8 = 7
+global @buf : (Array i64 4) = 0 inline 32 8
+global @words : (Array i32 4) = 0 inline 16 8
+function @unaligned() -> i64 vars 1 cold {
+entry:
+  %0 = gep @words, 1 : i32
+  store_ptr %0, 9 : i32
+  return 0
+}
+function @reused(x=%0:i64) -> i64 vars 6 cold {
+entry:
+  %1 = gep @buf, 1 : i64
+  %2 = gep %1, %0 : i64
+  %3 = load %2 : i64
+  %4 = load %1 : i64
+  %5 = sub %3, %4 : i64
+  return %5
+}
+function @update(x=%0:i64) -> i64 vars 4 cold {
+entry:
+  %1 = add @cell, 1 : i64
+  store @cell, %1 : i64
+  %2 = sub @cell, %0 : i64
+  store @cell, %2 : i64
+  %3 = add @small, -5 : i8
+  store @small, %3 : i8
+  store @cell, 5 : i64
+  return 0
+}
+function @chained() -> i64 vars 5 cold {
+entry:
+  %0 = gep @buf, 0 : i64
+  %1 = gep %0, 3 : i64
+  %2 = load %1 : i64
+  %3 = load %0 : i64
+  %4 = sub %2, %3 : i64
+  return %4
+}
+function @fixed(x=%0:i64) -> i64 vars 4 cold {
+entry:
+  store_ptr &@cell, -1 : i64
+  %1 = gep @buf, 1 : i64
+  store_ptr %1, %0 : i64
+  %2 = gep @buf, 3 : i64
+  %3 = load %2 : i64
+  return %3
+}
+function @constant() -> i64 vars 2 cold {
+entry:
+  %0 = gep @buf, 2 : i64
+  store_ptr %0, 0 : i64
+  store_ptr &@cell, 2147483648 : i64
+  return 0
+}
+function @zeros() -> i64 vars 4 cold {
+entry:
+  store_ptr &@cell, 0 : i64
+  %0 = gep @buf, 1 : i64
+  store_ptr %0, 0 : i64
+  %1 = gep @buf, 2 : i64
+  store_ptr %1, 0 : i64
+  %2 = gep @buf, 3 : i64
+  store_ptr %2, 0 : i64
+  return 0
+}
+function @outside() -> i64 vars 2 cold {
+entry:
+  %0 = gep @buf, 2097152 : i64
+  %1 = load %0 : i64
+  return %1
+}
+function @below() -> i64 vars 2 cold {
+entry:
+  %0 = gep &@cell, -1 : i64
+  %1 = load %0 : i64
+  return %1
+}
+function @indexed(x=%0:i64) -> i64 vars 3 cold {
+entry:
+  %1 = gep @buf, %0 : i64
+  %2 = load %1 : i64
+  return %2
+}
+function @less(x=%0:i64) -> bool vars 2 cold {
+entry:
+  %1 = lt %0, @cell : i64
+  return %1
+}
+function @less_than_five() -> bool vars 1 cold {
+entry:
+  %0 = lt @cell, 5 : i64
+  return %0
+}"]
+    (for [lvl (iterator.range 1 3)]
+      (for [win? (array false true)]
+        (let
+          [u
+            (ir-unit
+              (& text)
+              (if win?
+                (be_state.CompilerBackendTarget.Windows)
+                (be_state.CompilerBackendTarget.Linux))
+              lvl
+              true)]
+          (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+          (for [name
+            (array
+              "fixed"
+              "constant"
+              "less"
+              "less_than_five"
+              "update"
+              "chained")]
+            (test.assert-i64-eq
+              (unit-fn-op-count (& u) name mir_obj.mir-op-lea-sym)
+              0
+              name))
+          (for [name (array "outside" "below" "indexed")]
+            (test.assert-i64-eq
+              (unit-fn-op-count (& u) name mir_obj.mir-op-lea-sym)
+              1
+              name))
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "fixed" mir_obj.mir-op-store-i)
+            1
+            "a constant into a cell")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "fixed" mir_obj.mir-op-store-r)
+            1
+            "a register into a field")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "fixed" mir_obj.mir-op-load)
+            1
+            "a field")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "constant" mir_obj.mir-op-store-i)
+            1
+            "a constant into a field beside its offset")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "constant" mir_obj.mir-op-store-r)
+            1
+            "no imm32 holds 2^31 at 8 bytes")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "unaligned" mir_obj.mir-op-store-r)
+            1
+            "only a multiple of 8 fits beside an immediate")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "reused" mir_obj.mir-op-lea-idx)
+            0
+            "an indexed address is formed once, in a register")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "update" mir_obj.mir-op-alu-mi)
+            2
+            "a constant added in place")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "update" mir_obj.mir-op-alu-mr)
+            1
+            "a register subtracted in place")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "update" mir_obj.mir-op-store-i)
+            1
+            "a constant stored")
+          (test.assert-i64-eq
+            (+
+              (unit-fn-rip-count (& u) "chained" mir_obj.mir-op-load)
+              (unit-fn-rip-count (& u) "chained" mir_obj.mir-op-alu-rm))
+            2
+            "fields of one address")
+          (test.assert-i64-eq
+            (unit-fn-rip-count (& u) "zeros" mir_obj.mir-op-store-i)
+            4
+            "offsets that follow each other in two symbols are no run")
+          (for [i (iterator.range 0 u.fn-instrs.len)]
+            (let
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+              [op : i64 (cast ins.op : i64)]
+              (when
+                (= (cast ins.src1 : i64) mir_obj.mir-rip-reg)
+                (cond
+                  [(= op mir_obj.mir-op-cmp-mr)
+                    (test.assert-i64-eq
+                      (cast (array-ref u.fn-instrs.slots (+ i 1)).cc : i64)
+                      15
+                      "register < memory is memory > register")]
+                  [(= op mir_obj.mir-op-cmp-mi)
+                    (test.assert-i64-eq
+                      (cast (array-ref u.fn-instrs.slots (+ i 1)).cc : i64)
+                      12
+                      "memory < constant")]
+                  [(= op mir_obj.mir-op-load)
+                    (test.assert-true
+                      (or
+                        (= (mir_obj.mir-instr-disp ins) 24)
+                        (= (mir_obj.mir-instr-disp ins) 0))
+                      "the field's offset")]
+                  [(= op mir_obj.mir-op-store-i)
+                    (test.assert-true
+                      (or
+                        (= (mir_obj.mir-unpack-imm ins.imm 8) 0)
+                        (= (mir_obj.mir-instr-disp ins) 0))
+                      "the stored cell's offset")]
+                  [else unit])))))))))
+
+;; An import's address may be absolute and as far as `lea` reaches, so an offset
+;; off it must stay off a register. Nothing here reads the import.
+(test
+  mir-imports-are-no-memory-operands
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (fs.mkdir-status "target")
+  (fs.mkdir-status "target/exp")
+  (fs.mkdir-status "target/exp/mir-import-operands")
+  (let
+    [text
+      "extern @buffer symbol \"imported_buffer\" : (Array i64 4) abi typelisp
+extern @word symbol \"imported_word\" : i64 abi typelisp
+function @guarded(x=%0:i64) -> i64 vars 9 {
+entry:
+  %1 = lt %0, 0 : i64
+  branch %1, far, ok
+far:
+  %2 = gep @buffer, 1048576 : i64
+  %3 = load %2 : i64
+  %4 = gep &@buffer, 1048577 : i64
+  store_ptr %4, %3 : i64
+  %5 = load &@word : i64
+  %6 = add %5, %3 : i64
+  %7 = lt %6, @word : i64
+  %8 = cast %7 : bool to i64
+  return %8
+ok:
+  return 42
+}"]
+    [defs ".globl imported_buffer
+.globl imported_word
+"]
+    [call "    call _tl_guarded\n"]
+    (for [lvl (iterator.range 1 3)]
+      (for [win? (array false true)]
+        (let
+          [target
+            (if win?
+              (be_state.CompilerBackendTarget.Windows)
+              (be_state.CompilerBackendTarget.Linux))]
+          [u (ir-unit (& text) target lvl true)]
+          [stem
+            (str_cat.str-cat
+              "target/exp/mir-import-operands/"
+              (string.int->string lvl)
+              (if win?
+                "w"
+                "l"))]
+          [obj (str_cat.str-cat (& stem) ".o")]
+          [bin (str_cat.str-cat (& stem) ".bin")]
+          (for [i (iterator.range 0 u.fn-instrs.len)]
+            (test.assert-true
+              (!=
+                (cast (array-ref u.fn-instrs.slots i).src1 : i64)
+                mir_obj.mir-rip-reg)
+              "an import as a memory operand"))
+          (set!
+            u.legacy-asm
+            (if win?
+              (str_cat.str-cat
+                ".text\n.globl _tl_start\n_tl_start:\n"
+                (& call)
+                "    ret\n.data\n"
+                (& defs)
+                "imported_buffer:\n    .zero 16\nimported_word:\n    .zero 8\n")
+              (str_cat.str-cat
+                ".text\n.globl _tl_start\n_tl_start:\n    xorl %edi, %edi\n"
+                (& call)
+                "    movq %rax, %rdi\n    movl $60, %eax\n    syscall\n"
+                (& defs)
+                ".set imported_buffer, 0x7ffffff8\n.set imported_word, 0x7ffffff8\n")))
+          (let
+            [o (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+            (match (io.try-write-file (& obj) (buf.str-as-bytes (& o.bytes)))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit e) (io.panic (io.error-message e))]))
+          (if win?
+            (match (pe_link.link
+              (& obj)
+              (& (process.args-empty))
+              (& (manifest.default))
+              0
+              false
+              "imports.exe").result
+              [(Linked _) unit]
+              [(NeedsHost why) (io.panic why)]
+              [(Failed f) (io.panic f.message)])
+            (begin
+              (match (elf_link.link
+                (& obj)
+                ""
+                (& bin)
+                (elf_link.compiler-link-origins)
+                true)
+                [(Linked) unit]
+                [(Failed f) (io.panic f.message)])
+              (when
+                (cfg linux true false)
+                (test.assert-i64-eq
+                  (run-and-exit-code (& bin))
+                  42
+                  "the linked program runs"))
+              (fs.remove-file-status (& bin))
+              unit))
+          (fs.remove-file-status (& obj))
+          unit)))))
 
 ;; The lowest %rsp displacement `needle` loads from. Fails unless %rsp stands at
 ;; the prologue's depth at each %rsp access, and is never an index.

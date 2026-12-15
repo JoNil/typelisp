@@ -22455,7 +22455,8 @@
         [_ false]))))
 
 ;; Whether `name-id`, a value of function type `ty`, is a C extern with an
-;; aggregate parameter or result. The closure adapter serves any other extern.
+;; aggregate parameter or result or a narrow integer parameter, which the C call
+;; must extend. The closure adapter serves any other extern.
 ;; No type is an aggregate on one target only, so any C target's class tells.
 (define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
@@ -22469,17 +22470,25 @@
         (let
           [count : i64 (tc_core.tc-context-type-list-len ctx params)]
           (for [index (iterator.range 0 (+ count 1))]
-            (match (lower-c-abi-aggregate-class
-              ctx
-              (LinuxScalar)
-              (&
-                (tc_core.tc-context-type-get
-                  ctx
-                  (if (= index count)
-                    ret
-                    (tc_core.tc-context-type-list-get ctx params index)))))
-              [(No) unit]
-              [_ (return true)]))
+            (let
+              [value-ty : ast.AstType
+                (tc_core.tc-type-without-regions
+                  (tc_core.tc-resolve-type
+                    ctx
+                    (tc_core.tc-context-type-get
+                      ctx
+                      (if (= index count)
+                        ret
+                        (tc_core.tc-context-type-list-get ctx params index)))))]
+              (match (lower-c-abi-aggregate-class
+                ctx
+                (LinuxScalar)
+                (& value-ty))
+                [(No)
+                  (match (lower-c-abi-narrow-type (& value-ty))
+                    [(Some _) (when (< index count) (return true))]
+                    [(No) unit])]
+                [_ (return true)])))
           false)]
       [_ false])))
 
@@ -36827,9 +36836,15 @@
   [state : LowerState]
   [args : ast.AstExprList]
   [types : ast.AstTypeList]
+  [fixed : i64]
   [result-ty : (& ast.AstType)]) : ResultLowerArgs
   (let
     [used : (Array i64 2) (make-array i64 2)]
+    ;; Win64 callees extend a narrow fixed argument themselves.
+    [extend-from : i64
+      (if (lower-mode-windows-c-abi? (lower-state-mode state))
+        fixed
+        0)]
     ;; A hidden result pointer is the first integer argument.
     (match (lower-c-abi-return-aggregate-class
       scope.ctx
@@ -36837,13 +36852,30 @@
       result-ty)
       [(Sret _) (set! (array-ref used 0) 1)]
       [_ unit])
-    (lower-c-abi-args-as-at scope state (& args) (& types) (&mut used) 0 -1)))
+    (lower-c-abi-args-as-at
+      scope
+      state
+      (& args)
+      (& types)
+      extend-from
+      (&mut used)
+      0
+      -1)))
+
+;; The integer type a narrow integer has in C before it is extended to `int`.
+;; `char` is C's, which is signed on both targets. A `bool` is always extended.
+(define (lower-c-abi-narrow-type [ty : (& ast.AstType)]) : ast.AstMaybeType
+  (match ty
+    [(or (I8) (I16) (U8) (U16)) (Some (deref ty))]
+    [(Char) (Some (I8))]
+    [_ (No)]))
 
 (define (lower-c-abi-args-as-at
   [scope : LowerExprScope]
   [state : LowerState]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
+  [extend-from : i64]
   [used : (&mut (Array i64 2))]
   [index : i64]
   [writes : i64]) : ResultLowerArgs
@@ -36891,25 +36923,33 @@
           [(Snapshot arg-state value later-writes)
             (match class
               [(No)
-                (match (lower-c-abi-args-as-at
-                  scope
-                  arg-state
-                  args
-                  types
-                  used
-                  (+ index 1)
-                  later-writes)
-                  [(Ok rest-state rest-values)
-                    (Ok
-                      rest-state
-                      (ir.compiler-ir-value-seq-prepend
-                        ;; `(Unit)` marks a struct passed in memory, below.
-                        (&
-                          (match arg-ty
-                            [(Unit) (I64 0)]
-                            [_ value]))
-                        (& rest-values)))]
-                  [(Err message) (Err message)])]
+                (match (match (if (>= index extend-from)
+                  (lower-c-abi-narrow-type (& arg-ty))
+                  (ast.AstMaybeType.No))
+                  [(Some narrow)
+                    (lower-cast-value arg-state (& value) (& narrow) (I32))]
+                  [(No) (Expr arg-state value arg-ty)])
+                  [(Expr word-state word _)
+                    (match (lower-c-abi-args-as-at
+                      scope
+                      word-state
+                      args
+                      types
+                      extend-from
+                      used
+                      (+ index 1)
+                      later-writes)
+                      [(Ok rest-state rest-values)
+                        (Ok
+                          rest-state
+                          (ir.compiler-ir-value-seq-prepend
+                            ;; `(Unit)` marks a struct passed in memory, below.
+                            (&
+                              (match arg-ty
+                                [(Unit) (I64 0)]
+                                [_ word]))
+                            (& rest-values)))]
+                      [(Err message) (Err message)])])]
               [(Integer scalar-ty size)
                 ;; A register-resident aggregate is carried as a
                 ;; single-word scalar -- `value` is already the word the C
@@ -36934,6 +36974,7 @@
                       scalar-state
                       args
                       types
+                      extend-from
                       used
                       (+ index 1)
                       later-writes)
@@ -36964,6 +37005,7 @@
                       slot-state
                       args
                       types
+                      extend-from
                       used
                       (+ index 1)
                       later-writes)
@@ -36980,6 +37022,7 @@
                   arg-state
                   args
                   types
+                  extend-from
                   used
                   (+ index 1)
                   later-writes)
@@ -37008,6 +37051,7 @@
                       copy-state
                       args
                       types
+                      extend-from
                       used
                       (+ index 1)
                       later-writes)
@@ -37212,9 +37256,10 @@
   [name : String]
   [args : ast.AstExprList]
   [param-types : ast.AstTypeList]
+  [fixed : i64]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-c-abi-args-as scope state args param-types (& result-ty))
+  (match (lower-c-abi-args-as scope state args param-types fixed (& result-ty))
     [(Ok args-state values)
       (lower-c-abi-call-values
         scope.ctx
@@ -38013,6 +38058,7 @@
                       name
                       args
                       call-param-types
+                      (tc_core.tc-context-type-list-len scope.ctx param-types)
                       call-result-ty
                       origin)
                     (lower-direct-call-from-call-args
@@ -38300,6 +38346,7 @@
         (tc_core.tc-resolve-type-list
           scope.ctx
           (tc_core.tc-context-type-list scope.ctx param-types))
+        (tc_core.tc-context-type-list-len scope.ctx param-types)
         (&
           (lower-call-declared-result-type scope.ctx declared-result result-ty)))
         [(ResultLowerArgs.Ok args-state values)

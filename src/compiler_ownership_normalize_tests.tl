@@ -741,11 +741,11 @@
     [index : i64 0]
     (when
       (!= mode 2)
-      (while (<= index text-type.handle.index)
+      (while (<= index (cast text-type.handle.index : i64))
         (begin
           (__tl_array-push!
             classes
-            (if (= index text-type.handle.index)
+            (if (= index (cast text-type.handle.index : i64))
               (norm.OwnershipNormalizeTypeClass 0 (= mode 1) 0 -1 false)
               (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false)))
           (set! index (+ index 1)))))
@@ -972,18 +972,18 @@
     [classes : (__tl_dyn-array norm.OwnershipNormalizeTypeClass)
       (__tl_make-array norm.OwnershipNormalizeTypeClass 0)]
     [index : i64 0]
-    (while (<= index signature.handle.index)
+    (while (<= index (cast signature.handle.index : i64))
       (let
         [class : norm.OwnershipNormalizeTypeClass
           (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false)]
         (when
-          (= index text-type.handle.index)
+          (= index (cast text-type.handle.index : i64))
           (set! class (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false)))
         (when
-          (= index shared-type.handle.index)
+          (= index (cast shared-type.handle.index : i64))
           (set! class (norm.OwnershipNormalizeTypeClass 1 true 1 -1 false)))
         (when
-          (= index mutable-type.handle.index)
+          (= index (cast mutable-type.handle.index : i64))
           (set! class (norm.OwnershipNormalizeTypeClass 2 false 2 -1 false)))
         (__tl_array-push! classes class)
         (set! index (+ index 1))))
@@ -1156,8 +1156,8 @@
     [fields : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [names : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [index : i64 0]
-    (__tl_array-push! fields text-type.handle.index)
-    (__tl_array-push! fields int-type.handle.index)
+    (__tl_array-push! fields (cast text-type.handle.index : i64))
+    (__tl_array-push! fields (cast int-type.handle.index : i64))
     (__tl_array-push! names -1)
     (__tl_array-push! names -2)
     (__tl_array-push!
@@ -1169,15 +1169,15 @@
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         false))
-    (while (<= index pair-type.handle.index)
+    (while (<= index (cast pair-type.handle.index : i64))
       (let
         [class : norm.OwnershipNormalizeTypeClass
           (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false)]
         (when
-          (= index pair-type.handle.index)
+          (= index (cast pair-type.handle.index : i64))
           (set! class (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false)))
         (when
-          (= index text-type.handle.index)
+          (= index (cast text-type.handle.index : i64))
           (set! class (norm.OwnershipNormalizeTypeClass 1 false 0 -1 false)))
         (__tl_array-push! classes class)
         (set! index (+ index 1))))

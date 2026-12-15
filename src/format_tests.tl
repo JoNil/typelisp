@@ -88,6 +88,56 @@
     [(rules.ResultFormatString.Ok formatted) formatted]
     [(rules.ResultFormatString.Err err) (io.panic err.message)]))
 
+(define (fmt-render-80-fixpoint? [source : String]) : bool
+  (let
+    [once : String (fmt-render-80 (string.copy (& source)))]
+    [twice : String (fmt-render-80 (string.copy (& once)))]
+    (and (string.eq (& once) (& source)) (string.eq (& twice) (& once)))))
+
+;; `...` followed by symbol bytes is one symbol, as in lex.tl; standalone `...`
+;; stays a symbol and a lone `.` still drives dotted projection syntax.
+(define (fmt-variadic-params-ok?) : bool
+  (let
+    [stream : tokens.FormatTokenStream
+      (format-lex "(...f64 ...i8 ...i64 ... .value)")]
+    (and
+      (= (format-token-tag-count (& stream) (tokens.fmt-tag-symbol)) 5)
+      (= (format-token-tag-count (& stream) (tokens.fmt-tag-dot)) 1)
+      (string.eq
+        (tokens.format-token-text (tokens.format-token-at stream 1))
+        "...f64")
+      (string.eq
+        (tokens.format-token-text (tokens.format-token-at stream 2))
+        "...i8")
+      (string.eq
+        (tokens.format-token-text (tokens.format-token-at stream 3))
+        "...i64")
+      (string.eq
+        (tokens.format-token-text (tokens.format-token-at stream 4))
+        "...")
+      (=
+        (tokens.format-token-tag (tokens.format-token-at stream 5))
+        (tokens.fmt-tag-dot))
+      (string.eq
+        (tokens.format-token-text (tokens.format-token-at stream 6))
+        "value")
+      (fmt-render-80-fixpoint?
+        "(extern (b [r : i64] [x : ...f64]) : i64 (:symbol \"b\"))")
+      (fmt-render-80-fixpoint?
+        "(extern (c [r : i64] [x : ...i8]) : i64 (:symbol \"c\"))")
+      (fmt-render-80-fixpoint?
+        "(extern (d [r : i64] [x : ...i64]) : i64 (:symbol \"d\"))")
+      (fmt-render-80-fixpoint?
+        "(extern (open [r : i64] ...) : i64 (:symbol \"open\"))")
+      (fmt-render-80-fixpoint?
+        "(define (main) : i64\n  (begin\n    (array-ref items 0).value\n    (tuple-ref items 0).value\n    (deref item).inner.value))"))))
+
+(test
+  fmt-variadic-parameter-ellipsis-stays-attached
+  (unless
+    (fmt-variadic-params-ok?)
+    (io.panic "fmt variadic parameter ellipsis regression")))
+
 ;; A match or cond arm with several body forms breaks like a `begin` body;
 ;; one-form arms, a cond without a multi-form arm and a `cond` macro signature
 ;; keep their layout.
@@ -589,6 +639,7 @@
       (return 14))
     (unless (string.eq loops (format-rules-loops-expected)) (return 15))
     (unless (format-rules-offset-slice-preserved?) (return 10))
+    (unless (fmt-variadic-params-ok?) (return 16))
     42))
 
 (define (format-source-span-eq?

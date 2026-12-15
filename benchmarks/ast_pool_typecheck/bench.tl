@@ -671,8 +671,8 @@
         [raw : AstType (ast-type-pool-get type-seg-ptrs inner)]
         [un : AstType (ast-type-unspan type-seg-ptrs raw)]
         [inner-l : i64 (ast-type-layout-node type-seg-ptrs (& un))]
-        (if (< (ast-layout-align inner-l) 1)
-          (ast-pack-layout 8 8 ty-class-deref)
+        (begin
+          (< (ast-layout-align inner-l) 1)
           (ast-pack-layout 8 8 ty-class-deref)))]
     [(TyPtr inner _ _ _)
       (let
