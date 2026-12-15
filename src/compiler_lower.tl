@@ -58583,16 +58583,22 @@
 (define (lower-predicated-tail-limit [offset : i64]) : i64
   (- 9223372036854775807 offset))
 
+;; Whether the predicated tail may run its one masked gang at `index` and end
+;; the loop. Besides bounds, the gang must cover every remaining iteration:
+;; the gang loop's entry guard refuses some starts (any below zero, #11845),
+;; and the scalar tail then reaches here with several gangs left.
 (define (lower-predicated-tail-ok
   [state : LowerState]
   [index-var : i64]
   [end-value : (& end-value ir.CompilerIrValue)]
-  [arrays : LowerArrayVarSet]) : LowerExpr
+  [arrays : LowerArrayVarSet]
+  [lanes : i64]) : LowerExpr
   (let
     [s : LowerState state]
     [max-offset : i64 (lower-array-var-set-max-offset arrays)]
     [ok : ir.CompilerIrValue Unit]
     [within : ir.CompilerIrValue Unit]
+    [remaining : ir.CompilerIrValue Unit]
     (lower-spmd-bind-value!
       s
       ok
@@ -58606,10 +58612,15 @@
         end-value
         (& (I64 (lower-predicated-tail-limit max-offset)))))
     (lower-spmd-bind-value! s ok (lower-emit-binop s (And) ok within (Bool)))
+    ;; Only read when `0 <= index`, where `end - index` cannot overflow.
+    (lower-spmd-bind-value!
+      s
+      remaining
+      (lower-emit-binop s (Sub) (deref end-value) (Var index-var) (I64)))
     (lower-spmd-bind-value!
       s
       within
-      (lower-vector-loop-i64-compare s (Le) (& (Var index-var)) end-value))
+      (lower-vector-loop-i64-compare s (Le) (& remaining) (& (I64 lanes))))
     (match (lower-emit-binop s (And) ok within (Bool))
       [(Expr next-s value _)
         (lower-predicated-array-set-end-ok
@@ -63578,7 +63589,12 @@
                 (lower-spmd-bind-value!
                   s
                   tail-safe
-                  (lower-predicated-tail-ok s index-var (& end-value) arrays))
+                  (lower-predicated-tail-ok
+                    s
+                    index-var
+                    (& end-value)
+                    arrays
+                    lanes))
                 (set!
                   s
                   (lower-spmd-branch-to-body
