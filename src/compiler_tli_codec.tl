@@ -2608,7 +2608,7 @@
     [module-name : String (tli-read-name! rd pool)]
     [symbol : String (tli-read-name! rd pool)]
     [abi : i64 (tli-read-tag! rd 3)]
-    [meta : i64 (tli-read-tag! rd 2)]
+    [meta : i64 (tli-read-tag! rd tli.tli-fn-meta-wrapped-export)]
     [export-symbol : String (tli-read-name! rd pool)]
     [extern? : bool (tli-read-bool! rd)]
     [extern-flags : i64 (cursor.read-u64! (&mut rd.cursor))]

@@ -1,0 +1,12 @@
+# Safety and runtime contract cases for private `(__tl_make-array-uninit T n)`.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+make_array_uninit_safe_reject|check-fail|tests/safety/make_array_uninit_safe_reject.tl|tests/safety/make_array_uninit_safe_reject.tl:3:3|typecheck: __tl_make-array-uninit requires unsafe context
+make_array_uninit_non_zii_reject|check-fail|tests/safety/make_array_uninit_non_zii_reject.tl|-|is not zero-initializable (reason: box); construct the elements explicitly
+make_array_uninit_cleanup_reject|check-fail|tests/safety/make_array_uninit_cleanup_reject.tl|-|is not zero-initializable (reason: cleanup-owner); construct the elements explicitly
+make_array_uninit_indirect_cleanup_reject|check-fail|tests/safety/make_array_uninit_indirect_cleanup_reject.tl|-|is not zero-initializable (reason: cleanup-owner); construct the elements explicitly
+make_array_uninit_arena_escape_reject|check-fail|tests/safety/make_array_uninit_arena_escape_reject.tl|-|region-tagged value cannot escape with-arena 'scoped'
+make_array_uninit_comptime_reject|check-fail|tests/safety/make_array_uninit_comptime_reject.tl|-|__tl_make-array-uninit
+make_array_uninit_neg_len_trap|run-trap|tests/safety/make_array_uninit_neg_len_trap.tl|134|array index out of bounds
+make_array_uninit_overflow_trap|run-trap|tests/safety/make_array_uninit_overflow_trap.tl|134|array index out of bounds
+make_array_uninit_ok|run-exit|tests/safety/make_array_uninit_ok.tl|42|-

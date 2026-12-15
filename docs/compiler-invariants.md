@@ -152,7 +152,10 @@ TypeLisp parameter needs memory transport without selecting the platform ABI.
 C exports retain `Platform` for their raw link entry, while their IR function
 name uses `Internal`. Package metadata appends `$typelisp` to the validated C
 identifier; the backend resolves this identity to a distinct body on Windows
-and to the existing C symbol on SysV. Windows emits a C entry that saves RSI/RDI, forwards the actual lowered physical words
+and to the existing C symbol on SysV. An export with a `bool` parameter or a
+`(:repr c)` struct parameter or result gives its C symbol to a converting wrapper,
+so its metadata is `<body>$<C identifier>$typelisp`: the backend calls the body,
+and the typechecker and the duplicate-symbol checks read the C identifier. Windows emits a C entry that saves RSI/RDI, forwards the actual lowered physical words
 (including hidden sret and register groups). Up to four physical words need
 no moves: a leaf entry tail-enters one object-local bridge via volatile R11;
 that bridge owns the shadow area, RSI/RDI saves and SEH record. Wider entries

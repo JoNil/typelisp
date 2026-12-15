@@ -3522,6 +3522,21 @@
       (set! (array-ref a 1) 2)
       (+ (array-length a) (+ (array-ref a 0) (array-ref a 1))))))")
 
+(define (compiler-lower-make-array-uninit-source) : String
+  "(define (main [n : u32]) : i64
+  (let
+    [a : (__tl_dyn-array i64) (unsafe (__tl_make-array-uninit i64 n))]
+    (begin
+      (set! (array-ref a 0) 40)
+      (set! (array-ref a 1) 2)
+      (+ (array-length a) (+ (array-ref a 0) (array-ref a 1))))))")
+
+(define (compiler-lower-make-array-uninit-zero-source) : String
+  "(define (main) : i64
+  (let
+    [a : (__tl_dyn-array i64) (unsafe (__tl_make-array-uninit i64 0))]
+    (array-length a)))")
+
 (define (compiler-lower-make-array-string-source) : String
   "(define (main [n : i64]) : i64
   (let
@@ -9011,6 +9026,76 @@
           (lower-test-function-i64-binop-op-count functions "main" (Le)))
         (= (lower-test-function-call-count functions "main" "tl_array_zero") 1))]
     [_ false]))
+
+(define (compiler-lower-make-array-uninit-shape-ok?) : bool
+  (and
+    (= (comptime (size-of (type ast.AstExpr))) 40)
+    (= (comptime (size-of (type ir.CompilerIrInstr))) 64)
+    (match (lower.lower-compiler-source
+      (compiler-lower-make-array-uninit-source))
+      [(Ok program _ lower-owner)
+        (let
+          [ok : bool
+            (match (lower-test-opt-verify-program (& program))
+              [(optimize.ResultCompilerOptimizeVerify.Ok)
+                (match (& program)
+                  [(Program _ functions _ _)
+                    (and
+                      (=
+                        (lower-test-functions-call-count functions "tl_alloc")
+                        1)
+                      (>
+                        (lower-test-functions-call-count
+                          functions
+                          "tl_oob_abort")
+                        0)
+                      (=
+                        (lower-test-function-call-count
+                          functions
+                          "main"
+                          "tl_array_zero")
+                        0)
+                      (=
+                        (lower-test-function-call-count
+                          functions
+                          "main"
+                          "tl_alloc_zeroed")
+                        0))])]
+              [_ false])]
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner))
+          ok)]
+      [_ false])
+    (match (lower.lower-compiler-source
+      (compiler-lower-make-array-uninit-zero-source))
+      [(Ok program _ lower-owner)
+        (let
+          [ok : bool
+            (match (lower-test-opt-verify-program (& program))
+              [(optimize.ResultCompilerOptimizeVerify.Ok)
+                (match (& program)
+                  [(Program _ functions _ _)
+                    (and
+                      (=
+                        (lower-test-functions-call-count functions "tl_alloc")
+                        0)
+                      (=
+                        (lower-test-function-call-count
+                          functions
+                          "main"
+                          "tl_array_zero")
+                        0)
+                      (=
+                        (lower-test-function-call-count
+                          functions
+                          "main"
+                          "tl_alloc_zeroed")
+                        0))])]
+              [_ false])]
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner))
+          ok)]
+      [_ false])))
 
 ;; Refs #9670: a null check is a comparison, so its BinOp field carries the
 ;; operand type -- the pointer or CFunc word against the I64 zero literal --
