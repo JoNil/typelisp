@@ -105863,12 +105863,34 @@
           [(Ok (Extern _ _ (Function) _ _)) true]
           [_ false])))))
 
+;; Whether static data can hold `(cast INNER : TY-ID)` as INNER's literal
+;; written at that type. A cast to or from a float, or of a value with another
+;; type, needs a startup conversion.
+(define (tc-global-static-cast? [ctx : TcContext] [inner : i64] [ty-id : i64]) : bool
+  (let
+    [ty : ast.AstType (tc-resolve-type ctx (tc-context-type-get ctx ty-id))]
+    (match (tc-context-expr-get ctx (tc-context-semantic-id ctx inner))
+      [(or (Ann nested from-id) (Cast nested from-id))
+        (and
+          (tc-type-eq
+            (tc-resolve-type ctx (tc-context-type-get ctx from-id))
+            ty)
+          (tc-global-static-cast? ctx nested ty-id))]
+      [_
+        (let
+          [kind : i64 (tc-global-static-array-element-kind ctx inner)]
+          (and
+            (>= kind 0)
+            (= (= kind 1) (= (tc-global-static-scalar-kind ctx ty) 1))))])))
+
 ;; The static array encoder handles literal bits of the element's kind.
-;; Casts that change the literal's kind need a startup conversion.
 (define (tc-global-static-array-element-kind [ctx : TcContext] [id : i64]) : i64
   (match (tc-context-expr-get ctx (tc-context-semantic-id ctx id))
-    [(or (Ann inner _) (Cast inner _))
-      (tc-global-static-array-element-kind ctx inner)]
+    [(Ann inner _) (tc-global-static-array-element-kind ctx inner)]
+    [(Cast inner ty-id)
+      (if (tc-global-static-cast? ctx inner ty-id)
+        (tc-global-static-array-element-kind ctx inner)
+        -1)]
     [(Literal (Int _ _)) 0]
     [(Literal (Float _)) 1]
     [(Literal (Bool _)) 2]
@@ -105913,8 +105935,8 @@
   [ty : ast.AstType]
   [id : i64]) : bool
   (match (tc-context-expr-get ctx (tc-context-semantic-id ctx id))
-    [(or (Ann inner _) (Cast inner _))
-      (tc-global-initializer-static? ctx ty inner)]
+    [(Ann inner _) (tc-global-initializer-static? ctx ty inner)]
+    [(Cast inner ty-id) (tc-global-static-cast? ctx inner ty-id)]
     [(or (Literal _) (BinaryData _) (SpmdProgramIndex) (SpmdProgramCount)) true]
     [(Var name)
       (tc-global-function-symbol? ctx (tc-global-effect-handle ctx Nil name))]

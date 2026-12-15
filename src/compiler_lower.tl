@@ -73340,6 +73340,10 @@
     [(Cast inner-box cast-ty-id)
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
+        (unless
+          (tc_core.tc-global-static-cast? ctx inner-box cast-ty-id)
+          (return
+            (Err (lower-err "lower: global initializer converts at startup"))))
         (lower-global-value-ref
           ctx
           names

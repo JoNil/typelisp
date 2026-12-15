@@ -6,8 +6,10 @@
 # A shift has its left operand's type: the context's, else the type of a bare
 # literal's peer (the count), else the operand's own (i32 for an untyped
 # computed value). A count outside the left type's width traps at run time and
-# is a diagnostic at compile time. A constant f64 cast to f32 rounds as
-# cvtsd2ss does, to an infinity past the f32 range.
+# is a diagnostic at compile time. A comptime template argument has its
+# parameter's type. A constant f64 cast to f32 rounds as cvtsd2ss does, to an
+# infinity past the f32 range, and a global initializer keeps every cast of a
+# nested one.
 
 args --stdlib-root {{root}}/stdlib
 
@@ -65,6 +67,77 @@ file shift_rows.tl
   (io.print "add-shr {} {} {}\n" (comptime (cast (+ (ann 1 : i8) (shr (+ 100 100) 1)) : i64)) g14 (r14 1))
   (io.print "compare-shr-u8 {} {} {}\n" (comptime (< (ann -1 : i16) (shr (bit-not 0) (ann 12 : u8)))) g15 (r15 -1 12))
   (io.print "compare-div {} {} {}\n" (comptime (< (ann 0 : i8) (/ (+ 100 100) 2))) g16 (r16 0))
+  0)
+end-file
+
+file comptime_arg_rows.tl
+(import stdlib.io)
+
+(define (t64 [comptime n : i64]) : i64 n)
+(define (id64 [n : i64]) : i64 n)
+
+(define (r1 [k : i64]) (:cold) : i64 (id64 (shl (+ 2147483647 0) k)))
+(define (r2 [k : i8]) (:cold) : i64 (id64 (shl (+ 1 2) k)))
+(define (r3 [k : u64]) (:cold) : i64 (id64 (shl (bit-not 0) k)))
+(define (r4 [k : u32]) (:cold) : i64 (id64 (shl 3 k)))
+(define (r5 [k : i8]) (:cold) : i64 (id64 (shr (- 0 64) k)))
+(define (r6 [x : i64]) (:cold) : i64 (id64 (+ x (shr (+ 2147483647 1) 1))))
+
+(define (main) : i64
+  (io.print "arg-computed-i64 {} {}\n" (t64 (shl (+ 2147483647 0) (ann 3 : i64))) (r1 3))
+  (io.print "arg-computed-i8 {} {}\n" (t64 (shl (+ 1 2) (ann 31 : i8))) (r2 31))
+  (io.print "arg-bit-not-u64 {} {}\n" (t64 (shl (bit-not 0) (ann 33 : u64))) (r3 33))
+  (io.print "arg-literal-u32 {} {}\n" (t64 (shl 3 (ann 31 : u32))) (r4 31))
+  (io.print "arg-shr {} {}\n" (t64 (shr (- 0 64) (ann 2 : i8))) (r5 2))
+  (io.print "arg-add {} {}\n" (t64 (+ (ann 1 : i64) (shr (+ 2147483647 1) 1))) (r6 1))
+  0)
+end-file
+
+file typed_left_rows.tl
+(import stdlib.io)
+
+(define (r1 [x : i8]) (:cold) : i8 (+ x (shr (+ 100 100) 1)))
+(define (r2 [x : u8]) (:cold) : u8 (bit-xor x (/ (+ 200 100) 2)))
+
+(define (main) : i64
+  (let
+    [v (comptime (+ (ann 50 : i8) (shr (+ 100 100) 1)))]
+    [w (comptime (bit-xor (ann 1 : u8) (/ (+ 200 100) 2)))]
+    (io.print "let-add-i8 {} {}\n" v (r1 50))
+    (io.print "let-xor-u8 {} {}\n" w (r2 1)))
+  (io.print "bare-add-i8 {} {}\n" (comptime (+ (ann 50 : i8) (shr (+ 100 100) 1))) (r1 50))
+  0)
+end-file
+
+file global_cast_rows.tl
+(import stdlib.io)
+
+(define g1 : f64 (cast (cast 1e300 : f32) : f64))
+(define g2 : f64 (cast (cast 3.4028235e38 : f32) : f64))
+(define g3 : f64 (cast (cast -1e300 : f32) : f64))
+(define g4 : f64 (cast (ann 0.1 : f32) : f64))
+(define g5 : f32 (cast (cast 0.1 : f64) : f32))
+(define g6 : f64 (cast 3 : f64))
+(define g7 : i64 (cast 1.5 : i64))
+(define g8 : i64 (cast (cast 300 : u8) : i64))
+(define g9 : (Array f64 2) (array (cast (cast 1.5 : f32) : f64) 2.0))
+
+(define (f32->f64 [x : f64]) (:cold) : f64 (cast (cast x : f32) : f64))
+(define (f64->f32 [x : f64]) (:cold) : f32 (cast x : f32))
+(define (i64->f64 [x : i64]) (:cold) : f64 (cast x : f64))
+(define (f64->i64 [x : f64]) (:cold) : i64 (cast x : i64))
+(define (u8->i64 [x : i64]) (:cold) : i64 (cast (cast x : u8) : i64))
+
+(define (main) : i64
+  (io.print "global-inf {} {}\n" g1 (f32->f64 1e300))
+  (io.print "global-max {}\n" (= g2 (f32->f64 3.4028235e38)))
+  (io.print "global-neg-inf {} {}\n" g3 (f32->f64 -1e300))
+  (io.print "global-ann {}\n" (= g4 (f32->f64 0.1)))
+  (io.print "global-f32 {} {}\n" g5 (f64->f32 0.1))
+  (io.print "global-int-float {} {}\n" g6 (i64->f64 3))
+  (io.print "global-float-int {} {}\n" g7 (f64->i64 1.5))
+  (io.print "global-narrow {} {}\n" g8 (u8->i64 300))
+  (io.print "global-array {} {}\n" (array-ref g9 0) (f32->f64 1.5))
   0)
 end-file
 
@@ -141,6 +214,51 @@ match ^compare-shr true true true$
 match ^add-shr -27 -27 -27$
 match ^compare-shr-u8 false false false$
 match ^compare-div false false false$
+
+# A comptime argument has the parameter's type, so an untyped shifted value is
+# an i64 here.
+case c340-comptime-arg-rows
+source {{work}}/comptime_arg_rows.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 0
+in stdout
+match ^arg-computed-i64 17179869176 17179869176$
+match ^arg-computed-i8 6442450944 6442450944$
+match ^arg-bit-not-u64 -8589934592 -8589934592$
+match ^arg-literal-u32 6442450944 6442450944$
+match ^arg-shr -16 -16$
+match ^arg-add 1073741825 1073741825$
+
+# A typed left operand types its peer even where the result has a context.
+case c340-typed-left-rows
+source {{work}}/typed_left_rows.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 0
+in stdout
+match ^let-add-i8 22 22$
+match ^let-xor-u8 23 23$
+match ^bare-add-i8 22 22$
+
+case c340-global-cast-rows
+source {{work}}/global_cast_rows.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 0
+in stdout
+match ^global-inf inf inf$
+match ^global-max true$
+match ^global-neg-inf -inf -inf$
+match ^global-ann true$
+match ^global-f32 0.1 0.1$
+match ^global-int-float 3 3$
+match ^global-float-int 1 1$
+match ^global-narrow 44 44$
+match ^global-array 1.5 1.5$
 
 # The count is checked against the context's width, not the count's.
 case c340-shift-comptime-range

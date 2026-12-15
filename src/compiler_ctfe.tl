@@ -11639,6 +11639,8 @@
         (& (ast.AstMaybeType.No))
         (& (ast.AstMaybeType.No)))]))
 
+;; Evaluate the operands at their context types. A typed integer left operand
+;; keeps its own type and gives it to a right operand that has a context.
 (define (ctfe-eval-binary-at
   [op : ast.AstBinOp]
   [left-id : i64]
@@ -11652,7 +11654,18 @@
     [(Ok lv left-fuel)
       (let
         [left-kind : i64 ctfe-int-result-kind]
-        (match (ctfe-eval-id-expected right-id (& env) left-fuel right-expected)
+        [right-ty : ast.AstMaybeType
+          (match (& lv)
+            [(I64 _)
+              (if (and
+                (ctfe-int-typed-kind? left-kind)
+                (match right-expected
+                  [(Some _) true]
+                  [(No) false]))
+                (ast.AstMaybeType.Some (ctfe-int-kind-type left-kind))
+                (deref right-expected))]
+            [_ (deref right-expected)])]
+        (match (ctfe-eval-id-expected right-id (& env) left-fuel (& right-ty))
           [(Ok rv right-fuel)
             (ctfe-apply-binop-kinds
               op
