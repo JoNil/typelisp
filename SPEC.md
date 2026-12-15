@@ -7634,7 +7634,7 @@ all it is given or holds. So these are rejected although they are safe:
 | A handle stored during a phase and used after its `arena.rewind-safe!` | what a phase's calls store may be allocated in it | store the handle before the phase is taken |
 | A lambda that holds only a scalar, stored by a function that has an arena value in a local | a closure may hold what its function's locals do | make the lambda in a function that is given only the scalar, or name a function |
 | A lambda bound to a local and then passed on next to a value that holds a handle, when it stores an allocation in a global | the local may be any function | pass the lambda or a named function directly |
-| Arena content that a function of a package dependency hands to a function value that is not its parameter, such as a local or a field | the dependency's interface names only parameters | call the parameter itself |
+| Arena content given to a function of a package dependency that calls a function value which is not its parameter, when it, or a function such a value can be, stores an allocation in a global | the dependency's interface does not say which argument the call keeps | take the function as a parameter |
 | An argument that the callee keeps, right after a `(&mut x)` argument where `x` holds arena content | the borrow is taken to reach the next argument | bind the borrow to a local first |
 
 A value allocated through a handle kept in a struct does not take the arena's

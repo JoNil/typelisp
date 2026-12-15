@@ -856,6 +856,7 @@
       (extract-fixture-module
         (string.copy
           "(module fixture)
+(import stdlib.arena)
 (import stdlib.string)
 (define kept : String \"\")
 (defstruct Hook (run (-> String unit)))
@@ -867,6 +868,8 @@
 (define (fresh [a : i64]) : String (string.int->string a))
 (define (call [f : (-> String unit)] [b : String]) : unit (f b))
 (define (hook [a : (& Hook)] [b : String]) : unit (a.run b))
+(defstruct Lend (run (-> arena.Arena unit)))
+(define (lend [a : (& Lend)] [b : arena.Arena]) : unit (a.run b))
 (extern (foreign [a : i64]) : i64 (:symbol \"foreign\"))
 "))]
     [unknown : i64 tli.tli-call-flow-unknown]
@@ -880,10 +883,15 @@
       "fresh"
       (array 0 0 tli.tli-call-flow-own 0))
     (extract-assert-call-flow (& row) "call" (array 0 0 0 1))
-    ;; A stored function may keep and return all it is given or holds.
+    ;; What the stored function keeps is up to the program that reads the row,
+    ;; but for one that takes a handle.
     (extract-assert-call-flow
       (& row)
       "hook"
+      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
+    (extract-assert-call-flow
+      (& row)
+      "lend"
       (array (+ tli.tli-call-flow-own 3) 0 (+ tli.tli-call-flow-own 3) 0))
     (extract-assert-call-flow
       (& row)

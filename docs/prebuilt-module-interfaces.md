@@ -298,10 +298,12 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    `u64 call_flow[4]` (whose content the function may store into a global,
    store through an argument and return, and which parameters it calls: bit
    `i` below 59 is parameter `i`, bit 60 what it allocates where its caller
-   allocates, and bit 61 anything. The producer reads the facts off the same
-   scan a source caller does, `tc-call-flow-rows`, but takes a function value
-   that is no parameter to keep, store and return all it is given or holds:
-   which functions it can be is up to the program that reads the row. Extern,
+   allocates, and bit 61 anything. In the first, bit 59 says that it calls
+   function values that are no parameters and take no arena handle: which
+   functions those can be is up to the program that reads the row, and what they
+   keep it finds through `arena_call_set`, as from source. One that takes a
+   handle, or whose type is not known, keeps all it is given. The producer reads
+   the facts off the same scan a source caller does, `tc-call-flow-rows`. Extern,
    dispatch and lambda rows say nothing, bit 61 four times,
    and a call of one may do all that its types allow
    ([#11653](https://github.com/JoNil-Botta/typelisp/issues/11653))),

@@ -110480,6 +110480,21 @@
     [(Some known) (= (tc-flow-parts ctx (& known) false) 0)]
     [(No) false]))
 
+;; Whether a function value of type `ty` takes an arena handle, for all that is
+;; known.
+(define (tc-flow-takes-handle? [ctx : TcContext] [ty : ast.AstMaybeType]) : bool
+  (match ty
+    [(Some known)
+      (match (tc-type-strip-region-ref (& known))
+        [(Func params _)
+          (!=
+            (bit-and
+              (tc-flow-parts ctx (& (ast.AstType.Tuple params)) false)
+              12)
+            0)]
+        [_ true])]
+    [(No) true]))
+
 ;; Whether some function that a value of type `ty`, or else of `arity`, can be
 ;; may store into a global, by the arena-store summary.
 (define (tc-flow-value-keeps?
@@ -110628,6 +110643,11 @@
         (begin
           (for [role (iterator.range 0 4)]
             (tc-flow-add! c index role (array-ref row role)))
+          (when
+            (and
+              (!= (bit-and (array-ref row 0) tli.tli-call-flow-values) 0)
+              (tc-flow-node-keeps? ctx c.graph.indirect index))
+            (tc-flow-add! c index 0 tc-flow-unknown))
           0)
         3))))
 
@@ -110794,7 +110814,11 @@
   (let
     [out : i64
       (bit-or
-        (bit-and origin tc-flow-unknown)
+        (bit-and
+          origin
+          (if (= c.subject -2)
+            (bit-or tc-flow-unknown tli.tli-call-flow-values)
+            tc-flow-unknown))
         (if (= (bit-and origin tc-flow-own) 0)
           0
           (tc-flow-allocated c)))]
@@ -110990,7 +111014,15 @@
               [(not calls?) true]
               [(>= function 0) true]
               [builtin? false]
-              ;; Its reader's program may have others that keep it.
+              ;; The reader of a row knows which functions there are.
+              [(and
+                (= c.subject -2)
+                (not
+                  (tc-flow-takes-handle?
+                    ctx
+                    (tc-global-effect-known-type ctx c site c.bindings.len))))
+                (tc-flow-add! c at 0 tli.tli-call-flow-values)
+                false]
               [(= c.subject -2) true]
               [else
                 (tc-flow-value-keeps?
