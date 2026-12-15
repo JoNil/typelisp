@@ -3766,7 +3766,7 @@
   [st : (&mut OptRangeState)]
   [dst : i64]
   [ty : (& ast.AstType)]) : unit
-  (opt-range-prescan-set-ir-int-meta! st dst (ir.ir-type-pack-ref ty)))
+  (opt-range-prescan-set-ir-int-meta! st dst (ir.ir-type-pack-primitive-ref ty)))
 
 (define (opt-range-prescan-def-ty!
   [st : (&mut OptRangeState)]

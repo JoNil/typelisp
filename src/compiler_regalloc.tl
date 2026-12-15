@@ -1787,7 +1787,7 @@
 ;; so those pairs are not same-valued at the 64-bit register level.
 ;; Pack bit(0..5), mask(6..11), width(12..14), signed(15); ext stores mask<<1, bit 0 = bad.
 (define (compiler-reg-ext-info [ty : (& ast.AstType)]) : i64
-  (compiler-reg-ext-info-ir (ir.ir-type-pack-ref ty)))
+  (compiler-reg-ext-info-ir (ir.ir-type-pack-primitive-ref ty)))
 
 (define (compiler-reg-ext-info-ir [ty : ir.CompilerIrType]) : i64
   (match ty.bits
@@ -1815,7 +1815,7 @@
   [e : (& (__tl_dyn-array i64))]
   [v : i64]
   [t : (& ast.AstType)]) : bool
-  (compiler-reg-ext-ok-ir? e v (ir.ir-type-pack-ref t)))
+  (compiler-reg-ext-ok-ir? e v (ir.ir-type-pack-primitive-ref t)))
 
 (define (compiler-reg-ext-ok-ir?
   [e : (& (__tl_dyn-array i64))]

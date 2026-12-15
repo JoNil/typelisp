@@ -5840,9 +5840,115 @@
       (= use.kind kind)
       (= use.id id))))
 
+(define (compiler-ir-smoke-ir-type-primitive-ref-ok?
+  [ty : ast.AstType]
+  [primitive? : bool]) : bool
+  (let
+    [packed : compiler_ir_types.CompilerIrType
+      (compiler_ir_types.ir-type-pack-primitive-ref (& ty))]
+    (if primitive?
+      (and
+        (= packed.bits (compiler_ir_types.ir-type-pack ty).bits)
+        (compiler_ir_types.ir-type-primitive? packed))
+      (and
+        (= packed.bits 39)
+        (not (compiler_ir_types.ir-type-primitive? packed))
+        (= (compiler_ir_types.ir-type-tag packed) 19)))))
+
+(define (compiler-ir-smoke-switch-case-slots [lbl-a : i64] [lbl-b : i64]) : (__tl_dyn-array
+    compiler_ir_types.CompilerIrSwitchCase)
+  (__tl_make-array
+    (let
+      [first : compiler_ir_types.CompilerIrSwitchCase (Case 10 lbl-a)]
+      first)
+    (Case 20 lbl-b)))
+
+(define (compiler-ir-smoke-switch-case-seq-bounds-ok?) : bool
+  (let
+    [empty-of : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.compiler-ir-switch-case-seq-of
+        (__tl_make-array compiler_ir_types.CompilerIrSwitchCase 0)
+        0)]
+    [zii : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.CompilerIrSwitchCaseSeq
+        (unsafe
+          (int->ptr 0 : (Ptr compiler_ir_types.CompilerIrSwitchCase)))
+        0)]
+    [lbl-a : i64 (compiler_ir_types.compiler-ir-label "sw_a")]
+    [lbl-b : i64 (compiler_ir_types.compiler-ir-label "sw_b")]
+    [prefix0 : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.compiler-ir-switch-case-seq-of
+        (compiler-ir-smoke-switch-case-slots lbl-a lbl-b)
+        0)]
+    [prefix1 : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.compiler-ir-switch-case-seq-of
+        (compiler-ir-smoke-switch-case-slots lbl-a lbl-b)
+        1)]
+    [full : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.compiler-ir-switch-case-seq-of
+        (compiler-ir-smoke-switch-case-slots lbl-a lbl-b)
+        2)]
+    [cloned-zii : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.clone-compiler-ir-switch-case-seq (& zii))]
+    [cloned-full : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.clone-compiler-ir-switch-case-seq (& full))]
+    (and
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& empty-of)) 0)
+      (string.eq
+        (compiler_ir_types.compiler-ir-switch-case-seq-render (& empty-of))
+        "")
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& zii)) 0)
+      (string.eq
+        (compiler_ir_types.compiler-ir-switch-case-seq-render (& zii))
+        "")
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& cloned-zii)) 0)
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& prefix0)) 0)
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& prefix1)) 1)
+      (compiler-ir-switch-case-seq-entry-tag-label? (& prefix1) 0 10 "sw_a")
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& full)) 2)
+      (compiler-ir-switch-case-seq-entry-tag-label? (& full) 0 10 "sw_a")
+      (compiler-ir-switch-case-seq-entry-tag-label? (& full) 1 20 "sw_b")
+      (=
+        (compiler_ir_types.compiler-ir-switch-case-seq-count (& cloned-full))
+        2)
+      (compiler-ir-switch-case-seq-entry-tag-label? (& cloned-full) 0 10 "sw_a")
+      (compiler-ir-switch-case-seq-entry-tag-label? (& cloned-full) 1 20 "sw_b")
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.I64) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.I32) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.I16) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.I8) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.U64) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.U32) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.U16) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.U8) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.F64) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.F32) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Bool) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Char) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.String) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Str) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Bytes) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Unit) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Never) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Expr) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.ExprList) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Ptr 1) false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Struct 2) false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Func 3 4) false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok?
+        (ast.AstType.Array 5 8)
+        false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok?
+        (ast.AstType.CFunc 6 (ast.AstCFunctionMode.NonNull))
+        false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok?
+        (ast.AstType.Invalidate 7 8)
+        false))))
+
 (define (main) : i64
   (unless (compiler-ir-smoke-compact-layout-ok?) (return 29))
   (unless (compiler-ir-smoke-ir-type-roundtrip-ok?) (return 31))
+  (unless (compiler-ir-smoke-switch-case-seq-bounds-ok?) (return 33))
   (unless (compiler-ir-smoke-dst-or-parity-ok?) (return 32))
   (unless (compiler-ir-smoke-phi-role-ok?) (return 30))
   (let

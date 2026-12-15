@@ -973,6 +973,10 @@
 (define (compiler-ir-switch-case-seq-of
   [slots : (__tl_dyn-array CompilerIrSwitchCase)]
   [len : i64]) : CompilerIrSwitchCaseSeq
+  (when
+    (or (< len 0) (> len (array-length slots)))
+    (ci.intern-runtime-abort-string
+      "tl: switch-case-seq-of length out of bounds\n"))
   (CompilerIrSwitchCaseSeq
     (unsafe
       (ptr-cast (__tl_array-data slots) : (Ptr CompilerIrSwitchCase)))
@@ -1424,6 +1428,19 @@
 
 (define (ir-type-pack [ty : ast.AstType]) : CompilerIrType
   (ir-type-pack-ref (& ty)))
+
+(define (ir-type-pack-primitive-ref [ty : (& ast.AstType)]) : CompilerIrType
+  (let
+    [tag : u64
+      (unsafe
+        (ptr-read
+          (int->ptr
+            (ptr-read (ptr-cast (ptr-addr-of ty) : (Ptr u64)))
+            : (Ptr u64))))]
+    (CompilerIrType
+      (if (<= tag 18)
+        (bit-or 1 (shl tag 1))
+        39))))
 
 (define (ir-type-unpack [ty : CompilerIrType]) : ast.AstType
   (let
@@ -6495,6 +6512,10 @@
 (define (compiler-ir-switch-case-seq-borrow
   [cases : (& cases CompilerIrSwitchCaseSeq)]
   [index : i64]) : (& cases CompilerIrSwitchCase)
+  (when
+    (or (< index 0) (>= index cases.len))
+    (ci.intern-runtime-abort-string
+      "tl: switch-case-seq-borrow index out of bounds\n"))
   (let
     [ptr : (Ptr CompilerIrSwitchCase)
       (unsafe

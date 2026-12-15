@@ -1440,8 +1440,8 @@
   [from-ty : (& ast.AstType)]
   [to-ty : (& ast.AstType)]) : bool
   (opt-ir-int-cast-as-mov?
-    (ir.ir-type-pack-ref from-ty)
-    (ir.ir-type-pack-ref to-ty)))
+    (ir.ir-type-pack-primitive-ref from-ty)
+    (ir.ir-type-pack-primitive-ref to-ty)))
 
 (define (opt-value-to-i64 [value : (& ir.CompilerIrValue)]) : option_i64.Option
   (match value
@@ -8262,7 +8262,7 @@
     [bits : u64 ty.bits]
     (cond
       [(<= bits 1) (hash.i64 1)]
-      [(!= (bit-and bits 1) 0)
+      [(and (<= bits 37) (!= (bit-and bits 1) 0))
         (let
           [tag : i64 (cast (shr bits 1) : i64)]
           (cond
@@ -8822,7 +8822,7 @@
   [a : ir.CompilerIrType]
   [b : (& ast.AstType)]) : bool
   (if (ir.ir-type-primitive? a)
-    (= (ir.ir-type-tag a) (ir.ir-type-tag (ir.ir-type-pack-ref b)))
+    (= (ir.ir-type-tag a) (ir.ir-type-tag (ir.ir-type-pack-primitive-ref b)))
     (opt-type-eq bases (& (ir-ty a)) b)))
 
 (define (opt-ir-type-eq
@@ -10020,7 +10020,7 @@
   [_type-segment-bases : i64]
   [offset : (& offset ir.CompilerIrValue)]
   [ty : (& ty ast.AstType)]) : bool
-  (opt-bounds-ir-length-slot? offset (ir.ir-type-pack-ref ty)))
+  (opt-bounds-ir-length-slot? offset (ir.ir-type-pack-primitive-ref ty)))
 
 ;; --- conservative CFG simplification ----------------------------------------
 ;;

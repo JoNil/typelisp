@@ -13970,7 +13970,7 @@
           (compiler_regalloc.compiler-reg-clobber-binop-shift?
             (& op)
             (& rhs)
-            (compiler_ir_types.ir-type-pack-ref (& operand-ty)))
+            (compiler_ir_types.ir-type-pack-primitive-ref (& operand-ty)))
           (not
             (compiler-backend-binop-rcx-shift?
               backend-state
