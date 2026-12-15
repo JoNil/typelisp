@@ -35,15 +35,6 @@
   (owner u64)
   (revision u64))
 
-;; Per (importer, bare name) record of unqualified import bindings, used to
-;; decide flat generated import shadowing and overlaps without rescanning import
-;; declarations. `bindings` keys are (symbol key << 2) + slot: 0 flat source,
-;; 1 star/item source, 2 ambiguous pair. `flat` is true once any flat source is
-;; recorded, so ordinary lookups skip the map entirely.
-(defstruct CompilerImportSources
-  (bindings CompilerSymbolMap)
-  (flat bool))
-
 ;; Serialized identity allocation only; payloads remain with their map owner.
 ;; Zero is terminal exhaustion and is never accepted as a resolver capability.
 (define compiler-symbol-map-next-owner : u64
@@ -92,8 +83,7 @@
     ;; then physical provenance. Keeping the sidecar in the existing field
     ;; preserves TcContext's hot pass-by-value width.
     (__tl_dyn-array i64)
-    i64
-    CompilerImportSources))
+    i64))
 
 (defstruct CompilerSymbolsRef
   (:lifetimes symbols)
@@ -160,8 +150,7 @@
   (let
     [symbol-revision : CompilerSymbolMapRevision
       (match symbols
-        [(CompilerSymbols _ types _ _ _ _ _)
-          (compiler-symbol-map-revision types)])]
+        [(CompilerSymbols _ types _ _ _ _) (compiler-symbol-map-revision types)])]
     [field-revision : CompilerSymbolMapRevision
       (match registries
         [(CompilerRegistries _ fields _) (compiler-symbol-map-revision fields)])]
@@ -171,7 +160,7 @@
   [lease : (& lease (CompilerResolutionLease context))]) : bool
   (and
     (match lease.symbols
-      [(CompilerSymbols _ types _ _ _ _ _)
+      [(CompilerSymbols _ types _ _ _ _)
         (compiler-symbol-map-revision-current? types (& lease.symbol-revision))])
     (match lease.registries
       [(CompilerRegistries _ fields _)
@@ -441,9 +430,6 @@
 (define (compiler-symbol-map-empty) : CompilerSymbolMap
   (compiler-symbol-map-with-capacity 256))
 
-(define (compiler-import-sources-empty) : CompilerImportSources
-  (CompilerImportSources (compiler-symbol-map-empty) false))
-
 (define (compiler-symbol-map-missing-handle) : i64
   -1)
 
@@ -674,8 +660,7 @@
     (compiler-symbol-map-empty)
     (__tl_make-array ast.AstDecl capacity)
     (__tl_make-array i64 (* capacity 2))
-    decl-count
-    (compiler-import-sources-empty)))
+    decl-count))
 
 (define (compiler-symbols-empty-with-decls [decl-count : i64]) : CompilerSymbols
   (compiler-symbols-empty-with-decls-and-capacity decl-count decl-count))
@@ -713,7 +698,7 @@
   [symbols : (& symbols CompilerSymbols)]
   [name-id : i64]) : option_i64.Option
   (match symbols
-    [(CompilerSymbols values _ _ _ _ _ _)
+    [(CompilerSymbols values _ _ _ _ _)
       (match (compiler-symbol-map-lookup-id
         (& values)
         (compiler-symbol-name-id-key name-id))
@@ -727,14 +712,14 @@
   [symbols : (& symbols CompilerSymbols)]
   [name-id : i64]) : option_i64.Option
   (match symbols
-    [(CompilerSymbols _ types _ _ _ _ _)
+    [(CompilerSymbols _ types _ _ _ _)
       (compiler-symbol-map-lookup-id
         (& types)
         (compiler-symbol-name-id-key name-id))]))
 
 (defmacro (compiler-symbols-type-map-stamp [symbols : Expr]) : Expr
   `(match ,symbols
-    [(CompilerSymbols _ types _ _ _ _ _)
+    [(CompilerSymbols _ types _ _ _ _)
       (CompilerSymbolsMapStamp
         (cast
           (unsafe
@@ -744,7 +729,7 @@
 
 (defmacro (compiler-symbols-value-map-stamp [symbols : Expr]) : Expr
   `(match ,symbols
-    [(CompilerSymbols values _ _ _ _ _ _)
+    [(CompilerSymbols values _ _ _ _ _)
       (CompilerSymbolsMapStamp
         (cast
           (unsafe
@@ -758,7 +743,7 @@
 (define (compiler-symbols-macro-map-revision
   [symbols : (& symbols CompilerSymbols)]) : CompilerSymbolMapRevision
   (match symbols
-    [(CompilerSymbols _ _ macros _ _ _ _) (compiler-symbol-map-revision macros)]))
+    [(CompilerSymbols _ _ macros _ _ _) (compiler-symbol-map-revision macros)]))
 
 (define (compiler-symbols-missing-handle) : i64
   (compiler-symbol-map-missing-handle))
@@ -771,7 +756,7 @@
   [name-id : i64]
   [fallback : i64]) : i64
   (match symbols
-    [(CompilerSymbols values _ _ _ _ _ _)
+    [(CompilerSymbols values _ _ _ _ _)
       (let
         [handle : i64
           (compiler-symbol-map-lookup-handle-id
@@ -794,7 +779,7 @@
   [name-id : i64]
   [fallback : i64]) : i64
   (match symbols
-    [(CompilerSymbols _ types _ _ _ _ _)
+    [(CompilerSymbols _ types _ _ _ _)
       (let
         [handle : i64
           (compiler-symbol-map-lookup-handle-id
@@ -807,16 +792,16 @@
 (define (compiler-symbols-decls [symbols : (& symbols CompilerSymbols)]) : (__tl_dyn-array
     ast.AstDecl)
   (match (compiler-symbols-reference-shared-view symbols)
-    [(CompilerSymbols _ _ _ decls _ _ _) decls]))
+    [(CompilerSymbols _ _ _ decls _ _) decls]))
 
 (define (compiler-symbols-owner-module-ids
   [symbols : (& symbols CompilerSymbols)]) : (__tl_dyn-array i64)
   (match (compiler-symbols-reference-shared-view symbols)
-    [(CompilerSymbols _ _ _ _ owner-module-ids _ _) owner-module-ids]))
+    [(CompilerSymbols _ _ _ _ owner-module-ids _) owner-module-ids]))
 
 (define (compiler-symbols-decl-count [symbols : (& symbols CompilerSymbols)]) : i64
   (match symbols
-    [(CompilerSymbols _ _ _ _ _ decl-count _) decl-count]))
+    [(CompilerSymbols _ _ _ _ _ decl-count) decl-count]))
 
 (define (compiler-symbols-growth-capacity [capacity : i64] [required : i64]) : i64
   (if (>= capacity required)
@@ -835,14 +820,7 @@
   [symbols : (& CompilerSymbols)]
   [required : i64]) : CompilerSymbols
   (match (compiler-symbols-shared-view symbols)
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-module-ids
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-module-ids decl-count)
       (let
         [capacity : i64 (array-length decls)]
         (if (>= capacity required)
@@ -852,8 +830,7 @@
             macros
             decls
             owner-module-ids
-            decl-count
-            import-sources)
+            decl-count)
           (let
             [next-capacity : i64
               (compiler-symbols-growth-capacity capacity required)]
@@ -878,30 +855,15 @@
               macros
               next-decls
               next-owner-module-ids
-              decl-count
-              import-sources))))]))
+              decl-count))))]))
 
 (define (compiler-symbols-with-decl-count
   [symbols : CompilerSymbols]
   [decl-count : i64]) : CompilerSymbols
   (match symbols
-    [(CompilerSymbols
-      values
-      types
-      macros
-      decls
-      owner-module-ids
-      _
-      import-sources)
+    [(CompilerSymbols values types macros decls owner-module-ids _)
       (compiler-symbol-map-mutated! (&mut types))
-      (CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-module-ids
-        decl-count
-        import-sources)]))
+      (CompilerSymbols values types macros decls owner-module-ids decl-count)]))
 
 (define (compiler-symbols-duplicate-value-message [name : String]) : String
   (str_cat.str-cat "symbols: duplicate value declaration " name))
@@ -1121,14 +1083,7 @@
   [key-id : i64]
   [handle : i64]) : CompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-names decl-count)
       (let
         [_ : bool
           (compiler-symbols-bind-declaration!
@@ -1138,64 +1093,29 @@
             module-id
             key-id
             handle)]
-        (CompilerSymbols
-          values
-          types
-          macros
-          decls
-          owner-names
-          decl-count
-          import-sources))]))
+        (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-add-type-alias-key-id
   [symbols : CompilerSymbols]
   [key-id : i64]
   [handle : i64]) : CompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-names decl-count)
       (let
         [_ : bool
           (compiler-symbol-map-put-if-absent! (&mut types) key-id handle)]
-        (CompilerSymbols
-          values
-          types
-          macros
-          decls
-          owner-names
-          decl-count
-          import-sources))]))
+        (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-add-macro-alias-key-id
   [symbols : CompilerSymbols]
   [key-id : i64]
   [handle : i64]) : CompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-names decl-count)
       (let
         [_ : bool
           (compiler-symbol-map-put-if-absent! (&mut macros) key-id handle)]
-        (CompilerSymbols
-          values
-          types
-          macros
-          decls
-          owner-names
-          decl-count
-          import-sources))]))
+        (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-registries-add-variant-alias-key-id
   [registries : CompilerRegistries]
@@ -1257,14 +1177,7 @@
   [decl-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-names decl-count)
       (if (compiler-symbols-bind-declaration!
         (& owner-names)
         decl-count
@@ -1272,15 +1185,7 @@
         module-id
         name-id
         handle)
-        (Ok
-          (CompilerSymbols
-            values
-            types
-            macros
-            decls
-            owner-names
-            decl-count
-            import-sources))
+        (Ok (CompilerSymbols values types macros decls owner-names decl-count))
         (Err
           (compiler-symbols-duplicate-value-message
             (compiler-symbol-module-key-by-id module-id decl-name-id))))]))
@@ -1292,14 +1197,7 @@
   [decl-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-names decl-count)
       (if (compiler-symbols-bind-declaration!
         (& owner-names)
         decl-count
@@ -1307,15 +1205,7 @@
         module-id
         name-id
         handle)
-        (Ok
-          (CompilerSymbols
-            values
-            types
-            macros
-            decls
-            owner-names
-            decl-count
-            import-sources))
+        (Ok (CompilerSymbols values types macros decls owner-names decl-count))
         (Err
           (compiler-symbols-duplicate-type-message
             (compiler-symbol-module-key-by-id module-id decl-name-id))))]))
@@ -1327,14 +1217,7 @@
   [decl-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-names decl-count)
       (if (compiler-symbols-bind-declaration!
         (& owner-names)
         decl-count
@@ -1342,15 +1225,7 @@
         module-id
         name-id
         handle)
-        (Ok
-          (CompilerSymbols
-            values
-            types
-            macros
-            decls
-            owner-names
-            decl-count
-            import-sources))
+        (Ok (CompilerSymbols values types macros decls owner-names decl-count))
         (Err
           (compiler-symbols-duplicate-macro-message
             (compiler-symbol-module-key-by-id module-id decl-name-id))))]))
@@ -1435,144 +1310,6 @@
       handle
       (compiler-symbols-missing-handle))))
 
-;; Metadata key for an unqualified import binding: (symbol key << 2) + slot.
-;; Slots: 0 flat generated import source, 1 star/item source, 2 ambiguous pair.
-(define (compiler-symbols-import-meta-key [key-id : i64] [slot : i64]) : i64
-  (+ (shl key-id 2) slot))
-
-(define (compiler-symbols-import-pair-key [first : i64] [second : i64]) : i64
-  (compiler-composite-pair-key-id (+ first 1) (+ second 1)))
-
-;; Whether this symbol table has recorded any flat generated import binding.
-(define (compiler-symbols-import-sources-present?
-  [symbols : (& symbols CompilerSymbols)]) : bool
-  (match symbols
-    [(CompilerSymbols _ _ _ _ _ _ import-sources) import-sources.flat]))
-
-;; The ambiguous module pair recorded for `(importer-module-id, name-id)`, as
-;; a composite pair of module ids plus one each, or -1 when none.
-(define (compiler-symbols-import-ambiguity-pair-id
-  [symbols : (& symbols CompilerSymbols)]
-  [importer-module-id : i64]
-  [name-id : i64]) : i64
-  (match symbols
-    [(CompilerSymbols _ _ _ _ _ _ import-sources)
-      (if (not import-sources.flat)
-        -1
-        (let
-          [key-id : i64
-            (compiler-symbol-module-key-id-by-id importer-module-id name-id)]
-          (compiler-symbol-map-lookup-handle-id
-            (& import-sources.bindings)
-            (compiler-symbols-import-meta-key key-id 2))))]))
-
-(define (compiler-symbols-note-import-binding
-  [symbols : CompilerSymbols]
-  [importer-module-id : i64]
-  [name-id : i64]
-  [source-module-id : i64]
-  [flat? : bool]) : CompilerSymbols
-  (let
-    [key-id : i64
-      (compiler-symbol-module-key-id-by-id importer-module-id name-id)]
-    [slot0 : i64 (compiler-symbols-import-meta-key key-id 0)]
-    [slot1 : i64 (compiler-symbols-import-meta-key key-id 1)]
-    [slot2 : i64 (compiler-symbols-import-meta-key key-id 2)]
-    (match symbols
-      [(CompilerSymbols values types macros decls owners count import-sources)
-        (let
-          [bindings : CompilerSymbolMap import-sources.bindings]
-          [flat-raw : i64
-            (compiler-symbol-map-lookup-handle-id (& bindings) slot0)]
-          [other-raw : i64
-            (compiler-symbol-map-lookup-handle-id (& bindings) slot1)]
-          [amb-raw : i64
-            (compiler-symbol-map-lookup-handle-id (& bindings) slot2)]
-          [flat-source : i64
-            (if (>= flat-raw 0)
-              (- flat-raw 1)
-              -1)]
-          [other-source : i64
-            (if (>= other-raw 0)
-              (- other-raw 1)
-              -1)]
-          [add-flat? : bool false]
-          [add-other? : bool false]
-          [pair : i64 -1]
-          (if flat?
-            (if (< flat-raw 0)
-              (begin
-                (set! add-flat? true)
-                (if (and (>= other-raw 0) (!= other-source source-module-id))
-                  (set!
-                    pair
-                    (compiler-symbols-import-pair-key
-                      other-source
-                      source-module-id))
-                  unit)
-                (set! flat-source source-module-id))
-              (begin
-                (if (!= flat-source source-module-id)
-                  (set!
-                    pair
-                    (compiler-symbols-import-pair-key
-                      flat-source
-                      source-module-id))
-                  unit)
-                (if (and
-                  (< pair 0)
-                  (>= other-raw 0)
-                  (!= other-source source-module-id))
-                  (set!
-                    pair
-                    (compiler-symbols-import-pair-key
-                      other-source
-                      source-module-id))
-                  unit)))
-            (begin
-              (if (< other-raw 0)
-                (begin
-                  (set! add-other? true)
-                  (set! other-source source-module-id))
-                unit)
-              (if (and (>= flat-source 0) (!= flat-source source-module-id))
-                (set!
-                  pair
-                  (compiler-symbols-import-pair-key
-                    flat-source
-                    source-module-id))
-                (if (and
-                  (>= flat-source 0)
-                  (>= other-source 0)
-                  (!= flat-source other-source))
-                  (set!
-                    pair
-                    (compiler-symbols-import-pair-key flat-source other-source))
-                  unit))))
-          (when
-            add-flat?
-            (compiler-symbol-map-bind-id!
-              (&mut bindings)
-              slot0
-              (+ source-module-id 1)))
-          (when
-            add-other?
-            (compiler-symbol-map-bind-id!
-              (&mut bindings)
-              slot1
-              (+ source-module-id 1)))
-          (when
-            (and (>= pair 0) (< amb-raw 0))
-            (compiler-symbol-map-bind-id! (&mut bindings) slot2 pair))
-          (CompilerSymbols
-            values
-            types
-            macros
-            decls
-            owners
-            count
-            (CompilerImportSources bindings (or import-sources.flat flat?))))])))
-
 (define (compiler-symbols-add-value-in-module-id
   [symbols : CompilerSymbols]
   [module-id : i64]
@@ -1619,14 +1356,7 @@
   [display-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-names decl-count)
       (match (compiler-symbol-map-lookup-id (& values) key-id)
         [(Some existing)
           (if (=
@@ -1641,14 +1371,7 @@
         [(None)
           (compiler-symbol-map-bind-id! (&mut values) key-id handle)
           (Ok
-            (CompilerSymbols
-              values
-              types
-              macros
-              decls
-              owner-names
-              decl-count
-              import-sources))])]))
+            (CompilerSymbols values types macros decls owner-names decl-count))])]))
 
 (define (compiler-symbols-add-variant-flat-value-alias-key-in-module-id
   [symbols : CompilerSymbols]
@@ -1657,14 +1380,7 @@
   [display-name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-names decl-count)
       (if (or
         (compiler-symbols-bind-declaration!
           (& owner-names)
@@ -1680,15 +1396,7 @@
               (compiler-symbol-handle-kind existing)
               (compiler-symbol-kind-enum-variant))]
           [(None) false]))
-        (Ok
-          (CompilerSymbols
-            values
-            types
-            macros
-            decls
-            owner-names
-            decl-count
-            import-sources))
+        (Ok (CompilerSymbols values types macros decls owner-names decl-count))
         (Err
           (compiler-symbols-duplicate-value-message
             (compiler-symbol-module-key-by-id module-id display-name-id))))]))
@@ -1800,7 +1508,7 @@
   [module-id : i64]
   [name-id : i64]) : option_i64.Option
   (match symbols
-    [(CompilerSymbols values _ _ _ _ _ _)
+    [(CompilerSymbols values _ _ _ _ _)
       (compiler-symbol-map-lookup-id
         (& values)
         (compiler-symbol-module-key-id-by-id module-id name-id))]))
@@ -1810,7 +1518,7 @@
   [module-id : i64]
   [name-id : i64]) : option_i64.Option
   (match symbols
-    [(CompilerSymbols _ types _ _ _ _ _)
+    [(CompilerSymbols _ types _ _ _ _)
       (compiler-symbol-map-lookup-id
         (& types)
         (compiler-symbol-module-key-id-by-id module-id name-id))]))
@@ -1820,7 +1528,7 @@
   [module-id : i64]
   [name-id : i64]) : option_i64.Option
   (match symbols
-    [(CompilerSymbols _ _ macros _ _ _ _)
+    [(CompilerSymbols _ _ macros _ _ _)
       (compiler-symbol-map-lookup-id
         (& macros)
         (compiler-symbol-module-key-id-by-id module-id name-id))]))
@@ -1831,7 +1539,7 @@
   [name-id : i64]
   [fallback : i64]) : i64
   (match symbols
-    [(CompilerSymbols values _ _ _ _ _ _)
+    [(CompilerSymbols values _ _ _ _ _)
       (let
         [handle : i64
           (compiler-symbol-map-lookup-handle-id
@@ -1847,7 +1555,7 @@
   [name-id : i64]
   [fallback : i64]) : i64
   (match symbols
-    [(CompilerSymbols _ types _ _ _ _ _)
+    [(CompilerSymbols _ types _ _ _ _)
       (let
         [handle : i64
           (compiler-symbol-map-lookup-handle-id
@@ -1863,7 +1571,7 @@
   [name-id : i64]
   [fallback : i64]) : i64
   (match symbols
-    [(CompilerSymbols _ _ macros _ _ _ _)
+    [(CompilerSymbols _ _ macros _ _ _)
       (let
         [handle : i64
           (compiler-symbol-map-lookup-handle-id
@@ -2114,153 +1822,43 @@
           (ci.intern-syntax-id-value cleanup-name))
         (compiler-symbol-make-handle (compiler-symbol-kind-enum-cleanup) index))]))
 
-(define (compiler-symbols-decl-binds-macro-or-value?
-  [symbols : (& symbols CompilerSymbols)]
-  [importer-module-id : i64]
-  [name : i64]
-  [macro? : bool]
-  [flat? : bool]) : bool
-  (if (not flat?)
-    false
-    (if macro?
-      (or
-        (>=
-          (compiler-symbols-module-own-value-decl-index
-            symbols
-            importer-module-id
-            name)
-          0)
-        (compiler-symbols-handle-found?
-          (compiler-symbols-module-own-macro-handle
-            symbols
-            importer-module-id
-            name)))
-      (compiler-symbols-handle-found?
-        (compiler-symbols-module-own-macro-handle
-          symbols
-          importer-module-id
-          name)))))
-
 (define (compiler-symbols-add-decl-alias-in-module
   [symbols : CompilerSymbols]
   [alias-id : i64]
-  [source-module-id : i64]
-  [flat? : bool]
   [decl : (& ast.AstDecl)]
   [index : i64]) : CompilerSymbols
   (match decl
     [(Def decl-meta name _ _)
-      (let
-        [next : CompilerSymbols
-          (if (compiler-symbols-decl-binds-macro-or-value?
-            (& symbols)
-            alias-id
-            name
-            false
-            flat?)
-            symbols
-            (compiler-symbols-add-value-alias-key-id
-              symbols
-              alias-id
-              (compiler-symbol-module-key-id-by-id alias-id name)
-              (compiler-symbol-make-handle
-                (compiler-symbol-kind-value-define)
-                index)))]
-        (compiler-symbols-note-import-binding
-          next
-          alias-id
-          name
-          source-module-id
-          flat?))]
+      (compiler-symbols-add-value-alias-key-id
+        symbols
+        alias-id
+        (compiler-symbol-module-key-id-by-id alias-id name)
+        (compiler-symbol-make-handle (compiler-symbol-kind-value-define) index))]
     [(DefFn decl-meta name _ _ _ _)
-      (let
-        [next : CompilerSymbols
-          (if (compiler-symbols-decl-binds-macro-or-value?
-            (& symbols)
-            alias-id
-            name
-            false
-            flat?)
-            symbols
-            (compiler-symbols-add-value-alias-key-id
-              symbols
-              alias-id
-              (compiler-symbol-module-key-id-by-id alias-id name)
-              (compiler-symbol-make-handle
-                (compiler-symbol-kind-function-define)
-                index)))]
-        (compiler-symbols-note-import-binding
-          next
-          alias-id
-          name
-          source-module-id
-          flat?))]
+      (compiler-symbols-add-value-alias-key-id
+        symbols
+        alias-id
+        (compiler-symbol-module-key-id-by-id alias-id name)
+        (compiler-symbol-make-handle
+          (compiler-symbol-kind-function-define)
+          index))]
     [(DefMacro decl-meta name _ _ _)
-      (let
-        [next : CompilerSymbols
-          (if (compiler-symbols-decl-binds-macro-or-value?
-            (& symbols)
-            alias-id
-            name
-            true
-            flat?)
-            symbols
-            (compiler-symbols-add-macro-alias-key-id
-              symbols
-              (compiler-symbol-module-key-id-by-id alias-id name)
-              (compiler-symbol-make-handle
-                (compiler-symbol-kind-defmacro)
-                index)))]
-        (compiler-symbols-note-import-binding
-          next
-          alias-id
-          name
-          source-module-id
-          flat?))]
+      (compiler-symbols-add-macro-alias-key-id
+        symbols
+        (compiler-symbol-module-key-id-by-id alias-id name)
+        (compiler-symbol-make-handle (compiler-symbol-kind-defmacro) index))]
     [(Extern decl-meta name _ _ _)
-      (let
-        [next : CompilerSymbols
-          (if (compiler-symbols-decl-binds-macro-or-value?
-            (& symbols)
-            alias-id
-            name
-            false
-            flat?)
-            symbols
-            (compiler-symbols-add-value-alias-key-id
-              symbols
-              alias-id
-              (compiler-symbol-module-key-id-by-id alias-id name)
-              (compiler-symbol-make-handle (compiler-symbol-kind-extern) index)))]
-        (compiler-symbols-note-import-binding
-          next
-          alias-id
-          name
-          source-module-id
-          flat?))]
+      (compiler-symbols-add-value-alias-key-id
+        symbols
+        alias-id
+        (compiler-symbol-module-key-id-by-id alias-id name)
+        (compiler-symbol-make-handle (compiler-symbol-kind-extern) index))]
     [(DefDispatch decl-meta name _)
-      (let
-        [next : CompilerSymbols
-          (if (compiler-symbols-decl-binds-macro-or-value?
-            (& symbols)
-            alias-id
-            name
-            false
-            flat?)
-            symbols
-            (compiler-symbols-add-value-alias-key-id
-              symbols
-              alias-id
-              (compiler-symbol-module-key-id-by-id alias-id name)
-              (compiler-symbol-make-handle
-                (compiler-symbol-kind-defdispatch)
-                index)))]
-        (compiler-symbols-note-import-binding
-          next
-          alias-id
-          name
-          source-module-id
-          flat?))]
+      (compiler-symbols-add-value-alias-key-id
+        symbols
+        alias-id
+        (compiler-symbol-module-key-id-by-id alias-id name)
+        (compiler-symbol-make-handle (compiler-symbol-kind-defdispatch) index))]
     [(or (DefEnum _ name cleanup variants)
          (DefEnumLifetimes _ name _ cleanup variants))
       (compiler-symbols-add-enum-cleanup-alias
@@ -2292,13 +1890,7 @@
         cleanup
         index)]
     [(Unsafe inner)
-      (compiler-symbols-add-decl-alias-in-module
-        symbols
-        alias-id
-        source-module-id
-        flat?
-        inner
-        index)]
+      (compiler-symbols-add-decl-alias-in-module symbols alias-id inner index)]
     [(ModuleBody _ _) symbols]
     [_ symbols]))
 
@@ -2506,7 +2098,6 @@
   [index : (& ModuleDeclIndex)]
   [target-module-id : i64]
   [alias-id : i64]
-  [flat? : bool]
   [handle-index-offset : i64]) : CompilerSymbols
   (let
     [head : i64 (compiler-module-decl-index-head index target-module-id)]
@@ -2523,8 +2114,6 @@
               (compiler-symbols-add-decl-alias-in-module
                 cur-symbols
                 alias-id
-                target-module-id
-                flat?
                 (& (array-ref slots (+ decl-offset (array-ref ent-pos k))))
                 (+ handle-index-offset (array-ref ent-ridx k))))
             (set! k (array-ref ent-next k)))
@@ -2543,8 +2132,7 @@
   [symbols : CompilerSymbols]
   [first : i64]
   [target-module-id : i64]
-  [importer-module-id : i64]
-  [flat? : bool]) : CompilerSymbols
+  [importer-module-id : i64]) : CompilerSymbols
   (let
     [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls (& symbols))]
     ;; Alias edits never move declarations or owners, so the owner lane is
@@ -2565,17 +2153,12 @@
           [(DefMacro _ name _ _ _)
             (set!
               cur-symbols
-              (compiler-symbols-note-import-binding
-                (compiler-symbols-add-macro-alias-key-id
-                  cur-symbols
-                  (compiler-symbol-module-key-id-by-id importer-module-id name)
-                  (compiler-symbol-make-handle
-                    (compiler-symbol-kind-defmacro)
-                    index))
-                importer-module-id
-                name
-                target-module-id
-                flat?))]
+              (compiler-symbols-add-macro-alias-key-id
+                cur-symbols
+                (compiler-symbol-module-key-id-by-id importer-module-id name)
+                (compiler-symbol-make-handle
+                  (compiler-symbol-kind-defmacro)
+                  index)))]
           [_ unit])))
     cur-symbols))
 
@@ -2603,30 +2186,11 @@
         symbols
         target-module-id
         item-id)]
-    [macro-bound? : bool (compiler-symbols-handle-found? macro-handle)]
-    [value-bound? : bool
-      (match value-handle
-        [(Some handle)
-          (let
-            [kind : i64 (compiler-symbol-handle-kind handle)]
-            (or
-              (= kind (compiler-symbol-kind-value-define))
-              (= kind (compiler-symbol-kind-function-define))
-              (= kind (compiler-symbol-kind-extern))
-              (= kind (compiler-symbol-kind-defdispatch))))]
-        [(None) false])]
     ;; A selected value takes precedence over tentative bare aliases from
     ;; other modules, including the target module's own name for the alias.
     ;; The loader diagnoses actual name collisions.
     (match symbols
-      [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-names
-        decl-count
-        import-sources)
+      [(CompilerSymbols values types macros decls owner-names decl-count)
         (match value-handle
           [(Some handle)
             (compiler-symbol-map-bind-id! (&mut values) alias-key handle)]
@@ -2636,26 +2200,9 @@
             (compiler-symbol-map-bind-id! (&mut types) alias-key handle)]
           [(None) unit])
         (when
-          macro-bound?
+          (compiler-symbols-handle-found? macro-handle)
           (compiler-symbol-map-bind-id! (&mut macros) alias-key macro-handle))
-        (let
-          [updated : CompilerSymbols
-            (CompilerSymbols
-              values
-              types
-              macros
-              decls
-              owner-names
-              decl-count
-              import-sources)]
-          (if (or macro-bound? value-bound?)
-            (compiler-symbols-note-import-binding
-              updated
-              importer-module-id
-              alias-id
-              target-module-id
-              false)
-            updated))])))
+        (CompilerSymbols values types macros decls owner-names decl-count)])))
 
 (define (build-compiler-symbol-aliases-list-with-index-offset
   [all-decls : (& ast.AstDeclList)]
@@ -2683,7 +2230,7 @@
               cur-symbols]
             [(Import
                 decl-meta
-                (Spec kind _ (Some target-module-id) (Some alias) _))
+                (Spec _ _ (Some target-module-id) (Some alias) _))
               (if (= alias cbi.compiler-builtin-id-fix-empty)
                 (compiler-symbols-add-module-aliases-indexed
                   cur-symbols
@@ -2691,9 +2238,6 @@
                   (& decl-index)
                   target-module-id
                   cur-module-id
-                  (match kind
-                    [(Module) true]
-                    [_ false])
                   handle-index-offset)
                 cur-symbols)]
             [_ cur-symbols])]
@@ -2921,14 +2465,7 @@
   [module-id : i64]
   [provenance-id : i64]) : CompilerSymbols
   (match symbols
-    [(CompilerSymbols
-        values
-        types
-        macros
-        decls
-        owner-module-ids
-        decl-count
-        import-sources)
+    [(CompilerSymbols values types macros decls owner-module-ids decl-count)
       (let
         [source (ast.ast-decl-unwrapped-ref decl)]
         (+= compiler-symbols-revision 1)
@@ -2940,14 +2477,7 @@
         (set!
           (array-ref owner-module-ids (+ (array-length decls) index))
           provenance-id)
-        (CompilerSymbols
-          values
-          types
-          macros
-          decls
-          owner-module-ids
-          decl-count
-          import-sources))]))
+        (CompilerSymbols values types macros decls owner-module-ids decl-count))]))
 
 (define (compiler-symbols-owner-module-id-at-index-or
   [symbols : (& symbols CompilerSymbols)]
@@ -4059,7 +3589,7 @@
   [symbols : (& symbols CompilerSymbols)]
   [target : i64]) : (& symbols ast.AstDecl)
   (match symbols
-    [(CompilerSymbols _ _ _ decls _ _ _) (& (array-ref decls target))]))
+    [(CompilerSymbols _ _ _ decls _ _) (& (array-ref decls target))]))
 
 (define (compiler-symbols-decl-unwrapped-ref-at-index
   [symbols : (& symbols CompilerSymbols)]
