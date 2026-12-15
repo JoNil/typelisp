@@ -12,8 +12,15 @@
 (define (pure [x : i64]) : i64
   (+ x 1))
 
-(extern cbx (:symbol "probe_cbx") : (CFunc non-null (-> (-> i64 i64) i32)))
+(extern cbx (:symbol "probe_cbx") : (CFunc
+  non-null
+  (-> (MutPtr (-> i64 i64)) i32)))
 
 (define (main) : i64
-  (with-scratch (cbx pure))
+  (with-scratch
+    (let
+      [slot : (-> i64 i64) pure]
+      (cbx
+        (unsafe
+          (ptr-addr-of slot)))))
   0)

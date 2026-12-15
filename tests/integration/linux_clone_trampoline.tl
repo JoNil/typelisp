@@ -1,7 +1,8 @@
 ;; Direct Linux integration test for the register-only `tl_linux_clone`
 ;; trampoline: non-capturing closure, capturing closure across parent frame
-;; teardown/clobber, 16-byte child stack alignment, parent futex join via
-;; CLONE_CHILD_CLEARTID, fail-closed child return exit, and `-errno` failures.
+;; teardown/clobber, closure slot gone before the child runs, 16-byte child
+;; stack alignment, parent futex join via CLONE_CHILD_CLEARTID, fail-closed
+;; child return exit, and `-errno` failures.
 (unsafe
   (extern (tl-thread-init) : unit (:symbol "tl_thread_init")))
 
@@ -10,7 +11,22 @@
     [flags : i64]
     [child-stack : i64]
     [control : i64]
-    [child-closure : (-> i64 i64)]) : i64 (:symbol "tl_linux_clone")))
+    [child-closure : (Ptr (-> i64 i64))]) : i64 (:symbol "tl_linux_clone")))
+
+;; Clones with the closure in this frame, which is gone when the child runs:
+;; the child may use only the words copied to its own stack.
+(define (clone-closure
+  [flags : i64]
+  [child-stack : i64]
+  [control : i64]
+  [child : (-> i64 i64)])
+  (:cold) : i64
+  (unsafe
+    (tl-linux-clone
+      flags
+      child-stack
+      control
+      (ptr-cast (ptr-addr-of child) : (Ptr (-> i64 i64))))))
 
 ;; CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
 ;; CLONE_SYSVSEM | CLONE_CHILD_CLEARTID
@@ -150,8 +166,7 @@
             (write-i64! (+ ctrl 8) (+ (array-ref arr 0) (array-ref arr 1)))
             (write-i64! (+ ctrl 8) -1))
           0))]
-    (unsafe
-      (tl-linux-clone linux-clone-flags stack-arg control worker))))
+    (clone-closure linux-clone-flags stack-arg control worker)))
 
 (define (main) : i64
   (let
@@ -164,8 +179,7 @@
       (reset-control! control stack top 0)
       (let
         [tid1 : i64
-          (unsafe
-            (tl-linux-clone linux-clone-flags top control non-capturing-child))]
+          (clone-closure linux-clone-flags top control non-capturing-child)]
         (when (<= tid1 0) (return 2))
         (futex-wait-i32 control (cast 1 : i32)))
       (let
@@ -178,12 +192,11 @@
         (reset-control! control stack top 0)
         (let
           [tid2 : i64
-            (unsafe
-              (tl-linux-clone
-                linux-clone-flags
-                (- top 8)
-                control
-                non-capturing-child))]
+            (clone-closure
+              linux-clone-flags
+              (- top 8)
+              control
+              non-capturing-child)]
           (when (<= tid2 0) (return 4))
           (futex-wait-i32 control (cast 1 : i32)))
         (let
@@ -195,12 +208,11 @@
         (reset-control! control stack top 0)
         (let
           [tid3 : i64
-            (unsafe
-              (tl-linux-clone
-                linux-clone-flags
-                (- top 1)
-                control
-                non-capturing-child))]
+            (clone-closure
+              linux-clone-flags
+              (- top 1)
+              control
+              non-capturing-child)]
           (when (<= tid3 0) (return 7))
           (futex-wait-i32 control (cast 1 : i32)))
         (let
@@ -229,19 +241,27 @@
         ;; 5. Kernel -errno failure path: invalid clone flags -> -EINVAL (-22).
         (let
           [err1 : i64
-            (unsafe
-              (tl-linux-clone
-                linux-clone-invalid-flags
-                top
-                control
-                non-capturing-child))]
+            (clone-closure
+              linux-clone-invalid-flags
+              top
+              control
+              non-capturing-child)]
           (when (!= err1 -22) (return 14)))
         ;; 6. Null / too-small child_stack fails closed with -EINVAL (-22).
         (let
           [err2 : i64
+            (clone-closure linux-clone-flags 0 control non-capturing-child)]
+          (when (!= err2 -22) (return 15)))
+        ;; 7. A null closure slot fails closed as well.
+        (let
+          [err3 : i64
             (unsafe
-              (tl-linux-clone linux-clone-flags 0 control non-capturing-child))]
-          (when (!= err2 -22) (return 15))))
+              (tl-linux-clone
+                linux-clone-flags
+                top
+                control
+                (ptr-null : (Ptr (-> i64 i64)))))]
+          (when (!= err3 -22) (return 16))))
       (munmap-anon stack child-stack-size)
       (munmap-anon control 4096)
       42)))

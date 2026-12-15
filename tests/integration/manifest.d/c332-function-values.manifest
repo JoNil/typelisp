@@ -1,0 +1,5 @@
+# The volatile pointer helpers have no definition, only inline accesses, so one
+# used as a function value is wrapped (#11809).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+volatile_extern_value|all|0,1,2|tests/integration/volatile_extern_value/main.tl|42|-|-|dep.tl|-
