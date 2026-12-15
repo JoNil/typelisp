@@ -7173,7 +7173,8 @@
                     (+ n16 (zero-tail-count (% bytes 16))))
                   orig)]
               (cond
-                [(and (< xmm-cost orig) (< xmm-cost gp-cost))
+                ;; At the same count %xmm stores are the shorter ones.
+                [(and (>= n16 1) (<= xmm-cost orig) (<= xmm-cost gp-cost))
                   (unless
                     xmm-zero?
                     (set!

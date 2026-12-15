@@ -8295,6 +8295,107 @@ entry:
               (* 8 (% k 64))))
           (io.panic "a load of another word"))))))
 
+;; Zero stores of 16 adjacent bytes become one store of %xmm4, which a call
+;; clobbers and the function then reports as clobbered; fewer bytes, a gap,
+;; another base or another value stay as they are.
+(test
+  mir-zero-pairs-are-stored-by-one-xmm-store
+  (let
+    ;; Width and displacement of up to three stores, the base and the value of
+    ;; the second, whether a call stands ahead of the last, then the `xorps`,
+    ;; `movups` and stores of a constant left.
+    [rows : (Array (Array i64 12) 10)
+      (array
+        (array 8 0 8 8 0 0 3 0 0 1 1 0)
+        (array 8 0 8 8 8 16 3 0 0 1 1 1)
+        (array 8 0 4 8 4 12 3 0 0 1 1 0)
+        (array 8 0 0 0 0 0 3 0 0 0 0 1)
+        (array 8 0 4 8 0 0 3 0 0 0 0 2)
+        (array 4 0 4 4 0 0 3 0 0 0 0 1)
+        (array 8 0 8 16 0 0 3 0 0 0 0 2)
+        (array 8 0 8 8 0 0 6 0 0 0 0 2)
+        (array 8 0 8 8 0 0 3 1 0 0 0 2)
+        (array 8 0 8 8 0 0 3 0 1 0 0 2))]
+    (for [k (iterator.range 0 10)]
+      (let
+        [row : (Array i64 12) (array-ref rows k)]
+        [b (mir_obj.mir-fn-builder-new)]
+        [ends (mir_leaf.tail-ends-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (for [i (iterator.range 0 3)]
+          (when
+            (> (array-ref row (* 2 i)) 0)
+            (when
+              (and (= i 1) (= (array-ref row 8) 1))
+              (push-ins! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0))
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b)
+              mir_obj.mir-op-store-i
+              (array-ref row (* 2 i))
+              0
+              mir_leaf.no-reg
+              (if (= i 1)
+                (array-ref row 6)
+                3)
+              0
+              0
+              1
+              (mir_obj.mir-pack-disp-imm
+                (array-ref row (+ 1 (* 2 i)))
+                (if (= i 1)
+                  (array-ref row 7)
+                  0)))))
+        (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (for [i (iterator.range 0 3)]
+          (test.assert-i64-eq
+            (count-ops
+              (& b)
+              (array-ref
+                (array
+                  mir_obj.mir-op-xorps-zero
+                  mir_obj.mir-op-store-xmm
+                  mir_obj.mir-op-store-i)
+                i))
+            (array-ref row (+ 9 i))
+            (str_cat.str-cat "row " (string.int->string k))))
+        (test.assert-i64-eq
+          (mir_obj.mir-fn-builder-clobber-xmm (& b))
+          (* 16 (array-ref row 9))
+          "only a function that zeroes %xmm4 clobbers it")))
+    ;; Two pairs take one zeroed register, unless a call stands between them.
+    (for [call? (array false true)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [ends (mir_leaf.tail-ends-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (for [i (iterator.range 0 4)]
+          (when
+            (and call? (= i 2))
+            (push-ins! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0))
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-store-i
+            8
+            0
+            mir_leaf.no-reg
+            3
+            0
+            0
+            1
+            (mir_obj.mir-pack-disp-imm (+ (* 8 i) (* 16 (/ i 2))) 0)))
+        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (test.assert-i64-eq
+          (count-ops (& b) mir_obj.mir-op-store-xmm)
+          2
+          "two pairs")
+        (test.assert-i64-eq
+          (count-ops (& b) mir_obj.mir-op-xorps-zero)
+          (if call?
+            2
+            1)
+          "a call ends the zero")))))
+
 ;; `name`'s first compare with memory as `w << 40 | imm << 8 | cc`, the
 ;; condition being the one the next instruction reads; -1 without one.
 (define (mem-cmp [u : (& mir_obj.MirObjectUnit)] [name : (& str)]) : i64
