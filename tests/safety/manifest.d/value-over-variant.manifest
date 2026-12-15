@@ -1,0 +1,18 @@
+# #11810, #11833: an owned global spelled like an enum variant stays a global:
+# moving it out is rejected as under any other name.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+value_over_variant_alias_let_reject|check-fail|tests/safety/value_over_variant/alias_let_reject.tl|tests/safety/value_over_variant/alias_let_reject.tl:10:12|error[E0208]: typecheck: cannot move out of global `Op.
+value_over_variant_alias_argument_reject|check-fail|tests/safety/value_over_variant/alias_argument_reject.tl|tests/safety/value_over_variant/alias_argument_reject.tl:9:15|error[E0208]: typecheck: cannot move out of global `Op.
+value_over_variant_alias_return_reject|check-fail|tests/safety/value_over_variant/alias_return_reject.tl|tests/safety/value_over_variant/alias_return_reject.tl:9:3|error[E0208]: typecheck: cannot move out of global `Op.
+value_over_variant_alias_match_reject|check-fail|tests/safety/value_over_variant/alias_match_reject.tl|tests/safety/value_over_variant/alias_match_reject.tl:9:3|error[E0208]: typecheck: cannot move out of global `Op.
+value_over_variant_alias_field_reject|check-fail|tests/safety/value_over_variant/alias_field_reject.tl|tests/safety/value_over_variant/alias_field_reject.tl:14:16|error[E0208]: typecheck: cannot move out of global `Op.
+value_over_variant_macro_reject|check-fail|tests/safety/value_over_variant/macro_reject.tl|tests/safety/value_over_variant/template.tl:9:4|error[E0208]: typecheck: cannot move out of global
+value_over_variant_module_reject|check-fail|tests/safety/value_over_variant/module_reject.tl|tests/safety/value_over_variant/user.tl:9:15|error[E0208]: typecheck: cannot move out of global
+value_over_variant_bare_reject|check-fail|tests/safety/value_over_variant/bare_reject.tl|tests/safety/value_over_variant/bare_reject.tl:9:12|error[E0208]: typecheck: cannot move out of global `C`
+value_over_variant_star_reject|check-fail|tests/safety/value_over_variant/star_reject.tl|tests/safety/value_over_variant/star_reject.tl:6:12|error[E0208]: typecheck: cannot move out of global `C`
+value_over_variant_star_expected_reject|check-fail|tests/safety/value_over_variant/star_expected_reject.tl|tests/safety/value_over_variant/star_expected_reject.tl:5:16|error[E0201]: typecheck: ambiguous `C`: both the variant Token.C and a module-level declaration
+value_over_variant_star_alias_reject|check-fail|tests/safety/value_over_variant/star_alias_reject.tl|tests/safety/value_over_variant/star_alias_reject.tl:6:12|error[E0208]: typecheck: cannot move out of global `Token.C`
+value_over_variant_star_alias_module_reject|check-fail|tests/safety/value_over_variant/star_alias_module_reject.tl|tests/safety/value_over_variant/star_alias.tl:8:12|error[E0208]: typecheck: cannot move out of global `Token.C`
+value_over_variant_borrow_ok|run-exit|tests/safety/value_over_variant/borrow_ok.tl|14|-
+value_over_variant_item_expected_reject|check-fail|tests/safety/value_over_variant/item_expected_reject.tl|tests/safety/value_over_variant/item_expected_reject.tl:6:16|error[E0201]: typecheck: ambiguous `C`: both the variant Token.C and a module-level declaration
+value_over_variant_reimport_reject|check-fail|tests/safety/value_over_variant/reimport_reject.tl|tests/safety/value_over_variant/reimport_reject.tl:8:12|error[E0208]: typecheck: cannot move out of global `Values.C`

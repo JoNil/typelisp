@@ -1,0 +1,17 @@
+# #11810, #11833: a name that resolves to a module-level value is that value, not the
+# variant it is spelled like. In a pattern it is the variant.
+value_over_variant_alias|all|0,1,2|tests/integration/value_over_variant/alias_entry.tl|42|-|-|alias.tl fns.tl|-
+value_over_variant_bare|all|0,1,2|tests/integration/value_over_variant/bare_entry.tl|42|-|-|enums.tl imported.tl own.tl shared.tl|-
+value_over_variant_unimported|all|0,1,2|tests/integration/value_over_variant/unimported_entry.tl|42|-|-|enums.tl shared.tl|-
+value_over_variant_template|all|0,1,2|tests/integration/value_over_variant/template_entry.tl|42|-|-|template.tl template_enum.tl template_value.tl|-
+value_over_variant_cleanup_hook|all|0,1,2|tests/integration/value_over_variant/cleanup_entry.tl|42|-|-|cleanup_hook.tl|-
+value_over_variant_star_alias|all|0,1,2|tests/integration/value_over_variant/star_entry.tl|42|-|-|star.tl star_enums.tl star_plain.tl star_owned.tl|-
+value_over_variant_module|all|0,1,2|tests/integration/value_over_variant/module_entry.tl|42|-|-|module_user.tl nest.tl nest/Grade.tl Mark.tl|-
+# A value that the named module only imports, or lacks, leaves the name to the
+# variant; with no variant it is that value.
+value_over_variant_reach|all|0,1,2|tests/integration/value_over_variant/reach_entry.tl|42|-|-|reach.tl reach_star.tl star_enums.tl star_plain.tl star_owned.tl Owned.tl|-
+value_over_variant_reach_module|all|0,1,2|tests/integration/value_over_variant/reach_module_entry.tl|42|-|-|reach.tl reach_star.tl star_enums.tl star_plain.tl star_owned.tl Owned.tl|-
+value_over_variant_reach_local|all|0,1,2|tests/integration/value_over_variant/reach_local_entry.tl|42|-|-|reach_local.tl reach_item.tl reach_none.tl reach_star.tl star_enums.tl star_plain.tl star_owned.tl|-
+value_over_variant_reach_macro|all|0,1,2|tests/integration/value_over_variant/reach_macro_entry.tl|42|-|-|reach.tl reach_star.tl star_enums.tl star_plain.tl star_owned.tl Owned.tl|-
+value_over_variant_reach_value|all|0,1,2|tests/integration/value_over_variant/reach_value_entry.tl|42|-|-|reach_star.tl star_enums.tl star_plain.tl star_owned.tl|-
+value_over_variant_macro_head|all|0,1,2|tests/integration/value_over_variant/macro_head_entry.tl|42|-|-|macro_head.tl nest.tl|-
