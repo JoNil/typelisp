@@ -3102,6 +3102,27 @@
       (define (,function [out : sym_i64_env.SymI64Env] [control : i64]) : sym_i64_env.SymI64Env
         ,bindings))))
 
+;; Add a tag-membership predicate to one dispatch table. Parsing needs to test
+;; whether a name belongs to the declaration table without consulting the
+;; active interner during an owner-isolated parse.
+(defmacro (define-parse-dispatch-with-tag-predicate
+  [function : Expr]
+  [tag-predicate : Expr]
+  [rows : Expr ...]) : Decls
+  (let
+    [tag-checks : Expr `false]
+    [index : i64 (comptime.expr-list-length rows)]
+    (while (> index 0)
+      (set! index (- index 1))
+      (match (comptime.expr-list-nth rows index)
+        [(Expr.Call tag fields)
+          (set! tag-checks `(or (= tag (,tag)) ,tag-checks))]
+        [_ (comptime-error "expected (tag spelling [value])")]))
+    `(begin
+      (define-parse-dispatch ,function ,@rows)
+      (define (,tag-predicate [tag : i64]) : bool
+        ,tag-checks))))
+
 (define-parse-dispatch
   compiler-parse-dispatch-binops
   (compiler-parse-tag-bin-add "+" 10)
@@ -3251,8 +3272,9 @@
   (compiler-parse-tag-lit-false "false" 301)
   (compiler-parse-tag-pattern-wildcard "_" 302))
 
-(define-parse-dispatch
+(define-parse-dispatch-with-tag-predicate
   compiler-parse-dispatch-decls
+  compiler-parse-dispatch-decls-tag?
   (compiler-parse-tag-decl-define "define" 400)
   (compiler-parse-tag-decl-extern "extern" 401)
   (compiler-parse-tag-decl-defenum "defenum" 402)
@@ -3807,10 +3829,10 @@
     ;; A name in macro output carries its hygiene identity.
     [raw : i64 (ci.intern-syntax-id-value name)]
     [name-id : i64 (ci.intern-active-syntax-source-name-id-or raw true raw)]
-    [decls : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-decls (sym_i64_env.sym-i64-empty) 0)]
     (when
-      (not (sym_i64_env.sym-i64-contains-id (& decls) name-id))
+      (not
+        (compiler-parse-dispatch-decls-tag?
+          (compiler-parse-dispatch-tag dispatch name-id)))
       (return (Ok)))
     (parse-ast-error-span-note! dispatch span)
     (Err
