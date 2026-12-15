@@ -7611,12 +7611,14 @@ out:
 ;; A narrow load widened only to be compared with a constant is compared in
 ;; memory when the constant is the widening of its own low bytes: zero
 ;; extension compares unsigned, sign extension keeps the compare's own order.
+;; A compare that does not read the widened value leaves it alone.
 (test
   mir-narrow-loads-compare-in-memory
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [text
-      "function @nc_zx_lt(p=%0:(Ptr u8)) -> bool vars 4 cold {
+      "extern @sel symbol \"sel\" : (-> i64 bool i64) abi typelisp
+function @nc_zx_lt(p=%0:(Ptr u8)) -> bool vars 4 cold {
 entry:
   %1 = load %0 : u8
   %2 = cast %1 : u8 to i64
@@ -7670,6 +7672,25 @@ yes:
   return 3
 no:
   return 4
+}
+function @nc_other_br(p=%0:(Ptr u8), z=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = load %0 : u8
+  %3 = cast %2 : u8 to i64
+  %4 = lt 5, %1 : i64
+  branch %4, one, two
+one:
+  return %3
+two:
+  return 1
+}
+function @nc_other_arg(p=%0:(Ptr u8), z=%1:i64) -> i64 vars 6 cold {
+entry:
+  %2 = load %0 : u8
+  %3 = cast %2 : u8 to i64
+  %4 = lt 5, %1 : i64
+  %5 = call sel(%3, %4) : i64
+  return %5
 }"]
     (for [lvl (iterator.range 1 3)]
       (let
@@ -7690,7 +7711,13 @@ no:
           (shr (mem-cmp (& u) "nc_flag") 8)
           (shl 1 32)
           "a flag is tested in memory")
-        (for [k (array "nc_zx_wide" "nc_sx_wide" "nc_twice")]
+        (for [k
+          (array
+            "nc_zx_wide"
+            "nc_sx_wide"
+            "nc_twice"
+            "nc_other_br"
+            "nc_other_arg")]
           (test.assert-i64-eq (mem-cmp (& u) k) -1 k))))))
 
 ;; Under a register plan a two-word parameter only read by word arrives as two

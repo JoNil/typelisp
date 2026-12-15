@@ -3908,6 +3908,9 @@
   (let
     [lt : i64 (cty ctx pi lty)]
     [ldr : i64 (array-ref ctx.regs ldst)]
+    [v : i64 ldst]
+    [vt : i64 lt]
+    [ni : i64 (+ load-ii 1)]
     (when (or (= lt 0) (< addr.base 0)) (return -1))
     (when (grp? lt) (return (ok-next (emit-gload! b ctx ldst addr) load-ii)))
     (when
@@ -3918,90 +3921,24 @@
       (return (+ load-ii 3)))
     (when
       (and (= (array-ref ctx.uses ldst) 1) (< (+ load-ii 1) instrs.len))
+      ;; Look through a widening Cast of the load: the load extends straight
+      ;; into its result `v`, which the next instruction may read.
       (match (& (array-ref instrs.slots (+ load-ii 1)))
         [(Cast cdst csrc fty tty)
-          (match (resolve-val ctx csrc)
-            [(Var cid)
-              (let
-                [ft : i64 (cty ctx pi fty)]
-                [tt : i64 (cty ctx pi tty)]
-                [cdr : i64 (array-ref ctx.regs cdst)]
-                ;; `cmp $c, mem` for the widened value's only use, a compare
-                ;; with a constant `c` that widens its own low bytes: zero
-                ;; extension orders values unsigned, sign extension keeps both
-                ;; orders, so the compare's own signedness stands.
-                (when
-                  (and
-                    (= cid ldst)
-                    (= ft lt)
-                    (not (ty-b? tt))
-                    (< (ty-w ft) (ty-w tt))
-                    (= (array-ref ctx.uses cdst) 1)
-                    (< (+ load-ii 2) instrs.len)
-                    (imm-disp? addr.base addr.disp))
-                  (match (& (array-ref instrs.slots (+ load-ii 2)))
-                    [(BinOp d op lhs rhs bty)
-                      (let
-                        [w : i64 (ty-w lt)]
-                        [ww : i64 (ty-w tt)]
-                        [rl (resolve-val ctx (& lhs))]
-                        [rr (resolve-val ctx (& rhs))]
-                        [lhs? : bool
-                          (match rl
-                            [(Var id) (= id cdst)]
-                            [_ false])]
-                        [ot : i64 (cmp-op-ty ctx pi lhs rhs bty)]
-                        [cc : i64 (cmp-cc op (or (= (ty-s lt) 0) (ty-u? ot)))]
-                        (match (const-val
-                          (if lhs?
-                            rr
-                            rl))
-                          [(Some c)
-                            (when
-                              (and
-                                (>= cc 0)
-                                (match op
-                                  [(or (BitTestEq) (BitTestNe)) false]
-                                  [_ true])
-                                (= (ty-w ot) ww)
-                                (=
-                                  (mask-w (norm-imm (mask-w c w) lt) ww)
-                                  (mask-w c ww)))
-                              (cmp-mem-imm! b w addr (mask-w c w))
-                              (return
-                                (cmp-result!
-                                  b
-                                  ctx
-                                  pi
-                                  seq
-                                  tramps
-                                  from-lbl
-                                  instrs
-                                  (+ load-ii 2)
-                                  cur
-                                  d
-                                  (pick lhs? cc (swap-cc cc)))))]
-                          [(None) unit]))]
-                    [_ unit]))
-                (when
-                  (and
-                    (= cid ldst)
-                    (= ft lt)
-                    (not (ty-b? tt))
-                    (< (ty-w ft) (ty-w tt))
-                    (>= cdr 0))
-                  (mem!
-                    b
-                    mo.mir-op-load
-                    (ty-w lt)
-                    cdr
-                    addr.base
-                    addr.idx
-                    addr.scale
-                    (ty-s lt)
-                    addr.disp)
-                  (return (+ load-ii 2))))]
-            [_ unit])]
+          (when
+            (and
+              (match (resolve-val ctx csrc)
+                [(Var cid) (= cid ldst)]
+                [_ false])
+              (= (cty ctx pi fty) lt)
+              (not (ty-b? (cty ctx pi tty)))
+              (< (ty-w lt) (ty-w (cty ctx pi tty)))
+              (< (+ load-ii 2) instrs.len))
+            (set! v cdst)
+            (set! vt (cty ctx pi tty))
+            (set! ni (+ load-ii 2)))]
+        [_ unit])
+      (match (& (array-ref instrs.slots ni))
         [(or (Branch (Var cid) tl fl) (TotalEnumBranch (Var cid) tl fl))
           (when
             (and (= cid ldst) (imm-disp? addr.base addr.disp))
@@ -4063,22 +4000,27 @@
                   [_ true]))
               (let
                 [ot : i64 (cmp-op-ty ctx pi lhs rhs bty)]
-                [w : i64 (ty-w ot)]
-                [cc0 : i64 (cmp-cc op (ty-u? ot))]
+                [w : i64 (ty-w lt)]
+                [vw : i64 (ty-w vt)]
+                ;; Zero extension orders values unsigned, sign extension
+                ;; keeps both orders.
+                [cc0 : i64
+                  (cmp-cc op (or (ty-u? ot) (and (< w vw) (= (ty-s lt) 0))))]
                 [rl (resolve-val ctx (& lhs))]
                 [rr (resolve-val ctx (& rhs))]
                 [lhs-hit : bool
                   (match rl
-                    [(Var id) (= id ldst)]
+                    [(Var id) (= id v)]
                     [_ false])]
                 [rhs-hit : bool
                   (match rr
-                    [(Var id) (= id ldst)]
+                    [(Var id) (= id v)]
                     [_ false])]
                 (when
                   (and
                     (!= ot 0)
-                    (= w (ty-w lt))
+                    (= (ty-w ot) vw)
+                    (= (array-ref ctx.uses v) 1)
                     (>= cc0 0)
                     (or lhs-hit rhs-hit)
                     (not (and lhs-hit rhs-hit)))
@@ -4097,7 +4039,7 @@
                         (let
                           [oreg : i64 (array-ref ctx.regs oid)]
                           (when
-                            (>= oreg 0)
+                            (and (= w vw) (>= oreg 0))
                             (mem!
                               b
                               mo.mir-op-cmp-mr
@@ -4117,6 +4059,11 @@
                               (when
                                 (and
                                   (or (< w 8) (imm32? imm))
+                                  ;; A widened `v` needs `raw` to widen its
+                                  ;; own low bytes.
+                                  (=
+                                    (mask-w (norm-imm imm lt) vw)
+                                    (mask-w raw vw))
                                   (imm-disp? addr.base addr.disp))
                                 (cmp-mem-imm! b w addr imm)
                                 (set! emitted true)))]
@@ -4132,7 +4079,7 @@
                           tramps
                           from-lbl
                           instrs
-                          (+ load-ii 1)
+                          ni
                           cur
                           bdst
                           cc))))))]
@@ -4193,7 +4140,22 @@
                                 addr.disp)
                               (return (+ load-ii 2))))]
                         [_ unit])))))])]
-        [_ unit]))
+        [_ unit])
+      (let
+        [cdr : i64 (array-ref ctx.regs v)]
+        (when
+          (and (!= v ldst) (>= cdr 0))
+          (mem!
+            b
+            mo.mir-op-load
+            (ty-w lt)
+            cdr
+            addr.base
+            addr.idx
+            addr.scale
+            (ty-s lt)
+            addr.disp)
+          (return (+ load-ii 2)))))
     (cond
       [(reg-skip? ldr) (+ load-ii 1)]
       [(>= ldr 0)
