@@ -3680,8 +3680,13 @@
     [unspanned : ast.AstExpr
       (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)]
     (match (& unspanned)
+      ;; An integer folds to an i64, whatever its body's type is.
       [(Comptime inner-box)
-        (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)]
+        (if (= (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env) 0)
+          0
+          ctfe-int-kind-i64)]
+      [(Replace place-box _)
+        (ctfe-int-static-kind (& (ctfe-ast-get env place-box)) env)]
       [(Literal lit)
         (match lit
           [(Int _ _) ctfe-int-kind-untyped]
@@ -3695,40 +3700,31 @@
             (ctfe-env-structural-session env)
             name))
           [(Some ty) (ctfe-int-type-kind (& ty))]
-          [(No) 0])]
+          ;; A dotted field read.
+          [(No) ctfe-int-kind-i64])]
       [(Binary op left-box right-box)
         (match op
           [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (And) (Or)) 0]
-          ;; As `ctfe-eval-binary-peers` types a shift.
-          [(or (Shl) (Shr))
+          ;; As `ctfe-eval-binary-peers` types the operands.
+          [_
             (let
               [left : ast.AstExpr (ctfe-ast-get env left-box)]
               [kind : i64 (ctfe-int-static-kind (& left) env)]
-              (cond
-                [(ctfe-bare-literal? (& left) env)
-                  (let
-                    [joined : i64 (ctfe-int-static-join kind right-box env)]
-                    (if (= joined ctfe-int-kind-untyped)
-                      ctfe-int-kind-i32
-                      joined))]
-                [(= kind ctfe-int-kind-untyped) ctfe-int-kind-i32]
-                [else kind]))]
-          [_
-            (let
-              [kind : i64
-                (ctfe-int-static-join
-                  (ctfe-int-static-kind (& (ctfe-ast-get env left-box)) env)
-                  right-box
-                  env)]
-              ;; Two untyped operands of these use the i32 default, as
-              ;; `ctfe-eval-bin-int` types them.
-              (if (and
-                (= kind ctfe-int-kind-untyped)
+              [literal? : bool (ctfe-bare-literal? (& left) env)]
+              [joined : i64
                 (match op
-                  [(or (Div) (Mod)) true]
-                  [_ false]))
+                  [(or (Shl) (Shr))
+                    (if literal?
+                      (ctfe-int-static-join kind right-box env)
+                      kind)]
+                  [_ (ctfe-int-static-join kind right-box env)])]
+              (if (if (= joined ctfe-int-kind-untyped)
+                (match op
+                  [(or (Div) (Mod) (Shl) (Shr)) true]
+                  [_ false])
+                (and (not literal?) (= kind ctfe-int-kind-untyped)))
                 ctfe-int-kind-i32
-                kind))])]
+                joined))])]
       [(Unary op inner-box)
         (match op
           [(Not) 0]
@@ -3754,7 +3750,6 @@
           [(Match scrutinee-box arms)
             (ctfe-int-static-arms-kind
               arms
-              -1
               (&
                 (ctfe-int-static-binding-type
                   (ctfe-int-static-kind
@@ -3811,34 +3806,98 @@
                 (ctfe-int-static-binding-type
                   (ctfe-int-static-kind (& (ctfe-ast-get env value-box)) env))])))])))
 
-;; The first integer type an arm other than SKIP states, else whether one is an
-;; untyped integer. Pattern binders have SCRUTINEE-TY or, nested, no type.
+;; The integer type of a `match` without a context, as the checker merges its
+;; arms: the first arm takes the second's type if it can, else keeps its own,
+;; and later arms are checked at the merged type. Pattern binders have
+;; SCRUTINEE-TY or, nested, no type.
 (define (ctfe-int-static-arms-kind
   [arms : (& arms ast.AstMatchArmList)]
-  [skip : i64]
   [scrutinee-ty : (& ast.AstType)]
   [env : CtfeEnv]) : i64
   (let
-    [kind : i64 0]
-    (for [index (iterator.range 0 arms.len)]
-      (unless
-        (= index skip)
-        (match (ast.ast-match-arm-list-get
-          arms
-          index
-          (ast.ast-match-arm-fallback))
-          [(Arm pattern body-box)
-            (let
-              [arm-kind : i64
-                (ctfe-int-static-kind
-                  (& (ctfe-ast-get env body-box))
-                  (ctfe-int-static-pattern-env pattern scrutinee-ty env))]
-              (cond
-                [(ctfe-int-typed-kind? arm-kind) (return arm-kind)]
-                [(ctfe-int-kind-untyped? arm-kind)
-                  (set! kind ctfe-int-kind-untyped)]
-                [else unit]))])))
-    kind))
+    [first : i64 (ctfe-int-static-arm-kind arms 0 scrutinee-ty env)]
+    (if (or (= first 0) (= arms.len 1))
+      first
+      (let
+        [second : i64
+          (ctfe-int-binding-kind-of
+            (ctfe-int-static-arm-kind arms 1 scrutinee-ty env))]
+        (if (or
+          (= second 0)
+          (ctfe-int-adapts? (ctfe-match-arm-body arms 0) second env))
+          second
+          (ctfe-int-binding-kind-of first))))))
+
+(define (ctfe-match-arm-body [arms : (& ast.AstMatchArmList)] [index : i64]) : i64
+  (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
+    [(Arm _ body-box) body-box]))
+
+(define (ctfe-int-static-arm-kind
+  [arms : (& arms ast.AstMatchArmList)]
+  [index : i64]
+  [scrutinee-ty : (& ast.AstType)]
+  [env : CtfeEnv]) : i64
+  (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
+    [(Arm pattern body-box)
+      (ctfe-int-static-kind
+        (& (ctfe-ast-get env body-box))
+        (ctfe-int-static-pattern-env pattern scrutinee-ty env))]))
+
+;; Whether an expression checked at the integer type KIND has that type: its
+;; literals take it, and nothing that shares their type has its own.
+(define (ctfe-int-adapts? [expr-id : i64] [kind : i64] [env : CtfeEnv]) : bool
+  (let
+    [unspanned : ast.AstExpr
+      (ast.ast-expr-unspan-with-pools
+        (& (ctfe-env-pools (& env)))
+        (& (ctfe-ast-get env expr-id)))]
+    (match (& unspanned)
+      [(Literal (Int n text))
+        ;; A written value of 2^63 or more is stored as its negative bits.
+        (and
+          (= (ctfe-int-normalize n kind) n)
+          (or
+            (>= n 0)
+            (!=
+              (= kind 8)
+              (or
+                (= (string.string-length text) 0)
+                (ast.ast-int-literal-negative? text)))))]
+      [(Binary op left-box right-box)
+        (match op
+          [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (And) (Or)) false]
+          [(or (Shl) (Shr)) (ctfe-int-adapts? left-box kind env)]
+          [_
+            (and
+              (ctfe-int-adapts? left-box kind env)
+              (ctfe-int-adapts? right-box kind env))])]
+      [(Unary op inner-box)
+        (match op
+          [(Not) false]
+          [_ (ctfe-int-adapts? inner-box kind env)])]
+      [(If _ then-box else-box)
+        (and
+          (ctfe-int-adapts? then-box kind env)
+          (ctfe-int-adapts? else-box kind env))]
+      [(Let let-box)
+        (match let-box
+          [(Let _ body-box) (ctfe-int-adapts? body-box kind env)])]
+      [(or (Begin exprs) (Unsafe exprs))
+        (and
+          (> exprs.len 0)
+          (ctfe-int-adapts?
+            (ast.ast-expr-list-get exprs (- exprs.len 1) 0)
+            kind
+            env))]
+      [(Match match-box)
+        (match match-box
+          [(Match _ arms)
+            (for [index (iterator.range 0 arms.len)]
+              (unless
+                (ctfe-int-adapts? (ctfe-match-arm-body arms index) kind env)
+                (return false)))
+            true])]
+      [_ false])))
 
 (define (ctfe-int-static-pattern-env
   [pattern : ast.AstPattern]
@@ -3885,8 +3944,6 @@
 ;; integer untyped. Others have their own type, so their siblings are not read.
 (define (ctfe-int-context-reaches? [expr : (& ast.AstExpr)] [env : CtfeEnv]) : bool
   (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)
-    [(Comptime inner-box)
-      (ctfe-int-context-reaches? (& (ctfe-ast-get env inner-box)) env)]
     [(Literal lit)
       (match lit
         [(Int _ _) true]
@@ -5839,14 +5896,18 @@
                 expr-id))])]
       [(Err diag) (Err diag)])))
 
+;; Evaluate the body of a `(comptime ...)` in CONTEXT. The checker types an
+;; integer fold as i64 in every context; only f32 reaches into the body.
 (define (compiler-ctfe-eval-id-in-context
   [expr-id : i64]
   [env : (& env CtfeEnv)]
   [fuel : i64]
   [context : (& ast.AstMaybeType)]) : ResultCtfe
-  (match context
-    [(Some ty) (compiler-ctfe-eval-id-at-type expr-id env fuel ty)]
-    [(No)
+  (match (match context
+    [(Some ty) (ctfe-literal-context-type ty)]
+    [(No) (ast.AstMaybeType.No)])
+    [(Some (F32)) (compiler-ctfe-eval-id-at-type expr-id env fuel (& (F32)))]
+    [_
       (if (=
         (ctfe-int-static-kind (& (ctfe-ast-get env expr-id)) (deref env))
         0)
@@ -5900,8 +5961,10 @@
       (match (ctfe-eval-id-expected inner-box (& env) fuel expected)
         [(Ok value next-fuel) (Ok value next-fuel)]
         [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
-    [(or (MacroExpansion inner-box _ _) (Comptime inner-box))
+    [(MacroExpansion inner-box _ _)
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
+    [(Comptime inner-box)
+      (compiler-ctfe-eval-id-in-context inner-box (& env) fuel expected)]
     [(Ann inner-box ty-id)
       (let
         [ty : ast.AstType (ctfe-ty-get env ty-id)]
@@ -11572,7 +11635,11 @@
   [fuel : i64]) : ResultCtfe
   (match (compiler-ctfe-eval-id array-id (& env) fuel)
     [(Ok array-value array-fuel)
-      (match (compiler-ctfe-eval-id index-id (& env) array-fuel)
+      (match (compiler-ctfe-eval-id-at-type
+        index-id
+        (& env)
+        array-fuel
+        (& (I64)))
         [(Ok index-value index-fuel)
           (match index-value
             [(I64 index)
@@ -11598,9 +11665,10 @@
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match op
-    [(or (Add) (Sub) (Mul) (Div) (Mod) (BitAnd) (BitOr) (BitXor))
+    [(or (Add) (Sub) (Mul) (Div) (Mod) (BitAnd) (BitOr) (BitXor) (Shl) (Shr))
       (match expected
-        ;; Arithmetic and bitwise operands have the contextual result type.
+        ;; The operands have the contextual result type; a typed shift count
+        ;; keeps its own.
         [(Some _)
           (ctfe-eval-binary-at
             op
@@ -11614,20 +11682,6 @@
         [(No) (ctfe-eval-binary-peers op left-id right-id expr env fuel)])]
     [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge))
       (ctfe-eval-binary-peers op left-id right-id expr env fuel)]
-    ;; A shift has its left operand's type; its count is typed on its own.
-    [(or (Shl) (Shr))
-      (match expected
-        [(Some _)
-          (ctfe-eval-binary-at
-            op
-            left-id
-            right-id
-            expr
-            env
-            fuel
-            expected
-            (& (ast.AstMaybeType.No)))]
-        [(No) (ctfe-eval-binary-peers op left-id right-id expr env fuel)])]
     [_
       (ctfe-eval-binary-at
         op
@@ -11683,14 +11737,10 @@
     [(Err diag) (Err diag)]))
 
 ;; Without a context the operands of arithmetic, comparisons and shifts type
-;; each other as the checker does: the right operand is checked at the left
-;; operand's type unless it is a shift's own-typed count
-;; (`ast-binop-count-own-type?`), and a bare literal on the left takes the right
-;; operand's type. Any other untyped value a shift shifts is an i32. Evaluating
-;; a bare literal at a type is coercing its value, so the operands are still
-;; evaluated once, left to right. An untyped computed left operand leaves its
-;; peer untyped: only a context this evaluator does not track (a call
-;; argument) types such a pair, and wrapping arithmetic stays exact there.
+;; each other as run time does: a bare literal on the left takes the right
+;; operand's type, any other untyped left operand is an i32, and the right
+;; operand is checked at the left's type. Evaluating a bare literal at a type is
+;; coercing its value, so the operands are still evaluated once, left to right.
 (define (ctfe-eval-binary-peers
   [op : ast.AstBinOp]
   [left-id : i64]
@@ -11712,16 +11762,9 @@
             (match (& lv)
               [(F32 _) (ast.AstMaybeType.Some (F32))]
               [(I64 _)
-                (if (and
-                  (ctfe-int-typed-kind? left-kind)
-                  (not
-                    (ast.ast-binop-count-own-type?
-                      op
-                      (ctfe-bare-literal?
-                        (& (ctfe-ast-get (& env) right-id))
-                        env))))
-                  (ast.AstMaybeType.Some (ctfe-int-kind-type left-kind))
-                  (ast.AstMaybeType.No))]
+                (if left-literal?
+                  (ast.AstMaybeType.No)
+                  (ast.AstMaybeType.Some (ctfe-int-binding-type left-kind)))]
               [_ (ast.AstMaybeType.No)])))
           [(Ok rv right-fuel)
             (match (& rv)
@@ -11873,15 +11916,6 @@
 ;; CTFE assignment is intentionally limited to the mutable cells created for
 ;; lexical `let` bindings above. The right-hand side has already been evaluated
 ;; to a CompilerCtfeValue, so this cannot materialize or mutate a runtime value.
-;; `set!` and `replace!` store an integer in the binding's declared type.
-(define (ctfe-env-binding-int-value
-  [env : CtfeEnv]
-  [name-id : i64]
-  [value : CompilerCtfeValue]) : CompilerCtfeValue
-  (match (ctfe-env-lookup-type-id (& env) name-id)
-    [(Some ty) (ctfe-int-value-for-type value (& ty))]
-    [(No) value]))
-
 (define (ctfe-eval-set
   [name-id : i64]
   [rhs-id : i64]
@@ -11953,14 +11987,19 @@
     (& (ctfe-env-pools (& env)))
     (& (ctfe-ast-get (& env) place-id)))
     [(Var name-id)
-      (match (compiler-ctfe-eval-id replacement-id (& env) fuel)
+      ;; As `ctfe-eval-set`, at the binding's type.
+      (match (compiler-ctfe-eval-id-at-type
+        replacement-id
+        (& env)
+        fuel
+        (&
+          (match (ctfe-env-lookup-type-id (& env) name-id)
+            [(Some ty) ty]
+            [(No) (ast.AstType.Unit)])))
         [(Ok value replacement-fuel)
           (match (ctfe-env-lookup-id env name-id)
             [(Some old)
-              (if (ctfe-env-set-local-id!
-                env
-                name-id
-                (ctfe-env-binding-int-value env name-id value))
+              (if (ctfe-env-set-local-id! env name-id value)
                 (begin
                   (set! ctfe-int-result-kind (ctfe-int-var-kind env name-id))
                   (Ok old replacement-fuel))
@@ -12461,8 +12500,7 @@
           value-ty
           env)
           [(Matched arm-env)
-            ;; Without a context the arm has the integer type another
-            ;; arm states.
+            ;; Without a context the arm has the merged type of the arms.
             (return
               (match expected
                 [(Some _)
@@ -12475,7 +12513,7 @@
                     (if (ctfe-int-context-reaches?
                       (& (ctfe-ast-get (& env) body-box))
                       env)
-                      (ctfe-int-static-arms-kind arms index value-ty env)
+                      (ctfe-int-static-arms-kind arms value-ty env)
                       0))]))]
           [(No) unit])]))
   (ctfe-eval-error origin "comptime: no matching match arm"))

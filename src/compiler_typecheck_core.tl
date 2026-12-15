@@ -62849,11 +62849,11 @@
       (TcSelectedBinOpResult.Err message next)]
     [(TcSelectedResult.Ok left-ty left-child next)
       (match (let
-        ;; As with an expected result (`tc-infer-selected-binary`).
+        ;; A shift's computed count keeps its own type, as with an expected
+        ;; result (`tc-infer-selected-binary`); a literal count takes the
+        ;; shifted value's.
         [own-count? : bool
-          (ast.ast-binop-count-own-type?
-            op
-            (tc-integer-literal-expr? ctx right))]
+          (and (tc-shift-binop? op) (not (tc-integer-literal-expr? ctx right)))]
         (tc-infer-selected
           ctx
           env
@@ -63995,9 +63995,10 @@
                   env
                   (& (tc-context-expr-get ctx right-id))
                   (typed.TypedSyntax.Source right-id)
-                  ;; Only the shifted value takes the result's type. A literal
-                  ;; count takes it too (`(shl 1 -1)` shifts by an i64).
-                  (if (ast.ast-binop-count-own-type? op literal-right?)
+                  ;; A shift's computed count keeps its own type; only the shifted
+                  ;; value takes the result's. A literal count takes it too, as
+                  ;; legacy typing gives it (`(shl 1 -1)` shifts by an i64).
+                  (if (and (tc-shift-binop? op) (not literal-right?))
                     ast.AstMaybeType.No
                     (ast.AstMaybeType.Some operand-ty))
                   source
@@ -95712,10 +95713,11 @@
         [ctfe-env : ctfe_support.CtfeEnv
           (tc-ctfe-env-for-comptime ctx (& (tc-context-expr-get ctx len-id)))]
         [count : i64
-          (match (ctfe_support.compiler-ctfe-eval-id
+          (match (ctfe_support.compiler-ctfe-eval-id-at-type
             len-id
             ctfe-env
-            (ctfe_support.ctfe-fuel-limit))
+            (ctfe_support.ctfe-fuel-limit)
+            (& (I64)))
             [(Ok (I64 n) _) n]
             [(Err diag)
               (when
@@ -117161,7 +117163,7 @@
   [expr : (& ast.AstExpr)]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]) : spec.ResultGenKey
-  (match (ctfe_support.compiler-ctfe-eval expr env fuel)
+  (match (ctfe_support.compiler-ctfe-eval-at-type expr env fuel (& (I64)))
     [(Ok value next-fuel)
       (match value
         [(String text _) (Ok (spec.spec-string-key (& text)) next-fuel)]

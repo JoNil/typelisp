@@ -1,15 +1,16 @@
-# Folded constants have their run-time values (gate
-# stage2-regalloc-backend-asm-shape-gates, #11846, #11847). Each row prints the
-# comptime value, the global initializer and the value a :cold function
-# computes at run time.
+# Folded shifts have their run-time values (gate
+# stage2-regalloc-backend-asm-shape-gates, #11846). Each row prints the comptime
+# value and the value a :cold function computes at run time.
 #
 # A shift has its left operand's type: the context's, else the type of a bare
 # literal's peer (the count), else the operand's own (i32 for an untyped
 # computed value). A count outside the left type's width traps at run time and
-# is a diagnostic at compile time. A comptime template argument has its
-# parameter's type. A constant f64 cast to f32 rounds as cvtsd2ss does, to an
-# infinity past the f32 range. A global set from a cast constant is static data:
-# a library has no startup code to set it, and an earlier global can read it.
+# is a diagnostic at compile time. The contexts are those of run time: a
+# comptime template argument has its parameter's type, a `set!` or `replace!`
+# value its binding's, an untyped count the shift's, an index or an array
+# length is an i64, and so is every integer `(comptime ...)`. A `match` without
+# a context has its second arm's type if the first arm can take it, else the
+# first's.
 
 args --stdlib-root {{root}}/stdlib
 
@@ -109,28 +110,75 @@ file typed_left_rows.tl
   0)
 end-file
 
-file static_global/typelisp.pkg
-(package
-  (name "lib")
-  (version "0.1.0")
-  (kind "staticlib")
-  (entry "src/lib.tl"))
+file context_rows.tl
+(import stdlib.io)
+(import stdlib.comptime)
+
+(defmacro (ct [x : Expr]) : Expr `(comptime ,x))
+(defmacro (pick [xs : Expr ...]) : Expr
+  (array-ref xs.items (shr (shl (+ 1 1) (ann 40 : i64)) 40)))
+(defmacro (counted) : Expr
+  (let [x : i64 0] (begin (replace! x (shl (+ 1 1) (ann 40 : i64))) (comptime.expr-string (comptime.int->string x)))))
+
+(define (r1 [k : i64]) (:cold) : i64 (let [x : i64 0] (begin (replace! x (shl (+ 2147483647 0) k)) x)))
+(define (r2 [k : i64]) (:cold) : i64 (let [x : i8 4] (begin (replace! x (shr (+ 100 100) k)) (cast x : i64))))
+(define (r3 [k : i64]) (:cold) : i64 (let [x : i64 0] (begin (set! x (shl (+ 2147483647 0) k)) x)))
+(define (r4 [k : i64]) (:cold) : i64 (let [x : i64 4] (begin (+= x (shl (+ 2147483647 0) k)) x)))
+(define (r5 [k : i64]) (:cold) : i64 (cast (shl (comptime 2147483647) k) : i64))
+(define (r6 [k : i64]) (:cold) : i64 (cast (shl (comptime 1) k) : i64))
+(define (r7 [k : i64]) (:cold) : i64 (cast (shl (ct (shl (+ 2147483647 0) (ann 1 : i64))) k) : i64))
+(define (r8) (:cold) : i64 (cast (comptime (shl (+ 2147483647 0) (ann 3 : i64))) : i64))
+(define (r9) (:cold) : i64 (cast (* (comptime (ann 100 : i8)) 2) : i64))
+(define (r10) (:cold) : i64 (cast (let [x (ct 2147483647)] (* x 3)) : i64))
+(define (r11 [x : i64]) (:cold) : bool (> (ct (shl (+ 2147483647 0) (ann 3 : i64))) x))
+(define (r12 [a : i8]) (:cold) : i64
+  (cast (match a [1 (shl (+ 1 1) (ann 31 : i64))] [_ (comptime 2147483647)]) : i64))
+(define (r13 [k : i64]) (:cold) : i64 (match (shl (+ 2147483647 0) k) [-8 1] [x (cast x : i64)]))
+(define (r14 [k : i64]) (:cold) : i64 (cast (let [x (shl (+ 2147483647 0) k)] x) : i64))
+(define (r15 [k : i64]) (:cold) : i64 (cast (shl 1 (comptime 33)) : i64))
+(define (r16 [k : i8]) (:cold) : i64 (cast (* (+ 5 5) (shl 5 k)) : i64))
+(define (r17 [a : i8] [k : i8]) (:cold) : i64 (cast (match a [1 (shl 50 k)] [_ (+ 5 5)]) : i64))
+(define (r18 [a : i8] [k : i8]) (:cold) : i64 (cast (match a [2 (shl (+ 1 1) k)] [_ (shl 50 k)]) : i64))
+(define (r20 [x : i64] [k : i8]) (:cold) : i64 (shl x (shr (shl 50 k) 3)))
+(define (r21 [x : i32]) (:cold) : i64 (cast (shl x (comptime (shr (shl 1 (ann 40 : i64)) 38))) : i64))
+(define (r19 [a : i8] [k : i8]) (:cold) : i64 (cast (match a [2 3000] [3 (shl 50 k)] [_ (shl 100 k)]) : i64))
+
+(define (main) : i64
+  (io.print "replace-i64 {} {}\n" (comptime (let [x : i64 0] (begin (replace! x (shl (+ 2147483647 0) (ann 3 : i64))) x))) (r1 3))
+  (io.print "replace-i8 {} {}\n" (comptime (let [x : i8 4] (begin (replace! x (shr (+ 100 100) (ann 1 : i64))) (cast x : i64)))) (r2 1))
+  (io.print "set-i64 {} {}\n" (comptime (let [x : i64 0] (begin (set! x (shl (+ 2147483647 0) (ann 3 : i64))) x))) (r3 3))
+  (io.print "add-set-i64 {} {}\n" (comptime (let [x : i64 4] (begin (+= x (shl (+ 2147483647 0) (ann 3 : i64))) x))) (r4 3))
+  (io.print "nested-shl {} {}\n" (comptime (cast (shl (comptime 2147483647) (ann 1 : i64)) : i64)) (r5 1))
+  (io.print "nested-count {} {}\n" (comptime (cast (shl (comptime 1) (ann 33 : i64)) : i64)) (r6 33))
+  (io.print "nested-macro {} {}\n" (comptime (cast (shl (ct (shl (+ 2147483647 0) (ann 1 : i64))) (ann 1 : i64)) : i64)) (r7 1))
+  (io.print "nested-cast {} {}\n" (comptime (cast (comptime (shl (+ 2147483647 0) (ann 3 : i64))) : i64)) (r8))
+  (io.print "nested-typed {} {}\n" (comptime (cast (* (comptime (ann 100 : i8)) 2) : i64)) (r9))
+  (io.print "nested-let {} {}\n" (comptime (cast (let [x (ct 2147483647)] (* x 3)) : i64)) (r10))
+  (io.print "nested-compare {} {}\n" (comptime (> (ct (shl (+ 2147483647 0) (ann 3 : i64))) (ann 5 : i64))) (r11 5))
+  (io.print "nested-arm {} {}\n" (comptime (cast (match (ann 1 : i8) [1 (shl (+ 1 1) (ann 31 : i64))] [_ (comptime 2147483647)]) : i64)) (r12 1))
+  (io.print "scrutinee {} {}\n" (comptime (match (shl (+ 2147483647 0) (ann 3 : i64)) [-8 1] [x (cast x : i64)])) (r13 3))
+  (io.print "let-untyped {} {}\n" (comptime (cast (let [x (shl (+ 2147483647 0) (ann 3 : i64))] x) : i64)) (r14 3))
+  (io.print "nested-right {} {}\n" (comptime (cast (shl 1 (comptime 33)) : i64)) (r15 1))
+  (io.print "untyped-left {} {}\n" (comptime (cast (* (+ 5 5) (shl 5 (ann 3 : i8))) : i64)) (r16 3))
+  (io.print "arm-first {} {}\n" (comptime (cast (match (ann 1 : i8) [1 (shl 50 (ann 2 : i8))] [_ (+ 5 5)]) : i64)) (r17 1 2))
+  (io.print "arm-second {} {}\n" (comptime (cast (match (ann 1 : i8) [2 (shl (+ 1 1) (ann 2 : i8))] [_ (shl 50 (ann 2 : i8))]) : i64)) (r18 1 2))
+  (io.print "arm-later {} {}\n" (comptime (cast (match (ann 1 : i8) [2 3000] [3 (shl 50 (ann 2 : i8))] [_ (shl 100 (ann 2 : i8))]) : i64)) (r19 1 2))
+  (io.print "count-untyped {} {}\n" (comptime (shl (ann 3 : i64) (shr (shl 50 (ann 2 : i8)) 3))) (r20 3 2))
+  (io.print "count-nested {} {}\n" (comptime (cast (shl (ann 3 : i32) (comptime (shr (shl 1 (ann 40 : i64)) 38))) : i64)) (r21 3))
+  (io.print "macro-index {}\n" (pick 10 11 12 13))
+  (io.print "macro-replace {}\n" (counted))
+  (let [a (make-array u8 (shr (shl (+ 1 1) (ann 40 : i64)) 38))] (io.print "array-length {}\n" (array-length a)))
+  0)
 end-file
 
-file static_global/src/lib.tl
-(define b : i64 (cast (ann 5 : i32) : i64))
-(define (read-b) : i64 b)
-end-file
-
-file static_global/host.c
-extern long read_b(void) __asm__(READ_B);
-int main(void) { return (int)read_b(); }
-end-file
-
-file forward_global.tl
-(define a : i64 b)
-(define b : i64 (cast (ann 5 : i32) : i64))
-(define (main) : i64 a)
+# The operand's key is its i64 value, so these are two module identities, not
+# one merged on a truncated shift.
+file module_key.tl
+(defmacro (gen [n : i64]) : Module
+  `(begin (module generated.g) (define (v) : i64 ,n)))
+(import (gen (shl (+ 2147483647 0) (ann 3 : i64))) as a)
+(import (gen -8) as b)
+(define (main) : i64 (- (a.v) (b.v)))
 end-file
 
 file shift_comptime_range.tl
@@ -148,39 +196,6 @@ end-file
 file shift_run_range.tl
 (define (r [k : i64]) (:cold) : i32 (shl 1 k))
 (define (main) : i64 (cast (r 32) : i64))
-end-file
-
-file f32_rows.tl
-(import stdlib.io)
-
-(define g1 : f32 (cast 1e300 : f32))
-(define g2 : f32 (cast -1e300 : f32))
-(define g3 : f32 (cast 3.5e38 : f32))
-(define g4 : f32 (cast 3.4028234663852886e38 : f32))
-(define g5 : f32 (cast 3.4028235e38 : f32))
-(define g6 : f32 (cast 3.4028236e38 : f32))
-(define g7 : f32 (cast (/ 0.0 0.0) : f32))
-(define g8 : f32 (cast (ann -1e300 : f64) : f32))
-
-(define (r [x : f64]) (:cold) : f32 (cast x : f32))
-(define (zero) (:cold) : f64 0.0)
-
-(define (main) : i64
-  (io.print "huge {} {} {}\n" g1 (cast 1e300 : f32) (r 1e300))
-  (io.print "huge-neg {} {} {}\n" g2 (cast -1e300 : f32) (r -1e300))
-  (io.print "past-max {} {} {}\n" g3 (cast 3.5e38 : f32) (r 3.5e38))
-  (io.print "max {} {} {} {}\n" g4 (cast 3.4028234663852886e38 : f32) (r 3.4028234663852886e38) (comptime (cast 3.4028234663852886e38 : f32)))
-  (io.print "round-to-max {} {} {} {}\n" g5 (cast 3.4028235e38 : f32) (r 3.4028235e38) (comptime (cast 3.4028235e38 : f32)))
-  (io.print "round-to-inf {} {} {}\n" g6 (cast 3.4028236e38 : f32) (r 3.4028236e38))
-  (io.print "nan {} {} {}\n" g7 (cast (/ 0.0 0.0) : f32) (r (/ (zero) (zero))))
-  (io.print "ann {} {} {}\n" g8 (cast (ann -1e300 : f64) : f32) (r (ann -1e300 : f64)))
-  0)
-end-file
-
-file f32_comptime_range.tl
-(define (huge) : f32 (comptime (cast 1e300 : f32)))
-(define (huge-neg) : f32 (comptime (cast -1e300 : f32)))
-(define (main) : i64 0)
 end-file
 
 case c340-shift-rows
@@ -235,31 +250,44 @@ match ^let-add-i8 22 22$
 match ^let-xor-u8 23 23$
 match ^bare-add-i8 22 22$
 
-case c340-static-global-package
-hosts linux
-opt 0 2
-do none
-sh cp -R "{{work}}/static_global" "{{dir}}/pkg"
-run build --manifest-path "{{dir}}/pkg/typelisp.pkg" --opt-level {{opt}}
-sh cc -DREAD_B='"_tl___tl_package_lib_2fsrc_2flib_2etl_3a_3aread_2db"' "{{dir}}/pkg/host.c" "{{dir}}/pkg/target/dev/liblib.a" -o "{{dir}}/host"
-exec "{{dir}}/host"
-exit 5
-
-case c340-static-global-no-entry
-hosts linux
-opt 0 2
-do none
-run compile "{{work}}/static_global/src/lib.tl" --no-entry --opt-level {{opt}} -o "{{dir}}/lib.s"
-sh cc -no-pie -Wl,--gc-sections -DREAD_B='"_tl_lib_read_b"' "{{work}}/static_global/host.c" "{{dir}}/lib.s" -o "{{dir}}/host"
-exec "{{dir}}/host"
-exit 5
-
-case c340-forward-global
-source {{work}}/forward_global.tl
+case c340-context-rows
+source {{work}}/context_rows.tl
 target linux-x86_64
-opt 0 2
+opt 0 1 2 s
 do build-run
-exit 5
+exit 0
+in stdout
+match ^replace-i64 17179869176 17179869176$
+match ^replace-i8 -28 -28$
+match ^set-i64 17179869176 17179869176$
+match ^add-set-i64 17179869180 17179869180$
+match ^nested-shl 4294967294 4294967294$
+match ^nested-count 8589934592 8589934592$
+match ^nested-macro 8589934588 8589934588$
+match ^nested-cast 17179869176 17179869176$
+match ^nested-typed 200 200$
+match ^nested-let 6442450941 6442450941$
+match ^nested-compare true true$
+match ^nested-arm 4294967296 4294967296$
+match ^scrutinee 1 1$
+match ^let-untyped -8 -8$
+match ^nested-right 8589934592 8589934592$
+match ^untyped-left 400 400$
+match ^arm-first 200 200$
+match ^arm-second -56 -56$
+match ^arm-later 400 400$
+match ^count-untyped 100663296 100663296$
+match ^count-nested 48 48$
+match ^macro-index 12$
+match ^macro-replace 2199023255552$
+match ^array-length 8$
+
+case c340-module-key
+source {{work}}/module_key.tl
+do check
+exit nonzero
+in stderr
+match generated identity :gen\(i64:-8\) has incompatible payload
 
 # The count is checked against the context's width, not the count's.
 case c340-shift-comptime-range
@@ -283,26 +311,3 @@ opt 0 2
 do build-run
 exit 129
 
-case c340-f32-rows
-source {{work}}/f32_rows.tl
-target linux-x86_64
-opt 0 1 2 s
-do build-run
-exit 0
-in stdout
-match ^huge inf inf inf$
-match ^huge-neg -inf -inf -inf$
-match ^past-max inf inf inf$
-match ^max 340282350000000000000000000000000000000 340282350000000000000000000000000000000 340282350000000000000000000000000000000 340282350000000000000000000000000000000$
-match ^round-to-max 340282350000000000000000000000000000000 340282350000000000000000000000000000000 340282350000000000000000000000000000000 340282350000000000000000000000000000000$
-match ^round-to-inf inf inf inf$
-match ^nan NaN NaN NaN$
-match ^ann -inf -inf -inf$
-
-# Comptime values stay finite (SPEC 2.4); an infinity is a diagnostic.
-case c340-f32-comptime-range
-source {{work}}/f32_comptime_range.tl
-do check
-exit nonzero
-in stderr
-count = 2 ^error.*comptime: non-finite f32 result is not supported

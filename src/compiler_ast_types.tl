@@ -502,16 +502,6 @@
   (Shl)
   (Shr))
 
-;; Whether OP's right operand keeps its own type instead of taking the left
-;; operand's or the context's: a shift count does unless it is a bare integer
-;; literal (SPEC 5.4). The checker and comptime type operands by this rule.
-(define (ast-binop-count-own-type? [op : AstBinOp] [literal-right? : bool]) : bool
-  (and
-    (not literal-right?)
-    (match op
-      [(or (Shl) (Shr)) true]
-      [_ false])))
-
 (defenum AstUnOp
   (Neg)
   (Not)
