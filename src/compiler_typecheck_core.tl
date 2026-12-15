@@ -110547,13 +110547,14 @@
   [id : i64]) : i64
   (tc-expr-var-name-id-ref c.expr-bases (& (tc-context-expr-get ctx id))))
 
-;; The bit of the innermost function's parameter `name`, or 0.
+;; The innermost function's parameter `name`: its bit, past 58 `unknown`, or 0.
 (define (tc-flow-param [c : (& c TcGlobalEffectCollector)] [name : i64]) : i64
   (let
     [at : i64 (- (tc-global-effect-binding-index c name c.bindings.len) c.base)]
-    (if (and (>= at 0) (< at c.params) (< at 59))
-      (shl 1 at)
-      0)))
+    (cond
+      [(or (< at 0) (>= at c.params)) 0]
+      [(< at 59) (shl 1 at)]
+      [else tc-flow-unknown])))
 
 ;; Scan function `key`, whose `count` parameters were just bound.
 (define (tc-flow-function!
@@ -110951,7 +110952,7 @@
       (let
         [arg : i64 (ast.ast-expr-list-get args index -1)]
         [value : i64
-          (if (= (bit-and taken (shl 1 (bit-and index 63))) 0)
+          (if (and (< index 63) (= (bit-and taken (shl 1 index)) 0))
             0
             (tc-arena-store-origin! ctx c arg))]
         (effect_words.push-ref! (&mut values) value)
@@ -111018,13 +111019,13 @@
                   [(Some ty) (tc-arena-store-plain-argument? (& ty))]
                   [(No) false])
                 (tc-flow-opaque! c at))]
-            [(or
-                (> index 58)
-                (=
-                  (bit-and
-                    (tc-flow-read! c function tc-flow-called)
-                    (shl 1 index))
-                  0))
+            [(=
+                (bit-and
+                  (tc-flow-read! c function tc-flow-called)
+                  (if (> index 58)
+                    tc-flow-unknown
+                    (shl 1 index)))
+                0)
               unit]
             [(!= param 0)
               (tc-flow-add! c c.function tc-flow-called param)
@@ -111145,7 +111146,10 @@
         [name : i64 (tc-flow-local ctx c name)]
         [param : i64 (tc-flow-param c name)]
         [wanted : i64
-          (if (and (= c.outside 0) (= c.function c.declaration))
+          (if (and
+            (= c.outside 0)
+            (= c.function c.declaration)
+            (< param tc-flow-owner))
             (bit-and param (tc-flow-get c (+ c.declaration tc-flow-wanted) 0))
             param)]
         [init : i64 (tc-flow-init c name)]
@@ -111196,13 +111200,9 @@
         (bit-or
           (tc-flow-allocated c)
           (tc-flow-read! c c.function tc-flow-locals))
-        (-
-          (shl
-            1
-            (if (> c.params 59)
-              59
-              c.params))
-          1))]
+        (if (> c.params 59)
+          (bit-or tc-flow-unknown (- tc-flow-owner 1))
+          (- (shl 1 c.params) 1)))]
     [(InArena arena items)
       (let
         [selected : i64 c.selected]
@@ -150839,7 +150839,7 @@
   [callee : i64]
   [functions : i64]) : bool
   (let
-    [called : i64 (bit-and functions (tc-flow-get c callee tc-flow-called))]
+    [called : i64 (tc-call-flow-fact c callee tc-flow-called functions)]
     (for [at
       (iterator.range
         0
