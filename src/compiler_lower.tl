@@ -61904,8 +61904,9 @@
             (match (& lowered)
               [(Expr body-state value _)
                 (let
-                  ;; Masked lowering represents a uniform result as identical
-                  ;; lanes; the private uniform ABI returns one scalar value.
+                  ;; The private uniform ABI returns one scalar value. Masked
+                  ;; lowering defines a uniform result only in active lanes
+                  ;; (#11828), so read it from an active lane.
                   [return-expr : LowerExpr
                     (cond
                       [(or
@@ -61913,14 +61914,27 @@
                           (tc_core.tc-type-eq (deref (& ret-ty)) (Unit)))
                         lowered]
                       [(lower-type-bool? ret-ty)
-                        (lower-emit-mask-reduce body-state (Any) value lanes)]
-                      [else
-                        (lower-emit-vector-reduce
+                        (lower-emit-mask-reduce
                           body-state
-                          (Min)
-                          value
+                          (Any)
+                          (&
+                            (lower-built-value
+                              (lower-emit-mask-binop
+                                body-state
+                                (And)
+                                (& (Var 0))
+                                value
+                                lanes)))
+                          lanes)]
+                      [else
+                        (match (lower-first-active-lane
+                          body-state
+                          (Var 0)
+                          (lower-ir-copy-value value)
                           lanes
-                          (& ret-ty))])]
+                          (& ret-ty))
+                          [(Err message) (return (Err message))]
+                          [(Ok first) first])])]
                   [source-params : ir.CompilerIrParamSeq
                     (match (& return-expr)
                       [(Expr return-state _ _)
@@ -65883,18 +65897,90 @@
         (lower-built-value
           (lower-vector-loop-i64-compare s (Ne) (& (Var bits)) (& (I64 0))))]
       (lower-spmd-branch-to-body s any run exit))
-    ;; bit_length(bits & -bits) - 1 is ctz for every nonzero u64.
+    (lower-emit-lowest-lane s (Var bits) low lane-var)
     (let
-      [neg
-        (lower-built-value (lower-emit-binop s (Sub) (I64 0) (Var bits) (U64)))]
-      [length (lower-fresh-var-id s)]
       [minus-one
         (lower-built-value (lower-emit-binop s (Sub) (Var bits) (I64 1) (U64)))]
-      (lower-state-emit s (BinOp low (BitAnd) neg (Var bits) (U64)))
-      (lower-state-emit s (UnOp length (BitLength) (Var low) (U64)))
-      (lower-state-emit s (BinOp lane-var (Sub) (Var length) (I64 1) (I64)))
       (lower-state-emit s (BinOp bits (BitAnd) (Var bits) minus-one (U64))))
     (LowerActiveLoop lane-var low header exit)))
+
+;; Set `low` to the lowest set bit of `bits` and `lane` to its index:
+;; bit_length(bits & -bits) - 1 is ctz for every nonzero u64.
+(define (lower-emit-lowest-lane
+  [s : LowerState]
+  [bits : ir.CompilerIrValue]
+  [low : i64]
+  [lane : i64]) : unit
+  (let
+    [neg
+      (lower-built-value
+        (lower-emit-binop s (Sub) (I64 0) (lower-ir-copy-value (& bits)) (U64)))]
+    [length (lower-fresh-var-id s)]
+    (lower-state-emit s (BinOp low (BitAnd) neg bits (U64)))
+    (lower-state-emit s (UnOp length (BitLength) (Var low) (U64)))
+    (lower-state-emit s (BinOp lane (Sub) (Var length) (I64 1) (I64)))
+    unit))
+
+;; Spill a gang value to a frame slot so single lanes can be loaded.
+(define (lower-spill-gang
+  [s : LowerState]
+  [value : ir.CompilerIrValue]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (let
+    [home
+      (lower-built-value
+        (try
+          (lower-reserve-inline-storage
+            s
+            (lower-simd-vector-bytes (lower-state-mode s))
+            (& (U64)))))]
+    (lower-emit-vector-store-data
+      s
+      (lower-ir-copy-value (& home))
+      (I64 0)
+      value
+      lanes
+      ty)
+    (Ok (Expr s home (U64)))))
+
+(define (lower-load-spilled-lane
+  [s : LowerState]
+  [value : i64]
+  [home : (& ir.CompilerIrValue)]
+  [lane : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : LowerState
+  (let
+    [addr (lower-built-value (lower-emit-gep s home lane ty))]
+    (lower-state-emit s (Load value addr (deref ty)))))
+
+;; A uniform value computed by masked code is only meaningful in active lanes;
+;; read it from the lowest one (the highest lane when none is active).
+(define (lower-first-active-lane
+  [s : LowerState]
+  [active : ir.CompilerIrValue]
+  [value : ir.CompilerIrValue]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (let
+    [bits
+      (lower-built-value
+        (lower-emit-binop
+          s
+          (BitOr)
+          (lower-active-bits s (Some active) lanes)
+          (I64 (shl 1 (- lanes 1)))
+          (U64)))]
+    [low (lower-fresh-var-id s)]
+    [lane (lower-fresh-var-id s)]
+    [home (lower-built-value (try (lower-spill-gang s value lanes ty)))]
+    [value (lower-fresh-var-id s)]
+    (lower-emit-lowest-lane s bits low lane)
+    (Ok
+      (Expr
+        (lower-load-spilled-lane s value (& home) (Var lane) ty)
+        (Var value)
+        (deref ty)))))
 
 (defstruct LowerLaneCapture
   (name i64)
@@ -65944,17 +66030,7 @@
                     [addr
                       (lower-built-value
                         (try
-                          (lower-reserve-inline-storage
-                            s
-                            (lower-simd-vector-bytes (lower-state-mode s))
-                            (& (U64)))))]
-                    (lower-emit-vector-store-data
-                      s
-                      (lower-ir-copy-value (& addr))
-                      (I64 0)
-                      (Var v)
-                      lanes
-                      (& (deref (& ty))))
+                          (lower-spill-gang s (Var v) lanes (& (deref (& ty))))))]
                     (__tl_array-push! captures (LowerLaneCapture name addr ty)))]
                 [else unit]))])))
     (let
@@ -65991,15 +66067,12 @@
                 (lower-ir-copy-value (& capture.home))
                 (Var loop.low)
                 (U64)))
-            (let
-              [addr
-                (lower-built-value
-                  (lower-emit-gep
-                    s
-                    (& (lower-ir-copy-value (& capture.home)))
-                    (Var lane-var)
-                    (& capture.ty)))]
-              (lower-state-emit s (Load value addr (deref (& capture.ty))))))
+            (lower-load-spilled-lane
+              s
+              value
+              (& capture.home)
+              (Var lane-var)
+              (& capture.ty)))
           (set!
             scalar-env
             (sym_i64_env.sym-i64-bind-id scalar-env capture.name value))))
