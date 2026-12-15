@@ -52,7 +52,7 @@
       (and (> mode 0) (< mode 4))
       (let
         [instr : ir.CompilerIrInstr
-          (Call
+          (ir.ir-call
             0
             (if (= mode 1)
               link

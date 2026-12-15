@@ -167,7 +167,7 @@
   (Block
     label
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) (I64))
+      (ir.ir-binop eq-var Eq (Var 0) (I64 tag) (I64))
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
 (define (opt-switch-test-extra-compare-block
@@ -179,7 +179,7 @@
   (Block
     label
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) (I64))
+      (ir.ir-binop eq-var Eq (Var 0) (I64 tag) (I64))
       (ir.CompilerIrInstr.Mov 9 (I64 99) (I64))
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
@@ -192,7 +192,7 @@
   (Block
     label
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) (I64))
+      (ir.ir-binop eq-var Eq (Var 0) (I64 tag) (I64))
       (ir.CompilerIrInstr.TotalEnumBranch (Var eq-var) arm-label next-label))))
 
 (define (opt-switch-test-return-block [label : i64] [value : i64]) : ir.CompilerIrBlock
@@ -212,7 +212,7 @@
     label
     (ot.opt-test-instrs
       (ir.CompilerIrInstr.Mov 9 (Var 0) (I64))
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) (I64))
+      (ir.ir-binop eq-var Eq (Var 0) (I64 tag) (I64))
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
 (define (opt-switch-test-block-tail-base [block : (& block ir.CompilerIrBlock)]) : i64
@@ -696,7 +696,7 @@
   (Block
     label
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var cmp-var) (I64 tag) (I64))
+      (ir.ir-binop eq-var Eq (Var cmp-var) (I64 tag) (I64))
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
 ;; The vm_run dispatch shape: the head compare reads the RAW tag var while the
@@ -1598,11 +1598,11 @@
               (= s src)
               (opt.opt-type-eq
                 (ast.ast-node-pool-reader-type-segment-bases)
-                cast-from
+                (& (ir.ir-type-unpack cast-from))
                 (& from-ty))
               (opt.opt-type-eq
                 (ast.ast-node-pool-reader-type-segment-bases)
-                cast-to
+                (& (ir.ir-type-unpack cast-to))
                 (& to-ty)))))]
       [_ unit]))
   false)
@@ -1650,9 +1650,9 @@
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (ot.opt-test-instrs-with-tail
     tail
-    (ir.CompilerIrInstr.Gep ptr-var object offset slot-ty)
+    (ir.ir-gep ptr-var object offset slot-ty)
     (ir.CompilerIrInstr.Load length-var (Var ptr-var) (I64))
-    (ir.CompilerIrInstr.Cast cast-var (Var length-var) (I64) (U64))
+    (ir.ir-cast cast-var (Var length-var) (I64) (U64))
     (ir.CompilerIrInstr.BoundsCheck index (Var cast-var) label)))
 
 (define (smoke-bounds-object-pair
@@ -1781,7 +1781,7 @@
   (Block
     (ir.compiler-ir-label "entry")
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp 1 op start bound (I64))
+      (ir.ir-binop 1 op start bound (I64))
       (irt.instr "branch %1, body, exit"))))
 
 (define (smoke-rotated-bce-body
@@ -1815,7 +1815,7 @@
     (ir.compiler-ir-label "latch")
     (ot.opt-test-instrs
       (irt.instr "%2 = add %0, 1 : i64")
-      (ir.CompilerIrInstr.BinOp 3 op (Var 2) bound (I64))
+      (ir.ir-binop 3 op (Var 2) bound (I64))
       (ir.CompilerIrInstr.Branch
         (Var 3)
         (ir.compiler-ir-label "body")
@@ -2098,7 +2098,7 @@
     (set! (array-ref values 1) (ir.CompilerIrValue.I64 2))
     (set! (array-ref values 2) (ir.CompilerIrValue.I64 3))
     (set! (array-ref values 3) (ir.CompilerIrValue.I64 4))
-    (Call 0 symbols.inline-branch (Array values) (I64))))
+    (ir.ir-call 0 symbols.inline-branch (Array values) (I64))))
 
 (define (smoke-inline-phi-caller [symbols : ot.OptInlineMultiTestSymbols]) : ir.CompilerIrFunction
   (smoke-inline-phi-caller-with-call symbols (smoke-inline-phi-call symbols)))
@@ -2280,7 +2280,7 @@
     [caller : ir.CompilerIrFunction
       (smoke-inline-phi-caller-with-call
         symbols
-        (Call 0 symbols.inline-nonleaf Nil (I64)))]
+        (ir.ir-call 0 symbols.inline-nonleaf Nil (I64)))]
     [optimized : ir.CompilerIrFunctionSeq
       (ot.opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -2547,8 +2547,8 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (ot.opt-test-instrs
-          (ir.CompilerIrInstr.BinOp 2 BitAnd (Var 0) and-mask (I64))
-          (ir.CompilerIrInstr.BinOp 3 cmp-op (Var 2) (I64 cmp-const) (I64))
+          (ir.ir-binop 2 BitAnd (Var 0) and-mask (I64))
+          (ir.ir-binop 3 cmp-op (Var 2) (I64 cmp-const) (I64))
           (irt.instr "return %3"))))
     Ordinary
     false))
@@ -3990,6 +3990,161 @@
   licm-disjoint-field-pipeline
   (smoke-require-42 (ot.compiler-optimize-licm-field-pipeline-self-test)))
 
+(define (smoke-ir-type-hash-one-ok? [bases : i64] [ty : ast.AstType]) : bool
+  (let
+    [packed : ir.CompilerIrType (ir.ir-type-pack ty)]
+    [boxed : ir.CompilerIrType (ir.ir-type-pack-boxed ty)]
+    [expected : i64 (opt.opt-type-hash bases (& ty))]
+    (and
+      (= (opt.opt-ir-type-hash bases packed) expected)
+      (= (opt.opt-ir-type-hash bases boxed) expected)
+      (opt.opt-ir-type-eq bases packed boxed)
+      (opt.opt-ir-type-eq-ast bases packed (& ty))
+      (opt.opt-ir-type-eq-ast bases boxed (& ty)))))
+
+(define (smoke-ir-type-hash-dup-ok?
+  [bases : i64]
+  [a : ast.AstType]
+  [b : ast.AstType]) : bool
+  (let
+    [pa : ir.CompilerIrType (ir.ir-type-pack a)]
+    [pb : ir.CompilerIrType (ir.ir-type-pack b)]
+    [bb : ir.CompilerIrType (ir.ir-type-pack-boxed b)]
+    [ha : i64 (opt.opt-ir-type-hash bases pa)]
+    (and
+      (!= pa.bits pb.bits)
+      (opt.opt-ir-type-eq bases pa pb)
+      (opt.opt-ir-type-eq bases pa bb)
+      (= ha (opt.opt-ir-type-hash bases pb))
+      (= ha (opt.opt-ir-type-hash bases bb))
+      (= ha (opt.opt-type-hash bases (& a)))
+      (= ha (opt.opt-type-hash bases (& b))))))
+
+(define (smoke-ir-type-hash-self-test) : i64
+  (let
+    [job : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 16)]
+    [cursor : u64 (ast.ast-type-pool-cell-cursor job.type-pool)]
+    [i64-a : i64 (ast.ast-node-pool-context-type-push job (I64))]
+    [_clear1 : unit (ast.ast-node-pool-context-type-dedup-clear! job)]
+    [i64-b : i64 (ast.ast-node-pool-context-type-push job (I64))]
+    [list-a : i64
+      (ast.ast-type-pool-list-intern! cursor (& (__tl_make-array i64-a)) 1)]
+    [list-b : i64
+      (ast.ast-type-pool-list-intern! cursor (& (__tl_make-array i64-b)) 1)]
+    [lifetimes : i64
+      (ast.ast-type-pool-list-intern! cursor (& (__tl_make-array 11)) 1)]
+    [func-a : i64 (ast.ast-node-pool-context-type-push job (Func list-a i64-a))]
+    [_clear2 : unit (ast.ast-node-pool-context-type-dedup-clear! job)]
+    [func-b : i64 (ast.ast-node-pool-context-type-push job (Func list-b i64-b))]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases (& job))]
+    [zii : ir.CompilerIrType (ir.CompilerIrType 0)]
+    (if (and
+      (!= i64-a i64-b)
+      (!= list-a list-b)
+      (!= func-a func-b)
+      (=
+        (opt.opt-ir-type-hash bases zii)
+        (opt.opt-type-hash bases (& (ast.AstType.I64))))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.I64))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.I32))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.I16))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.I8))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.U64))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.U32))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.U16))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.U8))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.F64))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.F32))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Bool))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Char))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.String))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Str))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Bytes))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Unit))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Never))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Expr))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.ExprList))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Func list-a i64-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Tuple list-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Array i64-a 4))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.DynArray i64-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Box i64-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Region 7 i64-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Ref 7 i64-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.MutRef 7 i64-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Enum 17))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.EnumArgs 17 lifetimes))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Struct 19))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.StructArgs 19 lifetimes))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Var 23))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.VarArgs 23 lifetimes))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Ptr i64-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.MutPtr i64-a))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Slice i64-a))
+      (smoke-ir-type-hash-one-ok?
+        bases
+        (ast.AstType.CFunc func-a (ast.AstCFunctionMode.NonNull)))
+      (smoke-ir-type-hash-one-ok? bases (ast.AstType.Invalidate 7 i64-a))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Tuple list-a)
+        (ast.AstType.Tuple list-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.DynArray i64-a)
+        (ast.AstType.DynArray i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Box i64-a)
+        (ast.AstType.Box i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Ptr i64-a)
+        (ast.AstType.Ptr i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.MutPtr i64-a)
+        (ast.AstType.MutPtr i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Slice i64-a)
+        (ast.AstType.Slice i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Func list-a i64-a)
+        (ast.AstType.Func list-b i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Array i64-a 4)
+        (ast.AstType.Array i64-b 4))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Region 7 i64-a)
+        (ast.AstType.Region 7 i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Ref 7 i64-a)
+        (ast.AstType.Ref 7 i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.MutRef 7 i64-a)
+        (ast.AstType.MutRef 7 i64-b))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.CFunc func-a (ast.AstCFunctionMode.NonNull))
+        (ast.AstType.CFunc func-b (ast.AstCFunctionMode.NonNull)))
+      (smoke-ir-type-hash-dup-ok?
+        bases
+        (ast.AstType.Invalidate 7 i64-a)
+        (ast.AstType.Invalidate 7 i64-b)))
+      42
+      1)))
+
 (test
   dead-global-store
   (smoke-require-42 (ot.compiler-optimize-dead-global-store-self-test)))
+
+(test
+  ir-type-hash-matches-opt-type-hash
+  (smoke-require-42 (smoke-ir-type-hash-self-test)))
