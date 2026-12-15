@@ -7692,3 +7692,38 @@ no:
           "a flag is tested in memory")
         (for [k (array "nc_zx_wide" "nc_sx_wide" "nc_twice")]
           (test.assert-i64-eq (mem-cmp (& u) k) -1 k))))))
+
+;; Under a register plan a two-word parameter only read by word arrives as two
+;; scalars, so only the word live across the call takes a callee-saved
+;; register; one also used whole stays a group.
+(test
+  mir-word-read-pairs-split-at-entry
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @next symbol \"next\" : (-> i64 i64) abi typelisp
+extern @take symbol \"take\" : (-> String i64) abi typelisp
+function @ew_len(s=%0:String, k=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = word %0, 1 : i64
+  %3 = call next(%1) : i64
+  %4 = add %3, %2 : i64
+  return %4
+}
+function @ew_whole(s=%0:String, k=%1:i64) -> i64 vars 6 cold {
+entry:
+  %2 = word %0, 1 : i64
+  %3 = call next(%1) : i64
+  %4 = call take(%0) : i64
+  %5 = add %3, %2 : i64
+  return %5
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ew_len" mir_obj.mir-op-push-r)
+      1
+      "only the length is saved")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ew_whole" mir_obj.mir-op-push-r)
+      2
+      "a string used whole keeps both words")))

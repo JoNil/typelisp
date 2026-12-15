@@ -8601,8 +8601,9 @@
             cur-scc
             framed?)))]))
 
-;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion (shared
-;; with it): the function is borrowed, so a fused one works on a clone.
+;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion and, under
+;; a register plan, its split of two-word parameters only read by word (both
+;; shared with it): the function is borrowed, so a changed one is a clone.
 (define (lower-and-commit!
   [bases : i64]
   [target : bs.CompilerBackendTarget]
@@ -8617,22 +8618,51 @@
   [ipra-ctx : i64]
   [cur-scc : i64]
   [framed? : bool]) : opt64.Option
-  (if (and
-    framed?
-    (match func
-      [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))
-    (let
-      [pf : ir.CompilerIrFunction
-        (match (ir.clone-compiler-ir-function func)
-          [(Function n ps r v blocks fabi c?)
-            (ir.CompilerIrFunction.Function
-              n
-              ps
-              r
-              v
-              (bc.compiler-backend-fuse-alloc-zero-blocks pi blocks)
-              fabi
-              c?)])]
+  (let
+    [zero? : bool
+      (and
+        framed?
+        (match func
+          [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))]
+    [words : (__tl_dyn-array i64)
+      (if (and
+        (bs.compiler-backend-state-scalar-registers-enabled? st)
+        (not (bs.compiler-backend-state-debug-info? st)))
+        (bc.compiler-backend-entry-word-params bases target pi func)
+        (__tl_make-array i64 0))]
+    (if (or zero? (> (array-length words) 0))
+      (let
+        [pf : ir.CompilerIrFunction
+          (match (ir.clone-compiler-ir-function func)
+            [(Function n ps r v blocks fabi c?)
+              (ir.CompilerIrFunction.Function
+                n
+                ps
+                r
+                v
+                (if zero?
+                  (bc.compiler-backend-fuse-alloc-zero-blocks pi blocks)
+                  blocks)
+                fabi
+                c?)])]
+        [pw : ir.CompilerIrFunction
+          (if (> (array-length words) 0)
+            (regalloc.compiler-reg-project-entry-words pf words)
+            pf)]
+        (lower-planned!
+          bases
+          target
+          tp
+          st
+          plan
+          pi
+          (& pw)
+          sym
+          spans
+          span-index
+          ipra-ctx
+          cur-scc
+          framed?))
       (lower-planned!
         bases
         target
@@ -8640,27 +8670,13 @@
         st
         plan
         pi
-        (& pf)
+        func
         sym
         spans
         span-index
         ipra-ctx
         cur-scc
-        framed?))
-    (lower-planned!
-      bases
-      target
-      tp
-      st
-      plan
-      pi
-      func
-      sym
-      spans
-      span-index
-      ipra-ctx
-      cur-scc
-      framed?)))
+        framed?))))
 
 ;; --debug (-O1, as the legacy optimized emitter): `.loc`/`.cv_loc` rows per
 ;; IR instruction, the Linux %rbp frame chain (saved first, described by CFI
