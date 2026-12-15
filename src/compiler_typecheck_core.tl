@@ -120868,7 +120868,7 @@
           [pools : ast.AstNodePoolContext
             (ast.ast-node-pool-context-capture-active)]
           [result : parser.ResultAstMaybeDecl
-            (parser.parse-ast-decl-maybe-with-pools dispatch pools form)]
+            (parser.parse-ast-macro-output-decl-with-pools dispatch pools form)]
           (tc-install-pools! pools)
           (reader.sp-node-pool-truncate! mark)
           (match result
