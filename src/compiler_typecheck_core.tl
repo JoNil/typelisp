@@ -99175,42 +99175,38 @@
 (define (tc-type-contains-plain-func?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
-  (tc-type-contains-plain-func-at? ctx ty Nil))
-
-(define (tc-type-list-contains-plain-func?
-  [ctx : TcContext]
-  [types : i64]
-  [seen : (& seen TcNameIdList)]) : bool
-  (for [i (iterator.range 0 (ast.ty-node-list-len types))]
-    (when
-      (tc-type-contains-plain-func-at?
-        ctx
-        (& (tc-context-type-get ctx (ast.ty-node-list-get types i)))
-        (tc-clone-name-id-list seen))
-      (return true)))
-  false)
+  (let
+    [seen : TcNameIdList Nil]
+    (tc-type-contains-plain-func-at? ctx ty (&mut seen))))
 
 (define (tc-type-contains-plain-func-at?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]
-  [seen : TcNameIdList]) : bool
+  [seen : (&mut seen TcNameIdList)]) : bool
   (let
     [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
     (match (& resolved)
       [(Func _ _) true]
-      [(Tuple elems) (tc-type-list-contains-plain-func? ctx elems (& seen))]
+      [(Tuple elems)
+        (for [i (iterator.range 0 (ast.ty-node-list-len elems))]
+          (when
+            (tc-type-contains-plain-func-at?
+              ctx
+              (& (tc-context-type-get ctx (ast.ty-node-list-get elems i)))
+              seen)
+            (return true)))
+        false]
       [(Array elem _)
         (tc-type-contains-plain-func-at?
           ctx
           (& (tc-context-type-get ctx elem))
           seen)]
       [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
-        (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+        (if (tc-name-id-list-contains (deref seen) name)
           false
           (let
-            [next-seen : TcNameIdList
-              (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
             [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+            (set! (deref seen) (tc-name-id-list-cons (deref seen) name))
             (match (tc-struct-decl-id field-ctx name)
               [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
                 (for [i (iterator.range 0 fields.len)]
@@ -99223,7 +99219,7 @@
                         (tc-type-contains-plain-func-at?
                           field-ctx
                           (& field-ty)
-                          (tc-clone-name-id-list (& next-seen)))
+                          seen)
                         (return true))]))
                 false]
               [(ResultTcStructDecl.Err _)
@@ -99232,14 +99228,16 @@
                     (for [i (iterator.range 0 variants.len)]
                       (match (& (array-ref variants.slots i))
                         [(ast.AstVariantDef.Def _ payloads _)
-                          (when
-                            (tc-type-list-contains-plain-func?
-                              field-ctx
-                              (ast.ty-node-list-intern
-                                (& payloads.slots)
-                                payloads.len)
-                              (& next-seen))
-                            (return true))]))
+                          (for [j (iterator.range 0 payloads.len)]
+                            (when
+                              (tc-type-contains-plain-func-at?
+                                field-ctx
+                                (&
+                                  (tc-context-type-get
+                                    field-ctx
+                                    (array-ref payloads.slots j)))
+                                seen)
+                              (return true)))]))
                     false]
                   [(ResultTcEnumDecl.Err _) false])])))]
       [_ false])))
