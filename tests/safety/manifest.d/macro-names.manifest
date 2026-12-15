@@ -34,3 +34,6 @@ macro_name_import_declaration_alias_ok|run-exit|tests/safety/macro_name_import/d
 macro_name_import_item_only_ok|run-exit|tests/safety/macro_name_import/item_only_ok.tl|42|-
 macro_name_import_star_of_star_ok|run-exit|tests/safety/macro_name_import/star_of_star_ok.tl|42|-
 macro_name_import_flat_generated_ok|run-exit|tests/safety/macro_name_import/flat_generated_ok.tl|42|-
+macro_name_import_other_module_value_ok|run-exit|tests/safety/macro_name_import/other_module_value_ok.tl|42|-
+macro_name_import_other_module_global_reject|check-fail|tests/safety/macro_name_import/other_module_global_reject.tl|tests/safety/macro_name_import/global_lib.tl:5:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function
+macro_name_generated_global_reject|check-fail|tests/safety/macro_name_generated_global_reject.tl|tests/safety/macro_name_generated_global_reject.tl:14:1|error[E0206]: typecheck: `and` is a macro here and cannot be declared as a function

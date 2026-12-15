@@ -277,3 +277,28 @@ exit 1
 stderr count = 1 ^error
 stderr after ^error\[E0206\]: typecheck: `and` is a macro here
 next-line .*lib.tl:2:1$
+
+# A declaration is judged by its own module's bindings, not the entry module's.
+case macro-name-other-module-value
+step build
+run build "{{root}}/tests/safety/macro_name_import/other_module_value_ok.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/out{{exe}}"
+stderr empty
+exec "{{dir}}/out{{exe}}"
+exit 42
+step test
+run test "{{root}}/tests/safety/macro_name_import/other_module_value_ok.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 0
+
+case macro-name-other-module-global
+step build
+run build "{{root}}/tests/safety/macro_name_import/other_module_global_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*global_lib.tl:5:1$
+step test
+run test "{{root}}/tests/safety/macro_name_import/other_module_global_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 2
+stderr count = 1 ^error
+stderr after ^error\[E0206\]: typecheck: `and` is a macro here
+next-line .*global_lib.tl:5:1$

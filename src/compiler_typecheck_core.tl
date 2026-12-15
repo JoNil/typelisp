@@ -142301,7 +142301,15 @@
         (let
           [decl (ast.ast-decl-list-ref-borrowed decls index)]
           (match decl
-            [(Module next) (set! ctx (tc-context-with-module-id ctx "" next))]
+            [(Module next)
+              (set!
+                ctx
+                (tc-context-with-module-id
+                  ctx
+                  (if (csym.compiler-symbol-root-module-id? next)
+                    ""
+                    (tc-env-key-name-text next))
+                  next))]
             [_ unit])
           (match (tc-declared-names-check ctx env decl)
             [(Err message)
