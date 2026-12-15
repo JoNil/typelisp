@@ -103273,9 +103273,9 @@
                 (global_effects.link-at (& source.links) (- head 1))]
               [mapped-writer : i64
                 (tc-arena-store-remap-node indirect remap edge.node)]
-              ;; Negative keys name expressions and lambdas for queries.
+              ;; Other negative keys name expressions and lambdas for queries.
               (when
-                (>= key 0)
+                (or (>= key 0) (= key tc-arena-store-chosen-key))
                 (tc-global-effect-graph-add-write! out mapped-writer key))
               (set! head edge.next)))]
         [_ unit]))))
@@ -107939,9 +107939,8 @@
                             (&mut collector.graph)
                             index
                             global))))))))
-            ;; The package path already connected the whole callable union, but
-            ;; not its functions to it.
-            (when (and package? (not collector.arena)) (return true))
+            ;; The package path already connected the whole callable union.
+            (when package? (return true))
             ;; The arena graph reaches the union only through what the
             ;; interface names: all of it, or the call buckets by type.
             (when
@@ -108246,30 +108245,42 @@
                         (& ty)))
                     (match meta
                       [(ast.AstExternMetadata.Metadata
-                        _
-                        _
-                        _
-                        _
-                        (Package _ _ _ _))
+                          _
+                          _
+                          _
+                          _
+                          (Package _ _ _ _))
                         ;; Package bodies may invoke a consumer callback retained
                         ;; by an earlier call. Keep the whole callable union in
-                        ;; addition to the summary's writes to exported globals.
-                        (tc-global-effect-add-call!
-                          collector
-                          index
-                          collector.graph.indirect)
+                        ;; addition to the summary's writes to exported globals;
+                        ;; the arena graph reads all of that off the row.
                         (unless
-                          (!= collector.spawn-state 0)
-                          (let
-                            [_ : bool
-                              (tc-tli-hydrated-seed-global-effects!
-                                owner
-                                collector
-                                index
-                                module-id
-                                name
-                                true)]
-                            unit))]
+                          (and
+                            collector.arena
+                            (= collector.spawn-state 0)
+                            (tc-tli-hydrated-seed-global-effects!
+                              owner
+                              collector
+                              index
+                              module-id
+                              name
+                              false))
+                          (tc-global-effect-add-call!
+                            collector
+                            index
+                            collector.graph.indirect)
+                          (unless
+                            (or collector.arena (!= collector.spawn-state 0))
+                            (let
+                              [_ : bool
+                                (tc-tli-hydrated-seed-global-effects!
+                                  owner
+                                  collector
+                                  index
+                                  module-id
+                                  name
+                                  true)]
+                              unit)))]
                       [_
                         (unless
                           (and
@@ -150448,7 +150459,8 @@
             moves))))))
 
 ;; `OwnershipNormalizeArena.moves` for the body in `store`: empty without a
-;; call that makes an arena owner, whose storage is all the lane follows.
+;; call that makes an arena owner, or takes the handle of the arena selected,
+;; whose storage is all the lane follows.
 (define (tc-call-flow-moves!
   [ctx : TcContext]
   [store : (& store typed.TypedStore)]) : (__tl_dyn-array i64)
@@ -150459,10 +150471,18 @@
         (deref flow).moves)]
     [owner? : bool false]
     [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+    [current : i64
+      (tc-arena-safe-handle-index
+        (tc-arena-safe-declaration-handle ctx (ci.intern "current")))]
     (for [at (iterator.range 0 store.call-count)]
       (match (& (array-ref store.calls at).kind)
         [(typed.TypedCallKind.ArenaOwner _) (set! owner? true)]
-        [_ unit]))
+        [_
+          (when
+            (=
+              (tc-call-flow-callee ctx (& (array-ref store.calls at).kind) -2)
+              current)
+            (set! owner? true))]))
     (for [at (iterator.range 0 store.binder-count)]
       (match (& (array-ref store.binders at).kind)
         [(typed.TypedBinderKind.InvalidateParameter _) (set! owner? true)]
@@ -150475,33 +150495,12 @@
       [facts : TcGlobalEffectCollector
         (unsafe
           (deref flow).facts)]
-      [vouched : (__tl_dyn-array bool)
-        (__tl_make-array bool store.occurrence-count)]
       ;; From the body down to its operands, as each node follows its children.
       (for [back (iterator.range 1 (+ store.occurrence-count 1))]
         (let
           [at : i64 (- store.occurrence-count back)]
           [node : (& store typed.TypedOccurrence)
             (& (array-ref store.occurrences at))]
-          (when
-            (or
-              (array-ref vouched at)
-              (and
-                (!= mode 0)
-                (match (& node.syntax)
-                  [(typed.TypedSyntax.Source expr)
-                    (match (tc-context-expr-get
-                      ctx
-                      (tc-context-semantic-id ctx expr))
-                      [(Unsafe _) true]
-                      [_ false])]
-                  [(typed.TypedSyntax.Generated) false])))
-            (for [child (iterator.range 0 node.child-count)]
-              (set!
-                (array-ref
-                  vouched
-                  (array-ref store.children (+ node.child-start child)).handle.index)
-                true)))
           (match (& node.operation)
             [(typed.TypedOperation.Call id)
               (let
@@ -150514,15 +150513,16 @@
                   at
                   record
                   (&mut out))
-                ;; `unsafe` vouches for what its calls store, as it does for the
-                ;; arena-store queries.
                 (when
-                  (array-ref vouched at)
-                  (set! (array-ref out (+ (* 6 record) 1)) 0)
-                  (set! (array-ref out (+ (* 6 record) 2)) 0)
+                  (=
+                    (tc-call-flow-callee
+                      ctx
+                      (& (array-ref store.calls record).kind)
+                      -2)
+                    current)
                   (set!
                     (array-ref out (+ (* 6 record) 5))
-                    (bit-and (array-ref out (+ (* 6 record) 5)) 1))))]
+                    (bit-or (array-ref out (+ (* 6 record) 5)) 16))))]
             [_ unit])))
       ;; What cleans up a `with` binding or a temporary may keep its content.
       (for [at (iterator.range 0 store.binder-count)]
@@ -151371,13 +151371,15 @@
                   (&
                     (tc-kind-message
                       (cdiag.CompilerTypecheckKind.RegionEscape)
-                      (str_cat.str-cat
-                        "typecheck: arena `"
-                        (tc-selected-path-text
-                          ctx
-                          diagnostic.name
-                          (& diagnostic.fields))
-                        "` ends here while a value allocated in it is used later")))
+                      (if (< diagnostic.name 0)
+                        "typecheck: a scoped arena ends here while its handle is used later"
+                        (str_cat.str-cat
+                          "typecheck: arena `"
+                          (tc-selected-path-text
+                            ctx
+                            diagnostic.name
+                            (& diagnostic.fields))
+                          "` ends here while a value allocated in it is used later"))))
                   "use the value before the arena ends, or clone it out of the arena first"
                   (tc-selected-source-span (& diagnostic.borrow))
                   "the arena begins here")))))

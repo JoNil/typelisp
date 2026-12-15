@@ -17858,14 +17858,21 @@
       (return NormalizeBorrowDiagnosticResult.No))
     ;; An arena end's conflict (`normalize-authority-uses!`): the ended binder
     ;; and where the arena's lender was made.
+    ;; A scope's end has no binder.
     (let
       [ended : i64 (normalize-ended-arena state failure)]
       (when
-        (>= ended 0)
+        (or
+          (>= ended 0)
+          (normalize-i64-member?
+            (& state.arena-loans.cells)
+            (+ failure.conflicting-loan 1)))
         (return
           (NormalizeBorrowDiagnosticResult.Some
             (OwnershipBorrowDiagnostic
-              (normalize-binder-name state ended)
+              (if (< ended 0)
+                -1
+                (normalize-binder-name state ended))
               (normalize-no-i64s)
               8
               (own.ownership-source-copy
@@ -18409,7 +18416,8 @@
   (site typed.TypedHandle)
   ;; The place it is minted on (a scope's or brand's is -1).
   (anchor i64)
-  ;; 0 an owner creation, 1 a scoped arena, 2 an invalidated brand.
+  ;; 0 an owner creation, 1 a scoped arena, 2 an invalidated brand, 3 a handle
+  ;; of a scoped arena.
   (kind i64)
   (region i64))
 
@@ -18956,6 +18964,16 @@
               result
               false)
             (set! child (+ child 1))))
+        (normalize-lender-current!
+          w
+          input
+          (& parents)
+          (& scopes)
+          index
+          result
+          lenders
+          seeds
+          loans)
         (normalize-lender-call! w input index result moves)
         (normalize-lender-selected! w input (& parents) index result moves)
         (match (& (array-ref w.state.nodes index).operation)
@@ -19026,6 +19044,53 @@
                 (__tl_array-push! loans (array-ref scopes scope)))))))
       (set! index (+ index 1)))
     (Ok unit)))
+
+;; The handle of the arena selected is that of the innermost scope around the
+;; call, or of an `in-arena` (`normalize-lender-selected!`): a lender that ends
+;; with the scope and, as an owner's, is followed through calls.
+(define (normalize-lender-current!
+  [w : (&mut w (NormalizeWalk s st l i))]
+  [input : (& input OwnershipNormalizeArena)]
+  [parents : (& parents (__tl_dyn-array i64))]
+  [scopes : (& scopes (__tl_dyn-array i64))]
+  [index : i64]
+  [result : i64]
+  [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
+  [seeds : (&mut seeds (__tl_dyn-array i64))]
+  [loans : (&mut loans (__tl_dyn-array i64))]) : unit
+  (match (& (array-ref w.state.nodes index).operation)
+    [(NormalizeOperation.Call _ _ _ _ _ record)
+      (let
+        [flags : i64 (+ (* 6 record) 5)]
+        [from : i64 index]
+        [at : i64 (array-ref (deref parents) index)]
+        (when
+          (or
+            (< record 0)
+            (< result 0)
+            (>= flags (array-length input.moves))
+            (= (bit-and (array-ref input.moves flags) 16) 0))
+          (return unit))
+        (while (and (>= at 0) (< (array-ref (deref scopes) at) 0))
+          (when
+            (and
+              (normalize-builtin-code? (& (array-ref w.state.nodes at)) 116)
+              (!= from (normalize-lender-child (& w.state) (& w.store) at 0)))
+            (return unit))
+          (set! from at)
+          (set! at (array-ref (deref parents) at)))
+        (when
+          (>= at 0)
+          (__tl_array-push! seeds result)
+          (__tl_array-push!
+            loans
+            (normalize-lender-mint!
+              lenders
+              (& (array-ref w.state.nodes at).handle)
+              -1
+              3
+              -1))))]
+    [_ unit]))
 
 (define (normalize-lender-mint!
   [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
@@ -20759,7 +20824,7 @@
                 (and
                   (>= loan 0)
                   (or
-                    (= (array-ref arena.lenders id).kind 1)
+                    (= (bit-and (array-ref arena.lenders id).kind 1) 1)
                     (array-ref ending loan)))
                 (try (normalize-charge! state 1 1 0))
                 (normalize-reserve! demands count NormalizeAuthorityUse)
