@@ -18823,7 +18823,7 @@
               input.moves
               (+
                 (* 6 w.store.call-count)
-                (array-ref w.state.binders at).handle.index))
+                (cast (array-ref w.state.binders at).handle.index : i64)))
             0)
           (normalize-move-push!
             moves

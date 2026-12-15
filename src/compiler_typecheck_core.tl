@@ -150506,23 +150506,25 @@
                 true)))
           (match (& node.operation)
             [(typed.TypedOperation.Call id)
-              (tc-call-flow-record!
-                ctx
-                (&mut facts)
-                mode
-                store
-                at
-                id.handle.index
-                (&mut out))
-              ;; `unsafe` vouches for what its calls store, as it does for the
-              ;; arena-store queries.
-              (when
-                (array-ref vouched at)
-                (set! (array-ref out (+ (* 6 id.handle.index) 1)) 0)
-                (set! (array-ref out (+ (* 6 id.handle.index) 2)) 0)
-                (set!
-                  (array-ref out (+ (* 6 id.handle.index) 5))
-                  (bit-and (array-ref out (+ (* 6 id.handle.index) 5)) 1)))]
+              (let
+                [record : i64 (cast id.handle.index : i64)]
+                (tc-call-flow-record!
+                  ctx
+                  (&mut facts)
+                  mode
+                  store
+                  at
+                  record
+                  (&mut out))
+                ;; `unsafe` vouches for what its calls store, as it does for the
+                ;; arena-store queries.
+                (when
+                  (array-ref vouched at)
+                  (set! (array-ref out (+ (* 6 record) 1)) 0)
+                  (set! (array-ref out (+ (* 6 record) 2)) 0)
+                  (set!
+                    (array-ref out (+ (* 6 record) 5))
+                    (bit-and (array-ref out (+ (* 6 record) 5)) 1))))]
             [_ unit])))
       ;; What cleans up a `with` binding or a temporary may keep its content.
       (for [at (iterator.range 0 store.binder-count)]
@@ -150848,9 +150850,11 @@
         (= (bit-and called (shl 1 (bit-and at 63))) 0)
         (let
           [child : i64
-            (array-ref
-              store.children
-              (+ (array-ref store.occurrences node).child-start at)).handle.index]
+            (cast
+              (array-ref
+                store.children
+                (+ (array-ref store.occurrences node).child-start at)).handle.index
+              : i64)]
           [passed : i64
             (match (& (array-ref store.occurrences child).syntax)
               [(typed.TypedSyntax.Source expr)
