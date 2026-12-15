@@ -8295,6 +8295,160 @@ entry:
               (* 8 (% k 64))))
           (io.panic "a load of another word"))))))
 
+;; The saves of `needle` that no other instruction names, plus 100 if %rsp is
+;; off the ABI's alignment at a call that is not `tl_oob_abort`; -1 without MIR.
+(define (idle-saves [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (for [fu (& u.fn-units)]
+    (when
+      (string.contains (& fu.symbol) needle)
+      (let
+        [saved : i64 0]
+        [named : i64 0]
+        [depth : i64 8]
+        [off : i64 0]
+        (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+            [op : i64 (cast ins.op : i64)]
+            (cond
+              [(= op mir_obj.mir-op-push-r)
+                (set! saved (bit-or saved (shl 1 (cast ins.src1 : i64))))
+                (+= depth 8)]
+              [(= op mir_obj.mir-op-pop-r) unit]
+              [else
+                (when
+                  (and
+                    (= op mir_obj.mir-op-alu-ri)
+                    (= (cast ins.dst : i64) mir_leaf.r-rsp)
+                    (= (cast ins.cc : i64) mir_obj.mir-alu-sub))
+                  (+= depth ins.imm))
+                (when
+                  (and
+                    (= op mir_obj.mir-op-call-sym)
+                    (!= (% depth 16) 0)
+                    (not
+                      (string.eq
+                        (& (array-ref u.fn-syms.slots ins.imm))
+                        "tl_oob_abort")))
+                  (set! off 100))
+                (for [r (array ins.dst ins.src1 ins.src2)]
+                  (when
+                    (< r 16)
+                    (set! named (bit-or named (shl 1 (cast r : i64))))))])))
+        (for [r (iterator.range 0 16)]
+          (when
+            (!= (bit-and (bit-and saved (bit-not named)) (shl 1 r)) 0)
+            (+= off 1)))
+        (return off))))
+  -1)
+
+;; `@name` stores the `n` words at %1 to %0, or runs `call` and returns %4 over
+;; a Phi: more values than the registers a caller saves, but none spilled.
+(define (many-values-function
+  [name : (& str)]
+  [params : (& str)]
+  [n : i64]
+  [call : (& str)]) : String
+  (let
+    [text : String
+      (str_cat.str-cat
+        "function @"
+        name
+        "("
+        params
+        ") -> i64 vars 60 {
+entry:
+  %2 = load %1 : i64
+  %3 = lt %2, 0 : i64
+  branch %3, less, more
+less:
+"
+        call
+        "  jump join
+more:
+")]
+    (for [k (iterator.range 0 n)]
+      (let
+        [at : String (string.int->string (+ 20 k))]
+        [to : String (string.int->string (+ 32 k))]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "  %"
+            (& at)
+            " = gep %1, "
+            (string.int->string k)
+            " : i64\n  %"
+            (& to)
+            " = load %"
+            (& at)
+            " : i64\n"))))
+    (for [k (iterator.range 0 n)]
+      (let
+        [to : String (string.int->string (+ 44 k))]
+        (set!
+          text
+          (str_cat.str-cat
+            text
+            "  %"
+            (& to)
+            " = gep %0, "
+            (string.int->string k)
+            " : i64\n  store_ptr %"
+            (& to)
+            ", %"
+            (string.int->string (+ 32 k))
+            " : i64\n"))))
+    (str_cat.str-cat
+      text
+      "  jump join
+join:
+  %7 = phi [%4, less], [%33, more] : i64
+  return %7
+}
+")))
+
+;; Without a stack area the saves align %rsp for calls. An odd number of idle
+;; ones stays where a function is called, goes ahead of `tl_oob_abort` alone, and
+;; stays where an argument on the stack is read past them.
+(test
+  mir-idle-saves-go-without-a-stack-area
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [two "d=%0:(Ptr i64), s=%1:(Ptr i64)"]
+    [seven
+      "d=%0:(Ptr i64), s=%1:(Ptr i64), a=%8:i64, b=%9:i64, c=%10:i64, e=%11:i64, f=%12:i64"]
+    [calls "  %5 = call g(%2) : i64
+  %4 = add %5, %2 : i64
+"]
+    [aborts "  %5 = call tl_oob_abort() : unit
+  %4 = add %2, 1 : i64
+"]
+    [reads "  %4 = add %2, %12 : i64
+"]
+    [text
+      (str_cat.str-cat
+        "extern @tl_oob_abort symbol \"tl_oob_abort\" : (-> unit) abi c
+extern @g symbol \"g\" : (-> i64 i64) abi c
+"
+        (many-values-function "even" two 8 calls)
+        (many-values-function "odd" two 10 calls)
+        (many-values-function "aborts" two 10 aborts)
+        (many-values-function "reads" seven 8 reads))]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [name (array "even" "odd" "aborts" "reads")]
+      (test.assert-i64-eq (unit-fn-frame (& u) name) 0 "no stack area"))
+    (test.assert-i64-eq (idle-saves (& u) "even") 0 "two idle saves go")
+    (test.assert-i64-eq
+      (idle-saves (& u) "odd")
+      3
+      "three would misalign a call")
+    (test.assert-i64-eq (idle-saves (& u) "aborts") 0 "an abort takes any %rsp")
+    (test.assert-true
+      (> (idle-saves (& u) "reads") 0)
+      "a stack argument is read past the saves")))
+
 ;; Zero stores of 16 adjacent bytes become one store of %xmm4, which a call
 ;; clobbers and the function then reports as clobbered; fewer bytes, a gap,
 ;; another base or another value stay as they are.

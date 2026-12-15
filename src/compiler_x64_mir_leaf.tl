@@ -7232,49 +7232,22 @@
 ;; Linux: a callee-saved register the body never names (an unused scratch)
 ;; needs no push/pop; its 8 bytes fold into the existing rsp adjustment, so
 ;; slot and incoming-argument offsets and call alignment are unchanged.
-;; The rewrite below only touches prologues (pushes then `sub $n, %rsp`)
-;; and epilogues (`add $n, %rsp` then pops); any other push/pop of a dropped
-;; register or rsp adjustment by `n` keeps the frame as built.
-(define (idle-spans-ok? [b : (& mo.MirFnBuilder)] [n : i64] [drop : i64]) : bool
-  (let
-    [pro : bool false]
-    [epi : bool false]
-    (for [i (it.range 0 b.instrs.len)]
-      (let
-        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
-        [op : i64 (cast ins.op : i64)]
-        [rsp-n? : bool
-          (and
-            (= op mo.mir-op-alu-ri)
-            (= (cast ins.dst : i64) r-rsp)
-            (= ins.imm n))]
-        [sub? : bool (= (cast ins.cc : i64) mo.mir-alu-sub)]
-        (cond
-          [(= op mo.mir-op-push-r) (set! pro true)]
-          [(and pro rsp-n? sub?) (set! pro false)]
-          [else
-            (when pro (return false))
-            (cond
-              [rsp-n?
-                (when sub? (return false))
-                (set! epi true)]
-              [(= op mo.mir-op-pop-r)
-                (when
-                  (and
-                    (not epi)
-                    (!= (bit-and drop (shl 1 (cast ins.dst : i64))) 0))
-                  (return false))]
-              [else (set! epi false)])])))
-    true))
-
+;; Without that adjustment the saves themselves align %rsp: an odd number goes
+;; only if nothing is called but `tl_oob_abort`, which takes any alignment, and
+;; none if the function reads arguments behind them.
 (define (drop-idle-saves! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
   (when
-    (or ctx.win? (fp? ctx) (<= ctx.sub-bytes 0) (> (+ ctx.sub-bytes 64) 4096))
+    (or
+      ctx.win?
+      (fp? ctx)
+      (and (= ctx.sub-bytes 0) (> ctx.in-stack-args 0))
+      (> (+ ctx.sub-bytes 64) 4096))
     (return unit))
   (let
     [n : i64 b.instrs.len]
     [drop : i64 0]
     [extra : i64 0]
+    [calls? : bool false]
     (for [ci (it.range 0 ctx.saved-cnt)]
       (let
         [r : i64 (array-ref ctx.saved-regs ci)]
@@ -7292,10 +7265,16 @@
                   (= (cast ins.src1 : i64) r)
                   (= (cast ins.src2 : i64) r)))
               (set! hit true)
-              (break))))
+              (break))
+            (when
+              (and
+                (= op mo.mir-op-call-sym)
+                (not
+                  (str.eq (& (array-ref b.syms.slots ins.imm)) "tl_oob_abort")))
+              (set! calls? true))))
         (unless hit (set! drop (bit-or drop (shl 1 r))) (+= extra 8))))
     (when
-      (or (= drop 0) (not (idle-spans-ok? b ctx.sub-bytes drop)))
+      (or (= drop 0) (and (= ctx.sub-bytes 0) calls? (!= (bit-and extra 8) 0)))
       (return unit))
     (let
       [wp : i64 0]
