@@ -1,0 +1,319 @@
+# LSP result carriers are must-use: a discarded state, cache or error result
+# loses an authoritative transition or report (#7462).
+do none
+target -
+opt -
+
+case lsp-must-use-results
+file discarded.tl
+(import lsp_frame_core as lsp)
+(import lsp_vector_families as lvf)
+
+(define (discard-frame-carriers
+  [read : (-> lsp.LspFrameRead)]
+  [transcript : (-> lsp.LspTranscriptResult)]
+  [batch : (-> lsp.ResultLspTranscriptBatchEntry)]
+  [length : (-> lsp.LspLengthParse)]
+  [string-result : (-> lsp.LspStringResult)]
+  [uri : (-> lsp.LspUriPath)]
+  [language : (-> lsp.LspInitializeLanguageConfig)]
+  [document : (-> lsp.LspDocumentHandleResult)]
+  [handle : (-> lsp.LspHandleResult)]
+  [analyze : (-> lsp.LspAnalyzeResult)]
+  [rename-validation : (-> lsp.LspRenameValidation)]
+  [rename-lookup : (-> lsp.LspRenameModuleMoveLookup)]
+  [edit : (-> lsp.LspEditResult)]
+  [save : (-> lsp.LspSaveResult)]
+  [batch-op : (-> lsp.LspBatchOpResult)]
+  [batch-run : (-> lsp.LspBatchRunResult)]
+  [path-param : (-> lsp.LspPathParam)]
+  [path-lookup : (-> lsp.LspPathLookup)]
+  [validation : (-> lsp.LspValidationResult)])
+  (read)
+  (transcript)
+  (batch)
+  (length)
+  (string-result)
+  (uri)
+  (language)
+  (document)
+  (handle)
+  (analyze)
+  (rename-validation)
+  (rename-lookup)
+  (edit)
+  (save)
+  (batch-op)
+  (batch-run)
+  (path-param)
+  (path-lookup)
+  (validation)
+  unit)
+
+(define (discard-vector-carriers
+  [check-cache : (-> lvf.LspCheckCache)]
+  [server-state : (-> lvf.LspServerState)])
+  (check-cache)
+  (server-state)
+  unit)
+end-file
+file handled.tl
+(import lsp_frame_core as lsp)
+(import lsp_vector_families as lvf)
+
+(define (return-read [f : (-> lsp.LspFrameRead)]) : lsp.LspFrameRead
+  (f))
+
+(define (return-transcript [f : (-> lsp.LspTranscriptResult)]) : lsp.LspTranscriptResult
+  (f))
+
+(define (return-batch [f : (-> lsp.ResultLspTranscriptBatchEntry)]) : lsp.ResultLspTranscriptBatchEntry
+  (f))
+
+(define (return-length [f : (-> lsp.LspLengthParse)]) : lsp.LspLengthParse
+  (f))
+
+(define (return-string [f : (-> lsp.LspStringResult)]) : lsp.LspStringResult
+  (f))
+
+(define (return-uri [f : (-> lsp.LspUriPath)]) : lsp.LspUriPath
+  (f))
+
+(define (return-language [f : (-> lsp.LspInitializeLanguageConfig)]) : lsp.LspInitializeLanguageConfig
+  (f))
+
+(define (return-document [f : (-> lsp.LspDocumentHandleResult)]) : lsp.LspDocumentHandleResult
+  (f))
+
+(define (return-handle [f : (-> lsp.LspHandleResult)]) : lsp.LspHandleResult
+  (f))
+
+(define (return-analyze [f : (-> lsp.LspAnalyzeResult)]) : lsp.LspAnalyzeResult
+  (f))
+
+(define (return-rename-validation [f : (-> lsp.LspRenameValidation)]) : lsp.LspRenameValidation
+  (f))
+
+(define (return-rename-lookup [f : (-> lsp.LspRenameModuleMoveLookup)]) : lsp.LspRenameModuleMoveLookup
+  (f))
+
+(define (return-edit [f : (-> lsp.LspEditResult)]) : lsp.LspEditResult
+  (f))
+
+(define (return-save [f : (-> lsp.LspSaveResult)]) : lsp.LspSaveResult
+  (f))
+
+(define (return-batch-op [f : (-> lsp.LspBatchOpResult)]) : lsp.LspBatchOpResult
+  (f))
+
+(define (return-batch-run [f : (-> lsp.LspBatchRunResult)]) : lsp.LspBatchRunResult
+  (f))
+
+(define (return-path-param [f : (-> lsp.LspPathParam)]) : lsp.LspPathParam
+  (f))
+
+(define (return-path-lookup [f : (-> lsp.LspPathLookup)]) : lsp.LspPathLookup
+  (f))
+
+(define (return-validation [f : (-> lsp.LspValidationResult)]) : lsp.LspValidationResult
+  (f))
+
+(define (return-check-cache [f : (-> lvf.LspCheckCache)]) : lvf.LspCheckCache
+  (f))
+
+(define (return-server-state [f : (-> lvf.LspServerState)]) : lvf.LspServerState
+  (f))
+
+(define (match-controls
+  [read : (-> lsp.LspFrameRead)]
+  [batch : (-> lsp.ResultLspTranscriptBatchEntry)]
+  [length : (-> lsp.LspLengthParse)]
+  [string-result : (-> lsp.LspStringResult)]
+  [uri : (-> lsp.LspUriPath)]
+  [language : (-> lsp.LspInitializeLanguageConfig)]
+  [document : (-> lsp.LspDocumentHandleResult)]
+  [handle : (-> lsp.LspHandleResult)]
+  [rename-validation : (-> lsp.LspRenameValidation)]
+  [rename-lookup : (-> lsp.LspRenameModuleMoveLookup)]
+  [edit : (-> lsp.LspEditResult)]
+  [save : (-> lsp.LspSaveResult)]
+  [batch-op : (-> lsp.LspBatchOpResult)]
+  [batch-run : (-> lsp.LspBatchRunResult)]
+  [path-param : (-> lsp.LspPathParam)]
+  [path-lookup : (-> lsp.LspPathLookup)]
+  [validation : (-> lsp.LspValidationResult)]
+  [check-cache : (-> lvf.LspCheckCache)]) : i64
+  (match (read)
+    [(Ok _) 1]
+    [(Eof) 0]
+    [(Err _) -1])
+  (match (batch)
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (length)
+    [(Ignore) 0]
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (string-result)
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (uri)
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (language)
+    [(Ok _ _) 1]
+    [(Err _) -1])
+  (match (document)
+    [(Continue _) 1]
+    [(Exit _) 0])
+  (match (handle)
+    [(Continue _) 1]
+    [(Exit _) 0])
+  (match (rename-validation)
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (rename-lookup)
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (edit)
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (save)
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (batch-op)
+    [(Ok _ _) 1]
+    [(Err _ _) -1])
+  (match (batch-run)
+    [(Ok _ _) 1]
+    [(Err _ _ _) -1])
+  (match (path-param)
+    [(Ok _) 1]
+    [(Err _) -1])
+  (match (path-lookup)
+    [(Found _ _ _) 1]
+    [(Err _) -1])
+  (match (validation)
+    [(Valid) 0]
+    [(Invalid _ _ _ _ _) -1])
+  (match (check-cache)
+    [(LspCheckCacheInvalid) 0]
+    [(LspCheckCacheOk) 1]
+    [(LspCheckCacheErr _) -1]))
+
+(define (local-bindings
+  [transcript : (-> lsp.LspTranscriptResult)]
+  [analyze : (-> lsp.LspAnalyzeResult)]
+  [server-state : (-> lvf.LspServerState)]
+  [check-cache : (-> lvf.LspCheckCache)]) : lvf.LspCheckCache
+  (let
+    [captured (transcript)]
+    [_ignored-status captured.status]
+    [diagnostics (analyze)]
+    [_ignored-doc diagnostics.semantic-present]
+    [state (server-state)]
+    [_ignored-owner state.owner-arena]
+    [cache (check-cache)]
+    cache))
+
+(define (acknowledge-carriers
+  [read : (-> lsp.LspFrameRead)]
+  [transcript : (-> lsp.LspTranscriptResult)]
+  [batch : (-> lsp.ResultLspTranscriptBatchEntry)]
+  [length : (-> lsp.LspLengthParse)]
+  [string-result : (-> lsp.LspStringResult)]
+  [uri : (-> lsp.LspUriPath)]
+  [language : (-> lsp.LspInitializeLanguageConfig)]
+  [document : (-> lsp.LspDocumentHandleResult)]
+  [handle : (-> lsp.LspHandleResult)]
+  [analyze : (-> lsp.LspAnalyzeResult)]
+  [rename-validation : (-> lsp.LspRenameValidation)]
+  [rename-lookup : (-> lsp.LspRenameModuleMoveLookup)]
+  [edit : (-> lsp.LspEditResult)]
+  [save : (-> lsp.LspSaveResult)]
+  [batch-op : (-> lsp.LspBatchOpResult)]
+  [batch-run : (-> lsp.LspBatchRunResult)]
+  [path-param : (-> lsp.LspPathParam)]
+  [path-lookup : (-> lsp.LspPathLookup)]
+  [validation : (-> lsp.LspValidationResult)]
+  [check-cache : (-> lvf.LspCheckCache)]
+  [server-state : (-> lvf.LspServerState)]) : unit
+  (let
+    [_ack-read (read)]
+    [_ack-transcript (transcript)]
+    [_ack-batch (batch)]
+    [_ack-length (length)]
+    [_ack-string (string-result)]
+    [_ack-uri (uri)]
+    [_ack-language (language)]
+    [_ack-document (document)]
+    [_ack-handle (handle)]
+    [_ack-analyze (analyze)]
+    [_ack-rename-validation (rename-validation)]
+    [_ack-rename-lookup (rename-lookup)]
+    [_ack-edit (edit)]
+    [_ack-save (save)]
+    [_ack-batch-op (batch-op)]
+    [_ack-batch-run (batch-run)]
+    [_ack-path-param (path-param)]
+    [_ack-path-lookup (path-lookup)]
+    [_ack-validation (validation)]
+    [_ack-check-cache (check-cache)]
+    [_ack-server-state (server-state)]
+    unit))
+
+(define (discard-exclusions
+  [json : (-> lsp.LspJsonText)]
+  [doc-lookup : (-> lsp.LspDocumentLookup)]
+  [snapshot : (-> lsp.LspSemanticSnapshotStatus)]
+  [symbols : (-> lsp.LspWorkspaceSymbolResults)]
+  [completion : (-> lsp.LspCompletionResults)]
+  [highlights : (-> lsp.LspDocumentHighlightResults)]
+  [workspace-lookup : (-> lvf.LspWorkspaceDeclLookup)]
+  [root-lookup : (-> lvf.LspWorkspaceRootLookup)]
+  [document : (-> lvf.LspDocument)]) : unit
+  (json)
+  (doc-lookup)
+  (snapshot)
+  (symbols)
+  (completion)
+  (highlights)
+  (workspace-lookup)
+  (root-lookup)
+  (document)
+  unit)
+end-file
+step source-lint
+run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 21 finding(s)
+stdout count-fixed = 21 unused must-use value of type
+stdout contains unused must-use value of type lsp_frame_core/LspFrameRead
+stdout contains unused must-use value of type lsp_frame_core/LspTranscriptResult
+stdout contains unused must-use value of type lsp_frame_core/ResultLspTranscriptBatchEntry
+stdout contains unused must-use value of type lsp_frame_core/LspLengthParse
+stdout contains unused must-use value of type lsp_frame_core/LspStringResult
+stdout contains unused must-use value of type lsp_frame_core/LspUriPath
+stdout contains unused must-use value of type lsp_frame_core/LspInitializeLanguageConfig
+stdout contains unused must-use value of type lsp_frame_core/LspDocumentHandleResult
+stdout contains unused must-use value of type lsp_frame_core/LspHandleResult
+stdout contains unused must-use value of type lsp_frame_core/LspAnalyzeResult
+stdout contains unused must-use value of type lsp_frame_core/LspRenameValidation
+stdout contains unused must-use value of type lsp_frame_core/LspRenameModuleMoveLookup
+stdout contains unused must-use value of type lsp_frame_core/LspEditResult
+stdout contains unused must-use value of type lsp_frame_core/LspSaveResult
+stdout contains unused must-use value of type lsp_frame_core/LspBatchOpResult
+stdout contains unused must-use value of type lsp_frame_core/LspBatchRunResult
+stdout contains unused must-use value of type lsp_frame_core/LspPathParam
+stdout contains unused must-use value of type lsp_frame_core/LspPathLookup
+stdout contains unused must-use value of type lsp_frame_core/LspValidationResult
+stdout contains unused must-use value of type lsp_vector_families/LspCheckCache
+stdout contains unused must-use value of type lsp_vector_families/LspServerState
+stdout contains lint: 0 finding(s)
+stdout not-contains handled.tl:
+step handled-check
+run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)

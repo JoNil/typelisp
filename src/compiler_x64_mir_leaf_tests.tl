@@ -7710,3 +7710,170 @@ out:
           0
           "one prologue cannot serve both calling arms")))
     (assert-runs-like-legacy (& src) "37|")))
+
+;; `name`'s first compare with memory as `w << 40 | imm << 8 | cc`, the
+;; condition being the one the next instruction reads; -1 without one.
+(define (mem-cmp [u : (& mir_obj.MirObjectUnit)] [name : (& str)]) : i64
+  (for [fu (& u.fn-units)]
+    (when
+      (string.contains (& fu.symbol) name)
+      (for [i (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+        (let
+          [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+          [w : i64 (cast ins.width : i64)]
+          (when
+            (= (cast ins.op : i64) mir_obj.mir-op-cmp-mi)
+            (return
+              (bit-or
+                (shl w 40)
+                (bit-or
+                  (shl (mir_obj.mir-unpack-imm ins.imm w) 8)
+                  (cast (array-ref u.fn-instrs.slots (+ i 1)).cc : i64)))))))))
+  -1)
+
+;; A narrow load widened only to be compared with a constant is compared in
+;; memory when the constant is the widening of its own low bytes: zero
+;; extension compares unsigned, sign extension keeps the compare's own order.
+;; A compare that does not read the widened value leaves it alone.
+(test
+  mir-narrow-loads-compare-in-memory
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @sel symbol \"sel\" : (-> i64 bool i64) abi typelisp
+function @nc_zx_lt(p=%0:(Ptr u8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : u8
+  %2 = cast %1 : u8 to i64
+  %3 = lt %2, 200 : i64
+  return %3
+}
+function @nc_sx_gt(p=%0:(Ptr i8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i8
+  %2 = cast %1 : i8 to i32
+  %3 = gt -1, %2 : i32
+  return %3
+}
+function @nc_sx_below(p=%0:(Ptr i16)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i16
+  %2 = cast %1 : i16 to u64
+  %3 = lt %2, -32768 : u64
+  return %3
+}
+function @nc_zx_wide(p=%0:(Ptr u8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : u8
+  %2 = cast %1 : u8 to i64
+  %3 = lt %2, 256 : i64
+  return %3
+}
+function @nc_sx_wide(p=%0:(Ptr i32)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i32
+  %2 = cast %1 : i32 to i64
+  %3 = ge %2, 2147483648 : i64
+  return %3
+}
+function @nc_twice(p=%0:(Ptr u16)) -> i64 vars 4 cold {
+entry:
+  %1 = load %0 : u16
+  %2 = cast %1 : u16 to i64
+  %3 = ne %2, 9 : i64
+  branch %3, other, nine
+other:
+  return %2
+nine:
+  return 0
+}
+function @nc_flag(p=%0:(Ptr bool)) -> i64 vars 2 cold {
+entry:
+  %1 = load %0 : bool
+  branch %1, yes, no
+yes:
+  return 3
+no:
+  return 4
+}
+function @nc_other_br(p=%0:(Ptr u8), z=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = load %0 : u8
+  %3 = cast %2 : u8 to i64
+  %4 = lt 5, %1 : i64
+  branch %4, one, two
+one:
+  return %3
+two:
+  return 1
+}
+function @nc_other_arg(p=%0:(Ptr u8), z=%1:i64) -> i64 vars 6 cold {
+entry:
+  %2 = load %0 : u8
+  %3 = cast %2 : u8 to i64
+  %4 = lt 5, %1 : i64
+  %5 = call sel(%3, %4) : i64
+  return %5
+}"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) lvl true)]
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_zx_lt")
+          (bit-or (shl 1 40) (bit-or (shl 200 8) 2))
+          "zero extension compares below")
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_sx_gt")
+          (bit-or (shl 1 40) (bit-or (shl 255 8) 12))
+          "-1 > x is a signed x < -1")
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_sx_below")
+          (bit-or (shl 2 40) (bit-or (shl 32768 8) 2))
+          "sign extension keeps the unsigned order")
+        (test.assert-i64-eq
+          (shr (mem-cmp (& u) "nc_flag") 8)
+          (shl 1 32)
+          "a flag is tested in memory")
+        (for [k
+          (array
+            "nc_zx_wide"
+            "nc_sx_wide"
+            "nc_twice"
+            "nc_other_br"
+            "nc_other_arg")]
+          (test.assert-i64-eq (mem-cmp (& u) k) -1 k))))))
+
+;; Under a register plan a two-word parameter only read by word arrives as two
+;; scalars, so only the word live across the call takes a callee-saved
+;; register; one also used whole stays a group.
+(test
+  mir-word-read-pairs-split-at-entry
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @next symbol \"next\" : (-> i64 i64) abi typelisp
+extern @take symbol \"take\" : (-> String i64) abi typelisp
+function @ew_len(s=%0:String, k=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = word %0, 1 : i64
+  %3 = call next(%1) : i64
+  %4 = add %3, %2 : i64
+  return %4
+}
+function @ew_whole(s=%0:String, k=%1:i64) -> i64 vars 6 cold {
+entry:
+  %2 = word %0, 1 : i64
+  %3 = call next(%1) : i64
+  %4 = call take(%0) : i64
+  %5 = add %3, %2 : i64
+  return %5
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ew_len" mir_obj.mir-op-push-r)
+      1
+      "only the length is saved")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ew_whole" mir_obj.mir-op-push-r)
+      2
+      "a string used whole keeps both words")))

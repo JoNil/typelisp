@@ -31,7 +31,7 @@
 (extern (c-entry) : i64 (:symbol "tl_abi_c_entry"))
 (extern (c-macro) : i64 (:symbol "tl_abi_c_macro"))
 (extern macro-entry-address (:symbol "tl_abi_macro") : u8)
-(extern (c-thread [callback : (-> i64 i64)]) : i64 (:symbol "tl_abi_c_thread"))
+(extern (c-thread [callback : (Ptr (-> i64 i64))]) : i64 (:symbol "tl_abi_c_thread"))
 (extern (call-macro
   [entry : i64]
   [image : i64]
@@ -140,6 +140,7 @@
     [items : (Array i64 2) (array 5 6)]
     [atomic-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [atomic-old : i64 0]
+    [callback : (-> i64 i64) thread-target]
     [atomic-loaded : i64 0]
     [closure : (-> i64 i64 i64 i64 i64 i64)
       (lambda ([a : i64] [b : i64] [c : i64] [d : i64] [e : i64]) : i64
@@ -213,7 +214,11 @@
         70)
       (= (macro-target 11 12 13 14 15 16) 70)
       (= (c-macro) 1)
-      (= (c-thread thread-target) 1)
+      (=
+        (c-thread
+          (unsafe
+            (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64 i64)))))
+        1)
       (= (c-preserved) 1))
       42
       1)))

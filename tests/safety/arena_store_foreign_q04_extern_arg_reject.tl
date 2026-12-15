@@ -15,9 +15,13 @@
 (define (mkf) : (CFunc non-null (-> i32 i32))
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
-(extern (probe-reg [cb : (-> i64 i64)]) : unit (:symbol "probe_reg"))
+(extern (probe-reg [cb : (MutPtr (-> i64 i64))]) : unit (:symbol "probe_reg"))
 
 (define (main) : i64
-  (probe-reg leak)
+  (let
+    [slot : (-> i64 i64) leak]
+    (probe-reg
+      (unsafe
+        (ptr-addr-of slot))))
   (with-scratch (go (mkf)))
   0)

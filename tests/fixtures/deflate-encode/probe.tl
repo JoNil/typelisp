@@ -1,7 +1,7 @@
 ; Encode one file for offline interoperability checks and performance measurements.
 (import stdlib.byte_buf)
-(import stdlib.compress.deflate)
-(import stdlib.compress.zlib)
+(import stdlib.compress.deflate_encode)
+(import stdlib.compress.zlib_encode)
 (import stdlib.io)
 
 (define (decimal [text : (& text str)]) : i64
@@ -25,13 +25,14 @@
     [block : i64 (decimal (& (io.arg 3)))]
     [window : i64 (decimal (& (io.arg 4)))]
     [input : byte_buf.ByteBuf (io.read-file (io.arg 5))]
-    [limits : deflate.EncodeLimits (deflate.default-encode-limits)]
-    [options : deflate.EncodeOptions
-      (deflate.EncodeOptions
+    [limits : deflate_encode.EncodeLimits
+      (deflate_encode.default-encode-limits)]
+    [options : deflate_encode.EncodeOptions
+      (deflate_encode.EncodeOptions
         (cond
-          [(= mode 0) (deflate.Stored)]
-          [(= mode 1) (deflate.Fixed)]
-          [else (deflate.Dynamic)])
+          [(= mode 0) (deflate_encode.Stored)]
+          [(= mode 1) (deflate_encode.Fixed)]
+          [else (deflate_encode.Dynamic)])
         block
         window)]
     (unless
@@ -39,23 +40,27 @@
       (return 2))
     (let
       [bytes (byte_buf.as-bytes (& input))]
-      [result : deflate.EncodeResult
+      [result : deflate_encode.EncodeResult
         (if (= (io.arg-count) 7)
           (let
             [dictionary : byte_buf.ByteBuf (io.read-file (io.arg 6))]
             [preset (byte_buf.as-bytes (& dictionary))]
             (if (= format 0)
-              (deflate.encode-with-dictionary
+              (deflate_encode.encode-with-dictionary
                 bytes
                 (& options)
                 (& limits)
                 preset)
-              (zlib.encode-with-dictionary bytes (& options) (& limits) preset)))
+              (zlib_encode.encode-with-dictionary
+                bytes
+                (& options)
+                (& limits)
+                preset)))
           (if (= format 0)
-            (deflate.encode bytes (& options) (& limits))
-            (zlib.encode bytes (& options) (& limits))))]
+            (deflate_encode.encode bytes (& options) (& limits))
+            (zlib_encode.encode bytes (& options) (& limits))))]
       (match result
-        [(deflate.EncodeErr _) 1]
-        [(deflate.EncodeOk encoded)
+        [(deflate_encode.EncodeErr _) 1]
+        [(deflate_encode.EncodeOk encoded)
           (io.stdout-write (byte_buf.as-bytes (& encoded.bytes)))
           0]))))

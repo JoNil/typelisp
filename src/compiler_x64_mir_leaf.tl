@@ -312,6 +312,14 @@
     (= (bit-and disp 0xff000000) 0)
     (imm32? disp)))
 
+;; `cmp $imm, a` at width `w`.
+(define (cmp-mem-imm!
+  [b : (&mut mo.MirFnBuilder)]
+  [w : i64]
+  [a : MirAddr]
+  [imm : i64]) : unit
+  (mem-imm! b mo.mir-op-cmp-mi w a.base a.idx a.scale a.disp imm))
+
 ;; Whether `mem-imm!` takes the displacement `disp` off `base`.
 (define (imm-disp? [base : i64] [disp : i64]) : bool
   (if (= base mo.mir-rip-reg)
@@ -3903,6 +3911,43 @@
         [_ false])]
     [_ false]))
 
+;; The flags hold compare `d` at `ii` under `cc`: branch on them when the
+;; next instruction is `d`'s only use, else set `d`.
+(define (cmp-result!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [tramps : (&mut phi_tramps.Vec)]
+  [from-lbl : i64]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [cur : i64]
+  [d : i64]
+  [cc : i64]) : i64
+  (when
+    (and (= (array-ref ctx.uses d) 1) (< (+ ii 1) instrs.len))
+    (match (& (array-ref instrs.slots (+ ii 1)))
+      [(or (Branch (Var cid) tl fl) (TotalEnumBranch (Var cid) tl fl))
+        (when
+          (= cid d)
+          (let
+            [tb : i64 (lbl-blk ctx tl)]
+            [fb : i64 (lbl-blk ctx fl)]
+            (when (or (< tb 0) (< fb 0)) (return -1))
+            (unless
+              (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
+              (return -1))
+            (return (+ ii 2))))]
+      [_ unit]))
+  (let
+    [dr : i64 (array-ref ctx.regs d)]
+    [treg : i64 (pick (>= dr 0) dr ctx.s1)]
+    (when (< treg 0) (return -1))
+    (alu! b mo.mir-op-setcc 1 cc treg 0 0)
+    (mov! b mo.mir-op-mov-zx 1 treg treg 0 0)
+    (ok-next (store-var! b ctx d treg) ii)))
+
 (define (lower-load-from-addr!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -3919,6 +3964,9 @@
   (let
     [lt : i64 (cty ctx pi lty)]
     [ldr : i64 (array-ref ctx.regs ldst)]
+    [v : i64 ldst]
+    [vt : i64 lt]
+    [ni : i64 (+ load-ii 1)]
     (when (or (= lt 0) (< addr.base 0)) (return -1))
     (when (grp? lt) (return (ok-next (emit-gload! b ctx ldst addr) load-ii)))
     (when
@@ -3929,33 +3977,36 @@
       (return (+ load-ii 3)))
     (when
       (and (= (array-ref ctx.uses ldst) 1) (< (+ load-ii 1) instrs.len))
+      ;; Look through a widening Cast of the load: the load extends straight
+      ;; into its result `v`, which the next instruction may read.
       (match (& (array-ref instrs.slots (+ load-ii 1)))
         [(Cast cdst csrc fty tty)
-          (match (resolve-val ctx csrc)
-            [(Var cid)
-              (let
-                [ft : i64 (cty ctx pi fty)]
-                [tt : i64 (cty ctx pi tty)]
-                [cdr : i64 (array-ref ctx.regs cdst)]
-                (when
-                  (and
-                    (= cid ldst)
-                    (= ft lt)
-                    (not (ty-b? tt))
-                    (< (ty-w ft) (ty-w tt))
-                    (>= cdr 0))
-                  (mem!
-                    b
-                    mo.mir-op-load
-                    (ty-w lt)
-                    cdr
-                    addr.base
-                    addr.idx
-                    addr.scale
-                    (ty-s lt)
-                    addr.disp)
-                  (return (+ load-ii 2))))]
-            [_ unit])]
+          (when
+            (and
+              (match (resolve-val ctx csrc)
+                [(Var cid) (= cid ldst)]
+                [_ false])
+              (= (cty ctx pi fty) lt)
+              (not (ty-b? (cty ctx pi tty)))
+              (< (ty-w lt) (ty-w (cty ctx pi tty)))
+              (< (+ load-ii 2) instrs.len))
+            (set! v cdst)
+            (set! vt (cty ctx pi tty))
+            (set! ni (+ load-ii 2)))]
+        [_ unit])
+      (match (& (array-ref instrs.slots ni))
+        [(or (Branch (Var cid) tl fl) (TotalEnumBranch (Var cid) tl fl))
+          (when
+            (and (= cid ldst) (imm-disp? addr.base addr.disp))
+            (let
+              [tb : i64 (lbl-blk ctx tl)]
+              [fb : i64 (lbl-blk ctx fl)]
+              (when (or (< tb 0) (< fb 0)) (return -1))
+              (cmp-mem-imm! b (ty-w lt) addr 0)
+              (return
+                (ok-next
+                  (emit-phi-br! b ctx pi seq tramps from-lbl 5 tb fb cur)
+                  (+ load-ii 1)))))]
         [(BoundsCheck bidx blen _)
           ;; `cmpq len-mem, idx`; the stub reloads the length from `addr`.
           (match (resolve-val ctx blen)
@@ -4005,22 +4056,27 @@
                   [_ true]))
               (let
                 [ot : i64 (cmp-op-ty ctx pi lhs rhs bty)]
-                [w : i64 (ty-w ot)]
-                [cc0 : i64 (cmp-cc op (ty-u? ot))]
+                [w : i64 (ty-w lt)]
+                [vw : i64 (ty-w vt)]
+                ;; Zero extension orders values unsigned, sign extension
+                ;; keeps both orders.
+                [cc0 : i64
+                  (cmp-cc op (or (ty-u? ot) (and (< w vw) (= (ty-s lt) 0))))]
                 [rl (resolve-val ctx (& lhs))]
                 [rr (resolve-val ctx (& rhs))]
                 [lhs-hit : bool
                   (match rl
-                    [(Var id) (= id ldst)]
+                    [(Var id) (= id v)]
                     [_ false])]
                 [rhs-hit : bool
                   (match rr
-                    [(Var id) (= id ldst)]
+                    [(Var id) (= id v)]
                     [_ false])]
                 (when
                   (and
                     (!= ot 0)
-                    (= w (ty-w lt))
+                    (= (ty-w ot) vw)
+                    (= (array-ref ctx.uses v) 1)
                     (>= cc0 0)
                     (or lhs-hit rhs-hit)
                     (not (and lhs-hit rhs-hit)))
@@ -4039,7 +4095,7 @@
                         (let
                           [oreg : i64 (array-ref ctx.regs oid)]
                           (when
-                            (>= oreg 0)
+                            (and (= w vw) (>= oreg 0))
                             (mem!
                               b
                               mo.mir-op-cmp-mr
@@ -4059,56 +4115,30 @@
                               (when
                                 (and
                                   (or (< w 8) (imm32? imm))
+                                  ;; A widened `v` needs `raw` to widen its
+                                  ;; own low bytes.
+                                  (=
+                                    (mask-w (norm-imm imm lt) vw)
+                                    (mask-w raw vw))
                                   (imm-disp? addr.base addr.disp))
-                                (mem-imm!
-                                  b
-                                  mo.mir-op-cmp-mi
-                                  w
-                                  addr.base
-                                  addr.idx
-                                  addr.scale
-                                  addr.disp
-                                  imm)
+                                (cmp-mem-imm! b w addr imm)
                                 (set! emitted true)))]
                           [(None) unit])])
                     (when
                       emitted
-                      (when
-                        (and
-                          (= (array-ref ctx.uses bdst) 1)
-                          (< (+ load-ii 2) instrs.len))
-                        (match (& (array-ref instrs.slots (+ load-ii 2)))
-                          [(or (Branch (Var cid) tl fl)
-                               (TotalEnumBranch (Var cid) tl fl))
-                            (when
-                              (= cid bdst)
-                              (let
-                                [tb : i64 (lbl-blk ctx tl)]
-                                [fb : i64 (lbl-blk ctx fl)]
-                                (when (or (< tb 0) (< fb 0)) (return -1))
-                                (unless
-                                  (emit-phi-br!
-                                    b
-                                    ctx
-                                    pi
-                                    seq
-                                    tramps
-                                    from-lbl
-                                    cc
-                                    tb
-                                    fb
-                                    cur)
-                                  (return -1))
-                                (return (+ load-ii 3))))]
-                          [_ unit]))
-                      (let
-                        [bdr : i64 (array-ref ctx.regs bdst)]
-                        [treg : i64 (pick (>= bdr 0) bdr ctx.s1)]
-                        (when (< treg 0) (return -1))
-                        (alu! b mo.mir-op-setcc 1 cc treg 0 0)
-                        (mov! b mo.mir-op-mov-zx 1 treg treg 0 0)
-                        (unless (store-var! b ctx bdst treg) (return -1))
-                        (return (+ load-ii 2)))))))]
+                      (return
+                        (cmp-result!
+                          b
+                          ctx
+                          pi
+                          seq
+                          tramps
+                          from-lbl
+                          instrs
+                          ni
+                          cur
+                          bdst
+                          cc))))))]
             [else
               (let
                 [ak : i64 (alu-kind op)]
@@ -4166,7 +4196,22 @@
                                 addr.disp)
                               (return (+ load-ii 2))))]
                         [_ unit])))))])]
-        [_ unit]))
+        [_ unit])
+      (let
+        [cdr : i64 (array-ref ctx.regs v)]
+        (when
+          (and (!= v ldst) (>= cdr 0))
+          (mem!
+            b
+            mo.mir-op-load
+            (ty-w lt)
+            cdr
+            addr.base
+            addr.idx
+            addr.scale
+            (ty-s lt)
+            addr.disp)
+          (return (+ load-ii 2)))))
     (cond
       [(reg-skip? ldr) (+ load-ii 1)]
       [(>= ldr 0)
@@ -5899,38 +5944,7 @@
                   (emit-cmp! b ctx pi op lhs rhs ot)
                   -1)]
               (when (< cc 0) (return -1))
-              (when
-                (and (= (array-ref ctx.uses dst) 1) (< (+ ii 1) instrs.len))
-                (match (& (array-ref instrs.slots (+ ii 1)))
-                  [(or (Branch (Var cid) tl fl)
-                       (TotalEnumBranch (Var cid) tl fl))
-                    (when
-                      (= cid dst)
-                      (let
-                        [tb : i64 (lbl-blk ctx tl)]
-                        [fb : i64 (lbl-blk ctx fl)]
-                        (when (or (< tb 0) (< fb 0)) (return -1))
-                        (unless
-                          (emit-phi-br!
-                            b
-                            ctx
-                            pi
-                            seq
-                            tramps
-                            from-lbl
-                            cc
-                            tb
-                            fb
-                            cur)
-                          (return -1))
-                        (return (+ ii 2))))]
-                  [_ unit]))
-              (let
-                [treg : i64 (pick (>= dr 0) dr ctx.s1)]
-                (when (< treg 0) (return -1))
-                (alu! b mo.mir-op-setcc 1 cc treg 0 0)
-                (mov! b mo.mir-op-mov-zx 1 treg treg 0 0)
-                (ok-next (store-var! b ctx dst treg) ii)))]
+              (cmp-result! b ctx pi seq tramps from-lbl instrs ii cur dst cc))]
           [(> (divmod-kind op) 0)
             (ok-next
               (and
@@ -8858,8 +8872,9 @@
             cur-scc
             framed?)))]))
 
-;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion (shared
-;; with it): the function is borrowed, so a fused one works on a clone.
+;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion and, under
+;; a register plan, its split of two-word parameters only read by word (both
+;; shared with it): the function is borrowed, so a changed one is a clone.
 (define (lower-and-commit!
   [bases : i64]
   [target : bs.CompilerBackendTarget]
@@ -8874,22 +8889,51 @@
   [ipra-ctx : i64]
   [cur-scc : i64]
   [framed? : bool]) : opt64.Option
-  (if (and
-    framed?
-    (match func
-      [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))
-    (let
-      [pf : ir.CompilerIrFunction
-        (match (ir.clone-compiler-ir-function func)
-          [(Function n ps r v blocks fabi c?)
-            (ir.CompilerIrFunction.Function
-              n
-              ps
-              r
-              v
-              (bc.compiler-backend-fuse-alloc-zero-blocks pi blocks)
-              fabi
-              c?)])]
+  (let
+    [zero? : bool
+      (and
+        framed?
+        (match func
+          [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))]
+    [words : (__tl_dyn-array i64)
+      (if (and
+        (bs.compiler-backend-state-scalar-registers-enabled? st)
+        (not (bs.compiler-backend-state-debug-info? st)))
+        (bc.compiler-backend-entry-word-params bases target pi func)
+        (__tl_make-array i64 0))]
+    (if (or zero? (> (array-length words) 0))
+      (let
+        [pf : ir.CompilerIrFunction
+          (match (ir.clone-compiler-ir-function func)
+            [(Function n ps r v blocks fabi c?)
+              (ir.CompilerIrFunction.Function
+                n
+                ps
+                r
+                v
+                (if zero?
+                  (bc.compiler-backend-fuse-alloc-zero-blocks pi blocks)
+                  blocks)
+                fabi
+                c?)])]
+        [pw : ir.CompilerIrFunction
+          (if (> (array-length words) 0)
+            (regalloc.compiler-reg-project-entry-words pf words)
+            pf)]
+        (lower-planned!
+          bases
+          target
+          tp
+          st
+          plan
+          pi
+          (& pw)
+          sym
+          spans
+          span-index
+          ipra-ctx
+          cur-scc
+          framed?))
       (lower-planned!
         bases
         target
@@ -8897,27 +8941,13 @@
         st
         plan
         pi
-        (& pf)
+        func
         sym
         spans
         span-index
         ipra-ctx
         cur-scc
-        framed?))
-    (lower-planned!
-      bases
-      target
-      tp
-      st
-      plan
-      pi
-      func
-      sym
-      spans
-      span-index
-      ipra-ctx
-      cur-scc
-      framed?)))
+        framed?))))
 
 ;; --debug (-O1, as the legacy optimized emitter): `.loc`/`.cv_loc` rows per
 ;; IR instruction, the Linux %rbp frame chain (saved first, described by CFI
