@@ -50,6 +50,95 @@ bench_safe_name() {
     printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'
 }
 
+# benchmark_discover_bench_tl ROOT
+#   Print the sorted relative paths of every ROOT/benchmarks/*/bench.tl.
+benchmark_discover_bench_tl() {
+    _bdbt_root=$1
+    (
+        cd "$_bdbt_root" || exit 1
+        LC_ALL=C
+        for _bdbt_file in benchmarks/*/bench.tl; do
+            [ -f "$_bdbt_file" ] || continue
+            printf '%s\n' "$_bdbt_file"
+        done | LC_ALL=C sort
+    )
+}
+
+# benchmark_discover_cases ROOT
+#   Print sorted benchmark case names discovered from ROOT/benchmarks/*/bench.tl.
+benchmark_discover_cases() {
+    _bdc_paths=$(benchmark_discover_bench_tl "$1") || return 1
+    if [ -n "$_bdc_paths" ]; then
+        printf '%s\n' "$_bdc_paths" | sed 's|^benchmarks/||; s|/bench\.tl$||'
+    fi
+}
+
+# benchmark_selector_validate LABEL CSV ALLOWED_CASES
+#   Strictly validate CSV as comma-separated exact benchmark case names.
+#   ALLOWED_CASES is a newline-separated list of known case names. Reject an
+#   empty list, empty segments, characters outside [A-Za-z0-9_-], duplicates,
+#   and names outside ALLOWED_CASES. Every diagnostic names its selector.
+benchmark_selector_validate() {
+    _bsv_label=$1
+    _bsv_csv=$2
+    _bsv_allowed=$3
+    _bsv_failed=0
+    _bsv_nl='
+'
+    if [ -z "$_bsv_csv" ]; then
+        printf "invalid %s selector '<empty>': empty selector list\n" "$_bsv_label" >&2
+        return 1
+    fi
+    _bsv_rest=$_bsv_csv
+    _bsv_seen="$_bsv_nl"
+    _bsv_allowed_nl="$_bsv_nl$_bsv_allowed$_bsv_nl"
+    while :; do
+        case "$_bsv_rest" in
+            *,*)
+                _bsv_seg=${_bsv_rest%%,*}
+                _bsv_rest=${_bsv_rest#*,}
+                _bsv_more=1
+                ;;
+            *)
+                _bsv_seg=$_bsv_rest
+                _bsv_more=0
+                ;;
+        esac
+        case "$_bsv_seg" in
+            "")
+                printf "invalid %s selector '<empty>': empty comma-separated segment in '%s'\n" \
+                    "$_bsv_label" "$_bsv_csv" >&2
+                _bsv_failed=1
+                ;;
+            *[!A-Za-z0-9_-]*)
+                printf "invalid %s selector '%s': characters outside [A-Za-z0-9_-] in '%s'\n" \
+                    "$_bsv_label" "$_bsv_seg" "$_bsv_csv" >&2
+                _bsv_failed=1
+                ;;
+            *)
+                case "$_bsv_seen" in
+                    *"$_bsv_nl$_bsv_seg$_bsv_nl"*)
+                        printf "invalid %s selector '%s': duplicate selector '%s' in '%s'\n" \
+                            "$_bsv_label" "$_bsv_seg" "$_bsv_seg" "$_bsv_csv" >&2
+                        _bsv_failed=1
+                        ;;
+                esac
+                case "$_bsv_allowed_nl" in
+                    *"$_bsv_nl$_bsv_seg$_bsv_nl"*) ;;
+                    *)
+                        printf "invalid %s selector '%s': unknown benchmark case in '%s'\n" \
+                            "$_bsv_label" "$_bsv_seg" "$_bsv_csv" >&2
+                        _bsv_failed=1
+                        ;;
+                esac
+                _bsv_seen="${_bsv_seen}${_bsv_seg}${_bsv_nl}"
+                ;;
+        esac
+        [ "$_bsv_more" -eq 1 ] || break
+    done
+    return "$_bsv_failed"
+}
+
 # bench_show_logs STDOUT STDERR
 #   Print the non-empty logs, indented, to stderr.
 bench_show_logs() {

@@ -59,6 +59,10 @@ COMPILER_CACHE_MISSES=0
 CYCLE_RUNS=5
 FILTER=${TYPELISP_IR_FILTER:-}
 CASES=${TYPELISP_IR_CASES:-}
+CASES_SET=0
+if [ "${TYPELISP_IR_CASES+x}" = x ]; then
+    CASES_SET=1
+fi
 WORKDIR=${TYPELISP_IR_OUT:-target/instruction-counts}
 OPT_LEVEL=${TYPELISP_IR_OPT_LEVEL:-1}
 # Benchmark binaries are built at opt-level 2 so the TypeLisp/C comparison is
@@ -169,6 +173,7 @@ while [ "$#" -gt 0 ]; do
                 exit 2
             }
             CASES=$2
+            CASES_SET=1
             shift 2
             ;;
         --output)
@@ -244,6 +249,38 @@ case "$RUNS" in
         ;;
 esac
 
+GATE_FAIL_PREFIX='[ir-count] '
+. "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-benchmark.sh"
+
+if [ "$CASES_SET" -eq 1 ]; then
+    _ir_allowed_cases=$(benchmark_discover_cases "$ROOT") || exit 1
+    benchmark_selector_validate --cases "$CASES" "$_ir_allowed_cases" || exit 2
+    _ir_cases_rest=$CASES
+    while :; do
+        case "$_ir_cases_rest" in
+            *,*)
+                _ir_case=${_ir_cases_rest%%,*}
+                _ir_cases_rest=${_ir_cases_rest#*,}
+                _ir_more=1
+                ;;
+            *)
+                _ir_case=$_ir_cases_rest
+                _ir_more=0
+                ;;
+        esac
+        [ -f "$ROOT/benchmarks/$_ir_case/baseline.c" ] ||
+            fail "selected benchmark $_ir_case has bench.tl but no baseline.c"
+        if [ -n "$FILTER" ]; then
+            case "$_ir_case" in
+                *"$FILTER"*) ;;
+                *) fail "exact benchmark case $_ir_case is excluded by --filter: $FILTER" ;;
+            esac
+        fi
+        [ "$_ir_more" -eq 1 ] || break
+    done
+fi
+
 case "$JOBS" in
     "" | *[!0-9]* | 0)
         echo "--jobs must be a positive integer: $JOBS" >&2
@@ -260,13 +297,6 @@ case "$OPT_LEVEL" in
     0 | 1 | 2) ;;
     *)
         echo "--opt-level must be 0, 1, or 2: $OPT_LEVEL" >&2
-        exit 2
-        ;;
-esac
-
-case "$CASES" in
-    *[!A-Za-z0-9_.,-]*)
-        echo "--cases may only contain comma-separated benchmark names: $CASES" >&2
         exit 2
         ;;
 esac
@@ -289,9 +319,6 @@ if [ "$COMPILER_CACHE_MISSES" -eq 1 ] && [ "$MEASURE_SELF_COMPILE" -eq 0 ]; then
     exit 2
 fi
 
-GATE_FAIL_PREFIX='[ir-count] '
-. "$ROOT/scripts/lib-gate.sh"
-. "$ROOT/scripts/lib-benchmark.sh"
 if [ "$CYCLES" -eq 1 ] || [ "$COMPILER_CACHE_MISSES" -eq 1 ] || [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
     . "$ROOT/scripts/lib-benchmark-cycles.sh"
 fi
@@ -667,12 +694,14 @@ benchmark_selected() {
 measure_benchmarks() {
     matched=0
     explicit_selection=0
-    if [ -n "$CASES" ] || [ -n "$FILTER" ]; then
+    if [ "$CASES_SET" -eq 1 ]; then
         explicit_selection=1
     fi
     _mb_order="$WORKDIR/cases.order"
     : > "$_mb_order"
-    for bench_tl in $(LC_ALL=C; for _f in benchmarks/*/bench.tl; do [ -e "$_f" ] && printf '%s\n' "$_f"; done | LC_ALL=C sort); do
+    _mb_bench_tls=$(benchmark_discover_bench_tl "$ROOT") || exit 1
+    while IFS= read -r bench_tl; do
+        [ -n "$bench_tl" ] || continue
         dir=$(dirname "$bench_tl")
         name=$(basename "$dir")
         benchmark_selected "$name" || continue
@@ -685,7 +714,9 @@ measure_benchmarks() {
         fi
         matched=$((matched + 1))
         printf '%s\t%s\n' "$bench_tl" "$name" >> "$_mb_order"
-    done
+    done <<EOF
+$_mb_bench_tls
+EOF
     [ "$matched" -gt 0 ] || fail "no benchmark cases matched filter='$FILTER' cases='$CASES'"
 
     if [ "$JOBS" -le 1 ] || [ "$matched" -le 1 ]; then
@@ -998,6 +1029,171 @@ run_self_compile_overlay_self_test() {
     echo "[ir-count] self_compile overlay self-test passed without C provenance library/tools"
 }
 
+run_selector_validation_self_test() {
+    _srv_root="$ROOT/$WORKDIR/selector-fixture"
+    case "$WORKDIR" in /*) _srv_root="$WORKDIR/selector-fixture" ;; esac
+    rm -rf -- "$_srv_root"
+    mkdir -p "$_srv_root/scripts" "$_srv_root/bin" "$_srv_root/benchmarks" \
+        "$_srv_root/perf/benchmarks"
+    for _srv_script_name in measure-instruction-counts.sh lib-gate.sh \
+        lib-benchmark.sh lib-benchmark-cycles.sh lib-native-link.sh \
+        lib-linux-entry.sh lib-c-provenance.sh; do
+        cp "$ROOT/scripts/$_srv_script_name" "$_srv_root/scripts/$_srv_script_name"
+    done
+    printf '/* fixture measured-region wrapper */\n' > "$_srv_root/benchmarks/cachegrind-region.c"
+    for _srv_case in x x_extra y; do
+        mkdir -p "$_srv_root/benchmarks/$_srv_case"
+        printf 'fn main() {}\n' > "$_srv_root/benchmarks/$_srv_case/bench.tl"
+        printf 'int main(void) { return 0; }\n' > "$_srv_root/benchmarks/$_srv_case/baseline.c"
+    done
+    mkdir -p "$_srv_root/benchmarks/x_nobase"
+    printf 'fn main() {}\n' > "$_srv_root/benchmarks/x_nobase/bench.tl"
+    printf 'suites\tinstruction-main,realistic-kernel\nbenchmark/c-scalar/x\t10\n' > "$_srv_root/perf/benchmarks/x.tsv"
+    printf 'suites\tinstruction-main\nbenchmark/c-scalar/x_extra\t10\n' > "$_srv_root/perf/benchmarks/x_extra.tsv"
+    printf 'suites\tinstruction-main\nbenchmark/c-scalar/y\t10\n' > "$_srv_root/perf/benchmarks/y.tsv"
+
+    cat > "$_srv_root/bin/compiler" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${STUB_COMPILER_LOG:?}"
+out=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ] && [ "$#" -ge 2 ]; then out=$2; shift 2; else shift; fi
+done
+[ -n "$out" ] || exit 1
+printf '#!/bin/sh\nexit 0\n' > "$out"
+chmod +x "$out"
+EOF
+    cat > "$_srv_root/bin/clang" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+    --version) echo "stub clang version 1"; exit 0 ;;
+    -dumpmachine) echo "x86_64-stub"; exit 0 ;;
+esac
+out=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ] && [ "$#" -ge 2 ]; then out=$2; shift 2; else shift; fi
+done
+[ -n "$out" ] || exit 1
+printf '#!/bin/sh\nexit 0\n' > "$out"
+chmod +x "$out"
+EOF
+    cat > "$_srv_root/bin/valgrind" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then echo "valgrind stub 1"; exit 0; fi
+out=
+for arg in "$@"; do
+    case "$arg" in --cachegrind-out-file=*) out=${arg#--cachegrind-out-file=} ;; esac
+done
+[ -n "$out" ] || exit 1
+printf 'events: Ir\nsummary: 100\n' > "$out"
+exit 0
+EOF
+    cat > "$_srv_root/bin/ldd" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+    chmod +x "$_srv_root/bin/compiler" "$_srv_root/bin/clang" \
+        "$_srv_root/bin/valgrind" "$_srv_root/bin/ldd"
+
+    _srv_script="$_srv_root/scripts/measure-instruction-counts.sh"
+    _srv_out="$_srv_root/target/selector-out"
+    _srv_log="$_srv_root/compiler.log"
+    _srv_invoke() {
+        _si_outfile=$1
+        shift
+        set +e
+        env -u TYPELISP_IR_CASES -u TYPELISP_IR_FILTER -u TYPELISP_IR_OUT \
+            -u TYPELISP_BIN -u TYPELISP_IR_MEASURE_C_SCALAR \
+            TYPELISP_IR_SELF_STAGE2=0 STUB_COMPILER_LOG="$_srv_log" \
+            PATH="$_srv_root/bin:$PATH" \
+            /bin/sh "$_srv_script" "$@" >"$_si_outfile" 2>&1
+        _si_status=$?
+        set -e
+    }
+    _srv_expect_invalid() {
+        _sri_label=$1
+        _sri_expect=$2
+        shift 2
+        : > "$_srv_log"
+        rm -rf -- "$_srv_out"
+        mkdir -p "$_srv_out"
+        printf 'sentinel\n' > "$_srv_out/sentinel"
+        _srv_invoke "$_srv_root/out-$_sri_label.log" --benchmarks-only --runs 1 \
+            --output "$_srv_out" "$@" "$_srv_root/bin/compiler"
+        if [ "$_si_status" -eq 0 ]; then
+            cat "$_srv_root/out-$_sri_label.log" >&2
+            fail "selector self-test: accepted invalid selection $_sri_label"
+        fi
+        if ! grep -F -- "$_sri_expect" "$_srv_root/out-$_sri_label.log" >/dev/null; then
+            cat "$_srv_root/out-$_sri_label.log" >&2
+            fail "selector self-test: $_sri_label diagnostic missing '$_sri_expect'"
+        fi
+        if [ -s "$_srv_log" ]; then
+            cat "$_srv_log" >&2
+            fail "selector self-test: $_sri_label invoked compiler"
+        fi
+        [ -f "$_srv_out/sentinel" ] ||
+            fail "selector self-test: $_sri_label reset output directory before validation"
+    }
+    _srv_expect_valid() {
+        _srv_label=$1
+        _srv_expected_names=$2
+        shift 2
+        : > "$_srv_log"
+        rm -rf -- "$_srv_out"
+        _srv_invoke "$_srv_root/out-$_srv_label.log" --benchmarks-only --runs 1 \
+            --output "$_srv_out" "$@" "$_srv_root/bin/compiler"
+        if [ "$_si_status" -ne 0 ]; then
+            cat "$_srv_root/out-$_srv_label.log" >&2
+            fail "selector self-test: valid selection $_srv_label failed"
+        fi
+        _srv_expected_count=$(printf '%s\n' $_srv_expected_names | wc -l | tr -d ' ')
+        _srv_got_count=$(wc -l < "$_srv_log" | tr -d ' ')
+        if [ "$_srv_got_count" -ne "$_srv_expected_count" ]; then
+            cat "$_srv_log" >&2
+            fail "selector self-test: $_srv_label ran $_srv_got_count cases, want $_srv_expected_count"
+        fi
+        for _srv_name in $_srv_expected_names; do
+            _srv_hits=$(grep -cF "benchmarks/$_srv_name/bench.tl" "$_srv_log" || true)
+            if [ "$_srv_hits" -ne 1 ]; then
+                cat "$_srv_log" >&2
+                fail "selector self-test: $_srv_label ran $_srv_name $_srv_hits times, want 1"
+            fi
+        done
+    }
+
+    _srv_expect_valid singleton "x" --cases x
+    _srv_expect_valid multi "x y" --cases x,y
+    _srv_expect_valid exact-filter "x" --cases x --filter x
+    _srv_expect_valid filter-substring "x x_extra" --filter x
+    _srv_expect_valid unflagged "x x_extra y"
+    _srv_expect_invalid mixed-known-unknown "ghost" --cases x,ghost
+    _srv_expect_invalid all-unknown "ghost" --cases ghost,other
+    _srv_expect_invalid empty-list "<empty>" --cases ""
+    _srv_expect_invalid comma-only "<empty>" --cases ","
+    _srv_expect_invalid leading-comma "<empty>" --cases ,x
+    _srv_expect_invalid trailing-comma "<empty>" --cases x,
+    _srv_expect_invalid empty-segment "<empty>" --cases x,,y
+    _srv_expect_invalid malformed "x//y" --cases x//y
+    _srv_expect_invalid duplicate "duplicate selector 'x'" --cases x,x
+    _srv_expect_invalid filter-mismatch "exact benchmark case y is excluded by --filter" \
+        --cases x,y --filter x
+    _srv_expect_invalid missing-baseline "selected benchmark x_nobase has bench.tl but no baseline.c" \
+        --cases x_nobase
+
+    _srv_standard=$(benchmark_ci_case_csv "$ROOT" instruction-main) ||
+        fail "selector self-test: cannot read instruction-main cases"
+    _srv_heavy=$(benchmark_ci_case_csv "$ROOT" instruction-heavy) ||
+        fail "selector self-test: cannot read instruction-heavy cases"
+    _srv_discovered=$(benchmark_discover_cases "$ROOT") ||
+        fail "selector self-test: cannot discover benchmark cases"
+    benchmark_selector_validate --cases "$_srv_standard" "$_srv_discovered" ||
+        fail "selector self-test: standard instruction list rejected"
+    benchmark_selector_validate --cases "$_srv_heavy" "$_srv_discovered" ||
+        fail "selector self-test: heavy instruction list rejected"
+    echo "[ir-count] selector validation self-test passed"
+}
+
 measure_self_compile() {
     asm="$WORKDIR/bin/self-compile.opt$OPT_LEVEL.s"
     measure_repeated self_compile "compile_cli_opt$OPT_LEVEL" 1 yes \
@@ -1026,6 +1222,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
     run_observable_output_self_test
     run_ratio_self_test
     run_self_compile_overlay_self_test
+    run_selector_validation_self_test
     exit 0
 fi
 

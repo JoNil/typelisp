@@ -430,7 +430,10 @@ function pct(delta, base) {
 BEGIN {
     selected_count = split(benchmarks, selected_name, ",")
     for (selected_i = 1; selected_i <= selected_count; selected_i++) {
-        if (selected_name[selected_i] != "") selected_benchmark[selected_name[selected_i]] = 1
+        if (selected_name[selected_i] != "" && !(selected_name[selected_i] in selected_benchmark)) {
+            selected_benchmark[selected_name[selected_i]] = 1
+            selected_order[++selected_order_count] = selected_name[selected_i]
+        }
     }
     print "metric | baseline | current | delta | pct | status"
 }
@@ -440,6 +443,7 @@ NR == FNR {
     if (!selected_metric($1)) next
     baseline[$1] = $2
     baseline_order[++baseline_count] = $1
+    baseline_case_seen[benchmark_case($1)] = 1
     next
 }
 {
@@ -451,6 +455,19 @@ NR == FNR {
 }
 END {
     failed = 0
+    if (benchmarks != "") {
+        for (selected_i = 1; selected_i <= selected_order_count; selected_i++) {
+            case_name = selected_order[selected_i]
+            if (!(case_name in baseline_case_seen)) {
+                print "benchmark/c-scalar/" case_name " | <missing> | <missing> | n/a | n/a | missing-baseline"
+                if (result_out != "") {
+                    printf "benchmark/c-scalar/%s\t<missing>\t<missing>\tn/a\tn/a\tmissing-baseline\t-\t%s\t%s\t%s\tperf/benchmarks/%s.tsv\n", \
+                        case_name, suite, base_commit, head_commit, case_name >> result_out
+                }
+                failed = 1
+            }
+        }
+    }
     for (i = 1; i <= baseline_count; i++) {
         name = baseline_order[i]
         base = baseline[name]
@@ -1756,6 +1773,9 @@ self_test() {
     self_test_c_case improved "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-improved.tsv" arith_loop "| IMPROVEMENT" 1 || _st_status=1
     self_test_c_case missing "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-missing.tsv" arith_loop "missing-current" 1 || _st_status=1
     self_test_c_case extra "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-extra.tsv" arith_loop "extra-current" 1 || _st_status=1
+    printf 'name\tir_count\nbenchmark/c-scalar/other\t1\n' > "$SELF_TEST_DIR/c-base-other.tsv"
+    self_test_c_case unknown-selector "$SELF_TEST_DIR/c-base.tsv" "$SELF_TEST_DIR/c-exact.tsv" ghost_case "missing-baseline" 1 || _st_status=1
+    self_test_c_case missing-baseline-row "$SELF_TEST_DIR/c-base-other.tsv" "$SELF_TEST_DIR/c-exact.tsv" arith_loop "missing-baseline" 1 || _st_status=1
 
     # 2. TypeLisp main-relative comparison: <= base passes, +1 Ir fails unless declared.
     : > "$SELF_TEST_DIR/empty.decl"
@@ -1879,6 +1899,94 @@ self_test() {
     benchmark_ci_case_csv "$ROOT" benchmark >/dev/null || _st_status=1
     benchmark_ci_case_csv "$ROOT" optimization-opt2 >/dev/null || _st_status=1
     benchmark_ci_case_csv "$ROOT" realistic-kernel >/dev/null || _st_status=1
+    _st_discovered_cases=$(benchmark_discover_cases "$ROOT") || _st_status=1
+    benchmark_selector_validate --benchmarks "$_st_real_main" "$_st_discovered_cases" || {
+        echo "self-test selector: rejected standard instruction-main list" >&2
+        _st_status=1
+    }
+    benchmark_selector_validate --benchmarks "$_st_real_heavy" "$_st_discovered_cases" || {
+        echo "self-test selector: rejected instruction-heavy list" >&2
+        _st_status=1
+    }
+    for _st_selector_list in "$_st_real_main" "$_st_real_heavy"; do
+        _st_selector_dups=$(printf '%s\n' "$_st_selector_list" | tr ',' '\n' | LC_ALL=C sort | uniq -d)
+        [ -z "$_st_selector_dups" ] || {
+            echo "self-test selector: duplicate case in full suite list: $_st_selector_dups" >&2
+            _st_status=1
+        }
+    done
+
+    # 5b. Strict CLI selector validation fails before compiler/workdir work.
+    _st_sel_root="$SELF_TEST_DIR/selector-cli"
+    mkdir -p "$_st_sel_root/perf/benchmarks" "$_st_sel_root/benchmarks/a" \
+        "$_st_sel_root/benchmarks/h" "$_st_sel_root/benchmarks/b" \
+        "$_st_sel_root/bin" "$_st_sel_root/target"
+    for _st_sel_case in a h b; do
+        printf 'fn main() {}\n' > "$_st_sel_root/benchmarks/$_st_sel_case/bench.tl"
+    done
+    printf 'suites\tinstruction-main\nbenchmark/c-scalar/a\t10\n' > "$_st_sel_root/perf/benchmarks/a.tsv"
+    printf 'suites\tinstruction-heavy\nbenchmark/c-scalar/h\t20\n' > "$_st_sel_root/perf/benchmarks/h.tsv"
+    printf 'suites\tbenchmark\n' > "$_st_sel_root/perf/benchmarks/b.tsv"
+    cat > "$_st_sel_root/bin/compiler" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${STUB_COMPILER_LOG:?}"
+exit 1
+EOF
+    cat > "$_st_sel_root/bin/valgrind" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+    chmod +x "$_st_sel_root/bin/compiler" "$_st_sel_root/bin/valgrind"
+    _st_sel_log="$SELF_TEST_DIR/selector-cli-compiler.log"
+    _st_sel_out="$_st_sel_root/target/check-out"
+    _st_sel_invalid() {
+        _ssi_label=$1
+        _ssi_expect=$2
+        shift 2
+        : > "$_st_sel_log"
+        rm -rf -- "$_st_sel_out"
+        mkdir -p "$_st_sel_out"
+        printf 'sentinel\n' > "$_st_sel_out/sentinel"
+        set +e
+        env TYPELISP_INSN_EXEC_ROOT="$_st_sel_root" \
+            STUB_COMPILER_LOG="$_st_sel_log" \
+            PATH="$_st_sel_root/bin:$PATH" \
+            /bin/sh "$ROOT/scripts/check-instruction-counts.sh" \
+            --output "$_st_sel_out" "$@" "$_st_sel_root/bin/compiler" \
+            > "$SELF_TEST_DIR/selector-cli-$_ssi_label.log" 2>&1
+        _ssi_status=$?
+        set -e
+        if [ "$_ssi_status" -eq 0 ]; then
+            cat "$SELF_TEST_DIR/selector-cli-$_ssi_label.log" >&2
+            echo "self-test selector-cli: accepted invalid selection $_ssi_label" >&2
+            _st_status=1
+            return 0
+        fi
+        if ! grep -F -- "$_ssi_expect" "$SELF_TEST_DIR/selector-cli-$_ssi_label.log" >/dev/null; then
+            cat "$SELF_TEST_DIR/selector-cli-$_ssi_label.log" >&2
+            echo "self-test selector-cli: $_ssi_label diagnostic missing '$_ssi_expect'" >&2
+            _st_status=1
+        fi
+        if [ -s "$_st_sel_log" ]; then
+            cat "$_st_sel_log" >&2
+            echo "self-test selector-cli: $_ssi_label invoked compiler" >&2
+            _st_status=1
+        fi
+        if [ ! -f "$_st_sel_out/sentinel" ]; then
+            echo "self-test selector-cli: $_ssi_label reset output directory before validation" >&2
+            _st_status=1
+        fi
+    }
+    _st_sel_invalid empty "<empty>" --benchmarks ""
+    _st_sel_invalid comma-only "<empty>" --benchmarks ,
+    _st_sel_invalid leading-comma "<empty>" --benchmarks ,a
+    _st_sel_invalid trailing-comma "<empty>" --benchmarks a,
+    _st_sel_invalid empty-segment "<empty>" --benchmarks a,,h
+    _st_sel_invalid malformed "a//b" --benchmarks a//b
+    _st_sel_invalid duplicate "duplicate selector 'a'" --benchmarks a,a
+    _st_sel_invalid mixed-known-unknown "unknown-benchmark" --benchmarks a,unknown-benchmark
+    _st_sel_invalid all-unknown "ghost_a" --benchmarks ghost_a,ghost_b
+    _st_sel_invalid missing-c-scalar "case lacks benchmark/c-scalar row: b" --benchmarks b
     for _st_c in $(printf '%s,%s' "$_st_real_main" "$_st_real_heavy" | tr ',' ' '); do
         _st_p="$ROOT/perf/benchmarks/$_st_c.provenance.json"
         if ! c_provenance_validate_case "$_st_p" "$_st_c" >/dev/null 2>&1; then
@@ -2617,6 +2725,10 @@ esac
 
 SUITE=instruction-main
 BENCHMARKS=${TYPELISP_IR_CHECK_BENCHMARKS:-}
+BENCHMARKS_SET=0
+if [ "${TYPELISP_IR_CHECK_BENCHMARKS+x}" = x ]; then
+    BENCHMARKS_SET=1
+fi
 RUNS=${TYPELISP_IR_CHECK_RUNS:-1}
 JOBS=${TYPELISP_IR_CHECK_JOBS:-1}
 CYCLES=0
@@ -2638,6 +2750,7 @@ while [ "$#" -gt 0 ]; do
         --benchmarks)
             [ "$#" -ge 2 ] || { echo "missing value for --benchmarks" >&2; exit 2; }
             BENCHMARKS=$2
+            BENCHMARKS_SET=1
             shift 2
             ;;
         --runs)
@@ -2727,15 +2840,23 @@ esac
 case "$RUNS" in "" | *[!0-9]* | 0) echo "--runs must be a positive integer: $RUNS" >&2; exit 2 ;; esac
 case "$JOBS" in "" | *[!0-9]* | 0) echo "--jobs must be a positive integer: $JOBS" >&2; exit 2 ;; esac
 
-if [ -z "$BENCHMARKS" ]; then
+if [ "$BENCHMARKS_SET" -eq 0 ]; then
     BENCHMARKS=$(benchmark_ci_case_csv "$ROOT" "$SUITE") || exit 1
 fi
-case "$BENCHMARKS" in
-    "" | *[!A-Za-z0-9_.,-]*)
-        echo "--benchmarks must be comma-separated benchmark names: $BENCHMARKS" >&2
-        exit 2
-        ;;
-esac
+MANIFEST_DIR=$(benchmark_manifest_dir "$ROOT")
+_manifest_case_names=
+for _manifest_file in "$MANIFEST_DIR"/*.tsv; do
+    [ -f "$_manifest_file" ] || continue
+    _manifest_name=${_manifest_file##*/}
+    _manifest_case_names="${_manifest_case_names}${_manifest_name%.tsv}
+"
+done
+_manifest_case_names=$(printf '%s' "$_manifest_case_names" | LC_ALL=C sort -u)
+_discovered_cases=$(benchmark_discover_cases "$ROOT") || exit 1
+_allowed_cases=$(printf '%s\n%s\n' "$_discovered_cases" "$_manifest_case_names" |
+    LC_ALL=C awk 'NF != "" && !seen[$0]++')
+benchmark_selector_validate --benchmarks "$BENCHMARKS" "$_allowed_cases" || exit 2
+benchmark_manifest_c_rows "$MANIFEST_DIR" "$BENCHMARKS" /dev/null || exit 1
 case "$WORKDIR" in "" | / | . | ..) echo "unsafe --output path: $WORKDIR" >&2; exit 2 ;; esac
 
 if insn_in_actions && [ "$CACHED_BASE_ONLY" -eq 1 ] && [ -z "$BASE_REF" ] && [ "$UPDATE_C_BASELINE" -eq 0 ]; then
