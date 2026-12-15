@@ -424,9 +424,7 @@
         (let
           [parser-state : compiler_parse_core.CompilerParseState
             (compiler_parse_core.compiler-parse-state-new-with-intern-state
-              (owned_view.compiler-owned-array-element-shared-view
-                intern-cell
-                0))]
+              (owned_view.compiler-owned-element-view intern-cell 0))]
           (compiler_typecheck_core.tc-job-state-set-parser-control!
             typecheck-state
             (compiler_parse_core.compiler-parse-state-control-addr
@@ -654,7 +652,7 @@
   [state : (& CompilerDriverState)]) : unit
   (compiler_load.compiler-load-session-state-use-with-intern-state!
     state.load-session
-    (owned_view.compiler-owned-array-element-shared-view state.intern-state 0)))
+    (owned_view.compiler-owned-element-view state.intern-state 0)))
 
 ;; Legacy/test adapter for compiler phases that still use the active pool
 ;; globals. State-owned reset/adopt operations must not call this helper.
@@ -5840,7 +5838,7 @@
                 (compiler_load.compiler-load-session-state-tli-release!
                   (& state))
                 (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
-                  (owned_view.compiler-owned-shared-view state)
+                  (& state)
                   true)]))]
         [result : ResultCompilerDriverPackagePaths
           (match (unsafe

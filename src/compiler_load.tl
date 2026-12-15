@@ -2355,10 +2355,11 @@
   (compiler-load-session-state-new-with-standalone-reset-safety true))
 
 (define (compiler-load-session-state-set-dependency-tlci-force-source!
-  [state : CompilerLoadSessionState]
+  [state : (& state CompilerLoadSessionState)]
   [force-source : bool]) : unit
-  (compiler-load-session-state-bool-cell-set!
+  (owned_view.compiler-owned-cell-set!
     state.dependency-tlci-force-source
+    0
     force-source))
 
 (define (compiler-load-session-state-dependency-tlci-force-source?
@@ -2875,15 +2876,14 @@
           (tlci.tlci-spmd-specializations-ref source index)]
         (tlci.tlci-spmd-specializations-push!
           (&mut out)
-          (&
-            (tlci.TlciSpmdSpecialization
-              (string.copy (& item.abi))
-              (string.copy (& item.backend))
-              item.lanes
-              (string.copy (& item.args))
-              (string.copy (& item.result))
-              item.index-param
-              (string.copy (& item.symbol)))))))
+          (tlci.TlciSpmdSpecialization
+            (string.copy (& item.abi))
+            (string.copy (& item.backend))
+            item.lanes
+            (string.copy (& item.args))
+            (string.copy (& item.result))
+            item.index-param
+            (string.copy (& item.symbol))))))
     out))
 
 (define (compiler-load-copy-spmd-callables
@@ -2898,11 +2898,10 @@
           (tlci.tlci-spmd-callables-ref source index)]
         (tlci.tlci-spmd-callables-push!
           (&mut out)
-          (&
-            (tlci.TlciSpmdCallable
-              (string.copy (& item.name))
-              (string.copy (& item.signature))
-              (compiler-load-copy-spmd-specializations (& item.specializations)))))))
+          (tlci.TlciSpmdCallable
+            (string.copy (& item.name))
+            (string.copy (& item.signature))
+            (compiler-load-copy-spmd-specializations (& item.specializations))))))
     out))
 
 (define (compiler-load-session-state-structural-session

@@ -1099,7 +1099,7 @@
       (compiler_load.compiler-load-serial-test-session-state)
       (pkg_profile.clone-package-profile (& package-run.profile)))
     (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-      (compiler_load.compiler-load-serial-test-session-state)
+      (& (compiler_load.compiler-load-serial-test-session-state))
       (string.copy (& package-run.manifest-dir))
       (compiler_load.clone-compiler-pkg-deps (& package-run.deps)))
     (match (driver.compiler-driver-package-runtime-open-tli!
@@ -1944,11 +1944,11 @@
 ;; Typecheck the doctests of the source file at `path` for another command; an
 ;; unreadable file has none (the command reports it).
 (define (doc-test-typecheck-file-status
-  [path : String]
-  [stdlib-roots : doc_svec.Vec]
+  [path : (& path str)]
+  [stdlib-roots : (& stdlib-roots doc_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
   [names : (& names doc_svec.Vec)]) : i64
-  (match (io.try-read-file (& path))
+  (match (io.try-read-file path)
     [(ErrIoBytes _) 0]
     [(OkIoBytes contents)
       (match (doc-test-extract-source (byte_buf.to-string contents))
@@ -1961,9 +1961,9 @@
             0
             (doc-test-report-status
               (doc-test-check-source
-                (& path)
+                path
                 (Extraction examples errors)
-                (& stdlib-roots)
+                stdlib-roots
                 (&
                   (Check
                     (cfg_core.compiler-cfg-snapshot-from-env

@@ -2284,7 +2284,7 @@
         cfgs
         (tc_api.compiler-typecheck-prefix-cache-scope
           "typecheck-prefix-smoke"
-          (svec.clone-vec stdlib-roots)
+          stdlib-roots
           cfgs))
         [(Ok _) true]
         [(Err _) false])]

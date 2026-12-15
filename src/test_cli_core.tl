@@ -2388,11 +2388,11 @@
   (Err String))
 
 (define (tltest-inline-typecheck-loaded-result
-  [source : String]
+  [source : (& source str)]
   [diagnostic-source : TlTestDiagnosticSource]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
-  [roots : cli_svec.Vec]
+  [roots : (& roots cli_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope-prefix : String]
   [invocation : (& TestInvocation)]
@@ -2408,7 +2408,7 @@
             [cache-scope : String
               (compiler_load.compiler-load-prelude-cache-key
                 cache-scope-prefix
-                (& roots)
+                roots
                 cfgs)]
             ;; SOURCE may be a package-owned path; the loader rooted the
             ;; physical file at its own directory.
@@ -2425,7 +2425,7 @@
                 (& runtime-paths)
                 (& tests)
                 (ast.ast-decl-path-list-new))
-              roots
+              (cli_svec.clone-vec roots)
               (& source-root)
               cfgs
               cache-scope
@@ -2445,7 +2445,7 @@
 
 (define (tltest-inline-stdlib-source?
   [source : (& source str)]
-  [roots : cli_svec.Vec]) : bool
+  [roots : (& roots cli_svec.Vec)]) : bool
   (let
     [normalized : String (compiler_load.compiler-load-normalize-path source)]
     [stdlib-path : String
@@ -2453,7 +2453,7 @@
         normalized
         (compiler_load.compiler-load-stdlib-owned-path-from-roots
           normalized
-          (& roots)))]
+          roots))]
     (compiler_load.compiler-load-stdlib-import? stdlib-path)))
 
 (define (tltest-inline-clear-load-only-caches!) : unit
@@ -2477,27 +2477,27 @@
   (driver.compiler-driver-reset-analysis-state!))
 
 (define (tltest-inline-typecheck-file-with-cfg-result
-  [source : String]
-  [roots : cli_svec.Vec]
+  [source : (& source str)]
+  [roots : (& roots cli_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope-prefix : String]
   [observer : compiler_check_core.CompilerCheckObserver]) : ResultTlTestInlineCheck
   (if (or
-    (tltest-inline-stdlib-source? source (cli_svec.clone-vec (& roots)))
-    (not (tltest-readable-source-has-inline-tests? (& source))))
+    (tltest-inline-stdlib-source? source roots)
+    (not (tltest-readable-source-has-inline-tests? source)))
     (ResultTlTestInlineCheck.Ok)
     (let
       [test-cfgs : sym_i64_env.SymI64Env
         (cfg_core.compiler-cfg-enable cfgs "test")]
-      [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
+      [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
       (tltest-inline-reset-load-state!)
       ;; Check against the prebuilt stdlib catalog, opened as `typelisp test`
       ;; opens it, instead of typechecking the whole stdlib from source.
       (match (tltest-open-stdlib-tli-for-session!
-        (& source)
+        source
         true
         (compiler_check_core.compiler-check-target-from-cfgs test-cfgs)
-        (& roots)
+        roots
         test-cfgs
         1
         false)
@@ -2514,15 +2514,18 @@
               (compiler_check_core.compiler-check-observer-begin! job observer)]
             [result : ResultTlTestInlineCheck
               (match (driver.compiler-driver-load-file-with-runtime
-                (string.copy (& source))
+                (string.copy source)
                 legacy-roots
                 (compiler_check_core.compiler-check-observer-cfgs
                   (& observing)
                   test-cfgs))
                 [(Ok decls paths _ _)
                   (tltest-inline-typecheck-loaded-result
-                    (string.copy (& source))
-                    (tltest-diagnostic-source source (& decls) (& paths))
+                    source
+                    (tltest-diagnostic-source
+                      (string.copy source)
+                      (& decls)
+                      (& paths))
                     decls
                     paths
                     roots
@@ -2535,14 +2538,14 @@
                     (driver.compiler-driver-emit-or-render-source-diagnostic
                       (cdiag.compiler-diagnostic-with-fallback-path
                         (deref diag)
-                        source)))])]
+                        (string.copy source))))])]
             (compiler_check_core.compiler-check-observer-finish! observing)
             (compiler_load.compiler-load-tli-release!)
             result)]))))
 
 (define (tltest-inline-typecheck-file-with-cfg
-  [source : String]
-  [roots : cli_svec.Vec]
+  [source : (& source str)]
+  [roots : (& roots cli_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope-prefix : String]) : i64
   (match (tltest-inline-typecheck-file-with-cfg-result
@@ -2671,7 +2674,7 @@
   [require-archive : bool])
   (:cold) : tli_cli.ResultTliPackageCatalogOpen
   (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-    (compiler_load.compiler-load-serial-test-session-state)
+    (& (compiler_load.compiler-load-serial-test-session-state))
     (string.copy manifest-dir)
     (compiler_load.clone-compiler-pkg-deps deps))
   (match (tltest-open-stdlib-tli-for-session!
@@ -2708,7 +2711,7 @@
     (cfg
       dependency-tlci-verification
       (compiler_dependency_tlci.compiler-dependency-tlci-verification-record!
-        (compiler_load.compiler-load-serial-test-session-state)
+        (& (compiler_load.compiler-load-serial-test-session-state))
         "runtime-finished"
         -1))
     (compiler_load.compiler-load-tli-release!)
@@ -2779,7 +2782,7 @@
                     (& paths))
                   decls
                   paths
-                  (cli_svec.clone-vec roots)
+                  roots
                   test-cfgs
                   (string.copy cache-scope-prefix)
                   invocation
@@ -3099,21 +3102,19 @@
     (TlTestDiagnosticSource source physical-paths)))
 
 (define (tltest-render-source-diagnostic
-  [source : String]
+  [source : (& source str)]
   [diagnostic-source : TlTestDiagnosticSource]
   [diag : cdiag.CompilerDiagnostic])
   (:cold) : String
   (let
     [located : cdiag.CompilerDiagnostic
-      (cdiag.compiler-diagnostic-with-fallback-path
-        diag
-        (string.copy (& source)))]
+      (cdiag.compiler-diagnostic-with-fallback-path diag (string.copy source))]
     [sources : cdiag.CompilerDiagnosticSources
       (driver.compiler-driver-diagnostic-sources-new)]
     [provenance : sym_i64_env.SymI64Env
       (sym_i64_env.sym-i64-bind-id
         diagnostic-source.paths
-        (ci.intern source)
+        (ci.intern (string.copy source))
         (ci.intern diagnostic-source.physical-path))]
     (driver.compiler-driver-render-source-diagnostic-resolving
       (&mut sources)
@@ -5679,8 +5680,8 @@
           (io.print-error
             (tltest-render-source-diagnostic
               (if (string.eq entry-path "")
-                (string.copy (& source))
-                entry-path)
+                (& source)
+                (& entry-path))
               diagnostic-source
               (tltest-harness-compile-diagnostic (deref diag))))
           ;; First error wins: the compile failure stands over cleanup.

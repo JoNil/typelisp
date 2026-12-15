@@ -20689,7 +20689,7 @@
             "spmd_pkg_lib/spmd-pkg-fn"
             "(-> i64 i64)"
             spmd-specs)]
-        (tlci.tlci-spmd-callables-push! (&mut spmd-callables) (& spmd-callable))
+        (tlci.tlci-spmd-callables-push! (&mut spmd-callables) spmd-callable)
         (match (load.compiler-load-session-state-tli-attach-bundle!
           (& (load.compiler-load-serial-test-session-state))
           0
