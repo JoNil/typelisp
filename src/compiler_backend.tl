@@ -29848,7 +29848,7 @@ tl_shared_object_init:
             backend-state)
           (not
             (be_state.compiler-backend-state-optimize-for-size? backend-state)))
-        (mir_shrink.outline-runs! sink)
+        (mir_shrink.outline-runs! sink false)
         (mir_shrink.merge-tails! sink false)))))
 
 (define (compiler-backend-fold-closed-image
@@ -29917,13 +29917,13 @@ tl_shared_object_init:
             (&mut compiler-backend-cold-outline-starts)
             (&mut compiler-backend-cold-outline-ends)
             (& mir-roots))))]
-    ;; Typed MIR functions share identical tails as the ELF size-mode text
-    ;; does below. At -O2, warm tails have a higher threshold.
     (when
       (and opt-size? (not coff?))
-      (mir_shrink.merge-tails!
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)
-        true))
+      (let
+        [sink
+          (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+        (mir_shrink.merge-tails! sink true)
+        (unless debug-info? (mir_shrink.outline-runs! sink true))))
     (cond
       [cold-outline?
         (let
