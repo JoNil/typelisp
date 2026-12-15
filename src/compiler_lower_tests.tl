@@ -1058,8 +1058,9 @@
 
 (define (lower-test-product-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(BinOp _ (Mul) _ _ (I64)) true]
-    [(BinOp _ op _ _ (I64)) (ir.compiler-ir-binop-shl? (& op))]
+    [(BinOp _ (Mul) _ _ ty) (<= ty.bits 1)]
+    [(BinOp _ op _ _ ty)
+      (and (<= ty.bits 1) (ir.compiler-ir-binop-shl? (& op)))]
     [_ false]))
 
 (define (lower-test-product-shape-blocks
@@ -3328,7 +3329,8 @@
             (for [index
               (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
               (match (ir.compiler-ir-instr-seq-ref instrs index)
-                [(BinOp _ (Mul) _ _ (I32)) (when (= kind 0) (set! found true))]
+                [(BinOp _ (Mul) _ _ ty)
+                  (when (and (= ty.bits 3) (= kind 0)) (set! found true))]
                 [(StorePtr _ _ _) (when (= kind 1) (set! found true))]
                 [_ unit]))
             (if found
@@ -4847,7 +4849,7 @@
   (and
     (= (ir.compiler-ir-call-args-count (& args)) 1)
     (match args
-      [(ir.CompilerIrCallArgs.Sret _ _) false]
+      [(ir.CompilerIrCallArgs.Sret _) false]
       [_ true])
     (match ty
       [(ast.AstType.Never) true]
@@ -4882,7 +4884,9 @@
                                 ok?
                                 (and
                                   ok?
-                                  (compiler-lower-never-call-args-ok? args ty)))]
+                                  (compiler-lower-never-call-args-ok?
+                                    args
+                                    (ir.ir-type-unpack ty))))]
                             [(ir.CompilerIrInstr.CallIndirect (box payload))
                               (set! seen (+ seen 1))
                               (set!
@@ -5515,7 +5519,7 @@
 (define (lower-test-instr-indirect-unit-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(TailCallIndirect _ _ signature)
-      (match (ir.compiler-ir-signature-result signature)
+      (match (ir.compiler-ir-signature-result (ir.ir-type-unpack signature))
         [(Unit) 1]
         [_ 0])]
     [(CallIndirect payload)
@@ -5544,8 +5548,9 @@
       (+
         (lower-test-value-function-count (& pair.first) name)
         (lower-test-value-function-count (& pair.second) name))]
-    [(or (Array values) (Sret values _))
-      (lower-test-call-args-array-function-count values name 0)]))
+    [(Array values) (lower-test-call-args-array-function-count values name 0)]
+    [(Sret sret)
+      (lower-test-call-args-array-function-count (& sret.values) name 0)]))
 
 (define (lower-test-call-args-array-function-count
   [values : (& values (__tl_dyn-array ir.CompilerIrValue))]
@@ -5752,8 +5757,15 @@
   [elem-ty : (& elem-ty ast.AstType)]) : i64
   (match instr
     [(or (VectorLoad _ _ _ actual-lanes actual-ty)
-         (VectorReduce _ _ _ actual-lanes actual-ty)
-         (Splat _ _ actual-lanes actual-ty))
+         (VectorReduce _ _ _ actual-lanes actual-ty))
+      (if (lower-test-vector-shape?
+        actual-lanes
+        (& (ir.ir-type-unpack actual-ty))
+        lanes
+        elem-ty)
+        1
+        0)]
+    [(Splat _ _ actual-lanes actual-ty)
       (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
         1
         0)]
@@ -5905,11 +5917,7 @@
   [op : ir.CompilerIrBinOp]) : i64
   (match instr
     [(BinOp _ actual _ _ ty)
-      (if (and
-        (lower-test-binop-same? actual op)
-        (match ty
-          [(I64) true]
-          [_ false]))
+      (if (and (lower-test-binop-same? actual op) (<= ty.bits 1))
         1
         0)]
     [_ 0]))
@@ -6782,8 +6790,8 @@
   (match args
     [(Two pair)
       (lower-test-values-distinct-vars (& pair.first) (& pair.second))]
-    [(or (Array values) (Sret values _))
-      (lower-test-call-args-array-distinct-vars values)]
+    [(Array values) (lower-test-call-args-array-distinct-vars values)]
+    [(Sret sret) (lower-test-call-args-array-distinct-vars (& sret.values))]
     [_ 0]))
 
 (define (lower-test-instr-seq-distinct-arg-call-count
@@ -9130,17 +9138,13 @@
 ;; False only for a definition that types its var as something other than Bool.
 (define (lower-test-instr-defines-bool? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Mov _ _ ty) (Load _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty)
-         (Phi _ _ ty) (Word _ _ _ ty))
+    [(or (Mov _ _ ty) (Load _ _ ty) (Phi _ _ ty) (Word _ _ _ ty))
       (match ty
         [(Bool) true]
         [_ false])]
+    [(or (Cast _ _ _ ty) (Bitcast _ _ _ ty)) (= ty.bits 21)]
     [(BinOp _ op _ _ ty)
-      (or
-        (ir.compiler-ir-binop-compare? (& op))
-        (match ty
-          [(Bool) true]
-          [_ false]))]
+      (or (ir.compiler-ir-binop-compare? (& op)) (= ty.bits 21))]
     [_ true]))
 
 (define (lower-test-value-bool-typed?
@@ -9177,12 +9181,14 @@
         [(Block _ instrs)
           (for [index (iterator.range 0 instrs.len)]
             (match (ir.compiler-ir-instr-seq-borrow instrs index)
-              [(BinOp _ (or (Eq) (Ne)) lhs rhs (Bool))
+              [(BinOp _ (or (Eq) (Ne)) lhs rhs ty)
                 (when
-                  (or
-                    (not wide-only)
-                    (not (lower-test-value-bool-typed? seq (& lhs)))
-                    (not (lower-test-value-bool-typed? seq (& rhs))))
+                  (and
+                    (= ty.bits 21)
+                    (or
+                      (not wide-only)
+                      (not (lower-test-value-bool-typed? seq (& lhs)))
+                      (not (lower-test-value-bool-typed? seq (& rhs)))))
                   (+= count 1))]
               [_ unit]))]))
     count))
@@ -20611,7 +20617,7 @@
       [(ir.CompilerIrExtern.Extern _ _ _ _ _ link-id inputs _ _ _ _ _)
         (when
           (string.eq (ci.intern-str link-id) wanted)
-          (return (> inputs.len 0)))]))
+          (return (> (cast inputs.len : i64) 0)))]))
   false)
 
 (define (lower-test-hydrated-compile-and-check
@@ -20689,7 +20695,7 @@
             "spmd_pkg_lib/spmd-pkg-fn"
             "(-> i64 i64)"
             spmd-specs)]
-        (tlci.tlci-spmd-callables-push! (&mut spmd-callables) (& spmd-callable))
+        (tlci.tlci-spmd-callables-push! (&mut spmd-callables) spmd-callable)
         (match (load.compiler-load-session-state-tli-attach-bundle!
           (& (load.compiler-load-serial-test-session-state))
           0

@@ -1,0 +1,6 @@
+path	required	advisory	reason
+tests/cli/backend-must-use.cases	stage2-backend-must-use	@corpus	Backend planning and emission result must-use cases.
+src/compiler_backend_must_use_tests.tl	stage2-inline-typelisp-tests,stage2-backend-must-use	@compiler	Backend must-use declaration gate and failure-propagation inline tests.
+src/compiler_backend*.tl	stage2-backend-must-use	@compiler	Backend production and test modules whose marked carriers the backend must-use gate checks.
+src/compiler_x64_mir_object*.tl	stage2-backend-must-use	@compiler	MIR object modules whose already-marked carriers the backend inventory and CLI gate check.
+tests/tlci/must-use-inventory.d/backend.md	stage2-backend-must-use	@compiler	Backend must-use inventory decisions and rationale.

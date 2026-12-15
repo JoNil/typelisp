@@ -661,6 +661,7 @@
   (MaskCompare))
 
 (defenum SimdBinaryOperands
+  (:must-use)
   (Ok String String String String String)
   (Err String))
 
@@ -7760,9 +7761,13 @@
                                     [(Cast _ _ from-ty to-ty)
                                       (if (and
                                         (be_operand.compiler-backend-intlike-scalar-type?
-                                          from-ty)
+                                          (&
+                                            (compiler_ir_types.ir-type-unpack
+                                              from-ty)))
                                         (be_operand.compiler-backend-float-type?
-                                          to-ty))
+                                          (&
+                                            (compiler_ir_types.ir-type-unpack
+                                              to-ty))))
                                         1
                                         2)]
                                     [_ 2])]

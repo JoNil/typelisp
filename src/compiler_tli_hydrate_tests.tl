@@ -1608,11 +1608,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (ir.compiler-ir-instr-seq2
-          (ir.CompilerIrInstr.Call
-            0
-            callee
-            (ir.CompilerIrCallArgs.Nil)
-            (ast.AstType.I64))
+          (ir.ir-call 0 callee (ir.CompilerIrCallArgs.Nil) (ast.AstType.I64))
           (ir.CompilerIrInstr.Return
             (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))))
     (ir.CompilerIrFunctionAbi.Ordinary)

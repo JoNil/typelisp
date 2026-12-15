@@ -17,10 +17,10 @@
 
 (define (compiler-typecheck-prefix-cache-scope
   [kind : String]
-  [stdlib-roots : svec.Vec]
+  [stdlib-roots : (& stdlib-roots svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : String
-  (load.compiler-load-prelude-cache-key kind (& stdlib-roots) cfgs))
+  (load.compiler-load-prelude-cache-key kind stdlib-roots cfgs))
 
 (define (compiler-typecheck-reset-load-session!)
   (:cold) : unit

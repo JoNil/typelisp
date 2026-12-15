@@ -21,6 +21,7 @@
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_wrap as wrap)
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
@@ -1068,7 +1069,7 @@
           (ast.AstType.U8)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib1a)
-        (ir.CompilerIrInstr.Cast
+        (ir.ir-cast
           2
           (ir.CompilerIrValue.Var 1)
           (ast.AstType.U8)
@@ -1095,7 +1096,7 @@
         (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib1c)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib2)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           0
           (ir.CompilerIrBinOp.Eq)
           (ir.CompilerIrValue.I64 256)
@@ -1125,7 +1126,7 @@
         (ir.CompilerIrParam.Param "b" (ast.AstType.I64) 1))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib3)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           2
           (ir.CompilerIrBinOp.Sub)
           (ir.CompilerIrValue.Var 1)
@@ -1142,21 +1143,21 @@
         (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib3)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.Call
+        (ir.ir-call
           0
           f-cast-name
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.I64 255))
           (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.Call
+        (ir.ir-call
           1
           f-cast-name
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.I64 254))
           (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           2
           (ir.CompilerIrBinOp.Mul)
           (ir.CompilerIrValue.Var 1)
@@ -1164,14 +1165,10 @@
           (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.Call
-          3
-          f-cmp-name
-          (ir.CompilerIrCallArgs.Nil)
-          (ast.AstType.I64)))
+        (ir.ir-call 3 f-cmp-name (ir.CompilerIrCallArgs.Nil) (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           4
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 0)
@@ -1179,7 +1176,7 @@
           (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           5
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 4)
@@ -2424,14 +2421,14 @@
       (set! (array-ref da v) (mir_leaf.no-addr)))
     (let
       [narrow
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           2
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 1)
           (ir.CompilerIrValue.I64 1)
           (ast.AstType.U32))]
       [wide
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           2
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 1)
@@ -2627,7 +2624,8 @@
       (__tl_make-array mir_leaf.MirAddr 2)
       false
       (no-vars)
-      (no-vars))))
+      (no-vars)
+      (wrap.wrap-new 0))))
 
 ;; Every home of the dividend and the result, shared ones included, against
 ;; every divisor shape: the result is exact, the dividend is read before its
@@ -3438,7 +3436,7 @@
     (ir.compiler-ir-instr-builder-push!
       (&mut ib3)
       (if die?
-        (ir.CompilerIrInstr.Call
+        (ir.ir-call
           1
           0
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.Var 0))
@@ -3479,7 +3477,12 @@
     [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     (match (& blocks)
       [(Array seq)
-        (mir_leaf.layout-blocks! seq (& lbls) (&mut order) (&mut pos))])
+        (mir_leaf.layout-blocks!
+          seq
+          (& (__tl_make-array i64 0))
+          (& lbls)
+          (&mut order)
+          (&mut pos))])
     (for [bi (iterator.range 0 5)]
       (test.assert-i64-eq
         (array-ref order bi)
@@ -3501,7 +3504,12 @@
     [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     (match (& blocks)
       [(Array seq)
-        (mir_leaf.layout-blocks! seq (& lbls) (&mut order) (&mut pos))])
+        (mir_leaf.layout-blocks!
+          seq
+          (& (__tl_make-array i64 0))
+          (& lbls)
+          (&mut order)
+          (&mut pos))])
     (test.assert-i64-eq (array-ref order 4) 3 "the noreturn block sinks last")
     (test.assert-i64-eq (array-ref pos 3) 4 "pos is the inverse of order")))
 
@@ -3656,7 +3664,7 @@
         (ir.CompilerIrParam.Param "i" (ast.AstType.I64) 1))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib0)
-        (ir.CompilerIrInstr.Gep
+        (ir.ir-gep
           2
           (ir.CompilerIrValue.Var 0)
           (ir.CompilerIrValue.Var 1)
@@ -7587,3 +7595,281 @@ out:
         (test.assert-true
           (string.eq (& mir-out) (& txt-out))
           "a switch in a loop must match the legacy exit code")))))
+
+;; Prologues of the function named by `needle`, or 0 if one opens it. On Win64
+;; one starts the unwind range, and no jump leaves that range.
+(define (late-prologues [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (let
+    [found : i64 0]
+    (for [f (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots f))]
+        [run? : bool false]
+        (when
+          (string.contains (& fu.symbol) needle)
+          (for [b (iterator.range 0 fu.block-count)]
+            (for [i
+              (iterator.range
+                (array-ref u.fn-block-starts.slots (+ fu.block-start b))
+                (if (< (+ b 1) fu.block-count)
+                  (array-ref u.fn-block-starts.slots (+ fu.block-start (+ b 1)))
+                  (+ fu.instr-start fu.instr-len)))]
+              (let
+                [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                [op : i64 (cast ins.op : i64)]
+                [range : i64 (mir_obj.mir-seh-range fu b)]
+                [setup? : bool
+                  (or
+                    (= op mir_obj.mir-op-push-r)
+                    (and
+                      (= op mir_obj.mir-op-alu-ri)
+                      (= (cast ins.dst : i64) mir_leaf.r-rsp)
+                      (= (cast ins.cc : i64) mir_obj.mir-alu-sub)))]
+                (when
+                  (and setup? (not run?))
+                  (when (= i fu.instr-start) (return 0))
+                  (+= found 1)
+                  (when
+                    (>= fu.seh-push-count 0)
+                    (test.assert-i64-eq range b "a prologue opens its range")))
+                (set! run? setup?)
+                (when
+                  (and
+                    (= op mir_obj.mir-op-jmp)
+                    (>= fu.seh-push-count 0)
+                    (>= range 0))
+                  (test.assert-i64-eq
+                    (mir_obj.mir-seh-range fu ins.imm)
+                    range
+                    "a jump stays in its unwind range"))))))))
+    found))
+
+(test
+  mir-cold-early-exits-run-without-the-frame
+  ;; `guard`: one way around. `routed`: two arms would need a prologue each.
+  ;; `looped`: the prologue stands before the loop, not in it. `crossed`: its
+  ;; first result lives where an argument still waits. `stacked`:
+  ;; the exit reads a stack argument. `shared`: both sides end in one return.
+  (let
+    [src
+      "(define seen : i64 1)
+(define runs : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (guard [a : i64] [b : i64]) (:cold) : i64 (if (< a 0) b (+ (note a) b)))
+(define (routed [k : i64] [a : i64] [b : i64]) (:cold) : i64
+  (match k
+    [0 (guard b a)]
+    [1 (+ (note a) (* 2 (+ (note b) a)))]
+    [2 (- a b)]
+    [3 (guard a b)]
+    [4 (* (note b) (+ (note a) b))]
+    [_ b]))
+(define (looped [n : i64] [a : i64]) (:cold) : i64
+  (if (<= n 0)
+    a
+    (let [i : i64 0] [s : i64 a]
+      (while (< i n) (set! s (+ s (note (+ s i)))) (set! i (+ i 1)))
+      s)))
+(define (crossed [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (let [x : i64 (bit-xor (+ a b) d)]
+    (if (< x c) (- (+ x c) (* d b)) (+ (note x) (+ (* a 3) (+ (* b 5) (+ c d)))))))
+(define (stacked [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) (:cold) : i64
+  (if (= a 0) (- h g) (+ (note (+ g b)) (+ (* h 3) (+ c (+ d (+ e f)))))))
+(define (shared [a : i64] [b : i64]) (:cold) : i64
+  (begin
+    (when (> a 3) (set! runs (+ runs (note b))) (when (> b 5) (set! runs (+ runs (note a)))))
+    b))
+(define (main) : i64
+  (let [t : i64 0] [i : i64 -2]
+    (while (< i 7)
+      (set! t (% (+ (* t 7) (+ (guard i 4) (+ (routed i 9 5) (+ (looped i 3) (+ (crossed i 2 8 1) (+ (stacked i 1 2 3 4 5 6 7) (shared i 6))))))) 1000003))
+      (set! i (+ i 1)))
+    (bit-and (+ t (+ runs seen)) 127)))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        (for [name (array "guard" "looped" "stacked" "shared")]
+          (test.assert-i64-eq (late-prologues (& u) name) 1 name))
+        (test.assert-i64-eq
+          (late-prologues (& u) "crossed")
+          0
+          "a frameless result would overwrite an argument")
+        (test.assert-i64-eq
+          (late-prologues (& u) "routed")
+          0
+          "one prologue cannot serve both calling arms")))
+    (assert-runs-like-legacy (& src) "37|")))
+
+;; `name`'s first compare with memory as `w << 40 | imm << 8 | cc`, the
+;; condition being the one the next instruction reads; -1 without one.
+(define (mem-cmp [u : (& mir_obj.MirObjectUnit)] [name : (& str)]) : i64
+  (for [fu (& u.fn-units)]
+    (when
+      (string.contains (& fu.symbol) name)
+      (for [i (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+        (let
+          [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+          [w : i64 (cast ins.width : i64)]
+          (when
+            (= (cast ins.op : i64) mir_obj.mir-op-cmp-mi)
+            (return
+              (bit-or
+                (shl w 40)
+                (bit-or
+                  (shl (mir_obj.mir-unpack-imm ins.imm w) 8)
+                  (cast (array-ref u.fn-instrs.slots (+ i 1)).cc : i64)))))))))
+  -1)
+
+;; A narrow load widened only to be compared with a constant is compared in
+;; memory when the constant is the widening of its own low bytes: zero
+;; extension compares unsigned, sign extension keeps the compare's own order.
+;; A compare that does not read the widened value leaves it alone.
+(test
+  mir-narrow-loads-compare-in-memory
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @sel symbol \"sel\" : (-> i64 bool i64) abi typelisp
+function @nc_zx_lt(p=%0:(Ptr u8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : u8
+  %2 = cast %1 : u8 to i64
+  %3 = lt %2, 200 : i64
+  return %3
+}
+function @nc_sx_gt(p=%0:(Ptr i8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i8
+  %2 = cast %1 : i8 to i32
+  %3 = gt -1, %2 : i32
+  return %3
+}
+function @nc_sx_below(p=%0:(Ptr i16)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i16
+  %2 = cast %1 : i16 to u64
+  %3 = lt %2, -32768 : u64
+  return %3
+}
+function @nc_zx_wide(p=%0:(Ptr u8)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : u8
+  %2 = cast %1 : u8 to i64
+  %3 = lt %2, 256 : i64
+  return %3
+}
+function @nc_sx_wide(p=%0:(Ptr i32)) -> bool vars 4 cold {
+entry:
+  %1 = load %0 : i32
+  %2 = cast %1 : i32 to i64
+  %3 = ge %2, 2147483648 : i64
+  return %3
+}
+function @nc_twice(p=%0:(Ptr u16)) -> i64 vars 4 cold {
+entry:
+  %1 = load %0 : u16
+  %2 = cast %1 : u16 to i64
+  %3 = ne %2, 9 : i64
+  branch %3, other, nine
+other:
+  return %2
+nine:
+  return 0
+}
+function @nc_flag(p=%0:(Ptr bool)) -> i64 vars 2 cold {
+entry:
+  %1 = load %0 : bool
+  branch %1, yes, no
+yes:
+  return 3
+no:
+  return 4
+}
+function @nc_other_br(p=%0:(Ptr u8), z=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = load %0 : u8
+  %3 = cast %2 : u8 to i64
+  %4 = lt 5, %1 : i64
+  branch %4, one, two
+one:
+  return %3
+two:
+  return 1
+}
+function @nc_other_arg(p=%0:(Ptr u8), z=%1:i64) -> i64 vars 6 cold {
+entry:
+  %2 = load %0 : u8
+  %3 = cast %2 : u8 to i64
+  %4 = lt 5, %1 : i64
+  %5 = call sel(%3, %4) : i64
+  return %5
+}"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) lvl true)]
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_zx_lt")
+          (bit-or (shl 1 40) (bit-or (shl 200 8) 2))
+          "zero extension compares below")
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_sx_gt")
+          (bit-or (shl 1 40) (bit-or (shl 255 8) 12))
+          "-1 > x is a signed x < -1")
+        (test.assert-i64-eq
+          (mem-cmp (& u) "nc_sx_below")
+          (bit-or (shl 2 40) (bit-or (shl 32768 8) 2))
+          "sign extension keeps the unsigned order")
+        (test.assert-i64-eq
+          (shr (mem-cmp (& u) "nc_flag") 8)
+          (shl 1 32)
+          "a flag is tested in memory")
+        (for [k
+          (array
+            "nc_zx_wide"
+            "nc_sx_wide"
+            "nc_twice"
+            "nc_other_br"
+            "nc_other_arg")]
+          (test.assert-i64-eq (mem-cmp (& u) k) -1 k))))))
+
+;; Under a register plan a two-word parameter only read by word arrives as two
+;; scalars, so only the word live across the call takes a callee-saved
+;; register; one also used whole stays a group.
+(test
+  mir-word-read-pairs-split-at-entry
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @next symbol \"next\" : (-> i64 i64) abi typelisp
+extern @take symbol \"take\" : (-> String i64) abi typelisp
+function @ew_len(s=%0:String, k=%1:i64) -> i64 vars 5 cold {
+entry:
+  %2 = word %0, 1 : i64
+  %3 = call next(%1) : i64
+  %4 = add %3, %2 : i64
+  return %4
+}
+function @ew_whole(s=%0:String, k=%1:i64) -> i64 vars 6 cold {
+entry:
+  %2 = word %0, 1 : i64
+  %3 = call next(%1) : i64
+  %4 = call take(%0) : i64
+  %5 = add %3, %2 : i64
+  return %5
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ew_len" mir_obj.mir-op-push-r)
+      1
+      "only the length is saved")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "ew_whole" mir_obj.mir-op-push-r)
+      2
+      "a string used whole keeps both words")))

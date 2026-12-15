@@ -363,8 +363,9 @@
   linux
   (extern (thread-linux-runtime-init) : unit (:symbol "tl_thread_init")))
 
-;: Linux register-only clone(2) trampoline; starts `child-closure` on `child-stack`
-;: with `%rbp = 0` and `control` as its sole argument, never sharing the parent frame.
+;: Linux register-only clone(2) trampoline; starts the function value at `child-closure`
+;: on `child-stack` with `%rbp = 0` and `control` as its sole argument. The caller copies
+;: the value's words to that stack before the syscall; its storage must live until then.
 (cfg
   linux
   (unsafe
@@ -372,7 +373,7 @@
       [flags : i64]
       [child-stack : i64]
       [control : i64]
-      [child-closure : (-> i64 i64)]) : i64 (:symbol "tl_linux_clone"))))
+      [child-closure : (Ptr (-> i64 i64))]) : i64 (:symbol "tl_linux_clone"))))
 
 ;: Install the raw-clone worker's stack bounds for allocation-free debug-build
 ;: fatal backtraces. The declaration and call disappear outside backtrace
@@ -771,14 +772,17 @@
             [tid : i64
               (cfg
                 linux
-                (unsafe
-                  (thread-linux-clone
-                    (linux-clone-flags)
-                    top
-                    control
+                (let
+                  [child : (-> i64 i64)
                     (lambda ([ctrl : i64]) : i64
                       (unsafe
-                        (linux-child-entry ctrl)))))
+                        (linux-child-entry ctrl)))]
+                  (unsafe
+                    (thread-linux-clone
+                      (linux-clone-flags)
+                      top
+                      control
+                      (ptr-cast (ptr-addr-of child) : (Ptr (-> i64 i64))))))
                 -1)]
             (if (< tid 0)
               (begin

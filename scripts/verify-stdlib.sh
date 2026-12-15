@@ -140,7 +140,9 @@ checked_size.tl
 comptime.tl
 compress/adler32.tl
 compress/deflate.tl
+compress/deflate_encode.tl
 compress/zlib.tl
+compress/zlib_encode.tl
 concurrency_registry.tl
 core_macros.tl
 crypto_aes_core.tl

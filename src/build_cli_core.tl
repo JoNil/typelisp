@@ -2093,7 +2093,7 @@
   (let
     [lock : package_lock_core.PackageLockFile
       (package_lock_core.PackageLockFile
-        (package_lock_core.package-lock-version-shared-view)
+        (string.copy (& package_lock_core.package-lock-version))
         entries)]
     [text : String (package_lock_core.package-lock-emit (& lock))]
     [path : String state.path]
@@ -2124,7 +2124,10 @@
         (package_cache_core.package-cache-pin-kind-eq?
           (package_lock_core.package-lock-pin-kind-copy (& entry.pin-kind))
           kind)
-        (string.eq (& entry.pin-value) (& dep.pin-value)))]))
+        (string.eq (& entry.pin-value) (& dep.pin-value))
+        (or
+          (not (build-git-dep-rev? dep))
+          (string.eq (& entry.commit) (& dep.pin-value))))]))
 
 (define (build-package-lock-matching-entry
   [entries : (& package_lock_entry_vec.Vec)]
@@ -2150,11 +2153,7 @@
         [(No) (build-package-lock-missing-message (string.copy alias))]
         [(Some entry)
           (when
-            (and
-              (build-package-lock-entry-matches? (& entry) alias dep)
-              (or
-                (not (build-git-dep-rev? dep))
-                (string.eq (& entry.commit) (& dep.pin-value))))
+            (build-package-lock-entry-matches? (& entry) alias dep)
             (return (Ok entry)))
           (build-package-lock-stale-message (string.copy alias))])]
     (Err
@@ -3723,10 +3722,14 @@
             policy
             deps
             (+ index 1)))]
+      [resolved-has-lock : bool
+        (match (& resolved-dep.lock-entry)
+          [(No) false]
+          [(Some _) true])]
       [next-lock-entries
         (match (build-package-lock-entry-list-add
           resolved-rest.lock-entries
-          (owned_view.compiler-owned-shared-view resolved-dep.lock-entry))
+          resolved-dep.lock-entry)
           [(Ok entries) entries]
           [(Err message)
             (return
@@ -3741,11 +3744,7 @@
             resolved-dep.dep
             (& resolved-rest.deps))
           next-lock-entries
-          (or
-            resolved-rest.has-remote
-            (match resolved-dep.lock-entry
-              [(No) false]
-              [(Some _) true])))))))
+          (or resolved-rest.has-remote resolved-has-lock))))))
 
 ;; Whether a manifest declares any test-only dependency, for any target.
 (define (build-package-declares-test-only? [deps : (& load.CompilerPkgDeps)])
@@ -3880,10 +3879,7 @@
   [v : (& v BuildPackageGraphNodeVec)]
   [index : i64])
   (:cold) : BuildPackageGraphNode
-  (let
-    [v : BuildPackageGraphNodeVec
-      (owned_view.compiler-owned-reference-shared-view v)]
-    (owned_view.compiler-owned-element-view v.slots index)))
+  (owned_view.compiler-owned-element-view v.slots index))
 
 (define (build-package-graph-node-vec-copy-range!
   [dst : (&mut dst (__tl_dyn-array BuildPackageGraphNode))]
@@ -3914,14 +3910,11 @@
     (build-package-graph-node-vec-len v)
     (build-package-graph-node-vec-capacity v))
     (let
-      [slots : (__tl_dyn-array BuildPackageGraphNode)
-        (owned_view.compiler-owned-shared-view v.slots)]
+      [index : i64 v.len]
       (set!
-        (array-ref slots (build-package-graph-node-vec-len v))
+        (array-ref v.slots index)
         (owned_view.compiler-owned-reference-shared-view node))
-      (BuildPackageGraphNodeVec
-        slots
-        (+ (build-package-graph-node-vec-len v) 1)))
+      (BuildPackageGraphNodeVec v.slots (+ index 1)))
     (build-package-graph-node-vec-push
       (build-package-graph-node-vec-grow v)
       node)))
@@ -4475,9 +4468,7 @@
               [manifest-inputs : build_run_core.SourceToolLinkInputs
                 (build_run_core.build-package-manifest-link-inputs
                   (& node.manifest.link)
-                  (&
-                    (load.compiler-load-dirname
-                      (owned_view.compiler-owned-shared-view node.manifest-path)))
+                  (& (load.compiler-load-dirname (& node.manifest-path)))
                   (& owner)
                   target)]
               [node-inputs : build_run_core.SourceToolLinkInputs
@@ -4487,8 +4478,7 @@
                     (&
                       (build_run_core.source-tool-link-inputs-add-origin
                         (build_run_core.source-tool-link-inputs-from-archives
-                          (process.args-single
-                            (owned_view.compiler-owned-shared-view archive)))
+                          (process.args-single (string.copy (& archive))))
                         "archive"
                         archive
                         (& owner)))
@@ -4528,9 +4518,7 @@
     (&
       (if (load.compiler-load-absolute-path? dep.path)
         dep.path
-        (load.compiler-load-join-root-path
-          (string.copy manifest-dir)
-          (owned_view.compiler-owned-shared-view dep.path))))))
+        (load.compiler-load-join-root-path (string.copy manifest-dir) dep.path)))))
 
 (define (build-package-catalog-deps-contain-root?
   [deps : (& deps load.CompilerPkgDepList)]
@@ -4661,13 +4649,13 @@
         (while (< cursor position)
           (tlci.tlci-spmd-specializations-push!
             (&mut dst)
-            (& (tlci.tlci-spmd-specializations-ref items cursor)))
+            (tlci.tlci-spmd-specializations-ref items cursor))
           (+= cursor 1))
-        (tlci.tlci-spmd-specializations-push! (&mut dst) (& item))
+        (tlci.tlci-spmd-specializations-push! (&mut dst) item)
         (while (< cursor count)
           (tlci.tlci-spmd-specializations-push!
             (&mut dst)
-            (& (tlci.tlci-spmd-specializations-ref items cursor)))
+            (tlci.tlci-spmd-specializations-ref items cursor))
           (+= cursor 1))
         dst))))
 
@@ -4695,13 +4683,13 @@
     (while (< cursor position)
       (tlci.tlci-spmd-callables-push!
         (&mut dst)
-        (& (tlci.tlci-spmd-callables-ref items cursor)))
+        (tlci.tlci-spmd-callables-ref items cursor))
       (+= cursor 1))
-    (tlci.tlci-spmd-callables-push! (&mut dst) (& item))
+    (tlci.tlci-spmd-callables-push! (&mut dst) item)
     (while (< cursor count)
       (tlci.tlci-spmd-callables-push!
         (&mut dst)
-        (& (tlci.tlci-spmd-callables-ref items cursor)))
+        (tlci.tlci-spmd-callables-ref items cursor))
       (+= cursor 1))
     dst))
 
@@ -5769,7 +5757,7 @@
               executable
               (str_cat.str-cat
                 "build: cannot fingerprint "
-                (owned_view.compiler-owned-shared-view role)
+                (& role)
                 " executable")))]
         (Ok
           (str_cat.str-cat
@@ -6568,7 +6556,7 @@
     (let
       [candidate : String
         (load.compiler-load-join-root-path
-          (owned_view.compiler-owned-shared-view output-dir)
+          (& output-dir)
           (str_cat.str-cat ".t" (string.int->string attempt)))]
       [status : i64 (fs.mkdir-status (& candidate))]
       (cond
@@ -6607,7 +6595,7 @@
     [dir (try (build-package-stage-dir-attempt output-dir 1))]
     (Ok
       (BuildPackageStagePaths
-        (owned_view.compiler-owned-shared-view dir)
+        (string.copy (& dir))
         (build-package-stage-file (& dir) "a" asm-path)
         (build-package-stage-file (& dir) "o" obj-path)
         (build-package-stage-file (& dir) "r" artifact-path)
@@ -6707,9 +6695,7 @@
     [index : i64 0]
     [preserve : bool false]
     (while (and (not preserve) (< index rollback.len))
-      (match (owned_view.compiler-owned-array-element-shared-view
-        rollback.backups
-        index)
+      (match (owned_view.compiler-owned-element-view rollback.backups index)
         [(Retained backup _ _) (set! preserve (string.eq backup backup-path))]
         [_ unit])
       (+= index 1))
@@ -6859,9 +6845,7 @@
     [index : i64 0]
     [required : bool false]
     (while (and (not required) (< index rollback.len))
-      (match (owned_view.compiler-owned-array-element-shared-view
-        rollback.backups
-        index)
+      (match (owned_view.compiler-owned-element-view rollback.backups index)
         [(Retained _ _ _) (set! required true)]
         [_ unit])
       (+= index 1))
@@ -6909,7 +6893,7 @@
     (while (and ok (< index count))
       (let
         [item : BuildPackageCommitFile
-          (owned_view.compiler-owned-array-element-shared-view plan.files index)]
+          (owned_view.compiler-owned-element-view plan.files index)]
         [final-state : BuildPackageArtifactState
           (build-package-publication-file-state (& item.final-path))]
         (if (and
@@ -6950,7 +6934,7 @@
     (while (>= index 0)
       (let
         [item : BuildPackageCommitFile
-          (owned_view.compiler-owned-array-element-shared-view plan.files index)]
+          (owned_view.compiler-owned-element-view plan.files index)]
         (unless
           (string.eq (& item.staged-path) "")
           (let
@@ -6972,7 +6956,7 @@
     (while (>= index 0)
       (let
         [item : BuildPackageCommitFile
-          (owned_view.compiler-owned-array-element-shared-view plan.files index)]
+          (owned_view.compiler-owned-element-view plan.files index)]
         (if item.had-old
           (let
             [backup : String item.backup-path]
@@ -6990,11 +6974,11 @@
                   [failure : String
                     (str_cat.str-cat
                       "build: rollback failed to restore previous package artifact "
-                      (owned_view.compiler-owned-shared-view backup)
+                      (& backup)
                       " -> "
-                      (owned_view.compiler-owned-shared-view final-path)
+                      (& final-path)
                       ": "
-                      (owned_view.compiler-owned-shared-view io-message))]
+                      (& io-message))]
                   (set!
                     rollback
                     (build-package-rollback-disposition-add-error
@@ -7180,9 +7164,7 @@
         (while (and ok (< index count))
           (let
             [item : BuildPackageCommitFile
-              (owned_view.compiler-owned-array-element-shared-view
-                plan.files
-                index)]
+              (owned_view.compiler-owned-element-view plan.files index)]
             [state : BuildPackageArtifactState
               (build-package-publication-file-state (& item.final-path))]
             (match state
@@ -7212,9 +7194,7 @@
         (while (and ok (< index count))
           (let
             [item : BuildPackageCommitFile
-              (owned_view.compiler-owned-array-element-shared-view
-                plan.files
-                index)]
+              (owned_view.compiler-owned-element-view plan.files index)]
             [from : String item.staged-path]
             [to : String item.final-path]
             (unless
@@ -7707,7 +7687,7 @@
       (unless
         (array-ref scope.released 0)
         (compiler_dependency_tlci.compiler-dependency-tlci-verification-record!
-          (owned_view.compiler-owned-shared-view scope.state.load-session)
+          (& scope.state.load-session)
           "runtime-finished"
           -1)))
     (compiler_driver_core.compiler-driver-package-runtime-scope-release! scope)))
@@ -7824,7 +7804,7 @@
                       (& located))
                     "")
                   (test_cli_core.tltest-render-source-diagnostic
-                    (string.copy (& entry-path))
+                    (& entry-path)
                     diagnostic-source
                     located))))]
           [(Ok asm advisories)
@@ -9860,9 +9840,9 @@
         (build-package-compile-context (& manifest-dir) manifest)]
       [entry-path : String
         (load.compiler-load-join-root-path
-          (owned_view.compiler-owned-shared-view manifest-dir)
-          (owned_view.compiler-owned-shared-view manifest.entry))]
-      [name : String (owned_view.compiler-owned-shared-view manifest.name)]
+          (& manifest-dir)
+          (string.copy (& manifest.entry)))]
+      [name : String (string.copy (& manifest.name))]
       [kind : load.CompilerPkgKind manifest.kind]
       [asm-path : String
         (build-package-asm-path-profile (& manifest-dir) (& name) profile)]
@@ -9892,8 +9872,8 @@
           profile)]
       [_dependency-catalogs : unit
         (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-          (load.compiler-load-serial-test-session-state)
-          (owned_view.compiler-owned-shared-view manifest-dir)
+          (& (load.compiler-load-serial-test-session-state))
+          (string.copy (& manifest-dir))
           (load.compiler-pkg-deps-from-list catalog-deps))]
       (if (or
         (> (string.string-length compile-context.error) 0)
@@ -10047,7 +10027,7 @@
     [state : load.CompilerLoadSessionState
       (load.compiler-load-serial-test-session-state)]
     (compiler_dependency_tlci.compiler-dependency-tlci-verification-finish!
-      (owned_view.compiler-owned-shared-view state))
+      (& state))
     (match (load.compiler-load-session-state-dependency-catalog-release! state)
       [(Ok) status]
       [(Err message)
@@ -10981,16 +10961,16 @@
         (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
     [doctest-status : i64
       (doc_test.doc-test-typecheck-file-status
-        (owned_view.compiler-owned-shared-view source)
-        (owned_view.compiler-owned-shared-view resolved.stdlib-bindings)
+        (& source)
+        (& resolved.stdlib-bindings)
         target
         (& resolved.values.cfgs))]
     (if (= doctest-status 0)
       (let
         [inline-test-status : i64
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
-            (owned_view.compiler-owned-shared-view source)
-            (owned_view.compiler-owned-shared-view resolved.stdlib-bindings)
+            (& source)
+            (& resolved.stdlib-bindings)
             (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
               target
               (& resolved.values.cfgs))

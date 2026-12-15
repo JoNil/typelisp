@@ -240,7 +240,7 @@ after ^[[:space:]]+xorl %r9d, %r9d$
 next-line ^[[:space:]]+cmpq {{ctr_length_slot}}\(%rsp\), %r9$
 after ^[[:space:]]+cmpq {{ctr_length_slot}}\(%rsp\), %r9$
 next-line ^[[:space:]]+jge {{ctr_exit}}$
-after ^[[:space:]]+cmpq {{ctr_length_slot}}\(%rsp\), %r15$
+after ^[[:space:]]+cmpq {{ctr_length_slot}}\(%rsp\), %r12$
 next-line ^[[:space:]]+jl {{ctr_body}}$
 count = 1 ^[[:space:]]+jge {{ctr_exit}}$
 count = 23 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]

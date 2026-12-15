@@ -165,7 +165,7 @@
 
 (define (ipa-pack-call-args-non-sret? [args : (& ir.CompilerIrCallArgs)]) : bool
   (match args
-    [(Sret _ _) false]
+    [(Sret _) false]
     [_ true]))
 
 (define (ipa-pack-call-arg [args : (& ir.CompilerIrCallArgs)] [index : i64]) : ir.CompilerIrValue
@@ -175,7 +175,8 @@
       (if (= index 0)
         pair.first
         pair.second)]
-    [(or (Array values) (Sret values _)) (array-ref values index)]
+    [(Array values) (array-ref values index)]
+    [(Sret sret) (array-ref sret.values index)]
     [(Nil) (io.panic "ipa-pack: call arg index on empty call args")]))
 
 (define (ipa-fill-i64! [arr : (&mut (__tl_dyn-array i64))] [n : i64] [v : i64]) : unit
@@ -366,7 +367,7 @@
         ptr-v
         (ir.CompilerIrValue.Var base-var)
         (ir.CompilerIrValue.I64 slot)
-        (ast.AstType.U64)))
+        (ir.ir-type-pack (ast.AstType.U64))))
     ptr-v))
 
 (define (ipa-emit-load-slot!
@@ -1214,7 +1215,7 @@
                   [(Call _ cname args call-ty)
                     (when
                       (and
-                        (not (ipa-never-type? call-ty))
+                        (not (ir.ir-type-never? call-ty))
                         (ipa-pack-call-args-non-sret? args))
                       (let
                         [g : i64
@@ -1563,7 +1564,7 @@
                                         [(Call _ cname args call-ty)
                                           (when
                                             (and
-                                              (not (ipa-never-type? call-ty))
+                                              (not (ir.ir-type-never? call-ty))
                                               (ipa-pack-call-args-non-sret?
                                                 args))
                                             (let
@@ -1839,7 +1840,7 @@
 
 (define (ipa-instr-is-call? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(Call _ _ _ ty) (not (ipa-never-type? ty))]
+    [(Call _ _ _ ty) (not (ir.ir-type-never? ty))]
     [(or (CallIndirect _) (CallIndirectC _) (CallCAbiStoreResult _)
          (CallIndirectCAbiStoreResult _) (SpmdCall _) (Syscall _ _))
       true]
@@ -2051,7 +2052,10 @@
                     [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
                     (match instr
                       [(Phi _ inputs _)
-                        (for [k (iterator.range 0 inputs.len)]
+                        (for [k
+                          (iterator.range
+                            0
+                            (ir.compiler-ir-phi-input-seq-count inputs))]
                           (let
                             [inp (ir.compiler-ir-phi-input-seq-borrow inputs k)]
                             (match (& inp.value)
@@ -2767,7 +2771,7 @@
                 call-dst
                 (array-ref plan.fn-clone-sym f)
                 (ipa-pack-call-args ctx-addr mask (& pargs))
-                ret))
+                (ir.ir-type-pack ret)))
             (match ret
               [(ast.AstType.Never) unit]
               [(ast.AstType.Unit)
@@ -2989,7 +2993,7 @@
                           [(Call _ cal-sym args call-ty)
                             (when
                               (and
-                                (not (ipa-never-type? call-ty))
+                                (not (ir.ir-type-never? call-ty))
                                 (ipa-pack-call-args-non-sret? args))
                               (let
                                 [f : i64

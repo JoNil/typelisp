@@ -34,11 +34,11 @@
       (set! index (+ index 1)))
     (let
       [inputs : ir.CompilerIrPhiInputSeq
-        (ir.CompilerIrPhiInputSeq slots start count)]
+        (ir.compiler-ir-phi-input-seq-of slots start count)]
       [result : ir.CompilerIrPhiInputSeq
         (ir.compiler-ir-phi-input-seq-relabel (& inputs) from to)]
-      (test.assert-i64-eq result.len count "visible length")
-      (test.assert-i64-eq result.start 0 "compact output")
+      (test.assert-i64-eq (cast result.len : i64) count "visible length")
+      (test.assert-i64-eq (cast result.start : i64) 0 "compact output")
       (test.assert-i64-eq (array-length result.slots) count "exact capacity")
       (set! index 0)
       (while (< index count)
@@ -91,7 +91,7 @@
       [before : i64 (profile.alloc-total)]
       [result : ir.CompilerIrPhiInputSeq
         (ir.compiler-ir-phi-input-seq-relabel
-          (& (ir.CompilerIrPhiInputSeq slots 0 count))
+          (& (ir.compiler-ir-phi-input-seq-of slots 0 count))
           7
           99)]
       [allocated : i64 (- (profile.alloc-total) before)]

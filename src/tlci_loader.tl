@@ -944,9 +944,7 @@
   [bytes : (& bytes (__tl_dyn-array u8))]
   [image : (& tlci.TlciImage)]
   [host-table : (& host-table tlci.TlciHostCallbackTable)]) : ResultTlciLoadedImage
-  (match (tlci.tlci-image-admit-host
-    (owned_view.compiler-owned-reference-shared-view image)
-    (tlci.tlci-build-host-platform))
+  (match (tlci.tlci-image-admit-host image (tlci.tlci-build-host-platform))
     [(Rejected message) (Err message)]
     [(MetadataOnly) (Err "tlci loader: image has no code section")]
     [(CodeBearing)

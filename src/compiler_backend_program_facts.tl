@@ -459,7 +459,8 @@
         (if (= index 1)
           pair.second
           (Unit)))]
-    [(or (Array values) (Sret values _)) (array-ref values index)]))
+    [(Array values) (array-ref values index)]
+    [(Sret sret) (array-ref sret.values index)]))
 
 (define (compiler-backend-call-register-count
   [target : be_state.CompilerBackendTarget]
@@ -2189,7 +2190,10 @@
   [from-label : i64]) : be_state.ResultBackendValue
   (let
     [phi-inputs-at-45535-3 : compiler_ir_types.CompilerIrPhiInputSeq inputs]
-    (if (<= phi-inputs-at-45535-3.len 0)
+    (if (<=
+      (compiler_ir_types.compiler-ir-phi-input-seq-count
+        (& phi-inputs-at-45535-3))
+      0)
       (Err
         (str_cat.str-cat
           "backend: missing phi input from "
@@ -2202,10 +2206,10 @@
         [value : compiler_ir_types.CompilerIrValue phi-input-at-45535-3.value]
         [label : i64 phi-input-at-45535-3.label]
         [rest : compiler_ir_types.CompilerIrPhiInputSeq
-          (compiler_ir_types.CompilerIrPhiInputSeq
+          (compiler_ir_types.compiler-ir-phi-input-seq-of
             phi-inputs-at-45535-3.slots
-            (+ phi-inputs-at-45535-3.start 1)
-            (- phi-inputs-at-45535-3.len 1))]
+            (+ (cast phi-inputs-at-45535-3.start : i64) 1)
+            (- (cast phi-inputs-at-45535-3.len : i64) 1))]
         (if (= label from-label)
           (Ok value)
           (compiler-backend-phi-input-value rest from-label))))))
@@ -2273,13 +2277,6 @@
     (string.eq name "tl_atomic_i32_fetch_add_ptr")
     (string.eq name "tl_atomic_i32_cas_ptr")))
 
-(define (compiler-backend-volatile-call-name? [name : (& name str)]) : bool
-  (or
-    (string.eq name "tl_volatile_i64_load_ptr")
-    (string.eq name "tl_volatile_i64_store_ptr")
-    (string.eq name "tl_volatile_i32_load_ptr")
-    (string.eq name "tl_volatile_i32_store_ptr")))
-
 ;; The atomic or volatile helper that NAME links to, or "". Its body and direct
 ;; calls are emitted inline. A source name proves nothing: an extern spelled like
 ;; a helper may link elsewhere, and only stdlib/runtime.tl defines the helpers.
@@ -2297,7 +2294,7 @@
           (be_operand.compiler-backend-index-extern-link-symbol index name)))]
     (if (or
       (compiler-backend-atomic-call-name? symbol)
-      (compiler-backend-volatile-call-name? symbol))
+      (compiler_abi.compiler-abi-volatile-helper-symbol? symbol))
       symbol
       "")))
 
@@ -2306,7 +2303,7 @@
 
 (define (compiler-backend-switch-case-count
   [cases : (& cases compiler_ir_types.CompilerIrSwitchCaseSeq)]) : i64
-  (compiler_ir_types.compiler-ir-switch-case-seq-count cases))
+  cases.len)
 
 (define (compiler-backend-switch-cases-contiguous-from?
   [cases : (& cases compiler_ir_types.CompilerIrSwitchCaseSeq)]
@@ -2397,25 +2394,28 @@
 (define (compiler-backend-compact-switch-c-mem-args-bytes
   [args : (& compiler_ir_types.CompilerIrCallArgs)]) : i64
   (match args
-    [(or (Array values) (Sret values _))
-      (let
-        [n : i64 (array-length values)]
-        [total : i64 0]
-        [i : i64 1]
-        (while (and
-          (< (+ i 1) n)
-          (<= total compiler-backend-compact-switch-max-bytes))
-          (match (& (array-ref values i))
-            [(I64 size)
-              (match (& (array-ref values (+ i 1)))
-                [(Unit)
-                  (+=
-                    total
-                    (compiler-backend-compact-switch-mem-copy-bytes size))
-                  (+= i 2)]
-                [_ (+= i 1)])]
-            [_ (+= i 1)]))
-        total)]
+    [(or (Array _) (Sret _))
+      (match (compiler_ir_types.compiler-ir-call-args-slice args)
+        [(Some values)
+          (let
+            [n : i64 (array-length values)]
+            [total : i64 0]
+            [i : i64 1]
+            (while (and
+              (< (+ i 1) n)
+              (<= total compiler-backend-compact-switch-max-bytes))
+              (match (& (array-ref values i))
+                [(I64 size)
+                  (match (& (array-ref values (+ i 1)))
+                    [(Unit)
+                      (+=
+                        total
+                        (compiler-backend-compact-switch-mem-copy-bytes size))
+                      (+= i 2)]
+                    [_ (+= i 1)])]
+                [_ (+= i 1)]))
+            total)]
+        [(None) 0])]
     [_ 0]))
 
 ;; Upper bound on unrolled SysV Memory-class stack-copy bytes for a direct call
@@ -2492,12 +2492,15 @@
                     (match (compiler_ir_types.compiler-ir-instr-seq-borrow
                       instrs
                       j)
-                      [(or (Alloc _ ty) (Mov _ _ ty) (Load _ _ ty)
-                           (Cast _ _ _ ty) (Bitcast _ _ _ ty) (Call _ _ _ ty)
-                           (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty))
+                      [(or (Alloc _ ty) (Mov _ _ ty) (Load _ _ ty) (Phi _ _ ty)
+                           (Pack _ _ ty) (Word _ _ _ ty))
                         (compiler-backend-abi-memory-size-ref
                           type-segment-bases
                           ty)]
+                      [(or (Cast _ _ _ ty) (Bitcast _ _ _ ty) (Call _ _ _ ty))
+                        (compiler-backend-abi-memory-size-ref
+                          type-segment-bases
+                          (& (compiler_ir_types.ir-type-unpack ty)))]
                       [(CallIndirect payload)
                         (compiler-backend-abi-memory-size-ref
                           type-segment-bases
@@ -2543,8 +2546,7 @@
         [else 48])]
     [(or (Switch _ _ cases _) (TotalEnumSwitch _ _ cases _ _))
       (let
-        [case-count : i64
-          (compiler_ir_types.compiler-ir-switch-case-seq-count cases)]
+        [case-count : i64 cases.len]
         (if (or (> case-count 1000) (> max-phi-count 1000))
           (+ compiler-backend-compact-switch-max-bytes 1)
           (+ 128 (* (+ case-count 1) (+ (* max-phi-count 36) 64)))))]
@@ -3227,11 +3229,14 @@
         collections
         (& pair.first)
         (& pair.second))]
-    [(or (Array values) (Sret values _))
-      (for [index (iterator.range 0 (array-length values))]
-        (compiler-backend-collect-value-collections!
-          collections
-          (& (array-ref values index))))]))
+    [(or (Array _) (Sret _))
+      (match (compiler_ir_types.compiler-ir-call-args-slice args)
+        [(Some values)
+          (for [index (iterator.range 0 (array-length values))]
+            (compiler-backend-collect-value-collections!
+              collections
+              (& (array-ref values index))))]
+        [(None) unit])]))
 
 (define (compiler-backend-collect-spmd-call-args-collections!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
@@ -3244,10 +3249,13 @@
 (define (compiler-backend-collect-phi-collections!
   [collections : (&mut be_state.CompilerBackendProgramCollections)]
   [inputs : (& compiler_ir_types.CompilerIrPhiInputSeq)]) : unit
-  (for [i (iterator.range 0 inputs.len)]
-    (compiler-backend-collect-value-collections!
-      collections
-      (& (array-ref inputs.slots (+ inputs.start i)).value))))
+  (for [i
+    (iterator.range
+      0
+      (compiler_ir_types.compiler-ir-phi-input-seq-count inputs))]
+    (let
+      [inp (compiler_ir_types.compiler-ir-phi-input-seq-borrow inputs i)]
+      (compiler-backend-collect-value-collections! collections (& inp.value)))))
 
 ;; Single fused per-instruction pre-emission classifier.
 ;; In one 80-byte-stride walk over the IR, every instruction contributes to:
@@ -3372,17 +3380,19 @@
       (compiler-backend-collect-phi-collections! collections inputs)]
     [(Cast _ src from-ty to-ty)
       (compiler-backend-collect-value-collections! collections src)
-      (match to-ty
-        [(U64)
+      (when
+        (= to-ty.bits 9)
+        (let
+          [from-ast : ast.AstType (compiler_ir_types.ir-type-unpack from-ty)]
           (when
-            (be_operand.compiler-backend-float-type? from-ty)
+            (be_operand.compiler-backend-float-type? (& from-ast))
             (be_state.compiler-backend-program-collections-add-float!
               collections
-              (match from-ty
+              (match (& from-ast)
                 [(F64) (F64)]
                 [_ (F32)])
-              (be_state.compiler-backend-float-to-u64-threshold-bits from-ty)))]
-        [_ unit])]
+              (be_state.compiler-backend-float-to-u64-threshold-bits
+                (& from-ast))))))]
     [(VectorBinOp payload)
       (compiler-backend-collect-2-values!
         collections

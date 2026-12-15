@@ -1,0 +1,98 @@
+# Optimizer verifier results are must-use; optimizer/regalloc/IR/fold products,
+# no-change outcomes, optional refusals and payloads stay unmarked (#7603).
+do none
+target -
+opt -
+
+case optimize-regalloc-must-use-results
+file discarded.tl
+(import compiler_optimize as opt)
+
+(define (discard-verifier [verify : (-> opt.ResultCompilerOptimizeVerify)]) : unit
+  (opt.ResultCompilerOptimizeVerify.Err "probe")
+  (verify)
+  unit)
+end-file
+file handled.tl
+(import compiler_optimize as opt)
+(import compiler_regalloc as reg)
+(import compiler_ir_types as ir)
+(import compiler_float as cfloat)
+
+(define (return-verifier
+  [verify : (-> opt.ResultCompilerOptimizeVerify)]) : opt.ResultCompilerOptimizeVerify
+  (verify))
+
+(define (tail-ok) : opt.ResultCompilerOptimizeVerify
+  (opt.ResultCompilerOptimizeVerify.Ok))
+
+(define (match-verifier
+  [verify : (-> opt.ResultCompilerOptimizeVerify)]) : i64
+  (match (verify)
+    [(Ok) 0]
+    [(Err _) -1]))
+
+(define (local-bind-verifier
+  [verify : (-> opt.ResultCompilerOptimizeVerify)]) : i64
+  (let
+    [verdict (verify)]
+    (match verdict
+      [(Ok) 0]
+      [(Err _) -1])))
+
+(define (ack-verifier
+  [verify : (-> opt.ResultCompilerOptimizeVerify)]) : unit
+  (let
+    [_ack-verifier (verify)]
+    unit))
+
+(define (discard-excluded
+  [product : (-> opt.OptGlobalCopyPassResult)]
+  [no-change : (-> opt.OptInlinePassResult)]
+  [refusal : (-> opt.OptMaybeLicmUnswitchResult)]
+  [bce-refusal : (-> opt.OptBceMbFarResult)]
+  [scc : (-> opt.OptSccResult)]
+  [reg-product : (-> reg.CompilerRegGreedyResult)]
+  [reg-split : (-> reg.CompilerRegPlanAndSplitResult)]
+  [spmd-call : (-> ir.CompilerIrSpmdCallResult)]
+  [spmd-private : (-> ir.CompilerIrSpmdPrivateResult)]
+  [fold : (-> cfloat.CompilerFiniteCastResult)]) : unit
+  (product)
+  (no-change)
+  (refusal)
+  (bce-refusal)
+  (scc)
+  (reg-product)
+  (reg-split)
+  (spmd-call)
+  (spmd-private)
+  (fold)
+  unit)
+end-file
+step source-lint
+run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 2 finding(s)
+stdout count-fixed = 2 unused must-use value of type
+stdout contains unused must-use value of type compiler_optimize/ResultCompilerOptimizeVerify
+stdout contains lint: 0 finding(s)
+stdout not-contains handled.tl:
+step handled-check
+run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+
+# Invalid optimize-level input keeps its CLI diagnostic after deleting the dead
+# declaration.
+case optimize-regalloc-must-use-invalid-opt-level
+file main.tl
+(define (main) : i64 0)
+end-file
+step invalid-opt-level
+run compile "{{dir}}/main.tl" --opt-level 3
+exit nonzero
+stdout empty
+stderr match ^invalid --opt-level '3'; expected 0, 1, 2, or s$
+stderr count = 1 .
