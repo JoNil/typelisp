@@ -22454,9 +22454,23 @@
             (& (ast.ast-extern-metadata-abi (deref metadata))))]
         [_ false]))))
 
+;; Whether the C extern `name-id` links to a volatile pointer helper.
+(define (lower-volatile-helper-extern?
+  [ctx : tc_core.TcContext]
+  [name-id : i64]) : bool
+  (match (csym.compiler-symbols-decl-at-index
+    (tc_core.tc-context-symbols ctx)
+    (csym.compiler-symbol-handle-index
+      (lower-top-level-value-handle-id ctx name-id)))
+    [(Ok (Extern _ _ _ metadata _))
+      (cabi.compiler-abi-volatile-helper-symbol?
+        (ast.ast-extern-metadata-symbol (& (deref metadata))))]
+    [_ false]))
+
 ;; Whether `name-id`, a value of function type `ty`, is a C extern with an
-;; aggregate parameter or result or a narrow integer parameter, which the C call
-;; must extend. The closure adapter serves any other extern.
+;; aggregate parameter or result, a narrow integer parameter, which the C call
+;; must extend, or a link to a volatile pointer helper, whose calls are emitted
+;; inline (#11809). The closure adapter serves any other extern.
 ;; No type is an aggregate on one target only, so any C target's class tells.
 (define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
@@ -22469,6 +22483,7 @@
       [(Func params ret)
         (let
           [count : i64 (tc_core.tc-context-type-list-len ctx params)]
+          (when (lower-volatile-helper-extern? ctx name-id) (return true))
           (for [index (iterator.range 0 (+ count 1))]
             (let
               [value-ty : ast.AstType
@@ -22492,8 +22507,8 @@
           false)]
       [_ false])))
 
-;; A C extern with an aggregate signature as a function value. Closure calls use
-;; the internal convention, so the value is an internal function
+;; Such a C extern as a function value. Closure calls use the internal
+;; convention and need a body to call, so the value is an internal function
 ;; `(lambda (params) (extern params))`, whose body is an ordinary direct C call.
 (define (lower-c-extern-function-value
   [scope : LowerExprScope]
@@ -49158,6 +49173,8 @@
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-acc-id state))]
     [end-name-id : i64
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-end-id state))]
+    [start-name-id : i64
+      (cis.intern-lower-private-identity-raw (lower-spmd-reduce-start-id state))]
     [zero-id : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     [one-id : i64
@@ -49220,12 +49237,19 @@
             (array
               (ast.ast-expr-if-with-pools pools keep-id selected-id unit-id)
               (lower-spmd-inc-index-expr pools index-id))))
+        ;; Start, end and seed are evaluated in source order in the enclosing
+        ;; scope, as for `spmd-reduce` and `spmd-scan`; the index is bound
+        ;; last so an index spelled like an outer local cannot capture them.
         (lower-spmd-bindings
           (&
             (array
-              (ast.ast-let-binding-id index-id (Some (I64)) start-id)
+              (ast.ast-let-binding-id start-name-id (Some (I64)) start-id)
               (ast.ast-let-binding-id end-name-id (Some (I64)) end-id)
-              (ast.ast-let-binding-id cursor-id (Some (I64)) init-id))))
+              (ast.ast-let-binding-id cursor-id (Some (I64)) init-id)
+              (ast.ast-let-binding-id
+                index-id
+                (Some (I64))
+                (lower-spmd-var-expr pools start-name-id)))))
         (lower-spmd-var-expr pools cursor-id))]
     (lower-expr-id (LowerExprScope ctx env type-env) state root-id)))
 
@@ -58568,16 +58592,22 @@
 (define (lower-predicated-tail-limit [offset : i64]) : i64
   (- 9223372036854775807 offset))
 
+;; Whether the predicated tail may run its one masked gang at `index` and end
+;; the loop. Besides bounds, the gang must cover every remaining iteration:
+;; the gang loop's entry guard refuses some starts (any below zero, #11845),
+;; and the scalar tail then reaches here with several gangs left.
 (define (lower-predicated-tail-ok
   [state : LowerState]
   [index-var : i64]
   [end-value : (& end-value ir.CompilerIrValue)]
-  [arrays : LowerArrayVarSet]) : LowerExpr
+  [arrays : LowerArrayVarSet]
+  [lanes : i64]) : LowerExpr
   (let
     [s : LowerState state]
     [max-offset : i64 (lower-array-var-set-max-offset arrays)]
     [ok : ir.CompilerIrValue Unit]
     [within : ir.CompilerIrValue Unit]
+    [remaining : ir.CompilerIrValue Unit]
     (lower-spmd-bind-value!
       s
       ok
@@ -58591,10 +58621,15 @@
         end-value
         (& (I64 (lower-predicated-tail-limit max-offset)))))
     (lower-spmd-bind-value! s ok (lower-emit-binop s (And) ok within (Bool)))
+    ;; Only read when `0 <= index`, where `end - index` cannot overflow.
+    (lower-spmd-bind-value!
+      s
+      remaining
+      (lower-emit-binop s (Sub) (deref end-value) (Var index-var) (I64)))
     (lower-spmd-bind-value!
       s
       within
-      (lower-vector-loop-i64-compare s (Le) (& (Var index-var)) end-value))
+      (lower-vector-loop-i64-compare s (Le) (& remaining) (& (I64 lanes))))
     (match (lower-emit-binop s (And) ok within (Bool))
       [(Expr next-s value _)
         (lower-predicated-array-set-end-ok
@@ -63563,7 +63598,12 @@
                 (lower-spmd-bind-value!
                   s
                   tail-safe
-                  (lower-predicated-tail-ok s index-var (& end-value) arrays))
+                  (lower-predicated-tail-ok
+                    s
+                    index-var
+                    (& end-value)
+                    arrays
+                    lanes))
                 (set!
                   s
                   (lower-spmd-branch-to-body
@@ -79651,9 +79691,9 @@
                 driver.job-state
                 pre-macro.pools)
               (load.compiler-load-session-state-program-cache-clear!
-                (lower-global-shared-view driver.load-state))
+                (& driver.load-state))
               (load.compiler-load-session-state-runtime-prelude-cache-clear!
-                (lower-global-shared-view driver.load-state))
+                (& driver.load-state))
               (tc_core.tc-prefix-snapshot-cache-clear-for-state!
                 driver.prefix-cache))
             (when
@@ -80282,7 +80322,7 @@
       (tc_core.tc-prefix-snapshot-cache-clear-for-state!
         (& context.prefix-cache))
       (load.compiler-load-session-state-dotted-path-cache-reset!
-        (owned_view.compiler-owned-reference-shared-view (& context.load-state)))
+        (& context.load-state))
       (load.compiler-load-session-state-release-stdlib-proofs!
         (& context.load-state))
       (load.compiler-load-session-state-embedded-provenance-reset!

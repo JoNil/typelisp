@@ -29,10 +29,10 @@ bytes preceding the runtime thread pointer, with at most 16-byte alignment.
 Normally the loads are R, RX, RW. If writable storage is nonempty and all
 its bytes are known zero, the linker can place RW between R and RX and emit
 `.data` as `SHT_NOBITS`. Constructor arrays, relocations in writable data
-and any nonzero initializer keep the ordinary layout. Each writable
-contribution must also be a multiple of the TLS alignment. This keeps the
-zero-length TLS file template adjacent to RW even when GNU strip ends the
-load at the last non-TLS byte.
+and any nonzero initializer keep the ordinary layout. In either layout the
+output `.bss` extends through any alignment gap before `.tbss`, even without
+input BSS. This costs no file bytes and keeps the TLS template's start
+within RW when GNU strip ends the load at the last non-TLS byte.
 
 In this order RW has zero file size. Its page-aligned file offset is also
 the start of the RX payload, so the two loads share no file-backed page.

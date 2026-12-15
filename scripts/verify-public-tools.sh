@@ -82,7 +82,8 @@ cli_transcripts_files() {
                 tests/cli/public-package-fetched-link-args.cases \
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
-                tests/cli/public-extern-value-types.cases
+                tests/cli/public-extern-value-types.cases \
+                tests/cli/public-constructor-function-value.cases
             ;;
         3)
             printf '%s\n' \
@@ -93,6 +94,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
+                tests/cli/public-extern-function-params.cases \
                 tests/cli/public-line-terminators.cases \
                 tests/cli/public-prebuilt-vector-macro.cases \
                 tests/cli/public-installed-stdlib.cases

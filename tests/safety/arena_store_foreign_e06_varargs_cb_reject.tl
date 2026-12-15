@@ -17,7 +17,12 @@
 (extern (probe-printf [fmt : (Ptr u8)] ...) : i32 (:symbol "printf"))
 
 (define (stash) : unit
-  (probe-printf (ptr-null : (Ptr u8)) leak)
+  (let
+    [slot : (-> i64 i64) leak]
+    (probe-printf
+      (ptr-null : (Ptr u8))
+      (unsafe
+        (ptr-addr-of slot))))
   unit)
 
 (define (main) : i64

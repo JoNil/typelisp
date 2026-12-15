@@ -535,6 +535,10 @@ there is no public unsized `Array` alias.
   evaluate to closure descriptor values. Supported captures are scalars,
   function values, `String` handles, array handles, and tuples of scalars
   (see §5.14).
+- A struct or enum constructor is not a function value: it is only the head of
+  a call. To pass one, wrap it in a lambda, e.g.
+  `(lambda ([x : i64]) : Op (Op.C x))`. A variant without fields, such as
+  `Op.D`, is a value of its enum.
 
 A function or extern declared with `(unsafe declaration)` has a checker-only
 unsafe-call effect even though its ABI remains the ordinary `(-> ...)` shape.
@@ -1049,10 +1053,9 @@ from `type-info` check access to the selected field. A private field query in
 a `make-array` length produces E0221.
 
 A struct with any opaque field reserves its constructor and all positional
-and by-name struct patterns to its defining family. This includes using the
-constructor as a function value, matching only public fields, and implicit
-construction of elements in zero-initialized arrays. These restrictions also
-produce E0221 inside `unsafe`. The same family and provider rules apply to
+and by-name struct patterns to its defining family. This includes matching only
+public fields and implicit construction of elements in zero-initialized arrays.
+These restrictions also produce E0221 inside `unsafe`. The same family and provider rules apply to
 macro expansions. To expose a by-value enum with a private representation,
 wrap the enum in a struct with one opaque field.
 
@@ -3807,11 +3810,12 @@ Declares an external symbol to link against. The function-head form writes fixed
 parameters directly on the extern head and uses the return type after `:`; it is
 a direct external function declaration. The bare-name form declares an external
 data symbol whose value is loaded when the name is used. Native code-pointer
-data and native code-pointer results require an explicit `CFunc` type. A plain
-`(-> ...)` in either position is rejected with a migration diagnostic, because
-ordinary TypeLisp functions and closure descriptors use a different runtime
-representation. Direct extern functions still use their function-head syntax;
-their code-pointer results must name `CFunc` explicitly.
+data, parameters, variadic arguments and results require an explicit `CFunc`
+type. A plain `(-> ...)` in any of these positions, and as a parameter or result
+in a `CFunc` signature, is rejected: a TypeLisp function value is the address of
+a closure descriptor and is called with the internal convention, neither of
+which is a C contract. No conversion turns such a value into a `CFunc`; C code
+supplies every `CFunc` value.
 
 External data is a writable storage place: `(set! name value)` stores a value
 of the declared type, and `(unsafe (ptr-addr-of name))` returns a `(MutPtr T)`
@@ -3883,8 +3887,8 @@ assembler-safe encoder used by the backend, so unsupported symbol characters are
 escaped consistently. Ordinary TypeLisp declarations use module-prefixed
 `_tl_...` linker symbols.
 
-Extern signatures may use backend-supported scalar values, `unit`, function
-pointers, raw pointers, structs, enums, `String`, and private dynamic buffers.
+Extern signatures may use backend-supported scalar values, `unit`, `CFunc`
+code pointers, raw pointers, structs, enums, `String`, and private dynamic buffers.
 Structs and enums are passed and returned by value under the target C ABI. A
 private dynamic buffer is one pointer to its runtime record.
 
