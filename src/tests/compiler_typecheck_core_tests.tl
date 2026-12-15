@@ -2001,7 +2001,9 @@
           "typecheck: poison cache reused a changed store or scoped state")))
     (tc_core.tc-job-state-retire-owned-storage! job)
     (if saved-poison-observed
-      (tc_core.tc-poison-observation-note! (tc_core.tc-poison-type))
+      (let
+        [poison-ty : ast.AstType (tc_core.tc-poison-type)]
+        (tc_core.tc-poison-observation-note! (& poison-ty)))
       (tc_core.tc-poison-observation-reset!))))
 
 ;; Preparing a transformer compares the owned pools with the installed pool's
@@ -4370,12 +4372,12 @@
       [map-key : i64 (csym.compiler-symbol-name-id-key name-id)]
       [symbols-a : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id
-          (& (csym.compiler-symbols-empty))
+          (csym.compiler-symbols-empty)
           map-key
           101)]
       [symbols-b : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id
-          (& (csym.compiler-symbols-empty))
+          (csym.compiler-symbols-empty)
           map-key
           202)]
       [symbols-growth : csym.CompilerSymbols (csym.compiler-symbols-empty)]
@@ -4434,10 +4436,7 @@
       [growth-before : csym.CompilerSymbolsMapStamp
         (csym.compiler-symbols-type-map-stamp (& symbols-growth))]
       [symbols-growth-next : csym.CompilerSymbols
-        (csym.compiler-symbols-add-type-alias-key-id
-          (& symbols-growth)
-          map-key
-          303)]
+        (csym.compiler-symbols-add-type-alias-key-id symbols-growth map-key 303)]
       [growth-after : csym.CompilerSymbolsMapStamp
         (csym.compiler-symbols-type-map-stamp (& symbols-growth-next))]
       [after-add : i64
@@ -4516,12 +4515,12 @@
       [map-key : i64 (csym.compiler-symbol-name-id-key name-id)]
       [symbols-a : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id
-          (& (csym.compiler-symbols-empty))
+          (csym.compiler-symbols-empty)
           map-key
           101)]
       [symbols-b : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id
-          (& (csym.compiler-symbols-empty))
+          (csym.compiler-symbols-empty)
           map-key
           202)]
       ;; An unbound cache neither answers nor records a kind.
@@ -4786,8 +4785,10 @@
     (and
       (tc-type-env-cache-raw-fields-smoke?)
       (= (comptime (offset-of (type TcTypeEnvBinding) name-id)) 0)
-      (= (comptime (offset-of (type TcTypeEnvBinding) ty)) 8)
-      (= (comptime (offset-of (type TcTypeEnvBinding) parent)) 32)
+      (= (comptime (offset-of (type TcTypeEnvBinding) parent)) 8)
+      (= (comptime (offset-of (type TcTypeEnvBinding) ty)) 16)
+      (= (comptime (offset-of (type tc_core.TcChainIndex) map)) 0)
+      (= (comptime (offset-of (type TcTypeEnvCache) ids)) 32)
       (= (comptime (offset-of (type TcTypeEnvStore) bindings)) 0)
       (=
         (comptime (offset-of (type TcTypeEnvStore) binding-capacity))
@@ -4815,7 +4816,61 @@
       (= (comptime (offset-of (type TcTypeEnvCache) chain-depth)) 0)
       (= (comptime (offset-of (type TcTypeEnvCache) chain-seq)) 8)
       (= (comptime (offset-of (type TcTypeEnvCache) chain-jumps-address)) 16)
-      (= (comptime (offset-of (type TcTypeEnvCache) chain-prev-address)) 24))))
+      (= (comptime (offset-of (type TcTypeEnvCache) chain-prev-address)) 24)
+      (tc-type-env-binding-layout-lookup-parity?))))
+
+(define (tc-type-env-binding-layout-lookup-parity?) : bool
+  (let
+    [saved-poison : bool tc_core.tc-poison-observed]
+    [k-base : i64 (ci.intern "binding-layout-parity-base")]
+    [k-shadow : i64 (ci.intern "binding-layout-parity-shadow")]
+    [k-layer : i64 (ci.intern "binding-layout-parity-layer")]
+    [k-poison : i64 (ci.intern "binding-layout-parity-poison")]
+    [k-miss : i64 (ci.intern "binding-layout-parity-miss")]
+    [e0 : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id
+        (tc_core.tc-bind-id (tc_core.tc-empty-env) k-base (I64))
+        k-shadow
+        (Bool))]
+    [e1 : tc_core.TcTypeEnv (tc_core.tc-bind-id e0 k-shadow (String))]
+    [direct-ok : bool
+      (and
+        (match (tc_core.tc-lookup-persistent-id e1 k-base)
+          [(Ok (I64)) true]
+          [_ false])
+        (match (tc_core.tc-lookup-persistent-id e1 k-shadow)
+          [(Ok (String)) true]
+          [_ false]))]
+    [cached-base : tc_core.TcTypeEnv (tc_core.tc-env-with-cache e1)]
+    [cached-layer : tc_core.TcTypeEnv
+      (tc_core.tc-env-with-cache-layer-over-explicit
+        (tc_core.tc-bind-id cached-base k-layer (I32)))]
+    [chain-ok : bool
+      (and
+        (match (tc_core.tc-lookup-persistent-id cached-layer k-layer)
+          [(Ok (I32)) true]
+          [_ false])
+        (match (tc_core.tc-lookup-persistent-id cached-layer k-base)
+          [(Ok (I64)) true]
+          [_ false])
+        (match (tc_core.tc-lookup-persistent-id cached-layer k-miss)
+          [(Err _) true]
+          [_ false]))]
+    [poison-env : tc_core.TcTypeEnv
+      (tc_core.tc-bind-id cached-layer k-poison (tc_core.tc-poison-type))]
+    [_reset : unit (tc_core.tc-poison-observation-reset!)]
+    [poison-ok : bool
+      (and
+        (match (tc_core.tc-lookup-persistent-id poison-env k-poison)
+          [(Ok _) true]
+          [_ false])
+        tc_core.tc-poison-observed)]
+    (if saved-poison
+      (let
+        [poison-ty : ast.AstType (tc_core.tc-poison-type)]
+        (tc_core.tc-poison-observation-note! (& poison-ty)))
+      (tc_core.tc-poison-observation-reset!))
+    (and direct-ok chain-ok poison-ok)))
 
 (define (tc-type-env-owner-arena-smoke?) : bool
   (let
@@ -8109,18 +8164,17 @@
       (tc_core.tc-context-new
         (ast.ast-program (ast.ast-decl-list-new))
         (csym.compiler-symbols-add-value-alias-key-id
-          (&
-            (csym.compiler-symbols-add-value-alias-key-id
-              (& (csym.compiler-symbols-empty))
-              definition-target
-              definition-key
-              definition-handle))
+          (csym.compiler-symbols-add-value-alias-key-id
+            (csym.compiler-symbols-empty)
+            definition-target
+            definition-key
+            definition-handle)
           use-target
           use-key
           use-handle)
         ;; The registry binds a declared variant's bare name.
         (csym.compiler-registries-add-variant-alias-key-id
-          (& (csym.compiler-registries-empty))
+          (csym.compiler-registries-empty)
           (ci.intern "Some")
           definition-handle)
         "use"
@@ -10609,7 +10663,7 @@
       (let
         [empty : csym.CompilerSymbols (csym.compiler-symbols-empty)]
         (match (csym.compiler-symbols-add-macro-in-module-id
-          (& empty)
+          empty
           t3
           item
           macro-handle)
@@ -15926,12 +15980,12 @@
       (match node.operation
         [(typed.TypedOperation.Initialize binder)
           (if initialize?
-            binder.handle.index
+            (cast binder.handle.index : i64)
             -1)]
         [(typed.TypedOperation.Read binder)
           (if initialize?
             -1
-            binder.handle.index)]
+            (cast binder.handle.index : i64))]
         ;; ArenaScope (as Sequence) takes this arm.
         [_ -1])]
     [_ -1]))
@@ -16373,7 +16427,8 @@
         (match (typed.typed-occurrence-get! (&mut store) (& lease) assignment)
           [(typed.TypedNodeResult.Ok node)
             (match node.operation
-              [(typed.TypedOperation.Assign binder) (= binder.handle.index 0)]
+              [(typed.TypedOperation.Assign binder)
+                (= binder.handle.index (cast 0 : u32))]
               ;; ArenaScope (as Sequence) takes this arm.
               [_ false])]
           [_ false]))]
@@ -16927,7 +16982,7 @@
                       (match node.operation
                         [(typed.TypedOperation.Read binder)
                           (and
-                            (= binder.handle.index 0)
+                            (= binder.handle.index (cast 0 : u32))
                             (match (typed.typed-binder-get!
                               output
                               owner
@@ -17036,7 +17091,8 @@
       (match (typed.typed-place-get! store lease cursor)
         [(typed.TypedPlaceView.Ok row)
           (match (& row.kind)
-            [(typed.TypedPlaceKind.Root binder) (= binder.handle.index 0)]
+            [(typed.TypedPlaceKind.Root binder)
+              (= binder.handle.index (cast 0 : u32))]
             [_ false])]
         [_ false])]
     [return-type : typed.TypedTypeId
@@ -17256,7 +17312,7 @@
         [_ false])]
     [at : i64 0]
     [order : bool true]
-    [previous-serial : u64 (cast 0 : u64)]
+    [previous-serial : u32 (cast 0 : u32)]
     [_indices : unit
       (while (< at 2)
         (let

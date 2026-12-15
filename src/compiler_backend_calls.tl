@@ -12448,10 +12448,41 @@
     (str_cat.str-cat "%k" (string.int->string (+ 2 index)))
     ""))
 
+(define (az-size-eq?
+  [a : (& compiler_ir_types.CompilerIrValue)]
+  [b : (& compiler_ir_types.CompilerIrValue)]) : bool
+  (match a
+    [(Var x)
+      (match b
+        [(Var y) (= x y)]
+        [_ false])]
+    [(I64 x)
+      (match b
+        [(I64 y) (and (>= x 0) (= x y))]
+        [_ false])]
+    [_ false]))
+
+(define (az-word-ty? [ty : (& compiler_ast_types.AstType)]) : bool
+  (match ty
+    [(or (U64) (I64) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _)) true]
+    [_ false]))
+
+(define (az-var? [v : i64] [al : (& (Array i64 4))] [n : i64]) : bool
+  (when (< v 0) (return false))
+  (for [i (iterator.range 0 n)]
+    (when (= (array-ref al i) v) (return true)))
+  false)
+
+(define (az-val?
+  [v : (& compiler_ir_types.CompilerIrValue)]
+  [al : (& (Array i64 4))]
+  [n : i64]) : bool
+  (match v
+    [(Var id) (az-var? id al n)]
+    [_ false]))
+
 ;; True when `alloc` allocates a buffer and the very next instruction, `zero`,
-;; zero-fills exactly that buffer for the same byte count:
-;; `%b = call tl_alloc(n)` then `call tl_array_zero(%b, n)`, with `n` the same
-;; variable or the same constant in both.
+;; zero-fills exactly that buffer for the same byte count.
 (define (compiler-backend-alloc-zero-pair?
   [alloc : (& alloc compiler_ir_types.CompilerIrInstr)]
   [zero : (& zero compiler_ir_types.CompilerIrInstr)]) : bool
@@ -12460,30 +12491,99 @@
       (and
         (= name cbi.compiler-builtin-id-tl-alloc)
         (match zero
-          [(Call _ zero-name (Two pair) (Unit))
+          [(Call _ zname (Two pair) (Unit))
             (and
-              (= zero-name cbi.compiler-builtin-id-tl-array-zero)
+              (= zname cbi.compiler-builtin-id-tl-array-zero)
               (match (& pair.first)
                 [(Var buf) (= buf dst)]
                 [_ false])
-              (match size
-                [(Var a)
-                  (match (& pair.second)
-                    [(Var b) (= a b)]
-                    [_ false])]
-                [(I64 a)
-                  (match (& pair.second)
-                    [(I64 b) (= a b)]
-                    [_ false])]
-                [_ false]))]
+              (az-size-eq? size (& pair.second)))]
           [_ false]))]
     [_ false]))
 
-;; Replace each adjacent allocate/zero-fill pair with one call to
-;; `tl_alloc_zeroed`, which performs both. The pair runs after the optimizer,
-;; so its knowledge of either helper is untouched, and before the register
-;; plan, so the size no longer has to survive the allocation call.
+;; True when `%b = tl_alloc(N)` + `tl_array_zero(%b, N)` is followed in the same
+;; block by a full `tl_memcpy` / `tl_memcpy_fresh` overwriting `%b` (or a pure
+;; 64-bit alias) from a disjoint source with exact `N` and no intervening
+;; read/write/call/escape/alias of `%b` or mutation of `N`.
+(define (az-elidable?
+  [pi : be_state.CompilerBackendProgramIndex]
+  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
+  [dst : i64]
+  [size : (& compiler_ir_types.CompilerIrValue)]
+  [start : i64]
+  [n : i64]) : bool
+  (let
+    [sv : i64
+      (match size
+        [(Var v) v]
+        [_ -1])]
+    [al : (Array i64 4) (make-array i64 4)]
+    [ac : i64 1]
+    (when (or (< dst 0) (= dst sv)) (return false))
+    (set! (array-ref al 0) dst)
+    (for [k (iterator.range start n)]
+      (let
+        [ins (compiler_ir_types.compiler-ir-instr-seq-borrow instrs k)]
+        [def : i64 (compiler_ir_types.compiler-ir-instr-dst-or ins -1)]
+        (match ins
+          [(Call _ cid args _)
+            (let
+              [lid
+                (be_operand.compiler-backend-index-extern-link-symbol-id pi cid)]
+              (return
+                (and
+                  (or
+                    (= lid cbi.compiler-builtin-id-tl-memcpy)
+                    (= lid cbi.compiler-builtin-id-tl-memcpy-fresh))
+                  (match args
+                    [(Array vs)
+                      (and
+                        (= (array-length vs) 3)
+                        (az-val? (& (array-ref vs 0)) (& al) ac)
+                        (not (az-val? (& (array-ref vs 1)) (& al) ac))
+                        (az-size-eq? size (& (array-ref vs 2))))]
+                    [_ false]))))]
+          [_
+            (when
+              (and (>= def 0) (or (= def sv) (az-var? def (& al) ac)))
+              (return false))
+            (match ins
+              [(or (Mov d v ty) (Cast d v _ ty) (Bitcast d v _ ty))
+                (when
+                  (az-val? v (& al) ac)
+                  (when
+                    (or
+                      (>= ac 4)
+                      (not (az-word-ty? ty))
+                      (match ins
+                        [(or (Cast _ _ ft _) (Bitcast _ _ ft _))
+                          (not (az-word-ty? ft))]
+                        [_ false]))
+                    (return false))
+                  (set! (array-ref al ac) d)
+                  (+= ac 1))]
+              [(or (Gep _ _ _ _) (Load _ _ _) (UnOp _ _ _ _) (Word _ _ _ _)
+                   (BinOp _ _ _ _ _))
+                (let
+                  [u (compiler_ir_types.compiler-ir-instr-short-var-uses ins)]
+                  (when
+                    (or
+                      (not u.fits?)
+                      (az-var? u.first (& al) ac)
+                      (az-var? u.second (& al) ac)
+                      (match ins
+                        [(BinOp _ (or (Div) (Mod) (SafeDiv) (SafeMod)) _ _ _)
+                          true]
+                        [_ false]))
+                    (return false)))]
+              [_ (return false)])])))
+    false))
+
+;; Replace each adjacent allocate/zero-fill pair with either a bare `tl_alloc`
+;; (when a same-block full `tl_memcpy` provably overwrites the fresh buffer
+;; before any read, escape, or call) or one call to `tl_alloc_zeroed`.
 (define (compiler-backend-fuse-alloc-zero-blocks
+  [program-index : be_state.CompilerBackendProgramIndex]
   [blocks : compiler_ir_types.CompilerIrBlockList]) : compiler_ir_types.CompilerIrBlockList
   (match (& blocks)
     [(Array seq)
@@ -12536,7 +12636,15 @@
                                 (array-ref out at)
                                 (Call
                                   dst
-                                  cbi.compiler-builtin-id-tl-alloc-zeroed
+                                  (if (az-elidable?
+                                    program-index
+                                    instrs
+                                    dst
+                                    size
+                                    (+ j 2)
+                                    n)
+                                    cbi.compiler-builtin-id-tl-alloc
+                                    cbi.compiler-builtin-id-tl-alloc-zeroed)
                                   (One size)
                                   (U64)))
                               (set! j (+ j 2))]

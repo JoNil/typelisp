@@ -414,7 +414,7 @@
           ok
           (and
             ok
-            (= fresh.handle.index count)
+            (= (cast fresh.handle.index : i64) count)
             (= repeat.handle.serial fresh.handle.serial)
             (= old.handle.serial first.handle.serial)))
         (typed-test-finish! (&mut store) (& lease) attempt false)
@@ -434,7 +434,7 @@
             (and
               ok
               stale?
-              (= minted.handle.index count)
+              (= (cast minted.handle.index : i64) count)
               (!= minted.handle.serial fresh.handle.serial)
               (<= (array-length store.type-slots) 32)
               (< (* 2 store.type-slots-used) (array-length store.type-slots))))
@@ -1433,7 +1433,7 @@
           (typed.TypedHandle
             child.handle.store-stamp
             child.handle.index
-            (+ child.handle.serial (cast 1000 : u64)))))]
+            (+ child.handle.serial (cast 1000 : u32)))))]
     (typed.typed-store-retire! (&mut store))
     (and valid beyond foreign reused)))
 
@@ -2149,7 +2149,7 @@
         type-a
         origin-a
         (typed.TypedOccurrenceId
-          (typed.TypedHandle (cast 0 : u64) 0 (cast 1 : u64))))]
+          (typed.TypedHandle (cast 0 : u64) (cast 0 : u32) (cast 1 : u32))))]
     [i : i64 0]
     (typed-test-finish! (&mut store-a) (& lease-a) attempt-a true)
     (typed-test-finish! (&mut store-b) (& lease-b) attempt-b true)
@@ -2183,8 +2183,8 @@
           (= (array-length store-a.calls) 0))]
       [sizes-ok : bool
         (and
-          (= (comptime (size-of (type typed.TypedHandle))) 24)
-          (= (comptime (size-of (type typed.TypedOccurrenceId))) 24)
+          (= (comptime (size-of (type typed.TypedHandle))) 16)
+          (= (comptime (size-of (type typed.TypedOccurrenceId))) 16)
           (= (comptime (size-of (type typed.TypedCheckpoint))) 40))]
       (typed.typed-store-retire! (&mut store-a))
       (typed.typed-store-retire! (&mut store-b))
@@ -2195,6 +2195,45 @@
         zero-rejected
         per-table-compact
         sizes-ok))))
+
+(define (typed-test-u32-serial-exhaustion?) : bool
+  (let
+    [intern-state : ci.InternCompatState (ci.intern-compat-state-new)]
+    [lease-a : (typed.TypedBodyLease intern-state)
+      (typed-test-lease (& intern-state) (cast 81 : u64))]
+    [store-a : typed.TypedStore (typed-test-store (& lease-a))]
+    [lease-b : (typed.TypedBodyLease intern-state)
+      (typed-test-lease (& intern-state) (cast 82 : u64))]
+    [store-b : typed.TypedStore (typed-test-store (& lease-b))]
+    [_near-max : unit (set! store-a.next-serial (cast 4294967294 : u64))]
+    [last-ok : bool
+      (match (typed.typed-type-add! (&mut store-a) (& lease-a) ast.AstType.I64)
+        [(typed.TypedTypeIdResult.Ok id)
+          (and
+            (= id.handle.serial (cast 4294967294 : u32))
+            (= store-a.next-serial (cast 4294967295 : u64)))]
+        [_ false])]
+    [mint-exhausted : bool
+      (match (typed.typed-type-add! (&mut store-a) (& lease-a) ast.AstType.Bool)
+        [(typed.TypedTypeIdResult.Err error)
+          (match error
+            [(typed.TypedError.Exhausted) true]
+            [_ false])]
+        [_ false])]
+    [_at-max : unit (set! store-b.next-serial (cast 4294967295 : u64))]
+    [attempt-exhausted : bool
+      (match (typed.typed-attempt-begin!
+        (&mut store-b)
+        (& lease-b)
+        typed.TypedMode.Executable)
+        [(typed.TypedAttemptResult.Err error)
+          (match error
+            [(typed.TypedError.Exhausted) true]
+            [_ false])]
+        [_ false])]
+    (typed.typed-store-retire! (&mut store-a))
+    (typed.typed-store-retire! (&mut store-b))
+    (and last-ok mint-exhausted attempt-exhausted)))
 
 (define (compiler-typed-occurrence-self-test) : i64
   (test.assert-true
@@ -2242,4 +2281,7 @@
   (test.assert-true
     (typed-test-cross-store-and-compact?)
     "typed occurrence: cross-store stamp rejection, compact sizes and per-table growth")
+  (test.assert-true
+    (typed-test-u32-serial-exhaustion?)
+    "typed occurrence: u32::MAX serial exhaustion guard")
   42)

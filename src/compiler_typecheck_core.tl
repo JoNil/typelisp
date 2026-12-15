@@ -105,8 +105,8 @@
 ;; self-tail allocation per binding/cache node.
 (defstruct TcTypeEnvBinding
   (name-id i64)
-  (ty ast.AstType)
-  (parent i64))
+  (parent i64)
+  (ty ast.AstType))
 
 ;; The four chain fields lead the record so the structural top-env index can
 ;; read them with fixed word offsets (0..3) without materializing the whole
@@ -3652,7 +3652,9 @@
   (let-lambda-pretyped-lease u64)
   ;; Active during post-typecheck SPMD classification passes that re-query
   ;; already-validated subexpressions without outer expected types.
-  (spmd-classifying? bool))
+  (spmd-classifying? bool)
+  ;; Whether a name is being typed as a callee (`tc-call-target-typed`).
+  (callee-typing? bool))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -11027,7 +11029,7 @@
               (match place
                 [(TcSelectedPlace.Selected id indices)
                   (match (let
-                    [place : i64 id.handle.index]
+                    [place : i64 (cast id.handle.index : i64)]
                     [sink : (TcSelectedSink store lease intern bind) next]
                     (match sink
                       [(TcSelectedSink.Query)
@@ -11058,12 +11060,14 @@
                                             (match (& row.kind)
                                               [(typed.TypedPlaceKind.Root root)
                                                 (TcSelectedPlaceLink.Root
-                                                  root.handle.index)]
+                                                  (cast root.handle.index : i64))]
                                               [(typed.TypedPlaceKind.Projection
                                                   parent
                                                   step)
                                                 (TcSelectedPlaceLink.Step
-                                                  parent.handle.index
+                                                  (cast
+                                                    parent.handle.index
+                                                    : i64)
                                                   (typed.TypedProjectionId
                                                     (typed.typed-handle-copy
                                                       (& step.handle))))])])])]
@@ -11098,7 +11102,9 @@
                                                             id)
                                                             [(typed.TypedPlaceView.Ok
                                                                 row)
-                                                              row.type.handle.index]
+                                                              (cast
+                                                                row.type.handle.index
+                                                                : i64)]
                                                             [(typed.TypedPlaceView.Err
                                                                 _)
                                                               -1])]
@@ -11336,7 +11342,7 @@
     intern
     bind)
   (let
-    [root : i64 id.handle.index]
+    [root : u32 id.handle.index]
     (if (tc-selected-view-scrutinee?
       ctx
       (tc-selected-strip-arena-tags-ref ctx env (& ty)))
@@ -14806,7 +14812,7 @@
       (set! cursor (tc-name-id-list-rest cursor)))
     (TcSelectedPatternResult.Ok
       (typed.TypedOccurrenceId
-        (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))))
+        (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u32))))))
 
 ;; Splice `tracks` immediately after `stage-pos` in `children`.
 (define (tc-selected-splice-children
@@ -17647,7 +17653,7 @@
         store
         lease
         (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle))))
-        [(typed.TypedBinderView.Ok row) row.type.handle.index]
+        [(typed.TypedBinderView.Ok row) (cast row.type.handle.index : i64)]
         [(typed.TypedBinderView.Err _) -1])]
     (if (< type-id 0)
       ast.AstType.Never
@@ -17666,7 +17672,7 @@
         store
         lease
         (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
-        [(typed.TypedNodeResult.Ok node) node.type.handle.index]
+        [(typed.TypedNodeResult.Ok node) (cast node.type.handle.index : i64)]
         [(typed.TypedNodeResult.Err _) -1])]
     (if (< type-id 0)
       ast.AstType.Never
@@ -17807,7 +17813,7 @@
         [i : i64 0]
         (while (< i (array-length owner-binders))
           (when
-            (= (array-ref owner-binders i).handle.index handle-idx)
+            (= (cast (array-ref owner-binders i).handle.index : i64) handle-idx)
             (set! out (tc-name-id-list-add out (array-ref owner-ids i))))
           (set! i (+ i 1))))
       (set! m (+ m 1)))
@@ -25570,7 +25576,7 @@
                           (__tl_array-push!
                             bindings.foreign-globals
                             (TcSelectedForeignGlobal
-                              binder.handle.index
+                              (cast binder.handle.index : i64)
                               (tc-move-foreign-global-write-head)
                               (tc-move-foreign-global-write-tail
                                 ctx
@@ -25623,8 +25629,9 @@
         ;; The written place (-1 for none) and the whole binder for `Assign`.
         [place : i64
           (match operation
-            [(typed.TypedOperation.AssignPlace id) id.handle.index]
-            [(typed.TypedOperation.ReplacePlace id) id.handle.index]
+            [(typed.TypedOperation.AssignPlace id) (cast id.handle.index : i64)]
+            [(typed.TypedOperation.ReplacePlace id)
+              (cast id.handle.index : i64)]
             [(typed.TypedOperation.Borrow mutable?)
               (if (and mutable? (> (array-length children) 0))
                 (match (typed.typed-occurrence-get!
@@ -25634,7 +25641,8 @@
                     (typed.typed-handle-copy (& (array-ref children 0).handle))))
                   [(typed.TypedNodeResult.Ok node)
                     (match (& node.operation)
-                      [(typed.TypedOperation.FormPlace id) id.handle.index]
+                      [(typed.TypedOperation.FormPlace id)
+                        (cast id.handle.index : i64)]
                       ;; ArenaScope (as Sequence) takes this arm.
                       [_ -1])]
                   [(typed.TypedNodeResult.Err _) -1])
@@ -25643,7 +25651,7 @@
             [_ -1])]
         [binder : i64
           (match operation
-            [(typed.TypedOperation.Assign id) id.handle.index]
+            [(typed.TypedOperation.Assign id) (cast id.handle.index : i64)]
             ;; ArenaScope (as Sequence) takes this arm.
             [_ -1])]
         [verb : String
@@ -25670,10 +25678,11 @@
                       [(typed.TypedPlaceView.Ok row)
                         (match (& row.kind)
                           [(typed.TypedPlaceKind.Root root)
-                            (TcSelectedPlaceLink.Root root.handle.index)]
+                            (TcSelectedPlaceLink.Root
+                              (cast root.handle.index : i64))]
                           [(typed.TypedPlaceKind.Projection parent step)
                             (TcSelectedPlaceLink.Step
-                              parent.handle.index
+                              (cast parent.handle.index : i64)
                               (typed.TypedProjectionId
                                 (typed.typed-handle-copy (& step.handle))))])])])]
               (match link
@@ -26851,7 +26860,8 @@
                   (match (typed.typed-place-get! store lease id)
                     [(typed.TypedPlaceView.Ok row)
                       (match (& row.kind)
-                        [(typed.TypedPlaceKind.Root _) row.type.handle.index]
+                        [(typed.TypedPlaceKind.Root _)
+                          (cast row.type.handle.index : i64)]
                         [(typed.TypedPlaceKind.Projection _ _) -1])]
                     [(typed.TypedPlaceView.Err _) -1])]
                 [place-type : ast.AstType
@@ -27015,7 +27025,7 @@
         store
         lease
         (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle))))
-        [(typed.TypedBinderView.Ok row) row.type.handle.index]
+        [(typed.TypedBinderView.Ok row) (cast row.type.handle.index : i64)]
         [(typed.TypedBinderView.Err _) (return false)])]
     (match (typed.typed-type-value-at! store lease type-index)
       [(typed.TypedTypeValueResult.Ok type)
@@ -27450,7 +27460,7 @@
             store
             lease
             (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
-            [(typed.TypedPlaceView.Ok row) row.type.handle.index]
+            [(typed.TypedPlaceView.Ok row) (cast row.type.handle.index : i64)]
             [(typed.TypedPlaceView.Err _) -1])]
         (if (< type-index 0)
           (deref fallback)
@@ -28668,10 +28678,11 @@
 (define (tc-poison-observation-reset!) : unit
   (set! tc-poison-observed false))
 
-(define (tc-poison-observation-note! [ty : ast.AstType]) : unit
-  (if (tc-poison-type? ty)
-    (set! tc-poison-observed true)
-    unit))
+(define (tc-poison-observation-note! [ty : (& ast.AstType)]) : unit
+  (match ty
+    [(Var name)
+      (when (= name tc-poison-type-name-id) (set! tc-poison-observed true))]
+    [_ unit]))
 
 (defenum TcInferredTypeMatch
   (Compatible ast.AstType)
@@ -29143,6 +29154,7 @@
         false
         (__tl_make-array i64 0)
         (cast 0 : u64)
+        false
         false))
     (TcBodyState
       (cast
@@ -29223,6 +29235,14 @@
 
 (define (tc-selected-lowering? [state : TcBodyState]) : bool
   (__tl-project-field (tc-body-state-data-value state) selected-lowering?))
+
+(define (tc-body-callee-typing? [state : TcBodyState]) : bool
+  (unsafe
+    (deref (tc-body-state-view state)).callee-typing?))
+
+(define (tc-body-callee-typing-set! [state : TcBodyState] [typing? : bool]) : unit
+  (unsafe
+    (set! (deref (tc-body-state-ptr state)).callee-typing? typing?)))
 
 (define (tc-body-spmd-classifying? [state : TcBodyState]) : bool
   (unsafe
@@ -34270,12 +34290,12 @@
   `(unsafe
     (ptr-read
       (ptr-cast
-        (ptr-offset (ptr-cast ,binding-ptr : (Ptr i64)) 1)
+        (ptr-offset (ptr-cast ,binding-ptr : (Ptr i64)) 2)
         : (Ptr ast.AstType)))))
 
 (defmacro (tc-type-env-binding-parent-at [binding-ptr : comptime.Expr]) : comptime.Expr
   `(unsafe
-    (ptr-read (ptr-offset (ptr-cast ,binding-ptr : (Ptr i64)) 4))))
+    (ptr-read (ptr-offset (ptr-cast ,binding-ptr : (Ptr i64)) 1))))
 
 (defmacro (tc-type-env-cache-at [cache-ptr : comptime.Expr]) : comptime.Expr
   `(unsafe
@@ -34376,7 +34396,7 @@
         [else unit])]
     [index : i64
       (let
-        [binding : TcTypeEnvBinding (TcTypeEnvBinding name-id ty env.head)]
+        [binding : TcTypeEnvBinding (TcTypeEnvBinding name-id env.head ty)]
         [len-ptr : (MutPtr i64)
           (tc-type-env-store-field-ptr store-handle binding-len i64)]
         [cap-ptr : (MutPtr i64)
@@ -38049,16 +38069,23 @@
 ;; Packed reference of the layer the plain `below` walk from the indexed layer
 ;; at `s-addr` would have stopped at for `key`, or -1 when no ancestor of that
 ;; layer binds it.
+(defmacro (tc-i64-map-at-get-or [addr : comptime.Expr] [key : comptime.Expr]) : comptime.Expr
+  `(let
+    [p : u64 ,addr]
+    [b : (Box tc_i64_i64_map.Map)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of p) : (Ptr (Box tc_i64_i64_map.Map)))))]
+    (tc_i64_i64_map.get-value-or (& (deref b)) ,key -1)))
+
 (define (tc-chain-resolve [store-handle : i64] [s-addr : i64] [key : i64]) : i64
   (let
     [state-addr : i64 (tc-chain-state-address store-handle)]
     (if (<= state-addr 0)
       -1
       (let
-        [state : TcChainIndex (tc-chain-state-read state-addr)]
         [s-depth : i64 (tc-chain-node-depth s-addr)]
         [s-seq : i64 (tc-chain-node-seq s-addr)]
-        [ref : i64 (tc_i64_i64_map.get-value-or (& state.map) key -1)]
+        [ref : i64 (tc-i64-map-at-get-or (cast state-addr : u64) key)]
         [answer : i64 -1]
         [done : bool false]
         (while (not done)
@@ -38066,9 +38093,11 @@
             (set! done true)
             (let
               [addr : i64 (tc-chain-ref-addr ref)]
-              (if (and
-                (<= (tc-chain-node-seq addr) s-seq)
-                (tc-chain-ancestor? addr s-addr s-depth))
+              (if (or
+                (= addr s-addr)
+                (and
+                  (<= (tc-chain-node-seq addr) s-seq)
+                  (tc-chain-ancestor? addr s-addr s-depth)))
                 (begin
                   (set! answer ref)
                   (set! done true))
@@ -43468,16 +43497,16 @@
                         (= (array-ref (deref cache-ptr).unsafe-flags slot) 1))
                       false)]
                   (tc-semantic-observe-persistent-reference! env head)
-                  (tc-poison-observation-note! found-ty)
+                  (tc-poison-observation-note! (& found-ty))
                   (return (Ok found-ty found-unsafe)))
                 (set! head -1)))
             (let
               [cache-ptr : (Ptr TcTypeEnvCache)
                 (tc-type-env-cache-ptr store-handle node-addr)]
-              [ids : tc_i64_i64_map.Map
-                (unsafe
-                  (deref cache-ptr).ids)]
-              [index : i64 (tc_i64_i64_map.get-value-or (& ids) lookup-id -1)]
+              [index : i64
+                (tc-i64-map-at-get-or
+                  (+ (cast node-addr : u64) (cast 32 : u64))
+                  lookup-id)]
               (if (>= index 0)
                 (let
                   [found-ty : ast.AstType
@@ -43491,7 +43520,7 @@
                         (= (array-ref (deref cache-ptr).unsafe-flags index) 1))
                       false)]
                   (tc-semantic-observe-persistent-reference! env head)
-                  (tc-poison-observation-note! found-ty)
+                  (tc-poison-observation-note! (& found-ty))
                   (return (Ok found-ty found-unsafe)))
                 (if (unsafe
                   (deref cache-ptr).partial)
@@ -43516,7 +43545,7 @@
                     lookup-id)
                   false)]
               (tc-semantic-observe-persistent-reference! env head)
-              (tc-poison-observation-note! found-ty)
+              (tc-poison-observation-note! (& found-ty))
               (return (Ok found-ty found-unsafe)))
             (set! head (tc-type-env-binding-parent-at binding-ptr))))))
     (Err
@@ -43741,7 +43770,7 @@
                 display-id
                 include-unsafe?)))]
         (match (& scoped)
-          [(ResultTcBinding.Ok ty _ _) (tc-poison-observation-note! ty)]
+          [(ResultTcBinding.Ok ty _ _) (tc-poison-observation-note! (& ty))]
           [(ResultTcBinding.Fault _) unit]
           [(ResultTcBinding.Err _) unit])
         scoped)
@@ -72576,7 +72605,9 @@
     -1
     (tc-sync-proof-slot
       (& proof.nodes)
-      (array-ref (array-ref body.nodes node).children at).handle.index)))
+      (cast
+        (array-ref (array-ref body.nodes node).children at).handle.index
+        : i64))))
 
 ;; The binder whose whole place `node` forms, or -1.
 (define (tc-sync-proof-formed
@@ -72819,7 +72850,12 @@
           (tc-sync-proof-child proof body node 0)
           (+ depth 1))]
       [(ownership_normalize.NormalizeOperation.Read binder)
-        (tc-sync-proof-binder-origin ctx proof body binder.handle.index depth)]
+        (tc-sync-proof-binder-origin
+          ctx
+          proof
+          body
+          (cast binder.handle.index : i64)
+          depth)]
       [(ownership_normalize.NormalizeOperation.TakePlace)
         (tc-sync-proof-binder-origin
           ctx
@@ -72909,7 +72945,7 @@
           (>= child 0)
           (match (& (array-ref body.nodes child).operation)
             [(ownership_normalize.NormalizeOperation.ThreadUsers binder)
-              (when (= binder.handle.index owner) (return true))]
+              (when (= (cast binder.handle.index : i64) owner) (return true))]
             [_ unit])))
       (set! at (+ at 1)))
     false))
@@ -72932,15 +72968,17 @@
         [binders : i64 0]
         [index : i64 0]
         (while (< index count)
-          (when
-            (>= (array-ref body.nodes index).handle.index records)
-            (set! records (+ (array-ref body.nodes index).handle.index 1)))
+          (let
+            [node-idx : i64
+              (cast (array-ref body.nodes index).handle.index : i64)]
+            (when (>= node-idx records) (set! records (+ node-idx 1))))
           (set! index (+ index 1)))
         (set! index 0)
         (while (< index (array-length body.binders))
-          (when
-            (>= (array-ref body.binders index).handle.index binders)
-            (set! binders (+ (array-ref body.binders index).handle.index 1)))
+          (let
+            [binder-idx : i64
+              (cast (array-ref body.binders index).handle.index : i64)]
+            (when (>= binder-idx binders) (set! binders (+ binder-idx 1))))
           (set! index (+ index 1)))
         (let
           [proof : TcSyncProof
@@ -72963,7 +73001,7 @@
                 (and (>= place 0) (< place (array-length proof.binders)))
                 (set!
                   (array-ref proof.binders place)
-                  (+ (array-ref body.binders index).handle.index 1))))
+                  (+ (cast (array-ref body.binders index).handle.index : i64) 1))))
             (set! index (+ index 1)))
           (set! index 0)
           (while (< index count)
@@ -72977,13 +73015,18 @@
                     (set! (array-ref proof.parents child) (+ index 1))))
                 (set! at (+ at 1)))
               (match (& (array-ref body.nodes index).operation)
-                [(ownership_normalize.NormalizeOperation.Initialize binder)
-                  (tc-sync-proof-define! (&mut proof) binder.handle.index index)]
-                [(ownership_normalize.NormalizeOperation.Pattern
-                    (ownership_normalize.NormalizePattern.Bind binder))
-                  (tc-sync-proof-define! (&mut proof) binder.handle.index index)]
+                [(or (ownership_normalize.NormalizeOperation.Initialize binder)
+                     (ownership_normalize.NormalizeOperation.Pattern
+                       (ownership_normalize.NormalizePattern.Bind binder)))
+                  (tc-sync-proof-define!
+                    (&mut proof)
+                    (cast binder.handle.index : i64)
+                    index)]
                 [(ownership_normalize.NormalizeOperation.Assign binder)
-                  (tc-sync-proof-define! (&mut proof) binder.handle.index -1)]
+                  (tc-sync-proof-define!
+                    (&mut proof)
+                    (cast binder.handle.index : i64)
+                    -1)]
                 [(or (ownership_normalize.NormalizeOperation.AssignPlace)
                      (ownership_normalize.NormalizeOperation.ReplacePlace))
                   (tc-sync-proof-define!
@@ -73156,7 +73199,10 @@
     (string.contains
       message
       " ends an arena and cannot be used as a function value; call it directly or name it as a with cleanup function")
-    (string.contains message "safe thread spawn must be called directly")))
+    (string.contains message "safe thread spawn must be called directly")
+    (string.contains
+      message
+      " cannot be used as a function value; wrap it in a lambda")))
 
 ;; `arena.rewind-safe!` and `arena.destroy-safe!` end an arena, which their
 ;; ordinary function type cannot carry: a call through a value of it would end
@@ -73202,11 +73248,28 @@
         (Err fallback-message))]
     [_ (Err fallback-message)]))
 
+;; The type of callee FUNC-ID. While a name is typed as one, a constructor is not
+;; taken for a function value (`tc-constructor-reference-ok`).
+(define (tc-call-target-typed
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]) : ResultTcType
+  (let
+    [state : TcBodyState (tc-context-body-state ctx)]
+    [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
+    [_
+      (tc-body-callee-typing-set!
+        state
+        (>= (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) func) 0))]
+    [typed : ResultTcType (tc-expr-id ctx env func-id)]
+    (tc-body-callee-typing-set! state false)
+    typed))
+
 (define (tc-call-target-expr-id
   [ctx : TcContext]
   [env : TcTypeEnv]
   [func-id : i64]) : ResultTcType
-  (match (tc-expr-id ctx env func-id)
+  (match (tc-call-target-typed ctx env func-id)
     [(Ok ty) (Ok ty)]
     [(Err message)
       (if (or
@@ -98220,7 +98283,12 @@
                               "typecheck: safe thread spawn must be called directly so captures and global accesses can be checked"))))]
                     [_ unit]))]
               [_ unit]))
-          (match (tc-sealed-constructor-reference-ok ctx env name (& ty))
+          (match (tc-constructor-reference-ok
+            ctx
+            env
+            name
+            (& ty)
+            direct-call-target)
             [(ResultTcUnit.Ok) (ResultTcBinding.Ok ty unsafe origin)]
             [(ResultTcUnit.Err message) (ResultTcBinding.Err message)])])]
     [(ResultTcBinding.Fault error) (ResultTcBinding.Fault error)]
@@ -102554,12 +102622,14 @@
 ;; E0209 when NAME, a global of type TY, is a constructor of a sealed handle
 ;; type named outside its module family and outside `unsafe`. A foreign opaque
 ;; aggregate is left to its representation rule (E0221), which `unsafe` does
-;; not lift.
-(define (tc-sealed-constructor-reference-ok
+;; not lift. A constructor with fields is no function either: it is built only by
+;; a direct call, so `DIRECT-CALL-TARGET` false rejects it (#11811).
+(define (tc-constructor-reference-ok
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [ty : (& ast.AstType)]) : ResultTcUnit
+  [ty : (& ast.AstType)]
+  [direct-call-target : bool]) : ResultTcUnit
   (let
     [nominal : i64
       (match ty
@@ -102578,14 +102648,38 @@
         (tc-foreign-field-construction? ctx nominal)
         (tc-sealed-constructor-name? ctx name nominal))
       (return (Err (tc-field-opacity-message nominal "cannot construct"))))
+    (when
+      (and
+        (>= nominal 0)
+        ;; Sealedness is cached per nominal, so it runs before the name test,
+        ;; which resolves NAME: this runs on every global binding lookup.
+        (tc-sealed-handle-foreign? ctx env nominal)
+        (tc-sealed-constructor-name? ctx name nominal)
+        (< (tc-opaque-decl-index ctx nominal) 0))
+      (try (tc-sealed-handle-require-unsafe ctx env nominal "construction")))
     (if (and
+      (not direct-call-target)
       (>= nominal 0)
-      ;; Sealedness is cached per nominal, so it runs before the name test,
-      ;; which resolves NAME: this runs on every global binding lookup.
-      (tc-sealed-handle-foreign? ctx env nominal)
-      (tc-sealed-constructor-name? ctx name nominal)
-      (< (tc-opaque-decl-index ctx nominal) 0))
-      (tc-sealed-handle-require-unsafe ctx env nominal "construction")
+      (not (tc-body-callee-typing? (tc-context-body-state ctx)))
+      (match ty
+        [(Func _ _) true]
+        [_ false])
+      (not
+        (tc-selected-symbol-kind?
+          ctx
+          name
+          (csym.compiler-symbol-kind-function-define)))
+      (tc-sealed-constructor-name? ctx name nominal))
+      (tc-err-unit
+        (TypeMismatch)
+        (str_cat.str-cat
+          "typecheck: constructor "
+          (tc-nominal-name-id-display
+            (macro-hygiene-global-source-name-id-or
+              (tc-context-structural-session ctx)
+              name
+              name))
+          " cannot be used as a function value; wrap it in a lambda"))
       Ok)))
 
 (define (tc-move-global-owner-module-id [ctx : TcContext] [handle : i64]) : i64
@@ -113840,7 +113934,7 @@
     (tc-macro-walk-field state macro-live-registries-ready)
     (not (tc-macro-walk-field state macro-live-registries-fallback)))
     (match (csym.compiler-registries-append-decls
-      (& (macro-live-registries-shared-view state))
+      (macro-live-registries-shared-view state)
       decls
       paths
       (tc-macro-walk-field state macro-live-symbols-last-insert-index)
@@ -116653,39 +116747,56 @@
   [current-module-id : i64]
   [target-id : i64]) : i64
   (let
-    [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
+    [data : MacroSegmentedProgramViewData
+      (macro-segmented-prefix-events-sync! state)]
+    [decls : ast.AstDeclList data.prefix-rev]
+    [events : (__tl_dyn-array i64) data.prefix-events]
+    [ev : i64 0]
+    [ev-end : i64 data.prefix-event-count]
+    [pos-end : i64 (ast.ast-decl-list-len (& decls))]
+    [prefix? : bool true]
     [module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [found : i64 -1]
-    (while iter.has-current
-      (let
-        ;; A view: the iterator advances below.
-        [decls (& iter.decls)]
-        [index : i64 iter.index]
-        ;; The iterator owns these row descriptors through this immediate
-        ;; tag/payload probe. Advance only after the borrow ends; no row
-        ;; survives segment growth, pool rotation, or reset.
-        (match (ast.ast-decl-list-ref-borrowed decls index)
-          [(Module _)
-            (set!
-              module-id
-              (ast.ast-decl-list-module-id-at
-                decls
-                index
-                cbi.compiler-builtin-id-fix-empty))]
-          [(Import _ (Spec _ _ expected _ _))
-            (if (= module-id current-module-id)
-              (match expected
-                [(Some target)
-                  (when (= target target-id) (return target))
-                  (when
-                    (and
-                      (< found 0)
-                      (tc-module-identity-id-eq? session target target-id))
-                    (set! found target))]
-                [(No) unit])
-              unit)]
-          [_ unit])
-        (macro-segmented-program-iter-advance! (&mut iter))))
+    [node-address : i64 data.head]
+    [start : i64 data.cursor]
+    [active? : bool true]
+    (while active?
+      (while (and (< ev ev-end) (< (array-ref events (* ev 2)) pos-end))
+        (let
+          [ev-mod : i64 (array-ref events (+ (* ev 2) 1))]
+          (if (!= ev-mod macro-event-no-module)
+            (set! module-id ev-mod)
+            (when
+              (= module-id current-module-id)
+              (let
+                [pos : i64 (array-ref events (* ev 2))]
+                [row : i64
+                  (if prefix?
+                    (- (- pos-end 1) pos)
+                    (- pos decls.offset))]
+                (match (ast.ast-decl-list-ref-borrowed (& decls) row)
+                  [(Import _ (Spec _ _ (Some target) _ _))
+                    (when (= target target-id) (return target))
+                    (when
+                      (and
+                        (< found 0)
+                        (tc-module-identity-id-eq? session target target-id))
+                      (set! found target))]
+                  [_ unit])))))
+        (+= ev 1))
+      (if (> node-address 0)
+        (let
+          [node : MacroProgramSegmentNodeData
+            (macro-program-segment-node-data node-address)]
+          (set! decls node.decls)
+          (set! events node.events)
+          (set! pos-end (+ decls.offset (ast.ast-decl-list-len (& decls))))
+          (set! ev-end (/ (array-length events) 2))
+          (set! ev (macro-events-lower-bound (& events) (+ decls.offset start)))
+          (set! prefix? false)
+          (set! node-address node.next)
+          (set! start 0))
+        (set! active? false)))
     found))
 
 ;; Extend the prefix's event positions over the rows emitted since the last
@@ -126854,7 +126965,7 @@
           state
           macro-live-symbols-value
           (csym.compiler-symbols-add-selected-item-alias
-            (& (tc-macro-walk-field state macro-live-symbols-value))
+            (tc-macro-walk-field state macro-live-symbols-value)
             target
             item
             cur-module-id
@@ -144171,7 +144282,7 @@
                     pools)]
                 [else
                   (cload.compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
-                    (owned_view.compiler-owned-reference-shared-view load-state)
+                    load-state
                     (& resolved)
                     resolved-path-id
                     seen
@@ -144524,8 +144635,7 @@
         (tc-macro-walk-set!
           (tc-job-state-macro-state job-state)
           macro-expand-stdlib-tlci-module-ids
-          (cload.compiler-load-session-state-embedded-module-ids-shared-view
-            load-state))
+          (array-ref load-state.embedded-stdlib-provenance.module-ids 0))
         (tc-dependency-tlci-route-counters-reset!
           (tc-job-state-macro-state job-state))
         ;; Legacy macro expansion still reads compatibility globals; bridge the
@@ -147965,7 +148075,7 @@
     (if (>= rep 0)
       (array-ref table.representative-indices rep)
       (match (typed.typed-type-add! store lease resolved)
-        [(typed.TypedTypeIdResult.Ok id) id.handle.index]
+        [(typed.TypedTypeIdResult.Ok id) (cast id.handle.index : i64)]
         [(typed.TypedTypeIdResult.Err _) -1]))))
 
 ;; The store's type count (it grows while referents are classified).
@@ -148988,13 +149098,13 @@
                       -1
                       false
                       (typed.TypedTypeId
-                        (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))])]
+                        (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u32))))])]
               [(typed.TypedCallResult.Err _)
                 (tuple
                   -1
                   false
                   (typed.TypedTypeId
-                    (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u64))))])]
+                    (typed.TypedHandle (cast 0 : u64) 0 (cast 0 : u32))))])]
           [callee : i64
             (if (tuple-ref resolved 1)
               (tc-plain-effect-typed-call-node!
@@ -149365,7 +149475,7 @@
               (match (& binder.kind)
                 [(typed.TypedBinderKind.Global _)
                   (let
-                    [type : i64 binder.type.handle.index]
+                    [type : i64 (cast binder.type.handle.index : i64)]
                     (when
                       (or
                         (< type 0)
@@ -149489,14 +149599,14 @@
           [(typed.TypedProjectionView.Ok row)
             (match (& row.kind)
               [(typed.TypedProjectionKind.StructField global _)
-                (set! container row.container-type.handle.index)
+                (set! container (cast row.container-type.handle.index : i64))
                 (set! declaration global.index)]
               [(typed.TypedProjectionKind.TupleElement _)
-                (set! container row.container-type.handle.index)]
+                (set! container (cast row.container-type.handle.index : i64))]
               [(typed.TypedProjectionKind.FixedArrayElement _)
-                (set! container row.container-type.handle.index)]
+                (set! container (cast row.container-type.handle.index : i64))]
               [(typed.TypedProjectionKind.Payload global _)
-                (set! container row.container-type.handle.index)
+                (set! container (cast row.container-type.handle.index : i64))
                 (set! declaration global.index)]
               [_ unit])]
           [(typed.TypedProjectionView.Err _) unit])
@@ -149911,7 +150021,10 @@
     (match (& diagnostic.type)
       [(ownership_normalize.NormalizeMaybeType.No) TcMaybeString.No]
       [(ownership_normalize.NormalizeMaybeType.Some id)
-        (match (typed.typed-type-value-at! store lease id.handle.index)
+        (match (typed.typed-type-value-at!
+          store
+          lease
+          (cast id.handle.index : i64))
           [(typed.TypedTypeValueResult.Err _) TcMaybeString.No]
           [(typed.TypedTypeValueResult.Ok ty)
             (let

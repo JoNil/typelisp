@@ -1263,10 +1263,10 @@
   (* word -7046029288634856825))
 
 (define (compiler-lzss-head
-  [heads : (MutPtr i64)]
+  [heads : (MutPtr u32)]
   [hash : i64]
   [table : i64]
-  [shift : i64]) : (MutPtr i64)
+  [shift : i64]) : (MutPtr u32)
   (unsafe
     (ptr-offset heads (+ (* table 65536) (bit-and (shr hash shift) 65535)))))
 
@@ -1318,8 +1318,8 @@
 (define (compiler-lzss-insert-range!
   [data : (Ptr u8)]
   [source-len : i64]
-  [heads : (MutPtr i64)]
-  [previous : (MutPtr i64)]
+  [heads : (MutPtr u32)]
+  [previous : (MutPtr u32)]
   [start : i64]
   [end : i64]
   [preset : bool]) : unit
@@ -1333,12 +1333,14 @@
       (unsafe
         (let
           [hash : i64 (compiler-lzss-hash (compiler-lzss-word data index))]
-          [head : (MutPtr i64) (compiler-lzss-head heads hash 0 48)]
+          [head : (MutPtr u32) (compiler-lzss-head heads hash 0 48)]
           (+= index 1)
-          (ptr-write! (ptr-offset previous index) (ptr-read head))
-          (ptr-write! head index)
-          (ptr-write! (compiler-lzss-head heads hash 1 16) index)
-          (unless preset (ptr-write! (compiler-lzss-head heads hash 2 8) index)))))))
+          (let
+            [pos : u32 (cast index : u32)]
+            (ptr-write! (ptr-offset previous index) (ptr-read head))
+            (ptr-write! head pos)
+            (ptr-write! (compiler-lzss-head heads hash 1 16) pos)
+            (unless preset (ptr-write! (compiler-lzss-head heads hash 2 8) pos))))))))
 
 ;; --- prices ------------------------------------------------------------------
 ;; Bit prices from the model: the code length of the symbol, or a conservative
@@ -1448,8 +1450,8 @@
 (define (compiler-lzss-search!
   [data : (Ptr u8)]
   [source-len : i64]
-  [heads : (MutPtr i64)]
-  [previous : (MutPtr i64)]
+  [heads : (MutPtr u32)]
+  [previous : (MutPtr u32)]
   [prices : (Ptr i64)]
   [node : (MutPtr CompilerLzssNode)]
   [index : i64]
@@ -1499,8 +1501,10 @@
     [best : i64 (- (compiler-lzss-min-match) 1)]
     [links : i64 (compiler-lzss-chain-links)]
     [link : i64
-      (unsafe
-        (ptr-read (compiler-lzss-head heads hash 0 48)))]
+      (cast
+        (unsafe
+          (ptr-read (compiler-lzss-head heads hash 0 48)))
+        : i64)]
     (when
       (and
         (>= token.symbol (compiler-lzss-match-new))
@@ -1532,9 +1536,9 @@
           (- index (array-ref reps 2))
           (- index (array-ref reps 3))
           (unsafe
-            (- (ptr-read (compiler-lzss-head heads hash 2 8)) 1))
+            (- (cast (ptr-read (compiler-lzss-head heads hash 2 8)) : i64) 1))
           (unsafe
-            (- (ptr-read (compiler-lzss-head heads hash 1 16)) 1)))]
+            (- (cast (ptr-read (compiler-lzss-head heads hash 1 16)) : i64) 1)))]
       (when
         (and
           (>= (array-ref near 0) floor)
@@ -1592,7 +1596,7 @@
             new-cost
             (compiler-lzss-match-new))))
       (unsafe
-        (set! link (ptr-read (ptr-offset previous link))))
+        (set! link (cast (ptr-read (ptr-offset previous link)) : i64)))
       (-= links 1))
     best))
 
@@ -1610,12 +1614,17 @@
   (with-scratch
     (let
       [source-len : i64 (string.string-length source)]
+      [_bound : unit
+        (when
+          (> source-len 4294967295)
+          (abort.compiler-abort
+            "compiler lzss: source exceeds u32 table index limit"))]
       [data : (Ptr u8)
         (unsafe
           (string-data source))]
-      [head-array : (__tl_dyn-array i64) (__tl_make-array i64 (* 3 65536))]
-      [previous-array : (__tl_dyn-array i64)
-        (__tl_make-array i64 (+ source-len 1))]
+      [head-array : (__tl_dyn-array u32) (__tl_make-array u32 (* 3 65536))]
+      [previous-array : (__tl_dyn-array u32)
+        (__tl_make-array u32 (+ source-len 1))]
       [price-array : (__tl_dyn-array i64)
         (compiler-lzss-match-prices
           model
@@ -1624,10 +1633,10 @@
             (compiler-lzss-window)))]
       [nodes : (__tl_dyn-array CompilerLzssNode)
         (__tl_make-array CompilerLzssNode (+ (- source-len history) 1))]
-      [heads : (MutPtr i64)
+      [heads : (MutPtr u32)
         (unsafe
           (__tl_array-data head-array))]
-      [previous : (MutPtr i64)
+      [previous : (MutPtr u32)
         (unsafe
           (__tl_array-data previous-array))]
       [prices : (Ptr i64)

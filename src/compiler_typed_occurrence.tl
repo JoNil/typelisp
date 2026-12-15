@@ -115,8 +115,8 @@
 ;; cross-table and cross-store forgery.
 (defstruct TypedHandle
   (store-stamp u64)
-  (index i64)
-  (serial u64))
+  (index u32)
+  (serial u32))
 
 (defstruct TypedOccurrenceId
   (handle TypedHandle))
@@ -505,7 +505,7 @@
   (ArenaScope i64))
 
 (defstruct TypedOccurrence
-  (serial u64)
+  (serial u32)
   (type TypedTypeId)
   (category TypedOccurrenceCategory)
   (syntax TypedSyntax)
@@ -515,7 +515,7 @@
   (child-count i64))
 
 (defstruct TypedBinder
-  (serial u64)
+  (serial u32)
   (type TypedTypeId)
   (kind TypedBinderKind)
   (origin TypedOriginId)
@@ -527,7 +527,7 @@
   (owned? bool))
 
 (defstruct TypedProjection
-  (serial u64)
+  (serial u32)
   (container-type TypedTypeId)
   (result-type TypedTypeId)
   (kind TypedProjectionKind)
@@ -536,24 +536,24 @@
   (origin TypedOriginId))
 
 (defstruct TypedPlace
-  (serial u64)
+  (serial u32)
   (type TypedTypeId)
   (kind TypedPlaceKind)
   ;; Number of index value children required by the complete parent path.
   (index-count i64))
 
 (defstruct TypedCall
-  (serial u64)
+  (serial u32)
   (signature TypedTypeId)
   (kind TypedCallKind)
   (argument-count i64))
 
 (defstruct TypedOrigin
-  (serial u64)
+  (serial u32)
   (source own.OwnershipSource))
 
 (defstruct TypedType
-  (serial u64)
+  (serial u32)
   (value ast.AstType))
 
 ;; Table capacities are bounded (records <= 65536, children <= 1048576), so the
@@ -1060,9 +1060,7 @@
       (and
         (typed-executable? ,store)
         (< ,count ,(expr-struct-get (expr-struct-get store "limits") "records"))
-        (!=
-          ,(expr-struct-get store "next-serial")
-          (cast 18446744073709551615 : u64)))
+        (< ,(expr-struct-get store "next-serial") (cast 4294967295 : u64)))
       (try (typed-mint-ok ,store ,count)))
     (typed-charge-bound! ,store ,lease 1)
     (when
@@ -1217,7 +1215,7 @@
       (TypedResult.Err TypedError.Query)]
     [(>= count store.limits.records)
       (typed-resource-fail! store TypedError.Budget)]
-    [(= store.next-serial (cast 18446744073709551615 : u64))
+    [(>= store.next-serial (cast 4294967295 : u64))
       (typed-resource-fail! store TypedError.Exhausted)]
     [else (TypedResult.Ok unit)]))
 
@@ -1225,7 +1223,7 @@
   (let
     [serial : u64 store.next-serial]
     (set! store.next-serial (+ serial (cast 1 : u64)))
-    (TypedHandle store.body-stamp index serial)))
+    (TypedHandle store.body-stamp (cast index : u32) (cast serial : u32))))
 
 (define (typed-handle-range?
   [store : (& store TypedStore)]
@@ -1233,9 +1231,8 @@
   [count : i64]) : bool
   (and
     (= store.body-stamp handle.store-stamp)
-    (>= handle.index 0)
-    (< handle.index count)
-    (> handle.serial (cast 0 : u64))))
+    (< (cast handle.index : i64) count)
+    (> handle.serial (cast 0 : u32))))
 
 ;; Like the record checks below (`typed-origin-ok`, `typed-binder-ok`, ...),
 ;; this runs inside an operation that bound its lease at entry
@@ -1310,7 +1307,10 @@
       (return
         (TypedTypeIdResult.Ok
           (TypedTypeId
-            (TypedHandle store.body-stamp at (array-ref store.types at).serial)))))
+            (TypedHandle
+              store.body-stamp
+              (cast at : u32)
+              (array-ref store.types at).serial)))))
     (typed-mint-reserve!
       store
       lease
@@ -2013,7 +2013,7 @@
     (>= store.attempt-count store.limits.attempts)
     (try (typed-resource-fail! store TypedError.Budget)))
   (when
-    (= store.next-serial (cast 18446744073709551615 : u64))
+    (>= store.next-serial (cast 4294967295 : u64))
     (try (typed-resource-fail! store TypedError.Exhausted)))
   (typed-charge-bound! store lease 1)
   (when
@@ -2024,7 +2024,7 @@
     (set!
       (array-ref store.attempts store.attempt-count)
       (TypedCheckpoint
-        handle.serial
+        (cast handle.serial : u64)
         (if (typed-executable? store)
           (cast store.occurrence-count : u32)
           (bit-or (cast store.occurrence-count : u32) (cast 2147483648 : u32)))
@@ -2049,7 +2049,7 @@
     (typed-handle-range? (& store) (& id.handle) store.attempt-count)
     (return (TypedResult.Err TypedError.Stale)))
   (unless
-    (= id.handle.index (- store.attempt-count 1))
+    (= (cast id.handle.index : i64) (- store.attempt-count 1))
     (return (TypedResult.Err TypedError.Order)))
   ;; Read the checkpoint slot once before mutating `store` counters.
   (let
@@ -2057,7 +2057,7 @@
       (& (array-ref store.attempts id.handle.index))]
     [occ-mode : u32 entry.occurrences-and-mode]
     (unless
-      (= entry.serial id.handle.serial)
+      (= entry.serial (cast id.handle.serial : u64))
       (return (TypedResult.Err TypedError.Stale)))
     (unless
       commit?
@@ -2338,8 +2338,8 @@
 (define (typed-fresh-at
   [store : (& store TypedStore)]
   [index : i64]
-  [serial : u64]) : TypedHandle
-  (TypedHandle store.body-stamp index serial))
+  [serial : u32]) : TypedHandle
+  (TypedHandle store.body-stamp (cast index : u32) serial))
 
 ;; An enumeration index out of range, or a retired store.
 (define (typed-index-error [store : (& store TypedStore)]) : TypedError

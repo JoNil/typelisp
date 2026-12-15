@@ -221,7 +221,7 @@
         (& windows)
         "app.obj"
         "app.exe"
-        (native.source-tool-link-inputs-empty)
+        (& (native.source-tool-link-inputs-empty))
         false
         "")]
     (load.compiler-command-session-finish saved 0)
