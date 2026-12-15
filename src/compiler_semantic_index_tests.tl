@@ -1710,27 +1710,26 @@
 
 ;; A test body is not expanded, so its macro uses resolve by name: the module's
 ;; own and imported macros first, then the prelude's.
+;; No source line starts with `(test`: the inline-test gate would take this file
+;; for one with tests of its own.
 (define (compiler-check-semantic-index-test-body-macros-ok?) : bool
   (and
     (compiler-check-semantic-index-test-body-macro-ok?
-      "(define (main) : i64 0)
-(test t (when true unit))"
+      "(define (main) : i64 0) (test t (when true unit))"
       ""
       "when"
       1)
     (compiler-check-semantic-index-test-body-macro-ok?
       "(module zoo)
 (defmacro (hlp [a : i64]) : i64 `(+ ,a 1))
-(define (plain [a : i64]) : i64 (hlp a))
-(test t (if (= (hlp 1) 2) unit unit))"
+(define (plain [a : i64]) : i64 (hlp a)) (test t (if (= (hlp 1) 2) unit unit))"
       (& semantic-test-body-macro-path)
       "hlp"
       2)
     (compiler-check-semantic-index-test-body-macro-ok?
       "(module zoo)
 (defmacro (and [a : bool] [b : bool]) : bool `(if ,a ,b false))
-(define (both [a : bool]) : bool (and a a))
-(test t (if (and true true) unit unit))"
+(define (both [a : bool]) : bool (and a a)) (test t (if (and true true) unit unit))"
       (& semantic-test-body-macro-path)
       "and"
       2)))
