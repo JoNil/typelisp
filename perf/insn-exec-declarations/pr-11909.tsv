@@ -1,0 +1,2 @@
+benchmark/typelisp/asm_render	+255380	shared return tails inside a warm function jump once more per shared exit (lead-approved: compiler -O2 .text -2.8%): +0.039% measured locally against main defc8409b5
+benchmark/typelisp/sccp_lattice	+310960	shared return tails inside a warm function jump once more per shared exit (lead-approved: compiler -O2 .text -2.8%): +0.062% measured locally against main defc8409b5
