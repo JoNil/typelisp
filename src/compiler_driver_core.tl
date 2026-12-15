@@ -2864,8 +2864,7 @@
   [opt-level : i64]
   [lower-state : compiler_lower.CompilerLowerState]
   [harness-entry? : bool]
-  [crt-entry? : bool]
-  [closed-executable : bool]) : CompilerDriverEmitted
+  [crt-entry? : bool]) : CompilerDriverEmitted
   (let
     [profile-state : profile_state.CompilerProfileState
       (profile_state.compiler-profile-state-new)]
@@ -2881,28 +2880,31 @@
           (be_state.compiler-backend-state-enable-test-harness-entry!
             backend-state))
         (compiler-driver-apply-cached-tli-to-backend! backend-state))]
-    [result : CompilerDriverEmitted
-      (compiler-driver-emit-lowered-result
+    [result : ResultCompilerDriverEmit
+      (compiler-driver-emit-lowered
         route
+        (compiler_ast_types.ast-node-pool-reader-context-current)
         (& input-path)
-        (ResultCompilerDriverLowered.Ok
-          program
-          spans
-          (compiler_ast_types.ast-node-pool-reader-context-current)
-          profile-state
-          backend-state
-          (compiler_typecheck_core.tc-serial-job-state)
-          lower-state)
+        program
+        spans
         target
         has-target
         mode
         opt-level
         true
         crt-entry?
-        closed-executable)]
+        profile-state
+        backend-state
+        (compiler_typecheck_core.tc-serial-job-state)
+        lower-state)]
+    [emitted : CompilerDriverEmitted
+      (Emitted
+        result
+        (compiler-driver-advisories-for-job
+          (compiler_typecheck_core.tc-serial-job-state)))]
     (compiler_backend.compiler-backend-state-release-final-arenas!
       backend-state)
-    result))
+    emitted))
 
 (define (compiler-driver-emit-lowered-with-level-and-mode
   [input-path : String]
@@ -2923,7 +2925,6 @@
     mode
     opt-level
     lower-state
-    false
     false
     false)
     [(Emitted (Assembly output) advisories) (Ok output advisories)]

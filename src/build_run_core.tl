@@ -3019,8 +3019,7 @@
         opt-level
         lower-state
         harness-entry?
-        (source-tool-linux-crt-entry? target link-inputs)
-        (source-tool-link-inputs-empty? link-inputs))
+        (source-tool-linux-crt-entry? target link-inputs))
         [(Emitted (MirObject unit-out) advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Ok unit-out)]
