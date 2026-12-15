@@ -2267,7 +2267,7 @@
           [fd (linux-rooted-open-root-fd path)]
           (linux-rooted-admit-directory fd (and (>= fd 0) (cancel-check)))))]))
 
-;: A standalone read has no cancellation source or publication authority.
+;: Open a standalone query root with the same final-component checks.
 (define (linux-rooted-inspect-root [path : (& str)]) : FsLinuxRootedDirectory
   (if (linux-rooted-root-path-valid? path)
     (unsafe

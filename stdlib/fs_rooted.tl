@@ -541,9 +541,9 @@
     (let
       [result (native.reader-info (& reader.owner))]
       [info (tuple-ref result 1)]
+      [operation (native.reader-info-outcome (tuple-ref result 0) (& info))]
       (cond
-        [(not (native.ok-outcome? (tuple-ref result 0)))
-          (windows-outcome (tuple-ref result 0))]
+        [(not (native.ok-outcome? operation)) (windows-outcome operation)]
         [(!= length info.length) LengthMismatch]
         [else Ok]))
     (let

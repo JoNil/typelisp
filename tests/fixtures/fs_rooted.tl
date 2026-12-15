@@ -272,12 +272,10 @@
     0
     25))
 
-(define listing-polls : i64
-  0)
-
-(define (cancel-open-listing [_step : fs.RootedReadStep]) : bool
-  (+= listing-polls 1)
-  (= listing-polls 2))
+(define (cancel-scan [step : fs.RootedReadStep]) : bool
+  (match step
+    [(ReadPage) true]
+    [_ false]))
 
 ;; The retained directory has moved twice. Reading it must neither visit the
 ;; replacement nor advance the next scan (including after a failed scan).
@@ -292,7 +290,6 @@
           [_ false])
         (rooted.ok? limited.status.close))
       (return 71))
-    (set! listing-polls 0)
     (cfg
       windows
       (native.inject! native.FlushAndClose)
@@ -301,7 +298,7 @@
         (+ (close-count) 1)
         5))
     (let
-      [stopped (rooted.list-directory dir 15 2 cancel-open-listing)]
+      [stopped (rooted.list-directory dir 15 2 cancel-scan)]
       (cfg windows (native.inject! native.Normal))
       (unless
         (and

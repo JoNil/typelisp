@@ -2,6 +2,7 @@ shared	linux
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-c-string	unknown
+blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-child-status	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	unknown
@@ -17,9 +18,14 @@ blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-flush-director
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-flush-fd	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-guard-acquire	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-guard-revalidate	unknown
+blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	unknown
+blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	unknown
+blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	unknown
+blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-open-root	unknown
+blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-publish-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	unknown
@@ -28,6 +34,7 @@ blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-read-file-rewind!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	unknown
+blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	unknown
@@ -38,19 +45,31 @@ blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	un
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-root-path-valid?	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-source-revalidate	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	unknown
-blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-write-all	unknown
 call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode
 call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
 call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory-after-close
 call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-raw-openat2
-call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-raw-reopen-directory-at2
 call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw
 call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
 call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-state-new
 call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory-after-close
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	function:stdlib.fs_rooted_linux/linux-rooted-state-new
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file-after-close
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	function:stdlib.fs_rooted_linux/linux-rooted-guard-open-result-from-raw
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	function:stdlib.fs_rooted_linux/linux-rooted-state-new
+call	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind
 call	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	function:stdlib.fs_rooted_linux/linux-rooted-raw-fchmod
 call	function:stdlib.fs_rooted_linux/linux-rooted-c-string	function:stdlib.io/c-string
+call	function:stdlib.fs_rooted_linux/linux-rooted-child-status	function:stdlib.fs_rooted_linux/linux-rooted-component-valid?
+call	function:stdlib.fs_rooted_linux/linux-rooted-child-status	function:stdlib.fs_rooted_linux/linux-rooted-directory-open?
 call	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory
 call	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	function:stdlib.fs_rooted_linux/linux-rooted-after-mkdir
 call	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	function:stdlib.fs_rooted_linux/linux-rooted-c-string
@@ -204,27 +223,49 @@ call	function:stdlib.fs_rooted_linux/linux-rooted-guard-sidecar-result	function:
 call	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-cleanup	function:stdlib.fs_rooted_linux/linux-rooted-close-fd-once
 call	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-cleanup	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read
 call	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-cleanup	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!
-call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory
-call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-c-string
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	function:stdlib.fs_rooted_linux/linux-rooted-child-status
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	function:stdlib.fs_rooted_linux/linux-rooted-child-status
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	function:stdlib.fs_rooted_linux/linux-rooted-raw-fstat
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	function:stdlib.fs_rooted_linux/linux-rooted-stat-i64
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	function:stdlib.fs_rooted_linux/linux-rooted-stat-u32
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	function:stdlib.fs_rooted_linux/linux-rooted-state-read
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd
+call	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	function:stdlib.fs_rooted_linux/linux-rooted-root-path-valid?
+call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-directory-close!
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-directory-close-result
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-directory-result
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-list-pages
+call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-state-read
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	function:stdlib.fs/linux-directory-scan
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	function:stdlib.fs/linux-read-dir-page!
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	function:stdlib.fs_rooted_linux/linux-rooted-result-from-errno
 call	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	function:stdlib.fs_rooted_linux/linux-rooted-state-read
-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-c-string
+call	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	function:stdlib.string/copy
+call	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	function:stdlib.fs_rooted_linux/linux-rooted-c-string
+call	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	function:stdlib.fs_rooted_linux/linux-rooted-raw-reopen-directory-at2
+call	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	function:stdlib.fs_rooted_linux/linux-rooted-raw-reopenat2
+call	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	function:stdlib.fs_rooted_linux/linux-rooted-state-read
+call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory
 call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory-after-close
-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-raw-openat
-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw
-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
+call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd
 call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-root-path-valid?
-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-state-new
-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind
+call	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	function:stdlib.fs_rooted_linux/linux-rooted-c-string
+call	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	function:stdlib.fs_rooted_linux/linux-rooted-raw-openat
 call	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	function:stdlib.fs_rooted_linux/linux-rooted-fd-source-snapshot
 call	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	function:stdlib.fs_rooted_linux/linux-rooted-read-file-close!
 call	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file
@@ -279,18 +320,12 @@ call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-chunk!	function:stdl
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-chunk!	function:stdlib.fs_rooted_linux/linux-rooted-state-read
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-close!	function:stdlib.fs_rooted_linux/linux-rooted-state-close-result
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-close-result	function:stdlib.fs_rooted_linux/linux-rooted-state-read
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function:stdlib.byte_buf/bytes-mut-data
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function:stdlib.byte_buf/bytes-mut-length
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function:stdlib.fs_rooted_linux/linux-rooted-empty-read-into-result
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function:stdlib.fs_rooted_linux/linux-rooted-raw-read
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function:stdlib.fs_rooted_linux/linux-rooted-state-read
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function:stdlib.fs_rooted_linux/linux-rooted-raw-fstat
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function:stdlib.fs_rooted_linux/linux-rooted-stat-i64
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function:stdlib.fs_rooted_linux/linux-rooted-stat-u32
-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function:stdlib.fs_rooted_linux/linux-rooted-state-read
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function:stdlib.fs_rooted_linux/linux-rooted-read-once!
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	function:stdlib.fs_rooted_linux/linux-rooted-state-read
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-result	function:stdlib.fs_rooted_linux/linux-rooted-state-read
@@ -302,6 +337,12 @@ call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	func
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	function:stdlib.fs_rooted_linux/linux-rooted-fd-source-snapshot
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
 call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	function:stdlib.fs_rooted_linux/linux-rooted-state-read
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	function:stdlib.byte_buf/bytes-mut-data
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	function:stdlib.byte_buf/bytes-mut-length
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	function:stdlib.fs_rooted_linux/linux-rooted-empty-read-into-result
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	function:stdlib.fs_rooted_linux/linux-rooted-raw-read
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?
+call	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	function:stdlib.fs_rooted_linux/linux-rooted-state-read
 call	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	function:stdlib.fs_rooted_linux/linux-rooted-c-string
 call	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	function:stdlib.fs_rooted_linux/linux-rooted-cleanup-result-from-raw
 call	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	function:stdlib.fs_rooted_linux/linux-rooted-component-valid?
@@ -329,22 +370,16 @@ call	function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	function:stdlib
 call	function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
 call	function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	function:stdlib.fs_rooted_linux/linux-rooted-state-read
 call	function:stdlib.fs_rooted_linux/linux-rooted-rename-result-from-raw	function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-c-string
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-component-valid?
+call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory
+call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-child-status
 call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
+call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd
 call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-state-read
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-c-string
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-component-valid?
+call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader
+call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-child-status
 call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file-after-close
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-guard-open-result-from-raw
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-raw-reopenat2
+call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd
 call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-state-new
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-state-read
-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind
 call	function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw	function:stdlib.fs_rooted_linux/linux-rooted-result-from-errno
 call	function:stdlib.fs_rooted_linux/linux-rooted-root-path-valid?	function:stdlib.string/index-of-byte
 call	function:stdlib.fs_rooted_linux/linux-rooted-same-directory	function:stdlib.fs_rooted_linux/linux-rooted-raw-fstat
@@ -395,48 +430,52 @@ call	function:stdlib.fs_rooted_linux/linux-rooted-write-all	function:stdlib.fs_r
 call	function:stdlib.fs_rooted_linux/linux-rooted-write-all	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
 decl	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode	enum	stdlib/fs_rooted_linux.tl	74	1	ordinary	-	-	-
 decl	enum:stdlib.fs_rooted_linux/FsLinuxRootedResult	enum	stdlib/fs_rooted_linux.tl	45	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function	stdlib/fs_rooted_linux.tl	2191	3	unsafe	-	-	-
+decl	enum:stdlib.fs_rooted_linux/LinuxRootedReadStep	enum	stdlib/fs_rooted_linux.tl	3217	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function	stdlib/fs_rooted_linux.tl	2189	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	function	stdlib/fs_rooted_linux.tl	2238	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	function	stdlib/fs_rooted_linux.tl	2528	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-after-mkdir	function	stdlib/fs_rooted_linux.tl	1170	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-after-source-mode	function	stdlib/fs_rooted_linux.tl	1200	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	function	stdlib/fs_rooted_linux.tl	1775	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-before-publish-rename	function	stdlib/fs_rooted_linux.tl	1182	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-c-string	function	stdlib/fs_rooted_linux.tl	1720	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	function	stdlib/fs_rooted_linux.tl	2274	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-child-status	function	stdlib/fs_rooted_linux.tl	2331	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	function	stdlib/fs_rooted_linux.tl	2281	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-cleanup-result-from-raw	function	stdlib/fs_rooted_linux.tl	1687	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-cleanup-status-ok?	function	stdlib/fs_rooted_linux.tl	3631	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	function	stdlib/fs_rooted_linux.tl	3642	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	function	stdlib/fs_rooted_linux.tl	3581	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	function	stdlib/fs_rooted_linux.tl	3550	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-cleanup-status-ok?	function	stdlib/fs_rooted_linux.tl	3713	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	function	stdlib/fs_rooted_linux.tl	3724	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	function	stdlib/fs_rooted_linux.tl	3663	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	function	stdlib/fs_rooted_linux.tl	3632	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-close-fd-once	function	stdlib/fs_rooted_linux.tl	1827	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-component-valid?	function	stdlib/fs_rooted_linux.tl	1707	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-create-directory	function	stdlib/fs_rooted_linux.tl	2316	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-create-file	function	stdlib/fs_rooted_linux.tl	2435	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-at	function	stdlib/fs_rooted_linux.tl	3466	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-close!	function	stdlib/fs_rooted_linux.tl	3970	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-create-directory	function	stdlib/fs_rooted_linux.tl	2322	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-create-file	function	stdlib/fs_rooted_linux.tl	2486	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-at	function	stdlib/fs_rooted_linux.tl	3548	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-close!	function	stdlib/fs_rooted_linux.tl	4052	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-close-result	function	stdlib/fs_rooted_linux.tl	2070	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-control	function	stdlib/fs_rooted_linux.tl	3396	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-flush	function	stdlib/fs_rooted_linux.tl	3737	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-control	function	stdlib/fs_rooted_linux.tl	3478	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-flush	function	stdlib/fs_rooted_linux.tl	3819	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-open?	function	stdlib/fs_rooted_linux.tl	2096	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-directory-result	function	stdlib/fs_rooted_linux.tl	2043	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-discard-fd	function	stdlib/fs_rooted_linux.tl	2146	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-effective-user	function	stdlib/fs_rooted_linux.tl	1457	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-empty-read-into-result	function	stdlib/fs_rooted_linux.tl	3152	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-empty-read-result	function	stdlib/fs_rooted_linux.tl	3142	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-empty-read-into-result	function	stdlib/fs_rooted_linux.tl	3211	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-empty-read-result	function	stdlib/fs_rooted_linux.tl	3201	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory	function	stdlib/fs_rooted_linux.tl	2126	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory-after-close	function	stdlib/fs_rooted_linux.tl	2152	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-file	function	stdlib/fs_rooted_linux.tl	2132	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-file-after-close	function	stdlib/fs_rooted_linux.tl	2164	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-guard	function	stdlib/fs_rooted_linux.tl	2885	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-guard-after-close	function	stdlib/fs_rooted_linux.tl	2900	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-guard	function	stdlib/fs_rooted_linux.tl	2944	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-guard-after-close	function	stdlib/fs_rooted_linux.tl	2959	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file	function	stdlib/fs_rooted_linux.tl	2138	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file-after-close	function	stdlib/fs_rooted_linux.tl	2176	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-source-snapshot	function	stdlib/fs_rooted_linux.tl	2613	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-fd-source-snapshot	function	stdlib/fs_rooted_linux.tl	2672	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-file-close!	function	stdlib/fs_rooted_linux.tl	3976	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-failed-source-snapshot	function	stdlib/fs_rooted_linux.tl	2672	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-fd-source-snapshot	function	stdlib/fs_rooted_linux.tl	2731	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-file-close!	function	stdlib/fs_rooted_linux.tl	4058	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-file-close-result	function	stdlib/fs_rooted_linux.tl	2079	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-file-finish!	function	stdlib/fs_rooted_linux.tl	3801	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-file-finish-with-source-permissions!	function	stdlib/fs_rooted_linux.tl	3910	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-file-mode-value	function	stdlib/fs_rooted_linux.tl	3792	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-file-finish!	function	stdlib/fs_rooted_linux.tl	3883	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-file-finish-with-source-permissions!	function	stdlib/fs_rooted_linux.tl	3992	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-file-mode-value	function	stdlib/fs_rooted_linux.tl	3874	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-file-open?	function	stdlib/fs_rooted_linux.tl	2105	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-file-result	function	stdlib/fs_rooted_linux.tl	2052	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-finish-close	function	stdlib/fs_rooted_linux.tl	180	1	ordinary	-	-	-
@@ -444,33 +483,39 @@ decl	function:stdlib.fs_rooted_linux/linux-rooted-finish-ok?	function	stdlib/fs_
 decl	function:stdlib.fs_rooted_linux/linux-rooted-finish-operation	function	stdlib/fs_rooted_linux.tl	176	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-flush-directory-fd	function	stdlib/fs_rooted_linux.tl	1809	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-flush-fd	function	stdlib/fs_rooted_linux.tl	1793	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-acquire	function	stdlib/fs_rooted_linux.tl	2923	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-close-result	function	stdlib/fs_rooted_linux.tl	3004	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-compare	function	stdlib/fs_rooted_linux.tl	3031	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-locked?	function	stdlib/fs_rooted_linux.tl	2996	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-acquire	function	stdlib/fs_rooted_linux.tl	2982	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-close-result	function	stdlib/fs_rooted_linux.tl	3063	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-compare	function	stdlib/fs_rooted_linux.tl	3090	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-locked?	function	stdlib/fs_rooted_linux.tl	3055	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-open-result-from-raw	function	stdlib/fs_rooted_linux.tl	1680	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-release!	function	stdlib/fs_rooted_linux.tl	3105	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-close	function	stdlib/fs_rooted_linux.tl	3017	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-ok?	function	stdlib/fs_rooted_linux.tl	3021	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-unlock	function	stdlib/fs_rooted_linux.tl	3012	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-result	function	stdlib/fs_rooted_linux.tl	2988	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-revalidate	function	stdlib/fs_rooted_linux.tl	3047	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-sidecar-result	function	stdlib/fs_rooted_linux.tl	2872	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-release!	function	stdlib/fs_rooted_linux.tl	3164	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-close	function	stdlib/fs_rooted_linux.tl	3076	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-ok?	function	stdlib/fs_rooted_linux.tl	3080	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-release-unlock	function	stdlib/fs_rooted_linux.tl	3071	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-result	function	stdlib/fs_rooted_linux.tl	3047	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-revalidate	function	stdlib/fs_rooted_linux.tl	3106	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-sidecar-result	function	stdlib/fs_rooted_linux.tl	2931	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-cleanup	function	stdlib/fs_rooted_linux.tl	1987	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-new	function	stdlib/fs_rooted_linux.tl	1946	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read	function	stdlib/fs_rooted_linux.tl	1960	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	function	stdlib/fs_rooted_linux.tl	1975	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-injected-result	function	stdlib/fs_rooted_linux.tl	1025	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function	stdlib/fs_rooted_linux.tl	2383	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	function	stdlib/fs_rooted_linux.tl	2357	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	function	stdlib/fs_rooted_linux.tl	2851	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	function	stdlib/fs_rooted_linux.tl	2382	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	function	stdlib/fs_rooted_linux.tl	2565	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	function	stdlib/fs_rooted_linux.tl	2605	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	function	stdlib/fs_rooted_linux.tl	2271	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function	stdlib/fs_rooted_linux.tl	2433	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	function	stdlib/fs_rooted_linux.tl	2397	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	function	stdlib/fs_rooted_linux.tl	2910	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-metadata-length	function	stdlib/fs_rooted_linux.tl	188	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-metadata-result	function	stdlib/fs_rooted_linux.tl	184	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-never-cancelled	function	stdlib/fs_rooted_linux.tl	2121	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function	stdlib/fs_rooted_linux.tl	2241	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	function	stdlib/fs_rooted_linux.tl	2704	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	function	stdlib/fs_rooted_linux.tl	2343	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function	stdlib/fs_rooted_linux.tl	2257	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	function	stdlib/fs_rooted_linux.tl	2226	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	function	stdlib/fs_rooted_linux.tl	2763	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-ptr-arg	function	stdlib/fs_rooted_linux.tl	1055	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-publish-directory	function	stdlib/fs_rooted_linux.tl	3506	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-publish-directory	function	stdlib/fs_rooted_linux.tl	3588	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-raw-close	function	stdlib/fs_rooted_linux.tl	1633	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-raw-directory-fsync	function	stdlib/fs_rooted_linux.tl	1522	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-raw-fchmod	function	stdlib/fs_rooted_linux.tl	1365	3	unsafe	-	-	-
@@ -493,46 +538,47 @@ decl	function:stdlib.fs_rooted_linux/linux-rooted-raw-unlock	function	stdlib/fs_
 decl	function:stdlib.fs_rooted_linux/linux-rooted-raw-write	function	stdlib/fs_rooted_linux.tl	1488	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-bytes	function	stdlib/fs_rooted_linux.tl	229	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-eof?	function	stdlib/fs_rooted_linux.tl	234	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	function	stdlib/fs_rooted_linux.tl	2597	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-chunk!	function	stdlib/fs_rooted_linux.tl	3219	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-close!	function	stdlib/fs_rooted_linux.tl	3981	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	function	stdlib/fs_rooted_linux.tl	2656	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-chunk!	function	stdlib/fs_rooted_linux.tl	3301	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-close!	function	stdlib/fs_rooted_linux.tl	4063	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-close-result	function	stdlib/fs_rooted_linux.tl	2087	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function	stdlib/fs_rooted_linux.tl	3166	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function	stdlib/fs_rooted_linux.tl	2550	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	function	stdlib/fs_rooted_linux.tl	3276	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	function	stdlib/fs_rooted_linux.tl	2648	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	function	stdlib/fs_rooted_linux.tl	2113	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-result	function	stdlib/fs_rooted_linux.tl	2060	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-rewind!	function	stdlib/fs_rooted_linux.tl	2530	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	function	stdlib/fs_rooted_linux.tl	2689	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-rewind!	function	stdlib/fs_rooted_linux.tl	2585	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	function	stdlib/fs_rooted_linux.tl	2748	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-into-count	function	stdlib/fs_rooted_linux.tl	257	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-into-eof?	function	stdlib/fs_rooted_linux.tl	262	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-into-ok?	function	stdlib/fs_rooted_linux.tl	249	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-into-operation	function	stdlib/fs_rooted_linux.tl	242	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-into-short?	function	stdlib/fs_rooted_linux.tl	268	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	function	stdlib/fs_rooted_linux.tl	3224	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-operation	function	stdlib/fs_rooted_linux.tl	224	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-request-count	function	stdlib/fs_rooted_linux.tl	1043	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-read-short?	function	stdlib/fs_rooted_linux.tl	238	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	function	stdlib/fs_rooted_linux.tl	3370	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	function	stdlib/fs_rooted_linux.tl	3726	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	function	stdlib/fs_rooted_linux.tl	3680	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-rename-no-replace	function	stdlib/fs_rooted_linux.tl	3330	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	function	stdlib/fs_rooted_linux.tl	3264	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	function	stdlib/fs_rooted_linux.tl	3452	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	function	stdlib/fs_rooted_linux.tl	3808	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	function	stdlib/fs_rooted_linux.tl	3762	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-rename-no-replace	function	stdlib/fs_rooted_linux.tl	3412	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	function	stdlib/fs_rooted_linux.tl	3346	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-rename-result-from-raw	function	stdlib/fs_rooted_linux.tl	1673	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function	stdlib/fs_rooted_linux.tl	2327	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function	stdlib/fs_rooted_linux.tl	2478	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	function	stdlib/fs_rooted_linux.tl	2364	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	function	stdlib/fs_rooted_linux.tl	2547	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-result-from-errno	function	stdlib/fs_rooted_linux.tl	1652	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw	function	stdlib/fs_rooted_linux.tl	1666	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?	function	stdlib/fs_rooted_linux.tl	164	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-root-path-valid?	function	stdlib/fs_rooted_linux.tl	1696	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-same-directory	function	stdlib/fs_rooted_linux.tl	3430	5	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-source-compare	function	stdlib/fs_rooted_linux.tl	2758	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-same-directory	function	stdlib/fs_rooted_linux.tl	3512	5	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-source-compare	function	stdlib/fs_rooted_linux.tl	2817	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-source-length	function	stdlib/fs_rooted_linux.tl	198	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-source-links	function	stdlib/fs_rooted_linux.tl	203	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-source-permissions	function	stdlib/fs_rooted_linux.tl	208	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-source-result	function	stdlib/fs_rooted_linux.tl	192	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-source-revalidate	function	stdlib/fs_rooted_linux.tl	2797	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-source-revalidate	function	stdlib/fs_rooted_linux.tl	2856	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-source-same-file?	function	stdlib/fs_rooted_linux.tl	214	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-source-snapshot-from-stat	function	stdlib/fs_rooted_linux.tl	2630	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-stage-ownership	function	stdlib/fs_rooted_linux.tl	3872	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-source-snapshot-from-stat	function	stdlib/fs_rooted_linux.tl	2689	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-stage-ownership	function	stdlib/fs_rooted_linux.tl	3954	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-stat-i64	function	stdlib/fs_rooted_linux.tl	1737	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-stat-u32	function	stdlib/fs_rooted_linux.tl	1725	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-stat-u64	function	stdlib/fs_rooted_linux.tl	1731	3	unsafe	-	-	-
@@ -542,11 +588,11 @@ decl	function:stdlib.fs_rooted_linux/linux-rooted-state-new	function	stdlib/fs_r
 decl	function:stdlib.fs_rooted_linux/linux-rooted-state-new-after-close	function	stdlib/fs_rooted_linux.tl	1875	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-state-read	function	stdlib/fs_rooted_linux.tl	1855	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-state-write!	function	stdlib/fs_rooted_linux.tl	1863	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	function	stdlib/fs_rooted_linux.tl	3304	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-unlock-result-from-raw	function	stdlib/fs_rooted_linux.tl	2862	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	function	stdlib/fs_rooted_linux.tl	3386	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-unlock-result-from-raw	function	stdlib/fs_rooted_linux.tl	2921	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	function	stdlib/fs_rooted_linux.tl	1743	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-verify-stage-mode	function	stdlib/fs_rooted_linux.tl	3842	3	unsafe	-	-	-
-decl	function:stdlib.fs_rooted_linux/linux-rooted-write-all	function	stdlib/fs_rooted_linux.tl	3752	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-verify-stage-mode	function	stdlib/fs_rooted_linux.tl	3924	3	unsafe	-	-	-
+decl	function:stdlib.fs_rooted_linux/linux-rooted-write-all	function	stdlib/fs_rooted_linux.tl	3834	3	unsafe	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-write-request-count	function	stdlib/fs_rooted_linux.tl	1032	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted_linux/FsLinuxOpenHow	struct	stdlib/fs_rooted_linux.tl	124	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted_linux/FsLinuxRootedDirectory	struct	stdlib/fs_rooted_linux.tl	1924	1	ordinary	-	-	-
@@ -645,16 +691,29 @@ decl	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-renameat2	value	stdlib
 decl	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-unlinkat	value	stdlib/fs_rooted_linux.tl	318	1	ordinary	-	-	-
 decl	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-write	value	stdlib/fs_rooted_linux.tl	278	1	ordinary	-	-	-
 operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:<
+operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:begin
 operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:cast
 operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:if
-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:not
+operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:return
 operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:<
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:begin
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:return
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:<
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:begin
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:return
+operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:begin
 operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:not
 operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:while
+operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:not
 operation	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	surface:<
 operation	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	surface:__tl_array-data
 operation	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	surface:begin
@@ -828,32 +887,52 @@ operation	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	surfac
 operation	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	surface:ptr-null?
 operation	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	surface:ptr-write!
 operation	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:!=
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:<
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:__tl_array-data
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:__tl_make-array
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:bit-and
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:cast
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:not
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:<
-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:__tl_array-data
+operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:>=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:begin
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:not
-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:ptr-cast
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:return
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:tuple
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:>
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:begin
+operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:break
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:cast
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:not
-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:return
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:tuple
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:while
 operation	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	surface:=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	surface:if
-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:<
-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:__tl_array-data
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:__tl_array-data
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:cast
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:ptr-cast
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:>=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:not
-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:ptr-cast
 operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:__tl_array-data
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:ptr-cast
+operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	surface:<
 operation	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	surface:>=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	surface:begin
@@ -1014,21 +1093,12 @@ operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-close-result	su
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:<
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:>
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:>=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:begin
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:not
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:return
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:while
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:!=
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:<
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:__tl_array-data
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:__tl_make-array
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:bit-and
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:cast
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:if
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:not
-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	surface:>=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	surface:unsafe
@@ -1042,6 +1112,13 @@ operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	surface:not
 operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	surface:unsafe
+operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:<
+operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:=
+operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:>
+operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:begin
+operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:if
+operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:return
+operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	surface:<
 operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	surface:__tl_array-data
 operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	surface:if
@@ -1066,18 +1143,15 @@ operation	function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	surface:pt
 operation	function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-rename-result-from-raw	surface:=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-rename-result-from-raw	surface:if
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:<
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:__tl_array-data
+operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:>=
+operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:begin
 operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:if
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:not
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:ptr-cast
+operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:return
 operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	surface:unsafe
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:<
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:__tl_array-data
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:cast
+operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:>=
+operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:begin
 operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:if
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:not
-operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:ptr-cast
+operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:return
 operation	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	surface:unsafe
 operation	function:stdlib.fs_rooted_linux/linux-rooted-result-from-errno	surface:=
 operation	function:stdlib.fs_rooted_linux/linux-rooted-result-from-errno	surface:if
@@ -1231,9 +1305,48 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:ptr-offset
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:ptr-read
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:return
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:syscall
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:while
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:-
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:<
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:return
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:-
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:<
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:return
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:begin
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	surface:cast
@@ -1252,6 +1365,29 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-c-string	surface:
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-c-string	surface:string-data
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-c-string	surface:string-length
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-c-string	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:+
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:-
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:<
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:<=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:>
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:>=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:return
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:shr
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:string-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:string-length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-child-status	surface:while
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	surface:+
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	surface:-
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	surface:<
@@ -1874,6 +2010,109 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	surface:ptr-null?
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	surface:ptr-write!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:+
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:-
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:<
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:<=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:>
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:>=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:return
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:shr
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:string-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:string-length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	surface:while
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:+
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:-
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:<
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:<=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:>
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:>=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:return
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:shr
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:string-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:string-length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	surface:while
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:!=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:-
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:<
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:+
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:-
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:<
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:>
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:>=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:return
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:string-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:string-length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:+
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:-
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:<
@@ -1885,10 +2124,12 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	su
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:__tl_string_length
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:array-length
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:begin
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:bit-or
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:break
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:cast
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:if
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	surface:not
@@ -1919,9 +2160,11 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surfac
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:__tl_string_length
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:array-length
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:begin
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:bit-or
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:break
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:cast
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:if
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:not
@@ -1933,6 +2176,7 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surfac
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:ptr-write!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:return
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:shl
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:string-data
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:string-from-bytes
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:syscall
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:tuple
@@ -1940,6 +2184,25 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surfac
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	surface:while
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	surface:=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:+
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:string-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:string-length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:+
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:-
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:<
@@ -1961,10 +2224,27 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:ptr-offset
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:ptr-read
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:return
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:string-data
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:string-length
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:syscall
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:+
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:string-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:string-length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	surface:+
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	surface:-
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	surface:<
@@ -2171,6 +2451,7 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-l
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	surface:-
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	surface:<
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	surface:>=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	surface:__tl_array-data
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	surface:__tl_make-array
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	surface:bit-and
@@ -2229,6 +2510,7 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	s
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:ptr-cast
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:ptr-null?
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:return
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:string-data
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:string-length
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	surface:syscall
@@ -2238,6 +2520,7 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadat
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:-
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:<
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:>=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:__tl_array-data
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:__tl_make-array
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	surface:bit-and
@@ -2285,6 +2568,23 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	surface:ptr-read
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	surface:syscall
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:<
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:>
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:>=
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:begin
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:if
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:not
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:return
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:string-data
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:string-length
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:syscall
+reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	surface:+
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	surface:-
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	surface:<
@@ -2752,12 +3052,16 @@ reaches-operation	value:stdlib.fs_rooted_linux/fs-linux-rooted-resolve-policy	su
 reaches-operation	value:stdlib.fs_rooted_linux/fs-linux-rooted-revalidate-flags	surface:bit-or
 scc	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode
 scc	enum:stdlib.fs_rooted_linux/FsLinuxRootedResult	enum:stdlib.fs_rooted_linux/FsLinuxRootedResult
+scc	enum:stdlib.fs_rooted_linux/LinuxRootedReadStep	enum:stdlib.fs_rooted_linux/LinuxRootedReadStep
 scc	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory
+scc	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory
+scc	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader
 scc	function:stdlib.fs_rooted_linux/linux-rooted-after-mkdir	function:stdlib.fs_rooted_linux/linux-rooted-after-mkdir
 scc	function:stdlib.fs_rooted_linux/linux-rooted-after-source-mode	function:stdlib.fs_rooted_linux/linux-rooted-after-source-mode
 scc	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode
 scc	function:stdlib.fs_rooted_linux/linux-rooted-before-publish-rename	function:stdlib.fs_rooted_linux/linux-rooted-before-publish-rename
 scc	function:stdlib.fs_rooted_linux/linux-rooted-c-string	function:stdlib.fs_rooted_linux/linux-rooted-c-string
+scc	function:stdlib.fs_rooted_linux/linux-rooted-child-status	function:stdlib.fs_rooted_linux/linux-rooted-child-status
 scc	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory
 scc	function:stdlib.fs_rooted_linux/linux-rooted-cleanup-result-from-raw	function:stdlib.fs_rooted_linux/linux-rooted-cleanup-result-from-raw
 scc	function:stdlib.fs_rooted_linux/linux-rooted-cleanup-status-ok?	function:stdlib.fs_rooted_linux/linux-rooted-cleanup-status-ok?
@@ -2818,13 +3122,19 @@ scc	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-new	function:stdlib
 scc	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read
 scc	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!
 scc	function:stdlib.fs_rooted_linux/linux-rooted-injected-result	function:stdlib.fs_rooted_linux/linux-rooted-injected-result
+scc	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory
+scc	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file
+scc	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata
+scc	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root
 scc	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	function:stdlib.fs_rooted_linux/linux-rooted-list-directory
 scc	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	function:stdlib.fs_rooted_linux/linux-rooted-list-pages
 scc	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw
 scc	function:stdlib.fs_rooted_linux/linux-rooted-metadata-length	function:stdlib.fs_rooted_linux/linux-rooted-metadata-length
 scc	function:stdlib.fs_rooted_linux/linux-rooted-metadata-result	function:stdlib.fs_rooted_linux/linux-rooted-metadata-result
 scc	function:stdlib.fs_rooted_linux/linux-rooted-never-cancelled	function:stdlib.fs_rooted_linux/linux-rooted-never-cancelled
+scc	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd
 scc	function:stdlib.fs_rooted_linux/linux-rooted-open-root	function:stdlib.fs_rooted_linux/linux-rooted-open-root
+scc	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd
 scc	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!
 scc	function:stdlib.fs_rooted_linux/linux-rooted-ptr-arg	function:stdlib.fs_rooted_linux/linux-rooted-ptr-arg
 scc	function:stdlib.fs_rooted_linux/linux-rooted-publish-directory	function:stdlib.fs_rooted_linux/linux-rooted-publish-directory
@@ -2865,6 +3175,7 @@ scc	function:stdlib.fs_rooted_linux/linux-rooted-read-into-eof?	function:stdlib.
 scc	function:stdlib.fs_rooted_linux/linux-rooted-read-into-ok?	function:stdlib.fs_rooted_linux/linux-rooted-read-into-ok?
 scc	function:stdlib.fs_rooted_linux/linux-rooted-read-into-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-into-operation
 scc	function:stdlib.fs_rooted_linux/linux-rooted-read-into-short?	function:stdlib.fs_rooted_linux/linux-rooted-read-into-short?
+scc	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	function:stdlib.fs_rooted_linux/linux-rooted-read-once!
 scc	function:stdlib.fs_rooted_linux/linux-rooted-read-operation	function:stdlib.fs_rooted_linux/linux-rooted-read-operation
 scc	function:stdlib.fs_rooted_linux/linux-rooted-read-request-count	function:stdlib.fs_rooted_linux/linux-rooted-read-request-count
 scc	function:stdlib.fs_rooted_linux/linux-rooted-read-short?	function:stdlib.fs_rooted_linux/linux-rooted-read-short?
@@ -3001,19 +3312,23 @@ scc	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-renameat	value:stdlib.f
 scc	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-renameat2	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-renameat2
 scc	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-unlinkat	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-unlinkat
 scc	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-write	value:stdlib.fs_rooted_linux/fs-linux-rooted-syscall-write
+unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	unknown#2
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-component-valid?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-create-file	unknown#1
+unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-create-file	unknown#2
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-flush-directory-fd	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-flush-fd	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-guard-acquire	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-guard-acquire	unknown#2
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-guard-revalidate	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	unknown#1
+unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	unknown#2
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	unknown#1
+unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-open-root	unknown#2
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-chunk!	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-chunk!	unknown#2
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	unknown#1
@@ -3025,16 +3340,20 @@ unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-direct
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-rename-no-replace	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	unknown#1
+unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	unknown#2
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	unknown#1
+unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	unknown#2
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-root-path-valid?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-source-revalidate	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	unknown#1
-unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	unknown#1
 unresolved-call	function:stdlib.fs_rooted_linux/linux-rooted-write-all	unknown#1
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-after-mkdir	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-c-string	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-child-status	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-claim-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	present
@@ -3078,9 +3397,15 @@ unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-guard-state
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-new	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-inspect-file	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-inspect-metadata	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-inspect-root	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-list-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-list-pages	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-open-existing-fd	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-open-root	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-open-root-fd	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-ptr-arg	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-publish-directory	present
@@ -3114,6 +3439,7 @@ unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-read-file-o
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-read-file-result	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-read-file-rewind!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	present
+unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-read-once!	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	present

@@ -2092,14 +2092,20 @@
               (cast 1 : i32)
               (ptr-cast (ptr-addr-of standard) : (MutPtr u8))
               (cast (comptime (size-of (type StandardInfo))) : u32))]
-          (tuple
-            (cond
-              [(not (ok-outcome? queried)) queried]
-              [(!= standard.directory (cast 0 : u8)) WrongKind]
-              [(!= standard.delete-pending (cast 0 : u8)) NotFound]
-              [(< standard.length 0) IoFailure]
-              [else Ok])
-            standard))))))
+          (tuple queried standard))))))
+
+;: Interpret a successful metadata query after the caller's last poll.
+(cfg
+  windows
+  (define (reader-info-outcome
+    [queried : Outcome]
+    [standard : (& StandardInfo)]) : Outcome
+    (cond
+      [(not (ok-outcome? queried)) queried]
+      [(!= standard.directory (cast 0 : u8)) WrongKind]
+      [(!= standard.delete-pending (cast 0 : u8)) NotFound]
+      [(< standard.length 0) IoFailure]
+      [else Ok])))
 
 ;: Snapshot the source behind a live reader. Taking it from the handle the
 ;: caller reads through ties the identity to those bytes.
@@ -2141,10 +2147,11 @@
         (let
           [info (reader-info reader)]
           [standard (tuple-ref info 1)]
-          (when
-            (and (ok-outcome? (tuple-ref info 0)) (cancel))
-            (return (failed-source-snapshot Cancelled)))
-          (if (ok-outcome? (tuple-ref info 0))
+          [operation
+            (if (and (ok-outcome? (tuple-ref info 0)) (cancel))
+              Cancelled
+              (reader-info-outcome (tuple-ref info 0) (& standard)))]
+          (if (ok-outcome? operation)
             (SourceSnapshot
               (if (source-attributes-admitted? basic.attributes)
                 Ok
@@ -2153,7 +2160,7 @@
               standard.length
               (cast standard.links : u64)
               basic.attributes)
-            (failed-source-snapshot (tuple-ref info 0))))))))
+            (failed-source-snapshot operation)))))))
 
 ;: Set the preserved source attributes plus ARCHIVE on the stage, read them
 ;: back and require the preserved bits to match before the optional flush.

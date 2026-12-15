@@ -455,8 +455,8 @@
       (& inventory.package-cache-complete-marker-name)
       (& stage.marker))))
 
-;; The rename uses the retained parent, but inventory reads use stage.path.
-;; Both names must resolve to the directory claimed by this attempt.
+;; The inventory borrows the claimed directory. Host Git and proof reads
+;; still use stage.path, so check both names against that claim.
 (define (stage-identity-error
   [stage : (& Stage)]
   [staging : (& rooted.Directory)]) : String
