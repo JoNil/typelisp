@@ -3743,8 +3743,9 @@ formed, and the result borrows its source like a Slice subview.
 ### 4.1 `(define name [: type] init)` — global variable
 
 Declares a global variable with a typed or inferred initializer. Scalar constant
-initializers can be emitted directly as static data. A fixed array `(Array T N)`
-of a scalar `T` (an integer type, `f32`, `f64`, `bool` or `char`) whose
+initializers can be emitted directly as static data. A cast of such a constant
+is one too and holds the value the cast has at run time (§3.8). A fixed array
+`(Array T N)` of a scalar `T` (an integer type, `f32`, `f64`, `bool` or `char`) whose
 initializer is an `(array ...)` literal of N constants of `T`'s kind is static
 data too: the global refers to writable storage holding the elements' exact
 bits, with no startup copy, and element writes, borrowed writes and whole

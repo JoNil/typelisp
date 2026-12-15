@@ -73494,12 +73494,28 @@
         (lower-global-value-ref ctx names inner ty))]
     [(Cast inner-box cast-ty-id)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-global-value-ref
-          ctx
-          names
-          inner
-          (tc_core.tc-context-type-get ctx cast-ty-id)))]
+        [inner : ast.AstExpr
+          (lower-context-unspan
+            (& ctx)
+            (& (lower-context-expr-get ctx inner-box)))]
+        [to-ty : ast.AstType
+          (lower-static-data-type
+            ctx
+            (tc_core.tc-context-type-get ctx cast-ty-id))]
+        [from-ty : ast.AstType
+          (match (& inner)
+            [(or (Ann _ ty-id) (Cast _ ty-id))
+              (lower-static-data-type
+                ctx
+                (tc_core.tc-context-type-get ctx ty-id))]
+            ;; `lower-cast-source-expr` casts an integer literal from i64.
+            [(Literal (Int _ _)) (I64)]
+            [(Literal lit) (tc_core.tc-literal-type lit)]
+            [_ (deref (& to-ty))])]
+        (match (lower-global-value-ref ctx names inner from-ty)
+          [(Ok value)
+            (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
+          [(Err message) (Err message)]))]
     [(Literal lit)
       (Ok
         (lower-literal-value-with-type
@@ -73545,6 +73561,25 @@
           ;; initializers (#7804).
           (Err (lower-err "lower: global initializer reads a value at startup"))))]
     [_ (lower-global-static-array ctx names expr ty)]))
+
+;; A constant cast in static data holds the bits the cast has at run time.
+(define (lower-static-cast-value
+  [value : ir.CompilerIrValue]
+  [from-ty : (& ast.AstType)]
+  [to-ty : (& ast.AstType)]) : ir.CompilerIrValue
+  (match (& value)
+    [(or (I64 _) (F64 _) (Char _))
+      (let
+        [payload : i64
+          (cfloat.compiler-cast-payload
+            (lower-static-array-element-bits (& value))
+            from-ty
+            to-ty)]
+        (match to-ty
+          [(or (F32) (F64)) (F64 (cast payload : u64))]
+          [(Char) (Char (cast payload : char))]
+          [_ (I64 payload)]))]
+    [_ value]))
 
 (define (lower-global-value
   [ctx : tc_core.TcContext]
@@ -73643,7 +73678,7 @@
           [(Ok value)
             (lower-static-data-push!
               (&mut data.bytes)
-              (lower-static-array-element-bits value)
+              (lower-static-array-element-bits (& value))
               (lower-type-size ctx (& resolved)))
             true]
           [(Err _) false]))
@@ -73908,7 +73943,7 @@
 
 ;; The element's bits, little-endian from bit 0; only the element size's low
 ;; bytes are stored.
-(define (lower-static-array-element-bits [value : ir.CompilerIrValue]) : i64
+(define (lower-static-array-element-bits [value : (& ir.CompilerIrValue)]) : i64
   (match value
     [(I64 n) n]
     [(F64 bits) (cast bits : i64)]
