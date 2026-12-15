@@ -457,10 +457,12 @@
         " caps="
         (string.int->string (array-length advert.capabilities))
         " refs=")]
-    (for [index (iterator.range 0 (array-length advert.refs))]
+    [refs : (& advert (Slice git_object.GitAdvertisedRef))
+      (proto.git-advertisement-refs advert)]
+    (for [index (iterator.range 0 (array-length refs))]
       (let
         [ref : (& advert git_object.GitAdvertisedRef)
-          (& (array-ref advert.refs index))]
+          (& (array-ref refs index))]
         (set!
           out
           (str_cat.str-cat
@@ -476,12 +478,16 @@
     out))
 
 (define (gp-advert [lines : (__tl_dyn-array String)]) : String
-  (match (proto.git-advertisement-parse (& lines) (& (gp-limits)))
+  (match (proto.git-advertisement-parse
+    (slice-view (& lines) 0 (array-length lines))
+    (& (gp-limits)))
     [(Ok advert) (gp-advert-text (& advert))]
     [(Err error) (str_cat.str-cat "!" (gp-error-name (& error)))]))
 
 (define (gp-advert-ok [lines : (__tl_dyn-array String)]) : proto.GitAdvertisement
-  (match (proto.git-advertisement-parse (& lines) (& (gp-limits)))
+  (match (proto.git-advertisement-parse
+    (slice-view (& lines) 0 (array-length lines))
+    (& (gp-limits)))
     [(Ok advert) advert]
     [(Err error)
       (io.panic (str_cat.str-cat "advertisement: " (gp-error-name (& error))))]))
@@ -586,13 +592,24 @@
         [item : String (str_cat.str-cat "cap" (string.int->string index) "\n")]
         (__tl_array-push! lines item)))
     (gp-require
-      (match (proto.git-advertisement-parse (& lines) (& limits))
+      (match (proto.git-advertisement-parse
+        (slice-view (& lines) 0 (array-length lines))
+        (& limits))
         [(Err (CapabilityLimit)) true]
         [_ false])
       "more capabilities than the limit")))
 
 (test
   git-protocol-legacy-advertisement-reads-refs-and-capabilities
+  (gp-require
+    (string.eq
+      (gp-advert
+        (gp-legacy-lines
+          true
+          (gp-first-ref (gp-id 97) "HEAD" "symref=HEAD:refs/heads/café")
+          (str_cat.str-cat (gp-id 97) " refs/heads/café")))
+      "v1 sha1 caps=1 refs=HEAD=a,refs/heads/café=a,")
+    "non-ASCII HEAD target in the first ref's capabilities")
   (gp-require
     (string.eq
       (gp-advert
@@ -641,6 +658,27 @@
           ""))
       "v0 sha256 caps=1 refs=")
     "an empty SHA-256 repository"))
+
+(test
+  git-protocol-branch-cannot-peel
+  (for [version (iterator.range 0 2)]
+    (gp-require
+      (string.eq
+        (gp-advert
+          (gp-legacy-lines
+            (= version 1)
+            (gp-first-ref (gp-id 97) "refs/heads/main" "")
+            (str_cat.str-cat (gp-id 98) " refs/heads/main^{}")))
+        "!MalformedRef")
+      "a peeled branch in a legacy listing"))
+  (gp-require
+    (string.eq
+      (gp-ls-refs
+        (Sha1)
+        (str_cat.str-cat (gp-id 97) " refs/heads/main peeled:" (gp-id 98))
+        false)
+      "!MalformedRef")
+    "a peeled branch in ls-refs"))
 
 (test
   git-protocol-legacy-advertisement-rejects-malformed-refs
@@ -785,7 +823,9 @@
         (str_cat.str-cat (gp-id 98) " refs/heads/b|" (gp-id 99) " refs/heads/c"))]
     [limits : proto.GitProtocolLimits (proto.GitProtocolLimits 2 8 64 64)]
     (gp-require
-      (match (proto.git-advertisement-parse (& lines) (& limits))
+      (match (proto.git-advertisement-parse
+        (slice-view (& lines) 0 (array-length lines))
+        (& limits))
         [(Err (RefLimit)) true]
         [_ false])
       "more refs than the limit")))
@@ -816,6 +856,11 @@
 
 (test
   git-protocol-ls-refs-request-encodes-prefixes
+  (gp-require
+    (string.contains
+      (& (gp-ls-refs-request (gp-v2-advert "") "refs/heads/café" false))
+      (& (gp-line "ref-prefix refs/heads/café")))
+    "a UTF-8 ref prefix is preserved byte for byte")
   (gp-require
     (string.eq
       (gp-ls-refs-request (gp-v2-advert "") "refs/heads/|HEAD" true)
@@ -914,15 +959,17 @@
 
 (define (gp-ls-refs
   [format : git_object.GitObjectFormat]
-  [lines : String]
+  [payloads : String]
   [unborn : bool]) : String
-  (match (proto.git-ls-refs-parse
-    format
-    (& (gp-payloads lines))
-    unborn
-    (& (gp-limits)))
-    [(Err error) (str_cat.str-cat "!" (gp-error-name (& error)))]
-    [(Ok refs) (gp-ls-refs-text (& refs))]))
+  (let
+    [lines : (__tl_dyn-array String) (gp-payloads payloads)]
+    (match (proto.git-ls-refs-parse
+      format
+      (slice-view (& lines) 0 (array-length lines))
+      unborn
+      (& (gp-limits)))
+      [(Err error) (str_cat.str-cat "!" (gp-error-name (& error)))]
+      [(Ok refs) (gp-ls-refs-text (& refs))])))
 
 (test
   git-protocol-ls-refs-parses-ordinary-symbolic-peeled-and-unborn-refs

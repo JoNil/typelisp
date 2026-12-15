@@ -13,6 +13,7 @@
 (import (vector.vector lint_config.ConfigError core) as lint_config_errors)
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
+(import package_git_refs as git_refs)
 (import package_policy_core as pkg_policy)
 
 ;; build_cli_core.tl - Selfhost build command logic.
@@ -3561,44 +3562,63 @@
           (string.copy (& state.path))
           "build: package lock is stale; run with --update-lock to refresh typelisp.lock")))))
 
-;; Resolve a tag or branch pin to its commit with `git ls-remote` only: no
-;; repository, checkout, cache entry, or source input is created.
+(define (build-read-git-ref
+  [dns : (& git_refs.SystemDns)]
+  [dep : (& BuildGitDependency)]
+  [mask : i64])
+  (:cold) : git_refs.ResultCommit
+  ;; The connector retains the poll callback for the lifetime of the lookup.
+  (git_refs.resolve
+    dns
+    (& dep.remote)
+    (& (user_config.user-config-github-refs-origin))
+    (string.eq (& dep.pin-kind) "tag")
+    (& dep.pin-value)
+    (lambda () : bool
+      (build-package-publication-cancelled? mask))))
+
+;; Isolate packet, resolver and TLS storage per lookup. Only the result
+;; survives the scratch arena, including when a later row fails.
 (define (build-resolve-git-pin-remote
+  [dns : (&mut git_refs.SystemDns)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)])
   (:cold) : ResultBuildPackageString
   (let
-    [tag? : bool (string.eq (& dep.pin-kind) "tag")]
-    [ref : String
-      (string.concat3-borrowed
-        (if tag?
-          "refs/tags/"
-          "refs/heads/")
-        (& dep.pin-value)
-        "")]
-    [output
-      (try
-        (build-run-git-dependency
-          alias
-          "ls-remote"
-          true
-          (build_run_core.source-tool-git-ls-remote-command
-            (string.copy (& dep.remote))
-            (if tag?
-              (process.args-cons
-                (string.copy (& ref))
-                (process.args-single
-                  (str_cat.str-cat (string.copy (& ref)) "^{}")))
-              (process.args-single (string.copy (& ref)))))))]
-    (match (package_lock_core.package-lock-ls-remote-commit (& output) (& ref))
-      [(Ok commit) (Ok commit)]
-      [(Err message)
-        (Err (OperationalFailure (build-git-dep-error alias message)))])))
+    [mask (build-package-publication-cancel-enter)]
+    (when
+      (< mask 0)
+      (return
+        (Err
+          (OperationalFailure
+            (build-git-dep-error alias "could not monitor cancellation")))))
+    (git_refs.load-dns! dns)
+    (let
+      [result
+        (with-scratch
+          (unsafe
+            ;; unsafe: the connector dispatches through platform callbacks.
+            ;; The poll only reads the cancellation state. Every exit closes
+            ;; the exchange and revokes any Winsock token before reclaiming
+            ;; socket storage. Only the cloned result survives this scope.
+            (build-read-git-ref (& (deref dns)) dep mask)))]
+      [cancelled (build-package-publication-cancelled? mask)]
+      [status (build-package-publication-cancel-leave mask)]
+      (when
+        (or cancelled (!= status 0))
+        (return
+          (Err
+            (OperationalFailure
+              (build-git-dep-error alias "ref listing interrupted")))))
+      (match result
+        [(Ok commit) (Ok commit)]
+        [(Err message)
+          (Err (OperationalFailure (build-git-dep-error alias message)))]))))
 
 ;; Record a lock row for every declared remote dependency this command does not
 ;; activate, so the lock stays complete for every context and target. A `rev`
 ;; pin is its own commit; a tag or branch keeps its matching row, or (when
-;; missing, stale, or refreshing) resolves through `git ls-remote`. Inactive
+;; missing, stale, or refreshing) uses native smart HTTP discovery. Inactive
 ;; dependencies are never fetched, checked out, or admitted to the cache.
 (define (build-package-resolve-inactive-lock-rows
   [manifest-dir : (& str)]
@@ -3606,11 +3626,15 @@
   [policy : (& pkg_policy.PackagePolicy)]
   [deps : (& load.CompilerPkgDepList)]
   [context : package_dep_core.PackageDepContext]
-  [target : target_cfg.CompilerTargetCfg]
-  [resolved : BuildResolvedPkgDeps])
+  [target : target_cfg.CompilerTargetCfg])
   (:cold) : ResultBuildResolvedPkgDeps
   (let
-    [out : BuildResolvedPkgDeps resolved]
+    [dns : git_refs.SystemDns (Unloaded)]
+    [out : BuildResolvedPkgDeps
+      (BuildResolvedPkgDeps
+        (load.compiler-pkg-dep-list-empty)
+        (package_lock_entry_vec.new)
+        false)]
     (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
       (let
         [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
@@ -3649,7 +3673,10 @@
                             (& dep.alias)
                             (& git-dep)))))
                     (try
-                      (build-resolve-git-pin-remote (& dep.alias) (& git-dep)))]))]
+                      (build-resolve-git-pin-remote
+                        (&mut dns)
+                        (& dep.alias)
+                        (& git-dep)))]))]
             [entry
               (try
                 (build-package-lock-entry
@@ -3696,14 +3723,11 @@
   [lock-entries : (& package_lock_entry_vec.Vec)]
   [policy : (& pkg_policy.PackagePolicy)]
   [deps : load.CompilerPkgDepList]
-  [index : i64])
+  [index : i64]
+  [inactive : ResultBuildResolvedPkgDeps])
   (:cold) : ResultBuildResolvedPkgDeps
   (if (>= index (load.compiler-pkg-dep-list-count deps))
-    (Ok
-      (BuildResolvedPkgDeps
-        (load.compiler-pkg-dep-list-empty)
-        (package_lock_entry_vec.new)
-        false))
+    inactive
     (let
       [resolved-dep
         (try
@@ -3721,7 +3745,8 @@
             lock-entries
             policy
             deps
-            (+ index 1)))]
+            (+ index 1)
+            inactive))]
       [resolved-has-lock : bool
         (match (& resolved-dep.lock-entry)
           [(No) false]
@@ -3824,23 +3849,30 @@
               (& lock-state)
               (& manifest.deps.ordered)))
           "")]
+      ;; Settle every inactive row before an active dependency can populate
+      ;; the cache. Publish only after both passes succeed.
+      [inactive
+        (build-package-resolve-inactive-lock-rows
+          (& manifest-dir)
+          (& lock-state)
+          (& policy)
+          (& manifest.deps.ordered)
+          (package_dep_core.clone-package-dep-context (& context))
+          (target_cfg.clone-compiler-target-cfg (& target)))]
       [resolved
         (try
-          (build-package-resolve-inactive-lock-rows
-            (& manifest-dir)
-            (& lock-state)
+          (build-package-resolve-deps-with-lock
+            (&mut paths.fetched-sources)
+            (string.copy (& manifest-dir))
+            (& lock-state.entries)
             (& policy)
-            (& manifest.deps.ordered)
-            (package_dep_core.clone-package-dep-context (& context))
-            (target_cfg.clone-compiler-target-cfg (& target))
-            (try
-              (build-package-resolve-deps-with-lock
-                (&mut paths.fetched-sources)
-                (string.copy (& manifest-dir))
-                (& lock-state.entries)
-                (& policy)
-                (load.compiler-pkg-deps-list active)
-                0))))]
+            (load.compiler-pkg-deps-list active)
+            0
+            ;; Offline cannot populate the cache. Preserve its active-cache
+            ;; diagnostic precedence over an unprovable inactive pin.
+            (if (pkg_policy.package-policy-offline? (& policy))
+              inactive
+              (Ok (try inactive)))))]
       [_
         (try
           (build-package-maybe-write-lock
@@ -6993,9 +7025,9 @@
         (-= index 1)))
     rollback))
 
-;; Only archive publication enables cancellation here. The Linux publisher
-;; runs on the CLI thread, so deferring SIGINT/SIGTERM here preserves normal
-;; signal delivery once the transaction and stage cleanup are finished.
+;; Archive publication and inactive ref resolution run on the CLI thread.
+;; Deferring SIGINT/SIGTERM on Linux preserves normal signal delivery after
+;; cleanup and lets either operation stop at a cancellation checkpoint.
 (cfg
   (not windows)
   (define (build-package-publication-signal-bit [signal : i64])
