@@ -4658,8 +4658,8 @@
         ;; there should be no caller-saved %r9 save/restore wrapper around it.
         (asm-lacks? a1 "    movq %r9, %rax\n    movq %rax, -")
         (asm-lacks? a1 "(%rbp), %r9\n")
-        (asm-has? a1 "    movq %r12, _tl_g5(%rip)\n")
-        (asm-has? a1 "    movq %r12, _tl_g5b(%rip)\n")
+        (asm-has? a1 "    movq %r15, _tl_g5(%rip)\n")
+        (asm-has? a1 "    movq %r15, _tl_g5b(%rip)\n")
         ;; %rbp is now the 6th callee-saved register (M-G3 stage 2), so the
         ;; call-spanning var 4 is homed in %rbp; var 6 remains rematerialised
         ;; after the call. W3 step (a): the literal recompute is now decided
