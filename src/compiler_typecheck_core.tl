@@ -119637,10 +119637,14 @@
   [origin : (& ast.AstExpr)]) : ResultMacroSexpr
   (match pattern
     [(Binding name)
-      (Ok
-        (macro-spanned-symbol-id
-          (macro-output-source-identity-id-at session name "pattern-binding")
-          span))]
+      (let
+        [id : i64
+          (macro-output-source-identity-id-at session name "pattern-binding")]
+        [at : token.SourceSpan span]
+        (when
+          (parser.parse-ast-dotted-pattern-name? id)
+          (set! at.end-col (bit-not at.end-col)))
+        (Ok (macro-spanned-symbol-id id at)))]
     [(Wildcard)
       (Ok (macro-spanned-symbol-id (cbi.compiler-builtin-ctfe "_") span))]
     [(Literal lit) (Ok (macro-literal-to-spanned-sexpr lit span))]

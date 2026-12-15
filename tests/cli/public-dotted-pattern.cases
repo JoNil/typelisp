@@ -1,0 +1,217 @@
+# A dotted name in a pattern is the nullary variant it names at -Os too; the
+# integration manifest covers the other levels (#11753).
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case dotted-pattern-optimize-for-size
+run run "{{root}}/tests/integration/dotted_pattern/first_arm.tl" --opt-level s
+exit 42
+stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/nullary.tl" --opt-level s
+exit 42
+stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/owned.tl" --opt-level s
+exit 42
+stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/binding_clause.tl" --opt-level s
+exit 42
+stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/output.tl" --opt-level s
+exit 42
+stderr empty
+
+# A dotted name that is no variant, or not one of the payload's enum, is an
+# error, never a binder. These diagnostics carry no specific code yet, so they
+# live here rather than in the safety corpus.
+case dotted-pattern-unknown-name
+file gen.tl
+(defstruct S
+  (a i64)
+  (b i64))
+
+(defenum E
+  (A i64)
+  (B))
+
+(defenum K
+  (P E)
+  (Q S))
+(defmacro (is-nope [value : Expr]) : Expr
+  `(match ,value
+    [(K.P E.Nope) 1]
+    [_ 2]))
+end-file
+file unknown_reject.tl
+(defenum E
+  (A i64)
+  (B))
+
+(defenum K
+  (P E)
+  (Q i64))
+
+(defstruct H
+  (e E)
+  (n i64))
+
+(define (main) : i64
+  (match (K.P (E.A 1))
+    [(K.P Bogus.Nope) 1]
+    [_ 2]))
+end-file
+file alias_unknown_reject.tl
+(import gen as g)
+
+(define (main) : i64
+  (match (g.K.P g.E.B)
+    [(g.K.P g.E.Nope) 1]
+    [_ 2]))
+end-file
+file unqualified_import_reject.tl
+(import gen)
+
+(define (main) : i64
+  (match (gen.K.P (gen.E.A 1))
+    [(gen.K.P E.B) 1]
+    [_ 2]))
+end-file
+file other_enum_reject.tl
+(import gen)
+
+(defenum F
+  (B))
+
+(defenum K
+  (P F))
+
+(define (main) : i64
+  (match (K.P F.B)
+    [(K.P gen.E.B) 1]
+    [_ 2]))
+end-file
+file template_unknown_reject.tl
+(import gen)
+
+(define (main) : i64
+  (gen.is-nope (gen.K.P gen.E.B)))
+end-file
+file scalar_reject.tl
+(define (main) : i64
+  (match 4
+    [a.b 3]))
+end-file
+step unknown
+run check "{{dir}}/unknown_reject.tl"
+exit 1
+stderr contains unknown variant Bogus.Nope
+stderr contains unknown_reject.tl:15:6
+step alias-unknown
+run check "{{dir}}/alias_unknown_reject.tl"
+exit 1
+stderr contains unknown variant g.E.Nope
+stderr contains alias_unknown_reject.tl:5:6
+step unqualified-import
+run check "{{dir}}/unqualified_import_reject.tl"
+exit 1
+stderr contains unknown variant E.B
+stderr contains unqualified_import_reject.tl:5:6
+step other-enum
+run check "{{dir}}/other_enum_reject.tl"
+exit 1
+stderr contains variant gen.E.B belongs to enum gen/E, not F
+stderr contains other_enum_reject.tl:11:6
+step template-unknown
+run check "{{dir}}/template_unknown_reject.tl"
+exit 1
+stderr contains unknown variant E.Nope
+stderr contains gen.tl:14:6
+step scalar
+run check "{{dir}}/scalar_reject.tl"
+exit 1
+stderr contains scalar match only supports literal, binding, or wildcard patterns
+stderr contains scalar_reject.tl:3:6
+
+# `pattern-list-bindings` builds binders even when its prefix is dotted, in a
+# dependency's native macro image and in source CTFE alike. `expand` runs no
+# program, so the same two files, compiled without a package, run the source one.
+case dotted-pattern-computed-binders
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(import stdlib.comptime)
+(defenum K
+  (P i64 i64)
+  (Q))
+(defmacro (is-p [v : Expr]) : Expr
+  (comptime.expr-match
+    v
+    (comptime.match-arm-list-cons
+      (comptime.match-arm
+        (comptime.pattern-variant "P" (comptime.pattern-list-bindings "a.b" 2))
+        (comptime.expr-int 42))
+      (comptime.match-arm-list-cons
+        (comptime.match-arm (comptime.pattern-wildcard) (comptime.expr-int 2))
+        (comptime.match-arm-list-empty)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64
+  (dep.is-p (dep.K.P 1 2)))
+end-file
+file main.tl
+(import dep.src.lib as dep)
+(define (main) : i64
+  (dep.is-p (dep.K.P 1 2)))
+end-file
+step source-run
+cwd {{dir}}
+run run main.tl
+exit 42
+stderr empty
+step native-run
+cwd {{dir}}/app
+run run --manifest-path typelisp.pkg
+exit 42
+step native-expand
+run expand --manifest-path typelisp.pkg --at 3:4
+stderr empty
+stdout contains route: native-tlci
+stdout contains (P a.b0 a.b1)
+step source-expand
+run expand --manifest-path typelisp.pkg --at 3:4 --dependency-macros-from-source
+stderr empty
+stdout contains route: source-ctfe
+stdout contains (P a.b0 a.b1)
+
+# The integration fixture's macros, run from a dependency's native image.
+case dotted-pattern-native-output
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+sh mkdir -p "{{dir}}/dep/src" "{{dir}}/app/src" && cp "{{root}}/tests/integration/dotted_pattern/output_lib.tl" "{{dir}}/dep/src/lib.tl"
+sh sed 's/(import output_lib as lib)/(import dep.src.lib as lib)/' "{{root}}/tests/integration/dotted_pattern/output.tl" > "{{dir}}/app/src/main.tl"
+cwd {{dir}}/app
+run run --manifest-path typelisp.pkg
+exit 42
+run run --manifest-path typelisp.pkg --opt-level 2
+exit 42
+run expand --manifest-path typelisp.pkg
+stderr empty
+stdout contains (native-tlci)
+# A lambda and spliced operand clauses always send their macro to source CTFE.
+sh test "$(grep '(source-ctfe)' "{{stdout}}" | sed 's/ at .*//' | sort -u | tr -d ' \n')" = dep.src.lib/operand-armsdep.src.lib/written-lambda
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+stderr empty
+stdout contains (source-ctfe)
+stdout not-contains (native-tlci)
