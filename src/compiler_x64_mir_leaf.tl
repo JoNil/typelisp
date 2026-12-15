@@ -7947,6 +7947,9 @@
           (set! (array-ref none v) (no-addr)))
         (set! bare.used w.used)
         (set! bare.s1 (first-free free))
+        ;; Without a scratch register frameless code may not lower: keep the
+        ;; frame then rather than lose the function to text.
+        (when (< bare.s1 0) (return (wrap.wrap-new 0)))
         (set! bare.s2 (first-free (bit-and free (- free 1))))
         (set!
           bare.daddr
