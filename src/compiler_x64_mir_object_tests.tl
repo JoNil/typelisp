@@ -1345,7 +1345,7 @@ entry_fn:
         (= cold 1))
       (outline-test-commit! sink "fb" (= cold 1))
       (outline-test-commit! sink "fc" (= cold 1))
-      (mir_shrink.outline-runs! sink.address)
+      (mir_shrink.outline-runs! sink.address false)
       (let
         [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
         (test.assert-i64-eq
@@ -1473,7 +1473,7 @@ entry_fn:
     (outline-test-commit! sink "fa" true)
     (outline-test-commit! sink "fb" true)
     (outline-test-commit! sink "fc" true)
-    (mir_shrink.outline-runs! sink.address)
+    (mir_shrink.outline-runs! sink.address false)
     (let
       [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (test.assert-i64-eq
@@ -1535,7 +1535,7 @@ entry_fn:
           true
           1
           (& b))))
-    (mir_shrink.outline-runs! sink.address)
+    (mir_shrink.outline-runs! sink.address false)
     (let
       [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (test.assert-i64-eq ou.fn-units.len 4 "three callers share one helper")
@@ -1874,3 +1874,298 @@ entry_fn:
           "calls of the entry")
         (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
         unit))))
+
+;; The carry into the helper crosses push/call, the carry out crosses ret/pop.
+;; The two adds and ret are already shared before the prefix shrinks.
+(test
+  mir-shrink-size-calls-preserve-carry-and-shared-tail
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (for [i (iterator.range 1 3)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.cmp! (&mut b) mir_obj.mir-op-cmp-ri 8 7 0 i)
+        (mir_leaf.mem! (&mut b) mir_obj.mir-op-lea-idx 8 0 7 6 2 0 8192)
+        (mir_leaf.mov! (&mut b) mir_obj.mir-op-mov-zx 1 8 6 0 0)
+        (mir_leaf.rr! (&mut b) 1 2)
+        (mir_leaf.alu!
+          (&mut b)
+          mir_obj.mir-op-alu-rr
+          8
+          mir_obj.mir-alu-adc
+          0
+          8
+          0)
+        (mir_leaf.alu!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-adc
+          0
+          0
+          i)
+        (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 7)
+        (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 8)
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (if (= i 1)
+            "fa"
+            "fb")
+          false
+          false
+          1
+          (& b))))
+    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.outline-runs! sink.address true)
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq u.fn-units.len 3 "one private helper")
+      (test.assert-i64-eq
+        u.fn-tail.len
+        u.fn-instrs.len
+        "tail indices include the helper")
+      (test.assert-i64-eq (array-ref u.fn-tail.slots 5) 1 "shifted anchor")
+      (test.assert-true (< (array-ref u.fn-tail.slots 13) 0) "shifted cut")
+      (let
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [reference
+          (unwrap-object
+            (linux_asm.assemble-linux-x64-object
+              ".text
+.globl fa
+.type fa,@function
+fa:
+    cmpq $1, %rdi
+    pushq %rbx
+    call .Lrun
+    popq %rbx
+    adcq $1, %rax
+.Ltail:
+    addq $7, %rax
+    addq $8, %rax
+    ret
+.size fa, .-fa
+.globl fb
+.type fb,@function
+fb:
+    cmpq $2, %rdi
+    pushq %rbx
+    call .Lrun
+    popq %rbx
+    adcq $2, %rax
+    jmp .Ltail
+.size fb, .-fb
+.Lrun:
+    leaq 8192(%rdi,%rsi,4), %rax
+    movzbl %sil, %r8d
+    movq %rdx, %rcx
+    adcq %r8, %rax
+    ret
+"
+              false))]
+        (test.assert-true
+          (string.eq (& obj.bytes) (& reference.bytes))
+          "aligned calls, exact widths, private target and relocated jump")))))
+
+(test
+  mir-shrink-size-charges-every-site-and-the-return
+  (for [mode (iterator.range 0 5)]
+    (let
+      [sink (mir_obj.mir-data-sink-new (= mode 4) false)]
+      (for [i (iterator.range 1 3)]
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          ;; Two movabs need another slot. Three low moves cost 15 bytes:
+          ;; twice 7 plus 15 plus ret breaks even. A REX prefix tips it.
+          (cond
+            [(= mode 0)
+              (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 4294967296)
+              (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 4294967297)]
+            [(= mode 3)
+              ;; Overlapping 4-grams have only one independent occurrence.
+              (for [_ (iterator.range 0 7)]
+                (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 4660))]
+            [else
+              (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 10)
+              (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 11)
+              (tail-test-push!
+                (&mut b)
+                mir_obj.mir-op-mov-ri
+                (if (= mode 1)
+                  2
+                  8)
+                12)])
+          (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 i)
+          (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            (if (= i 1)
+              "fa"
+              "fb")
+            false
+            false
+            1
+            (& b)))
+        (when (= mode 3) (break)))
+      (mir_shrink.outline-runs! sink.address true)
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-i64-eq
+          u.fn-units.len
+          (if (= mode 2)
+            3
+            2)
+          "only net savings")
+        (when
+          (= mode 3)
+          (test.assert-i64-eq
+            (array-ref u.fn-units.slots 1).instr-len
+            4
+            "two disjoint triples"))
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+        unit))))
+
+;; Two different prefixes end in a profitable repeated run. Even a
+;; profitable run belongs to the tail if its first instruction is an anchor.
+(test
+  mir-shrink-size-reserves-shared-suffixes-and-skips-folds
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [names (array "fa" "fb" "fc")]
+    (for [i (iterator.range 0 3)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 (% i 2))
+        (for [k (iterator.range 1 5)]
+          (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ 1024 k)))
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (array-ref names i))
+          false
+          false
+          1
+          (& b))))
+    (mir_shrink.fold-identical-functions!
+      sink.address
+      (& (__tl_make-array i64 0)))
+    (mir_shrink.merge-tails! sink.address true)
+    (mir_shrink.outline-runs! sink.address true)
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq
+        u.fn-units.len
+        3
+        "no savings from code already shared")
+      (test.assert-i64-eq (array-ref u.fn-fold.slots 2) 0 "fold kept")
+      (test.assert-i64-eq (array-ref u.fn-tail.slots 1) 1 "anchor kept")
+      (test.assert-true (< (array-ref u.fn-tail.slots 7) 0) "cut kept")
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+      unit)))
+
+(test
+  mir-shrink-size-discards-stale-tail-when-no-cut-remains
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [ptr (mir_obj.mir-data-sink-ptr sink)]
+    (for [i (iterator.range 1 3)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (for [j (iterator.range 0 4)]
+          (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ j 1024)))
+        (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 i)
+        (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 100)
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (if (= i 1)
+            "fa"
+            "fb")
+          false
+          false
+          1
+          (& b))))
+    (mir_shrink.merge-tails! sink.address true)
+    ;; Make the last move distinct after planning to force an empty replan.
+    (unsafe
+      (test.assert-i64-eq (deref ptr).fn-tail.len 14 "first plan has a cut")
+      (set! (array-ref (deref ptr).fn-instrs.slots 12).imm 101))
+    (mir_shrink.outline-runs! sink.address true)
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq u.fn-units.len 3 "one helper")
+      (test.assert-i64-eq u.fn-tail.len 0 "no stale plan")
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
+      unit)))
+
+(test
+  mir-shrink-size-vetoes-unsafe-leaves
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [j (iterator.range 0 4)]
+      (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 (+ 1024 j)))
+    (mir_leaf.mem! (&mut b) mir_obj.mir-op-lea-idx 8 0 7 6 1 0 0)
+    (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+    (for [_ (iterator.range 0 10)]
+      (mir_obj.mir-fn-builder-commit! sink "fa" false false 1 (& b)))
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [lea (array-ref u.fn-instrs.slots 4)]
+      (for [i (iterator.range 0 9)]
+        (let
+          [bad (&mut (array-ref u.fn-units.slots (+ i 1)))]
+          (cond
+            [(= i 0) (set! bad.function-section true)]
+            [(= i 1) (set! bad.debug-fn 0)]
+            [(= i 2) (set! bad.seh-at 1)]
+            [(= i 3) (set! bad.seh-push-count 0)]
+            [(= i 4) (set! bad.row-count 1)]
+            [(= i 5) (set! bad.block-count 2)]
+            [(= i 6) (set! bad.symbol "_tl_stdlib_crypto_secret")]
+            [(= i 7) (set! bad.symbol "tl_start")]
+            [else (set! bad.entry "other")])
+          (test.assert-i64-eq
+            (mir_shrink.leaf-prefix-end (& u.fn-instrs) (& u.fn-tail) bad)
+            bad.instr-start
+            "excluded caller")))
+      (test.assert-i64-eq
+        (mir_shrink.leaf-prefix-end
+          (& u.fn-instrs)
+          (& u.fn-tail)
+          (& (array-ref u.fn-units.slots 0)))
+        5
+        "plain register leaf")
+      (for [i (iterator.range 0 12)]
+        (let
+          [bad lea]
+          (cond
+            [(= i 0) (set! bad.dst 3)]
+            [(= i 1) (set! bad.src1 3)]
+            [(= i 2) (set! bad.src2 3)]
+            [(= i 3) (set! bad.src1 4)]
+            [(= i 4) (set! bad.src2 4)]
+            [(= i 5) (set! bad.src1 (cast mir_obj.mir-rip-reg : u8))]
+            [(= i 6) (set! bad.op (cast mir_obj.mir-op-load : u8))]
+            [(= i 7)
+              (set! bad.op (cast mir_obj.mir-op-store-r : u8))
+              (set! bad.src1 4)
+              (set! bad.imm -8)]
+            [(= i 8) (set! bad.op (cast mir_obj.mir-op-call-sym : u8))]
+            [(= i 9) (set! bad.op (cast mir_obj.mir-op-jcc : u8))]
+            [(= i 10) (set! bad.flags 1)]
+            [else (set! bad.dst 4)])
+          (set! (array-ref u.fn-instrs.slots 4) bad)
+          (test.assert-i64-eq
+            (mir_shrink.leaf-prefix-end
+              (& u.fn-instrs)
+              (& u.fn-tail)
+              (& (array-ref u.fn-units.slots 0)))
+            0
+            "unsafe instruction vetoes the entire prefix"))))))
