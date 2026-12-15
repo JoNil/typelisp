@@ -1968,6 +1968,24 @@
           [(Some handle) (Some handle)]
           [(None) None])])))
 
+;; A macro call in a body that is not expanded, such as a test's. A qualified key
+;; names its module; a bare one means what it does in the current module.
+(define (use-macro-handle [ctx : tc.TcContext] [lookup-id : i64])
+  (:cold) : i64
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
+    [key-id : i64 (ast.ast-nominal-name-id-key lookup-id)]
+    (if (csym.compiler-composite-pair-key-id? key-id)
+      (csym.compiler-symbols-lookup-macro-in-module-id-or
+        symbols
+        (csym.compiler-composite-pair-left-id key-id)
+        (csym.compiler-composite-pair-right-id key-id)
+        (csym.compiler-symbols-missing-handle))
+      (tc.macro-visible-handle-in-module
+        symbols
+        (tc.tc-context-module-id ctx)
+        key-id))))
+
 ;; `lookup-id` is the key that the source name `name-id` resolved to. A qualified
 ;; variant has no value key, so its own spelling names it.
 (define (use-handle [ctx : tc.TcContext] [name-id : i64] [lookup-id : i64])
@@ -1977,15 +1995,16 @@
     (match (csym.compiler-symbols-lookup-value-id symbols lookup-id)
       [(Some handle) (Some handle)]
       [(None)
-        (match (csym.compiler-symbols-lookup-macro-id symbols lookup-id)
-          [(Some handle) (Some handle)]
-          [(None)
+        (let
+          [macro-handle : i64 (use-macro-handle ctx lookup-id)]
+          (if (csym.compiler-symbols-handle-found? macro-handle)
+            (Some macro-handle)
             (match (csym.compiler-symbols-lookup-type-id symbols lookup-id)
               [(Some handle) (Some handle)]
               [(None)
                 (match (tc.tc-dotted-alias-variant-handle ctx name-id)
                   [(Some handle) (Some handle)]
-                  [(None) None])])])])))
+                  [(None) None])])))])))
 
 (define (handle-module-id [ctx : tc.TcContext] [handle : i64])
   (:cold) : i64

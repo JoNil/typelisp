@@ -1642,6 +1642,99 @@
         false]
       [(Err _) false])))
 
+(define semantic-test-body-macro-path : String
+  "src/tests/semantic_test_body_macros.tl")
+
+;; The first definition of `name` in `definition-path` (any file when empty) is
+;; what each of the entry's `use-count` uses of it names.
+(define (compiler-check-semantic-index-test-body-macro-ok?
+  [source : String]
+  [definition-path : (& str)]
+  [name : String]
+  [use-count : i64]) : bool
+  (match (compiler-check-source-index-with-roots
+    (string.copy (& semantic-test-body-macro-path))
+    source
+    (svec.new))
+    [(Ok _ index)
+      (let
+        [definition-index : i64
+          (compiler-semantic-source-index-find-name-occurrence
+            (& index)
+            definition-path
+            (& name)
+            Definition
+            0)]
+        [ok : bool
+          (and
+            (>= definition-index 0)
+            (<
+              (compiler-semantic-source-index-find-name-occurrence
+                (& index)
+                (& semantic-test-body-macro-path)
+                (& name)
+                Use
+                use-count)
+              0))]
+        (for [occurrence (iterator.range 0 use-count)]
+          (let
+            [use-index : i64
+              (compiler-semantic-source-index-find-name-occurrence
+                (& index)
+                (& semantic-test-body-macro-path)
+                (& name)
+                Use
+                occurrence)]
+            (when
+              (or
+                (< use-index 0)
+                (not
+                  (sem.compiler-semantic-symbol-id-eq?
+                    (__tl-project-field
+                      (sem.compiler-semantic-source-index-get
+                        (& index)
+                        definition-index)
+                      symbol)
+                    (__tl-project-field
+                      (sem.compiler-semantic-source-index-get
+                        (& index)
+                        use-index)
+                      symbol))))
+              (set! ok false))))
+        (sem.compiler-semantic-source-index-release! (&mut index))
+        ok)]
+    [(Partial _ partial)
+      (sem.compiler-semantic-source-index-release! (&mut partial))
+      false]
+    [(Err _) false]))
+
+;; A test body is not expanded, so its macro uses resolve by name: the module's
+;; own and imported macros first, then the prelude's.
+(define (compiler-check-semantic-index-test-body-macros-ok?) : bool
+  (and
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(define (main) : i64 0)
+(test t (when true unit))"
+      ""
+      "when"
+      1)
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(module zoo)
+(defmacro (hlp [a : i64]) : i64 `(+ ,a 1))
+(define (plain [a : i64]) : i64 (hlp a))
+(test t (if (= (hlp 1) 2) unit unit))"
+      (& semantic-test-body-macro-path)
+      "hlp"
+      2)
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(module zoo)
+(defmacro (and [a : bool] [b : bool]) : bool `(if ,a ,b false))
+(define (both [a : bool]) : bool (and a a))
+(test t (if (and true true) unit unit))"
+      (& semantic-test-body-macro-path)
+      "and"
+      2)))
+
 (define (compiler-check-semantic-index-inferred-visibility-ok?
   [index : (& index sem.CompilerSemanticSourceIndex)]
   [path : String]
@@ -4800,6 +4893,7 @@
     [macro-ok : bool
       (and
         (compiler-check-semantic-index-macro-call-sites-ok?)
+        (compiler-check-semantic-index-test-body-macros-ok?)
         (compiler-check-semantic-index-generated-cfg-ok?))]
     [macro-timing-ok : bool
       (compiler-semantic-index-smoke-timing-record

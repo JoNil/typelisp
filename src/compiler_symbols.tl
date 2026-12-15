@@ -745,15 +745,6 @@
   (match symbols
     [(CompilerSymbols _ _ macros _ _ _) (compiler-symbol-map-revision macros)]))
 
-(define (compiler-symbols-lookup-macro-id
-  [symbols : (& symbols CompilerSymbols)]
-  [name-id : i64]) : option_i64.Option
-  (match symbols
-    [(CompilerSymbols _ _ macros _ _ _)
-      (compiler-symbol-map-lookup-id
-        (& macros)
-        (compiler-symbol-name-id-key name-id))]))
-
 (define (compiler-symbols-missing-handle) : i64
   (compiler-symbol-map-missing-handle))
 

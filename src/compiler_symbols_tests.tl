@@ -765,7 +765,10 @@
             (and
               (=
                 (compiler-symbol-lookup-score
-                  (csym.compiler-symbols-lookup-macro-id symbols all-id)
+                  (csym.compiler-symbols-lookup-macro-in-module-id
+                    symbols
+                    (csym.compiler-symbol-root-module-id)
+                    all-id)
                   (csym.compiler-symbol-kind-defmacro)
                   0)
                 1)
@@ -809,7 +812,10 @@
                 1)
               (=
                 (compiler-symbol-lookup-score
-                  (csym.compiler-symbols-lookup-macro-id symbols same-id)
+                  (csym.compiler-symbols-lookup-macro-in-module-id
+                    symbols
+                    (csym.compiler-symbol-root-module-id)
+                    same-id)
                   (csym.compiler-symbol-kind-defmacro)
                   1)
                 1)))]
@@ -854,7 +860,10 @@
                 1)
               (=
                 (compiler-symbols-miss-score
-                  (csym.compiler-symbols-lookup-macro-id symbols same-id))
+                  (csym.compiler-symbols-lookup-macro-in-module-id
+                    symbols
+                    (csym.compiler-symbol-root-module-id)
+                    same-id))
                 1)))]
         [(Err _) false])]
     [(Err _) false]))
@@ -872,7 +881,10 @@
             (and
               (=
                 (compiler-symbol-lookup-score
-                  (csym.compiler-symbols-lookup-macro-id symbols same-id)
+                  (csym.compiler-symbols-lookup-macro-in-module-id
+                    symbols
+                    (csym.compiler-symbol-root-module-id)
+                    same-id)
                   (csym.compiler-symbol-kind-defmacro)
                   0)
                 1)
@@ -1235,8 +1247,9 @@
                             1)
                           (=
                             (compiler-symbols-miss-score
-                              (csym.compiler-symbols-lookup-macro-id
+                              (csym.compiler-symbols-lookup-macro-in-module-id
                                 appended
+                                (csym.compiler-symbol-root-module-id)
                                 macro-id))
                             1)))]
                     [(Err _) false])])]
@@ -1923,15 +1936,17 @@
                     1)
                   (=
                     (compiler-symbols-miss-score
-                      (csym.compiler-symbols-lookup-macro-id
+                      (csym.compiler-symbols-lookup-macro-in-module-id
                         symbols
-                        (csym.compiler-symbol-module-key-id-by-id
-                          alias-id
-                          all-id)))
+                        alias-id
+                        all-id))
                     1)
                   (=
                     (compiler-symbols-miss-score
-                      (csym.compiler-symbols-lookup-macro-id symbols all-id))
+                      (csym.compiler-symbols-lookup-macro-in-module-id
+                        symbols
+                        (csym.compiler-symbol-root-module-id)
+                        all-id))
                     1)
                   (=
                     (compiler-symbols-miss-score
