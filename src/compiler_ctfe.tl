@@ -3593,8 +3593,8 @@
 ;; u64. The static type travels beside the value: every node that can yield an
 ;; integer stores its kind in `ctfe-int-result-kind` (i64 for builtin calls and
 ;; field reads), so a caller reads its operand's kind right after evaluating
-;; it. Kinds 1-8 are the integer types. A literal in a context typed other than
-;; i32 takes that type (`ctfe-literal-context-type`). Otherwise an unannotated
+;; it. Kinds 1-8 are the integer types. A literal in an integer context takes
+;; that type (`ctfe-literal-context-type`). Otherwise an unannotated
 ;; literal is `ctfe-int-kind-literal` (exact; a cast reads it as written) and
 ;; takes its peer operand's or branch's type; wrapping arithmetic on untyped
 ;; operands stays untyped (`ctfe-int-kind-untyped`), because wrapping commutes
@@ -3608,6 +3608,10 @@
   9)
 (define ctfe-int-kind-untyped : i64
   10)
+
+;; The expected kind of a shift the checker types alone (`ctfe-eval-id-alone`).
+(define ctfe-int-kind-none : i64
+  -1)
 (define ctfe-int-result-kind : i64
   7)
 
@@ -3940,8 +3944,9 @@
 
 ;; Resolve an integer operator's kind: an untyped operand takes the context's
 ;; type (EXPECTED-KIND, 0 for none), else the other operand's type (a shifted
-;; literal its count's); two untyped operands stay untyped through wrapping
-;; arithmetic but use the i32 default for any other operator (SPEC 2.4).
+;; literal its count's), and a computed shift operand without a context
+;; (`ctfe-int-kind-none`) is an i32; two untyped operands stay untyped through
+;; wrapping arithmetic but use the i32 default for any other operator (SPEC 2.4).
 (define (ctfe-eval-bin-int
   [op : ast.AstBinOp]
   [a : i64]
@@ -3955,7 +3960,8 @@
     [kind : i64
       (cond
         [(not (ctfe-int-kind-untyped? a-kind)) a-kind]
-        [(!= expected-kind 0) expected-kind]
+        [(> expected-kind 0) expected-kind]
+        [(< expected-kind 0) ctfe-int-kind-i32]
         [(not (ctfe-int-kind-untyped? b-kind)) b-kind]
         [else
           (match op
@@ -4071,13 +4077,12 @@
             "comptime: non-finite f32 result is not supported"
             "comptime: non-finite f64 result is not supported"))))))
 
-;; The type a context gives its literals when it differs from their default
-;; type (i32, f64). Contexts of a default type carry no expected type, so
-;; evaluating them pays nothing.
+;; The type a context gives its literals: an integer type, or f32 (an f64
+;; context carries no expected type, as a float literal is already f64).
 (define (ctfe-literal-context-type [ty : (& ast.AstType)]) : ast.AstMaybeType
   (match ty
     [(F32) (ast.AstMaybeType.Some (F32))]
-    [(or (I8) (U8) (I16) (U16) (U32) (I64) (U64))
+    [(or (I8) (U8) (I16) (U16) (I32) (U32) (I64) (U64))
       (ast.AstMaybeType.Some (deref ty))]
     [(Region _ inner) (ctfe-literal-context-type (& (ast.ty-node-get inner)))]
     [_ (ast.AstMaybeType.No)]))
@@ -4641,7 +4646,7 @@
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval-id inner-id (& env) fuel)
+  (match (ctfe-eval-id-alone inner-id env fuel (& (ast.AstMaybeType.No)))
     [(Ok value next-fuel)
       (let
         [from-ty : ast.AstType
@@ -11652,6 +11657,64 @@
           [(Err diag) (Err diag)]))]
     [(Err diag) (Err diag)]))
 
+;; Evaluate EXPR-ID where the checker types it alone (a cast operand, an
+;; unannotated binding, a scrutinee) or, without EXPECTED, as such a shift's
+;; left operand: a shift there has its left operand's own type, so a computed
+;; untyped left is an i32 whatever its count's type. A literal left takes the
+;; count's type, and a nested `comptime` left is typed by its value.
+(define (ctfe-eval-id-alone
+  [expr-id : i64]
+  [env : CtfeEnv]
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
+  (let
+    [node : ast.AstExpr
+      (ast.ast-expr-unspan-with-pools
+        (& (ctfe-env-pools (& env)))
+        (& (ctfe-ast-get (& env) expr-id)))]
+    (match (& node)
+      [(Binary op left-id right-id)
+        (if (and
+          (match op
+            [(or (Shl) (Shr)) true]
+            [_ false])
+          (match expected
+            [(No) true]
+            [(Some _) false]))
+          (match (ctfe-eval-id-alone left-id env (- fuel 1) expected)
+            [(Ok lv left-fuel)
+              (let
+                [left-kind : i64 ctfe-int-result-kind]
+                (match (compiler-ctfe-eval-id right-id (& env) left-fuel)
+                  [(Ok rv right-fuel)
+                    (match (ctfe-apply-binop-kinds
+                      op
+                      lv
+                      left-kind
+                      (& rv)
+                      ctfe-int-result-kind
+                      (match (ast.ast-expr-unspan-with-pools
+                        (& (ctfe-env-pools (& env)))
+                        (& (ctfe-ast-get (& env) left-id)))
+                        [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Let _)
+                             (Begin _) (Unsafe _) (Match _))
+                          ctfe-int-kind-none]
+                        [_ 0])
+                      (& node)
+                      env
+                      right-fuel)
+                      [(Ok value next-fuel) (Ok value next-fuel)]
+                      [(Err diag)
+                        (Err
+                          (ctfe-diagnostic-fill-expr-id-span
+                            diag
+                            (& (ctfe-env-pools (& env)))
+                            expr-id))])]
+                  [(Err diag) (Err diag)]))]
+            [(Err diag) (Err diag)])
+          (ctfe-eval-id-expected expr-id (& env) fuel expected))]
+      [_ (ctfe-eval-id-expected expr-id (& env) fuel expected)])))
+
 ;; Without a context the operands of arithmetic and comparisons type each
 ;; other as the checker does: the right operand is checked at the left
 ;; operand's type, and a bare literal on the left takes the right operand's
@@ -11956,11 +12019,7 @@
             (match (& declared)
               [(Some declared-ty) (ctfe-literal-context-type declared-ty)]
               [(No) (ast.AstMaybeType.No)])]
-          (match (ctfe-eval-id-expected
-            value-expr-box
-            (& env)
-            fuel
-            (& value-expected))
+          (match (ctfe-eval-id-alone value-expr-box env fuel (& value-expected))
             [(Ok value value-fuel)
               (let
                 [value-expr : ast.AstExpr (ctfe-ast-get (& env) value-expr-box)]
@@ -12434,7 +12493,7 @@
   [env : CtfeEnv]
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
-  (match (compiler-ctfe-eval-id scrutinee-id (& env) fuel)
+  (match (ctfe-eval-id-alone scrutinee-id env fuel (& (ast.AstMaybeType.No)))
     [(Ok value scrutinee-fuel)
       (match (& value)
         [(I64 n)

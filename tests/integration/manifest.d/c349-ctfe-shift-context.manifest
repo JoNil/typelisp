@@ -1,0 +1,2 @@
+# A comptime shift of an untyped value has its run-time type (#11846).
+ctfe_shift_context|all|0,1,2|tests/integration/ctfe_shift_context.tl|42|-|-|stdlib/io.tl|-
