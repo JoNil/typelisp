@@ -10,7 +10,6 @@
 ;; enumeration fall back to the manifest entry source.
 (import stdlib.iterator)
 (import source_text_core as source_text)
-(import compiler_owned_view as owned_view)
 (import package_cache_inventory as cache_inventory)
 (import stdlib.fs)
 (import stdlib.byte_buf)
@@ -388,7 +387,7 @@
 
 (define (package-source-fetched-checkout-audit-error
   [package-name : (& str)]
-  [checkout-root : String]
+  [checkout-root : (& checkout-root str)]
   [relative : (& str)])
   (:cold) : ResultPackageSourceConfinedPath
   (Err
@@ -430,7 +429,7 @@
 
 (define (package-source-fetched-checkout-audit-entry
   [package-name : (& str)]
-  [checkout-root : String]
+  [checkout-root : (& checkout-root str)]
   [relative : (& relative str)]
   [name : String])
   (:cold) : ResultPackageSourceConfinedPath
@@ -445,7 +444,7 @@
     (or
       (string.eq name ".git")
       (cache_inventory.package-inventory-build-output? (& name))))
-    (Ok checkout-root)
+    (Ok (string.copy checkout-root))
     (let
       [child-relative : String (package-source-relative-join relative name)]
       [child : String (package-source-root-join checkout-root child-relative)]
@@ -472,7 +471,7 @@
 
 (define (package-source-fetched-checkout-audit-entries-from
   [package-name : (& str)]
-  [checkout-root : String]
+  [checkout-root : (& checkout-root str)]
   [relative : (& relative str)]
   [entries : svec.Vec])
   (:cold) : ResultPackageSourceConfinedPath
@@ -482,15 +481,15 @@
         (try
           (package-source-fetched-checkout-audit-entry
             package-name
-            (owned_view.compiler-owned-shared-view checkout-root)
+            checkout-root
             relative
             (svec.get (& entries) index "")))]
       unit))
-  (Ok checkout-root))
+  (Ok (string.copy checkout-root)))
 
 (define (package-source-fetched-checkout-audit-dir
   [package-name : (& str)]
-  [checkout-root : String]
+  [checkout-root : (& checkout-root str)]
   [relative : String])
   (:cold) : ResultPackageSourceConfinedPath
   (let
@@ -531,7 +530,7 @@
         (if (fs.file-kind-directory? kind)
           (package-source-fetched-checkout-audit-dir
             package-name
-            normalized-root
+            (& normalized-root)
             "")
           (Err
             (package-source-fetched-boundary-message
@@ -670,9 +669,10 @@
     [dir : String (package-source-root-join root relative)]
     (match (fs.try-read-dir (& dir))
       [(ErrIoStringVector error)
-        (if (or
-          (io.error-not-found? (owned_view.compiler-owned-shared-view error))
-          (io.error-unsupported? (owned_view.compiler-owned-shared-view error)))
+        (if (match (& error)
+          [(io.IoNotFound _) true]
+          [(io.IoUnsupported _) true]
+          [_ false])
           (Ok acc)
           (package-source-read-dir-error command dir error))]
       [(OkIoStringVector entries)
@@ -705,7 +705,9 @@
   (:cold) : ResultPackageSourceList
   (match (fs.try-read-dir root)
     [(ErrIoStringVector error)
-      (if (io.error-unsupported? (owned_view.compiler-owned-shared-view error))
+      (if (match (& error)
+        [(io.IoUnsupported _) true]
+        [_ false])
         (Ok (package-source-entry-list root entry-path))
         (package-source-read-dir-error command (string.copy root) error))]
     [(OkIoStringVector entries)
@@ -732,7 +734,9 @@
   (:cold) : ResultPackageSourceList
   (match inspected
     [(ErrFsFileKind error)
-      (if (io.error-not-found? (owned_view.compiler-owned-shared-view error))
+      (if (match (& error)
+        [(io.IoNotFound _) true]
+        [_ false])
         (Ok acc)
         (package-source-entry-error command child-path error))]
     [(OkFsFileKind kind)
@@ -1113,29 +1117,29 @@
   (let
     [normalized-root : String (compiler_load.compiler-load-normalize-path root)]
     [normalized-path : String (compiler_load.compiler-load-normalize-path path)]
-    [relative : String
-      (if (= normalized-root ".")
-        (owned_view.compiler-owned-shared-view normalized-path)
-        (compiler_load.compiler-load-root-relative-path
-          normalized-root
-          normalized-path))]
-    (if (and
-      (> (string.string-length relative) 0)
-      (not (string.eq relative "."))
-      (fs.path-safe-relative? (& relative))
-      (package-source-tl-file? relative)
-      (not (string.eq relative normalized-path)))
-      relative
-      ;; A root of `.` has no lexical prefix after normalization; its
-      ;; normalized path is nevertheless a valid package-relative spelling.
+    ;; A root of `.` has no lexical prefix after normalization; its
+    ;; normalized path is nevertheless a valid package-relative spelling.
+    (if (= normalized-root ".")
       (if (and
-        (string.eq normalized-root ".")
         (> (string.string-length normalized-path) 0)
         (not (string.eq normalized-path "."))
         (fs.path-safe-relative? (& normalized-path))
         (package-source-tl-file? normalized-path))
         normalized-path
-        ""))))
+        "")
+      (let
+        [relative : String
+          (compiler_load.compiler-load-root-relative-path
+            normalized-root
+            normalized-path)]
+        (if (and
+          (> (string.string-length relative) 0)
+          (not (string.eq relative "."))
+          (fs.path-safe-relative? (& relative))
+          (package-source-tl-file? relative)
+          (not (string.eq relative normalized-path)))
+          relative
+          "")))))
 
 (define (package-source-binding-invalid-set-error
   [manifest-path : (& str)]

@@ -7808,6 +7808,7 @@
   (fallthrough be_state.CompilerBackendMaybeLabel))
 
 (defenum ResultCompilerBackendBranchEdges
+  (:must-use)
   (Ok CompilerBackendBranchEdges)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -12680,12 +12681,13 @@
 ;; Use the caller's aggregate bank walk. A parameter that advances the GP
 ;; bank by two and takes no stack space has exactly the same transport as
 ;; two scalar GP arguments, even following a mixed or rolled-back group.
-(define (compiler-backend-project-entry-words
+;; `words` marks each such parameter 1; it is empty when there is none.
+(define (compiler-backend-entry-word-params
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [func : compiler_ir_types.CompilerIrFunction]) : compiler_ir_types.CompilerIrFunction
-  (match (& func)
+  [func : (& compiler_ir_types.CompilerIrFunction)]) : (__tl_dyn-array i64)
+  (match func
     [(Function _ params _ vars (Array _) _ _)
       (let
         [banks : (Array i64 4) (make-array i64 4)]
@@ -12712,10 +12714,24 @@
                     (= (array-length words) 0)
                     (set! words (__tl_make-array i64 vars)))
                   (set! (array-ref words var) 1)))]))
-        (if (= (array-length words) 0)
-          func
-          (compiler_regalloc.compiler-reg-project-entry-words func words)))]
-    [_ func]))
+        words)]
+    [_ (__tl_make-array i64 0)]))
+
+(define (compiler-backend-project-entry-words
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [func : compiler_ir_types.CompilerIrFunction]) : compiler_ir_types.CompilerIrFunction
+  (let
+    [words : (__tl_dyn-array i64)
+      (compiler-backend-entry-word-params
+        type-segment-bases
+        target
+        program-index
+        (& func))]
+    (if (= (array-length words) 0)
+      func
+      (compiler_regalloc.compiler-reg-project-entry-words func words))))
 
 ;; --- hidden-result reuse ----------------------------------------------------
 ;; A hidden-result call returns the slot pointer it was passed: an internal
