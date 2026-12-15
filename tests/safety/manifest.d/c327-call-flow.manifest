@@ -62,3 +62,8 @@ call_flow_wide_function_value_reject|check-fail|tests/safety/call_flow_wide_func
 call_flow_wide_ok|run-exit|tests/safety/call_flow_wide_ok.tl|42|-
 call_flow_take_assigned_lambda_reject|check-fail|tests/safety/call_flow_take_assigned_lambda_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_assigned_lambda_ok|run-exit|tests/safety/call_flow_assigned_lambda_ok.tl|11|-
+call_flow_closure_literal_ok|run-exit|tests/safety/call_flow_closure_literal_ok.tl|3|-
+call_flow_closure_nested_reject|check-fail|tests/safety/call_flow_closure_nested_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_global_store_handle_reject|check-fail|tests/safety/call_flow_global_store_handle_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_global_store_field_reject|check-fail|tests/safety/call_flow_global_store_field_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_global_store_function_reject|check-fail|tests/safety/call_flow_global_store_function_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later

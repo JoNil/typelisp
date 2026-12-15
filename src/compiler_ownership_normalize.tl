@@ -19374,6 +19374,23 @@
     ;; A body without an arena owner has nothing for a call to move.
     [_unowned : unit (when (= (array-length owners) 0) (set! moves.len 0))]
     [_notes : unit (normalize-lender-cfg-notes! w.state (& input))]
+    ;; What goes into a global outlives the body.
+    [_globals : unit
+      (for [at (iterator.range 0 w.state.flow-count)]
+        (let
+          [to : i64 (array-ref w.state.flow-to-place at)]
+          (when
+            (and
+              (> (array-length owners) 0)
+              (>= to 0)
+              (normalize-i64-member?
+                (& w.state.global-locals)
+                (array-ref w.state.body.places to).local.index))
+            (normalize-move-push!
+              (&mut moves)
+              (array-ref w.state.flow-from at)
+              -1
+              -1))))]
     [uses : i64 w.state.use-count]
     [alt-start : (__tl_dyn-array i64) (__tl_make-array i64 uses)]
     [alt-count : (__tl_dyn-array i64) (__tl_make-array i64 uses)]

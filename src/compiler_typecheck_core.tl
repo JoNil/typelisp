@@ -111089,6 +111089,32 @@
           (tc-flow-read! c c.function tc-flow-locals)))
       (tc-flow-read! c at tc-flow-result))))
 
+;; What the variable `name` holds.
+(define (tc-flow-named!
+  [ctx : TcContext]
+  [c : (&mut c TcGlobalEffectCollector)]
+  [name : i64]) : i64
+  (let
+    [param : i64 (tc-flow-param c name)]
+    [wanted : i64
+      (if (and
+        (= c.outside 0)
+        (= c.function c.declaration)
+        (< param tc-flow-owner))
+        (bit-and param (tc-flow-get c (+ c.declaration tc-flow-wanted) 0))
+        param)]
+    [init : i64 (tc-flow-init c name)]
+    (cond
+      [(not (tc-global-effect-bound-contains? c name)) c.outside]
+      ;; A capture, or a loop's binding.
+      [(and (= param 0) (= init -1)) tc-flow-unknown]
+      [else
+        (bit-or
+          (bit-or wanted (tc-flow-read! c c.function tc-flow-aliased))
+          (if (= init -1)
+            0
+            (tc-flow-read! c (tc-flow-slot-key c init) tc-flow-slot)))])))
+
 ;; `tc-arena-store-origin!` of the forms that only the flow follows.
 (define (tc-flow-origin!
   [ctx : TcContext]
@@ -111129,28 +111155,7 @@
         [origin : i64 (tc-arena-store-origin! ctx c last)]
         (-= c.scoped 1)
         origin)]
-    [(Var name)
-      (let
-        [name : i64 (tc-flow-local ctx c name)]
-        [param : i64 (tc-flow-param c name)]
-        [wanted : i64
-          (if (and
-            (= c.outside 0)
-            (= c.function c.declaration)
-            (< param tc-flow-owner))
-            (bit-and param (tc-flow-get c (+ c.declaration tc-flow-wanted) 0))
-            param)]
-        [init : i64 (tc-flow-init c name)]
-        (cond
-          [(not (tc-global-effect-bound-contains? c name)) c.outside]
-          ;; A capture, or a loop's binding.
-          [(and (= param 0) (= init -1)) tc-flow-unknown]
-          [else
-            (bit-or
-              (bit-or wanted (tc-flow-read! c c.function tc-flow-aliased))
-              (if (= init -1)
-                0
-                (tc-flow-read! c (tc-flow-slot-key c init) tc-flow-slot)))]))]
+    [(Var name) (tc-flow-named! ctx c (tc-flow-local ctx c name))]
     [_
       (if (= c.outside 0)
         (tc-flow-moved! ctx c id)
@@ -111182,15 +111187,28 @@
             c
             (ast.ast-expr-list-get body (- body.len 1) -1))])]
     ;; A closure is allocated, and holds no more than its function's locals
-    ;; and parameters do.
+    ;; and the variables it names do.
     [(Lambda _)
-      (bit-or
-        (bit-or
-          (tc-flow-allocated c)
-          (tc-flow-read! c c.function tc-flow-locals))
-        (if (> c.params 59)
-          (bit-or tc-flow-unknown (- tc-flow-owner 1))
-          (- (shl 1 c.params) 1)))]
+      (let
+        [out : i64
+          (bit-or
+            (tc-flow-allocated c)
+            (tc-flow-read! c c.function tc-flow-locals))]
+        [session (tc-context-structural-session ctx)]
+        (for [at (iterator.range 0 c.bindings.len)]
+          (match (tc-global-effect-binding c at)
+            [(Binding name ty _)
+              (when
+                (and
+                  (not (tc-flow-bare? ctx ty))
+                  (tc-expr-uses-free-key?
+                    session
+                    c.expr-bases
+                    (& (tc-context-expr-get ctx id))
+                    (tc-env-name-key-id session name)
+                    (& (ast.ast-param-list-new))))
+                (set! out (bit-or out (tc-flow-named! ctx c name))))]))
+        out)]
     [(InArena arena items)
       (let
         [selected : i64 c.selected]
