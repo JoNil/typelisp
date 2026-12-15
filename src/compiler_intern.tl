@@ -483,7 +483,6 @@
   (rendered-names (__tl_dyn-array String))
   (generated-symbol-handles (__tl_dyn-array InternSlotId))
   (map-slots (__tl_dyn-array u32))
-  (structural-cache-raws (__tl_dyn-array u32))
   (pair-fast-cache (__tl_dyn-array i64))
   (len i64)
   (records-arena i64)
@@ -541,28 +540,14 @@
       (comptime (size-of (type String)))
       (comptime (size-of (type InternSlotId))))))
 
-(define (intern-structural-pair-cache-capacity) : i64
-  524288)
-
-(define (intern-structural-triple-cache-capacity) : i64
-  65536)
-
-(define (intern-structural-cache-way-capacity) : i64
-  (+
-    (intern-structural-pair-cache-capacity)
-    (intern-structural-triple-cache-capacity)))
-
-(define (intern-structural-cache-capacity) : i64
-  (* 2 (intern-structural-cache-way-capacity)))
-
 (define (intern-structural-pair-fast-cache-capacity) : i64
-  16384)
+  8192)
 
 (define (intern-structural-pair-fast-cache-words) : i64
-  (* (intern-structural-pair-fast-cache-capacity) 3))
+  (* (intern-structural-pair-fast-cache-capacity) 4))
 
-(defmacro (intern-structural-cache-encode-raw [raw : Expr]) : u32
-  `(cast (bit-and ,raw (intern-structural-key-index-mask)) : u32))
+(define (intern-structural-map-max-entries) : i64
+  16777215)
 
 (define (intern-structural-owner-allocate!) : i64
   (let
@@ -581,7 +566,6 @@
     (__tl_make-array String 256)
     (__tl_make-array InternSlotId 256)
     (__tl_make-array u32 512)
-    (__tl_make-array u32 0)
     (__tl_make-array i64 0)
     0
     0
@@ -654,7 +638,6 @@
   (active-structural-len i64)
   (table-id i64)
   (reset-generation i64)
-  (active-structural-cache-raws-address u64)
   (generated-next-id i64)
   ;; Flat growable DOD source arrays (0 B at init; 4096 -> ... -> 262144).
   (source-slots (__tl_dyn-array String))
@@ -739,7 +722,6 @@
         0
         table-id
         reset-generation
-        (cast 0 : u64)
         (- (intern-capacity) 1)
         (__tl_make-array String 0)
         (__tl_make-array bool 0)
@@ -843,13 +825,11 @@
   [owner : i64]
   [len : i64]
   [entries-addr : u64]
-  [raws-addr : u64]
   [fast-addr : u64]) : unit
   (set!
     core.active-structural-first-raw
     (intern-structural-raw-for-index owner 0))
   (set! core.active-structural-len len)
-  (set! core.active-structural-cache-raws-address raws-addr)
   (set! core.active-structural-pair-fast-cache-address fast-addr)
   (set! intern-active-structural-owner owner)
   (set! intern-active-structural-entries-address entries-addr))
@@ -874,15 +854,6 @@
       (if (>
         (array-length
           (unsafe
-            (deref table).structural-cache-raws))
-        0)
-        (intern-i64-array-address
-          (unsafe
-            (deref table).structural-cache-raws))
-        (cast 0 : u64))
-      (if (>
-        (array-length
-          (unsafe
             (deref table).pair-fast-cache))
         0)
         (intern-i64-array-address
@@ -899,9 +870,6 @@
       table.owner
       table.len
       (intern-i64-array-address table.entries)
-      (if (> (array-length table.structural-cache-raws) 0)
-        (intern-i64-array-address table.structural-cache-raws)
-        (cast 0 : u64))
       (if (> (array-length table.pair-fast-cache) 0)
         (intern-i64-array-address table.pair-fast-cache)
         (cast 0 : u64)))))
@@ -933,60 +901,8 @@
 (defmacro (intern-structural-pair-hash [left : Expr] [right : Expr]) : i64
   `(bit-xor ,right (* ,left 6364136223846793005)))
 
-(defmacro (intern-structural-triple-hash
-  [left : Expr]
-  [middle : Expr]
-  [right : Expr]) : i64
-  `(bit-xor
-    ,right
-    (bit-xor (* ,left 6364136223846793005) (* ,middle 1442695040888963407))))
-
-(defmacro (intern-structural-pair-slot-from-hash [hash : Expr]) : i64
-  `(bit-and ,hash (- (intern-structural-pair-cache-capacity) 1)))
-
-(defmacro (intern-structural-triple-slot-from-hash [hash : Expr]) : i64
-  `(+
-    (intern-structural-pair-cache-capacity)
-    (bit-and ,hash (- (intern-structural-triple-cache-capacity) 1))))
-
-(defmacro (intern-structural-pair-secondary-slot-from-hash [hash : Expr]) : i64
-  `(+
-    (intern-structural-cache-way-capacity)
-    (intern-structural-pair-slot-from-hash (intern-structural-slot-mix ,hash))))
-
-(defmacro (intern-structural-triple-secondary-slot-from-hash [hash : Expr]) : i64
-  `(+
-    (intern-structural-cache-way-capacity)
-    (intern-structural-triple-slot-from-hash (intern-structural-slot-mix ,hash))))
-
-(defmacro (intern-structural-pair-cache-slot [left : Expr] [right : Expr]) : i64
-  `(intern-structural-pair-slot-from-hash
-    (intern-structural-pair-hash ,left ,right)))
-
-(defmacro (intern-structural-triple-cache-slot
-  [left : Expr]
-  [middle : Expr]
-  [right : Expr]) : i64
-  `(intern-structural-triple-slot-from-hash
-    (intern-structural-triple-hash ,left ,middle ,right)))
-
-(defmacro (intern-structural-pair-cache-secondary-slot
-  [left : Expr]
-  [right : Expr]) : i64
-  `(intern-structural-pair-secondary-slot-from-hash
-    (intern-structural-pair-hash ,left ,right)))
-
-(defmacro (intern-structural-triple-cache-secondary-slot
-  [left : Expr]
-  [middle : Expr]
-  [right : Expr]) : i64
-  `(intern-structural-triple-secondary-slot-from-hash
-    (intern-structural-triple-hash ,left ,middle ,right)))
-
 (defmacro (intern-structural-pair-fast-cache-base [left : Expr] [right : Expr]) : i64
-  `(let
-    [slot : i64 (bit-and (intern-structural-pair-hash ,left ,right) 16383)]
-    (+ slot (shl slot 1))))
+  `(shl (bit-and (intern-structural-pair-hash ,left ,right) 8191) 2))
 
 (define (intern-structural-ensure-pair-fast-cache!
   [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]) : unit
@@ -1026,24 +942,6 @@
           (return fast-raw))))
     (intern-composite-pair-id-slow left-id right-id fast-base)))
 
-(define (intern-composite-pair-id-lazy
-  [left-id : i64]
-  [right-id : i64]
-  [fast-base : i64]) : i64
-  (let
-    [interned : i64
-      (intern-core-composite-pair-intern-lazy!
-        (&mut (array-ref intern-active-core 0))
-        left-id
-        right-id)]
-    [fast-addr : u64
-      (unsafe
-        (deref (intern-active-core-ptr)).active-structural-pair-fast-cache-address)]
-    (intern-active-i64-set! fast-addr fast-base left-id)
-    (intern-active-i64-set! fast-addr (+ fast-base 1) right-id)
-    (intern-active-i64-set! fast-addr (+ fast-base 2) interned)
-    interned))
-
 (defmacro (intern-active-structural-entry-ptr [address : Expr] [index : Expr]) : (Ptr
     InternStructuralEntry)
   `(unsafe
@@ -1054,131 +952,28 @@
   [right-id : i64]
   [fast-base : i64]) : i64
   (let
-    [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
-    [raws-addr : u64
-      (unsafe
-        (deref core-ptr).active-structural-cache-raws-address)]
-    (if (or
-      (= raws-addr (cast 0 : u64))
-      (=
-        (unsafe
-          (deref core-ptr).active-structural-pair-fast-cache-address)
-        (cast 0 : u64)))
-      (intern-composite-pair-id-lazy left-id right-id fast-base)
-      (let
-        [pair-hash : i64 (intern-structural-pair-hash left-id right-id)]
-        [cache-slot : i64 (intern-structural-pair-slot-from-hash pair-hash)]
-        [cached-encoded : u32 (intern-active-u32-ref raws-addr cache-slot)]
-        [raw : i64
-          (if (!= cached-encoded (cast 0 : u32))
-            (let
-              [cached-index : i64 (- (cast cached-encoded : i64) 1)]
-              [entry-ptr : (Ptr InternStructuralEntry)
-                (intern-active-structural-entry-ptr
-                  intern-active-structural-entries-address
-                  cached-index)]
-              (if (and
-                (=
-                  (unsafe
-                    (deref entry-ptr).left)
-                  left-id)
-                (=
-                  (unsafe
-                    (deref entry-ptr).right)
-                  right-id))
-                (+
-                  (unsafe
-                    (deref core-ptr).active-structural-first-raw)
-                  cached-index)
-                (intern-composite-pair-id-cache-miss left-id right-id pair-hash)))
-            (intern-composite-pair-id-cache-miss left-id right-id pair-hash))]
-        [fast-addr : u64
-          (unsafe
-            (deref (intern-active-core-ptr)).active-structural-pair-fast-cache-address)]
-        (intern-active-i64-set! fast-addr fast-base left-id)
-        (intern-active-i64-set! fast-addr (+ fast-base 1) right-id)
-        (intern-active-i64-set! fast-addr (+ fast-base 2) raw)
-        raw))))
-
-(define (intern-composite-pair-id-cache-miss
-  [left-id : i64]
-  [right-id : i64]
-  [pair-hash : i64]) : i64
-  (let
-    [raws-addr : u64
-      (unsafe
-        (deref (intern-active-core-ptr)).active-structural-cache-raws-address)]
-    [primary-slot : i64 (intern-structural-pair-slot-from-hash pair-hash)]
-    [cache-slot : i64
-      (intern-structural-pair-secondary-slot-from-hash pair-hash)]
-    [cached-encoded : u32 (intern-active-u32-ref raws-addr cache-slot)]
-    (when
-      (!= cached-encoded (cast 0 : u32))
-      (let
-        [cached-index : i64 (- (cast cached-encoded : i64) 1)]
-        [entry-ptr : (Ptr InternStructuralEntry)
-          (intern-active-structural-entry-ptr
-            intern-active-structural-entries-address
-            cached-index)]
-        (when
-          (and
-            (=
-              (unsafe
-                (deref entry-ptr).left)
-              left-id)
-            (=
-              (unsafe
-                (deref entry-ptr).right)
-              right-id))
-          (intern-active-u32-set! raws-addr primary-slot cached-encoded)
-          (return
-            (+
-              (unsafe
-                (deref (intern-active-core-ptr)).active-structural-first-raw)
-              cached-index)))))
-    (let
-      [raw : i64
-        (intern-structural-table-intern
-          (&mut (array-ref intern-active-core 0).structural-table-cell)
-          (intern-structural-kind-pair)
-          left-id
-          0
-          right-id)]
-      [encoded : u32 (intern-structural-cache-encode-raw raw)]
-      (intern-active-u32-set! raws-addr cache-slot encoded)
-      (intern-active-u32-set! raws-addr primary-slot encoded)
-      raw)))
-
-(define (intern-core-composite-pair-intern-lazy!
-  [core : (&mut core CompilerInternCore)]
-  [left-id : i64]
-  [right-id : i64]) : i64
-  (let
-    [interned : i64
+    [raw : i64
       (intern-structural-table-intern
-        (&mut core.structural-table-cell)
+        (&mut (array-ref intern-active-core 0).structural-table-cell)
         (intern-structural-kind-pair)
         left-id
         0
         right-id)]
+    [fast-addr : u64
+      (unsafe
+        (deref (intern-active-core-ptr)).active-structural-pair-fast-cache-address)]
     (when
-      (!= core.active-structural-cache-raws-address (cast 0 : u64))
-      (let
-        [pair-hash : i64 (intern-structural-pair-hash left-id right-id)]
-        [encoded : u32 (intern-structural-cache-encode-raw interned)]
-        (intern-active-u32-set!
-          core.active-structural-cache-raws-address
-          (intern-structural-pair-secondary-slot-from-hash pair-hash)
-          encoded)
-        (intern-active-u32-set!
-          core.active-structural-cache-raws-address
-          (intern-structural-pair-slot-from-hash pair-hash)
-          encoded)))
-    (when
-      (= core.active-structural-pair-fast-cache-address (cast 0 : u64))
+      (= fast-addr (cast 0 : u64))
       (intern-structural-ensure-pair-fast-cache!
-        (&mut core.structural-table-cell)))
-    interned))
+        (&mut (array-ref intern-active-core 0).structural-table-cell))
+      (set!
+        fast-addr
+        (unsafe
+          (deref (intern-active-core-ptr)).active-structural-pair-fast-cache-address)))
+    (intern-active-i64-set! fast-addr fast-base left-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 1) right-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 2) raw)
+    raw))
 
 (defmacro (intern-composite-pair-id? [id : Expr]) : bool
   `(let
@@ -1226,147 +1021,16 @@
         intern-active-structural-entries-address
         (- (bit-and ,id (intern-structural-key-index-mask)) 1))).right))
 
-(define (intern-composite-triple-id-lazy
-  [left-id : i64]
-  [middle-id : i64]
-  [right-id : i64]) : i64
-  (intern-core-composite-triple-intern-lazy!
-    (&mut (array-ref intern-active-core 0))
-    left-id
-    middle-id
-    right-id))
-
 (define (intern-composite-triple-id
   [left-id : i64]
   [middle-id : i64]
   [right-id : i64]) : i64
-  (let
-    [core-ptr : (Ptr CompilerInternCore) (intern-active-core-ptr)]
-    [raws-addr : u64
-      (unsafe
-        (deref core-ptr).active-structural-cache-raws-address)]
-    (if (= raws-addr (cast 0 : u64))
-      (intern-composite-triple-id-lazy left-id middle-id right-id)
-      (let
-        [triple-hash : i64
-          (intern-structural-triple-hash left-id middle-id right-id)]
-        [cache-slot : i64 (intern-structural-triple-slot-from-hash triple-hash)]
-        [cached-encoded : u32 (intern-active-u32-ref raws-addr cache-slot)]
-        (when
-          (!= cached-encoded (cast 0 : u32))
-          (let
-            [cached-index : i64 (- (cast cached-encoded : i64) 1)]
-            [entry-ptr : (Ptr InternStructuralEntry)
-              (intern-active-structural-entry-ptr
-                intern-active-structural-entries-address
-                cached-index)]
-            (when
-              (and
-                (=
-                  (unsafe
-                    (deref entry-ptr).left)
-                  left-id)
-                (=
-                  (unsafe
-                    (deref entry-ptr).middle)
-                  middle-id)
-                (=
-                  (unsafe
-                    (deref entry-ptr).right)
-                  right-id))
-              (return
-                (+
-                  (unsafe
-                    (deref core-ptr).active-structural-first-raw)
-                  cached-index)))))
-        (intern-composite-triple-id-cache-miss
-          left-id
-          middle-id
-          right-id
-          triple-hash)))))
-
-(define (intern-composite-triple-id-cache-miss
-  [left-id : i64]
-  [middle-id : i64]
-  [right-id : i64]
-  [triple-hash : i64]) : i64
-  (let
-    [raws-addr : u64
-      (unsafe
-        (deref (intern-active-core-ptr)).active-structural-cache-raws-address)]
-    [primary-slot : i64 (intern-structural-triple-slot-from-hash triple-hash)]
-    [cache-slot : i64
-      (intern-structural-triple-secondary-slot-from-hash triple-hash)]
-    [cached-encoded : u32 (intern-active-u32-ref raws-addr cache-slot)]
-    (when
-      (!= cached-encoded (cast 0 : u32))
-      (let
-        [cached-index : i64 (- (cast cached-encoded : i64) 1)]
-        [entry-ptr : (Ptr InternStructuralEntry)
-          (intern-active-structural-entry-ptr
-            intern-active-structural-entries-address
-            cached-index)]
-        (when
-          (and
-            (=
-              (unsafe
-                (deref entry-ptr).left)
-              left-id)
-            (=
-              (unsafe
-                (deref entry-ptr).middle)
-              middle-id)
-            (=
-              (unsafe
-                (deref entry-ptr).right)
-              right-id))
-          (intern-active-u32-set! raws-addr primary-slot cached-encoded)
-          (return
-            (+
-              (unsafe
-                (deref (intern-active-core-ptr)).active-structural-first-raw)
-              cached-index)))))
-    (let
-      [raw : i64
-        (intern-structural-table-intern
-          (&mut (array-ref intern-active-core 0).structural-table-cell)
-          (intern-structural-kind-triple)
-          left-id
-          middle-id
-          right-id)]
-      [encoded : u32 (intern-structural-cache-encode-raw raw)]
-      (intern-active-u32-set! raws-addr cache-slot encoded)
-      (intern-active-u32-set! raws-addr primary-slot encoded)
-      raw)))
-
-(define (intern-core-composite-triple-intern-lazy!
-  [core : (&mut core CompilerInternCore)]
-  [left-id : i64]
-  [middle-id : i64]
-  [right-id : i64]) : i64
-  (let
-    [raw : i64
-      (intern-structural-table-intern
-        (&mut core.structural-table-cell)
-        (intern-structural-kind-triple)
-        left-id
-        middle-id
-        right-id)]
-    (when
-      (!= core.active-structural-cache-raws-address (cast 0 : u64))
-      (let
-        [triple-hash : i64
-          (intern-structural-triple-hash left-id middle-id right-id)]
-        [encoded : u32 (intern-structural-cache-encode-raw raw)]
-        (intern-active-u32-set!
-          core.active-structural-cache-raws-address
-          (intern-structural-triple-secondary-slot-from-hash triple-hash)
-          encoded)
-        (intern-active-u32-set!
-          core.active-structural-cache-raws-address
-          (intern-structural-triple-slot-from-hash triple-hash)
-          encoded)))
-    raw))
+  (intern-structural-table-intern
+    (&mut (array-ref intern-active-core 0).structural-table-cell)
+    (intern-structural-kind-triple)
+    left-id
+    middle-id
+    right-id))
 
 (defmacro (intern-composite-triple-id? [id : Expr]) : bool
   `(let
@@ -1502,6 +1166,14 @@
       (intern-structural-hash ,kind ,left ,middle ,right))
     (- (array-length (__tl-project-field-name ,table "map-slots")) 1)))
 
+;; Pack an 8-bit hash fingerprint into bits 24..31 of each non-empty `map-slots`
+;; `u32` (low 24 bits hold `index + 1` in `1..16777215`, so non-empty is never 0).
+(defmacro (intern-structural-map-fingerprint [mixed : Expr]) : u32
+  `(bit-and (cast ,mixed : u32) (cast 4278190080 : u32)))
+
+(defmacro (intern-structural-map-encode [mixed : Expr] [index : Expr]) : u32
+  `(bit-or (intern-structural-map-fingerprint ,mixed) (cast (+ ,index 1) : u32)))
+
 (define (intern-structural-table-map-put-index!
   [table : (&mut table InternStructuralTable)]
   [index : i64]) : unit
@@ -1529,11 +1201,16 @@
         (deref entry-ptr).right)]
     [slots-address : u64 (intern-i64-array-address table.map-slots)]
     [mask : i64 (- (array-length table.map-slots) 1)]
-    [slot : i64
-      (intern-structural-table-first-slot table kind left middle right)]
+    [mixed : i64
+      (intern-structural-slot-mix
+        (intern-structural-hash kind left middle right))]
+    [slot : i64 (bit-and mixed mask)]
     (while (!= (intern-active-u32-ref slots-address slot) (cast 0 : u32))
       (set! slot (bit-and (+ slot 1) mask)))
-    (intern-active-u32-set! slots-address slot (cast (+ index 1) : u32))))
+    (intern-active-u32-set!
+      slots-address
+      slot
+      (intern-structural-map-encode mixed index))))
 
 (defmacro (intern-structural-copy-array!
   [from : Expr]
@@ -1612,42 +1289,11 @@
         (set! table.entries next-entries)
         (set! table.rendered-names next-rendered-names)
         (set! table.generated-symbol-handles next-generated-symbol-handles)))
-    ;; Lazily allocate full structural caches once the structural table grows
-    ;; to 2048 records (keeps small compiles at 0 B for structural-cache-raws).
-    (when
-      (and
-        (>= new-capacity 2048)
-        (= (array-length table.structural-cache-raws) 0))
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle table.owning-arena))
-        (set!
-          table.structural-cache-raws
-          (__tl_make-array u32 (intern-structural-cache-capacity)))
-        (when
-          (= (array-length table.pair-fast-cache) 0)
-          (set!
-            table.pair-fast-cache
-            (__tl_make-array i64 (intern-structural-pair-fast-cache-words)))))
-      (+= table.cache-alloc-gen 1))
     (when
       (= table.owner intern-active-structural-owner)
       (set!
         intern-active-structural-entries-address
-        (intern-i64-array-address table.entries))
-      (let
-        [core-ptr : (MutPtr CompilerInternCore) (intern-active-core-mut-ptr)]
-        (unsafe
-          (set!
-            (deref core-ptr).active-structural-cache-raws-address
-            (if (> (array-length table.structural-cache-raws) 0)
-              (intern-i64-array-address table.structural-cache-raws)
-              (cast 0 : u64)))
-          (set!
-            (deref core-ptr).active-structural-pair-fast-cache-address
-            (if (> (array-length table.pair-fast-cache) 0)
-              (intern-i64-array-address table.pair-fast-cache)
-              (cast 0 : u64))))))
+        (intern-i64-array-address table.entries)))
     (set! table.records-arena generation)
     (intern-structural-generation-destroy! retired)))
 
@@ -1716,53 +1362,59 @@
           (__tl_array-data (deref table-ptr).entries)
           : (Ptr InternStructuralEntry)))]
     [mask : i64 (- map-cap 1)]
-    [slot : i64
-      (bit-and
-        (intern-structural-slot-mix
-          (intern-structural-hash kind left middle right))
-        mask)]
+    [mixed : i64
+      (intern-structural-slot-mix
+        (intern-structural-hash kind left middle right))]
+    [fp-bits : u32 (intern-structural-map-fingerprint mixed)]
+    [slot : i64 (bit-and mixed mask)]
     [kind-u8 : u8 (cast kind : u8)]
     [searching? : bool true]
-    [found : i64 -1]
     (while searching?
       (let
-        [encoded : i64
-          (cast
-            (unsafe
-              (ptr-read (ptr-offset slots-ptr slot)))
-            : i64)]
+        [slot-val : u32
+          (unsafe
+            (ptr-read (ptr-offset slots-ptr slot)))]
         (cond
-          [(= encoded 0) (set! searching? false)]
-          [(let
-            [entry-ptr : (Ptr InternStructuralEntry)
-              (unsafe
-                (ptr-offset entries-ptr (- encoded 1)))]
-            (and
-              (=
+          [(= slot-val (cast 0 : u32)) (set! searching? false)]
+          [(= (bit-and slot-val (cast 4278190080 : u32)) fp-bits)
+            (let
+              [entry-index : i64
+                (- (cast (bit-and slot-val (cast 16777215 : u32)) : i64) 1)]
+              [entry-ptr : (Ptr InternStructuralEntry)
                 (unsafe
-                  (deref entry-ptr).left)
-                left)
-              (=
-                (unsafe
-                  (deref entry-ptr).right)
-                right)
-              (=
-                (unsafe
-                  (deref entry-ptr).kind)
-                kind-u8)
-              (=
-                (unsafe
-                  (deref entry-ptr).middle)
-                middle)))
-            (set! found (- encoded 1))
-            (set! searching? false)]
+                  (ptr-offset entries-ptr entry-index))]
+              (if (and
+                (=
+                  (unsafe
+                    (deref entry-ptr).left)
+                  left)
+                (=
+                  (unsafe
+                    (deref entry-ptr).right)
+                  right)
+                (=
+                  (unsafe
+                    (deref entry-ptr).kind)
+                  kind-u8)
+                (=
+                  (unsafe
+                    (deref entry-ptr).middle)
+                  middle))
+                (return
+                  (InternStructuralProbe
+                    entry-index
+                    (unsafe
+                      (deref table-ptr).owner)
+                    false
+                    false))
+                (set! slot (bit-and (+ slot 1) mask))))]
           [else (set! slot (bit-and (+ slot 1) mask))])))
     (let
       [tlen : i64
         (unsafe
           (deref table-ptr).len)]
       (InternStructuralProbe
-        found
+        -1
         (unsafe
           (deref table-ptr).owner)
         (>=
@@ -1791,7 +1443,7 @@
             (&mut (array-ref cell 0))]
           [index : i64 next-table.len]
           (when
-            (>= index (intern-structural-key-index-mask))
+            (>= index (intern-structural-map-max-entries))
             (abort.compiler-abort
               "tl: compiler_intern.intern-structural-table-intern: structural table index exhausted\n"))
           (unsafe
@@ -1848,9 +1500,11 @@
         (deref entry-ptr).right)]
     [slots-address : u64 (intern-i64-array-address table.map-slots)]
     [mask : i64 (- (array-length table.map-slots) 1)]
-    [slot : i64
-      (intern-structural-table-first-slot table kind left middle right)]
-    [target : u32 (cast (+ index 1) : u32)]
+    [mixed : i64
+      (intern-structural-slot-mix
+        (intern-structural-hash kind left middle right))]
+    [slot : i64 (bit-and mixed mask)]
+    [target : u32 (intern-structural-map-encode mixed index)]
     [steps : i64 0]
     (while (!= (intern-active-u32-ref slots-address slot) target)
       (when
@@ -1865,30 +1519,23 @@
   [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]) : unit
   (let
     [table : (&mut cell InternStructuralTable) (&mut (array-ref cell 0))]
-    [raws-len : i64 (array-length table.structural-cache-raws)]
     [fast-len : i64 (array-length table.pair-fast-cache)]
     [fast-entries : i64
       (if (> fast-len 0)
         (intern-structural-pair-fast-cache-capacity)
         0)]
     [by-record? : bool
-      (<
-        (* table.len 8)
-        (+ (array-length table.map-slots) (+ raws-len fast-entries)))]
+      (< (* table.len 8) (+ (array-length table.map-slots) fast-entries))]
     [index : i64 0]
     (unless
       by-record?
       (while (< index (array-length table.map-slots))
         (set! (array-ref table.map-slots index) (cast 0 : u32))
         (+= index 1))
-      (set! index 0)
-      (while (< index raws-len)
-        (set! (array-ref table.structural-cache-raws index) (cast 0 : u32))
-        (+= index 1))
       (set! index 2)
       (while (< index fast-len)
         (set! (array-ref table.pair-fast-cache index) 0)
-        (+= index 3))
+        (+= index 4))
       (set! index 0))
     (while (< index table.len)
       (when
@@ -1907,61 +1554,19 @@
                 (deref entry-ptr).kind)
               : i64)]
           (intern-structural-table-map-clear-index! table index)
-          (cond
-            [(= kind (intern-structural-kind-pair))
-              (let
-                [left : i64
-                  (unsafe
-                    (deref entry-ptr).left)]
-                [right : i64
-                  (unsafe
-                    (deref entry-ptr).right)]
-                (when
-                  (> raws-len 0)
-                  (set!
-                    (array-ref
-                      table.structural-cache-raws
-                      (intern-structural-pair-cache-slot left right))
-                    (cast 0 : u32))
-                  (set!
-                    (array-ref
-                      table.structural-cache-raws
-                      (intern-structural-pair-cache-secondary-slot left right))
-                    (cast 0 : u32)))
-                (when
-                  (> fast-entries 0)
-                  (set!
-                    (array-ref
-                      table.pair-fast-cache
-                      (+ (intern-structural-pair-fast-cache-base left right) 2))
-                    0)))]
-            [(= kind (intern-structural-kind-triple))
-              (when
-                (> raws-len 0)
-                (let
-                  [left : i64
+          (when
+            (and (= kind (intern-structural-kind-pair)) (> fast-entries 0))
+            (set!
+              (array-ref
+                table.pair-fast-cache
+                (+
+                  (intern-structural-pair-fast-cache-base
                     (unsafe
-                      (deref entry-ptr).left)]
-                  [middle : i64
+                      (deref entry-ptr).left)
                     (unsafe
-                      (deref entry-ptr).middle)]
-                  [right : i64
-                    (unsafe
-                      (deref entry-ptr).right)]
-                  (set!
-                    (array-ref
-                      table.structural-cache-raws
-                      (intern-structural-triple-cache-slot left middle right))
-                    (cast 0 : u32))
-                  (set!
-                    (array-ref
-                      table.structural-cache-raws
-                      (intern-structural-triple-cache-secondary-slot
-                        left
-                        middle
-                        right))
-                    (cast 0 : u32))))]
-            [else unit])))
+                      (deref entry-ptr).right))
+                  2))
+              0))))
       (set! (array-ref table.rendered-names index) "")
       (set!
         (array-ref table.generated-symbol-handles index)
@@ -1987,11 +1592,6 @@
         [owner : i64 (array-ref cell 0).owner]
         [floor-cache-gen : i64 (array-ref cell 0).floor-cache-alloc-gen]
         [saved-cache-gen : i64 (array-ref cell 0).cache-alloc-gen]
-        [saved-raws : (__tl_dyn-array u32)
-          (if grew-cache?
-            (__tl_make-array u32 0)
-            (owned_view.compiler-owned-reference-shared-view
-              (& (array-ref cell 0).structural-cache-raws)))]
         [saved-fast : (__tl_dyn-array i64)
           (if grew-cache?
             (__tl_make-array i64 0)
@@ -2003,7 +1603,6 @@
           (owned_view.compiler-owned-element-view cell 1))
         (set! (array-ref cell 0).owner owner)
         (set! (array-ref cell 0).floor-cache-alloc-gen floor-cache-gen)
-        (set! (array-ref cell 0).structural-cache-raws saved-raws)
         (set! (array-ref cell 0).pair-fast-cache saved-fast)
         (set!
           (array-ref cell 0).cache-alloc-gen
@@ -2022,7 +1621,6 @@
             (set! (array-ref (array-ref cell 0).rendered-names i) "")))))
     (when
       (and grew-cache? (not (or grew-records? grew-map?)))
-      (set! (array-ref cell 0).structural-cache-raws (__tl_make-array u32 0))
       (set! (array-ref cell 0).pair-fast-cache (__tl_make-array i64 0))
       (set!
         (array-ref cell 0).cache-alloc-gen
@@ -4468,7 +4066,6 @@
         0
         0
         0
-        (cast 0 : u64)
         (- (intern-capacity) 1)
         (__tl_make-array String 0)
         (__tl_make-array bool 0)
