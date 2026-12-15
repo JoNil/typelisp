@@ -9094,28 +9094,27 @@
         (match func
           [(Function n _ _ _ _ _ _) n])]
       [sym : String (bo.compiler-backend-function-symbol-index pi name)]
-      [framed? : bool (framed-mir? st func)]
+      [scratch : arena.Arena
+        (unsafe
+          (arena.from-raw-handle scratch-handle))]
+      [framed? : bool (with-escape scratch (framed-mir? st func))]
       (unless
         (precheck? bases tp st plan pi func (& sym) has-spans? framed?)
         (return (None)))
-      (let
-        [scratch : arena.Arena
-          (unsafe
-            (arena.from-raw-handle scratch-handle))]
-        (with-escape
-          scratch
-          (unsafe
-            (lower-and-commit!
-              bases
-              target
-              tp
-              st
-              plan
-              pi
-              func
-              (& sym)
-              spans
-              span-index
-              ipra-ctx
-              cur-scc
-              framed?)))))))
+      (with-escape
+        scratch
+        (unsafe
+          (lower-and-commit!
+            bases
+            target
+            tp
+            st
+            plan
+            pi
+            func
+            (& sym)
+            spans
+            span-index
+            ipra-ctx
+            cur-scc
+            framed?))))))
