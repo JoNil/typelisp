@@ -1047,19 +1047,30 @@
         (> (string.string-length (& row.export-symbol)) 0))
       (cabi.compiler-abi-c-export-body-symbol
         (string.copy (& row.export-symbol)))]
-    [(not is-stdlib) (string.copy (& row.link-symbol))]
-    [else
-      (let
-        [rt-sym : String
-          (tli-hydrate-runtime-prelude-helper-symbol
-            (& row.module-name)
-            (& row.name))]
-        (if (> (string.string-length (& rt-sym)) 0)
-          rt-sym
-          (tli-hydrate-archive-qualified-symbol
-            source-path
-            (& row.module-name)
-            (& row.link-symbol))))]))
+    [(= row.meta-kind tli.tli-fn-meta-wrapped-export)
+      (cabi.compiler-abi-wrapped-c-export-body-symbol
+        (tli-hydrate-archive-body-symbol is-stdlib source-path row)
+        (string.copy (& row.export-symbol)))]
+    [else (tli-hydrate-archive-body-symbol is-stdlib source-path row)]))
+
+;; The archive symbol of an ordinary function, or of a wrapped C export's body.
+(define (tli-hydrate-archive-body-symbol
+  [is-stdlib : bool]
+  [source-path : (& str)]
+  [row : (& tli.TliFnDecl)]) : String
+  (if is-stdlib
+    (let
+      [rt-sym : String
+        (tli-hydrate-runtime-prelude-helper-symbol
+          (& row.module-name)
+          (& row.name))]
+      (if (> (string.string-length (& rt-sym)) 0)
+        rt-sym
+        (tli-hydrate-archive-qualified-symbol
+          source-path
+          (& row.module-name)
+          (& row.link-symbol))))
+    (string.copy (& row.link-symbol))))
 
 (define (tli-hydrate-archive-dispatch-symbol-with-mode
   [is-stdlib : bool]

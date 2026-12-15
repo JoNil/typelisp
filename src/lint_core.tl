@@ -827,9 +827,10 @@
     [(Literal (Unit)) false]
     [(Literal _) true]
     [(or (Var _) (Binary _ _ _) (Unary _ _) (Tuple _) (TupleRef _ _) (Array _)
-         (DynArray _) (FixedMakeArray _ _) (MakeArray _ _) (ArrayRef _ _)
-         (StringRef _ _) (StructGet _ _) (Cast _ _) (PtrNull _) (PtrNullCheck _)
-         (PtrRead _) (Box _) (BoxGet _) (BoxTake _) (TypeLiteral _))
+         (DynArray _) (FixedMakeArray _ _) (MakeArray _ _) (MakeArrayUninit _ _)
+         (ArrayRef _ _) (StringRef _ _) (StructGet _ _) (Cast _ _) (PtrNull _)
+         (PtrNullCheck _) (PtrRead _) (Box _) (BoxGet _) (BoxTake _)
+         (TypeLiteral _))
       true]
     [(Begin exprs) (lint-expr-list-last-value-branch? exprs)]
     [_ false]))
@@ -2511,7 +2512,7 @@
   (match expr
     [(or (PtrAddrOf _) (PtrRead _) (PtrWrite _ _) (PtrOffset _ _) (PtrCast _ _)
          (PtrToInt _) (IntToPtr _ _) (StringData _) (StringFromBytes _ _)
-         (ArrayData _) (Syscall _))
+         (ArrayData _) (MakeArrayUninit _ _) (Syscall _))
       true]
     [_ false]))
 

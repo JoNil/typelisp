@@ -1867,22 +1867,28 @@
                   provided
                   plan))
               (let
-                [export-body? : bool
-                  (and
-                    (not c-abi?)
-                    (let
-                      [raw-link : String
+                [export : String
+                  (if c-abi?
+                    ""
+                    (compiler_abi.compiler-abi-c-export-symbol
+                      (&
                         (be_state.compiler-backend-symbol-text-state
                           backend-state
-                          link-symbol-id)]
-                      (compiler_abi.compiler-abi-c-export-body-symbol?
-                        (& raw-link))))]
+                          link-symbol-id))))]
+                [export-body? : bool (> (string.string-length (& export)) 0)]
+                ;; A C export collides by its C symbol, whether a wrapper or the
+                ;; imported function itself defines it.
                 [symbol : String
-                  (be_operand.compiler-backend-link-symbol-id
-                    link-symbol-id
-                    plan
-                    backend-state
-                    c-abi?)]
+                  (if export-body?
+                    (compiler_abi.compiler-abi-internal-link-symbol
+                      (be_state.compiler-backend-state-emission-target-policy
+                        backend-state).abi
+                      (compiler_abi.compiler-abi-c-export-body-symbol export))
+                    (be_operand.compiler-backend-link-symbol-id
+                      link-symbol-id
+                      plan
+                      backend-state
+                      c-abi?))]
                 (match (backend_string_i64_map.get-borrowed (& out) (& symbol))
                   [(LookupMissing)
                     (when

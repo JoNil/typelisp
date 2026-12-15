@@ -226,6 +226,7 @@
     [(DynArray _) 74]
     [(FixedMakeArray _ _) 81]
     [(MakeArray _ _) 13]
+    [(MakeArrayUninit _ _) 86]
     [(ArrayRef _ _) 14]
     [(ArraySet _ _ _) 15]
     [(ArrayTake _ _ _) 75]

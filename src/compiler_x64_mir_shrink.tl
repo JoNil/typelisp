@@ -305,6 +305,10 @@
 (define tail-min-bytes : i64
   6)
 
+;; The same where the jump runs in warm code.
+(define warm-tail-min-bytes : i64
+  12)
+
 ;; Encoded bytes of an instruction a shared tail may hold: straight-line code
 ;; and direct calls without an abort row (its row is keyed by return pc).
 ;; `code` is the pass's one scratch encoding.
@@ -443,9 +447,12 @@
 ;; node, token) remembers the instruction that first reached each node. That
 ;; instruction is always emitted: a block cuts only at nodes it found, and all
 ;; nodes it created lie deeper. `fn-tail` marks anchors (1) and cuts
-;; (-2 - anchor instruction). At -O2 (not `size?`) a warm function shares only
-;; long suffixes containing a call or tail call. Sharing a call-free return
-;; adds a taken branch to every execution of a warm leaf.
+;; (-2 - anchor instruction).
+;;
+;; At -O2 (not `size?`) a warm function shares with itself alone, and only a
+;; suffix that saves `warm-tail-min-bytes`: the jump to it is one more
+;; instruction to run. A block only jumps enter needs none, whole: an anchor
+;; marked 2 takes the labels of such blocks (`mir-rebound-anchor`).
 ;;
 ;; A cold function also shares, with itself alone, the suffixes of blocks that
 ;; go on to one block of it. That is all a COFF function may share: %rsp stands at one
@@ -493,6 +500,7 @@
                 (if (> hi lo)
                   (cast (array-ref view.instrs.slots k).op : i64)
                   -1)]
+              [share? : bool (or size? fu.cold?)]
               ;; The block of its function a cold block goes on to, past empty
               ;; ones, or -1.
               [next : i64
@@ -512,7 +520,7 @@
                 (cond
                   [(>= next 0)
                     (+ tail-local-root (* 2 (+ fu.block-start next)))]
-                  [coff?
+                  [(or coff? (not share?))
                     (+
                       tail-local-root
                       (+
@@ -526,11 +534,18 @@
                 (if (= end mir_obj.mir-op-jmp)
                   2
                   0)]
-              [share? : bool (or size? fu.cold?)]
+              ;; Bytes a suffix that starts past the block's first instruction
+              ;; saves.
               [minimum : i64
                 (if share?
                   tail-min-bytes
-                  19)]
+                  warm-tail-min-bytes)]
+              [jumped? : bool
+                (mir_obj.mir-block-jumped-to?
+                  (& view.instrs)
+                  (& view.blocks)
+                  fu
+                  b)]
               [best-at : i64 -1]
               [best-anchor : i64 -1]
               (when
@@ -541,26 +556,19 @@
                     (and
                       (tail-end? (array-ref view.instrs.slots k))
                       ;; A COFF function keeps its own epilogue and its
-                      ;; prologue block; only a cold one shares inside, in
-                      ;; its unwind range.
+                      ;; prologue block, and shares inside its unwind range.
                       (or
                         (not coff?)
                         (and
-                          fu.cold?
+                          (or fu.cold? (not size?))
                           (> b 0)
                           (!= (mir_obj.mir-seh-range fu b) b))))))
                 (when (= end mir_obj.mir-op-jmp) (-= k 1))
                 (while (and (>= k lo) (< depth tail-max-depth))
                   (let
                     [ins (array-ref view.instrs.slots k)]
-                    [op : i64 (cast ins.op : i64)]
                     [size : i64 (tail-bytes (&mut code) ins)]
                     (when (< size 0) (break))
-                    (when
-                      (or
-                        (= op mir_obj.mir-op-call-sym)
-                        (= op mir_obj.mir-op-jmp-sym))
-                      (set! share? true))
                     (let
                       [tok : i64
                         (tail-token! (& view) (&mut reps) (&mut tokens) k)]
@@ -577,8 +585,11 @@
                           (set! node child)
                           (when
                             (and
-                              share?
-                              (>= bytes minimum)
+                              (>=
+                                bytes
+                                (if (and (= k lo) jumped?)
+                                  tail-min-bytes
+                                  minimum))
                               (or
                                 (not coff?)
                                 (not
@@ -610,7 +621,11 @@
           (let
             [at : i64 (array-ref cuts.slots (* 2 c))]
             [anchor : i64 (array-ref cuts.slots (+ (* 2 c) 1))]
-            (set! (array-ref tail.slots anchor) 1)
+            (set!
+              (array-ref tail.slots anchor)
+              (if size?
+                1
+                2))
             (set! (array-ref tail.slots at) (- -2 anchor))))
         (unsafe
           (set! (deref ptr).fn-tail tail))))))
@@ -1191,8 +1206,8 @@
                 (-= j 1)))
             (set! start (+ k 1))))))))
 
-;; Join the MIR calls to the text calls counted in `counts`, give each cold
-;; MIR callee its entry and tell the text through `defined`.
+;; Join the MIR calls to the text calls counted in `counts`, give each MIR
+;; callee its entry and tell the text through `defined`.
 (define (take-arg-entries!
   [sink-address : i64]
   [symbols : (& symbol_map.Map)]
@@ -1231,7 +1246,6 @@
           (when
             (and
               (>= callee 0)
-              (array-ref units.slots f).cold?
               (>=
                 (array-ref counts (+ (* callee 30) (array-ref best callee)))
                 2))
