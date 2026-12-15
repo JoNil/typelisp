@@ -35,6 +35,7 @@
 (import package_dep_core)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
+(import lex as lexer)
 (import compiler_parse_core as parser)
 (import compiler_check_core)
 (import compiler_diagnostic as cdiag)
@@ -5787,31 +5788,53 @@
               source)))
         1])))
 
-;; A `(test` form that opens a line, after any indentation.
-(define (tltest-inline-marker-at?
-  [source : (& source str)]
-  [idx : i64]
+;; A `(test` form is `(` followed by the symbol `test`, with any whitespace or
+;; comments between them. Use the lexer's own trivia and symbol scanners so
+;; strings, character literals, comments and symbol boundaries match the reader.
+(define (tltest-inline-test-form-at?
+  [text : (& text str)]
+  [open : i64]
   [n : i64]) : bool
-  (and
-    (compiler_load.compiler-load-string-prefix-at? source "(test" idx)
-    (or
-      (>= (+ idx 5) n)
+  (let
+    [j : i64 (+ open 1)]
+    [more : bool true]
+    (while (and more (< j n))
       (let
-        [c : char (string.string-ref source (+ idx 5))]
-        (or (= c ' ') (= c '\t') (= c '\n') (= c '\r') (= c ')'))))))
+        [c : char (string.string-ref text j)]
+        (cond
+          [(lexer.is-space c) (+= j 1)]
+          [(= c ';') (set! j (lexer.scan-comment-end text (+ j 1) n))]
+          [else (set! more false)])))
+    (and
+      (< j n)
+      (lexer.is-symbol-char (string.string-ref text j))
+      (let
+        [end : i64 (lexer.scan-symbol-end-in-bounds text j n)]
+        (and (= (- end j) 4) (lexer.symbol-slice-eq? text j end "test"))))))
 
 (define (tltest-text-has-inline-tests? [text : (& str)]) : bool
   (let
     [n : i64 (string.string-length text)]
-    [open : bool true]
-    (for [i (iterator.range 0 n)]
+    [i : i64 0]
+    (while (< i n)
       (let
         [c : char (string.string-ref text i)]
         (cond
-          [(or (= c '\n') (= c '\r')) (set! open true)]
-          [(and open (or (= c ' ') (= c '\t'))) unit]
-          [(and open (tltest-inline-marker-at? text i n)) (return true)]
-          [else (set! open false)])))
+          [(= c '(')
+            (if (tltest-inline-test-form-at? text i n)
+              (return true)
+              (+= i 1))]
+          [(= c ';') (set! i (lexer.scan-comment-end text (+ i 1) n))]
+          [(= c '"')
+            (match (lexer.scan-str-end-result text (+ i 1) n)
+              [(Ok end) (set! i (+ end 1))]
+              [(Err _) (return false)])]
+          [(= c '\'')
+            (match (lexer.apostrophe-char-literal-result text i n)
+              [(Ok _ end) (set! i end)]
+              [(No) (+= i 1)]
+              [(Err _ _) (return false)])]
+          [else (+= i 1)])))
     false))
 
 (defenum TltestInlineDiscovery
@@ -5995,19 +6018,7 @@
               1)
             listed))
         (if (= count 0)
-          (begin
-            (if (tltest-selection-set? invocation)
-              unit
-              (io.print-error
-                (cdiag.compiler-diagnostic-tool-message
-                  (TestHarness)
-                  (str_cat.str-cat
-                    "test: discovered inline test marker but no inline tests in "
-                    source
-                    "\n"))))
-            (if (tltest-selection-set? invocation)
-              (Ok 0 0)
-              (Err 1)))
+          (Ok 0 0)
           (begin
             (unless
               invocation.staging.active
@@ -7520,18 +7531,6 @@
           (and (>= file 0) (< file file-count))
           (set! (array-ref next-tests test-index) (array-ref file-heads file))
           (set! (array-ref file-heads file) test-index))))
-    (unless
-      (tltest-selection-set? invocation)
-      (for [file (iterator.range 0 file-count)]
-        (when
-          (= (array-ref file-heads file) -1)
-          (let
-            [source : String (cli_svec.get paths file "")]
-            (when
-              (and
-                (io.file-exists? (string.copy (& source)))
-                (tltest-source-has-inline-tests? (& source)))
-              (return 1))))))
     (let
       [harness-decls : ast.AstDeclList runtime-decls]
       [harness-paths : ast.AstDeclPathList runtime-paths]
