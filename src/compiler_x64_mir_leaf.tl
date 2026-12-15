@@ -887,9 +887,31 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
+;; Whether `seq` runs each of its blocks at most once per call, with no edge to
+;; itself or back in IR order, and has no switch.
+(define (loop-free? [seq : (& ir.CompilerIrBlockSeq)]) : bool
+  (let
+    [seen : lmap.Map (lmap.with-capacity seq.len)]
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block lbl instrs)
+          (lmap.insert-ref! (&mut seen) lbl bi)
+          (when
+            (and
+              (> instrs.len 0)
+              (match (& (array-ref instrs.slots (- instrs.len 1)))
+                [(Jump t) (>= (lbl-of (& seen) t) 0)]
+                [(or (Branch _ t f) (TotalEnumBranch _ t f))
+                  (or (>= (lbl-of (& seen) t) 0) (>= (lbl-of (& seen) f) 0))]
+                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+                [_ false]))
+            (return false))]))
+    true))
+
 ;; Whether `func` may call or use a frame in MIR: every function at -O1, the
-;; cold ones at -O2. Warm -O2 and all of -Os keep the frameless leaf scope, as
-;; the MIR lowering still lacks legacy patterns.
+;; cold and the loop-free ones at -O2. Other warm -O2 functions and all of -Os
+;; keep the frameless leaf scope, as the MIR lowering still lacks legacy
+;; patterns.
 (define (framed-mir?
   [st : bs.CompilerBackendState]
   [func : (& ir.CompilerIrFunction)]) : bool
@@ -899,7 +921,7 @@
     [(bs.compiler-backend-state-optimize-for-size? st) false]
     [else
       (match func
-        [(Function _ _ _ _ _ _ cold?) cold?])]))
+        [(Function _ _ _ _ (Array seq) _ cold?) (or cold? (loop-free? seq))])]))
 
 ;; A scalar, pointer or thin-reference type: the frameless leaf scope.
 (define (leaf-ty? [bases : i64] [ty : (& ast.AstType)]) : bool
@@ -4582,7 +4604,10 @@
         (&mut none))]
     [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
     [sid : i64 (mo.mir-fn-builder-intern-sym! b (& csym))]
-    (note-callee-ipra! ctx clob (& csym))
+    ;; What an abort writes never reaches the caller of this function.
+    (unless
+      (bf.compiler-backend-runtime-abort-call? pi name)
+      (note-callee-ipra! ctx clob (& csym)))
     ;; Same word-count decision as `scan-fn` (groups take two positions).
     (when
       (and
@@ -5833,7 +5858,14 @@
             (ok-next (store-var! b ctx dst treg) ii))))]
     [(Pack dst ws _)
       (let
-        [dk : i64 (gdk ctx dst)]
+        ;; A pair that is only returned goes straight to %rax, %rdx.
+        [ret? : bool
+          (and
+            (< (+ ii 1) instrs.len)
+            (match (& (array-ref instrs.slots (+ ii 1)))
+              [(Return (Some (Var v))) (= v dst)]
+              [_ false]))]
+        [dk : i64 (pick ret? 0 (gdk ctx dst))]
         [pm : ParMoves (par-new 2)]
         (when (< dk 0) (return (+ ii 1)))
         (for [k (it.range 0 2)]
@@ -5842,11 +5874,18 @@
               (&mut pm)
               ctx
               dk
-              (gdv ctx dst k)
+              (cond
+                [(not ret?) (gdv ctx dst k)]
+                [(= k 0) r-rax]
+                [else abi.compiler-reg-id-rdx])
               24
               (resolve-val ctx (& (array-ref ws.slots k))))
             (return -1)))
-        (ok-next (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)) ii))]
+        (unless (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)) (return -1))
+        (unless ret? (return (+ ii 1)))
+        (emit-epilogue! b ctx)
+        (br! b mo.mir-op-ret 0 0)
+        (+ ii 2))]
     [(Word dst src idx _)
       (let
         [dr : i64 (array-ref ctx.regs dst)]
@@ -9112,28 +9151,27 @@
         (match func
           [(Function n _ _ _ _ _ _) n])]
       [sym : String (bo.compiler-backend-function-symbol-index pi name)]
-      [framed? : bool (framed-mir? st func)]
+      [scratch : arena.Arena
+        (unsafe
+          (arena.from-raw-handle scratch-handle))]
+      [framed? : bool (with-escape scratch (framed-mir? st func))]
       (unless
         (precheck? bases tp st plan pi func (& sym) has-spans? framed?)
         (return (None)))
-      (let
-        [scratch : arena.Arena
-          (unsafe
-            (arena.from-raw-handle scratch-handle))]
-        (with-escape
-          scratch
-          (unsafe
-            (lower-and-commit!
-              bases
-              target
-              tp
-              st
-              plan
-              pi
-              func
-              (& sym)
-              spans
-              span-index
-              ipra-ctx
-              cur-scc
-              framed?)))))))
+      (with-escape
+        scratch
+        (unsafe
+          (lower-and-commit!
+            bases
+            target
+            tp
+            st
+            plan
+            pi
+            func
+            (& sym)
+            spans
+            span-index
+            ipra-ctx
+            cur-scc
+            framed?))))))
