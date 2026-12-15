@@ -3,7 +3,7 @@
 # the cache. Refs #8332.
 # Short case/step names preserve the Windows staging-path budget.
 # pp1 lock absent/valid/stale/missing-inactive-row x policy, cold/warm/corrupt
-# cache; pp2 --offline --update-lock with only locally provable pins; pp3 flags.
+# cache; pp2 offline lock updates and exact revision replay; pp3 flags.
 do none
 target -
 opt -
@@ -269,6 +269,61 @@ sh mv "{{dir}}/p/typelisp.lock" "{{dir}}/expected"
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --offline --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stderr empty
 same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+test ! -f "{{dir}}/git.log"
+
+# The old commit is verified and warm. Advance the branch and change only
+# the manifest revision and lock pin, leaving the old commit in the row.
+step pp-rev
+sh git -C "{{dir}}/d" checkout -qb side && echo '(define (answer) : i64 43)' > "{{dir}}/d/src/lib.tl"
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -qam next
+sh CCV_next=$(git -C "{{dir}}/d" rev-parse HEAD)
+sh sed -i "s/{{rev}}/{{next}}/" "{{dir}}/p/typelisp.pkg"
+sh sed "/(pin /s/{{rev}}/{{next}}/" "{{dir}}/expected" > "{{dir}}/stale" && cp "{{dir}}/stale" "{{dir}}/p/typelisp.lock"
+sh sed "s/{{rev}}/{{next}}/g" "{{dir}}/expected" > "{{dir}}/fixed"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --offline --manifest-path "{{dir}}/p/typelisp.pkg"
+exit 1
+stderr contains dependency `zcore` at commit {{next}}: package cache entry is missing
+same "{{dir}}/stale" "{{dir}}/p/typelisp.lock"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg"
+stderr empty
+same "{{dir}}/fixed" "{{dir}}/p/typelisp.lock"
+sh cp "{{dir}}/stale" "{{dir}}/p/typelisp.lock"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --offline --manifest-path "{{dir}}/p/typelisp.pkg"
+stderr empty
+same "{{dir}}/fixed" "{{dir}}/p/typelisp.lock"
+test ! -f "{{dir}}/git.log"
+
+# A branch lock may still replay the warm, non-tip commit.
+step pp-side
+sh sed -i "s/#rev={{next}}/#branch=side/" "{{dir}}/p/typelisp.pkg"
+sh sed "s/(rev \"{{rev}}\")/(branch \"side\")/" "{{dir}}/expected" > "{{dir}}/side" && cp "{{dir}}/side" "{{dir}}/p/typelisp.lock"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --frozen --manifest-path "{{dir}}/p/typelisp.pkg"
+stderr empty
+same "{{dir}}/side" "{{dir}}/p/typelisp.lock"
+
+# An inactive revision still requires an exact row under strict policies.
+step pp-cold
+file -x q/typelisp.pkg
+(package (name "cold") (version "1") (kind bin)
+  (dependencies (zcore "https://github.com/a/core.git#rev={{next}}" (context test))))
+end-file
+sh sed 's/(context normal)/(context test)/' "{{dir}}/stale" > "{{dir}}/cold" && cp "{{dir}}/cold" "{{dir}}/q/typelisp.lock"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --locked --manifest-path "{{dir}}/q/typelisp.pkg"
+exit 1
+stderr contains error[E0407]:
+stderr contains entry for remote dependency `zcore` is stale
+same "{{dir}}/cold" "{{dir}}/q/typelisp.lock"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --frozen --dependency-context normal --manifest-path "{{dir}}/q/typelisp.pkg"
+exit 1
+stderr contains error[E0407]:
+stderr contains entry for remote dependency `zcore` is stale
+same "{{dir}}/cold" "{{dir}}/q/typelisp.lock"
+test ! -d "{{dir}}/q/target"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --offline --dependency-context normal --manifest-path "{{dir}}/q/typelisp.pkg"
+stderr empty
+sh sed 's/(context normal)/(context test)/' "{{dir}}/fixed" > "{{dir}}/inactive"
+same "{{dir}}/inactive" "{{dir}}/q/typelisp.lock"
+test ! -d "{{dir}}/q/target/typelisp/cache/packages"
 test ! -f "{{dir}}/git.log"
 
 case pp3
