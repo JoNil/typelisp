@@ -6,7 +6,6 @@ src/compiler_lower.tl	lower-c-abi-aggregate-size-message	lower	abi	lower-mode-wi
 src/compiler_lower.tl	lower-c-abi-register-aggregate-fields-ok?	lower	abi	lower-mode-windows-c-abi[?]	1	Win64 scalar-field aggregate eligibility differs from System V integer-only fields.
 src/compiler_lower.tl	lower-c-abi-register-aggregate-size?	lower	abi	lower-mode-windows-c-abi[?]	1	Win64 register aggregate sizes are limited to 1, 2, 4, or 8 bytes.
 src/compiler_lower.tl	lower-c-abi-target-name	lower	abi	lower-mode-windows-c-abi[?]|linux-x86_64|windows-x86_64	3	C ABI diagnostics report the concrete target triple.
-src/compiler_lower.tl	lower-c-abi-two-register-return-message	lower	abi	linux-x86_64	1	System V two-register aggregate return diagnostic is target-specific.
 src/compiler_lower.tl	lower-internal-aggregate-class-from-size	lower	abi	lower-mode-windows-c-abi[?]	1	Internal aggregate classification selects Win64 versus System V transport from the lowering mode.
 src/compiler_lower.tl	lower-internal-win64-aggregate-class	lower	abi	lower-mode-windows-c-abi[?]	1	Internal aggregate classification accepts Win64 aggregate transport only in Win64 ABI modes.
 src/compiler_lower.tl	lower-mode-abi	lower	abi	CompilerLowerMode[.](Linux|Windows)(Scalar|Sse2|Avx2|Avx512)	8	The C ABI axis of a lower mode: Linux-target modes select System V, Windows-target modes Win64.

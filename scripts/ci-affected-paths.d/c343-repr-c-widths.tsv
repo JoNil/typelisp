@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/c_abi_exact_widths.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os run and Win64 cross-build use this fixture.
+benchmarks/c_abi_exact_widths/baseline.c	stage2-regalloc-backend-asm-shape-gates	@corpus	The -Os case links the C side of the aggregate width checks.
