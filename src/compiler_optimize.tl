@@ -493,10 +493,6 @@
       (ir.compiler-ir-block-list-view tail))
     (ir.compiler-ir-block-builder-to-list out)))
 
-(defenum ResultCompilerOptimizeLevel
-  (Ok i64)
-  (Err))
-
 (defenum CompilerOptimizedProgram
   (Program ir.CompilerIrProgram ir.CompilerSourceSpans))
 
@@ -12164,6 +12160,7 @@
     [(None) (Nil)]))
 
 (defenum ResultCompilerOptimizeVerify
+  (:must-use)
   (Ok)
   (Err String))
 

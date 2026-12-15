@@ -12,6 +12,7 @@
 (import compiler_symbols as csym)
 (import compiler_intern as ci)
 (import compiler_parse_core as parser)
+(import compiler_abort as abort)
 (import stdlib.option)
 (import (option.option i64) as option_i64)
 (import compiler_owned_view as owned_view)
@@ -539,8 +540,16 @@
       [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
         (compiler-semantic-fact-recorder-slot
           (CompilerSemanticFactRecorder facts.address))]
-      (owned_view.compiler-owned-reference-shared-view
-        (& (array-ref slot 0).facts)))))
+      (if (< (array-length slot) 1)
+        (abort.compiler-abort
+          "compiler semantic facts: recorder slot out of bounds\n")
+        (unsafe
+          (let
+            [data : (Ptr CompilerSemanticFactRecorderData)
+              (ptr-cast
+                (__tl_array-data slot)
+                : (Ptr CompilerSemanticFactRecorderData))]
+            (__tl-project-field (deref data) facts)))))))
 
 (define (compiler-semantic-facts-expression-count
   [facts : (& facts CompilerSemanticFacts)]) : i64
@@ -722,7 +731,7 @@
         (for [index (iterator.range 0 data.facts.expression-count)]
           (set!
             (array-ref next index)
-            (owned_view.compiler-owned-array-element-shared-view old index)))
+            (owned_view.compiler-owned-element-view old index)))
         (set! data.facts.expressions next)))))
 
 (define (compiler-semantic-fact-recorder-store!
@@ -774,7 +783,7 @@
 (define (compiler-semantic-fact-handle-identity
   [ctx : tc.TcContext]
   [handle : i64]
-  [fallback-path : String]) : CompilerSemanticFactIdentity
+  [fallback-path : (& fallback-path str)]) : CompilerSemanticFactIdentity
   (if (not (csym.compiler-symbols-handle-found? handle))
     (compiler-semantic-fact-identity-empty)
     (let
@@ -826,7 +835,7 @@
           "")
         (if (>= path-id 0)
           (tc.tc-provenance-display-path path-id)
-          fallback-path)
+          (string.copy fallback-path))
         declaration
         (if member
           (csym.compiler-registry-handle-child-index handle)
@@ -990,8 +999,8 @@
   [ctx : tc.TcContext]
   [storage : i64]
   [slot : i64]
-  [path : String]
-  [decl : ast.AstDecl]) : unit
+  [path : (& path str)]
+  [decl : (& decl ast.AstDecl)]) : unit
   (let
     [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
       (compiler-semantic-fact-recorder-slot recorder)]
@@ -999,11 +1008,11 @@
       (let
         [data (&mut (array-ref data-slot 0))]
         [source : i64
-          (compiler-semantic-fact-recorder-source-index data ctx (& path))]
+          (compiler-semantic-fact-recorder-source-index data ctx path)]
         [recording? : bool
           (and
             (>= source 0)
-            (match (ast.ast-decl-unwrapped (& decl))
+            (match (ast.ast-decl-unwrapped decl)
               [(ast.AstDecl.DefMacro _ _ _ _ _) false]
               [_ true]))]
         (set! data.recording recording?)
@@ -1011,15 +1020,15 @@
           recording?
           (compiler-semantic-fact-recorder-activate! data source)
           (compiler-semantic-fact-recorder-note-module! data ctx source)
-          (set! data.declaration-path (string.copy (& path)))
+          (set! data.declaration-path (string.copy path))
           (set!
             data.initializer
-            (match (ast.ast-decl-unwrapped (& decl))
+            (match (ast.ast-decl-unwrapped decl)
               [(ast.AstDecl.Def _ _ _ body) body]
               [_ -1]))
           (set!
             data.generated
-            (match (ast.ast-decl-generated-meta (& decl))
+            (match (ast.ast-decl-generated-meta decl)
               [(ast.AstGeneratedDeclMeta.No) false]
               [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))))
       (let
@@ -1032,18 +1041,18 @@
           (compiler-semantic-fact-declaration-origins!
             recorder
             ctx
-            (owned_view.compiler-owned-shared-view decl)
-            (owned_view.compiler-owned-shared-view path)
+            decl
+            path
             run)]
         [data (&mut (array-ref data-slot 0))]
         [source : i64
-          (compiler-semantic-fact-recorder-source-index data ctx (& path))]
+          (compiler-semantic-fact-recorder-source-index data ctx path)]
         [_select : unit
           (set!
             data.recording
             (and
               (>= source 0)
-              (match (ast.ast-decl-unwrapped (& decl))
+              (match (ast.ast-decl-unwrapped decl)
                 [(ast.AstDecl.DefMacro _ _ _ _ _) false]
                 [_ true])))]
         (in-arena
@@ -1052,15 +1061,15 @@
           (compiler-semantic-fact-recorder-activate! data source)
           (compiler-semantic-fact-recorder-note-module! data ctx source)
           (set! data.current-path (string.copy (& data.request-path)))
-          (set! data.declaration-path (string.copy (& path)))
+          (set! data.declaration-path (string.copy path))
           (set!
             data.initializer
-            (match (ast.ast-decl-unwrapped (& decl))
+            (match (ast.ast-decl-unwrapped decl)
               [(ast.AstDecl.Def _ _ _ body) body]
               [_ -1]))
           (set!
             data.generated
-            (match (ast.ast-decl-generated-meta (& decl))
+            (match (ast.ast-decl-generated-meta decl)
               [(ast.AstGeneratedDeclMeta.No) false]
               [(ast.AstGeneratedDeclMeta.Some _ _ _ _) true]))
           (set!
@@ -1097,24 +1106,19 @@
 (define (compiler-semantic-fact-declaration-origins!
   [recorder : CompilerSemanticFactRecorder]
   [ctx : tc.TcContext]
-  [decl : ast.AstDecl]
-  [path : String]
+  [decl : (& decl ast.AstDecl)]
+  [path : (& path str)]
   [run : parser.CompilerParseMaybeSemanticOriginRun]) : unit
-  (match (owned_view.compiler-owned-shared-view decl)
+  (match decl
     [(ast.AstDecl.Unsafe inner)
-      (compiler-semantic-fact-declaration-origins!
-        recorder
-        ctx
-        (ast.ast-decl-box-shared-view inner)
-        path
-        run)]
+      (compiler-semantic-fact-declaration-origins! recorder ctx inner path run)]
     [_
       (let
         [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
           (compiler-semantic-fact-recorder-slot recorder)]
         [data (&mut (array-ref data-slot 0))]
         [name : i64
-          (match (csym.compiler-symbol-owner-decl-name-id (& decl))
+          (match (csym.compiler-symbol-owner-decl-name-id decl)
             [(option_i64.Some id) id]
             [(option_i64.None) -1])]
         [nominal : bool
@@ -1180,11 +1184,11 @@
                       (compiler-semantic-fact-handle-identity
                         ctx
                         origin-handle
-                        (owned_view.compiler-owned-shared-view path))]
+                        path)]
                     (in-arena
                       data.owner
                       (set! identity.span origin.span)
-                      (set! identity.path (string.copy (& path)))
+                      (set! identity.path (string.copy path))
                       (when
                         (or
                           (= origin-handle handle)
@@ -1243,48 +1247,54 @@
       [site : i64
         (if parameter
           (array-ref data.facts.functions data.current-function).body
-          (match (ast.ast-expr-unspan-with-pools
-            (& pools)
-            (& (tc.tc-context-expr-get ctx expression)))
-            [(ast.AstExpr.Foreach payload)
-              (match (ast.ast-foreach-box-shared-view payload)
-                [(ast.AstForeach.Foreach index _ start _ _)
-                  (if (= index name)
-                    start
-                    -1)]
-                [(ast.AstForeach.Foreach2
-                    outer
-                    _
-                    outer-start
-                    _
-                    inner
-                    _
-                    inner-start
-                    _
-                    _)
-                  (cond
-                    [(= outer name) outer-start]
-                    [(= inner name) inner-start]
-                    [else -1])])]
-            [(ast.AstExpr.ForeachActive lane body)
-              (if (= lane name)
-                body
-                -1)]
-            [(ast.AstExpr.SpmdReduce payload)
-              (match (ast.ast-spmd-reduce-box-shared-view payload)
-                [(ast.AstSpmdReduce.Reduce _ index _ start _ _ _)
-                  (if (= index name)
-                    start
-                    -1)])]
-            [(ast.AstExpr.SpmdScan payload)
-              (match (ast.ast-spmd-scan-box-shared-view payload)
-                [(ast.AstSpmdScan.Scan _ index _ start _ prefix _ init _ _)
-                  (cond [(= index name) start] [(= prefix name) init] [else -1])])]
-            [(ast.AstExpr.SpmdCompact payload)
-              (match (ast.ast-spmd-compact-box-shared-view payload)
-                [(ast.AstSpmdCompact.Compact index _ start _ slot _ init _ _)
-                  (cond [(= index name) start] [(= slot name) init] [else -1])])]
-            [_ -1]))]
+          (let
+            [expr : ast.AstExpr
+              (ast.ast-expr-unspan-with-pools
+                (& pools)
+                (& (tc.tc-context-expr-get ctx expression)))]
+            (match (& expr)
+              [(ast.AstExpr.Foreach payload)
+                (match payload
+                  [(ast.AstForeach.Foreach index _ start _ _)
+                    (if (= index name)
+                      start
+                      -1)]
+                  [(ast.AstForeach.Foreach2
+                      outer
+                      _
+                      outer-start
+                      _
+                      inner
+                      _
+                      inner-start
+                      _
+                      _)
+                    (cond
+                      [(= outer name) outer-start]
+                      [(= inner name) inner-start]
+                      [else -1])])]
+              [(ast.AstExpr.ForeachActive lane body)
+                (if (= lane name)
+                  body
+                  -1)]
+              [(ast.AstExpr.SpmdReduce payload)
+                (match payload
+                  [(ast.AstSpmdReduce.Reduce _ index _ start _ _ _)
+                    (if (= index name)
+                      start
+                      -1)])]
+              [(ast.AstExpr.SpmdScan payload)
+                (match payload
+                  [(ast.AstSpmdScan.Scan _ index _ start _ prefix _ init _ _)
+                    (cond
+                      [(= index name) start]
+                      [(= prefix name) init]
+                      [else -1])])]
+              [(ast.AstExpr.SpmdCompact payload)
+                (match payload
+                  [(ast.AstSpmdCompact.Compact index _ start _ slot _ init _ _)
+                    (cond [(= index name) start] [(= slot name) init] [else -1])])]
+              [_ -1])))]
       [explicit : ast.AstSourceSpan
         (if (or parameter (= data.frame-count 0))
           (ast.ast-decl-span-fallback)
@@ -1381,9 +1391,7 @@
             (< index 0))
             (let
               [previous : CompilerSemanticFactIdentity
-                (owned_view.compiler-owned-array-element-shared-view
-                  data.facts.bindings
-                  i)]
+                (owned_view.compiler-owned-element-view data.facts.bindings i)]
               (when
                 (and
                   (= previous.function data.current-function)
@@ -1479,7 +1487,7 @@
       (compiler-semantic-fact-recorder-slot recorder)]
     [data (&mut (array-ref data-slot 0))]
     [frame : CompilerSemanticFactFrame
-      (owned_view.compiler-owned-array-element-shared-view
+      (owned_view.compiler-owned-element-view
         data.frames
         (- data.frame-count 1))]
     [key : i64 frame.reference-key]
@@ -1510,8 +1518,7 @@
         (compiler-semantic-fact-handle-identity
           ctx
           frame.member-handle
-          (owned_view.compiler-owned-reference-shared-view
-            (& data.current-path)))]
+          (& data.current-path))]
       [(and (>= slot 0) (>= binding 0) (< binding data.facts.binding-count))
         (clone-compiler-semantic-fact-identity
           (& (array-ref data.facts.bindings binding)))]
@@ -1524,8 +1531,7 @@
             (compiler-semantic-fact-handle-identity
               ctx
               handle
-              (owned_view.compiler-owned-reference-shared-view
-                (& data.current-path)))]
+              (& data.current-path))]
           [(option_i64.None) (compiler-semantic-fact-identity-empty)])]
       [else (compiler-semantic-fact-identity-empty)])))
 
@@ -1558,8 +1564,7 @@
           (if (> data.frame-count 0)
             (array-ref data.frames (- data.frame-count 1)).member-handle
             -1)
-          (owned_view.compiler-owned-reference-shared-view
-            (& data.current-path)))]
+          (& data.current-path))]
       [_ (compiler-semantic-fact-identity-empty)])))
 
 (define (compiler-semantic-fact-try-carrier [info : tc.TcResultInfo]) : CompilerSemanticTryCarrier
@@ -1679,17 +1684,12 @@
             (compiler-semantic-fact-handle-identity
               ctx
               handle
-              (owned_view.compiler-owned-reference-shared-view
-                (& data.current-path)))]
+              (& data.current-path))]
           [(option_i64.None) (compiler-semantic-fact-identity-empty)]))]
     [return-type : CompilerSemanticFactType
       (match ret
         [(ast.AstMaybeType.Some ty)
-          (compiler-semantic-fact-type
-            ctx
-            ty
-            (owned_view.compiler-owned-reference-shared-view
-              (& data.current-path)))]
+          (compiler-semantic-fact-type ctx ty (& data.current-path))]
         [(ast.AstMaybeType.No) (compiler-semantic-fact-type-empty)])]
     [_binding-origins : unit
       (when
@@ -1815,11 +1815,7 @@
           [(ast.AstMaybeType.Some ty)
             (let
               [ret : CompilerSemanticFactType
-                (compiler-semantic-fact-type
-                  ctx
-                  ty
-                  (owned_view.compiler-owned-reference-shared-view
-                    (& data.current-path)))]
+                (compiler-semantic-fact-type ctx ty (& data.current-path))]
               (in-arena
                 data.owner
                 (set!
@@ -1976,80 +1972,86 @@
           same-function
           (or
             (array-ref data.frames (- data.frame-count 1)).forbidden
-            (match (ast.ast-expr-unspan-with-pools
-              (& pools)
-              (&
-                (tc.tc-context-expr-get
-                  ctx
-                  (array-ref data.frames (- data.frame-count 1)).expression)))
-              [(ast.AstExpr.Foreach payload)
-                (match (ast.ast-foreach-box-shared-view payload)
-                  [(or (ast.AstForeach.Foreach _ _ _ _ body)
-                       (ast.AstForeach.Foreach2 _ _ _ _ _ _ _ _ body))
-                    (or
-                      (= expression body)
-                      (=
-                        (ast.ast-node-pool-context-expr-source-owner
-                          (& pools)
-                          expression)
-                        body))])]
-              [(ast.AstExpr.SpmdReduce payload)
-                (match (ast.ast-spmd-reduce-box-shared-view payload)
-                  [(ast.AstSpmdReduce.Reduce _ _ _ _ _ _ value)
-                    (or
-                      (= expression value)
-                      (=
-                        (ast.ast-node-pool-context-expr-source-owner
-                          (& pools)
-                          expression)
-                        value))])]
-              [(ast.AstExpr.SpmdScan payload)
-                (match (ast.ast-spmd-scan-box-shared-view payload)
-                  [(ast.AstSpmdScan.Scan _ _ _ _ _ _ _ _ value body)
-                    (or
-                      (= expression value)
-                      (= expression body)
-                      (=
-                        (ast.ast-node-pool-context-expr-source-owner
-                          (& pools)
-                          expression)
-                        value)
-                      (=
-                        (ast.ast-node-pool-context-expr-source-owner
-                          (& pools)
-                          expression)
-                        body))])]
-              [(ast.AstExpr.SpmdCompact payload)
-                (match (ast.ast-spmd-compact-box-shared-view payload)
-                  [(ast.AstSpmdCompact.Compact _ _ _ _ _ _ _ keep body)
-                    (or
-                      (= expression keep)
-                      (= expression body)
-                      (=
-                        (ast.ast-node-pool-context-expr-source-owner
-                          (& pools)
-                          expression)
-                        keep)
-                      (=
-                        (ast.ast-node-pool-context-expr-source-owner
-                          (& pools)
-                          expression)
-                        body))])]
-              [_ false]))))]
+            (let
+              [expr : ast.AstExpr
+                (ast.ast-expr-unspan-with-pools
+                  (& pools)
+                  (&
+                    (tc.tc-context-expr-get
+                      ctx
+                      (array-ref data.frames (- data.frame-count 1)).expression)))]
+              (match (& expr)
+                [(ast.AstExpr.Foreach payload)
+                  (match payload
+                    [(or (ast.AstForeach.Foreach _ _ _ _ body)
+                         (ast.AstForeach.Foreach2 _ _ _ _ _ _ _ _ body))
+                      (or
+                        (= expression body)
+                        (=
+                          (ast.ast-node-pool-context-expr-source-owner
+                            (& pools)
+                            expression)
+                          body))])]
+                [(ast.AstExpr.SpmdReduce payload)
+                  (match payload
+                    [(ast.AstSpmdReduce.Reduce _ _ _ _ _ _ value)
+                      (or
+                        (= expression value)
+                        (=
+                          (ast.ast-node-pool-context-expr-source-owner
+                            (& pools)
+                            expression)
+                          value))])]
+                [(ast.AstExpr.SpmdScan payload)
+                  (match payload
+                    [(ast.AstSpmdScan.Scan _ _ _ _ _ _ _ _ value body)
+                      (or
+                        (= expression value)
+                        (= expression body)
+                        (=
+                          (ast.ast-node-pool-context-expr-source-owner
+                            (& pools)
+                            expression)
+                          value)
+                        (=
+                          (ast.ast-node-pool-context-expr-source-owner
+                            (& pools)
+                            expression)
+                          body))])]
+                [(ast.AstExpr.SpmdCompact payload)
+                  (match payload
+                    [(ast.AstSpmdCompact.Compact _ _ _ _ _ _ _ keep body)
+                      (or
+                        (= expression keep)
+                        (= expression body)
+                        (=
+                          (ast.ast-node-pool-context-expr-source-owner
+                            (& pools)
+                            expression)
+                          keep)
+                        (=
+                          (ast.ast-node-pool-context-expr-source-owner
+                            (& pools)
+                            expression)
+                          body))])]
+                [_ false])))))]
     [scope : i64
-      (match (ast.ast-expr-unspan-with-pools
-        (& pools)
-        (& (tc.tc-context-expr-get ctx expression)))
-        [(ast.AstExpr.Let payload)
-          (match (ast.ast-let-box-shared-view payload)
-            [(ast.AstLet.Let _ body) body])]
-        [(or (ast.AstExpr.Match _) (ast.AstExpr.Foreach _)
-             (ast.AstExpr.SpmdReduce _) (ast.AstExpr.SpmdScan _)
-             (ast.AstExpr.SpmdCompact _) (ast.AstExpr.WithResource _)
-             (ast.AstExpr.WithRegion _ _))
-          expression]
-        [(ast.AstExpr.ForeachActive _ body) body]
-        [_ data.current-scope])]
+      (let
+        [expr : ast.AstExpr
+          (ast.ast-expr-unspan-with-pools
+            (& pools)
+            (& (tc.tc-context-expr-get ctx expression)))]
+        (match (& expr)
+          [(ast.AstExpr.Let payload)
+            (match payload
+              [(ast.AstLet.Let _ body) body])]
+          [(or (ast.AstExpr.Match _) (ast.AstExpr.Foreach _)
+               (ast.AstExpr.SpmdReduce _) (ast.AstExpr.SpmdScan _)
+               (ast.AstExpr.SpmdCompact _) (ast.AstExpr.WithResource _)
+               (ast.AstExpr.WithRegion _ _))
+            expression]
+          [(ast.AstExpr.ForeachActive _ body) body]
+          [_ data.current-scope]))]
     [expansion : CompilerSemanticFactExpansion
       (compiler-semantic-fact-expression-expansion
         ctx
@@ -2122,7 +2124,7 @@
         (and binding-event? (array-ref data-slot 0).must-use-only)
         (return unit))]
     [data (&mut (array-ref data-slot 0))]
-    (match (owned_view.compiler-owned-shared-view event)
+    (match (& event)
       [(tc.TcSemanticEvent.Declaration decls slot path decl)
         (compiler-semantic-fact-recorder-declaration!
           recorder
@@ -2804,9 +2806,7 @@
       (while (< i data.facts.expression-count)
         (let
           [fact : CompilerSemanticExpressionFact
-            (owned_view.compiler-owned-array-element-shared-view
-              data.facts.expressions
-              i)]
+            (owned_view.compiler-owned-element-view data.facts.expressions i)]
           (set!
             fact.resolved-value
             (compiler-semantic-fact-complete-identity data fact.resolved-value))
@@ -2821,9 +2821,7 @@
       (while (< i data.facts.function-count)
         (let
           [function : CompilerSemanticFactFunction
-            (owned_view.compiler-owned-array-element-shared-view
-              data.facts.functions
-              i)]
+            (owned_view.compiler-owned-element-view data.facts.functions i)]
           (set!
             function.identity
             (compiler-semantic-fact-complete-identity data function.identity))
@@ -2838,7 +2836,7 @@
 (define (compiler-semantic-fact-type
   [ctx : tc.TcContext]
   [ty : ast.AstType]
-  [path : String]) : CompilerSemanticFactType
+  [path : (& path str)]) : CompilerSemanticFactType
   (let
     [resolved : ast.AstType ty]
     [name : i64 (compiler-semantic-fact-direct-nominal-name ctx (& resolved))]
@@ -3083,7 +3081,7 @@
               (compiler-semantic-fact-type
                 ctx
                 (deref (& ty))
-                (string.copy (& data.current-path)))]
+                (& data.current-path))]
             [must-use : CompilerSemanticMustUse
               (if (< fact-ty.nominal.declaration 0)
                 CompilerSemanticMustUse.Unmarked
@@ -3149,11 +3147,7 @@
         [(tc.ResultTcType.Ok resolved)
           (if (tc.tc-poison-type? resolved)
             (compiler-semantic-fact-type-empty)
-            (compiler-semantic-fact-type
-              ctx
-              resolved
-              (owned_view.compiler-owned-reference-shared-view
-                (& data.current-path))))]
+            (compiler-semantic-fact-type ctx resolved (& data.current-path)))]
         [(tc.ResultTcType.Err _) (compiler-semantic-fact-type-empty)])]
     [reliability : CompilerSemanticFactReliability
       (match (& result)
@@ -3173,7 +3167,7 @@
         (compiler-semantic-fact-identity-empty))]
     [frame : CompilerSemanticFactFrame
       (if (> data.frame-count 0)
-        (owned_view.compiler-owned-array-element-shared-view
+        (owned_view.compiler-owned-element-view
           data.frames
           (- data.frame-count 1))
         (CompilerSemanticFactFrame

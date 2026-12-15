@@ -62,6 +62,21 @@
     (when (< section.alignment 4) (set! section.alignment 4)))
   (Ok unit))
 
+;; Start the range of a function's prologue here: code ahead of it runs as a
+;; leaf.
+(define (begin-range! [state : (&mut u Unwind)] [image : (&mut img asm.Image)]) : asm.Status
+  (let
+    [at
+      (asm.position
+        (& (array-ref image.items.slots image.current))
+        image.current)]
+    (when state.active (return (Err "nested .seh_proc")))
+    (procedures.push-ref!
+      (&mut state.procedures)
+      (Procedure -1 at (sym.Position -1 0 0) at 0 state.actions.len 0 0 -1 -1))
+    (set! state.active true)
+    (Ok unit)))
+
 (define (record!
   [state : (&mut u Unwind)]
   [image : (&mut img asm.Image)]
@@ -243,16 +258,20 @@
       [p : (& u Procedure) (& (array-ref state.procedures.slots i))]
       [start (address image (& p.start))]
       [end (address image (& p.end))]
-      [decl : (& img sym.Position)
-        (& (array-ref image.table.entries.slots p.symbol).position)]
       [size
         (if (< p.prologue.section 0)
           0
           (- (address image (& p.prologue)) start))]
       (unless
         (and
-          (= decl.section p.start.section)
-          (= (address image decl) start)
+          (or
+            (< p.symbol 0)
+            (let
+              [decl : (& img sym.Position)
+                (& (array-ref image.table.entries.slots p.symbol).position)]
+              (and
+                (= decl.section p.start.section)
+                (= (address image decl) start))))
           (<= size 255))
         (return (Err "invalid SEH procedure bounds")))
       (pad4! (&mut (array-ref (deref raw) p.xdata)))

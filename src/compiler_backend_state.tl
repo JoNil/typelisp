@@ -219,10 +219,12 @@
         (compiler-backend-symbol-text-state backend-state name)])))
 
 (defenum ResultBackendReg
+  (:must-use)
   (Ok String)
   (Err String))
 
 (defenum ResultBackendRegId
+  (:must-use)
   (Ok i64)
   (Err String))
 
@@ -232,6 +234,7 @@
     (Ok reg)))
 
 (defenum ResultBackendValue
+  (:must-use)
   (Ok compiler_ir_types.CompilerIrValue)
   (Err String))
 
@@ -315,6 +318,7 @@
   (Some CompilerBackendPhiCopy))
 
 (defenum ResultBackendPhiCopies
+  (:must-use)
   (Ok CompilerBackendPhiCopySeq)
   (Err String))
 
@@ -323,6 +327,7 @@
   (Some compiler_ir_types.CompilerIrValue))
 
 (defenum ResultBackendPhiReturnMatch
+  (:must-use)
   (Ok CompilerBackendPhiReturnMatch)
   (Err String))
 
@@ -342,6 +347,7 @@
   (Use String String))
 
 (defenum ResultBackendVectorUse
+  (:must-use)
   (Ok CompilerBackendVectorUse)
   (Err String))
 
@@ -350,6 +356,7 @@
   (second String))
 
 (defenum ResultBackendGatherAdjust
+  (:must-use)
   (Ok CompilerBackendGatherAdjust)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -357,6 +364,7 @@
   (Use String String))
 
 (defenum ResultBackendMaskUse
+  (:must-use)
   (Ok CompilerBackendMaskUse)
   (Err String))
 
@@ -575,6 +583,7 @@
   (Some compiler_ast_types.AstTypeList compiler_ast_types.AstType))
 
 (defenum ResultCompilerBackend
+  (:must-use)
   (Ok String)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -938,6 +947,7 @@
   (reg i64))
 
 (defenum ResultCompilerBackendAddressBase
+  (:must-use)
   (Ok CompilerBackendAddressBase)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -946,10 +956,12 @@
   (addr String))
 
 (defenum ResultCompilerBackendSimdIndexedAddress
+  (:must-use)
   (Ok CompilerBackendSimdIndexedAddress)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
 (defenum ResultCompilerBackendPic
+  (:must-use)
   (Ok CompilerBackendPicOutput)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -966,10 +978,12 @@
   (StdlibTypeLisp))
 
 (defenum ResultCompilerBackendBuffer
+  (:must-use)
   (Ok text_buf.TextBuf)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
 (defenum ResultCompilerBackendSymbolValidation
+  (:must-use)
   (Ok backend_string_i64_map.Map)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
@@ -2930,6 +2944,7 @@
   (Ok ""))
 
 (defenum ResultBackendRuntimePlan
+  (:must-use)
   (Ok CompilerBackendRuntimePlan)
   (Err String))
 

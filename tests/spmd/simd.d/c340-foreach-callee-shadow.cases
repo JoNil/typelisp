@@ -1,0 +1,161 @@
+# Inside foreach a parameter or local of function type hides a top-level
+# function of the same name (#11871). A uniform call runs the bound value; a
+# varying one is rejected as if no such function existed.
+target -
+
+file c340_unshadowed.tl
+(define (inc [x : i64]) : i64 (+ x 1))
+(define (unshadowed-map [xs : (& xs (__tl_dyn-array i64))]
+                        [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (inc (array-ref xs i)))))
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    (unshadowed-map (& xs) (&mut out) 19)
+    (unshadowed-map (& xs) (&mut out) 3)
+    (array-ref out 18)))
+end-file
+
+file c340_shadow_value.tl
+(define (g [x : f32]) : f32 2.0)
+(define (main) : i64
+  (let
+    [g : (-> f32 f32) (lambda ([x : f32]) : f32 1.0)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 1)]
+    (foreach ([i : i64 0 1]) (set! (array-ref out i) (g (ann 0.0 : f32))))
+    (cast (array-ref out 0) : i64)))
+end-file
+
+file c340_shadow_varying_let.tl
+(define (g [x : i64]) : i64 (+ x 2))
+(define (one [x : i64]) : i64 (+ x 1))
+(define (main) : i64
+  (let
+    [g : (-> i64 i64) one]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    (foreach ([i : i64 0 5]) (set! (array-ref out i) (g i)))
+    (array-ref out 4)))
+end-file
+
+file c340_shadow_varying_param.tl
+(define (g [x : f32] [y : f32]) : f32 (+ x y))
+(define (one [x : i64]) : i64 (+ x 1))
+(define (run [g : (-> i64 i64)] [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 5]) (set! (array-ref out i) (g i))))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    (run one (&mut out))
+    (array-ref out 4)))
+end-file
+
+file c340_shadow_varying_sqrt.tl
+(import stdlib.math)
+(define (inc1 [x : f32]) : f32 (+ x 1.0))
+(define (run [f32-sqrt : (-> f32 f32)] [xs : (& (__tl_dyn-array f32))]
+             [out : (&mut out (__tl_dyn-array f32))]) : unit
+  (foreach ([i : i64 0 5]) (set! (array-ref out i) (f32-sqrt (array-ref xs i)))))
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array f32) (__tl_make-array f32 5)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 5)]
+    (run inc1 (& xs) (&mut out))
+    0))
+end-file
+
+file c340_shadow_varying_helper.tl
+(define (g [x : i64]) : i64 (+ x 2))
+(define (one [x : i64]) : i64 (+ x 1))
+(define (apply [g : (-> i64 i64)] [x : i64]) : i64 (g x))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    (foreach ([i : i64 0 5]) (set! (array-ref out i) (apply one i)))
+    (array-ref out 4)))
+end-file
+
+file c340_shadow_masked.tl
+(define (g [x : i64]) : i64 (+ x 2))
+(define (one [x : i64]) : i64 (+ x 1))
+(define (run [g : (-> i64 i64)] [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 5]) (when (> i 1) (set! (array-ref out i) (g 100)))))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    (run one (&mut out))
+    (array-ref out 4)))
+end-file
+
+case c340-foreach-callee-shadow-runtime
+source tests/spmd/c340_foreach_callee_shadow.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+# Control: a call nothing hides stays inlined in the vector loop.
+case c340-foreach-callee-unshadowed-shape
+source {{work}}/c340_unshadowed.tl
+opt 2
+mode sse2 avx2 avx512
+in fn _tl_c340_unshadowed_unshadowed_map
+not-contains call _tl_
+if-mode sse2
+contains paddq
+contains %xmm
+end-if
+if-mode avx2
+contains vpaddq
+contains %ymm
+end-if
+if-mode avx512
+contains vpaddq
+contains %zmm
+end-if
+
+case c340-foreach-callee-shadow-value
+source {{work}}/c340_shadow_value.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 1
+
+case c340-foreach-callee-shadow-varying-let
+source {{work}}/c340_shadow_varying_let.tl
+mode scalar sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0214]: typecheck: foreach calls with varying arguments are not supported
+
+# The hidden function has another signature, so its own types must not show.
+case c340-foreach-callee-shadow-varying-param
+source {{work}}/c340_shadow_varying_param.tl
+mode scalar sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0214]: typecheck: foreach calls with varying arguments are not supported
+
+# A hidden sqrt helper: neither packed nor called.
+case c340-foreach-callee-shadow-varying-sqrt
+source {{work}}/c340_shadow_varying_sqrt.tl
+mode scalar sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0214]: typecheck: foreach calls with varying arguments are not supported
+
+# The same rule holds for a helper's own parameter and in a masked branch.
+case c340-foreach-callee-shadow-varying-helper
+source {{work}}/c340_shadow_varying_helper.tl
+mode scalar sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0214]
+contains foreach calls with varying arguments are not supported
+
+case c340-foreach-callee-shadow-masked
+source {{work}}/c340_shadow_masked.tl
+mode scalar sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0214]: typecheck: SPMD masked if does not support varying calls inside masked branches

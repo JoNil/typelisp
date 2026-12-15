@@ -630,7 +630,7 @@
   rules.len)
 
 (define (lint-rule-list-ref [rules : (& rules LintRuleList)] [index : i64]) : LintRule
-  (owned_view.compiler-owned-array-element-shared-view rules.slots index))
+  (owned_view.compiler-owned-element-view rules.slots index))
 
 ;: True when `rule` belongs to the named initial built-in group. Unknown and
 ;: custom group names return false; policy resolution owns custom expansion.

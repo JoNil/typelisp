@@ -78710,7 +78710,12 @@
             (tc-context-structural-session ctx)
             raw-name)]
         (cond
-          [(tc-spmd-env-has-local-id? spmd-env raw-name) (Err "")]
+          ;; A parameter or local hides a declaration of the same name, whether
+          ;; it is bound inside or outside `foreach`.
+          [(or
+              (tc-spmd-env-has-local-id? spmd-env raw-name)
+              (tc-name-lexically-bound-id? env raw-name))
+            (Err "")]
           ;; A macro template's name keeps its identity: its declaration is the
           ;; macro module's, never the caller's of the same spelling.
           [(or

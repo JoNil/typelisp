@@ -736,8 +736,8 @@
     (let
       [doctest-status : i64
         (doc_test.doc-test-typecheck-file-status
-          (owned_view.compiler-owned-shared-view input-path)
-          (owned_view.compiler-owned-shared-view stdlib-roots)
+          (& input-path)
+          (& stdlib-roots)
           target
           cfgs)]
       (if (= doctest-status 0)
@@ -750,8 +750,8 @@
               (test_cli_core.tltest-readable-source-has-inline-tests?
                 (& input-path)))
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
-                (owned_view.compiler-owned-shared-view input-path)
-                (owned_view.compiler-owned-shared-view stdlib-roots)
+                (& input-path)
+                (& stdlib-roots)
                 (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
                   target
                   cfgs)
@@ -1011,8 +1011,8 @@
     (let
       [doctest-status : i64
         (doc_test.doc-test-typecheck-file-status
-          (owned_view.compiler-owned-shared-view input-path)
-          (owned_view.compiler-owned-shared-view stdlib-roots)
+          (& input-path)
+          (& stdlib-roots)
           be_state.CompilerBackendTarget.Windows
           cfgs)]
       (if (= doctest-status 0)
@@ -1084,7 +1084,7 @@
   [index : i64]
   [stride : i64]
   [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : cli_svec.Vec]
+  [stdlib-roots : (& stdlib-roots cli_svec.Vec)]
   [cfgs : (& cfgs cli_svec.Vec)]
   [ran-preflight : bool])
   (:cold) : i64
@@ -1121,8 +1121,8 @@
             (unsafe
               ;; unsafe: interned names live in the persistent intern arena, not this one
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
-                (owned_view.compiler-owned-shared-view input-path)
-                (owned_view.compiler-owned-shared-view stdlib-roots)
+                (& input-path)
+                stdlib-roots
                 (compiler_driver_core.compiler-driver-target-cfgs
                   target
                   (target_cfg.compiler-target-user-cfgs cfgs))
@@ -1167,7 +1167,7 @@
 (define (compile-cli-run-batch-inline-tests
   [entries : (& entries cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : cli_svec.Vec]
+  [stdlib-roots : (& stdlib-roots cli_svec.Vec)]
   [cfgs : (& cfgs cli_svec.Vec)])
   (:cold) : i64
   (compile-cli-run-batch-inline-tests-from
@@ -1182,7 +1182,7 @@
 (define (compile-cli-run-windows-batch-inline-tests
   [entries : (& entries cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : cli_svec.Vec]
+  [stdlib-roots : (& stdlib-roots cli_svec.Vec)]
   [cfgs : (& cfgs cli_svec.Vec)])
   (:cold) : i64
   (compile-cli-run-batch-inline-tests-from
@@ -1939,9 +1939,7 @@
             (arena.raw-handle home))
           (match entry-result
             [(Ok kind path category)
-              (cli_svec.push-ref!
-                results
-                (owned_view.compiler-owned-shared-view input-path))
+              (cli_svec.push-ref! results (string.copy (& input-path)))
               (cli_svec.push-ref! results kind)
               (cli_svec.push-ref! results path)
               (cli_svec.push-ref! results category)
@@ -2170,7 +2168,7 @@
           (compile-cli-run-batch-inline-tests
             entries
             target
-            (owned_view.compiler-owned-shared-view stdlib-roots)
+            (& stdlib-roots)
             cfgs)]
         (if (= inline-test-status 0)
           (compile-cli-run-batch-entries
@@ -2215,7 +2213,7 @@
           (compile-cli-run-windows-batch-inline-tests
             entries
             target
-            (owned_view.compiler-owned-shared-view stdlib-roots)
+            (& stdlib-roots)
             cfgs)]
         (if (= inline-test-status 0)
           (compile-cli-run-windows-batch-entries

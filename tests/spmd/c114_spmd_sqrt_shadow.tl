@@ -2,6 +2,8 @@
 ;; inside `foreach`, never a packed sqrt (#7009). Each map must equal calling
 ;; the bound function; `main` returns the bit mask of the maps that differ.
 ;; import-shadow-map shadows stdlib `f32-sqrt` with a let-local of that name.
+;; The calls take a uniform argument: a varying one is rejected, as for any
+;; other function value (c340-foreach-callee-shadow.cases).
 (import stdlib.math)
 
 (define kk : f32
@@ -29,7 +31,9 @@
   [xs : (& xs (__tl_dyn-array f32))]
   [out : (&mut out (__tl_dyn-array f32))]
   [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (set! (array-ref out i) (my-sqrt (array-ref xs i)))))
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (+ (my-sqrt kk) (array-ref xs i)))))
 
 (define (local-shadow-map
   [xs : (& xs (__tl_dyn-array f32))]
@@ -39,7 +43,7 @@
     [my-sqrt : (-> f32 f32) inc1]
     (foreach
       ([i : i64 0 n])
-      (set! (array-ref out i) (my-sqrt (array-ref xs i))))))
+      (set! (array-ref out i) (+ (my-sqrt kk) (array-ref xs i))))))
 
 (define (import-shadow-map
   [xs : (& xs (__tl_dyn-array f32))]
@@ -49,7 +53,7 @@
     [f32-sqrt : (-> f32 f32) inc1]
     (foreach
       ([i : i64 0 n])
-      (set! (array-ref out i) (f32-sqrt (array-ref xs i))))))
+      (set! (array-ref out i) (+ (f32-sqrt kk) (array-ref xs i))))))
 
 (define (main) : i64
   (let
@@ -70,21 +74,21 @@
     (set! i 0)
     (while (< i n)
       (when
-        (!= (array-ref out i) (+ (array-ref xs i) 1.0))
+        (!= (array-ref out i) (+ (array-ref xs i) 17.0))
         (set! bad (bit-or bad 2)))
       (+= i 1))
     (local-shadow-map (& xs) (&mut out) n)
     (set! i 0)
     (while (< i n)
       (when
-        (!= (array-ref out i) (+ (array-ref xs i) 1.0))
+        (!= (array-ref out i) (+ (array-ref xs i) 17.0))
         (set! bad (bit-or bad 4)))
       (+= i 1))
     (import-shadow-map (& xs) (&mut out) n)
     (set! i 0)
     (while (< i n)
       (when
-        (!= (array-ref out i) (+ (array-ref xs i) 1.0))
+        (!= (array-ref out i) (+ (array-ref xs i) 17.0))
         (set! bad (bit-or bad 8)))
       (+= i 1))
     bad))
