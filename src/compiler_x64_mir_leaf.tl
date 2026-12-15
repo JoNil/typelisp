@@ -870,9 +870,31 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
+;; Whether `seq` runs each of its blocks at most once per call, with no edge to
+;; itself or back in IR order, and has no switch.
+(define (loop-free? [seq : (& ir.CompilerIrBlockSeq)]) : bool
+  (let
+    [seen : lmap.Map (lmap.with-capacity seq.len)]
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block lbl instrs)
+          (lmap.insert-ref! (&mut seen) lbl bi)
+          (when
+            (and
+              (> instrs.len 0)
+              (match (& (array-ref instrs.slots (- instrs.len 1)))
+                [(Jump t) (>= (lbl-of (& seen) t) 0)]
+                [(or (Branch _ t f) (TotalEnumBranch _ t f))
+                  (or (>= (lbl-of (& seen) t) 0) (>= (lbl-of (& seen) f) 0))]
+                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+                [_ false]))
+            (return false))]))
+    true))
+
 ;; Whether `func` may call or use a frame in MIR: every function at -O1, the
-;; cold ones at -O2. Warm -O2 and all of -Os keep the frameless leaf scope, as
-;; the MIR lowering still lacks legacy patterns.
+;; cold and the loop-free ones at -O2. Other warm -O2 functions and all of -Os
+;; keep the frameless leaf scope, as the MIR lowering still lacks legacy
+;; patterns.
 (define (framed-mir?
   [st : bs.CompilerBackendState]
   [func : (& ir.CompilerIrFunction)]) : bool
@@ -882,7 +904,7 @@
     [(bs.compiler-backend-state-optimize-for-size? st) false]
     [else
       (match func
-        [(Function _ _ _ _ _ _ cold?) cold?])]))
+        [(Function _ _ _ _ (Array seq) _ cold?) (or cold? (loop-free? seq))])]))
 
 ;; A scalar, pointer or thin-reference type: the frameless leaf scope.
 (define (leaf-ty? [bases : i64] [ty : (& ast.AstType)]) : bool
@@ -4540,7 +4562,10 @@
         (&mut none))]
     [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
     [sid : i64 (mo.mir-fn-builder-intern-sym! b (& csym))]
-    (note-callee-ipra! ctx clob (& csym))
+    ;; What an abort writes never reaches the caller of this function.
+    (unless
+      (bf.compiler-backend-runtime-abort-call? pi name)
+      (note-callee-ipra! ctx clob (& csym)))
     ;; Same word-count decision as `scan-fn` (groups take two positions).
     (when
       (and
