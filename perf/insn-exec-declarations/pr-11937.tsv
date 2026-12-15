@@ -1,0 +1,4 @@
+benchmark/typelisp/asm_stream_rewrite	+360000	per-instruction MIR scratch registers: +342258 Ir (+0.121%) in CI against main; a later PR takes it back
+benchmark/typelisp/sim_des_events	+303000	per-instruction MIR scratch registers: +288112 Ir (+0.084%) in CI against main, inherent to the change
+benchmark/typelisp/regalloc_greedy	+437000	per-instruction MIR scratch registers: +415828 Ir (+0.081%) in CI against main, inherent to the change
+benchmark/typelisp/lex_source	+6200	per-instruction MIR scratch registers: +5856 Ir (+0.002%) in CI against main, inherent to the change
