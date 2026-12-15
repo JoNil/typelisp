@@ -455,8 +455,9 @@
 (define (ctfe-materialize-generated-name-id [name : String]) : i64
   (ctfe-generated-name-store name))
 
+;; `pattern-binding` builds a binder whatever its name, as a binding clause does.
 (define (ctfe-pat-binding-id [name-id : i64]) : ast.AstPattern
-  (ast.ast-pat-binding-id name-id))
+  (ast.AstPattern.Binding name-id))
 
 (define (ctfe-builtin-refresh!) : unit
   (cbi.compiler-builtin-refresh!))

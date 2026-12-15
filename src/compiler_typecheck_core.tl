@@ -17343,7 +17343,7 @@
     [args : ast.AstPatternList (ast.ast-pattern-list-with-capacity 1)]
     (when
       payload?
-      (ast.ast-pattern-list-push (&mut args) (ast.ast-pat-binding-id name)))
+      (ast.ast-pattern-list-push (&mut args) (ast.AstPattern.Binding name)))
     (tc-selected-variant-shell
       ctx
       enum-name
@@ -124626,7 +124626,7 @@
             source-name-id)
           0)
           (Pattern
-            (ast.ast-pat-binding-id
+            (ast.AstPattern.Binding
               (macro-hygiene-rename-var-id env macro-name -1 name))
             env)
           (match (macro-hygiene-env-lookup-kind

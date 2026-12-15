@@ -7539,8 +7539,16 @@
     (ast-pattern-list-append-from (&mut out) rest 0)
     out))
 
+;; The pattern a source name without parentheses stands for, read by every
+;; later pass. A dotted name is never a binder: `E.B` is the nullary variant
+;; pattern `(E.B)` (SPEC 3.5.1). Slash-qualified names are not handled here
+;; (#11808).
 (define (ast-pat-binding-id [name : i64]) : AstPattern
-  (Binding name))
+  (if (or
+    (< (ci.intern-first-dot name) 0)
+    (> (ci.intern-qualified-last-slash name) 0))
+    (Binding name)
+    (ast-pat-variant-id name (ast-pattern-list-with-capacity 0))))
 
 (define (ast-pat-tuple [items : AstPatternList]) : AstPattern
   (Tuple (box items)))

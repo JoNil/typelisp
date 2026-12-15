@@ -1,0 +1,131 @@
+# A dotted name in a pattern is the nullary variant it names at -Os too; the
+# integration manifest covers the other levels (#11753).
+# Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case dotted-pattern-optimize-for-size
+run run "{{root}}/tests/integration/dotted_pattern/first_arm.tl" --opt-level s
+exit 42
+stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/nullary.tl" --opt-level s
+exit 42
+stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/owned.tl" --opt-level s
+exit 42
+stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/binding_clause.tl" --opt-level s
+exit 42
+stderr empty
+
+# A dotted name that is no variant, or not one of the payload's enum, is an
+# error, never a binder. These diagnostics carry no specific code yet, so they
+# live here rather than in the safety corpus.
+case dotted-pattern-unknown-name
+file gen.tl
+(defstruct S
+  (a i64)
+  (b i64))
+
+(defenum E
+  (A i64)
+  (B))
+
+(defenum K
+  (P E)
+  (Q S))
+(defmacro (is-nope [value : Expr]) : Expr
+  `(match ,value
+    [(K.P E.Nope) 1]
+    [_ 2]))
+end-file
+file unknown_reject.tl
+(defenum E
+  (A i64)
+  (B))
+
+(defenum K
+  (P E)
+  (Q i64))
+
+(defstruct H
+  (e E)
+  (n i64))
+
+(define (main) : i64
+  (match (K.P (E.A 1))
+    [(K.P Bogus.Nope) 1]
+    [_ 2]))
+end-file
+file alias_unknown_reject.tl
+(import gen as g)
+
+(define (main) : i64
+  (match (g.K.P g.E.B)
+    [(g.K.P g.E.Nope) 1]
+    [_ 2]))
+end-file
+file unqualified_import_reject.tl
+(import gen)
+
+(define (main) : i64
+  (match (gen.K.P (gen.E.A 1))
+    [(gen.K.P E.B) 1]
+    [_ 2]))
+end-file
+file other_enum_reject.tl
+(import gen)
+
+(defenum F
+  (B))
+
+(defenum K
+  (P F))
+
+(define (main) : i64
+  (match (K.P F.B)
+    [(K.P gen.E.B) 1]
+    [_ 2]))
+end-file
+file template_unknown_reject.tl
+(import gen)
+
+(define (main) : i64
+  (gen.is-nope (gen.K.P gen.E.B)))
+end-file
+file scalar_reject.tl
+(define (main) : i64
+  (match 4
+    [a.b 3]))
+end-file
+step unknown
+run check "{{dir}}/unknown_reject.tl"
+exit 1
+stderr contains unknown variant Bogus.Nope
+stderr contains unknown_reject.tl:15:6
+step alias-unknown
+run check "{{dir}}/alias_unknown_reject.tl"
+exit 1
+stderr contains unknown variant g.E.Nope
+stderr contains alias_unknown_reject.tl:5:6
+step unqualified-import
+run check "{{dir}}/unqualified_import_reject.tl"
+exit 1
+stderr contains unknown variant E.B
+stderr contains unqualified_import_reject.tl:5:6
+step other-enum
+run check "{{dir}}/other_enum_reject.tl"
+exit 1
+stderr contains variant gen.E.B belongs to enum gen/E, not F
+stderr contains other_enum_reject.tl:11:6
+step template-unknown
+run check "{{dir}}/template_unknown_reject.tl"
+exit 1
+stderr contains unknown variant E.Nope
+stderr contains gen.tl:14:6
+step scalar
+run check "{{dir}}/scalar_reject.tl"
+exit 1
+stderr contains scalar match only supports literal, binding, or wildcard patterns
+stderr contains scalar_reject.tl:3:6
