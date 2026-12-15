@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/codegen/aggregate-runtime.d/*	stage2-aggregate-runtime	@corpus	Native by-value argument and result cases executed on both hosts.
