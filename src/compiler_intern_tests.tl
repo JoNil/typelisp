@@ -178,10 +178,11 @@
         (= (ci.intern-generated-id-at-allocation-index 5) -1)
         (not (= opaque-id opaque-again-id))
         (ci.intern-private-string-eq (ci.intern-str opaque-id) "hygiene/local")
+        ;; A slash in a generated name keeps its spelling position.
         (intern-qualified-metadata-case-ok?
           opaque-id
           false
-          -1
+          8
           ""
           "hygiene/local")
         (intern-qualified-metadata-case-ok?

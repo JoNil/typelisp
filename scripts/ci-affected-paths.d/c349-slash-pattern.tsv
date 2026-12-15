@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/safety/slash_pattern/*.tl	stage2-safety-corpus	@corpus	Slash-qualified pattern rejection and plain/dotted acceptance fixtures.
+tests/safety/manifest.d/slash-pattern.manifest	stage2-safety-corpus	@corpus	Slash-qualified pattern rejection manifest fragment.
