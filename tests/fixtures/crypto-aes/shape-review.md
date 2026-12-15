@@ -248,6 +248,17 @@ Linux opt1 `main`, the same bijection moves the two argument pointer slots from
 used negative offsets off `%r8` (`-120(%r8)`/`-128(%r8)` from `leaq 256(%rsp), %r8`)
 now address `72(%rsp)`/`64(%rsp)` directly.
 
+## Unread runtime global startup re-pin (#11905)
+
+The optimizer now preserves every `RuntimeGlobal` row so its startup call is
+scheduled even when the cell is unread. Windows `main` is the PE entry and
+emits the global initializer prologue, so the AES and GCM Windows opt1 pins
+now include the four `stdlib.format_writer_core` registry initializer calls
+and their `.comm` cell stores (opt2 folds the three identical i64-table
+initializers onto `states`). The contract allows RIP-relative stores only to
+those four named cells and requires the exact initializer calls that appear
+per opt level. No AES, GHASH, GCM, secret or scrub body changes.
+
 ## Structural constant-time shape contracts
 
 Raw-assembly SHA-256 pin files (`shape-{linux,windows}-x86_64-opt{1,2}.sha256`)

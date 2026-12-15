@@ -304,6 +304,10 @@ verify_shape() {
         out[++n] = cur
         return n
     }
+    function win_main_init_store_allowed(op, operand) {
+        if (op != "movq") return 0
+        return operand ~ /^_tl_stdlib_format_writer_core_stdlib_format_writer_core_format_writer_registry_(states|generations|addresses|keys)\([[:space:]]*%rip[[:space:]]*\)$/
+    }
     function rip_allowed(sym, rule, op, operand,   open_idx, prefix) {
         if (rule == "none") return 0
         if (rule == "str") {
@@ -311,10 +315,11 @@ verify_shape() {
             return op ~ /^mov(l|q|absq)?$/ && operand ~ /^\$\.L_tl_str_[A-Za-z0-9_]+$/
         }
         if (rule == "win_main") {
-            return operand ~ /^\.L_tl_(argc|argv)\([[:space:]]*%rip[[:space:]]*\)$/
+            return operand ~ /^\.L_tl_(argc|argv)\([[:space:]]*%rip[[:space:]]*\)$/ || win_main_init_store_allowed(op, operand)
         }
         if (rule == "win_main_str") {
             if (operand ~ /^\.L_tl_(argc|argv)\([[:space:]]*%rip[[:space:]]*\)$/) return 1
+            if (win_main_init_store_allowed(op, operand)) return 1
             if (op ~ /^lea[lq]?$/ && operand ~ /^\.L_tl_str_[A-Za-z0-9_]+\([[:space:]]*%rip[[:space:]]*\)$/) return 1
             return op ~ /^mov(l|q|absq)?$/ && operand ~ /^\$\.L_tl_str_[A-Za-z0-9_]+$/
         }
@@ -326,13 +331,14 @@ verify_shape() {
         }
         return 0
     }
-    function init_specs(   A, G, H, S, K, B, is_win, is_opt1) {
+    function init_specs(   A, G, H, S, K, B, F, is_win, is_opt1) {
         A = "_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_"
         G = "_tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_"
         H = "_tl_stdlib_crypto_ghash_core_stdlib_crypto_ghash_core_"
         S = "_tl_stdlib_crypto_secret_stdlib_crypto_secret_"
         K = "_tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_"
         B = "_tl_stdlib_byte_buf_stdlib_byte_buf_"
+        F = "_tl___global_init_stdlib_format_writer_core_stdlib_format_writer_core_format_writer_registry_"
         is_win = (target == "windows-x86_64")
         is_opt1 = (opt == "1")
 
@@ -405,7 +411,7 @@ verify_shape() {
                     add_spec("aes_audit_production_256", 0, 0, 0, 0, 0, 0, 0, "c_entry", 0, 0, "__tl$c_entry", "")
                     add_spec("aes_audit_production_256$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_256_bang", "")
                     add_spec("main", 7, 2, -1, 0, 0, 0, 1, "win_main", 0, 0,
-                        A "close_128," A "close_256," A "construct_public_128," A "construct_public_256,aes_audit_production_128$typelisp,aes_audit_production_256$typelisp," S "close_fixed," S "fixed_zero", "")
+                        F "states," F "generations," F "addresses," F "keys," A "close_128," A "close_256," A "construct_public_128," A "construct_public_256,aes_audit_production_128$typelisp,aes_audit_production_256$typelisp," S "close_fixed," S "fixed_zero", "")
                 } else {
                     add_spec("aes_audit_production_128", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_128_bang", "")
                     add_spec("aes_audit_production_256", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_256_bang", "")
@@ -421,7 +427,7 @@ verify_shape() {
                     add_spec("aes_audit_production_256", 0, 0, 0, 0, 0, 0, 0, "c_entry", 0, 0, "__tl$c_entry", "")
                     add_spec("aes_audit_production_256$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
                     add_spec("main", 9, 2, -1, 0, 0, 0, 1, "win_main", 0, 0,
-                        A "construct_schedule," A "encrypt_checked_bang," K "setup_bang," S "fixed_zero," S "storage_close", "")
+                        F "states," F "keys," A "construct_schedule," A "encrypt_checked_bang," K "setup_bang," S "fixed_zero," S "storage_close", "")
                 } else {
                     add_spec("aes_audit_production_128", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
                     add_spec("aes_audit_production_256", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
@@ -468,7 +474,7 @@ verify_shape() {
                     add_spec("gcm_audit_seal", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, "gcm_audit_seal$typelisp", "")
                     add_spec("gcm_audit_seal$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "seal", "")
                     add_spec("main", 4, 0, -1, 0, 0, 0, 1, "win_main_str", 0, 0,
-                        B "as_bytes," G "close," G "construct_key,gcm_audit_open$typelisp,gcm_audit_seal$typelisp," S "fixed_zero", "")
+                        F "states," F "generations," F "addresses," F "keys," B "as_bytes," G "close," G "construct_key,gcm_audit_open$typelisp,gcm_audit_seal$typelisp," S "fixed_zero", "")
                 } else {
                     add_spec("gcm_audit_open", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "open", "")
                     add_spec("gcm_audit_seal", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "seal", "")
@@ -504,7 +510,7 @@ verify_shape() {
                     add_spec("gcm_audit_seal", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, "gcm_audit_seal$typelisp", "")
                     add_spec("gcm_audit_seal$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, G "seal", "")
                     add_spec("main", 10, 1, -1, 0, 0, 0, 1, "win_main_str", 2, 0,
-                        B "with_capacity," G "close," G "construct_key," G "gctr_bang," G "prepare_bang," G "seal," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "@abort:oob")
+                        F "states," F "keys," B "with_capacity," G "close," G "construct_key," G "gctr_bang," G "prepare_bang," G "seal," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "@abort:oob")
                 } else {
                     add_spec("gcm_audit_open", 4, 1, -1, 0, 0, 0, 0, "none", 2, 0,
                         B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," K "tree_bang," S "fixed_zero," S "storage_close", "")
