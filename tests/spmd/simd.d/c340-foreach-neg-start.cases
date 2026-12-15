@@ -1,0 +1,94 @@
+# A masked `foreach` whose start is below zero (#11845). The gang loop's entry
+# guard refuses a negative index, so the loop starts in the scalar tail; the
+# predicated tail ran one gang from index 0 and exited, dropping every later
+# iteration. It now runs only when its one gang covers every remaining one.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+# The issue's program: a literal start of -4 and a conditional store.
+file issue_11845.tl
+(import stdlib.io)
+(import stdlib.iterator)
+(define (run [out : (&mut (__tl_dyn-array i64))]) (:cold) : unit
+  (foreach ([i : i64 -4 12]) (if (!= i 5) (set! (array-ref out (+ i 8)) 1) unit)))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+    (run (&mut out))
+    (for [k (iterator.range 0 24)] (io.print "{} " (array-ref out k)))
+    (io.println "")
+    0))
+end-file
+
+# Runtime bounds: negative and unaligned starts, trips shorter than one gang,
+# an empty (start > end) range, a masked accumulate and an unconditional store.
+file neg_start_bounds.tl
+(import stdlib.io)
+(import stdlib.iterator)
+(define (store [out : (&mut (__tl_dyn-array i64))] [s : i64] [e : i64]) (:cold) : unit
+  (foreach ([i : i64 s e]) (if (!= i 5) (set! (array-ref out (+ i 40)) (+ i 100)) unit)))
+(define (accum
+  [out : (&mut (__tl_dyn-array i64))]
+  [src : (& (__tl_dyn-array i64))]
+  [s : i64]
+  [e : i64]) (:cold) : unit
+  (foreach ([i : i64 s e])
+    (when (> (array-ref src (+ i 40)) 5)
+      (set! (array-ref out (+ i 40)) (+ (array-ref out (+ i 40)) (array-ref src (+ i 40)))))))
+(define (plain [out : (&mut (__tl_dyn-array i64))] [s : i64] [e : i64]) (:cold) : unit
+  (foreach ([i : i64 s e]) (set! (array-ref out (+ i 40)) (+ i 100))))
+(define (show [label : i64] [out : (&mut (__tl_dyn-array i64))]) : unit
+  (let [sum : i64 0] [count : i64 0]
+    (for [k (iterator.range 0 (array-length out))]
+      (when (!= (array-ref out k) 0)
+        (+= count 1)
+        (set! sum (+ (* sum 3) (* (+ k 1) (array-ref out k)))))
+      (set! (array-ref out k) 0))
+    (io.println "{} {} {}" label count sum)))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 96)]
+    [src : (__tl_dyn-array i64) (__tl_make-array i64 96)]
+    [neg : i64 (- 0 (- (array-length out) 59))]
+    (for [k (iterator.range 0 96)] (set! (array-ref src k) (% (* k 37) 61)))
+    (store (&mut out) neg 31)
+    (show 1 (&mut out))
+    (store (&mut out) -7 18)
+    (show 2 (&mut out))
+    (store (&mut out) 3 30)
+    (show 3 (&mut out))
+    (store (&mut out) -3 -1)
+    (show 4 (&mut out))
+    (store (&mut out) -1 2)
+    (show 5 (&mut out))
+    (store (&mut out) -3 3)
+    (show 6 (&mut out))
+    (store (&mut out) 5 -3)
+    (show 7 (&mut out))
+    (accum (&mut out) (& src) neg 29)
+    (show 8 (&mut out))
+    (accum (&mut out) (& src) -5 3)
+    (show 9 (&mut out))
+    (plain (&mut out) -4 12)
+    (show 10 (&mut out))
+    0))
+end-file
+
+case c340-issue-11845
+source {{work}}/issue_11845.tl
+do link-run
+exit 0
+in stdout
+contains 0 0 0 0 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 0 0 0 0
+in stderr
+empty
+
+case c340-neg-start-bounds
+source {{work}}/neg_start_bounds.tl
+do link-run
+exit 0
+in stdout
+order 1 67 6017160448163428082 || 2 24 455629490379684 || 3 26 5876158328634900 || 4 2 14880 || 5 3 52182 || 6 6 1366212 || 7 0 0 || 8 59 540922738450100171 || 9 7 966092 || 10 16 77903800320
+count = 10 ^
+in stderr
+empty

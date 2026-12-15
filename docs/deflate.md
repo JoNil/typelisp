@@ -105,7 +105,9 @@ The incremental and one-shot entry-point signatures are unchanged. The implement
 
 ## Encoding
 
-`deflate.encode input (& options) (& limits)` returns `EncodeOk Encoded` or
+Import `stdlib.compress.deflate_encode` for raw encoding.
+
+`deflate_encode.encode input (& options) (& limits)` returns `EncodeOk Encoded` or
 `EncodeErr EncodeError`. The success value owns its compressed `ByteBuf` and
 reports the number of uncompressed bytes consumed. The one-shot function drives
 the same streaming engine as `encoder-step!`.
