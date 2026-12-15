@@ -1884,7 +1884,7 @@
         type-segment-bases
         target
         args
-        signature
+        (& (compiler_ir_types.ir-type-unpack signature))
         program-index)]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC (box payload))
       (compiler-backend-c-abi-indirect-stack-arg-space
@@ -6248,7 +6248,10 @@
                 backend-state
                 assignments
                 dst)))
-          (for [k (iterator.range 0 inputs.len)]
+          (for [k
+            (iterator.range
+              0
+              (compiler_ir_types.compiler-ir-phi-input-seq-count inputs))]
             (match (compiler_ir_types.compiler-ir-phi-input-seq-ref inputs k).value
               [(Var source)
                 (set!
@@ -11672,7 +11675,7 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]) : be_state.ResultCompilerBackend
-  (if (>= index cases.len)
+  (if (>= index (compiler_ir_types.compiler-ir-switch-case-seq-count (& cases)))
     (Ok "")
     (let
       [targets : be_state.BackendSymbolSeq
@@ -12468,6 +12471,11 @@
     [(or (U64) (I64) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _)) true]
     [_ false]))
 
+(define (az-word-ir-ty? [ty : compiler_ir_types.CompilerIrType]) : bool
+  (let
+    [tag : u64 (compiler_ir_types.ir-type-tag ty)]
+    (and (<= tag 34) (!= (bit-and (shr (cast 25870467089 : u64) tag) 1) 0))))
+
 (define (az-var? [v : i64] [al : (& (Array i64 4))] [n : i64]) : bool
   (when (< v 0) (return false))
   (for [i (iterator.range 0 n)]
@@ -12492,8 +12500,9 @@
       (and
         (= name cbi.compiler-builtin-id-tl-alloc)
         (match zero
-          [(Call _ zname (Two pair) (Unit))
+          [(Call _ zname (Two pair) ty)
             (and
+              (= ty.bits 31)
               (= zname cbi.compiler-builtin-id-tl-array-zero)
               (match (& pair.first)
                 [(Var buf) (= buf dst)]
@@ -12549,17 +12558,20 @@
               (and (>= def 0) (or (= def sv) (az-var? def (& al) ac)))
               (return false))
             (match ins
-              [(or (Mov d v ty) (Cast d v _ ty) (Bitcast d v _ ty))
+              [(Mov d v ty)
+                (when
+                  (az-val? v (& al) ac)
+                  (when (or (>= ac 4) (not (az-word-ty? ty))) (return false))
+                  (set! (array-ref al ac) d)
+                  (+= ac 1))]
+              [(or (Cast d v ft ty) (Bitcast d v ft ty))
                 (when
                   (az-val? v (& al) ac)
                   (when
                     (or
                       (>= ac 4)
-                      (not (az-word-ty? ty))
-                      (match ins
-                        [(or (Cast _ _ ft _) (Bitcast _ _ ft _))
-                          (not (az-word-ty? ft))]
-                        [_ false]))
+                      (not (az-word-ir-ty? ty))
+                      (not (az-word-ir-ty? ft)))
                     (return false))
                   (set! (array-ref al ac) d)
                   (+= ac 1))]
@@ -12569,7 +12581,7 @@
                   [u (compiler_ir_types.compiler-ir-instr-short-var-uses ins)]
                   (when
                     (or
-                      (not u.fits?)
+                      (< u.second -2)
                       (az-var? u.first (& al) ac)
                       (az-var? u.second (& al) ac)
                       (match ins
@@ -12647,7 +12659,7 @@
                                     cbi.compiler-builtin-id-tl-alloc
                                     cbi.compiler-builtin-id-tl-alloc-zeroed)
                                   (One size)
-                                  (U64)))
+                                  (compiler_ir_types.CompilerIrType 9)))
                               (set! j (+ j 2))]
                             [_ (set! j (+ j 1))])
                           (begin
@@ -12778,10 +12790,13 @@
         [(= index 0) (compiler-backend-sret-reuse-value-var (& pair.first))]
         [(= index 1) (compiler-backend-sret-reuse-value-var (& pair.second))]
         [else -1])]
-    [(or (Array values) (Sret values _))
-      (if (and (>= index 0) (< index (array-length values)))
-        (compiler-backend-sret-reuse-value-var (& (array-ref values index)))
-        -1)]
+    [(or (Array _) (Sret _))
+      (match (compiler_ir_types.compiler-ir-call-args-slice args)
+        [(Some values)
+          (if (and (>= index 0) (< index (array-length values)))
+            (compiler-backend-sret-reuse-value-var (& (array-ref values index)))
+            -1)]
+        [(None) -1])]
     [_ -1]))
 
 ;; The slot var a hidden-result call fills, or -1.
@@ -12794,7 +12809,7 @@
         [(< dst 0) -1]
         [else
           (match args
-            [(Sret _ index) (compiler-backend-sret-reuse-arg-var args index)]
+            [(Sret sret) (compiler-backend-sret-reuse-arg-var args sret.index)]
             [_
               (compiler-backend-sret-reuse-arg-var
                 args
@@ -12805,8 +12820,8 @@
       (if (< payload.dst 0)
         -1
         (match (& payload.args)
-          [(Sret _ index)
-            (compiler-backend-sret-reuse-arg-var (& payload.args) index)]
+          [(Sret sret)
+            (compiler-backend-sret-reuse-arg-var (& payload.args) sret.index)]
           [_ -1]))]
     [_ -1]))
 

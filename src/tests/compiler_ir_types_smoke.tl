@@ -586,7 +586,7 @@
         10)]
     [sret-mapped : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-map
-        (compiler_ir_types.CompilerIrCallArgs.Sret
+        (compiler_ir_types.compiler-ir-call-args-sret
           (compiler-ir-smoke-many-values)
           2)
         compiler-ir-smoke-map-value
@@ -617,7 +617,7 @@
             (= (compiler-ir-smoke-value-code (array-ref values 3)) 2001))]
         [_ false])
       (match sret-mapped
-        [(Sret values index)
+        [(Sret (box (fields values index)))
           (and
             (= index 2)
             (= (array-length values) 4)
@@ -1019,7 +1019,7 @@
             (I64 10)
             (compiler_ir_types.compiler-ir-label "ok"))
           (compiler-ir-types-smoke-instr-seq-prepend
-            (BinOp 8 (Add) (Var 7) (I64 1) (I64))
+            (compiler_ir_types.ir-binop 8 (Add) (Var 7) (I64 1) (I64))
             (compiler-ir-types-smoke-instr-seq-prepend
               (Return (Some (Var 8)))
               (compiler_ir_types.compiler-ir-instr-seq-empty)))))]
@@ -3010,15 +3010,22 @@
     [(= index 1) (Mov 1 (operand-var 10) (I64))]
     [(= index 2) (Alloc 1 (I64))]
     [(= index 3) (AddrOf 1 50 0)]
-    [(= index 4) (Gep 1 (operand-var 10) (operand-var 11) (I64))]
+    [(= index 4)
+      (compiler_ir_types.ir-gep 1 (operand-var 10) (operand-var 11) (I64))]
     [(= index 5) (Load 1 (operand-var 10) (I64))]
     [(= index 6) (StoreOwned (operand-var 10) (operand-var 11) (I64))]
     [(= index 7) (StorePtr (operand-var 10) (operand-var 11) (I64))]
     [(= index 8) (CopyBytes (operand-var 10) (operand-var 11) 4)]
     [(= index 9) (BoundsCheck (operand-var 10) (operand-var 11) 70)]
-    [(= index 10) (Cast 1 (operand-var 10) (I64) (I64))]
-    [(= index 11) (Bitcast 1 (operand-var 10) (I64) (I64))]
-    [(= index 12) (BinOp 1 (Add) (operand-var 10) (operand-var 11) (I64))]
+    [(= index 10) (compiler_ir_types.ir-cast 1 (operand-var 10) (I64) (I64))]
+    [(= index 11) (compiler_ir_types.ir-bitcast 1 (operand-var 10) (I64) (I64))]
+    [(= index 12)
+      (compiler_ir_types.ir-binop
+        1
+        (Add)
+        (operand-var 10)
+        (operand-var 11)
+        (I64))]
     [(= index 13) (UnOp 1 (Neg) (operand-var 10) (I64))]
     [(= index 14) (LaneId 1 4 (I64))]
     [(= index 15) (Splat 1 (operand-var 10) 4 (I64))]
@@ -3038,7 +3045,8 @@
         (operand-var 11)
         4
         (I64))]
-    [(= index 18) (VectorReduce 1 (Sum) (operand-var 10) 4 (I64))]
+    [(= index 18)
+      (compiler_ir_types.ir-vector-reduce 1 (Sum) (operand-var 10) 4 (I64))]
     [(= index 19)
       (compiler_ir_types.ir-instr-vector-compare
         1
@@ -3058,7 +3066,13 @@
         (operand-var 12)
         4
         (I64))]
-    [(= index 24) (VectorLoad 1 (operand-var 10) (operand-var 11) 4 (I64))]
+    [(= index 24)
+      (compiler_ir_types.ir-vector-load
+        1
+        (operand-var 10)
+        (operand-var 11)
+        4
+        (I64))]
     [(= index 25)
       (compiler_ir_types.ir-instr-vector-store
         (operand-var 10)
@@ -3113,7 +3127,7 @@
           (operand-var 10)
           (operand-var 11)))]
     [(= index 37)
-      (Call
+      (compiler_ir_types.ir-call
         1
         0
         (compiler_ir_types.compiler-ir-call-args-two
@@ -3199,7 +3213,7 @@
         (I64))]
     [(= index 51) (Word 1 (operand-var 10) 4 (I64))]
     [(= index 52)
-      (TailCallIndirect
+      (compiler_ir_types.ir-tail-call-indirect
         (operand-var 10)
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 11)
@@ -3308,7 +3322,7 @@
     [_ (No)]))
 
 (define (compiler-ir-switch-case-seq-empty) : compiler_ir_types.CompilerIrSwitchCaseSeq
-  (compiler_ir_types.CompilerIrSwitchCaseSeq
+  (compiler_ir_types.compiler-ir-switch-case-seq-of
     (__tl_make-array compiler_ir_types.CompilerIrSwitchCase 0)
     0))
 
@@ -3362,9 +3376,15 @@
   (and
     (compiler-ir-effect-is? (Mov 0 (I64 1) (I64)) Pure)
     (compiler-ir-effect-is? (AddrOf 1 0 0) Pure)
-    (compiler-ir-effect-is? (Gep 2 (Var 1) (I64 0) (I64)) Pure)
-    (compiler-ir-effect-is? (Cast 3 (Var 2) (I64) (I32)) Pure)
-    (compiler-ir-effect-is? (BinOp 4 (Add) (Var 2) (I64 1) (I64)) Pure)
+    (compiler-ir-effect-is?
+      (compiler_ir_types.ir-gep 2 (Var 1) (I64 0) (I64))
+      Pure)
+    (compiler-ir-effect-is?
+      (compiler_ir_types.ir-cast 3 (Var 2) (I64) (I32))
+      Pure)
+    (compiler-ir-effect-is?
+      (compiler_ir_types.ir-binop 4 (Add) (Var 2) (I64 1) (I64))
+      Pure)
     (compiler-ir-effect-is? (UnOp 5 (Neg) (Var 4) (I64)) Pure)
     (compiler-ir-effect-is?
       (Phi
@@ -3383,7 +3403,11 @@
       (Store (compiler_ir_types.compiler-ir-test-symbol "global") (I64 3) (I64))
       MemoryWrite)
     (compiler-ir-effect-is?
-      (Call 9 cbi.compiler-builtin-id-tl-region-mark (Nil) (I64))
+      (compiler_ir_types.ir-call
+        9
+        cbi.compiler-builtin-id-tl-region-mark
+        (Nil)
+        (I64))
       MemoryRead)
     (compiler-ir-effect-is? (CpuId 10 (I64 1) (I64 0) 0) CpuProbe)
     (compiler-ir-effect-is? (Xgetbv 11 (I64 0)) CpuProbe)
@@ -3441,7 +3465,9 @@
         4
         (I64))
       Pure)
-    (compiler-ir-effect-is? (VectorReduce 23 (Sum) (Var 22) 4 (I64)) Pure)
+    (compiler-ir-effect-is?
+      (compiler_ir_types.ir-vector-reduce 23 (Sum) (Var 22) 4 (I64))
+      Pure)
     (compiler-ir-effect-is?
       (compiler_ir_types.ir-instr-vector-compare
         24
@@ -3458,7 +3484,9 @@
       (compiler_ir_types.ir-instr-select 28 (Var 24) (Var 20) (Var 21) 4 (I64))
       Pure)
     (compiler-ir-effect-is? (TailMask 29 (Var 0) (Var 1) 4) Pure)
-    (compiler-ir-effect-is? (VectorLoad 30 (Var 2) (Var 0) 4 (I64)) MemoryRead)
+    (compiler-ir-effect-is?
+      (compiler_ir_types.ir-vector-load 30 (Var 2) (Var 0) 4 (I64))
+      MemoryRead)
     (compiler-ir-effect-is?
       (compiler_ir_types.ir-instr-predicated-load
         31
@@ -3589,16 +3617,16 @@
 (define (compiler-ir-display-op-names-ok?) : bool
   (and
     (compiler-ir-renders-as?
-      (VectorReduce 8 Sum (Var 2) 4 (I64))
+      (compiler_ir_types.ir-vector-reduce 8 Sum (Var 2) 4 (I64))
       "  %8 = vector_reduce_sum %2 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorReduce 8 Min (Var 2) 4 (I64))
+      (compiler_ir_types.ir-vector-reduce 8 Min (Var 2) 4 (I64))
       "  %8 = vector_reduce_min %2 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorReduce 8 Max (Var 2) 4 (I64))
+      (compiler_ir_types.ir-vector-reduce 8 Max (Var 2) 4 (I64))
       "  %8 = vector_reduce_max %2 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorReduce 8 LastLane (Var 2) 4 (I64))
+      (compiler_ir_types.ir-vector-reduce 8 LastLane (Var 2) 4 (I64))
       "  %8 = vector_reduce_last_lane %2 lanes 4 : i64")
     (compiler-ir-renders-as?
       (compiler_ir_types.ir-instr-vector-prefix 42 Sum (Var 7) (Var 9) 4 (I64))
@@ -3638,7 +3666,7 @@
       (compiler_ir_types.ir-instr-vector-bin-op 2 (Add) (Var 0) (Var 1) 4 (I64))
       "  %2 = vector_add %0, %1 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorReduce 8 (Sum) (Var 2) 4 (I64))
+      (compiler_ir_types.ir-vector-reduce 8 (Sum) (Var 2) 4 (I64))
       "  %8 = vector_reduce_sum %2 lanes 4 : i64")
     (compiler-ir-renders-as?
       (compiler_ir_types.ir-instr-vector-compare 3 (Lt) (Var 0) (Var 1) 4 (I64))
@@ -3654,7 +3682,7 @@
       (compiler_ir_types.ir-instr-select 6 (Var 5) (Var 2) (Var 1) 4 (I64))
       "  %6 = select %5, %2, %1 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorLoad 7 (Var 10) (Var 11) 4 (I64))
+      (compiler_ir_types.ir-vector-load 7 (Var 10) (Var 11) 4 (I64))
       "  %7 = vector_load %10, %11 lanes 4 : i64")
     (compiler-ir-renders-as?
       (compiler_ir_types.ir-instr-vector-store
@@ -4187,7 +4215,7 @@
   [index : i64]
   [want-name : String]
   [want-var : i64]) : bool
-  (if (or (< index 0) (>= index seq.len))
+  (if (or (< index 0) (>= index (cast seq.len : i64)))
     false
     (match (& (array-ref seq.slots index))
       [(Param name ty var)
@@ -4203,7 +4231,7 @@
   [index : i64]
   [want-name : String]
   [want-var : i64]) : bool
-  (if (or (< index 0) (>= index seq.len))
+  (if (or (< index 0) (>= index (cast seq.len : i64)))
     false
     (match (owned_view.compiler-owned-element-view seq.slots index)
       [(Param name ty var)
@@ -4281,7 +4309,7 @@
   [seq : (& seq compiler_ir_types.CompilerIrCAbiReturnSlotSeq)]
   [index : i64]
   [want-offset : i64]) : bool
-  (if (or (< index 0) (>= index seq.len))
+  (if (or (< index 0) (>= index (cast seq.len : i64)))
     false
     (match (array-ref seq.slots index)
       [(Slot ty offset)
@@ -4295,7 +4323,7 @@
   [seq : compiler_ir_types.CompilerIrCAbiReturnSlotSeq]
   [index : i64]
   [want-offset : i64]) : bool
-  (if (or (< index 0) (>= index seq.len))
+  (if (or (< index 0) (>= index (cast seq.len : i64)))
     false
     (match (owned_view.compiler-owned-element-view seq.slots index)
       [(Slot ty offset)
@@ -4345,7 +4373,7 @@
   [seq : (& seq compiler_ir_types.CompilerIrValueSeq)]
   [index : i64]
   [want : i64]) : bool
-  (if (or (< index 0) (>= index seq.len))
+  (if (or (< index 0) (>= index (cast seq.len : i64)))
     false
     (match (array-ref seq.slots index)
       [(Var id) (= id want)]
@@ -4482,7 +4510,7 @@
   [index : i64]
   [want-var : i64]
   [want-label : String]) : bool
-  (if (or (< index 0) (>= index seq.len))
+  (if (or (< index 0) (>= index (cast seq.len : i64)))
     false
     (let
       [input : compiler_ir_types.CompilerIrPhiInput
@@ -4519,14 +4547,14 @@
       (let
         [phi-inputs-at-9678-7 : compiler_ir_types.CompilerIrPhiInputSeq
           (compiler_ir_types.clone-compiler-ir-phi-input-seq (& inputs))]
-        (if (<= phi-inputs-at-9678-7.len 0)
+        (if (<= (cast phi-inputs-at-9678-7.len : i64) 0)
           (compiler_ir_types.compiler-ir-phi-input-seq-empty)
           (let
             [rest : compiler_ir_types.CompilerIrPhiInputSeq
-              (compiler_ir_types.CompilerIrPhiInputSeq
+              (compiler_ir_types.compiler-ir-phi-input-seq-of
                 phi-inputs-at-9678-7.slots
-                (+ phi-inputs-at-9678-7.start 1)
-                (- phi-inputs-at-9678-7.len 1))]
+                (+ (cast phi-inputs-at-9678-7.start : i64) 1)
+                (- (cast phi-inputs-at-9678-7.len : i64) 1))]
             rest)))]
     (and
       (= (compiler_ir_types.compiler-ir-phi-input-seq-count inputs) 2)
@@ -4541,9 +4569,9 @@
   [index : i64]
   [want-tag : i64]
   [want-label : String]) : bool
-  (if (or (< index 0) (>= index seq.len))
+  (if (or (< index 0) (>= index (cast seq.len : i64)))
     false
-    (match (array-ref seq.slots index)
+    (match (compiler_ir_types.compiler-ir-switch-case-seq-borrow seq index)
       [(Case tag label)
         (and
           (= tag want-tag)
@@ -4786,7 +4814,7 @@
           1
           (compiler_ir_types.CompilerIrValue.Var 0)
           (ast.AstType.I64))
-        (compiler_ir_types.CompilerIrInstr.Gep
+        (compiler_ir_types.ir-gep
           2
           (compiler_ir_types.CompilerIrValue.Var 1)
           (compiler_ir_types.CompilerIrValue.I64 8)
@@ -4953,7 +4981,7 @@
     (when
       (compiler-ir-smoke-instrs-expose-frame?
         (compiler_ir_types.compiler-ir-instr-seq2
-          (compiler_ir_types.CompilerIrInstr.Call
+          (compiler_ir_types.ir-call
             2
             (compiler-ir-smoke-symbol-id "frame_test_callee")
             (compiler_ir_types.CompilerIrCallArgs.One
@@ -4995,7 +5023,7 @@
             (compiler_ir_types.compiler-ir-payload "ok")))
         (ast.AstType.I64))]
     [binop : compiler_ir_types.CompilerIrInstr
-      (compiler_ir_types.CompilerIrInstr.BinOp
+      (compiler_ir_types.ir-binop
         19
         shl-u8
         (compiler_ir_types.CompilerIrValue.Var 11)
@@ -5007,8 +5035,16 @@
       (= (comptime (size-of (type compiler_ir_types.CompilerIrBinOp))) 8)
       (= (comptime (size-of (type compiler_ir_types.CompilerIrValue))) 16)
       (= (comptime (size-of (type compiler_ir_types.CompilerIrMaybeValue))) 24)
-      (= (comptime (size-of (type compiler_ir_types.CompilerIrCallArgs))) 32)
-      (= (comptime (size-of (type compiler_ir_types.CompilerIrInstr))) 80)
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrCallArgs))) 24)
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrInstr))) 64)
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrType))) 8)
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrPhiInputSeq))) 24)
+      (=
+        (comptime (size-of (type compiler_ir_types.CompilerIrSwitchCaseSeq)))
+        16)
+      (=
+        (comptime (size-of (type compiler_ir_types.CompilerIrShortVarUses)))
+        16)
       (compiler_ir_types.compiler-ir-binop-shl? (& shl-u8))
       (compiler_ir_types.compiler-ir-binop-shr? (& shr-i32))
       (match shr-reg-u8
@@ -5017,9 +5053,742 @@
       (= (compiler_ir_types.compiler-ir-instr-dst (& binop)) 19)
       (= (compiler_ir_types.compiler-ir-instr-dst (& call-ind)) 77)
       (= (compiler_ir_types.compiler-ir-instr-dst (& call-ind-c)) 88)
-      short.fits?
+      (>= short.second -2)
       (= short.first 11)
       (= short.second -1))))
+
+(define (compiler-ir-smoke-ast-type-exact-eq?
+  [a : ast.AstType]
+  [b : ast.AstType]) : bool
+  (match a
+    [(ast.AstType.I64)
+      (match b
+        [(ast.AstType.I64) true]
+        [_ false])]
+    [(ast.AstType.I32)
+      (match b
+        [(ast.AstType.I32) true]
+        [_ false])]
+    [(ast.AstType.I16)
+      (match b
+        [(ast.AstType.I16) true]
+        [_ false])]
+    [(ast.AstType.I8)
+      (match b
+        [(ast.AstType.I8) true]
+        [_ false])]
+    [(ast.AstType.U64)
+      (match b
+        [(ast.AstType.U64) true]
+        [_ false])]
+    [(ast.AstType.U32)
+      (match b
+        [(ast.AstType.U32) true]
+        [_ false])]
+    [(ast.AstType.U16)
+      (match b
+        [(ast.AstType.U16) true]
+        [_ false])]
+    [(ast.AstType.U8)
+      (match b
+        [(ast.AstType.U8) true]
+        [_ false])]
+    [(ast.AstType.F64)
+      (match b
+        [(ast.AstType.F64) true]
+        [_ false])]
+    [(ast.AstType.F32)
+      (match b
+        [(ast.AstType.F32) true]
+        [_ false])]
+    [(ast.AstType.Bool)
+      (match b
+        [(ast.AstType.Bool) true]
+        [_ false])]
+    [(ast.AstType.Char)
+      (match b
+        [(ast.AstType.Char) true]
+        [_ false])]
+    [(ast.AstType.String)
+      (match b
+        [(ast.AstType.String) true]
+        [_ false])]
+    [(ast.AstType.Str)
+      (match b
+        [(ast.AstType.Str) true]
+        [_ false])]
+    [(ast.AstType.Bytes)
+      (match b
+        [(ast.AstType.Bytes) true]
+        [_ false])]
+    [(ast.AstType.Unit)
+      (match b
+        [(ast.AstType.Unit) true]
+        [_ false])]
+    [(ast.AstType.Never)
+      (match b
+        [(ast.AstType.Never) true]
+        [_ false])]
+    [(ast.AstType.Expr)
+      (match b
+        [(ast.AstType.Expr) true]
+        [_ false])]
+    [(ast.AstType.ExprList)
+      (match b
+        [(ast.AstType.ExprList) true]
+        [_ false])]
+    [(ast.AstType.Func p r)
+      (match b
+        [(ast.AstType.Func p2 r2) (and (= p p2) (= r r2))]
+        [_ false])]
+    [(ast.AstType.Tuple x)
+      (match b
+        [(ast.AstType.Tuple y) (= x y)]
+        [_ false])]
+    [(ast.AstType.Array e n)
+      (match b
+        [(ast.AstType.Array e2 n2) (and (= e e2) (= n n2))]
+        [_ false])]
+    [(ast.AstType.DynArray x)
+      (match b
+        [(ast.AstType.DynArray y) (= x y)]
+        [_ false])]
+    [(ast.AstType.Box x)
+      (match b
+        [(ast.AstType.Box y) (= x y)]
+        [_ false])]
+    [(ast.AstType.Region a1 b1)
+      (match b
+        [(ast.AstType.Region a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]
+    [(ast.AstType.Ref a1 b1)
+      (match b
+        [(ast.AstType.Ref a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]
+    [(ast.AstType.MutRef a1 b1)
+      (match b
+        [(ast.AstType.MutRef a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]
+    [(ast.AstType.Enum x)
+      (match b
+        [(ast.AstType.Enum y) (= x y)]
+        [_ false])]
+    [(ast.AstType.EnumArgs a1 b1)
+      (match b
+        [(ast.AstType.EnumArgs a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]
+    [(ast.AstType.Struct x)
+      (match b
+        [(ast.AstType.Struct y) (= x y)]
+        [_ false])]
+    [(ast.AstType.StructArgs a1 b1)
+      (match b
+        [(ast.AstType.StructArgs a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]
+    [(ast.AstType.Var x)
+      (match b
+        [(ast.AstType.Var y) (= x y)]
+        [_ false])]
+    [(ast.AstType.VarArgs a1 b1)
+      (match b
+        [(ast.AstType.VarArgs a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]
+    [(ast.AstType.Ptr x)
+      (match b
+        [(ast.AstType.Ptr y) (= x y)]
+        [_ false])]
+    [(ast.AstType.MutPtr x)
+      (match b
+        [(ast.AstType.MutPtr y) (= x y)]
+        [_ false])]
+    [(ast.AstType.Slice x)
+      (match b
+        [(ast.AstType.Slice y) (= x y)]
+        [_ false])]
+    [(ast.AstType.CFunc a1 m1)
+      (match b
+        [(ast.AstType.CFunc a2 m2) (and (= a1 a2) (= m1 m2))]
+        [_ false])]
+    [(ast.AstType.Invalidate a1 b1)
+      (match b
+        [(ast.AstType.Invalidate a2 b2) (and (= a1 a2) (= b1 b2))]
+        [_ false])]))
+
+(define (compiler-ir-smoke-ir-type-check
+  [ty : ast.AstType]
+  [expect-inline? : bool]) : bool
+  (let
+    [packed : compiler_ir_types.CompilerIrType
+      (compiler_ir_types.ir-type-pack ty)]
+    [is-inline? : bool (!= (bit-and packed.bits 1) 0)]
+    [unpacked : ast.AstType (compiler_ir_types.ir-type-unpack packed)]
+    (and
+      (!= packed.bits 0)
+      (if expect-inline?
+        is-inline?
+        (not is-inline?))
+      (compiler-ir-smoke-ast-type-exact-eq? ty unpacked))))
+
+(define (compiler-ir-smoke-ir-type-word-cases-ok?
+  [p : i64]
+  [expect-inline? : bool]) : bool
+  (and
+    (compiler-ir-smoke-ir-type-check (ast.AstType.Tuple p) expect-inline?)
+    (compiler-ir-smoke-ir-type-check (ast.AstType.DynArray p) expect-inline?)
+    (compiler-ir-smoke-ir-type-check (ast.AstType.Box p) expect-inline?)
+    (compiler-ir-smoke-ir-type-check (ast.AstType.Enum p) expect-inline?)
+    (compiler-ir-smoke-ir-type-check (ast.AstType.Struct p) expect-inline?)
+    (compiler-ir-smoke-ir-type-check (ast.AstType.Var p) expect-inline?)
+    (compiler-ir-smoke-ir-type-check (ast.AstType.Ptr p) expect-inline?)
+    (compiler-ir-smoke-ir-type-check (ast.AstType.MutPtr p) expect-inline?)
+    (compiler-ir-smoke-ir-type-check (ast.AstType.Slice p) expect-inline?)))
+
+(define (compiler-ir-smoke-ir-type-roundtrip-ok?) : bool
+  (let
+    [zii : compiler_ir_types.CompilerIrType
+      (compiler_ir_types.CompilerIrType 0)]
+    [max-inline : i64 144115188075855871]
+    [first-boxed : i64 144115188075855872]
+    [min-i64 : i64 (- (- 0 9223372036854775807) 1)]
+    [cloned-func : compiler_ir_types.CompilerIrInstr
+      (let
+        [enclosing : i64 (arena.tl_arena_current)]
+        [scratch : i64 (arena.tl_arena_make)]
+        [_set : unit
+          (unsafe
+            (arena.tl_arena_set scratch))]
+        [src : compiler_ir_types.CompilerIrInstr
+          (compiler_ir_types.ir-cast
+            7
+            (compiler_ir_types.CompilerIrValue.Var 1)
+            (ast.AstType.Func 11 22)
+            (ast.AstType.Struct -1))]
+        [_restore : unit
+          (unsafe
+            (arena.tl_arena_set enclosing))]
+        [dst : compiler_ir_types.CompilerIrInstr
+          (compiler_ir_types.clone-compiler-ir-instr (& src))]
+        [_destroy : unit
+          (unsafe
+            (arena.tl_arena_destroy scratch))]
+        dst)]
+    (and
+      (compiler-ir-smoke-ast-type-exact-eq?
+        (ast.AstType.I64)
+        (compiler_ir_types.ir-type-unpack zii))
+      (= (compiler_ir_types.clone-compiler-ir-type zii).bits 0)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.I64) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.I32) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.I16) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.I8) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.U64) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.U32) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.U16) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.U8) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.F64) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.F32) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Bool) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Char) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.String) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Str) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Bytes) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Unit) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Never) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Expr) true)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.ExprList) true)
+      (compiler-ir-smoke-ir-type-word-cases-ok? 0 true)
+      (compiler-ir-smoke-ir-type-word-cases-ok? 42 true)
+      (compiler-ir-smoke-ir-type-word-cases-ok? max-inline true)
+      (compiler-ir-smoke-ir-type-word-cases-ok? first-boxed false)
+      (compiler-ir-smoke-ir-type-word-cases-ok? -1 false)
+      (compiler-ir-smoke-ir-type-word-cases-ok? min-i64 false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Func 3 4) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Array 5 8) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Region 6 7) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Ref 8 9) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.MutRef 10 11) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.EnumArgs 12 13) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.StructArgs 14 15) false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.VarArgs 16 17) false)
+      (compiler-ir-smoke-ir-type-check
+        (ast.AstType.CFunc 18 (ast.AstCFunctionMode.NonNull))
+        false)
+      (compiler-ir-smoke-ir-type-check (ast.AstType.Invalidate 19 20) false)
+      (match (& cloned-func)
+        [(Cast 7 _ from-ty to-ty)
+          (and
+            (compiler-ir-smoke-ast-type-exact-eq?
+              (ast.AstType.Func 11 22)
+              (compiler_ir_types.ir-type-unpack from-ty))
+            (compiler-ir-smoke-ast-type-exact-eq?
+              (ast.AstType.Struct -1)
+              (compiler_ir_types.ir-type-unpack to-ty)))]
+        [_ false]))))
+
+(define (compiler-ir-smoke-dst-or-reference
+  [instr : (& instr compiler_ir_types.CompilerIrInstr)]
+  [none : i64]) : i64
+  (match instr
+    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Gep dst _ _ _)
+         (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
+         (UnOp dst _ _ _) (LaneId dst _ _) (Splat dst _ _ _)
+         (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _) (MaskNot dst _ _)
+         (MaskReduce dst _ _ _) (VectorLoad dst _ _ _ _) (TailMask dst _ _ _)
+         (EntryArgc dst) (EntryArgv dst) (EntryEnvp dst) (CpuId dst _ _ _)
+         (Xgetbv dst _) (Syscall dst _) (Call dst _ _ _) (Phi dst _ _)
+         (Pack dst _ _) (Word dst _ _ _))
+      dst]
+    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
+         (BoundsCheck _ _ _) (VectorStore _) (PredicatedStore _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+         (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
+         (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+      none]
+    [(VectorBinOp p) p.dst]
+    [(VectorUnOp p) p.dst]
+    [(VectorPrefix p) p.dst]
+    [(VectorCompare p) p.dst]
+    [(Select p) p.dst]
+    [(FloatMulAdd p) p.dst]
+    [(PredicatedLoad p) p.dst]
+    [(GatherLoad p) p.dst]
+    [(VectorShuffle p) p.dst]
+    [(CallIndirect p) p.dst]
+    [(CallIndirectC p) p.dst]
+    [(SpmdCall p)
+      (match (& p.result)
+        [(Unit) none]
+        [(Value dst _ _) dst])]))
+
+(define (compiler-ir-smoke-dst-or-check
+  [instr : compiler_ir_types.CompilerIrInstr]
+  [expected-neg1 : i64]
+  [expected-777 : i64]) : bool
+  (and
+    (= (compiler_ir_types.compiler-ir-instr-dst-or (& instr) -1) expected-neg1)
+    (= (compiler_ir_types.compiler-ir-instr-dst-or (& instr) -777) expected-777)
+    (= (compiler-ir-smoke-dst-or-reference (& instr) -1) expected-neg1)
+    (= (compiler-ir-smoke-dst-or-reference (& instr) -777) expected-777)))
+
+(define (compiler-ir-smoke-empty-cabi) : compiler_ir_types.CompilerIrCAbiReturnSlotSeq
+  (compiler_ir_types.CompilerIrCAbiReturnSlotSeq
+    (__tl_make-array compiler_ir_types.CompilerIrCAbiReturnSlot 0)
+    0))
+
+(define (compiler-ir-smoke-spmd-origin) : compiler_ir_types.CompilerIrSpmdCallOrigin
+  (compiler_ir_types.CompilerIrSpmdCallOrigin.Imported
+    (box
+      (compiler_ir_types.CompilerIrImportedSpmdCall
+        "smoke"
+        "1.0.0"
+        "smoke/h"
+        "(-> i64)"
+        "spmd-call-v1"
+        "scalar"
+        4
+        ""
+        ""
+        -1
+        "_tl_h"))))
+
+(define (compiler-ir-smoke-dst-or-parity-ok?) : bool
+  (let
+    [v0 : compiler_ir_types.CompilerIrValue
+      (compiler_ir_types.CompilerIrValue.I64 0)]
+    [t0 : ast.AstType (ast.AstType.I64)]
+    [lbl : i64 (compiler_ir_types.compiler-ir-label "bb")]
+    (and
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Mov 100 v0 t0)
+        100
+        100)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Alloc 101 t0)
+        101
+        101)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.AddrOf 102 0 1)
+        102
+        102)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-gep 103 v0 v0 t0)
+        103
+        103)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Load 104 v0 t0)
+        104
+        104)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-cast 105 v0 t0 t0)
+        105
+        105)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-bitcast 106 v0 t0 t0)
+        106
+        106)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-binop
+          107
+          (compiler_ir_types.CompilerIrBinOp.Add)
+          v0
+          v0
+          t0)
+        107
+        107)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.UnOp
+          108
+          (compiler_ir_types.CompilerIrUnOp.Neg)
+          v0
+          t0)
+        108
+        108)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.LaneId 109 4 t0)
+        109
+        109)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Splat 110 v0 4 t0)
+        110
+        110)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-vector-reduce
+          111
+          (compiler_ir_types.CompilerIrVectorReduceOp.Sum)
+          v0
+          4
+          t0)
+        111
+        111)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.MaskBinOp
+          112
+          (compiler_ir_types.CompilerIrMaskBinOp.And)
+          v0
+          v0
+          4)
+        112
+        112)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.MaskNot 113 v0 4)
+        113
+        113)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.MaskReduce
+          114
+          (compiler_ir_types.CompilerIrMaskReduceOp.Any)
+          v0
+          4)
+        114
+        114)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-vector-load 115 v0 v0 4 t0)
+        115
+        115)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.TailMask 116 v0 v0 4)
+        116
+        116)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.EntryArgc 117)
+        117
+        117)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.EntryArgv 118)
+        118
+        118)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.EntryEnvp 119)
+        119
+        119)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.CpuId 120 v0 v0 0)
+        120
+        120)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Xgetbv 121 v0)
+        121
+        121)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Syscall
+          122
+          (compiler_ir_types.CompilerIrCallArgs.Nil))
+        122
+        122)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-call
+          123
+          lbl
+          (compiler_ir_types.CompilerIrCallArgs.Nil)
+          t0)
+        123
+        123)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Phi
+          124
+          (compiler_ir_types.compiler-ir-phi-input-seq-empty)
+          t0)
+        124
+        124)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Pack
+          125
+          (compiler_ir_types.compiler-ir-value-seq-empty)
+          t0)
+        125
+        125)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Word 126 v0 0 t0)
+        126
+        126)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.StoreOwned v0 v0 t0)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.StorePtr v0 v0 t0)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.CopyBytes v0 v0 8)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.BoundsCheck v0 v0 lbl)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.VectorStore
+          (box
+            (compiler_ir_types.CompilerIrInstrVectorStorePayload v0 v0 v0 4 t0)))
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.PredicatedStore
+          (box
+            (compiler_ir_types.CompilerIrInstrPredicatedStorePayload
+              v0
+              v0
+              v0
+              v0
+              4
+              t0)))
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-instr-call-cabi-store-result
+          v0
+          lbl
+          (compiler_ir_types.CompilerIrCallArgs.Nil)
+          (compiler-ir-smoke-empty-cabi))
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-instr-call-indirect-cabi-store-result
+          v0
+          v0
+          (compiler_ir_types.CompilerIrCallArgs.Nil)
+          (compiler-ir-smoke-empty-cabi))
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.TailCall
+          lbl
+          (compiler_ir_types.CompilerIrCallArgs.Nil)
+          t0)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Store lbl v0 t0)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Jump lbl)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Branch v0 lbl lbl)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.TotalEnumBranch v0 lbl lbl)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Return
+          (compiler_ir_types.CompilerIrMaybeValue.No))
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-tail-call-indirect
+          v0
+          (compiler_ir_types.CompilerIrCallArgs.Nil)
+          t0)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Switch
+          v0
+          0
+          (compiler-ir-switch-case-seq-empty)
+          lbl)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.TotalEnumSwitch
+          v0
+          0
+          (compiler-ir-switch-case-seq-empty)
+          lbl
+          lbl)
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.VectorBinOp
+          (box
+            (compiler_ir_types.CompilerIrInstrVectorBinOpPayload
+              144
+              (compiler_ir_types.CompilerIrBinOp.Add)
+              v0
+              v0
+              4
+              t0)))
+        144
+        144)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.VectorUnOp
+          (box
+            (compiler_ir_types.CompilerIrInstrVectorUnOpPayload
+              145
+              (compiler_ir_types.CompilerIrUnOp.Neg)
+              v0
+              (compiler_ir_types.CompilerIrMaybeValue.No)
+              4
+              t0)))
+        145
+        145)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.VectorPrefix
+          (box
+            (compiler_ir_types.CompilerIrInstrVectorPrefixPayload
+              146
+              (compiler_ir_types.CompilerIrVectorPrefixOp.Sum)
+              v0
+              v0
+              4
+              t0)))
+        146
+        146)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.VectorCompare
+          (box
+            (compiler_ir_types.CompilerIrInstrVectorComparePayload
+              147
+              (compiler_ir_types.CompilerIrBinOp.Eq)
+              v0
+              v0
+              4
+              t0)))
+        147
+        147)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.Select
+          (box
+            (compiler_ir_types.CompilerIrInstrSelectPayload 148 v0 v0 v0 4 t0)))
+        148
+        148)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.FloatMulAdd
+          (box
+            (compiler_ir_types.CompilerIrInstrFloatMulAddPayload
+              149
+              v0
+              v0
+              v0
+              t0)))
+        149
+        149)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.PredicatedLoad
+          (box
+            (compiler_ir_types.CompilerIrInstrPredicatedLoadPayload
+              150
+              v0
+              v0
+              v0
+              4
+              t0)))
+        150
+        150)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.GatherLoad
+          (box
+            (compiler_ir_types.CompilerIrInstrGatherLoadPayload
+              151
+              v0
+              v0
+              v0
+              false
+              4
+              t0)))
+        151
+        151)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.CompilerIrInstr.VectorShuffle
+          (box
+            (compiler_ir_types.CompilerIrInstrVectorShufflePayload
+              152
+              v0
+              v0
+              (compiler_ir_types.CompilerIrMaybeValue.No)
+              v0
+              4
+              t0)))
+        152
+        152)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-instr-call-indirect
+          153
+          v0
+          (compiler_ir_types.CompilerIrCallArgs.Nil)
+          t0
+          t0)
+        153
+        153)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-instr-call-indirect-c
+          154
+          v0
+          (compiler_ir_types.CompilerIrCallArgs.Nil)
+          t0)
+        154
+        154)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-instr-spmd-call-with-origin
+          lbl
+          (compiler_ir_types.CompilerIrSpmdBackend.Scalar)
+          4
+          v0
+          (compiler_ir_types.compiler-ir-spmd-call-arg-seq-empty)
+          (compiler_ir_types.CompilerIrSpmdCallResult.Unit)
+          (compiler-ir-smoke-spmd-origin))
+        -1
+        -777)
+      (compiler-ir-smoke-dst-or-check
+        (compiler_ir_types.ir-instr-spmd-call-with-origin
+          lbl
+          (compiler_ir_types.CompilerIrSpmdBackend.Scalar)
+          4
+          v0
+          (compiler_ir_types.compiler-ir-spmd-call-arg-seq-empty)
+          (compiler_ir_types.CompilerIrSpmdCallResult.Value
+            155
+            (compiler_ir_types.CompilerIrSpmdValueClass.Uniform)
+            t0)
+          (compiler-ir-smoke-spmd-origin))
+        155
+        155))))
 
 (define (compiler-ir-smoke-make-phi [g-sym : i64]) : compiler_ir_types.CompilerIrInstr
   (compiler_ir_types.CompilerIrInstr.Phi
@@ -5071,8 +5840,116 @@
       (= use.kind kind)
       (= use.id id))))
 
+(define (compiler-ir-smoke-ir-type-primitive-ref-ok?
+  [ty : ast.AstType]
+  [primitive? : bool]) : bool
+  (let
+    [packed : compiler_ir_types.CompilerIrType
+      (compiler_ir_types.ir-type-pack-primitive-ref (& ty))]
+    (if primitive?
+      (and
+        (= packed.bits (compiler_ir_types.ir-type-pack ty).bits)
+        (compiler_ir_types.ir-type-primitive? packed))
+      (and
+        (= packed.bits 39)
+        (not (compiler_ir_types.ir-type-primitive? packed))
+        (= (compiler_ir_types.ir-type-tag packed) 19)))))
+
+(define (compiler-ir-smoke-switch-case-slots [lbl-a : i64] [lbl-b : i64]) : (__tl_dyn-array
+    compiler_ir_types.CompilerIrSwitchCase)
+  (__tl_make-array
+    (let
+      [first : compiler_ir_types.CompilerIrSwitchCase (Case 10 lbl-a)]
+      first)
+    (Case 20 lbl-b)))
+
+(define (compiler-ir-smoke-switch-case-seq-bounds-ok?) : bool
+  (let
+    [empty-of : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.compiler-ir-switch-case-seq-of
+        (__tl_make-array compiler_ir_types.CompilerIrSwitchCase 0)
+        0)]
+    [zii : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.CompilerIrSwitchCaseSeq
+        (unsafe
+          (int->ptr 0 : (Ptr compiler_ir_types.CompilerIrSwitchCase)))
+        0)]
+    [lbl-a : i64 (compiler_ir_types.compiler-ir-label "sw_a")]
+    [lbl-b : i64 (compiler_ir_types.compiler-ir-label "sw_b")]
+    [prefix0 : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.compiler-ir-switch-case-seq-of
+        (compiler-ir-smoke-switch-case-slots lbl-a lbl-b)
+        0)]
+    [prefix1 : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.compiler-ir-switch-case-seq-of
+        (compiler-ir-smoke-switch-case-slots lbl-a lbl-b)
+        1)]
+    [full : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.compiler-ir-switch-case-seq-of
+        (compiler-ir-smoke-switch-case-slots lbl-a lbl-b)
+        2)]
+    [cloned-zii : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.clone-compiler-ir-switch-case-seq (& zii))]
+    [cloned-full : compiler_ir_types.CompilerIrSwitchCaseSeq
+      (compiler_ir_types.clone-compiler-ir-switch-case-seq (& full))]
+    (and
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& empty-of)) 0)
+      (string.eq
+        (compiler_ir_types.compiler-ir-switch-case-seq-render (& empty-of))
+        "")
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& zii)) 0)
+      (string.eq
+        (compiler_ir_types.compiler-ir-switch-case-seq-render (& zii))
+        "")
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& cloned-zii)) 0)
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& prefix0)) 0)
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& prefix1)) 1)
+      (compiler-ir-switch-case-seq-entry-tag-label? (& prefix1) 0 10 "sw_a")
+      (= (compiler_ir_types.compiler-ir-switch-case-seq-count (& full)) 2)
+      (compiler-ir-switch-case-seq-entry-tag-label? (& full) 0 10 "sw_a")
+      (compiler-ir-switch-case-seq-entry-tag-label? (& full) 1 20 "sw_b")
+      (=
+        (compiler_ir_types.compiler-ir-switch-case-seq-count (& cloned-full))
+        2)
+      (compiler-ir-switch-case-seq-entry-tag-label? (& cloned-full) 0 10 "sw_a")
+      (compiler-ir-switch-case-seq-entry-tag-label? (& cloned-full) 1 20 "sw_b")
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.I64) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.I32) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.I16) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.I8) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.U64) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.U32) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.U16) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.U8) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.F64) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.F32) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Bool) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Char) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.String) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Str) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Bytes) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Unit) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Never) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Expr) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.ExprList) true)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Ptr 1) false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Struct 2) false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok? (ast.AstType.Func 3 4) false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok?
+        (ast.AstType.Array 5 8)
+        false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok?
+        (ast.AstType.CFunc 6 (ast.AstCFunctionMode.NonNull))
+        false)
+      (compiler-ir-smoke-ir-type-primitive-ref-ok?
+        (ast.AstType.Invalidate 7 8)
+        false))))
+
 (define (main) : i64
   (unless (compiler-ir-smoke-compact-layout-ok?) (return 29))
+  (unless (compiler-ir-smoke-ir-type-roundtrip-ok?) (return 31))
+  (unless (compiler-ir-smoke-switch-case-seq-bounds-ok?) (return 33))
+  (unless (compiler-ir-smoke-dst-or-parity-ok?) (return 32))
   (unless (compiler-ir-smoke-phi-role-ok?) (return 30))
   (let
     [frame-failure : i64 (compiler-ir-smoke-frame-exposure-failure)]
