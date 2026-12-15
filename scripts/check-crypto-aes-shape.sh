@@ -40,9 +40,9 @@ verify_generation() {
     }
     END {
         if (opt == 2) {
-            step = reserve(one) "movq %rax, %r12\ntestq %r12, %r12\n"
-            want = "pushq %r12\n" step "jne @done\n@retry\n" step "je @retry\n"
-            want = want "@done\nmovq %r12, %rax\npopq %r12\nret"
+            step = reserve(one) "movq %rax, %r15\ntestq %r15, %r15\n"
+            want = "pushq %r15\n" step "jne @done\n@retry\n" step "je @retry\n"
+            want = want "@done\nmovq %r15, %rax\npopq %r15\nret"
         } else {
             ticket = (opt == 0 ? (win ? 24 : -8) : (win ? 16 : -16)) "(%rsp)"
             save = "movq %rax, %r8\nmovq %r8, " ticket "\n"
@@ -90,11 +90,11 @@ test_generation() {
     for mutation in test return; do
         awk -v mutation="$mutation" -v target="$2" '
             /^_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation:$/ { active = 1 }
-            active && mutation == "test" && /movq %rax, %r(8|12)$/ {
+            active && mutation == "test" && /movq %rax, %r(8|15)$/ {
                 address = target == "windows-x86_64" ? "%rcx" : "%rdi"
                 sub(/%rax/, "(" address ")")
             }
-            active && mutation == "return" && /movq (-?[0-9]+\(%rsp\)|%r12), %rax$/ {
+            active && mutation == "return" && /movq (-?[0-9]+\(%rsp\)|%r15), %rax$/ {
                 sub(/movq .*%rax$/, "movq $1, %rax")
             }
             active && /^[[:space:]]+ret$/ { active = 0 }
@@ -1051,25 +1051,25 @@ _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule:
     .size _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule, . - _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule
     .globl _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
 _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation:
-    pushq %r12
+    pushq %r15
     leaq _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip), %rdi
     movl $1, %esi
     movq %rsi, %rax
     lock xaddq %rax, (%rdi)
-    movq %rax, %r12
-    testq %r12, %r12
+    movq %rax, %r15
+    testq %r15, %r15
     jne .L_gen_done
 .L_gen_retry:
     leaq _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip), %rdi
     movl $1, %esi
     movq %rsi, %rax
     lock xaddq %rax, (%rdi)
-    movq %rax, %r12
-    testq %r12, %r12
+    movq %rax, %r15
+    testq %r15, %r15
     je .L_gen_retry
 .L_gen_done:
-    movq %r12, %rax
-    popq %r12
+    movq %r15, %rax
+    popq %r15
     ret
     .size _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation, . - _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
     .globl _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_checked_bang
@@ -1692,7 +1692,7 @@ EOF
     expect_reject generation-call-in-round aes "$work/m-gen-in-round.s" "cipher_bang: unauthorized call target $gen"
     sed "s/lock xaddq %rax, (%rdi)/addq %rax, (%rdi)/" "$work/aes.s" > "$work/m-gen-racy.s"
     expect_reject racy-generation-body aes "$work/m-gen-racy.s" "next_generation: invalid atomic ticket reservation"
-    sed 's/movq %rax, %r12$/movq (%rdi), %r12/' "$work/gcm.s" > "$work/m-gen-reread.s"
+    sed 's/movq %rax, %r15$/movq (%rdi), %r15/' "$work/gcm.s" > "$work/m-gen-reread.s"
     expect_reject generation-reloads-ticket gcm "$work/m-gen-reread.s" "next_generation: invalid atomic ticket reservation"
 
     awk -v gen="$gen" '$1 == "call" && $2 == gen { print; print "    xorl %eax, %eax"; next } { print }' "$work/aes.s" > "$work/m-gen-clobber.s"

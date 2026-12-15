@@ -2253,7 +2253,8 @@
   (define (compiler-reg-call-hole-p7-pair-pool-and-safety-ok?) : bool
     (let
       [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-      ;; 1a: singleton safe pair on (r12, r13) with {r8, r9} occupied vs free.
+      ;; P7 visits the pool in order. Share the first home (r15) with %0 so
+      ;; the blocked and free cases both try the shared half before r13.
       [f-pool : ir.CompilerIrFunction
         (irt.func
           "function @p7_pair_pool(a=%0:i64, b=%1:i64) -> i64 vars 12 {
@@ -2295,12 +2296,12 @@
         (reg.compiler-reg-assignment-table-insert
           a-blk
           0
-          (Register cabi.compiler-reg-id-r12))]
+          (Register cabi.compiler-reg-id-r15))]
       [_b1 : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-assignment-table-insert
           a-blk
           4
-          (RegisterPair cabi.compiler-reg-id-r12 cabi.compiler-reg-id-r13))]
+          (RegisterPair cabi.compiler-reg-id-r15 cabi.compiler-reg-id-r13))]
       [_b2 : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-assignment-table-insert
           a-blk
@@ -2324,9 +2325,9 @@
           (test-ch-pair-eq?
             a-blk
             4
-            cabi.compiler-reg-id-r12
+            cabi.compiler-reg-id-r15
             cabi.compiler-reg-id-r13))]
-      ;; Free {r8, r9} -> may evict r12 half of %4 strictly into r8 or r9.
+      ;; Free {r8, r9} -> may evict r15 half of %4 strictly into r8 or r9.
       [i-ok : reg.CompilerRegScalarInitial
         (reg.compiler-reg-plan-scalar-core-with-defer
           tsb
@@ -2345,12 +2346,12 @@
         (reg.compiler-reg-assignment-table-insert
           a-ok
           0
-          (Register cabi.compiler-reg-id-r12))]
+          (Register cabi.compiler-reg-id-r15))]
       [_o1 : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-assignment-table-insert
           a-ok
           4
-          (RegisterPair cabi.compiler-reg-id-r12 cabi.compiler-reg-id-r13))]
+          (RegisterPair cabi.compiler-reg-id-r15 cabi.compiler-reg-id-r13))]
       [_o2 : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-assignment-table-insert
           a-ok
@@ -6353,7 +6354,7 @@
             cabi.compiler-reg-id-rdi)
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 1))
-            cabi.compiler-reg-id-r12))])))
+            cabi.compiler-reg-id-r15))])))
 
 (cfg
   test
@@ -7166,7 +7167,7 @@
           (not (live.compiler-live-set-contains? ineligible 0))
           (reg.compiler-reg-location-register?
             (& (reg.compiler-reg-assignment-lookup assignments 0))
-            cabi.compiler-reg-id-r12))])))
+            cabi.compiler-reg-id-r15))])))
 
 (cfg
   test
@@ -8812,7 +8813,7 @@
         (match assignment1
           [(Some location)
             (match location
-              [(Register reg) (= reg cabi.compiler-reg-id-r12)]
+              [(Register reg) (= reg cabi.compiler-reg-id-r15)]
               [_ false])]
           [(No) false])
         (match caller0
@@ -8835,7 +8836,7 @@
             (match location
               [(RegisterPair first second)
                 (and
-                  (= first cabi.compiler-reg-id-r12)
+                  (= first cabi.compiler-reg-id-r15)
                   (= second cabi.compiler-reg-id-r13))]
               [_ false])]
           [(No) false])
@@ -9042,11 +9043,11 @@
             caller-occupied
             1
             (Register cabi.compiler-reg-id-r8))]
-        [_caller-occupied-r12 : reg.CompilerRegAssignmentTable
+        [_caller-occupied-r15 : reg.CompilerRegAssignmentTable
           (reg.compiler-reg-assignment-table-insert
             caller-occupied
             6
-            (Register cabi.compiler-reg-id-r12))]
+            (Register cabi.compiler-reg-id-r15))]
         [empty-split : reg.CompilerRegCallSplit
           (reg.compiler-reg-call-split-empty)]
         [shadow-split : reg.CompilerRegCallSplit
@@ -9235,7 +9236,7 @@
               true
               false
               2)
-            cabi.compiler-reg-id-r12)
+            cabi.compiler-reg-id-r15)
           (=
             (reg.compiler-reg-group-pair-candidate-count
               (cabi.CompilerRegTargetAbi.Linux)
@@ -9248,7 +9249,7 @@
               false
               false
               0)
-            cabi.compiler-reg-id-r12)
+            cabi.compiler-reg-id-r15)
           (let
             [set-empty (live.compiler-live-set-empty)]
             (reg.compiler-reg-group-pair-component-clobber-free?
@@ -14147,12 +14148,40 @@
         [(No) true]
         [_ false])]))
 
+(test
+  regalloc-callee-saved-preference
+  (let
+    [order
+      (array
+        cabi.compiler-reg-id-r15
+        cabi.compiler-reg-id-r13
+        cabi.compiler-reg-id-r14
+        cabi.compiler-reg-id-r12
+        cabi.compiler-reg-id-rbx)]
+    (for [abi (iterator.range 0 2)]
+      (let
+        [target : cabi.CompilerRegTargetAbi
+          (if (= abi 0)
+            (Linux)
+            (Windows))]
+        [pool (reg.compiler-reg-greedy-integer-pool-for-abi target)]
+        (for [i (iterator.range 0 (array-length order))]
+          (test.assert-i64-eq
+            (reg.compiler-reg-id-seq-ref pool (+ 9 i))
+            (array-ref order i)
+            "scalar nonvolatile preference after nine volatile homes")
+          (test.assert-i64-eq
+            (reg.compiler-reg-group-pair-candidate target false false i)
+            (array-ref order i)
+            "call-spanning pair preference"))))))
+
 (define (compiler-reg-target-clobbers-ok?) : bool
   (let
     [_rbp-off : unit (reg.compiler-reg-set-rbp-pool-enabled! false)]
     [zero-call-callers : reg.CompilerRegIdSeq
       (compiler-reg-zero-call-caller-saved-integer-registers)]
-    [greedy-pool : reg.CompilerRegIdSeq (reg.compiler-reg-greedy-integer-pool)]
+    [greedy-pool : reg.CompilerRegIdSeq
+      (reg.compiler-reg-greedy-gp-pool Linux false)]
     [sysv-callers : reg.CompilerRegIdSeq
       (compiler-reg-sysv-caller-saved-integer-registers)]
     [sysv-callees : reg.CompilerRegIdSeq
@@ -20531,7 +20560,7 @@
         (= (reg.compiler-reg-group-pair-candidate-count win-abi true true) 8)
         (=
           (reg.compiler-reg-group-pair-candidate win-abi true true 3)
-          cabi.compiler-reg-id-r12)
+          cabi.compiler-reg-id-r15)
         (= (reg.compiler-reg-group-pair-candidate-count win-abi false false) 5))
       "Win64 GP-pair candidate pools must match Win64 ABI and exclude %r8 for params")
     (test.assert-true

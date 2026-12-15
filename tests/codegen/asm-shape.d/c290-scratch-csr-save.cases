@@ -92,9 +92,9 @@ source {{work}}/c290_scratch_csr_save.tl
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c290_scratch_csr_save_vm_run
-count = 1 ^[[:space:]]+pushq %r15$
-count >= 1 ^[[:space:]]+popq %r15$
-count >= 3 ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r15$
+count = 1 ^[[:space:]]+pushq %r12$
+count >= 1 ^[[:space:]]+popq %r12$
+count >= 3 ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r12$
 metric unnamed-pushed-csrs = 0
 not-match ^[[:space:]]+movq %r[a-z0-9]+, %xmm[0-9]+$
 not-match ^[[:space:]]+movq %xmm[0-9]+, %r[a-z0-9]+$
