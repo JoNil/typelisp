@@ -60922,10 +60922,13 @@
           [(Def name fields _)
             (when (> fields.len 0) (try (tc-macro-name-check ctx name)))]))
       Ok]
-    [(or (Def _ name _ _) (Extern _ name _ _ _))
+    [(or (Def _ name _ _) (Extern _ name (Value) _ _))
       (match (tc-lookup-id env (tc-check-decl-scoped-name-id ctx name))
         [(Ok ty) (tc-callable-name-check ctx name (& ty))]
         [(Err _) Ok])]
+    ;; A form name is the parser's check, and a function hydrated from an
+    ;; interface is an extern it never saw (`stdlib.byte_buf.set!`).
+    [(Extern _ name (Function) _ _) (tc-macro-name-check ctx name)]
     [(Import _ (Spec (ModuleItem item) _ (Some target) (Some name) _))
       (match (tc-import-alias-source-value-type env target item)
         [(Ok ty) (tc-callable-name-check ctx name (& ty))]
