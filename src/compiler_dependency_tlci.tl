@@ -417,8 +417,7 @@
   [source-set : (& package_source.PackageSourceSet)]) : i64
   (let
     [owner : i64
-      (load.compiler-load-dependency-catalog-owner-arena-ensure!
-        (owned_view.compiler-owned-reference-shared-view state))]
+      (load.compiler-load-dependency-catalog-owner-arena-ensure! state)]
     (in-arena
       (unsafe
         (arena.from-raw-handle owner))
@@ -458,8 +457,7 @@
           [profile : pkg_profile.PackageProfile
             (load.compiler-load-session-package-profile state)]
           [owner : i64
-            (load.compiler-load-dependency-catalog-owner-arena-ensure!
-              (owned_view.compiler-owned-reference-shared-view state))]
+            (load.compiler-load-dependency-catalog-owner-arena-ensure! state)]
           (in-arena
             (unsafe
               (arena.from-raw-handle owner))
