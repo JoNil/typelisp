@@ -29559,7 +29559,7 @@ tl_shared_object_init:
                     stream)]
                 [finish-coff? : bool
                   (and
-                    (not (= arg-entries 0))
+                    (!= arg-entries 0)
                     (be_state.compiler-backend-target-coff? target))]
                 ;; Count only surviving calls. Folded aliases no longer have
                 ;; an individual .globl/label pair and must share one entry.
