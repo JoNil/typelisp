@@ -76,8 +76,9 @@ benchmark_discover_cases() {
 # benchmark_selector_validate LABEL CSV ALLOWED_CASES
 #   Strictly validate CSV as comma-separated exact benchmark case names.
 #   ALLOWED_CASES is a newline-separated list of known case names. Reject an
-#   empty list, empty segments, characters outside [A-Za-z0-9_-], duplicates,
-#   and names outside ALLOWED_CASES. Every diagnostic names its selector.
+#   empty list, empty segments, characters outside [A-Za-z0-9_.-], path-like
+#   or hidden names (leading dot, `..` segments), duplicates, and names
+#   outside ALLOWED_CASES. Every diagnostic names its selector.
 benchmark_selector_validate() {
     _bsv_label=$1
     _bsv_csv=$2
@@ -110,8 +111,13 @@ benchmark_selector_validate() {
                     "$_bsv_label" "$_bsv_csv" >&2
                 _bsv_failed=1
                 ;;
-            *[!A-Za-z0-9_-]*)
-                printf "invalid %s selector '%s': characters outside [A-Za-z0-9_-] in '%s'\n" \
+            *[!A-Za-z0-9_.-]*)
+                printf "invalid %s selector '%s': characters outside [A-Za-z0-9_.-] in '%s'\n" \
+                    "$_bsv_label" "$_bsv_seg" "$_bsv_csv" >&2
+                _bsv_failed=1
+                ;;
+            .*|*..*)
+                printf "invalid %s selector '%s': path-like or hidden name in '%s'\n" \
                     "$_bsv_label" "$_bsv_seg" "$_bsv_csv" >&2
                 _bsv_failed=1
                 ;;

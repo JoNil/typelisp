@@ -1908,6 +1908,16 @@ self_test() {
         echo "self-test selector: rejected instruction-heavy list" >&2
         _st_status=1
     }
+    benchmark_selector_validate --benchmarks "foo.bar" "foo.bar" || {
+        echo "self-test selector: rejected dotted benchmark name" >&2
+        _st_status=1
+    }
+    for _st_bad_selector in .. .hidden foo//bar; do
+        if benchmark_selector_validate --benchmarks "$_st_bad_selector" "$_st_bad_selector" >/dev/null 2>&1; then
+            echo "self-test selector: accepted path-like selector $_st_bad_selector" >&2
+            _st_status=1
+        fi
+    done
     for _st_selector_list in "$_st_real_main" "$_st_real_heavy"; do
         _st_selector_dups=$(printf '%s\n' "$_st_selector_list" | tr ',' '\n' | LC_ALL=C sort | uniq -d)
         [ -z "$_st_selector_dups" ] || {
@@ -1920,13 +1930,16 @@ self_test() {
     _st_sel_root="$SELF_TEST_DIR/selector-cli"
     mkdir -p "$_st_sel_root/perf/benchmarks" "$_st_sel_root/benchmarks/a" \
         "$_st_sel_root/benchmarks/h" "$_st_sel_root/benchmarks/b" \
+        "$_st_sel_root/benchmarks/nobase" \
         "$_st_sel_root/bin" "$_st_sel_root/target"
-    for _st_sel_case in a h b; do
+    for _st_sel_case in a h b nobase; do
         printf 'fn main() {}\n' > "$_st_sel_root/benchmarks/$_st_sel_case/bench.tl"
     done
     printf 'suites\tinstruction-main\nbenchmark/c-scalar/a\t10\n' > "$_st_sel_root/perf/benchmarks/a.tsv"
     printf 'suites\tinstruction-heavy\nbenchmark/c-scalar/h\t20\n' > "$_st_sel_root/perf/benchmarks/h.tsv"
     printf 'suites\tbenchmark\n' > "$_st_sel_root/perf/benchmarks/b.tsv"
+    printf 'suites\tinstruction-main\nbenchmark/c-scalar/ghost\t30\n' > "$_st_sel_root/perf/benchmarks/ghost.tsv"
+    printf 'suites\tinstruction-main\nbenchmark/c-scalar/nobase\t40\n' > "$_st_sel_root/perf/benchmarks/nobase.tsv"
     cat > "$_st_sel_root/bin/compiler" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "${STUB_COMPILER_LOG:?}"
@@ -1982,11 +1995,15 @@ EOF
     _st_sel_invalid leading-comma "<empty>" --benchmarks ,a
     _st_sel_invalid trailing-comma "<empty>" --benchmarks a,
     _st_sel_invalid empty-segment "<empty>" --benchmarks a,,h
-    _st_sel_invalid malformed "a//b" --benchmarks a//b
+    _st_sel_invalid malformed "invalid --benchmarks selector 'a//b': characters outside [A-Za-z0-9_.-]" --benchmarks a//b
     _st_sel_invalid duplicate "duplicate selector 'a'" --benchmarks a,a
-    _st_sel_invalid mixed-known-unknown "unknown-benchmark" --benchmarks a,unknown-benchmark
-    _st_sel_invalid all-unknown "ghost_a" --benchmarks ghost_a,ghost_b
+    _st_sel_invalid mixed-known-unknown "invalid --benchmarks selector 'unknown-benchmark': unknown benchmark case" --benchmarks a,unknown-benchmark
+    _st_sel_invalid all-unknown "invalid --benchmarks selector 'ghost_a': unknown benchmark case" --benchmarks ghost_a,ghost_b
+    _st_sel_invalid manifest-only-ghost "invalid --benchmarks selector 'ghost': unknown benchmark case" --benchmarks ghost
+    _st_sel_invalid path-parent "invalid --benchmarks selector '..': path-like or hidden name" --benchmarks ..
+    _st_sel_invalid path-hidden "invalid --benchmarks selector '.hidden': path-like or hidden name" --benchmarks .hidden
     _st_sel_invalid missing-c-scalar "case lacks benchmark/c-scalar row: b" --benchmarks b
+    _st_sel_invalid missing-baseline "selected benchmark nobase has bench.tl but no baseline.c" --benchmarks nobase
     for _st_c in $(printf '%s,%s' "$_st_real_main" "$_st_real_heavy" | tr ',' ' '); do
         _st_p="$ROOT/perf/benchmarks/$_st_c.provenance.json"
         if ! c_provenance_validate_case "$_st_p" "$_st_c" >/dev/null 2>&1; then
@@ -2844,19 +2861,13 @@ if [ "$BENCHMARKS_SET" -eq 0 ]; then
     BENCHMARKS=$(benchmark_ci_case_csv "$ROOT" "$SUITE") || exit 1
 fi
 MANIFEST_DIR=$(benchmark_manifest_dir "$ROOT")
-_manifest_case_names=
-for _manifest_file in "$MANIFEST_DIR"/*.tsv; do
-    [ -f "$_manifest_file" ] || continue
-    _manifest_name=${_manifest_file##*/}
-    _manifest_case_names="${_manifest_case_names}${_manifest_name%.tsv}
-"
-done
-_manifest_case_names=$(printf '%s' "$_manifest_case_names" | LC_ALL=C sort -u)
 _discovered_cases=$(benchmark_discover_cases "$ROOT") || exit 1
-_allowed_cases=$(printf '%s\n%s\n' "$_discovered_cases" "$_manifest_case_names" |
-    LC_ALL=C awk 'NF != "" && !seen[$0]++')
-benchmark_selector_validate --benchmarks "$BENCHMARKS" "$_allowed_cases" || exit 2
+benchmark_selector_validate --benchmarks "$BENCHMARKS" "$_discovered_cases" || exit 2
 benchmark_manifest_c_rows "$MANIFEST_DIR" "$BENCHMARKS" /dev/null || exit 1
+for _early_case in $(printf '%s' "$BENCHMARKS" | tr ',' ' '); do
+    [ -f "$ROOT/benchmarks/$_early_case/baseline.c" ] ||
+        fail "selected benchmark $_early_case has bench.tl but no baseline.c"
+done
 case "$WORKDIR" in "" | / | . | ..) echo "unsafe --output path: $WORKDIR" >&2; exit 2 ;; esac
 
 if insn_in_actions && [ "$CACHED_BASE_ONLY" -eq 1 ] && [ -z "$BASE_REF" ] && [ "$UPDATE_C_BASELINE" -eq 0 ]; then

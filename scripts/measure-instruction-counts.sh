@@ -1041,7 +1041,7 @@ run_selector_validation_self_test() {
         cp "$ROOT/scripts/$_srv_script_name" "$_srv_root/scripts/$_srv_script_name"
     done
     printf '/* fixture measured-region wrapper */\n' > "$_srv_root/benchmarks/cachegrind-region.c"
-    for _srv_case in x x_extra y; do
+    for _srv_case in x x_extra y foo.bar; do
         mkdir -p "$_srv_root/benchmarks/$_srv_case"
         printf 'fn main() {}\n' > "$_srv_root/benchmarks/$_srv_case/bench.tl"
         printf 'int main(void) { return 0; }\n' > "$_srv_root/benchmarks/$_srv_case/baseline.c"
@@ -1051,6 +1051,7 @@ run_selector_validation_self_test() {
     printf 'suites\tinstruction-main,realistic-kernel\nbenchmark/c-scalar/x\t10\n' > "$_srv_root/perf/benchmarks/x.tsv"
     printf 'suites\tinstruction-main\nbenchmark/c-scalar/x_extra\t10\n' > "$_srv_root/perf/benchmarks/x_extra.tsv"
     printf 'suites\tinstruction-main\nbenchmark/c-scalar/y\t10\n' > "$_srv_root/perf/benchmarks/y.tsv"
+    printf 'suites\tinstruction-main\nbenchmark/c-scalar/foo.bar\t10\n' > "$_srv_root/perf/benchmarks/foo.bar.tsv"
 
     cat > "$_srv_root/bin/compiler" <<'EOF'
 #!/bin/sh
@@ -1166,7 +1167,8 @@ EOF
     _srv_expect_valid multi "x y" --cases x,y
     _srv_expect_valid exact-filter "x" --cases x --filter x
     _srv_expect_valid filter-substring "x x_extra" --filter x
-    _srv_expect_valid unflagged "x x_extra y"
+    _srv_expect_valid dotted "foo.bar" --cases foo.bar
+    _srv_expect_valid unflagged "x x_extra y foo.bar"
     _srv_expect_invalid mixed-known-unknown "ghost" --cases x,ghost
     _srv_expect_invalid all-unknown "ghost" --cases ghost,other
     _srv_expect_invalid empty-list "<empty>" --cases ""
@@ -1175,6 +1177,9 @@ EOF
     _srv_expect_invalid trailing-comma "<empty>" --cases x,
     _srv_expect_invalid empty-segment "<empty>" --cases x,,y
     _srv_expect_invalid malformed "x//y" --cases x//y
+    _srv_expect_invalid path-parent "invalid --cases selector '..': path-like or hidden name" --cases ..
+    _srv_expect_invalid path-slash "invalid --cases selector 'foo//bar': characters outside [A-Za-z0-9_.-]" --cases foo//bar
+    _srv_expect_invalid path-hidden "invalid --cases selector '.hidden': path-like or hidden name" --cases .hidden
     _srv_expect_invalid duplicate "duplicate selector 'x'" --cases x,x
     _srv_expect_invalid filter-mismatch "exact benchmark case y is excluded by --filter" \
         --cases x,y --filter x
