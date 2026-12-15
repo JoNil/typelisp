@@ -847,7 +847,11 @@ form after a field is rejected. Duplicate `:repr` metadata is rejected.
 Unknown metadata keys and unknown representation names are rejected. Cleanup
 ownership metadata is specified separately in section 4.7.1 and is not a layout
 contract. `packed`, `(:repr packed)`, and equivalent packed-layout spellings
-are reserved and rejected.
+are reserved and rejected. A `(:repr c)` struct field cannot hold a plain
+`(-> ...)` type, directly, through a nested struct field, through an enum
+payload, or as a fixed-array element: a TypeLisp function value is the address
+of a closure descriptor, not a C function pointer. Spell a C code pointer as
+`CFunc`.
 
 Both `defstruct` and `defenum` may carry the type-level declaration marker
 `(:must-use)` before their first field or variant. It takes no arguments and
@@ -3818,6 +3822,13 @@ a closure descriptor and is called with the internal convention, neither of
 which is a C contract. No conversion turns such a value into a `CFunc`; C code
 supplies every `CFunc` value.
 
+A struct or enum passed by value in a C extern position or a `CFunc` signature,
+and a parameter or result of a function with `:export-symbol`, must not contain
+a plain `(-> ...)` directly, through a fixed array, through another struct
+field, or through an enum payload. Pointers, references, boxes and dynamic
+arrays carry the value indirectly and are not inspected; a `CFunc` field is
+valid.
+
 External data is a writable storage place: `(set! name value)` stores a value
 of the declared type, and `(unsafe (ptr-addr-of name))` returns a `(MutPtr T)`
 to its storage for declared type `T`. Reads, writes and addresses all refer to
@@ -4718,8 +4729,8 @@ Example:
   letters, digits, `-`, and `_`. Duplicate aliases are rejected.
 - Relative dependency paths are resolved relative to the manifest directory;
   absolute dependency paths are used as written. Remote dependencies resolve
-  through `typelisp.lock` and the package cache before falling back to `git`;
-  resolved commits are recorded as deterministic lock entries. The lock is
+  through `typelisp.lock` and the package cache. Active dependencies still use
+  host Git for checkout. Resolved commits are deterministic lock entries. The lock is
   complete: every declared remote dependency has an entry, whether or not the
   command, dependency context, or target activates it. `--locked` compares the
   whole declared contract with the lock before any cache, source, or Git work
@@ -4728,14 +4739,22 @@ Example:
   remote pin and rewrites `typelisp.lock` without reading the existing file.
   Only active remote dependencies are fetched, checked out, or built. An
   inactive dependency keeps its matching entry; a missing or refreshed one
-  records its `rev` pin directly or resolves its tag or branch with
-  `git ls-remote` alone, never creating a checkout or cache entry.
+  records its `rev` pin directly or lists refs with the native smart HTTPS
+  client. Discovery uses the canonical GitHub URL and platform certificate
+  verification. A user-configured `github-refs-origin` can route this lookup
+  to a trusted mirror without changing lock identity. Only loopback IP
+  literals may use plain HTTP. Protocol v2 uses `ls-refs`, while v0 and v1
+  supply the listing during discovery. Only a complete, bounded Git and HTTP
+  response can supply an exact branch or tag name. A tag uses its peeled ID
+  when present. Duplicate names, symbolic pins and peeled branches fail.
+  No pack, checkout or cache entry is requested for an inactive dependency.
+  A failed lookup leaves the lock unchanged and precedes cache population.
 - Every package consumer (`build`, `run`, `check`, `test`, `doc`, `lint`,
   `config show`, and `fetch`) applies one package policy with three
   independent axes, and passes it unchanged to its dependency and graph
   workers. The lock axis is default, `--locked`, or `--update-lock`. The
   network axis is online or `--offline`: an offline command runs no remote Git
-  operation (`clone` or `ls-remote`). It uses only locally provable pins (a
+  operation (clone or native ref discovery). It uses only locally provable pins (a
   `rev`, or a matching lock entry; `--offline --update-lock` reads no lock, so
   only `rev` pins) and verified existing cache entries. An unprovable tag or
   branch fails with E0404; a missing (E0409) or corrupt (E0410) entry fails
@@ -5029,7 +5048,7 @@ Example:
   dependency's package root, as specified in §4.4.1.
 - Out of scope by design:
   - Registries. The model is explicit local paths plus git/GitHub sources
-    fetched by the host `git` CLI and pinned by `typelisp.lock`. A future
+    pinned by `typelisp.lock`. Host Git fetches active sources. A future
     registry must be optional for building checked-in packages, TypeLisp-owned,
     and compatible with the zero third-party dependency policy.
   - Semantic-version solving. Manifests name exact `rev`, `tag`, or `branch`

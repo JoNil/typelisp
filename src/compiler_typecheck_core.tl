@@ -71303,7 +71303,10 @@
             (ast.ast-node-pool-reader-type-push (& ty)))
           (tc-call-open-varargs-tail-types-into-at ctx env args (+ index 1) out))
         (Err
-          (tc-extern-abi-unsupported-message "variadic argument" (& resolved)))))))
+          (tc-extern-abi-unsupported-message
+            ctx
+            "variadic argument"
+            (& resolved)))))))
 
 (define (tc-call-extern-varargs-params
   [ctx : TcContext]
@@ -99167,14 +99170,94 @@
 (define (tc-expr [ctx : TcContext] [env : TcTypeEnv] [expr : (& ast.AstExpr)]) : ResultTcType
   (tc-expr-with-id ctx env -1 expr))
 
+;; Whether by-value TY contains a plain `(-> ...)` inline; pointers, references,
+;; Box, DynArray and CFunc stop the walk, while struct fields and enum payloads recurse.
+(define (tc-type-contains-plain-func?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]) : bool
+  (tc-type-contains-plain-func-at? ctx ty Nil))
+
+(define (tc-type-list-contains-plain-func?
+  [ctx : TcContext]
+  [types : i64]
+  [seen : (& seen TcNameIdList)]) : bool
+  (for [i (iterator.range 0 (ast.ty-node-list-len types))]
+    (when
+      (tc-type-contains-plain-func-at?
+        ctx
+        (& (tc-context-type-get ctx (ast.ty-node-list-get types i)))
+        (tc-clone-name-id-list seen))
+      (return true)))
+  false)
+
+(define (tc-type-contains-plain-func-at?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [seen : TcNameIdList]) : bool
+  (let
+    [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
+    (match (& resolved)
+      [(Func _ _) true]
+      [(Tuple elems) (tc-type-list-contains-plain-func? ctx elems (& seen))]
+      [(Array elem _)
+        (tc-type-contains-plain-func-at?
+          ctx
+          (& (tc-context-type-get ctx elem))
+          seen)]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+          false
+          (let
+            [next-seen : TcNameIdList
+              (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+            [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+            (match (tc-struct-decl-id field-ctx name)
+              [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
+                (for [i (iterator.range 0 fields.len)]
+                  (match (ast.ast-field-def-list-get
+                    (& fields)
+                    i
+                    (ast.ast-field-def-fallback))
+                    [(Def _ field-ty _ _)
+                      (when
+                        (tc-type-contains-plain-func-at?
+                          field-ctx
+                          (& field-ty)
+                          (tc-clone-name-id-list (& next-seen)))
+                        (return true))]))
+                false]
+              [(ResultTcStructDecl.Err _)
+                (match (tc-enum-decl-id field-ctx name)
+                  [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
+                    (for [i (iterator.range 0 variants.len)]
+                      (match (& (array-ref variants.slots i))
+                        [(ast.AstVariantDef.Def _ payloads _)
+                          (when
+                            (tc-type-list-contains-plain-func?
+                              field-ctx
+                              (ast.ty-node-list-intern
+                                (& payloads.slots)
+                                payloads.len)
+                              (& next-seen))
+                            (return true))]))
+                    false]
+                  [(ResultTcEnumDecl.Err _) false])])))]
+      [_ false])))
+
+(define (tc-reject-plain-func-type [ctx : TcContext] [ty : (& ty ast.AstType)]) : ResultTcUnit
+  (if (tc-type-contains-plain-func? ctx ty)
+    (Err "typecheck: raw C function pointer requires an explicit CFunc type")
+    Ok))
+
 (define (tc-extern-abi-value-type-ok?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
   (match (tc-type-without-regions-ref ty)
     [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (Unit) (Never) (Ptr _) (MutPtr _) (DynArray _) (Struct _)
-         (StructArgs _ _))
+         (Unit) (Never) (Ptr _) (MutPtr _) (DynArray _))
       true]
+    [(or (Struct _) (StructArgs _ _))
+      (not (tc-type-contains-plain-func? ctx ty))]
     [(CFunc signature _)
       (match (tc-check-extern-signature
         ctx
@@ -99182,43 +99265,42 @@
         true)
         [(Ok) true]
         [(Err _) false])]
-    [(or (Enum _) (EnumArgs _ _))
-      (match (tc-type-without-regions-ref ty)
-        [(or (Enum name) (EnumArgs name _))
-          (match (tc-inline-aggregate-layout-for-with-stack
-            ctx
-            (tc-nominal-name-id-display name)
-            name
-            Nil)
-            [(Ok layout)
-              (match layout
-                [(Enum _ _ _) true]
-                [_ false])]
-            [(Err _) false])]
-        [_ false])]
+    [(or (Enum name) (EnumArgs name _))
+      (and
+        (not (tc-type-contains-plain-func? ctx ty))
+        (match (tc-inline-aggregate-layout-for-with-stack
+          ctx
+          (tc-nominal-name-id-display name)
+          name
+          Nil)
+          [(Ok (Enum _ _ _)) true]
+          [_ false]))]
     [_ false]))
 
 ;; A TypeLisp function value is a descriptor called with the internal
 ;; convention, which is not a C contract, so every position rejects it (#11829).
 (define (tc-extern-abi-unsupported-message
+  [ctx : TcContext]
   [position : String]
   [ty : (& ty ast.AstType)])
   (:cold) : String
-  (match (tc-type-without-regions-ref ty)
-    [(Func _ _)
-      "typecheck: raw C function pointer requires an explicit CFunc type"]
-    [(or (Enum _) (EnumArgs _ _))
-      (str_cat.str-cat
-        "typecheck: extern ABI c does not support enum aggregate "
-        position
-        " type "
-        (tc-type-render-ref ty))]
-    [_
-      (str_cat.str-cat
-        "typecheck: extern ABI c does not support "
-        position
-        " type "
-        (tc-type-render-ref ty))]))
+  (if (match (tc-type-without-regions-ref ty)
+    [(or (Tuple _) (Array _ _)) false]
+    [_ (tc-type-contains-plain-func? ctx ty)])
+    "typecheck: raw C function pointer requires an explicit CFunc type"
+    (match (tc-type-without-regions-ref ty)
+      [(or (Enum _) (EnumArgs _ _))
+        (str_cat.str-cat
+          "typecheck: extern ABI c does not support enum aggregate "
+          position
+          " type "
+          (tc-type-render-ref ty))]
+      [_
+        (str_cat.str-cat
+          "typecheck: extern ABI c does not support "
+          position
+          " type "
+          (tc-type-render-ref ty))])))
 
 ;; A public Slice reference is a two-word (pointer, length) value in the
 ;; language ABI, but native externals do not have a corresponding direct
@@ -99252,10 +99334,13 @@
           (& (tc-context-type-get ctx signature))
           true)]
       ;; C has no tuple or array value to pass or return (#11806).
-      [(or (Tuple _) (Array _ _) (Func _ _))
-        (Err (tc-extern-abi-unsupported-message position (& resolved)))]
+      [(or (Tuple _) (Array _ _))
+        (Err (tc-extern-abi-unsupported-message ctx position (& resolved)))]
       [_
         (cond
+          [(tc-type-contains-plain-func? ctx (& resolved))
+            (Err
+              "typecheck: raw C function pointer requires an explicit CFunc type")]
           [(tc-extern-native-slice-ref-type? ctx resolved)
             (tc-err-unit
               (TypeMismatch)
@@ -99276,7 +99361,7 @@
   (cond
     [(not c-types-only?) (tc-check-extern-native-value-type ctx position ty)]
     [(tc-extern-abi-value-type-ok? ctx (& ty)) Ok]
-    [else (Err (tc-extern-abi-unsupported-message position (& ty)))]))
+    [else (Err (tc-extern-abi-unsupported-message ctx position (& ty)))]))
 
 ;; Check the parameters and then the result of an extern or `CFunc` signature.
 ;; `:abi c` and `CFunc` admit C types only.
@@ -99305,7 +99390,7 @@
   [ty : (& ty ast.AstType)]) : ResultTcUnit
   (if (tc-extern-abi-value-type-ok? ctx ty)
     Ok
-    (Err (tc-extern-abi-unsupported-message "value" ty))))
+    (Err (tc-extern-abi-unsupported-message ctx "value" ty))))
 
 (define (tc-check-extern-decl
   [ctx : TcContext]
@@ -99341,6 +99426,7 @@
                           Ok
                           (Err
                             (tc-extern-abi-unsupported-message
+                              ctx
                               "variadic argument"
                               (& tail-ty)))))
                       Ok)
@@ -150808,11 +150894,22 @@
   ;; walk, so keep cache entries scoped to one checked declaration.
   (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
   (match decl
-    [(DefFn decl-meta name params ret body-box _)
+    [(DefFn decl-meta name params ret body-box metadata)
       (let
         [signature
           (try
             (tc-elide-function-signature (tc-context-type-bases ctx) params ret))]
+        (match metadata
+          [(Export _)
+            (try (tc-reject-plain-func-type ctx (& signature.ret)))
+            (for [i
+              (iterator.range 0 (ast.ast-param-list-len (& signature.params)))]
+              (match (ast.ast-param-list-get
+                (& signature.params)
+                i
+                (ast.ast-param-fallback))
+                [(Param _ ty _) (try (tc-reject-plain-func-type ctx (& ty)))]))]
+          [_ unit])
         (tc-check-fn-decl-scoped
           ctx
           global-env
@@ -150990,18 +151087,25 @@
         [env : TcTypeEnv top-env]
         [name-id : i64 (tc-check-decl-scoped-name-id ctx name)]
         [struct-name : String (tc-nominal-name-id-display name-id)]
-        (if (and
+        (when
+          (and (ast.ast-struct-repr-c? repr) (ast.ast-struct-cleanup? cleanup))
+          (return (Err (tc-struct-cleanup-repr-c-message struct-name))))
+        (when
           (ast.ast-struct-repr-c? repr)
-          (ast.ast-struct-cleanup? cleanup))
-          (Err (tc-struct-cleanup-repr-c-message struct-name))
-          (tc-check-cleanup-struct-fields-at
-            ctx
-            env
-            (& struct-name)
-            name-id
-            cleanup
-            (& fields)
-            0)))]
+          (for [i (iterator.range 0 fields.len)]
+            (match (ast.ast-field-def-list-get
+              (& fields)
+              i
+              (ast.ast-field-def-fallback))
+              [(Def _ ty _ _) (try (tc-reject-plain-func-type ctx (& ty)))])))
+        (tc-check-cleanup-struct-fields-at
+          ctx
+          env
+          (& struct-name)
+          name-id
+          cleanup
+          (& fields)
+          0))]
     [(Unsafe inner-box)
       (let
         [inner : ast.AstDecl (deref inner-box)]

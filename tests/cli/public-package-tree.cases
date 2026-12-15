@@ -72,9 +72,15 @@ file p/src/main.tl
 (define (main) : i64 0)
 end-file
 step pt-fetch
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stdout empty
 stderr empty
+sh kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"
 test -f "{{dir}}/p/typelisp.lock"
 # A missing local dependency and an unlocked remote join after the fetch.
 file -x p/typelisp.pkg

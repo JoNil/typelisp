@@ -280,6 +280,7 @@ be a JSON object with `"version": 1`. The other fields are optional.
 | `colour` | `never` (default) or `always`. Controls ANSI colour on human source diagnostic severity labels. |
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
 | `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v2` within the project. |
+| `github-refs-origin` | Trusted mirror for inactive GitHub branch and tag lookups only. The default is `https://github.com`. Use an HTTPS origin with an optional port and no credentials, path, query or fragment. Plain HTTP is accepted only for `127.0.0.1` or `[::1]`. |
 
 Keep target, profiles, cfgs and other code-affecting settings in
 `typelisp.pkg`. The user file accepts only the keys listed above and its
@@ -458,7 +459,21 @@ its inline tests are validated only when the library is itself the root.
 revision before cache lookup. A matching tag or branch pin can replay its
 recorded commit even after the ref moves. An inactive dependency is never
 fetched or checked out. It uses the manifest revision, a matching named pin's
-recorded commit, or a tag or branch resolved with `git ls-remote`.
+recorded commit, or native [smart HTTPS ref discovery](git-http-transport.md)
+for a missing or refreshed branch or tag. The client uses platform trust
+and the server's hostname, with a 60-second deadline per pin. It follows
+no redirects and sends no credentials. Host Git and its URL rewrites still
+apply to active checkouts.
+
+The configured mirror is trusted to name the object ID. Lock rows always
+use the original GitHub URL. The client matches the full ref name byte for
+byte, including UTF-8, and records the peeled ID of an annotated tag.
+A listing alone cannot verify the object's type or contents. The client
+requests no pack and verifies the checkout if the dependency becomes
+active. It accepts at most 65,536 refs and 32 MiB per response, and rejects
+ambiguous, symbolic, unborn or malformed pins. A failed lookup leaves the
+lock untouched and stops before any active checkout can populate the cache.
+
 `--locked` requires an exact entry for every declared remote
 dependency before any cache or Git work. Run `--update-lock` once to replace
 a version 1 lockfile.
@@ -471,7 +486,7 @@ its workers:
 | --- | --- | --- | --- |
 | (none) | read and maintained | online | fetched and repaired as needed |
 | `--locked` | complete, never rewritten | online; may fetch a locked commit | fetched and repaired as needed |
-| `--offline` | maintained only when every row is provable locally | no `clone` or `ls-remote` | verified existing entries only |
+| `--offline` | maintained only when every row is provable locally | no clone or native ref discovery | verified existing entries only |
 | `--frozen` | as `--locked` | as `--offline` | nothing created, repaired, or moved |
 | `--update-lock` | regenerated | online | fetched as needed |
 

@@ -317,7 +317,7 @@ end
     "f"
     "has no C ABI form")
   (header-test-rejects
-    "(define (f [g : (-> i64 i64)]) (:export-symbol \"f\") : i64 0)"
+    "(define (f [g : (CFunc non-null (-> i64 i64))]) (:export-symbol \"f\") : i64 0)"
     "f"
     "has no C ABI form")
   (header-test-rejects
