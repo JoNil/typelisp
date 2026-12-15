@@ -448,10 +448,13 @@ application acquires that library, its test-only declarations are ignored and
 its inline tests are validated only when the library is itself the root.
 
 `typelisp.lock` (version 2) records every declared remote dependency with its
-`context` and `targets`, so one lock serves every command and target. An
-inactive dependency is never fetched or checked out: its entry keeps its
-recorded commit, or a `rev` pin's commit, or a tag or branch resolved with
-`git ls-remote`. `--locked` requires an exact entry for every declared remote
+`context` and `targets`, so one lock serves every command and target. For a
+`rev` pin, both the lock pin and the recorded commit must match the manifest
+revision before cache lookup. A matching tag or branch pin can replay its
+recorded commit even after the ref moves. An inactive dependency is never
+fetched or checked out. It uses the manifest revision, a matching named pin's
+recorded commit, or a tag or branch resolved with `git ls-remote`.
+`--locked` requires an exact entry for every declared remote
 dependency before any cache or Git work. Run `--update-lock` once to replace
 a version 1 lockfile.
 

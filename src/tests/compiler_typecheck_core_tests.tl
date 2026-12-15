@@ -4372,12 +4372,12 @@
       [map-key : i64 (csym.compiler-symbol-name-id-key name-id)]
       [symbols-a : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id
-          (& (csym.compiler-symbols-empty))
+          (csym.compiler-symbols-empty)
           map-key
           101)]
       [symbols-b : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id
-          (& (csym.compiler-symbols-empty))
+          (csym.compiler-symbols-empty)
           map-key
           202)]
       [symbols-growth : csym.CompilerSymbols (csym.compiler-symbols-empty)]
@@ -4436,10 +4436,7 @@
       [growth-before : csym.CompilerSymbolsMapStamp
         (csym.compiler-symbols-type-map-stamp (& symbols-growth))]
       [symbols-growth-next : csym.CompilerSymbols
-        (csym.compiler-symbols-add-type-alias-key-id
-          (& symbols-growth)
-          map-key
-          303)]
+        (csym.compiler-symbols-add-type-alias-key-id symbols-growth map-key 303)]
       [growth-after : csym.CompilerSymbolsMapStamp
         (csym.compiler-symbols-type-map-stamp (& symbols-growth-next))]
       [after-add : i64
@@ -4518,12 +4515,12 @@
       [map-key : i64 (csym.compiler-symbol-name-id-key name-id)]
       [symbols-a : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id
-          (& (csym.compiler-symbols-empty))
+          (csym.compiler-symbols-empty)
           map-key
           101)]
       [symbols-b : csym.CompilerSymbols
         (csym.compiler-symbols-add-type-alias-key-id
-          (& (csym.compiler-symbols-empty))
+          (csym.compiler-symbols-empty)
           map-key
           202)]
       ;; An unbound cache neither answers nor records a kind.
@@ -8167,18 +8164,17 @@
       (tc_core.tc-context-new
         (ast.ast-program (ast.ast-decl-list-new))
         (csym.compiler-symbols-add-value-alias-key-id
-          (&
-            (csym.compiler-symbols-add-value-alias-key-id
-              (& (csym.compiler-symbols-empty))
-              definition-target
-              definition-key
-              definition-handle))
+          (csym.compiler-symbols-add-value-alias-key-id
+            (csym.compiler-symbols-empty)
+            definition-target
+            definition-key
+            definition-handle)
           use-target
           use-key
           use-handle)
         ;; The registry binds a declared variant's bare name.
         (csym.compiler-registries-add-variant-alias-key-id
-          (& (csym.compiler-registries-empty))
+          (csym.compiler-registries-empty)
           (ci.intern "Some")
           definition-handle)
         "use"
@@ -10667,7 +10663,7 @@
       (let
         [empty : csym.CompilerSymbols (csym.compiler-symbols-empty)]
         (match (csym.compiler-symbols-add-macro-in-module-id
-          (& empty)
+          empty
           t3
           item
           macro-handle)

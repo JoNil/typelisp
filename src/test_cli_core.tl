@@ -6329,7 +6329,7 @@
       (tc_core.tc-bare-variant-index-release!)
       (regalloc.compiler-reg-clear-c-memory-call-names!)
       (compiler_load.compiler-load-session-state-dotted-path-cache-reset!
-        (compiler_load.compiler-load-serial-test-session-state))
+        (& (compiler_load.compiler-load-serial-test-session-state)))
       (compiler_load.compiler-load-session-fresh-reset!)
       (tc_core.tc-job-state-retire-owned-storage! (tc_core.tc-serial-job-state))
       (driver.compiler-driver-state-destroy-uncommitted-pools! pools)))
