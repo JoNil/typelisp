@@ -5815,7 +5815,14 @@
             (ok-next (store-var! b ctx dst treg) ii))))]
     [(Pack dst ws _)
       (let
-        [dk : i64 (gdk ctx dst)]
+        ;; A pair that is only returned goes straight to %rax, %rdx.
+        [ret? : bool
+          (and
+            (< (+ ii 1) instrs.len)
+            (match (& (array-ref instrs.slots (+ ii 1)))
+              [(Return (Some (Var v))) (= v dst)]
+              [_ false]))]
+        [dk : i64 (pick ret? 0 (gdk ctx dst))]
         [pm : ParMoves (par-new 2)]
         (when (< dk 0) (return (+ ii 1)))
         (for [k (it.range 0 2)]
@@ -5824,11 +5831,18 @@
               (&mut pm)
               ctx
               dk
-              (gdv ctx dst k)
+              (cond
+                [(not ret?) (gdv ctx dst k)]
+                [(= k 0) r-rax]
+                [else abi.compiler-reg-id-rdx])
               24
               (resolve-val ctx (& (array-ref ws.slots k))))
             (return -1)))
-        (ok-next (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)) ii))]
+        (unless (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)) (return -1))
+        (unless ret? (return (+ ii 1)))
+        (emit-epilogue! b ctx)
+        (br! b mo.mir-op-ret 0 0)
+        (+ ii 2))]
     [(Word dst src idx _)
       (let
         [dr : i64 (array-ref ctx.regs dst)]
