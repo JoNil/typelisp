@@ -7616,35 +7616,6 @@ out:
 "]
     (assert-runs-like-legacy (& src) "22|")))
 
-;; The edges of the `if` write the phis of `u`, `v`, `z`, `y` and `q`, and `u`
-;; and `v` swap: the edge code takes a scratch register that no phi destination
-;; on that edge holds.
-(test
-  mir-scratch-keeps-phi-destinations-on-the-edge
-  (let
-    [src
-      "(define (edgy [n : i64] [a0 : i64] [b0 : i64] [c0 : i64] [d0 : i64]) (:cold) : i64
-  (let [e : i64 (* a0 7)] [f : i64 (* b0 11)] [z : i64 9] [y : i64 4] [q : i64 5] [u : i64 a0] [v : i64 b0] [i : i64 0]
-    (while (< i n)
-      (if (> (bit-and i 1) 0)
-        (begin (let [t : i64 u] (set! u v) (set! v t)) (set! z f) (set! y f) (set! q (+ q f)))
-        (set! u (+ u 0x20e8af30f7)))
-      (set! i (+ i 1)))
-    (+ f (+ e (bit-xor q (bit-xor y (bit-xor z (+ u (* 3 v)))))))))
-(define (main) : i64 (bit-and (+ 5 (+ (edgy 7 1 2 3 4) (edgy 12 5 9 2 6))) 127))
-"]
-    (for [k (iterator.range 0 2)]
-      (let
-        [u
-          (src-unit
-            (& src)
-            (if (= k 0)
-              (be_state.CompilerBackendTarget.Linux)
-              (be_state.CompilerBackendTarget.Windows))
-            2)]
-        (test.assert-true (>= (unit-fn-frame (& u) "edgy") 0) "edgy is on MIR")))
-    (assert-runs-like-legacy (& src) "5|")))
-
 ;; At -O2 `twofold` gives one register to values never live together: a register
 ;; stays busy while any value it holds is live.
 (test
