@@ -1114,9 +1114,9 @@
     0
     0)
   (compiler_load.compiler-load-session-state-program-cache-clear!
-    (owned_view.compiler-owned-reference-shared-view (& state.load-session)))
+    (& state.load-session))
   (compiler_load.compiler-load-session-state-runtime-prelude-cache-clear!
-    (owned_view.compiler-owned-reference-shared-view (& state.load-session)))
+    (& state.load-session))
   (compiler_typecheck_core.tc-prefix-snapshot-cache-invalidate-for-state!
     state.typecheck-prefix-cache))
 

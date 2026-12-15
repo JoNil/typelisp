@@ -79651,9 +79651,9 @@
                 driver.job-state
                 pre-macro.pools)
               (load.compiler-load-session-state-program-cache-clear!
-                (lower-global-shared-view driver.load-state))
+                (& driver.load-state))
               (load.compiler-load-session-state-runtime-prelude-cache-clear!
-                (lower-global-shared-view driver.load-state))
+                (& driver.load-state))
               (tc_core.tc-prefix-snapshot-cache-clear-for-state!
                 driver.prefix-cache))
             (when
@@ -80282,7 +80282,7 @@
       (tc_core.tc-prefix-snapshot-cache-clear-for-state!
         (& context.prefix-cache))
       (load.compiler-load-session-state-dotted-path-cache-reset!
-        (owned_view.compiler-owned-reference-shared-view (& context.load-state)))
+        (& context.load-state))
       (load.compiler-load-session-state-release-stdlib-proofs!
         (& context.load-state))
       (load.compiler-load-session-state-embedded-provenance-reset!
