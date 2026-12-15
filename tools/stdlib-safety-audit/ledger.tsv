@@ -169,6 +169,7 @@ coverage	enum:stdlib.fs/ResultFsFileLock	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileTryLock	unreviewed
 coverage	enum:stdlib.fs/ResultFsMetadata	unreviewed
 coverage	enum:stdlib.fs/ResultIoStringVector	unreviewed
+coverage	enum:stdlib.fs_rooted/FileMode	unreviewed
 coverage	enum:stdlib.fs_rooted/Outcome	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedResult	unreviewed

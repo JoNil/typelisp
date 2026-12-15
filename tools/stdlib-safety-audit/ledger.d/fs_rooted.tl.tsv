@@ -82,6 +82,7 @@ call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/linux-
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory
+decl	enum:stdlib.fs_rooted/FileMode	enum	stdlib/fs_rooted.tl	597	1	ordinary	-	-	-
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	582	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	589	1	ordinary	-	-	-
@@ -95,7 +96,7 @@ decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	166
 decl	function:stdlib.fs_rooted/empty-file-identity	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-at	function	stdlib/fs_rooted.tl	352	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	178	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	597	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	604	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	91	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-component-outcome	function	stdlib/fs_rooted.tl	208	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-outcome	function	stdlib/fs_rooted.tl	101	3	ordinary	-	-	-
@@ -634,6 +635,7 @@ reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:string-leng
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:syscall
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:while
+scc	enum:stdlib.fs_rooted/FileMode	enum:stdlib.fs_rooted/FileMode
 scc	enum:stdlib.fs_rooted/Outcome	enum:stdlib.fs_rooted/Outcome
 scc	function:stdlib.fs_rooted/close-directory!	function:stdlib.fs_rooted/close-directory!
 scc	function:stdlib.fs_rooted/close-file!	function:stdlib.fs_rooted/close-file!
@@ -742,6 +744,7 @@ call	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted_wind
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_windows/reopen-directory
 call	function:stdlib.fs_rooted/windows-mutation	function:stdlib.fs_rooted/windows-outcome
 call	function:stdlib.fs_rooted/windows-status	function:stdlib.fs_rooted/windows-outcome
+decl	enum:stdlib.fs_rooted/FileMode	enum	stdlib/fs_rooted.tl	597	1	ordinary	-	-	-
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	582	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	589	1	ordinary	-	-	-
@@ -755,7 +758,7 @@ decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	166
 decl	function:stdlib.fs_rooted/empty-file-identity	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-at	function	stdlib/fs_rooted.tl	352	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	178	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	597	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	604	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	91	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/never-cancelled	function	stdlib/fs_rooted.tl	95	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	85	1	ordinary	-	-	-
@@ -1207,6 +1210,7 @@ reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:shr
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:string-data
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:while
+scc	enum:stdlib.fs_rooted/FileMode	enum:stdlib.fs_rooted/FileMode
 scc	enum:stdlib.fs_rooted/Outcome	enum:stdlib.fs_rooted/Outcome
 scc	function:stdlib.fs_rooted/close-directory!	function:stdlib.fs_rooted/close-directory!
 scc	function:stdlib.fs_rooted/close-file!	function:stdlib.fs_rooted/close-file!

@@ -33,7 +33,9 @@
       file
       (byte_buf.str-as-bytes (& contents))
       length
-      executable
+      (if executable
+        rooted.ExecutableFile
+        rooted.RegularFile)
       true
       cancel-check)))
 
@@ -225,7 +227,7 @@
                 (&mut second)
                 bytes
                 (length bytes)
-                false
+                rooted.PrivateFile
                 true
                 rooted.never-cancelled))
             (return 24)))

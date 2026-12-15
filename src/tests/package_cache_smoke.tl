@@ -519,6 +519,155 @@
           (not (io.file-exists? entry))
           "changed stage was visible")))))
 
+;; A valid checkout at the old name must not authorize the moved owner.
+;; Windows publishes that owner by handle even when its name has changed.
+(define (relocate-stage [path : (& str)] [moved : (& str)] [peer : (& str)]) : unit
+  (package-cache-expect-ok (fs.try-rename path moved) "move retained stage: ")
+  (package-cache-expect-ok (fs.try-rename peer path) "install valid peer: ")
+  (package-cache-expect-ok
+    (cache.package-cache-write-file moved "unexpected" "extra")
+    "change retained stage: "))
+
+(define (relocate-after-quarantine [phase : tx.Checkpoint]) : bool
+  (when
+    (cancel-rename-after-quarantine phase)
+    (set! repair-quarantine-started false)
+    (let
+      [parent (fs.dirname (& changed-path))]
+      [moved (fs.path-join (& parent) "relocated")]
+      [peer (fs.path-join (& parent) (& changed-name))]
+      (relocate-stage (& changed-path) (& moved) (& peer))))
+  false)
+
+(define (unexpected-admission
+  [_candidate : (& str)]
+  [_key : (& cache.PackageCacheKey)]
+  [_policy : proof.CheckoutPolicy]) : tx.Admission
+  (io.panic "admitted relocated stage"))
+
+(define (transaction-relocated-stage
+  [staging : (& rooted.Directory)]
+  [staging-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [key : (& cache.PackageCacheKey)]
+  [repair : bool]) : unit
+  (with
+    ([stage (transaction-stage staging staging-path) tx.drop-stage]
+      [peer (transaction-stage staging staging-path) tx.drop-stage])
+    (let
+      [path (string.copy (tx.stage-path (& stage)))]
+      [other (string.copy (tx.stage-path (& peer)))]
+      [moved (fs.path-join staging-path "relocated")]
+      [entry (fs.path-join destination-path "relocation")]
+      (package-cache-expect-ok
+        (package-cache-write-fixture (&mut stage) key)
+        "write stage: ")
+      (package-cache-expect-ok
+        (package-cache-write-fixture (&mut peer) key)
+        "write peer: ")
+      (set! repair-quarantine-started false)
+      (when
+        repair
+        (set! changed-path (string.copy (& path)))
+        (set! changed-name (fs.basename (& other)))
+        (package-cache-expect-ok
+          (fs.try-mkdir (& entry))
+          "create corrupt winner: "))
+      (unless repair (relocate-stage (& path) (& moved) (& other)))
+      (match (tx.publish!
+        (&mut stage)
+        staging
+        destination
+        destination-path
+        "relocation"
+        key
+        (if repair
+          relocate-after-quarantine
+          tx.never-cancelled)
+        (if repair
+          transaction-admit
+          unexpected-admission))
+        [(Ok _) (io.panic "published relocated stage")]
+        [(Err reason)
+          (transaction-require
+            (string.contains (& reason) "cache stage identity")
+            (& reason))])
+      (transaction-require
+        (not (io.file-exists? entry))
+        "relocated stage was visible")
+      (match (transaction-admit (& path) key proof.Initial)
+        [(Admitted _) unit]
+        [_ (io.panic "replacement checkout was invalid")])
+      (package-cache-expect-ok
+        (fs.try-rename (& path) (& other))
+        "restore peer: ")
+      (package-cache-expect-ok
+        (fs.try-rename (& moved) (& path))
+        "restore stage: ")
+      (transaction-finish (&mut stage) staging)
+      (transaction-finish (&mut peer) staging))))
+
+;; Even if the retained parent still has the claimed name, the path used
+;; for admission can point at a different parent with an identical name.
+(define (transaction-wrong-parent
+  [staging : (& rooted.Directory)]
+  [staging-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [key : (& cache.PackageCacheKey)]) : unit
+  (with
+    ([stage (transaction-stage staging destination-path) tx.drop-stage]
+      [peer (transaction-stage destination destination-path) tx.drop-stage])
+    (let
+      [peer-path (string.copy (tx.stage-path (& peer)))]
+      [path (& peer-path)]
+      [actual (fs.path-join staging-path (& (fs.basename path)))]
+      [entry (fs.path-join destination-path "wrong-parent")]
+      (transaction-require
+        (string.eq path (tx.stage-path (& stage)))
+        "fixture names differ")
+      (package-cache-expect-ok
+        (package-cache-write-fixture (&mut peer) key)
+        "write peer: ")
+      (package-cache-expect-ok
+        (cache.package-cache-write-file (& actual) "unexpected" "extra")
+        "change retained stage: ")
+      (let
+        [raw
+          (transaction-read-file
+            (fs.path-join path (& proof.package-cache-commit-proof-name)))]
+        [encoded
+          (transaction-read-file
+            (fs.path-join path (& proof.package-cache-inventory-name)))]
+        [error
+          (tx.write-proofs!
+            (&mut stage)
+            key
+            (& raw)
+            (& encoded)
+            tx.never-cancelled)]
+        (transaction-require (string.eq (& error) "") (& error)))
+      (match (tx.publish!
+        (&mut stage)
+        staging
+        destination
+        destination-path
+        "wrong-parent"
+        key
+        tx.never-cancelled
+        transaction-admit)
+        [(Ok _) (io.panic "published stage with mismatched parent")]
+        [(Err reason)
+          (transaction-require
+            (string.contains (& reason) "cache staging parent")
+            (& reason))])
+      (transaction-require
+        (not (io.file-exists? entry))
+        "wrong stage was visible")
+      (transaction-finish (&mut stage) staging)
+      (transaction-finish (&mut peer) destination))))
+
 (define admission-cancelled : bool
   false)
 
@@ -769,6 +918,20 @@
               (& destination-path)
               key
               (= attempt 1)))))
+      (transaction-wrong-parent
+        (& staging)
+        (& staging-path)
+        (& destination)
+        (& destination-path)
+        key)
+      (for [pass (iterator.range 0 2)]
+        (transaction-relocated-stage
+          (& staging)
+          (& staging-path)
+          (& destination)
+          (& destination-path)
+          key
+          (= pass 1)))
       (transaction-repair
         (& staging)
         (& staging-path)

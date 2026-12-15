@@ -285,7 +285,7 @@
                 (&mut file)
                 (byte_buf.str-as-bytes contents)
                 (string.string-length contents)
-                false
+                rooted.PrivateFile
                 true
                 stop)]
             (status-error (& action) result.status)))))))
@@ -445,6 +445,39 @@
       (& inventory.package-cache-complete-marker-name)
       (& stage.marker))))
 
+;; The rename uses the retained parent, but inventory reads use stage.path.
+;; Both names must resolve to the directory claimed by this attempt.
+(define (stage-identity-error
+  [stage : (& Stage)]
+  [staging : (& rooted.Directory)]) : String
+  (let
+    [named
+      (status-error
+        "cache stage identity"
+        (rooted.directory-at staging (& stage.name) (& stage.directory)))]
+    (unless (string.eq (& named) "") (return named)))
+  (with
+    ([parent
+        (rooted.open-root
+          (& (fs.dirname (& stage.path)))
+          rooted.never-cancelled)
+        rooted.drop-directory])
+    (let
+      [opened (rooted.directory-status (& parent))]
+      (unless
+        (rooted.ok? opened.operation)
+        (return (status-error "open cache staging parent" opened)))
+      (let
+        [observed
+          (rooted.directory-at (& parent) (& stage.name) (& stage.directory))]
+        [closed (rooted.close-directory! (&mut parent))]
+        (join-errors
+          (& (status-error "cache staging parent: stage identity" observed))
+          (&
+            (status-error
+              "cache staging parent"
+              (rooted.Status rooted.Ok closed))))))))
+
 ;; Admit the current stage under the slot lock on each rename attempt.
 ;; The caller owns the stage exclusively through the rooted rename.
 (define (try-publish!
@@ -464,6 +497,8 @@
     (cancel ValidateStage)
     (return (Done (Err (cancel-message ValidateStage)))))
   (let
+    [before (stage-identity-error stage staging)]
+    [_ (unless (string.eq (& before) "") (return (Done (Err before))))]
     [proof : cache.PackageVerifiedInventory
       (match (admit (& stage.path) key inventory.Initial)
         [(Admitted proof) proof]
@@ -472,6 +507,8 @@
             (Done
               (Err (str_cat.str-cat-scoped "validate cache stage: " reason))))])]
     [_ (when (cancel Rename) (return (Done (Err (cancel-message Rename)))))]
+    [after (stage-identity-error stage staging)]
+    [_ (unless (string.eq (& after) "") (return (Done (Err after))))]
     [changed (proof-identity-error stage)]
     [_ (unless (string.eq (& changed) "") (return (Done (Err changed))))]
     [result : rooted.Mutation

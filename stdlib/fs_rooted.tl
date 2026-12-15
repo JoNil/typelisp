@@ -592,42 +592,61 @@
     (windows-outcome (native.close-file! (&mut file.owner)))
     (linux-outcome (native.linux-rooted-file-close! (&mut file.owner)))))
 
-;: Write the exact promised bytes, apply executable intent, optionally flush,
+;: Linux completes files as 0644, 0755 or 0600 respectively. Windows retains
+;: the inherited ACL and records executable intent for the inventory.
+(defenum FileMode
+  (RegularFile)
+  (ExecutableFile)
+  (PrivateFile))
+
+;: Write the exact promised bytes, apply the requested mode, optionally flush,
 ;: and close. A failed operation still reports its independent close result.
 (define (finish!
   [file : (&mut File)]
   [data : (& bytes)]
   [promised : i64]
-  [executable : bool]
+  [mode : FileMode]
   [flush : bool]
   [cancel : (-> bool)]) : Finished
-  (cfg
-    windows
-    (let
-      [result : native.Finished
-        (native.finish! (&mut file.owner) data promised executable flush cancel)]
-      (Finished (windows-status result.status) result.executable))
-    (let
-      [mode : native.FsLinuxRootedFileMode
-        (if executable
-          native.LinuxRootedExecutableFile
-          native.LinuxRootedRegularFile)]
-      [result : native.FsLinuxRootedFinishResult
-        (native.linux-rooted-file-finish!
-          (&mut file.owner)
-          data
-          promised
-          mode
-          flush
-          cancel)]
-      [operation : Outcome (linux-outcome result.operation)]
-      (when
-        (match operation
-          [(WriteFailure) (!= promised (byte_buf.bytes-length data))]
-          [_ false])
-        (set! file.local-error LengthMismatch)
-        (set! operation LengthMismatch))
-      (Finished (Status operation (linux-outcome result.close)) executable))))
+  (let
+    [executable
+      (match mode
+        [(ExecutableFile) true]
+        [_ false])]
+    [status : Status
+      (cfg
+        windows
+        (windows-status
+          (native.finish!
+            (&mut file.owner)
+            data
+            promised
+            executable
+            flush
+            cancel).status)
+        (let
+          [linux-mode : native.FsLinuxRootedFileMode
+            (match mode
+              [(RegularFile) native.LinuxRootedRegularFile]
+              [(ExecutableFile) native.LinuxRootedExecutableFile]
+              [(PrivateFile) native.LinuxRootedPrivateFile])]
+          [result : native.FsLinuxRootedFinishResult
+            (native.linux-rooted-file-finish!
+              (&mut file.owner)
+              data
+              promised
+              linux-mode
+              flush
+              cancel)]
+          [operation : Outcome (linux-outcome result.operation)]
+          (when
+            (match operation
+              [(WriteFailure) (!= promised (byte_buf.bytes-length data))]
+              [_ false])
+            (set! file.local-error LengthMismatch)
+            (set! operation LengthMismatch))
+          (Status operation (linux-outcome result.close))))]
+    (Finished status executable)))
 
 (test
   cancelled-root-acquisition

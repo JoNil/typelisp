@@ -73,7 +73,8 @@
 ;: Portable file-mode intent owned by the Linux leaf.
 (defenum FsLinuxRootedFileMode
   (LinuxRootedRegularFile)
-  (LinuxRootedExecutableFile))
+  (LinuxRootedExecutableFile)
+  (LinuxRootedPrivateFile))
 
 ;: File completion preserves an operation failure and an independent close
 ;: failure. This avoids hiding a failed write/flush when close also fails.
@@ -3705,7 +3706,8 @@
 (define (linux-rooted-file-mode-value [mode : FsLinuxRootedFileMode]) : u64
   (match mode
     [(LinuxRootedRegularFile) fs-linux-rooted-regular-file-mode]
-    [(LinuxRootedExecutableFile) fs-linux-rooted-executable-file-mode]))
+    [(LinuxRootedExecutableFile) fs-linux-rooted-executable-file-mode]
+    [(LinuxRootedPrivateFile) fs-linux-rooted-private-file-mode]))
 
 ;: Finish a child file. Every path attempts one close after the optional
 ;: write/mode/flush work; close status is returned independently. The state fd
