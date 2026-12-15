@@ -50990,7 +50990,13 @@
                               (=
                                 (csym.compiler-symbol-handle-kind handle)
                                 (csym.compiler-symbol-kind-defenum))
-                              (not (tc-current-module-handle? ctx handle)))
+                              (not (tc-current-module-handle? ctx handle))
+                              (<
+                                (tc-alias-module-value-handle
+                                  ctx
+                                  target-module-id
+                                  base-id)
+                                0))
                               (let
                                 [enum-id : i64
                                   (csym.compiler-symbols-owner-id-at-index-or
@@ -51745,19 +51751,22 @@
         name-id
         current-module-id)
         [(Some key-id)
-          (return
-            (Ok
-              (if (csym.compiler-composite-triple-key-id? key-id)
-                (tc-nominal-name-id-display key-id)
-                name)
-              key-id))]
+          (when
+            (< (tc-dotted-value-handle ctx name-id) 0)
+            (return
+              (Ok
+                (if (csym.compiler-composite-triple-key-id? key-id)
+                  (tc-nominal-name-id-display key-id)
+                  name)
+                key-id)))]
         [(None) unit])
       (match (tc-enum-qualified-variant-lookup-key-from-id
         ctx
         (tc-global-shared-view name)
         name-id
         current-module-id)
-        [(Ok key) (return (Ok key -1))]
+        [(Ok key)
+          (when (< (tc-dotted-value-handle ctx name-id) 0) (return (Ok key -1)))]
         [(Err _) unit]))
     (match (tc-source-dotted-full-path-key-from-id
       ctx
@@ -101410,26 +101419,70 @@
 ;; missing handle. An import alias comes before an enum of the same name.
 (define (tc-variant-spelled-symbol-handle [ctx : TcContext] [source : i64]) : i64
   (let
-    [item : i64
-      (if (>=
-        (tc-source-alias-target-id-or ctx (ci.intern-leading-dot-id source) -1)
-        0)
-        (csym.compiler-symbols-lookup-value-id-or
-          (tc-context-symbols ctx)
-          (tc-source-dotted-item-key-id ctx source)
-          -1)
-        -1)]
-    (if (and
-      (>= item 0)
-      (!=
-        (csym.compiler-symbol-handle-kind item)
-        (csym.compiler-symbol-kind-enum-variant)))
-      item
+    [value : i64 (tc-dotted-value-handle ctx source)]
+    (if (>= value 0)
+      value
       (let
         [variant : i64 (tc-source-dotted-variant-handle ctx source)]
         (if (< variant 0)
           (csym.compiler-symbols-missing-handle)
           variant)))))
+
+;; The value `name-id` that the module `module-id`, an import alias's target,
+;; declares, or -1. Such a value wins over a variant that the dotted name spells
+;; through an enum named like the alias.
+(define (tc-alias-module-value-handle
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (if (or (< module-id 0) (< name-id 0))
+    -1
+    (tc-value-handle-for-key ctx (tc-qualified-name-key-id module-id name-id))))
+
+;; The value, other than a variant, that the symbol key `key-id` holds, or -1.
+(define (tc-value-handle-for-key [ctx : TcContext] [key-id : i64]) : i64
+  (let
+    [handle : i64
+      (if (< key-id 0)
+        -1
+        (csym.compiler-symbols-lookup-value-id-or
+          (tc-context-symbols ctx)
+          key-id
+          -1))]
+    (if (and
+      (>= handle 0)
+      (!=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-enum-variant)))
+      handle
+      -1)))
+
+;; The value, other than a variant, that the dotted source name `source` names
+;; in the module of an import alias or of a full module path, or -1.
+(define (tc-dotted-value-handle [ctx : TcContext] [source : i64]) : i64
+  (let
+    [alias-module-id : i64
+      (tc-source-alias-target-id-or ctx (ci.intern-leading-dot-id source) -1)]
+    (if (>= alias-module-id 0)
+      (tc-alias-module-value-handle
+        ctx
+        alias-module-id
+        (ci.intern-dotted-tail-id source))
+      (let
+        [module-id : i64 (tc-context-module-id ctx)]
+        (match (tc-source-dotted-full-path-key-from-id
+          ctx
+          (ci.intern-str source)
+          source
+          module-id)
+          [(TcMaybeString.Some _)
+            (tc-value-handle-for-key
+              ctx
+              (tc-context-source-dotted-full-path-key-cache-get
+                ctx
+                module-id
+                source))]
+          [(TcMaybeString.No) -1])))))
 
 ;; The variant that `name-id`, which is no local here, constructs in an
 ;; expression, or -1 when it names a value or nothing. A bare name means the
@@ -102493,11 +102546,6 @@
       (match ty
         [(Func _ _) true]
         [_ false])
-      (not
-        (tc-selected-symbol-kind?
-          ctx
-          name
-          (csym.compiler-symbol-kind-function-define)))
       (tc-sealed-constructor-name? ctx name nominal))
       (tc-err-unit
         (TypeMismatch)

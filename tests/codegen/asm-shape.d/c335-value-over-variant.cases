@@ -34,3 +34,17 @@ target linux-x86_64
 opt s
 do build-run
 exit 42
+
+case value-over-variant-star-alias-os
+source tests/integration/value_over_variant/star_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-module-os
+source tests/integration/value_over_variant/module_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42

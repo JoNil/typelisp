@@ -11,4 +11,6 @@ value_over_variant_module_reject|check-fail|tests/safety/value_over_variant/modu
 value_over_variant_bare_reject|check-fail|tests/safety/value_over_variant/bare_reject.tl|tests/safety/value_over_variant/bare_reject.tl:9:12|error[E0208]: typecheck: cannot move out of global `C`
 value_over_variant_star_reject|check-fail|tests/safety/value_over_variant/star_reject.tl|tests/safety/value_over_variant/star_reject.tl:6:12|error[E0208]: typecheck: cannot move out of global `C`
 value_over_variant_star_expected_reject|check-fail|tests/safety/value_over_variant/star_expected_reject.tl|tests/safety/value_over_variant/star_expected_reject.tl:5:16|error[E0201]: typecheck: ambiguous `C`: both the variant Token.C and a module-level declaration
+value_over_variant_star_alias_reject|check-fail|tests/safety/value_over_variant/star_alias_reject.tl|tests/safety/value_over_variant/star_alias_reject.tl:6:12|error[E0208]: typecheck: cannot move out of global `Token.C`
+value_over_variant_star_alias_module_reject|check-fail|tests/safety/value_over_variant/star_alias_module_reject.tl|tests/safety/value_over_variant/star_alias.tl:8:12|error[E0208]: typecheck: cannot move out of global `Token.C`
 value_over_variant_borrow_ok|run-exit|tests/safety/value_over_variant/borrow_ok.tl|14|-

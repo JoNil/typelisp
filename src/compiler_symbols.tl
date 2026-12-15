@@ -1832,13 +1832,16 @@
               enum-index
               variant-index)]
           (compiler-symbols-add-variant-value-aliases
+            ;; In the entry module the key of `Enum.name` is also that of the
+            ;; item `name` of a module `Enum`, so `enum-name-id` as the publisher
+            ;; leaves a declared item its key.
             (compiler-symbols-add-value-alias-key-id
               (compiler-symbols-add-value-alias-key-id
                 symbols
                 alias-id
                 (compiler-symbol-module-key-id-by-id alias-id name)
                 handle)
-              alias-id
+              enum-name-id
               (compiler-symbol-module-key-id-by-id alias-id qualified-name-id)
               handle)
             alias-id
