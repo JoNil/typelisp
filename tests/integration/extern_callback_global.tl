@@ -1,7 +1,9 @@
 (import stdlib.io)
 
-(extern (invoke [callback : (-> i64)]) : i64 (:symbol "tl_test_callback_invoke"))
-(extern (save [callback : (-> i64)]) : i64 (:symbol "tl_test_callback_save"))
+(extern (invoke [callback : (Ptr (-> i64))]) : i64 (:symbol "tl_test_callback_invoke"))
+
+;; C keeps the descriptor the slot holds, not the slot.
+(extern (save [callback : (Ptr (-> i64))]) : i64 (:symbol "tl_test_callback_save"))
 (extern (invoke-exported) : i64 (:symbol "tl_test_callback_invoke_exported"))
 (extern (invoke-saved) : i64 (:symbol "tl_test_callback_invoke_saved"))
 
@@ -40,11 +42,15 @@
   (let
     [i : i64 0]
     [sum : i64 0]
+    [callback : (-> i64) increment]
     (while (< i n)
       (+= sum (+ counter payload.value))
       (begin
         (cond
-          [(= mode 0) (invoke increment)]
+          [(= mode 0)
+            (invoke
+              (unsafe
+                (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64)))))]
           [(= mode 1) (invoke-saved)]
           [(= mode 2) (invoke-through n)]
           [(= mode 3) (invoke-exported)]
@@ -57,7 +63,11 @@
 (define (check [n : i64] [mode : i64]) : bool
   (set! counter 0)
   (set! payload (Payload 0 7 9))
-  (save increment)
+  (let
+    [callback : (-> i64) increment]
+    (save
+      (unsafe
+        (ptr-cast (ptr-addr-of callback) : (Ptr (-> i64))))))
   (let
     [sum : i64 (read-around-callback n mode)]
     (and

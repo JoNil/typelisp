@@ -1,0 +1,137 @@
+# A constructor is built only by a direct call; it is not a function value
+# (#11811). Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case constructor-function-value-reject
+file dep.tl
+(defenum Op (C i64) (D))
+(defstruct P (x i64))
+end-file
+file argument.tl
+(import dep)
+(defenum Op (C i64) (D))
+(defstruct P (x i64))
+(defstruct Hook (make (-> i64 Op)))
+(define (ap [f : (-> i64 Op)] [x : i64]) : Op (f x))
+(define (aps [f : (-> i64 P)] [x : i64]) : P (f x))
+(define (apd [f : (-> i64 dep.Op)] [x : i64]) : dep.Op (f x))
+(define (apds [f : (-> i64 dep.P)] [x : i64]) : dep.P (f x))
+(define (qualified) : Op (ap Op.C 42))
+(define (bare) : Op (ap C 42))
+(define (structure) : P (aps P 42))
+(define (other-module) : dep.Op (apd dep.Op.C 42))
+(define (other-module-struct) : dep.P (apds dep.P 42))
+(define (in-lambda) : (-> i64 Op) (lambda ([x : i64]) : Op (ap Op.C x)))
+(define (field) : Hook (Hook Op.C))
+(define (local) : Op (let [f Op.C] (f 42)))
+(define (annotated) : Op (let [f : (-> i64 Op) Op.C] (f 42)))
+(define (result) : (-> i64 P) P)
+(define (branch [b : bool]) : (-> i64 Op) (if b Op.C (lambda ([x : i64]) : Op Op.D)))
+(define (element) : (Array (-> i64 Op) 1) (array Op.C))
+(define (head) : Op ((begin Op.C) 42))
+(define (inner-lambda) : (-> i64 (-> i64 Op)) (lambda ([x : i64]) : (-> i64 Op) Op.C))
+end-file
+file global.tl
+(defenum Op (C i64) (D))
+(define make : (-> i64 Op) Op.C)
+end-file
+file alias.tl
+(import dep as d)
+(define (ap [f : (-> i64 d.Op)] [x : i64]) : d.Op (f x))
+(define (aliased) : d.Op (ap d.Op.C 42))
+end-file
+file macro.tl
+(defstruct P (x i64))
+(defmacro (bind [f : Expr]) : Expr `(let [g ,f] (g 42)))
+(define (expanded) : P (bind P))
+end-file
+file template.tl
+(defstruct P (x i64))
+(define (ap [f : (-> i64 P)] [x : i64]) : P (f x))
+(defmacro (apply-p [a : Expr]) : Expr `(ap P ,a))
+(define (templated) : P (apply-p 1))
+end-file
+file foreach.tl
+(defenum Op (C i64) (D))
+(define (ap [f : (-> i64 Op)] [x : i64]) : i64 (match (f x) [(C n) n] [(D) 0]))
+(define (fill [out : (&mut (Slice i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (ap Op.C i))))
+end-file
+step positions
+run check "{{dir}}/argument.tl"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: constructor Op.C cannot be used as a function value; wrap it in a lambda
+stderr contains typecheck: constructor C cannot be used as a function value; wrap it in a lambda
+stderr contains typecheck: constructor P cannot be used as a function value; wrap it in a lambda
+stderr contains typecheck: constructor dep.Op.C cannot be used as a function value; wrap it in a lambda
+stderr contains typecheck: constructor dep.P cannot be used as a function value; wrap it in a lambda
+stderr contains argument.tl:9:26
+stderr contains argument.tl:10:21
+stderr contains argument.tl:11:25
+stderr contains argument.tl:12:33
+stderr contains argument.tl:13:39
+stderr contains argument.tl:14:35
+stderr contains argument.tl:15:24
+stderr contains argument.tl:16:22
+stderr contains argument.tl:17:26
+stderr contains argument.tl:18:31
+stderr contains argument.tl:19:43
+stderr contains argument.tl:20:43
+stderr contains argument.tl:21:21
+stderr contains argument.tl:22:47
+step single
+each global alias macro template foreach
+run check "{{dir}}/{{each}}.tl"
+exit 1
+stdout empty
+stderr contains cannot be used as a function value; wrap it in a lambda
+step template-name
+run check "{{dir}}/template.tl"
+exit 1
+stderr contains typecheck: constructor P cannot be used as a function value; wrap it in a lambda
+
+# Direct calls, nullary variants and wrapping lambdas stay valid, as does a
+# function or a local with a constructor's result type or spelling, and a direct
+# call that a macro template spells.
+case constructor-direct-use-accept
+file dep.tl
+(defenum Op (C i64) (D))
+(defstruct P (x i64))
+end-file
+file accept.tl
+(import dep as d)
+(defenum Op (C i64) (D))
+(defstruct P (x i64))
+(defstruct Hook (make (-> i64 Op)) (none Op))
+(define (ap [f : (-> i64 Op)] [x : i64]) : Op (f x))
+(define (apd [f : (-> i64 d.Op)] [x : i64]) : d.Op (f x))
+(define (named [x : i64]) : Op (Op.C x))
+(define (peek [p : (&mut P)]) : i64 p.x)
+(defmacro (made [a : Expr]) : Expr `(peek (&mut (P ,a))))
+(define none : Op Op.D)
+(define table : (-> i64 Op) named)
+(define (local [C : (-> i64 Op)]) : Op (ap C 42))
+(define (ev [o : Op]) : i64 (match o [(C n) n] [(D) 0]))
+(define (evd [o : d.Op]) : i64 (match o [(d.Op.C n) n] [(d.Op.D) 0]))
+(define (main) : i64
+  (let
+    [hook (Hook (lambda ([x : i64]) : Op (Op.C x)) Op.D)]
+    [point (d.P (ev (C 1)))]
+    (+
+      (ev (ap named 1))
+      (ev (local named))
+      (ev (table 2))
+      (ev (hook.make 3))
+      (evd (apd (lambda ([x : i64]) : d.Op (d.Op.C x)) 4))
+      (ev none)
+      (ev hook.none)
+      (evd d.Op.D)
+      (made 5)
+      point.x)))
+end-file
+run run "{{dir}}/accept.tl"
+exit 58
+stderr empty

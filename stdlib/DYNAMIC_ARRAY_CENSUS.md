@@ -34,7 +34,9 @@ rejected. This census records the remaining compiler-private
   fixed-size `Array` storage embedded in the decoder value.
   `stdlib/compress/zlib.tl` and `stdlib/compress/adler32.tl` add no backing
   storage of their own; zlib reuses the raw decoder's history and its capped
-  one-shot output growth.
+  one-shot output growth. `stdlib/compress/deflate_encode.tl` owns bounded
+  byte, hash-chain and token arrays. `stdlib/compress/zlib_encode.tl` wraps
+  that workspace and uses the same capped output growth.
 - Compiler scratch buffers, dense tables, captured-field lists, object/codegen
   byte streams, and serialized metadata in `src/*.tl`.
 - Runtime and thread context/result cells whose public operations expose only
