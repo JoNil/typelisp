@@ -157,6 +157,7 @@ surface:__tl_for-owned-step-typed	parser/dispatch,parser/expression	-	-	compiler
 surface:__tl_hygiene_global_boundary	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_loop_target	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_make-array	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:__tl_make-array-uninit	parser/dispatch,parser/expression,typechecker/unsafe-context/tc-make-array-type	-	-	compiler-private	unsafe	conditional	SPEC.md#6.1	UnsafeContext	memory-read	Initialize every slot of the returned buffer before reading it.	#11186	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_member_origin	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_return_type	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_semantic_origin	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl

@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `11` and there is no compatibility reader, so a newer
+  `schema_version` is `12` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `11` |
+| `[4..8]` | `schema_version: u32` | `12` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -217,7 +217,9 @@ c) `types` (`TliTypeDecl`): `u8 kind` (0 `Struct`, 1 `Enum`), `s:name`,
    [#8735](https://github.com/JoNil-Botta/typelisp/issues/8735).
 d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    (0 `TypeLisp`, 1 `C`, 2 `CVarargsOpen`, 3 `CVarargsTyped`), `u8 fn_meta_kind`
-   (0 `No`, 1 `Export`, 2 `SpmdCallable`), `s:export_symbol`, `u8 is_extern`,
+   (0 `No`, 1 `Export`, 2 `SpmdCallable`, 3 `Export` behind a C entry that
+   converts `bool` or `(:repr c)` struct values, so an importer calls
+   `link_symbol`), `s:export_symbol`, `u8 is_extern`,
    `u64 extern_flags`, `list<(u8 kind, s:name)> extern_link_inputs`,
    `list<(s:name, t:type, u8 is_mut)> params`, `t:return_type`, then
    `TliFnSummary`: `u32 effect_flags` (bit0 `UNSAFE`, bit1 `COMPTIME`,

@@ -994,6 +994,9 @@
       (lower_tests.compiler-lower-make-array-source))
     (io.panic "lower: __tl_make-array smoke mismatch"))
   (unless
+    (lower_tests.compiler-lower-make-array-uninit-shape-ok?)
+    (io.panic "lower: __tl_make-array-uninit smoke mismatch"))
+  (unless
     (lower_tests.compiler-lower-make-array-string-shape-ok?
       (lower_tests.compiler-lower-make-array-string-source))
     (io.panic "lower: __tl_make-array String zero-fill smoke mismatch"))

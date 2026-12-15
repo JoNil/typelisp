@@ -41,7 +41,7 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 766. 672 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 767. 672 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|
@@ -51,6 +51,7 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 | `surface:__tl_float_mul_add` | compiler-private | safe | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_float_sqrt` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_float_to_bits` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_make-array-uninit` | compiler-private | unsafe | conditional | parse | memory-read / Initialize every slot of the returned buffer before reading it. | [parser/dispatch,parser/expression,typechecker/unsafe-context/tc-make-array-type](../src/compiler_parse_core.tl) |
 | `surface:__tl_string_eq` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_string_length` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:__tl_string_ref` | compiler-private | unassessed | unavailable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
