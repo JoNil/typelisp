@@ -3072,6 +3072,13 @@
   (let
     [decls : Expr `(begin)]
     [bindings : Expr `out]
+    [tag-checks : Expr `false]
+    [function-name : String
+      (match function
+        [(Expr.Var value) value]
+        [_ (comptime-error "define-parse-dispatch: function must be a name")])]
+    [tag-predicate : Expr
+      (comptime.expr-var (comptime.string-append function-name "-tag?"))]
     [index : i64 (comptime.expr-list-length rows)]
     (while (> index 0)
       (set! index (- index 1))
@@ -3089,6 +3096,7 @@
                     (define (,tag) : i64
                       ,value)
                     ,decls))))
+            (set! tag-checks `(or (= tag (,tag)) ,tag-checks))
             (set!
               bindings
               `(begin
@@ -3100,7 +3108,9 @@
     `(begin
       ,decls
       (define (,function [out : sym_i64_env.SymI64Env] [control : i64]) : sym_i64_env.SymI64Env
-        ,bindings))))
+        ,bindings)
+      (define (,tag-predicate [tag : i64]) : bool
+        ,tag-checks))))
 
 (define-parse-dispatch
   compiler-parse-dispatch-binops
@@ -3794,6 +3804,32 @@
           "parse: "
           (compiler-parse-form-head-message
             (compiler-parse-dispatch-name-text dispatch name-id)))))))
+
+;; A `defmacro` named like a top-level declaration keyword would be read as
+;; that declaration by a bare top-level use and never expand (#11814). A
+;; function or parameter of that name is still called in expression position,
+;; so only macros reserve the declaration keywords.
+(define (parse-ast-check-macro-declaration-name
+  [dispatch : sym_i64_env.SymI64Env]
+  [name : ci.InternSyntaxId]
+  [span : token.SourceSpan]) : ResultParseAstDeclVec
+  (let
+    ;; A name in macro output carries its hygiene identity.
+    [raw : i64 (ci.intern-syntax-id-value name)]
+    [name-id : i64 (ci.intern-active-syntax-source-name-id-or raw true raw)]
+    (when
+      (not
+        (compiler-parse-dispatch-decls-tag?
+          (compiler-parse-dispatch-tag dispatch name-id)))
+      (return (Ok)))
+    (parse-ast-error-span-note! dispatch span)
+    (Err
+      (parse-kind-message
+        (MalformedForm)
+        (str_cat.str-cat
+          "parse: `"
+          (compiler-parse-dispatch-name-text dispatch name-id)
+          "` is a declaration keyword and cannot be declared as a macro")))))
 
 (define (ast-binop-tag? [tag : i64]) : bool
   (or
@@ -9800,6 +9836,7 @@
       (match (reader.spanned-sexpr-view header)
         [(List (slice (Sym name span) & params) _)
           (try (parse-ast-check-callable-name dispatch true name span))
+          (try (parse-ast-check-macro-declaration-name dispatch name span))
           (if (sexpr-colon? colon)
             (let
               [parsed-params
