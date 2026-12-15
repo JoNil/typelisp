@@ -3593,10 +3593,10 @@
 ;; u64. The static type travels beside the value: every node that can yield an
 ;; integer stores its kind in `ctfe-int-result-kind` (i64 for builtin calls and
 ;; field reads), so a caller reads its operand's kind right after evaluating
-;; it. Kinds 1-8 are the integer types. A literal in a context typed other than
-;; i32 takes that type (`ctfe-literal-context-type`). Otherwise an unannotated
-;; literal is `ctfe-int-kind-literal` (exact; a cast reads it as written) and
-;; takes its peer operand's or branch's type; wrapping arithmetic on untyped
+;; it. Kinds 1-8 are the integer types. A literal in an integer context takes
+;; that type (`ctfe-literal-context-type`). Otherwise an unannotated literal is
+;; `ctfe-int-kind-literal` (exact; a cast reads it as written) and takes its peer
+;; operand's or branch's type; wrapping arithmetic on untyped
 ;; operands stays untyped (`ctfe-int-kind-untyped`), because wrapping commutes
 ;; with the later narrowing; and anything left untyped at a binding, a cast or
 ;; another operator uses the i32 default (SPEC 2.4).
@@ -3699,6 +3699,20 @@
       [(Binary op left-box right-box)
         (match op
           [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (And) (Or)) 0]
+          ;; As `ctfe-eval-binary-peers` types a shift.
+          [(or (Shl) (Shr))
+            (let
+              [left : ast.AstExpr (ctfe-ast-get env left-box)]
+              [kind : i64 (ctfe-int-static-kind (& left) env)]
+              (cond
+                [(ctfe-bare-literal? (& left) env)
+                  (let
+                    [joined : i64 (ctfe-int-static-join kind right-box env)]
+                    (if (= joined ctfe-int-kind-untyped)
+                      ctfe-int-kind-i32
+                      joined))]
+                [(= kind ctfe-int-kind-untyped) ctfe-int-kind-i32]
+                [else kind]))]
           [_
             (let
               [kind : i64
@@ -3711,7 +3725,7 @@
               (if (and
                 (= kind ctfe-int-kind-untyped)
                 (match op
-                  [(or (Div) (Mod) (Shl) (Shr)) true]
+                  [(or (Div) (Mod)) true]
                   [_ false]))
                 ctfe-int-kind-i32
                 kind))])]
@@ -3940,8 +3954,9 @@
 
 ;; Resolve an integer operator's kind: an untyped operand takes the context's
 ;; type (EXPECTED-KIND, 0 for none), else the other operand's type (a shifted
-;; literal its count's); two untyped operands stay untyped through wrapping
-;; arithmetic but use the i32 default for any other operator (SPEC 2.4).
+;; bare literal its count's, see `ctfe-eval-binary-peers`); two untyped
+;; operands stay untyped through wrapping arithmetic but use the i32 default
+;; for any other operator (SPEC 2.4).
 (define (ctfe-eval-bin-int
   [op : ast.AstBinOp]
   [a : i64]
@@ -4071,13 +4086,12 @@
             "comptime: non-finite f32 result is not supported"
             "comptime: non-finite f64 result is not supported"))))))
 
-;; The type a context gives its literals when it differs from their default
-;; type (i32, f64). Contexts of a default type carry no expected type, so
-;; evaluating them pays nothing.
+;; The type a context gives its literals. An f64 context carries none, as that
+;; is their default; an i32 one types a shifted literal before its count does.
 (define (ctfe-literal-context-type [ty : (& ast.AstType)]) : ast.AstMaybeType
   (match ty
     [(F32) (ast.AstMaybeType.Some (F32))]
-    [(or (I8) (U8) (I16) (U16) (U32) (I64) (U64))
+    [(or (I8) (U8) (I16) (U16) (I32) (U32) (I64) (U64))
       (ast.AstMaybeType.Some (deref ty))]
     [(Region _ inner) (ctfe-literal-context-type (& (ast.ty-node-get inner)))]
     [_ (ast.AstMaybeType.No)]))
@@ -11602,15 +11616,18 @@
       (ctfe-eval-binary-peers op left-id right-id expr env fuel)]
     ;; A shift has its left operand's type; its count is typed on its own.
     [(or (Shl) (Shr))
-      (ctfe-eval-binary-at
-        op
-        left-id
-        right-id
-        expr
-        env
-        fuel
-        expected
-        (& (ast.AstMaybeType.No)))]
+      (match expected
+        [(Some _)
+          (ctfe-eval-binary-at
+            op
+            left-id
+            right-id
+            expr
+            env
+            fuel
+            expected
+            (& (ast.AstMaybeType.No)))]
+        [(No) (ctfe-eval-binary-peers op left-id right-id expr env fuel)])]
     [_
       (ctfe-eval-binary-at
         op
@@ -11652,11 +11669,15 @@
           [(Err diag) (Err diag)]))]
     [(Err diag) (Err diag)]))
 
-;; Without a context the operands of arithmetic and comparisons type each
-;; other as the checker does: the right operand is checked at the left
-;; operand's type, and a bare literal on the left takes the right operand's
-;; type. Evaluating a bare literal at a type is coercing its value, so the
-;; operands are still evaluated once, left to right.
+;; Without a context the operands of arithmetic, comparisons and shifts type
+;; each other as the checker does: the right operand is checked at the left
+;; operand's type unless it is a shift's own-typed count
+;; (`ast-binop-count-own-type?`), and a bare literal on the left takes the right
+;; operand's type. Any other untyped value a shift shifts is an i32. Evaluating
+;; a bare literal at a type is coercing its value, so the operands are still
+;; evaluated once, left to right. An untyped computed left operand leaves its
+;; peer untyped: only a context this evaluator does not track (a call
+;; argument) types such a pair, and wrapping arithmetic stays exact there.
 (define (ctfe-eval-binary-peers
   [op : ast.AstBinOp]
   [left-id : i64]
@@ -11668,14 +11689,27 @@
     [(Ok lv left-fuel)
       (let
         [left-kind : i64 ctfe-int-result-kind]
-        (match (match (& lv)
-          [(F32 _)
-            (ctfe-eval-id-expected
-              right-id
-              (& env)
-              left-fuel
-              (& (ast.AstMaybeType.Some (F32))))]
-          [_ (compiler-ctfe-eval-id right-id (& env) left-fuel)])
+        [left-literal? : bool
+          (ctfe-bare-literal? (& (ctfe-ast-get (& env) left-id)) env)]
+        (match (ctfe-eval-id-expected
+          right-id
+          (& env)
+          left-fuel
+          (&
+            (match (& lv)
+              [(F32 _) (ast.AstMaybeType.Some (F32))]
+              [(I64 _)
+                (if (and
+                  (ctfe-int-typed-kind? left-kind)
+                  (not
+                    (ast.ast-binop-count-own-type?
+                      op
+                      (ctfe-bare-literal?
+                        (& (ctfe-ast-get (& env) right-id))
+                        env))))
+                  (ast.AstMaybeType.Some (ctfe-int-kind-type left-kind))
+                  (ast.AstMaybeType.No))]
+              [_ (ast.AstMaybeType.No)])))
           [(Ok rv right-fuel)
             (match (& rv)
               [(F32 _)
@@ -11683,7 +11717,7 @@
                   [(F64 n)
                     (let
                       [left-expr : ast.AstExpr (ctfe-ast-get (& env) left-id)]
-                      (if (ctfe-bare-literal? (& left-expr) env)
+                      (if left-literal?
                         (match (ctfe-float-result
                           n
                           true
@@ -11712,7 +11746,13 @@
                   left-kind
                   (& rv)
                   ctfe-int-result-kind
-                  0
+                  (if (and
+                    (not left-literal?)
+                    (match op
+                      [(or (Shl) (Shr)) true]
+                      [_ false]))
+                    ctfe-int-kind-i32
+                    0)
                   expr
                   env
                   right-fuel)])]

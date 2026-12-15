@@ -1,0 +1,189 @@
+# Folded constants have their run-time values (gate
+# stage2-regalloc-backend-asm-shape-gates, #11846, #11847). Each row prints the
+# comptime value, the global initializer and the value a :cold function
+# computes at run time.
+#
+# A shift has its left operand's type: the context's, else the type of a bare
+# literal's peer (the count), else the operand's own (i32 for an untyped
+# computed value). A count outside the left type's width traps at run time and
+# is a diagnostic at compile time. A constant f64 cast to f32 rounds as
+# cvtsd2ss does, to an infinity past the f32 range.
+
+args --stdlib-root {{root}}/stdlib
+
+file shift_rows.tl
+(import stdlib.io)
+
+(define g1 : i32 (shl 3 (ann 15 : i16)))
+(define g2 : i32 (shl 1 (ann 12 : i8)))
+(define g3 : i64 (shl 1 (ann 40 : i8)))
+(define g4 : u32 (shl 1 (ann 31 : u8)))
+(define g5 : i32 (shr (bit-not 0) (ann 3 : u8)))
+(define g6 : u32 (shr 4294967295 (ann 4 : i16)))
+(define g7 : i32 (shr -64 (ann 2 : i64)))
+(define g8 : u64 (shr (bit-not 0) (ann 60 : i8)))
+(define g9 : i64 (shl 5 (ann 33 : u32)))
+(define g10 : i32 (cast (shr (bit-not 0) (ann 3 : u8)) : i32))
+(define g11 : i64 (cast (shl 3 (ann 15 : i16)) : i64))
+(define g12 : i64 (cast (shl (+ 1 1) (ann 31 : i64)) : i64))
+(define g13 : bool (> (ann 50 : i8) (shr (+ 100 100) 1)))
+(define g14 : i64 (cast (+ (ann 1 : i8) (shr (+ 100 100) 1)) : i64))
+(define g15 : bool (< (ann -1 : i16) (shr (bit-not 0) (ann 12 : u8))))
+(define g16 : bool (< (ann 0 : i8) (/ (+ 100 100) 2)))
+
+(define (r1 [k : i16]) (:cold) : i32 (shl 3 k))
+(define (r2 [k : i8]) (:cold) : i32 (shl 1 k))
+(define (r3 [k : i8]) (:cold) : i64 (shl 1 k))
+(define (r4 [k : u8]) (:cold) : u32 (shl 1 k))
+(define (r5 [k : u8]) (:cold) : i32 (shr (bit-not 0) k))
+(define (r6 [k : i16]) (:cold) : u32 (shr 4294967295 k))
+(define (r7 [k : i64]) (:cold) : i32 (shr -64 k))
+(define (r8 [k : i8]) (:cold) : u64 (shr (bit-not 0) k))
+(define (r9 [k : u32]) (:cold) : i64 (shl 5 k))
+(define (r10 [k : u8]) (:cold) : i32 (cast (shr (bit-not 0) k) : i32))
+(define (r11 [k : i16]) (:cold) : i64 (cast (shl 3 k) : i64))
+(define (r12 [k : i64]) (:cold) : i64 (cast (shl (+ 1 1) k) : i64))
+(define (r13 [x : i8]) (:cold) : bool (> x (shr (+ 100 100) 1)))
+(define (r14 [x : i8]) (:cold) : i64 (cast (+ x (shr (+ 100 100) 1)) : i64))
+(define (r15 [x : i16] [k : u8]) (:cold) : bool (< x (shr (bit-not 0) k)))
+(define (r16 [x : i8]) (:cold) : bool (< x (/ (+ 100 100) 2)))
+
+(define (main) : i64
+  (io.print "shl-i16-count-i32 {} {} {}\n" (comptime (ann (shl 3 (ann 15 : i16)) : i32)) g1 (r1 15))
+  (io.print "shl-i8-count-i32 {} {} {}\n" (comptime (ann (shl 1 (ann 12 : i8)) : i32)) g2 (r2 12))
+  (io.print "shl-i8-count-i64 {} {} {}\n" (comptime (ann (shl 1 (ann 40 : i8)) : i64)) g3 (r3 40))
+  (io.print "shl-u8-count-u32 {} {} {}\n" (comptime (ann (shl 1 (ann 31 : u8)) : u32)) g4 (r4 31))
+  (io.print "shr-u8-count-i32 {} {} {}\n" (comptime (ann (shr (bit-not 0) (ann 3 : u8)) : i32)) g5 (r5 3))
+  (io.print "shr-i16-count-u32 {} {} {}\n" (comptime (ann (shr 4294967295 (ann 4 : i16)) : u32)) g6 (r6 4))
+  (io.print "sar-i64-count-i32 {} {} {}\n" (comptime (ann (shr -64 (ann 2 : i64)) : i32)) g7 (r7 2))
+  (io.print "shr-i8-count-u64 {} {} {}\n" (comptime (ann (shr (bit-not 0) (ann 60 : i8)) : u64)) g8 (r8 60))
+  (io.print "shl-u32-count-i64 {} {} {}\n" (comptime (ann (shl 5 (ann 33 : u32)) : i64)) g9 (r9 33))
+  (io.print "shr-computed {} {} {}\n" (comptime (cast (shr (bit-not 0) (ann 3 : u8)) : i32)) g10 (r10 3))
+  (io.print "shl-literal {} {} {}\n" (comptime (cast (shl 3 (ann 15 : i16)) : i64)) g11 (r11 15))
+  (io.print "shl-computed {} {} {}\n" (comptime (cast (shl (+ 1 1) (ann 31 : i64)) : i64)) g12 (r12 31))
+  (io.print "compare-shr {} {} {}\n" (comptime (> (ann 50 : i8) (shr (+ 100 100) 1))) g13 (r13 50))
+  (io.print "add-shr {} {} {}\n" (comptime (cast (+ (ann 1 : i8) (shr (+ 100 100) 1)) : i64)) g14 (r14 1))
+  (io.print "compare-shr-u8 {} {} {}\n" (comptime (< (ann -1 : i16) (shr (bit-not 0) (ann 12 : u8)))) g15 (r15 -1 12))
+  (io.print "compare-div {} {} {}\n" (comptime (< (ann 0 : i8) (/ (+ 100 100) 2))) g16 (r16 0))
+  0)
+end-file
+
+file shift_comptime_range.tl
+(define (past-context) : i32 (comptime (ann (shl 1 (ann 32 : i64)) : i32)))
+(define (negative) : i32 (comptime (ann (shl 1 (ann -1 : i8)) : i32)))
+(define (past-u8) : u8 (comptime (ann (shr 1 (ann 8 : i64)) : u8)))
+(define (main) : i64 0)
+end-file
+
+file shift_global_range.tl
+(define g : i32 (shl 1 (ann 32 : i64)))
+(define (main) : i64 (cast g : i64))
+end-file
+
+file shift_run_range.tl
+(define (r [k : i64]) (:cold) : i32 (shl 1 k))
+(define (main) : i64 (cast (r 32) : i64))
+end-file
+
+file f32_rows.tl
+(import stdlib.io)
+
+(define g1 : f32 (cast 1e300 : f32))
+(define g2 : f32 (cast -1e300 : f32))
+(define g3 : f32 (cast 3.5e38 : f32))
+(define g4 : f32 (cast 3.4028234663852886e38 : f32))
+(define g5 : f32 (cast 3.4028235e38 : f32))
+(define g6 : f32 (cast 3.4028236e38 : f32))
+(define g7 : f32 (cast (/ 0.0 0.0) : f32))
+(define g8 : f32 (cast (ann -1e300 : f64) : f32))
+
+(define (r [x : f64]) (:cold) : f32 (cast x : f32))
+(define (zero) (:cold) : f64 0.0)
+
+(define (main) : i64
+  (io.print "huge {} {} {}\n" g1 (cast 1e300 : f32) (r 1e300))
+  (io.print "huge-neg {} {} {}\n" g2 (cast -1e300 : f32) (r -1e300))
+  (io.print "past-max {} {} {}\n" g3 (cast 3.5e38 : f32) (r 3.5e38))
+  (io.print "max {} {} {} {}\n" g4 (cast 3.4028234663852886e38 : f32) (r 3.4028234663852886e38) (comptime (cast 3.4028234663852886e38 : f32)))
+  (io.print "round-to-max {} {} {} {}\n" g5 (cast 3.4028235e38 : f32) (r 3.4028235e38) (comptime (cast 3.4028235e38 : f32)))
+  (io.print "round-to-inf {} {} {}\n" g6 (cast 3.4028236e38 : f32) (r 3.4028236e38))
+  (io.print "nan {} {} {}\n" g7 (cast (/ 0.0 0.0) : f32) (r (/ (zero) (zero))))
+  (io.print "ann {} {} {}\n" g8 (cast (ann -1e300 : f64) : f32) (r (ann -1e300 : f64)))
+  0)
+end-file
+
+file f32_comptime_range.tl
+(define (huge) : f32 (comptime (cast 1e300 : f32)))
+(define (huge-neg) : f32 (comptime (cast -1e300 : f32)))
+(define (main) : i64 0)
+end-file
+
+case c340-shift-rows
+source {{work}}/shift_rows.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 0
+in stdout
+match ^shl-i16-count-i32 98304 98304 98304$
+match ^shl-i8-count-i32 4096 4096 4096$
+match ^shl-i8-count-i64 1099511627776 1099511627776 1099511627776$
+match ^shl-u8-count-u32 2147483648 2147483648 2147483648$
+match ^shr-u8-count-i32 -1 -1 -1$
+match ^shr-i16-count-u32 268435455 268435455 268435455$
+match ^sar-i64-count-i32 -16 -16 -16$
+match ^shr-i8-count-u64 15 15 15$
+match ^shl-u32-count-i64 42949672960 42949672960 42949672960$
+match ^shr-computed -1 -1 -1$
+match ^shl-literal -32768 -32768 -32768$
+match ^shl-computed 0 0 0$
+match ^compare-shr true true true$
+match ^add-shr -27 -27 -27$
+match ^compare-shr-u8 false false false$
+match ^compare-div false false false$
+
+# The count is checked against the context's width, not the count's.
+case c340-shift-comptime-range
+source {{work}}/shift_comptime_range.tl
+do check
+exit nonzero
+in stderr
+count = 3 ^error.*shift count out of range in comptime
+
+case c340-shift-global-range
+source {{work}}/shift_global_range.tl
+target linux-x86_64
+opt 0 2
+do build-run
+exit 129
+
+case c340-shift-run-range
+source {{work}}/shift_run_range.tl
+target linux-x86_64
+opt 0 2
+do build-run
+exit 129
+
+case c340-f32-rows
+source {{work}}/f32_rows.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 0
+in stdout
+match ^huge inf inf inf$
+match ^huge-neg -inf -inf -inf$
+match ^past-max inf inf inf$
+match ^max 340282350000000000000000000000000000000 340282350000000000000000000000000000000 340282350000000000000000000000000000000 340282350000000000000000000000000000000$
+match ^round-to-max 340282350000000000000000000000000000000 340282350000000000000000000000000000000 340282350000000000000000000000000000000 340282350000000000000000000000000000000$
+match ^round-to-inf inf inf inf$
+match ^nan NaN NaN NaN$
+match ^ann -inf -inf -inf$
+
+# Comptime values stay finite (SPEC 2.4); an infinity is a diagnostic.
+case c340-f32-comptime-range
+source {{work}}/f32_comptime_range.tl
+do check
+exit nonzero
+in stderr
+count = 2 ^error.*comptime: non-finite f32 result is not supported
