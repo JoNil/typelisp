@@ -30084,6 +30084,7 @@ tl_shared_object_init:
     [else ""]))
 
 (defenum ResultCompilerBackendPicSlots
+  (:must-use)
   (Ok backend_label_i64_map.Map i64)
   (Err String))
 
@@ -30200,6 +30201,7 @@ tl_shared_object_init:
     false))
 
 (defenum ResultCompilerBackendPicPatches
+  (:must-use)
   (Ok (__tl_dyn-array i64) String)
   (ExternalSymbol)
   (Err String))

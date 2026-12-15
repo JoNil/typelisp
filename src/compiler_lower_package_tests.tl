@@ -154,11 +154,17 @@
                       functions)]
                   [splat-i64 : String "splat 7 lanes 8 : i64"]
                   [splat-i32 : String "splat 7 lanes 8 : i32"]
-                  [reduce-i64 : String "vector_reduce_min"]
+                  ;; The uniform result is read from the lowest active lane,
+                  ;; never reduced across inactive lanes (#11828).
+                  [active-lane : String "bit_length"]
+                  [lane-load : String "load "]
+                  [reduce : String "vector_reduce_min"]
                   (and
                     (string.contains (& rendered) (& splat-i64))
                     (not (string.contains (& rendered) (& splat-i32)))
-                    (string.contains (& rendered) (& reduce-i64))))])]
+                    (string.contains (& rendered) (& active-lane))
+                    (string.contains (& rendered) (& lane-load))
+                    (not (string.contains (& rendered) (& reduce)))))])]
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas lower-owner))
           ok)]

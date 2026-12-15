@@ -22278,55 +22278,6 @@ f:
       (& (regalloc.CompilerRegAssignment 1 dst-location))
       (regalloc.compiler-reg-assignment-table-empty))))
 
-(define (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-  [elem-ty : ast.AstType]
-  [lanes : i64]
-  [mnemonic : String]
-  [last-shift : String]) : bool
-  (asm-ok?
-    (be_operand.compiler-backend-emit-avx512-vector-reduce
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (compiler-backend-vector-reduce-direct-assignments
-        (Register cabi.compiler-reg-id-r10))
-      1
-      (Min)
-      (Var 0)
-      lanes
-      elem-ty
-      (cdiag.compiler-diagnostic-at-start "" "")
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active)))
-    (has
-      "    vextracti64x4 $1, %zmm6, %ymm2\n"
-      "    vextracti128 $1, %ymm2, %xmm3\n"
-      mnemonic
-      last-shift
-      "    vmovq %xmm2, ")
-    (lacks "unsupported AVX-512 vector reduction")))
-
-(define (compiler-backend-avx512-vector-reduce-narrow-ok?) : bool
-  (and
-    (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-      (I16)
-      32
-      "    vpminsw "
-      "    vpsrldq $2, ")
-    (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-      (U16)
-      32
-      "    vpminuw "
-      "    vpsrldq $2, ")
-    (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-      (I8)
-      64
-      "    vpminsb "
-      "    vpsrldq $1, ")
-    (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-      (U8)
-      64
-      "    vpminub "
-      "    vpsrldq $1, ")))
-
 (define (compiler-backend-avx2-vector-reduce-direct-stack-ok?) : bool
   (asm-ok?
     (be_operand.compiler-backend-emit-avx2-vector-reduce
@@ -22412,8 +22363,7 @@ f:
     (compiler-backend-avx2-vector-reduce-direct-stack-ok?)
     (compiler-backend-avx2-vector-reduce-direct-register-ok?)
     (compiler-backend-avx512-vector-reduce-direct-stack-ok?)
-    (compiler-backend-avx512-vector-reduce-direct-register-ok?)
-    (compiler-backend-avx512-vector-reduce-narrow-ok?)))
+    (compiler-backend-avx512-vector-reduce-direct-register-ok?)))
 
 (define (compiler-backend-vector-home-program [func : ir.CompilerIrFunction]) : ir.CompilerIrProgram
   (Program
