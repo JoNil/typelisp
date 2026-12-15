@@ -40,6 +40,7 @@
 (import token)
 (cfg compile-profile (import stdlib.profile))
 (cfg (any compile-profile test) (import compiler_profile_peak as profile_peak))
+(import compiler_abi as cabi)
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (cfg
@@ -6632,11 +6633,16 @@
           (tc-selected-ids2 box-id value-id)
           (tc-selected-ids2 8 6)))]
     [(or (ast.AstExpr.MakeArray elem-id len-id)
+         (ast.AstExpr.MakeArrayUninit elem-id len-id)
          (ast.AstExpr.FixedMakeArray elem-id len-id))
       (let
         [fixed? : bool
           (match expr
             [(ast.AstExpr.FixedMakeArray _ _) true]
+            [_ false])]
+        [uninit? : bool
+          (match expr
+            [(ast.AstExpr.MakeArrayUninit _ _) true]
             [_ false])]
         (tc-infer-selected-typed-form
           ctx
@@ -6648,7 +6654,7 @@
             ctx
             env
             expected
-            (tc-make-array-type ctx env elem-id len-id fixed?))
+            (tc-make-array-type ctx env elem-id len-id fixed? uninit?))
           (if fixed?
             119
             103)
@@ -33681,11 +33687,12 @@
           [(No) (No)])
         (match (& node)
           [(or (MacroExpansion inner _ _) (Unary _ inner) (TupleRef inner _)
-               (FixedMakeArray _ inner) (MakeArray _ inner) (Set _ inner)
-               (Ann inner _) (Cast inner _) (Borrow _ _ inner) (Box inner)
-               (BoxGet inner) (BoxTake inner) (Comptime inner) (Quote inner)
-               (Quasiquote inner) (Unquote inner) (UnquoteSplicing inner)
-               (Try inner) (Return inner) (PtrNullCheck inner) (PtrAddrOf inner)
+               (FixedMakeArray _ inner) (MakeArray _ inner)
+               (MakeArrayUninit _ inner) (Set _ inner) (Ann inner _)
+               (Cast inner _) (Borrow _ _ inner) (Box inner) (BoxGet inner)
+               (BoxTake inner) (Comptime inner) (Quote inner) (Quasiquote inner)
+               (Unquote inner) (UnquoteSplicing inner) (Try inner)
+               (Return inner) (PtrNullCheck inner) (PtrAddrOf inner)
                (PtrRead inner) (PtrCast inner _) (PtrToInt inner)
                (IntToPtr inner _) (StringData inner) (ArrayData inner)
                (Xgetbv inner))
@@ -33709,13 +33716,13 @@
     ;; A wrapper read by value keeps its own span until #6927.
     [(Spanned _ span) (Some span)]
     [(or (MacroExpansion inner _ _) (Unary _ inner) (TupleRef inner _)
-         (FixedMakeArray _ inner) (MakeArray _ inner) (Set _ inner)
-         (Ann inner _) (Cast inner _) (Borrow _ _ inner) (Box inner)
-         (BoxGet inner) (BoxTake inner) (Comptime inner) (Quote inner)
-         (Quasiquote inner) (Unquote inner) (UnquoteSplicing inner) (Try inner)
-         (Return inner) (PtrNullCheck inner) (PtrAddrOf inner) (PtrRead inner)
-         (PtrCast inner _) (PtrToInt inner) (IntToPtr inner _)
-         (StringData inner) (ArrayData inner) (Xgetbv inner))
+         (FixedMakeArray _ inner) (MakeArray _ inner) (MakeArrayUninit _ inner)
+         (Set _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner)
+         (Box inner) (BoxGet inner) (BoxTake inner) (Comptime inner)
+         (Quote inner) (Quasiquote inner) (Unquote inner)
+         (UnquoteSplicing inner) (Try inner) (Return inner) (PtrNullCheck inner)
+         (PtrAddrOf inner) (PtrRead inner) (PtrCast inner _) (PtrToInt inner)
+         (IntToPtr inner _) (StringData inner) (ArrayData inner) (Xgetbv inner))
       (tc-expr-id-maybe-span-with-pools pools inner)]
     [(Lambda lambda-box)
       (match lambda-box
@@ -71377,7 +71384,10 @@
             (ast.ast-node-pool-reader-type-push (& ty)))
           (tc-call-open-varargs-tail-types-into-at ctx env args (+ index 1) out))
         (Err
-          (tc-extern-abi-unsupported-message "variadic argument" (& resolved)))))))
+          (tc-extern-abi-unsupported-message
+            ctx
+            "variadic argument"
+            (& resolved)))))))
 
 (define (tc-call-extern-varargs-params
   [ctx : TcContext]
@@ -81101,9 +81111,9 @@
     [(or (Set _ _) (ArrayPush _ _) (BoxSet _ _) (PtrWrite _ _))
       (tc-spmd-masked-if-unsupported
         "side effects other than contiguous array writes inside masked branches")]
-    [(or (FixedMakeArray _ _) (MakeArray _ _) (Array _) (DynArray _) (Box _)
-         (WithRegion _ _) (WithEscape _ _) (WithScratch _) (CloneOut _ _)
-         (InArena _ _))
+    [(or (FixedMakeArray _ _) (MakeArray _ _) (MakeArrayUninit _ _) (Array _)
+         (DynArray _) (Box _) (WithRegion _ _) (WithEscape _ _) (WithScratch _)
+         (CloneOut _ _) (InArena _ _))
       (tc-spmd-masked-if-unsupported
         "allocations that can escape masked branches")]
     [(BoxTake _)
@@ -95905,7 +95915,8 @@
   [env : TcTypeEnv]
   [elem-id : i64]
   [len-id : i64]
-  [fixed? : bool]) : ResultTcType
+  [fixed? : bool]
+  [uninit? : bool]) : ResultTcType
   (let
     [elem : ast.AstType (tc-resolve-type ctx (tc-context-type-get ctx elem-id))]
     [len : ast.AstExpr (tc-context-expr-get ctx len-id)]
@@ -95942,9 +95953,16 @@
             (ComptimeConstraint)
             "typecheck: make-array length must be a non-negative compile-time integer")))
       (let
+        [_
+          (when
+            uninit?
+            (try (tc-require-unsafe ctx env "__tl_make-array-uninit")))]
         [len-ty (try (tc-expr-with-expected-or-actual-id ctx env len-id (I64)))]
         (if (not (tc-integer-type? len-ty))
-          (Err "typecheck: __tl_make-array length must be integer")
+          (Err
+            (if uninit?
+              "typecheck: __tl_make-array-uninit length must be integer"
+              "typecheck: __tl_make-array length must be integer"))
           (let
             [_
               (try
@@ -95956,6 +95974,11 @@
                       (tc-context-expr-segment-bases ctx)
                       (& len)))
                   (deref (& elem))))]
+            [_
+              (when
+                (and uninit? (tc-type-reaches-cleanup? ctx (deref (& elem))))
+                (return
+                  (Err (tc-make-array-not-zii-message ctx elem (CleanupOwner)))))]
             (Ok (tc-tag-active-region env (ast.ast-ty-dyn-array (& elem))))))))))
 
 (define (tc-quasiquote-template-list-ok-at
@@ -99231,14 +99254,94 @@
 (define (tc-expr [ctx : TcContext] [env : TcTypeEnv] [expr : (& ast.AstExpr)]) : ResultTcType
   (tc-expr-with-id ctx env -1 expr))
 
+;; Whether by-value TY contains a plain `(-> ...)` inline; pointers, references,
+;; Box, DynArray and CFunc stop the walk, while struct fields and enum payloads recurse.
+(define (tc-type-contains-plain-func?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]) : bool
+  (tc-type-contains-plain-func-at? ctx ty Nil))
+
+(define (tc-type-list-contains-plain-func?
+  [ctx : TcContext]
+  [types : i64]
+  [seen : (& seen TcNameIdList)]) : bool
+  (for [i (iterator.range 0 (ast.ty-node-list-len types))]
+    (when
+      (tc-type-contains-plain-func-at?
+        ctx
+        (& (tc-context-type-get ctx (ast.ty-node-list-get types i)))
+        (tc-clone-name-id-list seen))
+      (return true)))
+  false)
+
+(define (tc-type-contains-plain-func-at?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [seen : TcNameIdList]) : bool
+  (let
+    [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
+    (match (& resolved)
+      [(Func _ _) true]
+      [(Tuple elems) (tc-type-list-contains-plain-func? ctx elems (& seen))]
+      [(Array elem _)
+        (tc-type-contains-plain-func-at?
+          ctx
+          (& (tc-context-type-get ctx elem))
+          seen)]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+          false
+          (let
+            [next-seen : TcNameIdList
+              (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+            [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+            (match (tc-struct-decl-id field-ctx name)
+              [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
+                (for [i (iterator.range 0 fields.len)]
+                  (match (ast.ast-field-def-list-get
+                    (& fields)
+                    i
+                    (ast.ast-field-def-fallback))
+                    [(Def _ field-ty _ _)
+                      (when
+                        (tc-type-contains-plain-func-at?
+                          field-ctx
+                          (& field-ty)
+                          (tc-clone-name-id-list (& next-seen)))
+                        (return true))]))
+                false]
+              [(ResultTcStructDecl.Err _)
+                (match (tc-enum-decl-id field-ctx name)
+                  [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
+                    (for [i (iterator.range 0 variants.len)]
+                      (match (& (array-ref variants.slots i))
+                        [(ast.AstVariantDef.Def _ payloads _)
+                          (when
+                            (tc-type-list-contains-plain-func?
+                              field-ctx
+                              (ast.ty-node-list-intern
+                                (& payloads.slots)
+                                payloads.len)
+                              (& next-seen))
+                            (return true))]))
+                    false]
+                  [(ResultTcEnumDecl.Err _) false])])))]
+      [_ false])))
+
+(define (tc-reject-plain-func-type [ctx : TcContext] [ty : (& ty ast.AstType)]) : ResultTcUnit
+  (if (tc-type-contains-plain-func? ctx ty)
+    (Err "typecheck: raw C function pointer requires an explicit CFunc type")
+    Ok))
+
 (define (tc-extern-abi-value-type-ok?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
   (match (tc-type-without-regions-ref ty)
     [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (Unit) (Never) (Ptr _) (MutPtr _) (DynArray _) (Struct _)
-         (StructArgs _ _))
+         (Unit) (Never) (Ptr _) (MutPtr _) (DynArray _))
       true]
+    [(or (Struct _) (StructArgs _ _))
+      (not (tc-type-contains-plain-func? ctx ty))]
     [(CFunc signature _)
       (match (tc-check-extern-signature
         ctx
@@ -99246,43 +99349,42 @@
         true)
         [(Ok) true]
         [(Err _) false])]
-    [(or (Enum _) (EnumArgs _ _))
-      (match (tc-type-without-regions-ref ty)
-        [(or (Enum name) (EnumArgs name _))
-          (match (tc-inline-aggregate-layout-for-with-stack
-            ctx
-            (tc-nominal-name-id-display name)
-            name
-            Nil)
-            [(Ok layout)
-              (match layout
-                [(Enum _ _ _) true]
-                [_ false])]
-            [(Err _) false])]
-        [_ false])]
+    [(or (Enum name) (EnumArgs name _))
+      (and
+        (not (tc-type-contains-plain-func? ctx ty))
+        (match (tc-inline-aggregate-layout-for-with-stack
+          ctx
+          (tc-nominal-name-id-display name)
+          name
+          Nil)
+          [(Ok (Enum _ _ _)) true]
+          [_ false]))]
     [_ false]))
 
 ;; A TypeLisp function value is a descriptor called with the internal
 ;; convention, which is not a C contract, so every position rejects it (#11829).
 (define (tc-extern-abi-unsupported-message
+  [ctx : TcContext]
   [position : String]
   [ty : (& ty ast.AstType)])
   (:cold) : String
-  (match (tc-type-without-regions-ref ty)
-    [(Func _ _)
-      "typecheck: raw C function pointer requires an explicit CFunc type"]
-    [(or (Enum _) (EnumArgs _ _))
-      (str_cat.str-cat
-        "typecheck: extern ABI c does not support enum aggregate "
-        position
-        " type "
-        (tc-type-render-ref ty))]
-    [_
-      (str_cat.str-cat
-        "typecheck: extern ABI c does not support "
-        position
-        " type "
-        (tc-type-render-ref ty))]))
+  (if (match (tc-type-without-regions-ref ty)
+    [(or (Tuple _) (Array _ _)) false]
+    [_ (tc-type-contains-plain-func? ctx ty)])
+    "typecheck: raw C function pointer requires an explicit CFunc type"
+    (match (tc-type-without-regions-ref ty)
+      [(or (Enum _) (EnumArgs _ _))
+        (str_cat.str-cat
+          "typecheck: extern ABI c does not support enum aggregate "
+          position
+          " type "
+          (tc-type-render-ref ty))]
+      [_
+        (str_cat.str-cat
+          "typecheck: extern ABI c does not support "
+          position
+          " type "
+          (tc-type-render-ref ty))])))
 
 ;; A public Slice reference is a two-word (pointer, length) value in the
 ;; language ABI, but native externals do not have a corresponding direct
@@ -99316,10 +99418,13 @@
           (& (tc-context-type-get ctx signature))
           true)]
       ;; C has no tuple or array value to pass or return (#11806).
-      [(or (Tuple _) (Array _ _) (Func _ _))
-        (Err (tc-extern-abi-unsupported-message position (& resolved)))]
+      [(or (Tuple _) (Array _ _))
+        (Err (tc-extern-abi-unsupported-message ctx position (& resolved)))]
       [_
         (cond
+          [(tc-type-contains-plain-func? ctx (& resolved))
+            (Err
+              "typecheck: raw C function pointer requires an explicit CFunc type")]
           [(tc-extern-native-slice-ref-type? ctx resolved)
             (tc-err-unit
               (TypeMismatch)
@@ -99340,7 +99445,7 @@
   (cond
     [(not c-types-only?) (tc-check-extern-native-value-type ctx position ty)]
     [(tc-extern-abi-value-type-ok? ctx (& ty)) Ok]
-    [else (Err (tc-extern-abi-unsupported-message position (& ty)))]))
+    [else (Err (tc-extern-abi-unsupported-message ctx position (& ty)))]))
 
 ;; Check the parameters and then the result of an extern or `CFunc` signature.
 ;; `:abi c` and `CFunc` admit C types only.
@@ -99369,7 +99474,7 @@
   [ty : (& ty ast.AstType)]) : ResultTcUnit
   (if (tc-extern-abi-value-type-ok? ctx ty)
     Ok
-    (Err (tc-extern-abi-unsupported-message "value" ty))))
+    (Err (tc-extern-abi-unsupported-message ctx "value" ty))))
 
 (define (tc-check-extern-decl
   [ctx : TcContext]
@@ -99405,6 +99510,7 @@
                           Ok
                           (Err
                             (tc-extern-abi-unsupported-message
+                              ctx
                               "variadic argument"
                               (& tail-ty)))))
                       Ok)
@@ -99657,6 +99763,10 @@
     [(StringData _) (Disallowed "string-data" "unsafe FFI bridge")]
     [(StringFromBytes _ _) (Disallowed "string-from-bytes" "unsafe FFI bridge")]
     [(ArrayData _) (Disallowed "__tl_array-data" "unsafe FFI bridge")]
+    [(MakeArrayUninit _ _)
+      (Disallowed
+        "__tl_make-array-uninit"
+        "unsafe uninitialized buffer allocation")]
     [(ProgramArgc) (Disallowed "program-argc" "runtime process state")]
     [(ProgramArgv) (Disallowed "program-argv" "runtime process state")]
     [(ProgramEnvp) (Disallowed "program-envp" "runtime process state")]
@@ -105060,7 +105170,8 @@
       [(Ann inner _) (tc-arena-store-fresh? ctx collector inner limit)]
       [(or (Literal _) (Cast _ _) (Unary _ _) (Binary _ _ _)) true]
       ;; A new array is allocated here; its elements start zeroed.
-      [(or (MakeArray _ count) (FixedMakeArray _ count))
+      [(or (MakeArray _ count) (MakeArrayUninit _ count)
+           (FixedMakeArray _ count))
         (tc-arena-store-fresh? ctx collector count limit)]
       [(or (Unsafe items) (Begin items))
         (and
@@ -106863,7 +106974,8 @@
               [(or (Unary _ a) (Return a) (Try a) (Cast a _) (Ann a _)
                    (TupleRef a _) (Box a) (BoxGet a) (BoxTake a)
                    (PtrNullCheck a) (PtrCast a _) (PtrToInt a) (IntToPtr a _)
-                   (StringData a) (MakeArray _ a) (FixedMakeArray _ a))
+                   (StringData a) (MakeArray _ a) (MakeArrayUninit _ a)
+                   (FixedMakeArray _ a))
                 (set! next-id a)]
               [(ArrayData a)
                 (tc-global-effect-raw-operand! collector a)
@@ -107731,8 +107843,7 @@
   [count : i64]
   [symbol : ci.InternId]) : bool
   (let
-    [body : String
-      (str_cat.str-cat (ci.intern-str (ci.intern-id-value symbol)) "$typelisp")]
+    [text : String (ci.intern-str (ci.intern-id-value symbol))]
     (for [index (iterator.range 0 count)]
       (when
         (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) index)
@@ -107746,8 +107857,10 @@
               [(ast.AstExternMetadata.Metadata (TypeLisp) link _ _ _)
                 (when
                   (string.eq
-                    (& (ci.intern-str (ci.intern-id-value link)))
-                    (& body))
+                    (&
+                      (cabi.compiler-abi-c-export-symbol
+                        (& (ci.intern-str (ci.intern-id-value link)))))
+                    (& text))
                   (return true))]
               [_ unit])]
           [_ unit])))
@@ -107901,7 +108014,8 @@
       [(or (Literal _) (Binary _ _ _) (Unary _ _) (Cast _ _) (PtrToInt _)
            (PtrNullCheck _) (StringData _) (PtrNull _) (IntToPtr _ _)
            (StringRef _ _) (StringFromBytes _ _) (MakeArray _ _)
-           (FixedMakeArray _ _) (BinaryData _) (Comptime _) (TypeLiteral _))
+           (MakeArrayUninit _ _) (FixedMakeArray _ _) (BinaryData _)
+           (Comptime _) (TypeLiteral _))
         (return unit)]
       [(or (PtrAddrOf inner) (ArrayData inner) (PtrCast inner _)
            (PtrOffset inner _))
@@ -108276,10 +108390,7 @@
     [(ast.AstExternMetadata.Metadata (TypeLisp) link _ _ _)
       (let
         [text : String (ci.intern-str (ci.intern-id-value link))]
-        [len : i64 (string.string-length (& text))]
-        (if (and
-          (>= len 9)
-          (string.is-string-prefix-at (& text) (& "$typelisp") (- len 9)))
+        (if (cabi.compiler-abi-c-export-body-symbol? (& text))
           true
           (tc-with-tli-facts
             [facts owner]
@@ -120231,6 +120342,7 @@
     [(IntToPtr _ _) (cbi.compiler-builtin-ctfe "int->ptr")]
     [(FixedMakeArray _ _) (ci.intern "make-array")]
     [(MakeArray _ _) (ci.intern "__tl_make-array")]
+    [(MakeArrayUninit _ _) (ci.intern "__tl_make-array-uninit")]
     [_ -1]))
 
 ;; A `(module <name> ...)` declaration's name is a whole module identifier,
@@ -120828,7 +120940,8 @@
                 (ast.ty-node-get ty-id)
                 span
                 origin)]
-            [(or (FixedMakeArray ty-id len-id) (MakeArray ty-id len-id))
+            [(or (FixedMakeArray ty-id len-id) (MakeArray ty-id len-id)
+                 (MakeArrayUninit ty-id len-id))
               (macro-type-child-form2-id
                 owner
                 head-id
@@ -125543,20 +125656,21 @@
                     call-env
                     macro-name
                     depth)])))]
-        [(FixedMakeArray ty-id len-box)
+        [(or (FixedMakeArray ty-id len-box) (MakeArray ty-id len-box)
+             (MakeArrayUninit ty-id len-box))
           (let
-            [len : i64 len-box]
-            (ast.ast-expr-fixed-make-array-with-pools
+            [ty : i64
+              (ast.ast-type-pool-cell-push!
+                env.pools.type-pool
+                (& (macro-hygiene-type (ast.ty-node-get ty-id) env macro-name)))]
+            [len : i64
+              (macro-hygiene-expr expr-bases len-box env macro-name depth)]
+            (ast.ast-node-pool-context-expr-push
               env.pools
-              (& (macro-hygiene-type (ast.ty-node-get ty-id) env macro-name))
-              (macro-hygiene-expr expr-bases len env macro-name depth)))]
-        [(MakeArray ty-id len-box)
-          (let
-            [len : i64 len-box]
-            (ast.ast-expr-make-array-with-pools
-              env.pools
-              (& (macro-hygiene-type (ast.ty-node-get ty-id) env macro-name))
-              (macro-hygiene-expr expr-bases len env macro-name depth)))]
+              (match (& expr)
+                [(FixedMakeArray _ _) (FixedMakeArray ty len)]
+                [(MakeArrayUninit _ _) (MakeArrayUninit ty len)]
+                [_ (MakeArray ty len)])))]
         [(Let let-box)
           (match (__tl-box-place let-box)
             [(Let bindings body-box)
@@ -139896,10 +140010,10 @@
           (macro-expr-list-might-fire? state expr-bases items))]
       [(or (Unary _ a) (StructGet a _) (Borrow _ _ a) (Ann a _) (Cast a _)
            (Try a) (Return a) (TupleRef a _) (Box a) (BoxGet a) (BoxTake a)
-           (FixedMakeArray _ a) (MakeArray _ a) (Comptime a) (PtrNullCheck a)
-           (PtrAddrOf a) (PtrRead a) (PtrCast a _) (PtrToInt a) (IntToPtr a _)
-           (StringData a) (ArrayData a) (Xgetbv a) (MacroExpansion a _ _)
-           (ForeachActive _ a) (LaneValue a))
+           (FixedMakeArray _ a) (MakeArray _ a) (MakeArrayUninit _ a)
+           (Comptime a) (PtrNullCheck a) (PtrAddrOf a) (PtrRead a) (PtrCast a _)
+           (PtrToInt a) (IntToPtr a _) (StringData a) (ArrayData a) (Xgetbv a)
+           (MacroExpansion a _ _) (ForeachActive _ a) (LaneValue a))
         (macro-expr-id-might-fire? state expr-bases a)]
       [(or (Binary _ a b) (ArrayRef a b) (StructSet a _ b) (Replace a b)
            (ArrayPush a b) (StringRef a b) (SpmdBroadcast a b) (SpmdShuffle a b)
@@ -140126,10 +140240,11 @@
         false]
       [(or (Unary _ a) (Set _ a) (StructGet a _) (Borrow _ _ a) (Ann a _)
            (Cast a _) (Try a) (Return a) (TupleRef a _) (Box a) (BoxGet a)
-           (BoxTake a) (FixedMakeArray _ a) (MakeArray _ a) (Comptime a)
-           (PtrNullCheck a) (PtrAddrOf a) (PtrRead a) (PtrCast a _) (PtrToInt a)
-           (IntToPtr a _) (StringData a) (ArrayData a) (Xgetbv a)
-           (MacroExpansion a _ _) (ForeachActive _ a) (LaneValue a))
+           (BoxTake a) (FixedMakeArray _ a) (MakeArray _ a)
+           (MakeArrayUninit _ a) (Comptime a) (PtrNullCheck a) (PtrAddrOf a)
+           (PtrRead a) (PtrCast a _) (PtrToInt a) (IntToPtr a _) (StringData a)
+           (ArrayData a) (Xgetbv a) (MacroExpansion a _ _) (ForeachActive _ a)
+           (LaneValue a))
         (ctfe-prescan-node! expr-bases state a)]
       [(Call func-box args)
         (or
@@ -150897,13 +151012,24 @@
   ;; walk, so keep cache entries scoped to one checked declaration.
   (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
   (match decl
-    [(DefFn decl-meta name params ret body-box _)
+    [(DefFn decl-meta name params ret body-box metadata)
       ;; A template's parameter may be callable only in an instance.
       (try (tc-callable-params-check ctx (& params)))
       (let
         [signature
           (try
             (tc-elide-function-signature (tc-context-type-bases ctx) params ret))]
+        (match metadata
+          [(Export _)
+            (try (tc-reject-plain-func-type ctx (& signature.ret)))
+            (for [i
+              (iterator.range 0 (ast.ast-param-list-len (& signature.params)))]
+              (match (ast.ast-param-list-get
+                (& signature.params)
+                i
+                (ast.ast-param-fallback))
+                [(Param _ ty _) (try (tc-reject-plain-func-type ctx (& ty)))]))]
+          [_ unit])
         (tc-check-fn-decl-scoped
           ctx
           global-env
@@ -151081,18 +151207,25 @@
         [env : TcTypeEnv top-env]
         [name-id : i64 (tc-check-decl-scoped-name-id ctx name)]
         [struct-name : String (tc-nominal-name-id-display name-id)]
-        (if (and
+        (when
+          (and (ast.ast-struct-repr-c? repr) (ast.ast-struct-cleanup? cleanup))
+          (return (Err (tc-struct-cleanup-repr-c-message struct-name))))
+        (when
           (ast.ast-struct-repr-c? repr)
-          (ast.ast-struct-cleanup? cleanup))
-          (Err (tc-struct-cleanup-repr-c-message struct-name))
-          (tc-check-cleanup-struct-fields-at
-            ctx
-            env
-            (& struct-name)
-            name-id
-            cleanup
-            (& fields)
-            0)))]
+          (for [i (iterator.range 0 fields.len)]
+            (match (ast.ast-field-def-list-get
+              (& fields)
+              i
+              (ast.ast-field-def-fallback))
+              [(Def _ ty _ _) (try (tc-reject-plain-func-type ctx (& ty)))])))
+        (tc-check-cleanup-struct-fields-at
+          ctx
+          env
+          (& struct-name)
+          name-id
+          cleanup
+          (& fields)
+          0))]
     [(Unsafe inner-box)
       (let
         [inner : ast.AstDecl (deref inner-box)]

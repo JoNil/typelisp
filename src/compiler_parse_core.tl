@@ -3199,6 +3199,7 @@
   (compiler-parse-tag-expr-array "array" 222)
   (compiler-parse-tag-expr-fixed-make-array "make-array" 315)
   (compiler-parse-tag-expr-make-array "__tl_make-array" 223)
+  (compiler-parse-tag-expr-make-array-uninit "__tl_make-array-uninit" 321)
   (compiler-parse-tag-expr-array-ref "array-ref" 240)
   (compiler-parse-tag-expr-array-ref "__tl_array-ref")
   ;; Removed public place spellings retain parser tags solely to produce focused
@@ -7368,25 +7369,31 @@
         [(Err _) (parse-ast-dyn-array-literal dispatch pools rest)])]
     [_ (parse-ast-dyn-array-literal dispatch pools rest)]))
 
-(define (parse-ast-fixed-make-array
+(define (parse-ast-typed-make-array
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
+  [rest : reader.SpannedSexpr]
+  [fixed? : bool]) : ResultAstExpr
   (match (reader.spanned-sexpr-view rest)
     [(List (slice elem-ty len) _)
       (let
         [parsed-ty (try (parse-ast-type-spanned dispatch pools elem-ty))]
         [parsed-len (try (parse-ast-expr-with-pools dispatch pools len))]
+        [ty-id : i64
+          (ast.ast-type-pool-cell-push! pools.type-pool (& parsed-ty))]
         (Ok
-          (ast.ast-expr-fixed-make-array-with-pools
+          (ast.ast-node-pool-context-expr-push
             pools
-            (& parsed-ty)
-            parsed-len)))]
+            (if fixed?
+              (ast.AstExpr.FixedMakeArray ty-id parsed-len)
+              (ast.AstExpr.MakeArrayUninit ty-id parsed-len)))))]
     [_
       (Err
         (parse-kind-message
           (MalformedForm)
-          "parse: make-array expects exactly one type and one length"))]))
+          (if fixed?
+            "parse: make-array expects exactly one type and one length"
+            "parse: __tl_make-array-uninit expects exactly one type and one length")))]))
 
 (define (parse-ast-array-ref-like
   [dispatch : sym_i64_env.SymI64Env]
@@ -8859,7 +8866,10 @@
     [compiler-parse-tag-expr-tuple-ref parse-ast-tuple-ref]
     [compiler-parse-tag-expr-array parse-ast-array]
     [compiler-parse-tag-expr-make-array parse-ast-make-array]
-    [compiler-parse-tag-expr-fixed-make-array parse-ast-fixed-make-array]
+    [compiler-parse-tag-expr-fixed-make-array
+      (parse-ast-typed-make-array dispatch pools rest true)]
+    [compiler-parse-tag-expr-make-array-uninit
+      (parse-ast-typed-make-array dispatch pools rest false)]
     [compiler-parse-tag-expr-array-ref
       (parse-ast-array-ref-like dispatch pools false rest)]
     [compiler-parse-tag-expr-array-set parse-ast-array-set]

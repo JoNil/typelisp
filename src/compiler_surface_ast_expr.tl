@@ -430,6 +430,10 @@
         (codec.surface-ast-write-i64! out 13)
         (codec.surface-ast-write-i64! out ty-id)
         (codec.surface-ast-write-i64! out size)]
+      [(MakeArrayUninit ty-id size)
+        (codec.surface-ast-write-i64! out 91)
+        (codec.surface-ast-write-i64! out ty-id)
+        (codec.surface-ast-write-i64! out size)]
       [(ArrayRef target index)
         (codec.surface-ast-write-i64! out 14)
         (codec.surface-ast-write-i64! out target)
@@ -870,6 +874,10 @@
               (codec.surface-ast-read-i64! reader))))]
       [(= tag 13)
         (MakeArray
+          (codec.surface-ast-read-i64! reader)
+          (codec.surface-ast-read-i64! reader))]
+      [(= tag 91)
+        (MakeArrayUninit
           (codec.surface-ast-read-i64! reader)
           (codec.surface-ast-read-i64! reader))]
       [(= tag 14)

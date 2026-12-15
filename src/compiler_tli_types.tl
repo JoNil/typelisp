@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  11)
+  12)
 (define tli-header-size : i64
   144)
 
@@ -313,6 +313,11 @@
   (inline-ir-offset i64)
   (inline-ir-len i64)
   (inline-ir-sha256 (Array u8 32)))
+
+;; The `meta-kind` of a C export whose C symbol belongs to a wrapper that
+;; converts bool or `(:repr c)` struct values: an importer calls `link-symbol`.
+(define tli-fn-meta-wrapped-export : i64
+  3)
 
 (defstruct TliFnDecl
   (name String)
