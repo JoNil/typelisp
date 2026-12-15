@@ -317,7 +317,8 @@ annotations without a second declaration or expression traversal.
 `tc-check-extern-signature` checks every native extern and `CFunc` signature.
 With `c-types-only?`, used for `:abi c`, varargs and `CFunc`, it admits C types
 alone. Without it, private runtime declarations may also pass strings and
-references, but tuples, fixed arrays and borrowed Slices are still rejected.
+references, but tuples, fixed arrays, borrowed Slices and plain function types
+are still rejected.
 
 Package function externs carry `AstExternAbi.TypeLisp` and use their dependency
 bodies' internal convention. Lowering applies the same physical parameter and

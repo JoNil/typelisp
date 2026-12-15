@@ -1,0 +1,2 @@
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+volatile_extern_unsafe_value_reject|check-fail|tests/safety/volatile_extern_unsafe_value_reject.tl|-|load64 is an unsafe callable and cannot be used as a plain function value

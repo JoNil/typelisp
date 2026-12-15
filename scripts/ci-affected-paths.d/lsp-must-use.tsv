@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tests/cli/lsp-must-use.cases	stage2-lsp-must-use	@corpus	LSP carrier lint transcript named by the must-use gate.
+src/lsp_frame_core_tests.tl	stage2-inline-typelisp-tests	@compiler	LSP must-use inventory inline test.
+src/lsp_vector_families.tl	stage2-inline-typelisp-tests,stage2-lsp-must-use	@compiler	Declares the must-use LspCheckCache and LspServerState checked by the inventory and lint gate.

@@ -16,15 +16,21 @@
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
 (defstruct Api
-  (reg (CFunc non-null (-> (-> i64 i64) i32))))
+  (reg (CFunc non-null (-> (MutPtr (-> i64 i64)) i32))))
 
 (define (register [api : Api]) : i32
-  (api.reg leak))
+  (let
+    [slot : (-> i64 i64) leak]
+    (api.reg
+      (unsafe
+        (ptr-addr-of slot)))))
 
 (define (main) : i64
   (let
     [api : Api
-      (Api (c-fn-check (ptr-null : (CFunc nullable (-> (-> i64 i64) i32)))))]
+      (Api
+        (c-fn-check
+          (ptr-null : (CFunc nullable (-> (MutPtr (-> i64 i64)) i32)))))]
     (register api)
     (with-scratch (go (mkf)))
     0))

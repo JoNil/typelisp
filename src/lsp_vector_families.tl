@@ -52,6 +52,7 @@
     fallback))
 
 (defenum LspCheckCache
+  (:must-use)
   (LspCheckCacheInvalid)
   (LspCheckCacheOk)
   (LspCheckCacheErr String))
@@ -201,6 +202,7 @@
 ;; protocol events create a fresh snapshot, swap this aggregate, and destroy
 ;; the previous arena so retained memory depends on live state, not history.
 (defstruct LspServerState
+  (:must-use)
   (owner-arena i64)
   (documents lsp_document_vec.Vec)
   (workspace LspWorkspaceIndex)
