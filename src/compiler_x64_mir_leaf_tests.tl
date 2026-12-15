@@ -7985,3 +7985,97 @@ out:
           2
           "each word moves once")))
     (assert-runs-like-legacy (& src) "98|")))
+
+;; The packed clobber summary of @probe, the only function of `text`.
+(define (probe-clobber [text : (& str)]) : i64
+  (let
+    [target (be_state.CompilerBackendTarget.Linux)]
+    [prog (irt.program (string.copy text))]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [scratch (arena.make)]
+    [out : i64 -1]
+    (mir_obj.mir-data-sink-attach! st target)
+    (be_state.compiler-backend-state-set-opt-level! st 2)
+    (be_state.compiler-backend-state-set-emission-target-policy!
+      st
+      (be_state.compiler-backend-target-policy-new target))
+    (match (ir.compiler-ir-clone-program-shell
+      (ast.ast-node-pool-reader-context-current)
+      (& prog))
+      [(Program _ fns exts _)
+        (let
+          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [plan
+            (match (data.compiler-backend-runtime-plan-with-backend-state
+              st
+              prog)
+              [(Ok p) p]
+              [(Err _) (io.panic "probe plan")])]
+          [pi
+            (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+              st
+              bases
+              (& (ir.compiler-ir-global-seq-empty))
+              fns
+              exts
+              (profile_state.compiler-profile-state-new))]
+          [idx
+            (be_state.compiler-backend-source-span-index-build-with-backend-state
+              st
+              (ir.compiler-source-spans-empty))]
+          (match (mir_leaf.mir-try-emit-leaf-function!
+            bases
+            target
+            plan
+            pi
+            (& func)
+            (arena.raw-handle scratch)
+            0
+            -1
+            (& (ir.compiler-source-spans-empty))
+            (& idx))
+            [(Some c) (set! out c)]
+            [(None) unit]))])
+    (arena.destroy-safe! scratch)
+    out))
+
+;; Callers see nothing of what a runtime abort writes, as it never returns. An
+;; unknown callee that returns may write every caller-saved register.
+(test
+  mir-abort-call-clobbers-nothing-for-callers
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [head
+      "extern @die symbol \"tl_oob_abort\" : (-> unit) abi c
+function @probe(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = lt %0, 8 : i64
+  branch %1, good, bad
+bad:
+  "]
+    [tail "
+good:
+  return %0
+}"]
+    [aborts
+      (probe-clobber
+        (&
+          (string.concat3-borrowed
+            head
+            "%2 = call die() : unit
+  return 0"
+            tail)))]
+    [calls
+      (probe-clobber
+        (&
+          (string.concat3-borrowed
+            head
+            "%2 = call other() : unit
+  return 0"
+            tail)))]
+    (test.assert-true (>= aborts 0) "the abort path uses MIR")
+    (test.assert-i64-eq (shr aborts 16) 0 "no %xmm register is written")
+    (test.assert-i64-eq (shr calls 32) 1 "an unknown callee may write any")))
