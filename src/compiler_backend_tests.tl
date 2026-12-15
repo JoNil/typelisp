@@ -20805,6 +20805,7 @@ f:
     (I64 0)
     4
     (I64)
+    (Move)
     (cdiag.compiler-diagnostic-at-start "" "")
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
@@ -21259,6 +21260,7 @@ f:
     (I64 4)
     4
     (I64)
+    (Move)
     (cdiag.compiler-diagnostic-at-start "" "")
     (be_state.compiler-backend-state-new
       (ci.intern-compat-state-capture-active)))
@@ -23629,6 +23631,157 @@ entry:
   (unless
     (compiler-backend-colored-vector-extent-ok?)
     (io.panic "wide homes beyond the raw ID count lost final emission facts")))
+
+(test
+  backend-vector-load-sqrt
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [homes (reg-homes "%0=%rdi %1=%r12 %2=%vec6 %3=%vec7 %4=%k1 %5=spill:-64")]
+    [indexed
+      (irt.instrs
+        "%2 = vector_load %0, %1 lanes 8 : f32
+                          %3 = vector_sqrt %2 lanes 8 : f32")]
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs indexed homes 6)
+        (has "vsqrtps (%rdi,%r12,4), %ymm7\n")
+        (lacks "vmovups" "%ymm6"))
+      "AVX2 reads an indexed load directly into the sqrt result home")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs-target
+          (irt.instrs
+            "%2 = vector_load %0, 12 lanes 8 : f64
+                       %5 = vector_sqrt %2 lanes 8 : f64")
+          homes
+          6
+          (be_state.CompilerBackendTarget.Windows))
+        (has "vsqrtpd 96(%rdi), %zmm14\n    vmovupd %zmm14, -64(%rbp)")
+        (lacks "%zmm6"))
+      "EVEX uses a scaled displacement and stores a spilled result")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%5 = vector_load %0, 8 lanes 8 : f32
+                       %3 = vector_sqrt %5 lanes 8 : f32")
+          homes
+          6)
+        (has "vsqrtps 32(%rdi), %ymm7")
+        (lacks "vmovups" "-64(%rbp)"))
+      "Elide the single-use producer spill as well as the load")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%2 = vector_load %0, 1 lanes 4 : f32
+                       %3 = vector_sqrt %2 lanes 4 : f32")
+          homes
+          6)
+        (has "movups 4(%rdi), %xmm6" "sqrtps %xmm6, %xmm7")
+        (lacks "sqrtps 4("))
+      "SSE2 sqrt would require alignment even though the load does not")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%2 = vector_load %0, 0 lanes 8 : f32
+                       %3 = vector_sqrt %2 lanes 8 : f32
+                       vector_store %0, 8, %2 lanes 8 : f32")
+          homes
+          6)
+        (has
+          "vmovups (%rdi), %ymm6"
+          "vsqrtps %ymm6, %ymm7"
+          "vmovups %ymm6, 32(%rdi)"))
+      "A second use needs the original vector")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%2 = vector_load %0, 0 lanes 16 : f32
+                       %3 = vector_sqrt %2 mask %4 lanes 16 : f32")
+          homes
+          6)
+        (has "vmovups (%rdi), %zmm6" "vsqrtps %zmm6, %zmm7{%k1}{z}"))
+      "A masked consumer must not suppress reads of inactive lanes")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%2 = vector_load %0, 0 lanes 8 : f32
+                       %3 = vector_sqrt %3 lanes 8 : f32
+                       vector_store %0, 8, %2 lanes 8 : f32")
+          homes
+          6)
+        (has "vmovups (%rdi), %ymm6" "vsqrtps %ymm7, %ymm7"))
+      "An adjacent operation on another value is not the load's use")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%2 = vector_load %0, 0 lanes 8 : f32
+                       %3 = vector_sqrt %2 lanes 16 : f32")
+          homes
+          6)
+        (has "vmovups (%rdi), %ymm6" "vsqrtps %zmm6, %zmm7"))
+      "Different lane counts must not widen the read")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%2 = vector_load %0, 0 lanes 8 : i32
+                       %3 = vector_sqrt %2 lanes 8 : f32")
+          homes
+          6)
+        (has "vmovdqu (%rdi), %ymm6" "vsqrtps %ymm6, %ymm7"))
+      "Equal widths do not establish equal element types")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%2 = predicated_load %0, 0 mask %4 lanes 16 : f32
+                       %3 = vector_sqrt %2 lanes 16 : f32")
+          homes
+          6)
+        (has "vmovups (%rdi), %zmm6{%k1}{z}" "vsqrtps %zmm6, %zmm7"))
+      "A predicated load must not read the inactive lanes")
+    (test.assert-true
+      (asm-ok?
+        (compiler-backend-emit-test-instrs
+          (irt.instrs
+            "%2 = vector_load %0, 536870912 lanes 8 : f32
+                       %3 = vector_sqrt %2 lanes 8 : f32")
+          homes
+          6)
+        (has "vsqrtps %ymm6, %ymm7"))
+      "Do not fold a scaled displacement outside signed disp32")
+    (test.assert-true
+      (match (compiler-backend-emit-test-instrs
+        (irt.instrs
+          "%2 = vector_load %0, %1 lanes 8 : f32
+                     %3 = vector_sqrt %2 lanes 8 : f32")
+        (reg-homes "%0=%rdi %1=%r12 %2=%rcx %3=%vec7")
+        4)
+        [(Err diag)
+          (asm-has?
+            (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+            "register home unavailable for load dst")]
+        [_ false])
+      "A bad producer home still reports the load error")
+    (test.assert-true
+      (match (compiler-backend-emit-test-instrs
+        (irt.instrs
+          "%2 = vector_load %0, 0 lanes 3 : f32
+                     %3 = vector_sqrt %2 lanes 3 : f32")
+        homes
+        6)
+        [(Err diag)
+          (asm-has?
+            (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+            "unsupported AVX2 vector shape 3 x f32")]
+        [_ false])
+      "Unsupported shapes keep the load diagnostic")))
 
 (define (compiler-backend-vector-load-binop-fold-function
   [name : String]
