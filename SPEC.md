@@ -7612,8 +7612,43 @@ the `with` binding, or the end's argument; an argument that is not a local
 binding (a place such as `state.arena`, or a call result) ends the arenas of
 every local it names. A later use of a value that depends on an ended arena is
 rejected (E0205, naming the binding and where the arena begins); a use the
-brand rules already reject keeps their diagnostic. A rewind ends by brand only
-(#9256).
+brand rules already reject keeps their diagnostic. A phase is decided the same
+way: `arena.rewind-safe!` ends what was allocated in the arena, through any
+handle of it, since the phase was taken, and nothing from before.
+
+A call is followed too (#11653): what it returns, stores into a global or
+stores through another argument still depends on the arena it came from, also
+where no type names that arena. That covers content moved out through `&mut`,
+what a callee allocates through a handle it was given, a kept handle, what a
+closure captured or keeps between calls, and what a cleanup function keeps.
+What the callee does decides, not its signature; foreign code may keep whatever
+it is given. `unsafe` does not turn this check off: unsafe code answers for what
+it stores itself, but a safe function it calls is followed as anywhere else, so
+one that leaves arena content in a global is rejected even if nothing reads the
+global. The exception is a value that unsafe code allocates directly in the
+active arena of a `with-arena` or `with-scratch` scope and passes to such a
+function: unsafe code must not let it leave. The handle `arena.current` gives inside `with-scratch` or `with-arena`
+ends with that scope in the same way.
+
+The rule over-approximates: it follows places, not the order of writes or the
+parts of a value, and takes a function value it cannot name to keep and return
+all it is given or holds. So these are rejected although they are safe:
+
+| Rejected | Why | Instead |
+|---|---|---|
+| Arena content put into a struct, a global or a loop's outer variable and overwritten before the arena ends | a place holds whatever was ever put into it | put it into a local of the arena's scope, or store a `string.copy` |
+| Arena content left in a global when the arena ends, though nothing reads it again | any later function may read a global | store a `string.copy`, or nothing |
+| Another field of a struct that held arena content, read or moved out after the end | a struct is one place | read the field, or copy it, before the end |
+| A copy returned through a function value, such as a callback or the function given to a vector's `map` | a function value's result may be its argument | call the copying function by name, or copy the result |
+| A handle stored during a phase and used after its `arena.rewind-safe!` | what a phase's calls store may be allocated in it | store the handle before the phase is taken |
+| A lambda that holds only a scalar, stored by a function that has an arena value in a local | a closure may hold what its function's locals do | make the lambda in a function that is given only the scalar, or name a function |
+| A lambda bound to a local and then passed on next to a value that holds a handle, when it stores an allocation in a global | the local may be any function | pass the lambda or a named function directly |
+| Arena content given to a function of a package dependency that calls a function value which is not its parameter, when it, or a function such a value can be, stores an allocation in a global | the dependency's interface does not say which argument the call keeps | take the function as a parameter |
+| An argument that the callee keeps, right after a `(&mut x)` argument where `x` holds arena content | the borrow is taken to reach the next argument | bind the borrow to a local first |
+
+A value allocated through a handle kept in a struct does not take the arena's
+brand, so it cannot flow where a type names that arena: allocate it through the
+arena itself.
 
 **Static escape checking:** Values allocated inside a region are typed as
 `(in r T)` (see §3.9). In addition to the identity rule, the typechecker
@@ -7636,10 +7671,10 @@ whether or not it is used afterwards:
   an allocation), and a `spawn` argument. Any other
   exemption in the checker is not a guarantee.
 
-**Ends and types, the division of the checks:** Every arena end except a phase
-rewind (`arena.rewind-safe!`, which ends by brand, above) is decided by
+**Ends and types, the division of the checks:** Every arena end is decided by
 identity, by the values a use holds: the exit of a scoped arena, an owner's
-`arena.destroy-safe!`, an `:invalidate` call and a `with` cleanup's destroy
+`arena.destroy-safe!`, a phase's `arena.rewind-safe!`, an `:invalidate` call and
+a `with` cleanup's destroy
 (E0205 for a later use, E0212 for an `:invalidate` call's argument or result
 that holds the arena). The typechecker keeps the rules about types: a type
 that names an arena or brand cannot flow into a place, result or capture typed
@@ -7923,16 +7958,9 @@ Two cases do not move the owner:
 
 - Passing it as a call argument to a bare `arena.Arena` parameter, or to a
   parameter that reaches one (a reference to it, or a value that can hold one),
-  is a non-consuming borrow. The callee may return a copy of the handle, so a
-  result whose type can hold an `arena.Arena` handle (the handle, a function,
-  a struct, enum, tuple or container holding one) carries the owner's brand, or
-  the bare-annotated owner itself, and ends with the owner. A handle so
-  tagged can be passed on to a bare `arena.Arena` parameter, the same borrow,
-  and that call's result is tagged again. Any other region-tagged argument,
-  such as a struct holding the tagged handle, stays rejected at a parameter
-  that does not carry a region (the general region-escape rule). A result type
-  that cannot carry the tag rejects the call: a function, and a fixed array
-  until arrays carry region tags.
+  is a non-consuming borrow. The callee may return or store a copy of the
+  handle: whatever then holds it, or something allocated through it, ends with
+  the owner by the arena's identity, as above.
 - A closure that captures an atomic owner becomes one of the owner's
   checker-visible users, which its destroy or rewind must see joined or
   released.
@@ -11056,7 +11084,7 @@ scalarized extensions.
 | Feature | Status |
 |---------|--------|
 | Garbage collection / general `free` | Not planned: arenas are the reclamation model. |
-| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases (`arena.rewind-safe!`) end by brand only, as §5.16 states for them. A call that passes a value of one local first-class owner to a parameter its signature brands with another owner's arena is rejected as unsupported (E0211), the harmless calls with the unsound ones (#9256); between distinct brand parameters the brands stay invariant (E0206). |
+| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653), except arena content that `replace!` takes out of a local inside `with-escape` (#11916). Between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
 | Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |

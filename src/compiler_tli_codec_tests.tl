@@ -166,6 +166,7 @@
         -1
         -1
         -1
+        (tli.tli-call-flow-opaque)
         -1
         (cast 0 : u8)
         0
@@ -282,6 +283,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
           0
@@ -307,6 +309,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
           0
@@ -670,6 +673,17 @@
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& bundle)))
       (tli.TliDecodeError.OffsetOutOfRange))))
+
+(test
+  tli-rejects-reserved-call-flow-bits
+  (let
+    [bundle : tli.TliBundle (tli-test-bundle false)]
+    (let
+      [row (&mut (array-ref (array-ref bundle.modules 0).functions 0))]
+      (set! (array-ref row.summary.call-flow 3) (+ tli.tli-call-flow-mask 1)))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& bundle)))
+      (tli.TliDecodeError.Flags))))
 
 (test
   tli-rejects-empty-global-write-set
@@ -1261,6 +1275,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           0
           (cast 3 : u8)
           1
@@ -1290,6 +1305,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           5
           (cast 0 : u8)
           0
@@ -1319,6 +1335,7 @@
           -1
           -1
           -1
+          (tli.tli-call-flow-opaque)
           -1
           (cast 0 : u8)
           0

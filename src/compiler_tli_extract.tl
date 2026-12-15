@@ -735,6 +735,7 @@
   (indirect (__tl_dyn-array i64))
   (global-arena (__tl_dyn-array i64))
   (param-arena (__tl_dyn-array i64))
+  (chosen-arena (__tl_dyn-array i64))
   (impure (__tl_dyn-array i64))
   (arena-graph effects.Graph)
   ;; Per declaration: nonzero when the arena-store graph reaches the whole
@@ -748,7 +749,9 @@
   (arena-set-bucket indices.Vec)
   ;; Per arena-store bucket: the distinct `(-> params unit)` type ids of the
   ;; call signatures that reached it (`tc-arena-store-call-node`).
-  (arena-bucket-calls (__tl_dyn-array indices.Vec)))
+  (arena-bucket-calls (__tl_dyn-array indices.Vec))
+  ;; Per declaration: its row's `call-flow`.
+  (call-flow (__tl_dyn-array (Array i64 4))))
 
 ;; A declaration is impure on its own when comptime code may not run it: it is
 ;; unsafe or extern, or its body fails the comptime-purity walk.
@@ -935,13 +938,15 @@
             (effects.summary!
               (&mut arena-graph)
               (tc.tc-arena-store-argument-key count))
+            (effects.summary! (&mut arena-graph) tc.tc-arena-store-chosen-key)
             (effects.summary! (&mut graph) (+ count 1))
             arena-graph
             any
             sets
             parent
             bucket-of
-            calls))))))
+            calls
+            (tc.tc-call-flow-rows ctx count)))))))
 
 ;; Per node of `graph`, the globals it reaches through key `base + global`:
 ;; writes at base 0, reads past `tc-global-effect-read-key`. Each entry packs
@@ -1466,6 +1471,9 @@
           (!= (array-ref facts.param-arena index) 0)
           tli.tli-fn-stores-ambient-arena-arg)
         (tli-extract-flag
+          (!= (array-ref facts.chosen-arena index) 0)
+          tli.tli-fn-stores-chosen-arena)
+        (tli-extract-flag
           (!= (array-ref facts.arena-any index) 0)
           tli.tli-fn-arena-calls-any)
         (tli-extract-flag
@@ -1484,6 +1492,7 @@
       spawn-write-set
       spawn-read-set
       spawn-call-set
+      (array-ref facts.call-flow index)
       -1
       (cast 0 : u8)
       0
@@ -1555,6 +1564,9 @@
           tli.tli-fn-has-indirect-effects)
         (tli-extract-flag (tli-extract-node-fact? facts.global-arena node) 16)
         (tli-extract-flag
+          (tli-extract-node-fact? facts.chosen-arena node)
+          tli.tli-fn-stores-chosen-arena)
+        (tli-extract-flag
           (tli-extract-node-fact? facts.param-arena node)
           tli.tli-fn-stores-ambient-arena-arg)
         (tli-extract-flag
@@ -1578,6 +1590,7 @@
       spawn-write-set
       spawn-read-set
       spawn-call-set
+      (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
       0
@@ -1890,6 +1903,8 @@
       (tli-extract-write-set! out facts (& spawn-writes-out))
       (tli-extract-write-set! out facts (& spawn-reads-out))
       (tli-extract-spawn-call-set! out ctx roots (& spawn-calls-out))
+      ;; A call of a dispatch is not followed.
+      (tli.tli-call-flow-opaque)
       -1
       (cast 0 : u8)
       0

@@ -760,8 +760,10 @@ name (`OwnershipArenaLender`, `normalize-lender-sites!`). The lender lane
 solves, per place, the lenders its value may hold, and per use the lenders it
 demands. A demand of a scoped lender becomes a `MayUseLoan` of that scope's
 authority loan (`state.arena-loans`), and the scope's exits end the loan, so a
-value allocated in the scope and used after any exit conflicts there. Two
-forms spelled alike are two lenders: `arena-lender-same-name-field-store`
+value allocated in the scope and used after any exit conflicts there. The
+handle `arena.current` gives in the scope is a lender of kind 3 with the same
+authority loan: no type names its arena, so, as an owner's, it is followed
+through calls and into globals. Two forms spelled alike are two lenders: `arena-lender-same-name-field-store`
 rejects the nested same-name field store read after the inner reset, and
 accepts its twins, with typing's name rule lifted for the test.
 
@@ -856,24 +858,35 @@ relates every region both ways: the ended owner's lenders would lie under
 every lifetime of the call, and a result the call returns from another arena
 would hold the ended one.
 
-Not ended by identity: `arena.rewind-safe!` (a phase has no lender: a value
-allocated before the phase must stay usable after the rewind, so the owner's
-loan cannot end there). It keeps its end by brand, as the previous section
-describes. For that reason typing still does not
-represent a call that passes a value of one arena to a parameter its
-signature brands with another (`tc-selected-arena-brand-exact?`, E0211:
-`arena_branded_call_other_arena_reject`,
-`arena_branded_call_other_arena_harmless_reject`). With that gate lifted the
-graph rejects the first row by identity (E0205) and accepts the second, but
-it also accepts the same call followed by a rewind of the phase the value
-was allocated in (`arena_branded_call_other_arena_rewind_reject`), so the
-gate stays until phases are lenders. The inline test
+A phase is a lender too: `arena.phase` mints one, and `arena.rewind-safe!`
+publishes `ArenaEnd` on its token. A value allocated before the phase must stay
+usable after the rewind, so the phase lends only what is allocated through a
+handle of its arena between the two (`normalize-close-phases!`). So a call that
+passes a value of one arena to a parameter its signature brands with another is
+decided by identity as well: `arena_branded_call_other_arena_reject`,
+`arena_branded_call_other_arena_rewind_reject` and their valid twin
+`arena_branded_call_other_arena_harmless_ok`; the inline test
 `arena-lender-owner-loans` pins all three.
+
+**Call flow (#11653).** A call can move content of an arena where no type says
+so: out through `&mut`, into a global, or by allocating through a handle it was
+given. Per typed call `OwnershipNormalizeArena.moves` says which operands'
+content may reach the result, stay past the body, or go through another
+operand, and the lane adds an edge for each that carries only arenas the body
+can end. A body is first checked as if calls move all that their types allow.
+If it passes only without that, its declaration is checked again once all
+bodies are typed (`tc-recheck-assumed!`), by what the callees do: the
+callee-store flow asked where the content of a function's parameters goes
+(`tc-flow-*`). A function with no body here has that in its interface row
+([prebuilt module interfaces](prebuilt-module-interfaces.md)); foreign code may
+keep what it is given. Not followed: a handle of a `with-arena` scope
+(`arena.current`) that leaves in a value whose type names no arena, and what
+`unsafe` code stores.
 
 **The division (#9256).** The graph decides every arena *end* by identity,
 by the values a use holds: scoped exits, `arena.destroy-safe!`, `:invalidate`
-calls (their other operands and their result included) and `with` cleanup
-destroys, E0205 for a later use and E0212 for an `:invalidate` call's operand.
+calls (their other operands and their result included), rewinds and `with`
+cleanup destroys, E0205 for a later use and E0212 for an `:invalidate` call's operand.
 Typing keeps the type-level rules: a type that names an arena or brand cannot
 flow into a wider region, signatures, the callee-store summaries (#8681) and
 the #9593 name rule. Each typing check below was switched off in turn and
@@ -1417,7 +1430,7 @@ borrows, as rustc's borrow checker does, whatever the names.
   case it rejects the graph rejects too, so none is deleted. The store and
   assignment checks ("cannot store reference into longer-lived ...") also
   decide arena regions, which the graph's types erase (since #9256 every
-  arena end except a phase rewind is decided by identity instead, and typing keeps the type-level
+  arena end is decided by identity instead, and typing keeps the type-level
   rules: see [Arena ends by identity](#arena-ends-by-identity-9256)). The fixtures that witnessed
   this, `region_arena_store_param_array_reject`,
   `region_arena_shadow_store_mut_param_reject` and

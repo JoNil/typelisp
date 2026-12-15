@@ -1111,6 +1111,7 @@
   (spawn-reads (__tl_dyn-array TliHydratedGlobalWrite))
   ;; The facts' `arena-call-sets` slot of the summary's spawn call set, else -1.
   (spawn-call-set i64)
+  (call-flow (Array i64 4))
   (link-symbol-id i64)
   (call-memory i64)
   (call-clean u8)
@@ -2489,6 +2490,7 @@
       (if (< summary.spawn-call-set 0)
         -1
         (+ call-set-base summary.spawn-call-set))
+      summary.call-flow
       link-symbol-id
       summary.call-memory
       summary.call-clean

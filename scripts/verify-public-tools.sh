@@ -75,6 +75,7 @@ cli_transcripts_files() {
                 tests/cli/public-package-comptime-templates.cases \
                 tests/cli/public-package-dep-globals.cases \
                 tests/cli/public-package-c-export-abi.cases \
+                tests/cli/public-c327-package-call-flow.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
