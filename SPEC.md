@@ -743,6 +743,10 @@ Examples:
 - In a variant payload position of a pattern, a bare binder whose name spells
   a variant of the payload's enum is rejected, because it would match every
   payload. Write `(V)` to match that variant, or choose another binder name.
+- A dotted name in a pattern, at any depth, is never a binder: `E.B` is the
+  nullary variant pattern `(E.B)`, and a name that is no such variant is an
+  error. Only the names that a binding clause, `pattern-binding` or
+  `pattern-list-bindings` (§3.7.1) gives stay binders.
 
 ```lisp test=run name=enum-expected-variant exit=42 stdout=""
 (defenum Reply (Ok i64) (Err i64))
@@ -3743,8 +3747,9 @@ formed, and the result borrows its source like a Slice subview.
 ### 4.1 `(define name [: type] init)` — global variable
 
 Declares a global variable with a typed or inferred initializer. Scalar constant
-initializers can be emitted directly as static data. A fixed array `(Array T N)`
-of a scalar `T` (an integer type, `f32`, `f64`, `bool` or `char`) whose
+initializers can be emitted directly as static data. A cast of such a constant
+is one too and holds the value the cast has at run time (§3.8). A fixed array
+`(Array T N)` of a scalar `T` (an integer type, `f32`, `f64`, `bool` or `char`) whose
 initializer is an `(array ...)` literal of N constants of `T`'s kind is static
 data too: the global refers to writable storage holding the elements' exact
 bits, with no startup copy, and element writes, borrowed writes and whole

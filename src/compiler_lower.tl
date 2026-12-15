@@ -750,6 +750,10 @@
     : lower_i64_i64_map.Map
     (lower_i64_i64_map.with-capacity 16)]
   [alias-overlay-valid : bool true]
+  [alias-overlay-dirty-keys
+    : (__tl_dyn-array i64)
+    (unobserved (__tl_make-array i64 0))]
+  [alias-overlay-dirty-len : i64 (unobserved 0)]
   [alias-symbol-memo : (__tl_dyn-array i64) (__tl_make-array i64 0)]
   [canonical-path-count : i64 0]
   [canonical-path-memo-arena : i64 0]
@@ -6074,28 +6078,71 @@
   [ids : (&mut ids lower_i64_i64_map.Map)]
   [source-id : i64]
   [logical-id : i64]) : unit
-  (if (>= ids.len ids.growth-limit)
-    (in-arena
-      (lower-alias-overlay-owner-arena lower-state)
+  (let
+    [before-len : i64 ids.len]
+    [grew? : bool (>= before-len ids.growth-limit)]
+    (if grew?
+      (in-arena
+        (lower-alias-overlay-owner-arena lower-state)
+        (lower_i64_i64_map.insert-ref! ids source-id logical-id))
       (lower_i64_i64_map.insert-ref! ids source-id logical-id))
-    (lower_i64_i64_map.insert-ref! ids source-id logical-id)))
+    (when
+      (> ids.len before-len)
+      (let
+        [dlen : i64 (compiler-lower-state-alias-overlay-dirty-len lower-state)]
+        (if (or grew? (< dlen 0) (>= dlen 256))
+          (compiler-lower-state-set-alias-overlay-dirty-len! lower-state -1)
+          (let
+            [dkeys-box : (Box (__tl_dyn-array i64))
+              (compiler-lower-state-alias-overlay-dirty-keys-box lower-state)]
+            (if (= (array-length (__tl-box-place dkeys-box)) 0)
+              (let
+                [fresh : (__tl_dyn-array i64)
+                  (in-arena
+                    (lower-alias-overlay-owner-arena lower-state)
+                    (__tl_make-array i64 256))]
+                (set! (array-ref fresh dlen) source-id)
+                (compiler-lower-state-set-alias-overlay-dirty-keys!
+                  lower-state
+                  fresh))
+              (set! (array-ref (__tl-box-place dkeys-box) dlen) source-id))
+            (compiler-lower-state-set-alias-overlay-dirty-len!
+              lower-state
+              (+ dlen 1))))))))
 
 ;; The overlay set is insert-only, so an empty table has no tombstones and
-;; already has its full growth limit. Clearing costs its whole capacity, so
-;; skip it for a table that is already empty; when non-empty, stage the 4-word
-;; header in a local so `clear-ref!` keeps its bounds-check-eliminated 8x
-;; unrolled clear loop.
+;; already has its full growth limit. Skip already-empty tables, and when only
+;; a small set of distinct keys was inserted without resizing, clear their
+;; exact slots in reverse insertion order instead of memsetting the entire
+;; high-water-mark backing table.
 (define (lower-alias-overlay-clear-state! [lower-state : CompilerLowerState]) : unit
   (let
     [ids-box : (Box lower_i64_i64_map.Map)
       (compiler-lower-state-alias-overlay-ids-box lower-state)]
+    [dlen : i64 (compiler-lower-state-alias-overlay-dirty-len lower-state)]
     (when
       (> (__tl-project-field (__tl-box-place ids-box) len) 0)
       (let
         [ids : lower_i64_i64_map.Map
           (compiler-lower-state-alias-overlay-ids lower-state)]
-        (lower_i64_i64_map.clear-ref! (&mut ids))
-        (compiler-lower-state-set-alias-overlay-ids! lower-state ids)))))
+        [cap : i64 (lower_i64_i64_map.capacity (& ids))]
+        (if (and (>= dlen 0) (< (* dlen 8) cap))
+          (let
+            [dkeys : (__tl_dyn-array i64)
+              (compiler-lower-state-alias-overlay-dirty-keys lower-state)]
+            [i : i64 (- dlen 1)]
+            (while (>= i 0)
+              (let
+                [slot : i64
+                  (lower_i64_i64_map.find-index (& ids) (array-ref dkeys i))]
+                (when (>= slot 0) (set! (array-ref ids.slots slot).key 0)))
+              (-= i 1))
+            (set! ids.len 0))
+          (lower_i64_i64_map.clear-ref! (&mut ids)))
+        (compiler-lower-state-set-alias-overlay-ids! lower-state ids)))
+    (when
+      (!= dlen 0)
+      (compiler-lower-state-set-alias-overlay-dirty-len! lower-state 0))))
 
 (define (lower-alias-overlay-reset! [lower-state : CompilerLowerState]) : unit
   ;; The set is consulted only while constructing the current overlay.
@@ -73517,12 +73564,28 @@
         (lower-global-value-ref ctx names inner ty))]
     [(Cast inner-box cast-ty-id)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-global-value-ref
-          ctx
-          names
-          inner
-          (tc_core.tc-context-type-get ctx cast-ty-id)))]
+        [inner : ast.AstExpr
+          (lower-context-unspan
+            (& ctx)
+            (& (lower-context-expr-get ctx inner-box)))]
+        [to-ty : ast.AstType
+          (lower-static-data-type
+            ctx
+            (tc_core.tc-context-type-get ctx cast-ty-id))]
+        [from-ty : ast.AstType
+          (match (& inner)
+            [(or (Ann _ ty-id) (Cast _ ty-id))
+              (lower-static-data-type
+                ctx
+                (tc_core.tc-context-type-get ctx ty-id))]
+            ;; `lower-cast-source-expr` casts an integer literal from i64.
+            [(Literal (Int _ _)) (I64)]
+            [(Literal lit) (tc_core.tc-literal-type lit)]
+            [_ (deref (& to-ty))])]
+        (match (lower-global-value-ref ctx names inner from-ty)
+          [(Ok value)
+            (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
+          [(Err message) (Err message)]))]
     [(Literal lit)
       (Ok
         (lower-literal-value-with-type
@@ -73568,6 +73631,25 @@
           ;; initializers (#7804).
           (Err (lower-err "lower: global initializer reads a value at startup"))))]
     [_ (lower-global-static-array ctx names expr ty)]))
+
+;; A constant cast in static data holds the bits the cast has at run time.
+(define (lower-static-cast-value
+  [value : ir.CompilerIrValue]
+  [from-ty : (& ast.AstType)]
+  [to-ty : (& ast.AstType)]) : ir.CompilerIrValue
+  (match (& value)
+    [(or (I64 _) (F64 _) (Char _))
+      (let
+        [payload : i64
+          (cfloat.compiler-cast-payload
+            (lower-static-array-element-bits (& value))
+            from-ty
+            to-ty)]
+        (match to-ty
+          [(or (F32) (F64)) (F64 (cast payload : u64))]
+          [(Char) (Char (cast payload : char))]
+          [_ (I64 payload)]))]
+    [_ value]))
 
 (define (lower-global-value
   [ctx : tc_core.TcContext]
@@ -73666,7 +73748,7 @@
           [(Ok value)
             (lower-static-data-push!
               (&mut data.bytes)
-              (lower-static-array-element-bits value)
+              (lower-static-array-element-bits (& value))
               (lower-type-size ctx (& resolved)))
             true]
           [(Err _) false]))
@@ -73931,7 +74013,7 @@
 
 ;; The element's bits, little-endian from bit 0; only the element size's low
 ;; bytes are stored.
-(define (lower-static-array-element-bits [value : ir.CompilerIrValue]) : i64
+(define (lower-static-array-element-bits [value : (& ir.CompilerIrValue)]) : i64
   (match value
     [(I64 n) n]
     [(F64 bits) (cast bits : i64)]

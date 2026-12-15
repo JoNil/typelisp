@@ -6377,6 +6377,17 @@
             (InvalidPattern)
             "parse: slice pattern `&` must be followed by exactly one rest binding or `_`"))))))
 
+;; A dotted name written in a pattern is never a binder: `E.B` is the nullary
+;; variant pattern `(E.B)` (SPEC 3.5.1). The name may carry a hygiene identity.
+;; Slash-qualified names are not handled here (#11808).
+(define (parse-ast-dotted-pattern-name? [name-id : i64]) : bool
+  (let
+    [written : i64
+      (ci.intern-active-syntax-source-name-id-or name-id true name-id)]
+    (and
+      (>= (ci.intern-first-dot written) 0)
+      (<= (ci.intern-qualified-last-slash written) 0))))
+
 (define (parse-ast-pattern
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -6399,7 +6410,14 @@
               dispatch
               s
               CompilerParseSemanticOriginKind.BindingDefinition)
-            (Ok (ast.ast-pat-binding-id name-id))]))]
+            ;; `macro-pattern-to-spanned-sexpr` marks a computed dotted binder
+            ;; by complementing its end column, and it stays a binder.
+            (Ok
+              (if (and
+                (parse-ast-dotted-pattern-name? name-id)
+                (>= (reader.spanned-sexpr-span s).end-col 0))
+                (ast.ast-pat-variant-id name-id (ast.ast-pattern-list-new))
+                (ast.ast-pat-binding-id name-id)))]))]
     [(List (slice (Sym name _) & args))
       (let
         [name-id : i64 (ci.intern-syntax-id-value name)]
@@ -8502,16 +8520,17 @@
               [parsed-pattern (try (parse-ast-pattern dispatch pools pattern))]
               (compiler-parse-semantic-pattern-origins! dispatch pattern)
               (let
+                [at : token.SourceSpan (reader.spanned-sexpr-span pattern)]
                 [parsed-body
                   (try (parse-ast-match-arm-body dispatch pools body-tail))]
+                (when (< at.end-col 0) (set! at.end-col (bit-not at.end-col)))
                 (Ok
                   (ast.ast-match-arm
                     parsed-pattern
                     (ast.ast-expr-spanned-with-pools
                       pools
                       parsed-body
-                      (ast-source-span-from-source-span
-                        (reader.spanned-sexpr-span pattern)))))))]
+                      (ast-source-span-from-source-span at))))))]
           [_
             (Err
               (parse-kind-message (MalformedForm) "parse: malformed match arm"))]))]

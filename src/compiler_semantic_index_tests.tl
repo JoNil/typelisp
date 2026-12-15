@@ -18,6 +18,7 @@
 (import compiler_typecheck_core as tc)
 (import compiler_ast_types as ast)
 (import compiler_semantic_index as sem)
+(import compiler_symbols as csym)
 (import source_text_core as source_text)
 
 ;; Layout queries need the struct names unqualified. Lint does not count a use
@@ -1640,6 +1641,98 @@
         (sem.compiler-semantic-source-index-release! (&mut partial))
         false]
       [(Err _) false])))
+
+(define semantic-test-body-macro-path : String
+  "src/tests/semantic_test_body_macros.tl")
+
+;; The first definition of `name` in `definition-path` (any file when empty) is
+;; what each of the entry's `use-count` uses of it names.
+(define (compiler-check-semantic-index-test-body-macro-ok?
+  [source : String]
+  [definition-path : (& str)]
+  [name : String]
+  [use-count : i64]) : bool
+  (match (compiler-check-source-index-with-roots
+    (string.copy (& semantic-test-body-macro-path))
+    source
+    (svec.new))
+    [(Ok _ index)
+      (let
+        [definition-index : i64
+          (compiler-semantic-source-index-find-name-occurrence
+            (& index)
+            definition-path
+            (& name)
+            Definition
+            0)]
+        [ok : bool
+          (and
+            (>= definition-index 0)
+            (<
+              (compiler-semantic-source-index-find-name-occurrence
+                (& index)
+                (& semantic-test-body-macro-path)
+                (& name)
+                Use
+                use-count)
+              0))]
+        (for [occurrence (iterator.range 0 use-count)]
+          (let
+            [use-index : i64
+              (compiler-semantic-source-index-find-name-occurrence
+                (& index)
+                (& semantic-test-body-macro-path)
+                (& name)
+                Use
+                occurrence)]
+            (when
+              (or
+                (< use-index 0)
+                (not
+                  (sem.compiler-semantic-symbol-id-eq?
+                    (__tl-project-field
+                      (sem.compiler-semantic-source-index-get
+                        (& index)
+                        definition-index)
+                      symbol)
+                    (__tl-project-field
+                      (sem.compiler-semantic-source-index-get
+                        (& index)
+                        use-index)
+                      symbol))))
+              (set! ok false))))
+        (sem.compiler-semantic-source-index-release! (&mut index))
+        ok)]
+    [(Partial _ partial)
+      (sem.compiler-semantic-source-index-release! (&mut partial))
+      false]
+    [(Err _) false]))
+
+;; A test body is not expanded, so its macro uses resolve by name: the module's
+;; own and imported macros first, then the prelude's.
+;; No source line starts with `(test`: the inline-test gate would take this file
+;; for one with tests of its own.
+(define (compiler-check-semantic-index-test-body-macros-ok?) : bool
+  (and
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(define (main) : i64 0) (test t (when true unit))"
+      ""
+      "when"
+      1)
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(module zoo)
+(defmacro (hlp [a : i64]) : i64 `(+ ,a 1))
+(define (plain [a : i64]) : i64 (hlp a)) (test t (if (= (hlp 1) 2) unit unit))"
+      (& semantic-test-body-macro-path)
+      "hlp"
+      2)
+    (compiler-check-semantic-index-test-body-macro-ok?
+      "(module zoo)
+(defmacro (and [a : bool] [b : bool]) : bool `(if ,a ,b false))
+(define (both [a : bool]) : bool (and a a)) (test t (if (and true true) unit unit))"
+      (& semantic-test-body-macro-path)
+      "and"
+      2)))
 
 (define (compiler-check-semantic-index-inferred-visibility-ok?
   [index : (& index sem.CompilerSemanticSourceIndex)]
@@ -4386,6 +4479,51 @@
           1)
         false])))
 
+;; How many `macro` candidates the entry module gets from `import-line`, or -1.
+(define (compiler-check-semantic-index-entry-macro-candidates
+  [import-line : (& str)]) : i64
+  (match (compiler-check-source-index-with-roots
+    "src/tests/semantic_entry_macro_candidates.tl"
+    (str_cat.str-cat import-line "\n(define (main) : i64 (function 1))")
+    (svec.new))
+    [(Ok _ index)
+      (let
+        [count : i64 -1]
+        (for [module-index (iterator.range 0 index.module-len)]
+          (let
+            [info : (& index CompilerSemanticModuleInfo)
+              (& (array-ref index.modules module-index))]
+            (when
+              (csym.compiler-symbol-root-module-id? info.module-id)
+              (set! count 0)
+              (for [candidate-index
+                (iterator.range
+                  info.candidate-offset
+                  (+ info.candidate-offset info.candidate-len))]
+                (when
+                  (string.eq
+                    (array-ref index.top-labels candidate-index)
+                    "macro")
+                  (+= count 1))))))
+        (sem.compiler-semantic-source-index-release! (&mut index))
+        count)]
+    [(Partial _ partial)
+      (sem.compiler-semantic-source-index-release! (&mut partial))
+      -1]
+    [(Err _) -1]))
+
+;; The entry module is offered the macros its imports bind, no others.
+(define (compiler-check-semantic-index-entry-macro-candidates-ok?) : bool
+  (and
+    (=
+      (compiler-check-semantic-index-entry-macro-candidates
+        "(import semantic.canonical.shared.*)")
+      1)
+    (=
+      (compiler-check-semantic-index-entry-macro-candidates
+        "(import semantic.canonical.shared.function)")
+      0)))
+
 (define (compiler-check-semantic-index-exact-top-candidate-storage-ok?) : bool
   (let
     [owners-before : i64 (compiler-semantic-source-index-live-owner-count)]
@@ -4754,6 +4892,7 @@
     [macro-ok : bool
       (and
         (compiler-check-semantic-index-macro-call-sites-ok?)
+        (compiler-check-semantic-index-test-body-macros-ok?)
         (compiler-check-semantic-index-generated-cfg-ok?))]
     [macro-timing-ok : bool
       (compiler-semantic-index-smoke-timing-record
@@ -4829,7 +4968,9 @@
           1))]
     [storage-start : i64 (compiler-semantic-index-smoke-timing-start)]
     [storage-ok : bool
-      (compiler-check-semantic-index-exact-top-candidate-storage-ok?)]
+      (and
+        (compiler-check-semantic-index-exact-top-candidate-storage-ok?)
+        (compiler-check-semantic-index-entry-macro-candidates-ok?))]
     [storage-timing-ok : bool
       (compiler-semantic-index-smoke-timing-record
         "semantic-exact-top-candidate-storage"

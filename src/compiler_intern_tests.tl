@@ -403,10 +403,6 @@
       (if (= (array-ref table.map-slots index) (cast 0 : u32))
         unit
         (set! clear? false)))
-    (for [index (iterator.range 0 (array-length table.structural-cache-raws))]
-      (if (= (array-ref table.structural-cache-raws index) (cast 0 : u32))
-        unit
-        (set! clear? false)))
     (let
       [fast-len : i64 (array-length table.pair-fast-cache)]
       [fast-offset : i64 2]
@@ -414,7 +410,7 @@
         (if (= (array-ref table.pair-fast-cache fast-offset) 0)
           unit
           (set! clear? false))
-        (+= fast-offset 3)))
+        (+= fast-offset 4)))
     clear?))
 
 ;; Pairs and triples through the composite paths, which write the cache.
@@ -437,46 +433,37 @@
     (* table.len 8)
     (+
       (array-length table.map-slots)
-      (+
-        (array-length table.structural-cache-raws)
-        (if (> (array-length table.pair-fast-cache) 0)
-          (ci.intern-structural-pair-fast-cache-capacity)
-          0)))))
+      (if (> (array-length table.pair-fast-cache) 0)
+        (ci.intern-structural-pair-fast-cache-capacity)
+        0))))
 
-;; Colliding primary slots retain their other placement. Exercise lazy
-;; small-table behavior first, then grow records past 2048 to activate the full
-;; secondary cache and exercise promotion, cold-table fallback, kind separation,
-;; and reset of both placements.
+;; Colliding pair-fast-cache slots fall back to the fingerprinted `map-slots`
+;; table, republish into `pair-fast-cache`, preserve kind separation between
+;; pairs and triples, and clear cleanly across reset.
 (define (intern-structural-secondary-cache-tests-ok?) : bool
   (ci.intern-reset!)
   (ci.intern-persistent-arena-reset!)
   (let
     [left : i64 112233]
     [right : i64 1000]
-    [small-pair : i64 (ci.intern-composite-pair-id left right)]
-    [lazy-ok : bool
+    [pair-other-right : i64
+      (+ right (ci.intern-structural-pair-fast-cache-capacity))]
+    [triple-other-right : i64
+      (+ right (ci.intern-structural-pair-fast-cache-capacity))]
+    [pair-fast-raw-slot : i64
+      (+ (ci.intern-structural-pair-fast-cache-base left right) 2)]
+    [pair : i64 (ci.intern-composite-pair-id left right)]
+    [fast-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-pair-fast-cache-address)]
+    [pair-other : i64 (ci.intern-composite-pair-id left pair-other-right)]
+    [triple : i64 (ci.intern-composite-triple-id left 0 right)]
+    [triple-other : i64
+      (ci.intern-composite-triple-id left 0 triple-other-right)]
+    [ok : bool
       (and
-        (=
-          (__tl-project-field
-            (array-ref ci.intern-active-core 0)
-            active-structural-cache-raws-address)
-          (cast 0 : u64))
-        (!=
-          (__tl-project-field
-            (array-ref ci.intern-active-core 0)
-            active-structural-pair-fast-cache-address)
-          (cast 0 : u64))
-        (= (ci.intern-composite-pair-id left right) small-pair))]
-    ;; Grow records past 1024 so `kinds` grows to 2048 and lazily allocates
-    ;; full `structural-cache-raws`.
-    [_grow : unit (intern-structural-reset-fill! 1100)]
-    [upgraded-ok : bool
-      (and
-        (!=
-          (__tl-project-field
-            (array-ref ci.intern-active-core 0)
-            active-structural-cache-raws-address)
-          (cast 0 : u64))
+        (!= fast-addr (cast 0 : u64))
         (=
           (array-length
             (__tl-project-field
@@ -485,104 +472,37 @@
                   (array-ref ci.intern-active-core 0)
                   structural-table-cell)
                 0)
-              structural-cache-raws))
-          (ci.intern-structural-cache-capacity))
-        (!=
-          (__tl-project-field
-            (array-ref ci.intern-active-core 0)
-            active-structural-pair-fast-cache-address)
-          (cast 0 : u64)))]
-    [_reset-after-upgrade : unit (ci.intern-reset!)]
-    [pair-other-right : i64
-      (+ right (ci.intern-structural-pair-cache-capacity))]
-    [triple-other-right : i64
-      (+ right (ci.intern-structural-triple-cache-capacity))]
-    [pair-slot : i64 (ci.intern-structural-pair-cache-slot left right)]
-    [pair-fast-raw-slot : i64
-      (+ (ci.intern-structural-pair-fast-cache-base left right) 2)]
-    [pair-secondary : i64
-      (ci.intern-structural-pair-cache-secondary-slot left right)]
-    [triple-slot : i64 (ci.intern-structural-triple-cache-slot left 0 right)]
-    [triple-secondary : i64
-      (ci.intern-structural-triple-cache-secondary-slot left 0 right)]
-    [pair : i64 (ci.intern-composite-pair-id left right)]
-    [pair-other : i64 (ci.intern-composite-pair-id left pair-other-right)]
-    [triple : i64 (ci.intern-composite-triple-id left 0 right)]
-    [triple-other : i64
-      (ci.intern-composite-triple-id left 0 triple-other-right)]
-    [raws-addr : u64
-      (__tl-project-field
-        (array-ref ci.intern-active-core 0)
-        active-structural-cache-raws-address)]
-    [fast-addr : u64
-      (__tl-project-field
-        (array-ref ci.intern-active-core 0)
-        active-structural-pair-fast-cache-address)]
-    [ok : bool
-      (and
-        lazy-ok
-        upgraded-ok
+              pair-fast-cache))
+          (ci.intern-structural-pair-fast-cache-words))
+        (=
+          (ci.intern-structural-pair-fast-cache-base left right)
+          (ci.intern-structural-pair-fast-cache-base left pair-other-right))
         (!= pair pair-other)
         (!= triple triple-other)
         (!= pair triple)
-        (=
-          pair-slot
-          (ci.intern-structural-pair-cache-slot left pair-other-right))
-        (=
-          triple-slot
-          (ci.intern-structural-triple-cache-slot left 0 triple-other-right))
-        (!=
-          pair-secondary
-          (ci.intern-structural-pair-cache-secondary-slot left pair-other-right))
-        (!=
-          triple-secondary
-          (ci.intern-structural-triple-cache-secondary-slot
-            left
-            0
-            triple-other-right))
-        (=
-          (ci.intern-active-u32-ref raws-addr pair-slot)
-          (ci.intern-structural-cache-encode-raw pair-other))
         (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair-other)
-        (=
-          (ci.intern-active-u32-ref raws-addr pair-secondary)
-          (ci.intern-structural-cache-encode-raw pair))
-        (=
-          (ci.intern-active-u32-ref raws-addr triple-slot)
-          (ci.intern-structural-cache-encode-raw triple-other))
-        (=
-          (ci.intern-active-u32-ref raws-addr triple-secondary)
-          (ci.intern-structural-cache-encode-raw triple))
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
             active-structural-len)
           4))]
+    ;; Re-lookup of evicted pair hits fingerprinted `map-slots` and republishes
+    ;; into `pair-fast-cache` without allocating a duplicate entry.
     (set!
       ok
       (and
         ok
         (= (ci.intern-composite-pair-id left right) pair)
         (= (ci.intern-composite-triple-id left 0 right) triple)
-        (=
-          (ci.intern-active-u32-ref raws-addr pair-slot)
-          (ci.intern-structural-cache-encode-raw pair))
         (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair)
-        (=
-          (ci.intern-active-u32-ref raws-addr triple-slot)
-          (ci.intern-structural-cache-encode-raw triple))
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
             active-structural-len)
           4)))
-    ;; Clear all cache placements without removing records to require canonical
-    ;; table lookup, then require publication to every placement again.
+    ;; Clear fast-cache slot to require canonical `map-slots` lookup and
+    ;; republish into `pair-fast-cache`.
     (ci.intern-active-i64-set! fast-addr pair-fast-raw-slot 0)
-    (ci.intern-active-u32-set! raws-addr pair-slot (cast 0 : u32))
-    (ci.intern-active-u32-set! raws-addr pair-secondary (cast 0 : u32))
-    (ci.intern-active-u32-set! raws-addr triple-slot (cast 0 : u32))
-    (ci.intern-active-u32-set! raws-addr triple-secondary (cast 0 : u32))
     (set!
       ok
       (and
@@ -590,18 +510,6 @@
         (= (ci.intern-composite-pair-id left right) pair)
         (= (ci.intern-composite-triple-id left 0 right) triple)
         (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair)
-        (=
-          (ci.intern-active-u32-ref raws-addr pair-slot)
-          (ci.intern-structural-cache-encode-raw pair))
-        (=
-          (ci.intern-active-u32-ref raws-addr pair-secondary)
-          (ci.intern-structural-cache-encode-raw pair))
-        (=
-          (ci.intern-active-u32-ref raws-addr triple-slot)
-          (ci.intern-structural-cache-encode-raw triple))
-        (=
-          (ci.intern-active-u32-ref raws-addr triple-secondary)
-          (ci.intern-structural-cache-encode-raw triple))
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
@@ -667,10 +575,10 @@
       [pair-again : i64 (ci.intern-composite-pair-id 1000005 2000005)]
       [triple-again : i64 (ci.intern-composite-triple-id 3000006 6 4000006)]
       (ci.intern-reset!)
-      ;; Enough records that eight bytes each outweigh the map (at most 8/3
-      ;; slots per record after growth) plus the whole cache.
+      ;; Enough records that eight words each outweigh the map (at most 8/3
+      ;; slots per record after growth) plus the pair fast cache.
       (intern-structural-reset-fill!
-        (+ (/ (* (ci.intern-structural-cache-capacity) 3) 16) 40000))
+        (+ (ci.intern-structural-pair-fast-cache-capacity) 2000))
       (let
         [full? : bool
           (not
@@ -1772,7 +1680,6 @@
       (= (array-length core.gen-map-id-slots) 0)
       (= (array-length core.map-dirty-log) 0)
       (= (array-length core.gen-map-dirty-log) 0)
-      (= (array-length table.structural-cache-raws) 0)
       (= (array-length table.pair-fast-cache) 0)
       (= core.source-resizes 0)
       (= core.generated-resizes 0)
@@ -2098,7 +2005,6 @@
           (= core.generated-resizes 0)
           (= core.map-resizes 0)
           (= core.gen-map-resizes 0)
-          (= (array-length table.structural-cache-raws) 0)
           (= (array-length table.pair-fast-cache) 0))
         (set! ok false)))
     ;; Second reset-to-floor! must remain sound after restoring pre-floor descriptors.

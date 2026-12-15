@@ -13,7 +13,7 @@
 (define fixture-remote : String
   "https://github.com/example/cache-fixture.git")
 (define fixture-commit : String
-  "ec9e3aa5960f02527116ea2a97423bb1d4997cd2")
+  "5b2da24ef67b07db1e254f7893041e715bdd496f")
 (define fixture-manifest : String
   "(package (name \"inventory_fixture\") (version \"1\") (kind staticlib))\n")
 (define fixture-stop : tx.Checkpoint
@@ -85,6 +85,20 @@
     (expect-io
       (cache.package-cache-write-file (& stage) "typelisp.pkg" (& manifest)))
     (when
+      (inventory.package-cache-inventory-bookkeeping? (& dep.pin-kind))
+      (expect-io
+        (cache.package-cache-write-file
+          (& stage)
+          (& dep.pin-kind)
+          "preexisting")))
+    ;; This commit tracks target/leaf. Only a hit may have target/out too.
+    (expect-io (fs.try-mkdir (& (fs.path-join (& stage) "target"))))
+    (expect-io (cache.package-cache-write-file (& stage) "target/leaf" "hello"))
+    (when
+      (string.eq (& dep.pin-kind) "unexpected-target")
+      (expect-io
+        (cache.package-cache-write-file (& stage) "target/out" "generated")))
+    (when
       (string.eq (& dep.pin-kind) "metadata-error")
       (expect-io
         (fs.try-mkdir
@@ -116,11 +130,19 @@
     (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
     (buffer.byte-buf-builder-append-string
       (&mut listing)
+      "040000 tree c21b2b64943bc265f7466fdf531d105376150bd2 -\ttarget")
+    (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
+    (buffer.byte-buf-builder-append-string
+      (&mut listing)
+      "100644 blob b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0 5\ttarget/leaf")
+    (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
+    (buffer.byte-buf-builder-append-string
+      (&mut listing)
       "100644 blob dc7768497192bea319b0e79bc584e02eb6841f2d      68\ttypelisp.pkg")
     (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
     (Ok
       (build.BuildPackageCheckoutProof
-        "tree e833cba2b4c03063ff8c0a363260651868bf4fbf\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"
+        "tree 9bf040b145f117feea7613d9bee21cd195f588be\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"
         (buffer.byte-buf-builder-finish-string (& listing))))))
 
 (define (fixture-fetch-with
@@ -270,6 +292,8 @@
       [(Err failure)
         (io.panic (& (build.build-package-render-failure failure)))]
       [(Ok _) unit])
+    (expect-io
+      (cache.package-cache-write-file (& entry) "target/out" "generated"))
     (let
       [parent : String (fs.dirname (& entry))]
       [before : String (fixture-listing (& parent))]
@@ -283,6 +307,9 @@
       (require
         (string.eq (& before) (& (fixture-listing (& parent))))
         "frozen fetch changed the cache listing"))
+    (expect-io (cache.package-cache-write-file (& entry) "target/leaf" "world"))
+    (expect-policy-failure (& root) "--offline" "is corrupt")
+    (expect-io (cache.package-cache-write-file (& entry) "target/leaf" "hello"))
     (expect-io (fs.try-remove-file (& (fs.path-join (& entry) "src/lib.tl"))))
     (expect-policy-failure (& root) "--offline" "is corrupt")
     (require
@@ -364,6 +391,26 @@
       "marker-error"
       tx.never-cancelled
       "write cache proof")
+    (let
+      [proofs
+        (array
+          (string.copy (& inventory.package-cache-commit-proof-name))
+          (string.copy (& inventory.package-cache-inventory-name))
+          (string.copy (& inventory.package-cache-metadata-name))
+          (string.copy (& inventory.package-cache-complete-marker-name)))]
+      (for [name (& proofs)]
+        (expect-fetch-failure
+          (& root)
+          name
+          (string.copy name)
+          tx.never-cancelled
+          "already exists")))
+    (expect-fetch-failure
+      (& root)
+      "unexpected-target"
+      "unexpected-target"
+      tx.never-cancelled
+      "unexpected checkout entries")
     (fixture-policy-suite (& root))
     42))
 

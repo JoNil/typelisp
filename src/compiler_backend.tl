@@ -29593,38 +29593,48 @@ tl_shared_object_init:
                   (compiler-backend-assembly-stream-finish!
                     backend-state
                     stream)]
+                [finish-coff? : bool
+                  (and
+                    (!= arg-entries 0)
+                    (be_state.compiler-backend-target-coff? target))]
+                ;; Count only surviving calls. Folded aliases no longer have
+                ;; an individual .globl/label pair and must share one entry.
+                (when
+                  finish-coff?
+                  (unsafe
+                    (arena.set! final-home-arena))
+                  (set!
+                    final
+                    (text_buf.append
+                      (text_buf.empty)
+                      (compiler-backend-closed-executable-finish
+                        backend-state
+                        target
+                        (& export-hashes)
+                        emit-entry
+                        (text_buf.render final)))))
                 (when
                   (not (= arg-entries 0))
                   (unsafe
                     (arena.set! emit-arena))
                   (set!
                     final
-                    (if (> compiler-backend-cold-outline-count 0)
-                      (be_peephole.compiler-backend-arg-entry-optimize-with-ranges
-                        final
-                        (be_state.compiler-backend-state-mir-data-sink-address
-                          backend-state)
-                        (unsafe
-                          (ptr-read
-                            (int->ptr
-                              (cast arg-entries : u64)
-                              : (Ptr be_state.CompilerBackendArgEntries))))
-                        final-home-arena
-                        compiler-backend-cold-outline-count
-                        (& compiler-backend-cold-outline-chunk-starts)
-                        (& compiler-backend-cold-outline-chunk-ends)
-                        (&mut compiler-backend-cold-outline-starts)
-                        (&mut compiler-backend-cold-outline-ends))
-                      (be_peephole.compiler-backend-arg-entry-optimize
-                        final
-                        (be_state.compiler-backend-state-mir-data-sink-address
-                          backend-state)
-                        (unsafe
-                          (ptr-read
-                            (int->ptr
-                              (cast arg-entries : u64)
-                              : (Ptr be_state.CompilerBackendArgEntries))))
-                        final-home-arena))))
+                    (be_peephole.compiler-backend-arg-entry-optimize
+                      final
+                      target
+                      (be_state.compiler-backend-state-mir-data-sink-address
+                        backend-state)
+                      (unsafe
+                        (ptr-read
+                          (int->ptr
+                            (cast arg-entries : u64)
+                            : (Ptr be_state.CompilerBackendArgEntries))))
+                      final-home-arena
+                      compiler-backend-cold-outline-count
+                      (& compiler-backend-cold-outline-chunk-starts)
+                      (& compiler-backend-cold-outline-chunk-ends)
+                      (&mut compiler-backend-cold-outline-starts)
+                      (&mut compiler-backend-cold-outline-ends))))
                 (unsafe
                   (arena.destroy emit-arena))
                 (unsafe
@@ -29640,6 +29650,7 @@ tl_shared_object_init:
                   backend-state
                   (& export-hashes))
                 (cond
+                  [finish-coff? (Ok final)]
                   [(be_state.compiler-backend-state-emission-target-policy
                     backend-state).shared-object
                     (compiler-backend-cold-outline-reset!)
@@ -29837,7 +29848,7 @@ tl_shared_object_init:
             backend-state)
           (not
             (be_state.compiler-backend-state-optimize-for-size? backend-state)))
-        (mir_shrink.outline-runs! sink)
+        (mir_shrink.outline-runs! sink false)
         (mir_shrink.merge-tails! sink false)))))
 
 (define (compiler-backend-fold-closed-image
@@ -29906,13 +29917,13 @@ tl_shared_object_init:
             (&mut compiler-backend-cold-outline-starts)
             (&mut compiler-backend-cold-outline-ends)
             (& mir-roots))))]
-    ;; Typed MIR functions share identical tails as the ELF size-mode text
-    ;; does below. At -O2, warm tails have a higher threshold.
     (when
       (and opt-size? (not coff?))
-      (mir_shrink.merge-tails!
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)
-        true))
+      (let
+        [sink
+          (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+        (mir_shrink.merge-tails! sink true)
+        (unless debug-info? (mir_shrink.outline-runs! sink true))))
     (cond
       [cold-outline?
         (let
