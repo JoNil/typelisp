@@ -430,13 +430,13 @@ in asm
 narrow ranges:^[[:space:]]+\.type _tl_arg_entry_record,@function$~^_tl_arg_entry_record:$
 count = 1 ^[[:space:]]+\.local "__tl_arg_entry:[0-9]+"$
 capture entry ^("__tl_arg_entry:[0-9]+"):$
-order {{entry}}: || movq %r12, %rdi || .size {{entry}}, . - {{entry}} || _tl_arg_entry_record:
+order {{entry}}: || movq %r15, %rdi || .size {{entry}}, . - {{entry}} || _tl_arg_entry_record:
 in fn main
 count = 3 ^[[:space:]]+call {{entry}}$
 count = 1 ^[[:space:]]+call _tl_arg_entry_record$
-order movq %r15, %rdi || movl $4, %esi || call _tl_arg_entry_record
-order movq %r12, %rdi || movl $7, %esi || call _tl_arg_entry_single
-order movq %r12, %rsi || movl $4, %edx || call *(%r10)
+order movq %r12, %rdi || movl $4, %esi || call _tl_arg_entry_record
+order movq %r15, %rdi || movl $7, %esi || call _tl_arg_entry_single
+order movq %r15, %rsi || movl $4, %edx || call *(%r10)
 
 case arg-entry-win64
 source tests/fixtures/arg_entry.tl
@@ -456,8 +456,8 @@ assemble
 in asm
 narrow ranges:^[[:space:]]+\.type _tl_arg_entry_value_record,@function$~^_tl_arg_entry_value_record:$
 capture entry ^("__tl_arg_entry:[0-9]+"):$
-order {{entry}}: || movq %r12, %rdi || .size {{entry}}, . - {{entry}} || _tl_arg_entry_value_record:
+order {{entry}}: || movq %r15, %rdi || .size {{entry}}, . - {{entry}} || _tl_arg_entry_value_record:
 in fn main
 count = 2 ^[[:space:]]+call {{entry}}$
 not-contains call _tl_arg_entry_value_record
-not-match ^[[:space:]]+movq %r12, %rdi$
+not-match ^[[:space:]]+movq %r15, %rdi$
