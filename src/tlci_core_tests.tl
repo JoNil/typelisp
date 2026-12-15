@@ -123,23 +123,23 @@
         (tlci.tlci-spmd-specializations-push
           (tlci.tlci-spmd-specializations-push
             (tlci.tlci-spmd-specializations-with-capacity 2)
-            (& avx))
-          (& scalar)))]
+            avx)
+          scalar))]
     [beta : tlci.TlciSpmdCallable
       (tlci.tlci-make-spmd-callable
         "demo.beta"
         "(-> i64 i64)"
         (tlci.tlci-spmd-specializations-push
           (tlci.tlci-spmd-specializations-with-capacity 1)
-          (& future)))]
+          future))]
     (tlci.tlci-make-metadata-v2
       "demo"
       "0.2.0"
       (tlci.tlci-spmd-callables-push
         (tlci.tlci-spmd-callables-push
           (tlci.tlci-spmd-callables-with-capacity 2)
-          (& alpha))
-        (& beta)))))
+          alpha)
+        beta))))
 
 (define (tlci-test-bytes3 [a : i64] [b : i64] [c : i64]) : (__tl_dyn-array u8)
   (let
@@ -597,22 +597,20 @@
     (for [index (iterator.range 0 33)]
       (tlci.tlci-spmd-specializations-push!
         (&mut specializations)
-        (&
-          (tlci.tlci-make-spmd-specialization
-            "spmd-call-v1"
-            "scalar"
-            (+ index 1)
-            "u"
-            "u"
-            -1
-            (str_cat.str-cat "specialization-" (string.int->string index)))))
+        (tlci.tlci-make-spmd-specialization
+          "spmd-call-v1"
+          "scalar"
+          (+ index 1)
+          "u"
+          "u"
+          -1
+          (str_cat.str-cat "specialization-" (string.int->string index))))
       (tlci.tlci-spmd-callables-push!
         (&mut callables)
-        (&
-          (tlci.tlci-make-spmd-callable
-            (str_cat.str-cat "helper-" (string.int->string index))
-            "(-> i64 i64)"
-            (tlci.tlci-spmd-specializations-empty)))))
+        (tlci.tlci-make-spmd-callable
+          (str_cat.str-cat "helper-" (string.int->string index))
+          "(-> i64 i64)"
+          (tlci.tlci-spmd-specializations-empty))))
     (for [index (iterator.range 0 33)]
       (let
         [specialization : tlci.TlciSpmdSpecialization
@@ -775,7 +773,7 @@
         (tlci.tlci-content-hash bytes))
       (match (tlci.tlci-parse-image (& bytes) true)
         [(Err message) (Rejected message)]
-        [(Ok image) (tlci.tlci-image-admit-host image host-platform)])]))
+        [(Ok image) (tlci.tlci-image-admit-host (& image) host-platform)])]))
 
 (define (tlci-test-host-platform-admission-ok?) : bool
   (let
@@ -820,7 +818,7 @@
               (tlci.tlci-host-platform-name host-platform)))]
         [_ false])
       (match (tlci.tlci-image-admit-host
-        (tlci-test-platform-image 99 true)
+        (& (tlci-test-platform-image 99 true))
         host-platform)
         [(Rejected message)
           (string.eq
@@ -828,7 +826,7 @@
             "tlci: package `demo` image uses unsupported host platform 99")]
         [_ false])
       (match (tlci.tlci-image-admit-host
-        (tlci-test-platform-image 99 false)
+        (& (tlci-test-platform-image 99 false))
         host-platform)
         [(Rejected message)
           (string.eq

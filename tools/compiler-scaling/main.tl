@@ -21,6 +21,8 @@
 ;;           the `decls` program's units and callers inside one generated
 ;;           module, each unit defined by its own invocation of a `: Decls`
 ;;           macro (macro expansions within one module).
+;;   wrap    one cold function with an early exit and three arms, each <size>
+;;           call-free branches before a call (prologue placement, `build`).
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat)
@@ -171,9 +173,45 @@
       "(define (main) : i64\n  (let\n    [w : Wide (make)]\n    (if (= (total (& w)) {}) 42 1)))\n"
       expected)))
 
+;; wrap: step i of arm j stores i mod 1000 + j when b is 3i + j; the arm then
+;; calls `note` and reads `z`, so only the early exit avoids the frame.
+(define (emit-wrap [size : i64]) : unit
+  (let
+    [arm : i64 1]
+    [seen : i64 1]
+    [expected : i64 5]
+    (scaling-line
+      "(define seen : i64 1)\n(define (note [k : i64]) (:cold) : i64\n  (set! seen (bit-and (+ (* seen 3) k) 1048575))\n  seen)\n")
+    (scaling-line
+      "(define (wrap [a : i64] [b : i64] [z : i64]) (:cold) : i64\n  (if (< a 0)\n    b")
+    (while (<= arm 3)
+      (let
+        [index : i64 0]
+        (if (< arm 3)
+          (io.print-format "    (if (= a {})\n      (begin\n" arm)
+          (scaling-line "      (begin"))
+        (while (< index size)
+          (let
+            [key : i64 (+ (* index 3) arm)]
+            [value : i64 (+ (% index 1000) arm)]
+            (io.print-format
+              "        (when (= b {}) (set! seen {}))\n"
+              key
+              value)
+            (when (= key 17) (set! seen value))
+            (set! index (+ index 1))))
+        (io.print-format "        (+ (note {}) z))\n" arm)
+        (set! seen (bit-and (+ (* seen 3) arm) scaling-mask))
+        (set! expected (+ expected (+ seen 3)))
+        (set! arm (+ arm 1))))
+    (scaling-line "    ))))\n")
+    (io.print-format
+      "(define (main) : i64\n  (let\n    [r1 : i64 (wrap 1 17 3)]\n    [r2 : i64 (wrap 2 17 3)]\n    [r3 : i64 (wrap 3 17 3)]\n    [r0 : i64 (wrap -1 5 6)]\n    (if (= (+ (+ r1 r2) (+ r3 r0)) {}) 42 1)))\n"
+      expected)))
+
 (define (scaling-usage) : i64
   (io.print-error
-    "usage: compiler-scaling <decls|cfg|fields|expansions> <size>\n  size is a decimal integer from 1 to 1000000\n")
+    "usage: compiler-scaling <decls|cfg|fields|expansions|wrap> <size>\n  size is a decimal integer from 1 to 1000000\n")
   2)
 
 ;; A size is digits only: `string.>int` alone would read "12x" as 12.
@@ -213,5 +251,8 @@
                 0]
               [(string.eq (& dimension) "expansions")
                 (emit-expansions size)
+                0]
+              [(string.eq (& dimension) "wrap")
+                (emit-wrap size)
                 0]
               [else (scaling-usage)])))))))

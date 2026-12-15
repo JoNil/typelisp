@@ -262,13 +262,17 @@
 
 (define (compiler-check-diagnostic-with-fallback-path
   [diag : cdiag.CompilerDiagnostic]
-  [path : String])
+  [path : (& path str)])
   (:cold) : cdiag.CompilerDiagnostic
-  (cdiag.compiler-diagnostic-with-fallback-path diag path))
+  (if (and
+    (not (string.eq path ""))
+    (string.eq (cdiag.compiler-diagnostic-path (& diag)) ""))
+    (cdiag.compiler-diagnostic-with-path (& diag) path)
+    diag))
 
 (define (compiler-check-diagnostics-with-fallback-path
   [diagnostics : cdiag.CompilerDiagnosticList]
-  [path : String])
+  [path : (& path str)])
   (:cold) : cdiag.CompilerDiagnosticList
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
@@ -279,7 +283,7 @@
         (&mut out)
         (compiler-check-diagnostic-with-fallback-path
           (cdiag.compiler-diagnostic-list-get diagnostics index)
-          (owned_view.compiler-owned-shared-view path))))
+          path)))
     out))
 
 (define (compiler-check-diagnostic-before?
@@ -387,7 +391,7 @@
   (tc.compiler-typecheck-reset-intern-owned-state!))
 
 (define (compiler-check-program
-  [path : String]
+  [path : (& path str)]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
@@ -399,7 +403,7 @@
     (cfg compile-profile (compiler-check-profile-start))
     (match (events.compiler-phase
       "typecheck"
-      (& path)
+      path
       (compiler_typecheck_api.typecheck-compiler-request-checked
         (compiler_typecheck_api.TypecheckRequest
           (compiler_load.compiler-load-serial-test-session-state)
@@ -408,7 +412,7 @@
           (ast.ast-program decls)
           paths
           stdlib-roots
-          (compiler_load.compiler-load-dirname (& path))
+          (compiler_load.compiler-load-dirname path)
           cfgs
           cache-scope
           (ast.ast-node-pool-context-capture-active)
@@ -420,13 +424,13 @@
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))
           (if (lower.lower-checked-program-has-unsupported-callable-reference-parameter?
             (& (compiler_load.compiler-load-serial-test-session-state))
-            (& path)
+            path
             ctx
             checked-paths)
             (Err
               (cdiag.compiler-diagnostic-list-box-single
                 (box
-                  (cdiag.compiler-diagnostic-with-fallback-path
+                  (compiler-check-diagnostic-with-fallback-path
                     (lower.lower-function-reference-support-diagnostic)
                     path)))
               (compiler-check-advisories-for-job job-state))
@@ -450,7 +454,7 @@
       (__tl-box-place diag))))
 
 (define (compiler-check-loaded-with-prelude
-  [path : String]
+  [path : (& path str)]
   [prelude-decls : ast.AstDeclList]
   [prelude-paths : ast.AstDeclPathList]
   [loaded : compiler_load.ResultCompilerLoadWithPaths]
@@ -485,7 +489,7 @@
                 tc.TcUnusedUnsafeExcludedFunctions.None)]
             [(Prepare prepare)
               (prepare
-                (& path)
+                path
                 decls
                 paths
                 (tc.tc-unused-unsafe-tracking-enabled?
@@ -534,7 +538,7 @@
     [(Parsed _) unit]))
 
 (define (compiler-check-source-with-prelude-recovery
-  [path : String]
+  [path : (& path str)]
   [entry : CompilerCheckEntry]
   [prelude-decls : ast.AstDeclList]
   [prelude-paths : ast.AstDeclPathList]
@@ -548,8 +552,8 @@
   (:cold) : ResultCompilerCheck
   (match (events.compiler-phase
     "parse"
-    (& path)
-    (compiler-check-entry-parse (& path) entry cfgs error-limit))
+    path
+    (compiler-check-entry-parse path entry cfgs error-limit))
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -558,13 +562,13 @@
       (let
         [parse-identity : compiler_load.CompilerLoadParseIdentity
           (compiler_load.compiler-load-parse-identity
-            (& path)
+            path
             (& (compiler_load.compiler-load-canonical-module-id-from-path path))
             No)]
         [loaded : compiler_load.ResultCompilerLoadWithPaths
           (events.compiler-phase
             "load"
-            (& path)
+            path
             (compiler_load.compiler-load-program-with-paths-and-roots-expect-cfg
               path
               program
@@ -588,7 +592,7 @@
             preparation)))]))
 
 (define (compiler-check-loaded-cache-with-paths
-  [path : String]
+  [path : (& path str)]
   [loaded : compiler_load.ResultCompilerLoadWithPaths]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
@@ -656,24 +660,24 @@
     result))
 
 (define (compiler-check-file-with-roots-and-cfg
-  [path : String]
+  [path : (& path str)]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : ResultCompilerCheck
   (match (events.compiler-phase
     "read"
-    (& path)
-    (compiler_load.compiler-load-try-read-file-text (& path)))
+    path
+    (compiler_load.compiler-load-try-read-file-text path))
     [(OkIoString source)
       (compiler-check-source-with-roots-and-cfg path source stdlib-roots cfgs)]
     [(ErrIoString _)
       (Err
         (cdiag.compiler-diagnostic-list-box-single
-          (compiler_load.compiler-load-source-read-diagnostic (& path)))
+          (compiler_load.compiler-load-source-read-diagnostic path))
         (cdiag.compiler-advisory-list-empty))]))
 
 (define (compiler-check-package-source-with-prelude-recovery
-  [path : String]
+  [path : (& path str)]
   [entry : CompilerCheckEntry]
   [prelude-decls : ast.AstDeclList]
   [prelude-paths : ast.AstDeclPathList]
@@ -686,7 +690,7 @@
   [error-limit : i64]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
-  (match (compiler-check-entry-parse (& path) entry cfgs error-limit)
+  (match (compiler-check-entry-parse path entry cfgs error-limit)
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -695,7 +699,7 @@
       (let
         [parse-identity : compiler_load.CompilerLoadParseIdentity
           (compiler_load.compiler-load-parse-identity
-            (& path)
+            path
             (& (compiler_load.compiler-load-canonical-module-id-from-path path))
             No)]
         [loaded : compiler_load.ResultCompilerLoadWithPaths
@@ -712,19 +716,22 @@
         (compiler-check-result-within-budget
           (deref diagnostics)
           (tc.tc-job-state-error-budget job-state)
-          (compiler-check-loaded-with-prelude
-            path
-            prelude-decls
-            prelude-paths
-            loaded
-            (owned_view.compiler-owned-shared-view stdlib-roots)
-            cfgs
-            (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
-              "typecheck-prefix-check"
+          (let
+            [cache-scope : String
+              (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
+                "typecheck-prefix-check"
+                (& stdlib-roots)
+                cfgs)]
+            (compiler-check-loaded-with-prelude
+              path
+              prelude-decls
+              prelude-paths
+              loaded
               stdlib-roots
-              cfgs)
-            job-state
-            preparation)))]))
+              cfgs
+              cache-scope
+              job-state
+              preparation))))]))
 
 (define (compiler-check-target-from-cfgs [cfgs : sym_i64_env.SymI64Env])
   (:cold) : target_cfg.CompilerTargetCfg
@@ -751,7 +758,7 @@
     (unless
       overlay-active
       (compiler_dependency_tlci.compiler-dependency-tlci-prepare-deps!
-        (owned_view.compiler-owned-shared-view load-state)
+        (& load-state)
         (string.copy manifest-dir)
         (compiler_load.clone-compiler-pkg-deps deps)))
     (match (tli_cli.tli-open-catalog-for-session!
@@ -797,16 +804,16 @@
       (compiler_load.compiler-load-session-state-source-provider-active?
         (& load-state))
       (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
-        (compiler_load.compiler-load-serial-test-session-state)
+        (& (compiler_load.compiler-load-serial-test-session-state))
         false))
     (cfg
       dependency-tlci-verification
       (compiler_dependency_tlci.compiler-dependency-tlci-verification-record!
-        (owned_view.compiler-owned-shared-view load-state)
+        (& load-state)
         "runtime-finished"
         -1))
     (compiler_dependency_tlci.compiler-dependency-tlci-verification-finish!
-      (owned_view.compiler-owned-shared-view load-state))
+      (& load-state))
     (compiler_load.compiler-load-tli-release!)
     (match (compiler_load.compiler-load-session-state-dependency-catalog-release!
       load-state)
@@ -988,25 +995,28 @@
     (cfg compile-profile (compiler-check-profile-start))))
 
 (define (compiler-check-package-loaded
-  [path : String]
+  [path : (& path str)]
   [loaded : compiler_load.ResultCompilerLoadWithPaths]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [job-state : tc.TcJobState])
   (:cold) : ResultCompilerCheckWithPaths
-  (compiler-check-loaded-cache-with-paths
-    path
-    loaded
-    (owned_view.compiler-owned-shared-view stdlib-roots)
-    cfgs
-    (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
-      "typecheck-prefix-check"
+  (let
+    [cache-scope : String
+      (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
+        "typecheck-prefix-check"
+        (& stdlib-roots)
+        cfgs)]
+    (compiler-check-loaded-cache-with-paths
+      path
+      loaded
       stdlib-roots
-      cfgs)
-    job-state))
+      cfgs
+      cache-scope
+      job-state)))
 
 (define (compiler-check-package-entry-file-with-roots-and-cfg
-  [path : String]
+  [path : (& path str)]
   [stdlib-roots : svec.Vec]
   [manifest-dir : String]
   [deps : compiler_load.CompilerPkgDeps]
@@ -1018,7 +1028,7 @@
   (:cold) : ResultCompilerCheckWithPaths
   (compiler-check-package-begin! job-state)
   (match (compiler-check-package-open-tli-and-deps!
-    (& path)
+    path
     (compiler-check-target-from-cfgs cfgs)
     (& stdlib-roots)
     (& manifest-dir)
@@ -1035,12 +1045,12 @@
       (let
         [result : ResultCompilerCheckWithPaths
           (compiler-check-package-loaded
-            (owned_view.compiler-owned-shared-view path)
+            path
             (events.compiler-phase
               "load"
-              (& path)
+              path
               (compiler_load.compiler-load-package-file-with-runtime-cfg
-                (& path)
+                path
                 (& stdlib-roots)
                 (& manifest-dir)
                 (& deps)
@@ -1106,7 +1116,7 @@
             prepare)]
         [(File path)
           (compiler-check-source-with-roots-and-cfg-and-job-state
-            (owned_view.compiler-owned-shared-view path)
+            (& path)
             (compiler_load.compiler-load-session-read-source-text path)
             request.stdlib-roots
             parse-cfgs
@@ -1128,7 +1138,7 @@
     result))
 
 (define (compiler-check-source-prepared
-  [path : String]
+  [path : (& path str)]
   [entry : CompilerCheckEntry]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
@@ -1145,7 +1155,7 @@
     (cfg compile-profile (compiler-check-profile-start))
     (match (tli_cli.tli-open-catalog-for-session!
       (& (compiler_load.compiler-load-serial-test-session-state))
-      (& path)
+      path
       (compiler-check-target-from-cfgs cfgs)
       (& stdlib-roots)
       cfgs
@@ -1154,10 +1164,16 @@
       [(Err tli-msg)
         (Err
           (cdiag.compiler-diagnostic-list-box-single
-            (box (cdiag.compiler-diagnostic-at-start path tli-msg)))
+            (box
+              (cdiag.compiler-diagnostic-at-start (string.copy path) tli-msg)))
           (compiler-check-advisories-for-job job-state))]
       [(Ok)
         (let
+          [cache-scope : String
+            (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
+              "typecheck-prefix-check"
+              (& stdlib-roots)
+              cfgs)]
           [result : ResultCompilerCheck
             (match (compiler_load.compiler-load-core-macro-prelude-with-roots-cfg
               (sym_i64_env.sym-i64-empty)
@@ -1172,12 +1188,9 @@
                     prelude-paths
                     (& prelude-modules))
                   prelude-seen
-                  (owned_view.compiler-owned-shared-view stdlib-roots)
+                  stdlib-roots
                   cfgs
-                  (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
-                    "typecheck-prefix-check"
-                    stdlib-roots
-                    cfgs)
+                  cache-scope
                   job-state
                   error-limit
                   preparation)]
@@ -1191,7 +1204,7 @@
           result)])))
 
 (define (compiler-check-source-with-roots-and-cfg-and-job-state
-  [path : String]
+  [path : (& path str)]
   [source : String]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
@@ -1244,7 +1257,7 @@
         result)]))
 
 (define (compiler-check-source-with-roots-and-cfg
-  [path : String]
+  [path : (& path str)]
   [source : String]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])

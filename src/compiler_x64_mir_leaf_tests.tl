@@ -21,6 +21,7 @@
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_wrap as wrap)
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
@@ -2627,7 +2628,8 @@
       (__tl_make-array mir_leaf.MirAddr 2)
       false
       (no-vars)
-      (no-vars))))
+      (no-vars)
+      (wrap.wrap-new 0))))
 
 ;; Every home of the dividend and the result, shared ones included, against
 ;; every divisor shape: the result is exact, the dividend is read before its
@@ -3479,7 +3481,12 @@
     [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     (match (& blocks)
       [(Array seq)
-        (mir_leaf.layout-blocks! seq (& lbls) (&mut order) (&mut pos))])
+        (mir_leaf.layout-blocks!
+          seq
+          (& (__tl_make-array i64 0))
+          (& lbls)
+          (&mut order)
+          (&mut pos))])
     (for [bi (iterator.range 0 5)]
       (test.assert-i64-eq
         (array-ref order bi)
@@ -3501,7 +3508,12 @@
     [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     (match (& blocks)
       [(Array seq)
-        (mir_leaf.layout-blocks! seq (& lbls) (&mut order) (&mut pos))])
+        (mir_leaf.layout-blocks!
+          seq
+          (& (__tl_make-array i64 0))
+          (& lbls)
+          (&mut order)
+          (&mut pos))])
     (test.assert-i64-eq (array-ref order 4) 3 "the noreturn block sinks last")
     (test.assert-i64-eq (array-ref pos 3) 4 "pos is the inverse of order")))
 
@@ -7587,6 +7599,117 @@ out:
         (test.assert-true
           (string.eq (& mir-out) (& txt-out))
           "a switch in a loop must match the legacy exit code")))))
+
+;; Prologues of the function named by `needle`, or 0 if one opens it. On Win64
+;; one starts the unwind range, and no jump leaves that range.
+(define (late-prologues [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (let
+    [found : i64 0]
+    (for [f (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots f))]
+        [run? : bool false]
+        (when
+          (string.contains (& fu.symbol) needle)
+          (for [b (iterator.range 0 fu.block-count)]
+            (for [i
+              (iterator.range
+                (array-ref u.fn-block-starts.slots (+ fu.block-start b))
+                (if (< (+ b 1) fu.block-count)
+                  (array-ref u.fn-block-starts.slots (+ fu.block-start (+ b 1)))
+                  (+ fu.instr-start fu.instr-len)))]
+              (let
+                [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                [op : i64 (cast ins.op : i64)]
+                [range : i64 (mir_obj.mir-seh-range fu b)]
+                [setup? : bool
+                  (or
+                    (= op mir_obj.mir-op-push-r)
+                    (and
+                      (= op mir_obj.mir-op-alu-ri)
+                      (= (cast ins.dst : i64) mir_leaf.r-rsp)
+                      (= (cast ins.cc : i64) mir_obj.mir-alu-sub)))]
+                (when
+                  (and setup? (not run?))
+                  (when (= i fu.instr-start) (return 0))
+                  (+= found 1)
+                  (when
+                    (>= fu.seh-push-count 0)
+                    (test.assert-i64-eq range b "a prologue opens its range")))
+                (set! run? setup?)
+                (when
+                  (and
+                    (= op mir_obj.mir-op-jmp)
+                    (>= fu.seh-push-count 0)
+                    (>= range 0))
+                  (test.assert-i64-eq
+                    (mir_obj.mir-seh-range fu ins.imm)
+                    range
+                    "a jump stays in its unwind range"))))))))
+    found))
+
+(test
+  mir-cold-early-exits-run-without-the-frame
+  ;; `guard`: one way around. `routed`: two arms would need a prologue each.
+  ;; `looped`: the prologue stands before the loop, not in it. `crossed`: its
+  ;; first result lives where an argument still waits. `stacked`:
+  ;; the exit reads a stack argument. `shared`: both sides end in one return.
+  (let
+    [src
+      "(define seen : i64 1)
+(define runs : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (guard [a : i64] [b : i64]) (:cold) : i64 (if (< a 0) b (+ (note a) b)))
+(define (routed [k : i64] [a : i64] [b : i64]) (:cold) : i64
+  (match k
+    [0 (guard b a)]
+    [1 (+ (note a) (* 2 (+ (note b) a)))]
+    [2 (- a b)]
+    [3 (guard a b)]
+    [4 (* (note b) (+ (note a) b))]
+    [_ b]))
+(define (looped [n : i64] [a : i64]) (:cold) : i64
+  (if (<= n 0)
+    a
+    (let [i : i64 0] [s : i64 a]
+      (while (< i n) (set! s (+ s (note (+ s i)))) (set! i (+ i 1)))
+      s)))
+(define (crossed [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (let [x : i64 (bit-xor (+ a b) d)]
+    (if (< x c) (- (+ x c) (* d b)) (+ (note x) (+ (* a 3) (+ (* b 5) (+ c d)))))))
+(define (stacked [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) (:cold) : i64
+  (if (= a 0) (- h g) (+ (note (+ g b)) (+ (* h 3) (+ c (+ d (+ e f)))))))
+(define (shared [a : i64] [b : i64]) (:cold) : i64
+  (begin
+    (when (> a 3) (set! runs (+ runs (note b))) (when (> b 5) (set! runs (+ runs (note a)))))
+    b))
+(define (main) : i64
+  (let [t : i64 0] [i : i64 -2]
+    (while (< i 7)
+      (set! t (% (+ (* t 7) (+ (guard i 4) (+ (routed i 9 5) (+ (looped i 3) (+ (crossed i 2 8 1) (+ (stacked i 1 2 3 4 5 6 7) (shared i 6))))))) 1000003))
+      (set! i (+ i 1)))
+    (bit-and (+ t (+ runs seen)) 127)))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        (for [name (array "guard" "looped" "stacked" "shared")]
+          (test.assert-i64-eq (late-prologues (& u) name) 1 name))
+        (test.assert-i64-eq
+          (late-prologues (& u) "crossed")
+          0
+          "a frameless result would overwrite an argument")
+        (test.assert-i64-eq
+          (late-prologues (& u) "routed")
+          0
+          "one prologue cannot serve both calling arms")))
+    (assert-runs-like-legacy (& src) "37|")))
 
 ;; `name`'s first compare with memory as `w << 40 | imm << 8 | cc`, the
 ;; condition being the one the next instruction reads; -1 without one.
