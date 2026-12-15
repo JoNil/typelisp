@@ -6617,12 +6617,27 @@
       (set! (array-ref done (array-ref top k)) true))
     (* ntop 8)))
 
+;; The copies into `v` all come from a variable that only copies of `v` set.
+(define (copy-twins?
+  [twin : (& (__tl_dyn-array i64))]
+  [defs : (& (__tl_dyn-array i64))]
+  [v : i64]) : bool
+  (let
+    [w : i64 (array-ref twin v)]
+    (and
+      (var-ok? w (array-length twin))
+      (= (array-ref defs w) 0)
+      (= (array-ref twin w) v))))
+
 ;; A spilled address inside a frame object, whose only def is an `AddrOf` or a
 ;; constant `Gep` off such an address, needs no slot: every use addresses the
 ;; object off %rsp, which holds still wherever a reload of that slot could
-;; stand. Takes such variables out of `regs`; returns their addresses, with the
-;; object's variable as `idx`. An offset outside the object is left alone: it
-;; could reach another slot or overflow the displacement.
+;; stand. Nor does the spilled copy the caller-save rewrite makes of such an
+;; address: `w = v` ahead of a call, `v = w` behind it, and no other def. The
+;; second copy forms the address anew. Takes such variables out of `regs`;
+;; returns their addresses, with the object's variable as `idx`. An offset
+;; outside the object is left alone: it could reach another slot or overflow
+;; the displacement.
 (define (frame-addrs!
   [bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
@@ -6634,7 +6649,10 @@
     [vars : i64 (array-length (deref regs))]
     [da : (__tl_dyn-array MirAddr) (__tl_make-array MirAddr vars)]
     [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    ;; The one variable `v` is copied from, or -1; such copies are no `defs`.
+    [twin : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     (for [v (it.range 0 vars)]
+      (set! (array-ref twin v) -1)
       (set! (array-ref da v) (no-addr))
       (set! (array-ref defs v) 0))
     (for [p (it.range 0 params.len)]
@@ -6650,6 +6668,11 @@
                 (var-ok? d vars)
                 (+= (array-ref defs d) 1)
                 (match (& (array-ref ins.slots i))
+                  [(Mov _ (Var src) _)
+                    (when
+                      (or (= (array-ref twin d) -1) (= (array-ref twin d) src))
+                      (set! (array-ref twin d) src)
+                      (-= (array-ref defs d) 1))]
                   [(AddrOf _ src _)
                     (set! (array-ref da d) (MirAddr true no-reg src 0 0))]
                   [(Gep _ (Var base) (I64 k) ety)
@@ -6676,24 +6699,38 @@
                 (array-ref da a.base)
                 (no-addr))]
             (set! a (MirAddr up.ok no-reg up.idx 0 (+ up.disp a.disp)))))
+        (unless
+          (and
+            a.ok
+            (var-ok? a.idx vars)
+            (>= a.disp 0)
+            (<=
+              a.disp
+              (*
+                (array-ref scan.addr-words a.idx)
+                (pick (grp? (array-ref scan.var-tys a.idx)) 16 8)))
+            (= (array-ref defs v) 1)
+            (or (= (array-ref twin v) -1) (copy-twins? (& twin) (& defs) v))
+            (= (array-ref regs a.idx) reg-spill)
+            (array-ref scan.force-stack a.idx)
+            (not (array-ref scan.force-stack v))
+            (= (array-ref scan.addr-words v) 0))
+          (set! a (no-addr)))
+        (set! (array-ref da v) a)))
+    ;; A copy has the higher id.
+    (for [k (it.range 1 (+ vars 1))]
+      (let
+        [v : i64 (- vars k)]
+        [w : i64 (array-ref twin v)]
+        (when
+          (and (= (array-ref defs v) 0) (var-ok? w v) (array-ref da w).ok)
+          (set! (array-ref da v) (array-ref da w)))
         (if (and
-          a.ok
-          (var-ok? a.idx vars)
-          (>= a.disp 0)
-          (<=
-            a.disp
-            (*
-              (array-ref scan.addr-words a.idx)
-              (pick (grp? (array-ref scan.var-tys a.idx)) 16 8)))
-          (= (array-ref defs v) 1)
+          (array-ref da v).ok
           (= (array-ref regs v) reg-spill)
-          (= (array-ref regs a.idx) reg-spill)
-          (array-ref scan.force-stack a.idx)
           (not (array-ref scan.force-stack v))
           (= (array-ref scan.addr-words v) 0))
-          (begin
-            (set! (array-ref regs v) reg-dead)
-            (set! (array-ref da v) a))
+          (set! (array-ref regs v) reg-dead)
           (set! (array-ref da v) (no-addr)))))
     da))
 
