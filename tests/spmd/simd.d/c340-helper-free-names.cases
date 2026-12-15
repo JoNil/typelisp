@@ -1,0 +1,228 @@
+# A helper inlined into foreach keeps its free names its own module's (#11742).
+# Each loop is compared with direct calls outside foreach; the exit code is the
+# number of the first loop that differs, or 42.
+target -
+
+file free_c.tl
+(define k : i64 700)
+(define (f [x : i64]) : i64 (+ x k))
+end-file
+
+file free_b.tl
+(import free_c)
+(define k : i64 50)
+(define (f [x : i64]) : i64 (* (free_c.f x) k))
+end-file
+
+file free_names.tl
+(import free_b)
+(define k : i64 41)
+(define i : i64 9)
+(defenum Op (A) (B) (C i64))
+(define (code [op : Op]) : i64 (match op [A (cast 1 : i64)] [B (cast 2 : i64)] [(C n) n]))
+(define (large [x : i64]) : i64 (+ x (- (+ (- (+ (- (+ x 41) x) 1) 1) 3) 3)))
+(define (global [x : i64]) : i64 (+ x k))
+(define (pick-global [x : i64]) : i64 (+ x (match k [41 40] [_ 0])))
+(define (callee [x : i64]) : i64 (* (large x) 2))
+(define (chain [x : i64]) : i64 (+ (global (* x 2)) (free_b.f x)))
+(define (index-named [x : i64]) : i64 (+ x i))
+(define (arm-callee [x : i64]) : i64 (match x [2 (large 1)] [_ x]))
+(define (variant [x : i64]) : i64 (+ x (code (Op.C 9))))
+(define (arm [x : i64]) : i64 (match x [2 50] [_ (+ x 1)]))
+(define (arm-literal [x : u32] [y : i64]) : i64 (match (< x 5) [true 7] [false y]))
+(define (assign [i : i64]) : i64 (let [a : i64 i] (begin (set! i (+ i 1)) (+ i a))))
+(define (typed [x : i64]) : i64 (+ x (code (ann (Op.C 4) : Op))))
+end-file
+
+file free_main.tl
+(import free_names as h)
+;; Every name below means something else here.
+(define k : i64 -900)
+(defenum Op (C i64) (B) (A))
+(define (code [op : Op]) : i64 -1)
+(define (global [x : i64]) : i64 -2)
+(defmacro (large [x : Expr]) : Expr `(- 0 ,x))
+(define (local-helper [x : i64]) : i64 (+ x k))
+
+(define (loops [out : (&mut out (__tl_dyn-array i64))] [which : i64]) : unit
+  (let
+    [x : i64 2]
+    (cond
+      [(= which 1) (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.global i)))]
+      [(= which 2)
+        (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.pick-global i)))]
+      [(= which 3) (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.callee i)))]
+      [(= which 4) (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.chain i)))]
+      [(= which 5)
+        (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.index-named i)))]
+      [(= which 6)
+        (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.arm-callee i)))]
+      [(= which 7) (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.variant i)))]
+      [(= which 8) (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.arm i)))]
+      [(= which 9)
+        (foreach ([i : i64 0 19])
+          (set! (array-ref out i) (h.arm-literal 4294967295 i)))]
+      [(= which 10) (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.assign i)))]
+      [(= which 11) (foreach ([i : i64 0 19]) (set! (array-ref out i) (h.typed i)))]
+      [(= which 12)
+        (let [k : i64 7]
+          (foreach ([i : i64 0 19]) (set! (array-ref out i) (local-helper i))))]
+      [else
+        (foreach ([i : i64 0 19])
+          (let [k : i64 (* i 3)]
+            (set! (array-ref out i) (+ k (local-helper k)))))])))
+
+(define (direct [which : i64] [j : i64]) : i64
+  (cond
+    [(= which 1) (h.global j)]
+    [(= which 2) (h.pick-global j)]
+    [(= which 3) (h.callee j)]
+    [(= which 4) (h.chain j)]
+    [(= which 5) (h.index-named j)]
+    [(= which 6) (h.arm-callee j)]
+    [(= which 7) (h.variant j)]
+    [(= which 8) (h.arm j)]
+    [(= which 9) (h.arm-literal 4294967295 j)]
+    [(= which 10) (h.assign j)]
+    [(= which 11) (h.typed j)]
+    [(= which 12) (local-helper j)]
+    [else (+ (* j 3) (local-helper (* j 3)))]))
+
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    [which : i64 1]
+    (while (<= which 13)
+      (loops (&mut out) which)
+      (let
+        [j : i64 0]
+        (while (< j 19)
+          (when (!= (array-ref out j) (direct which j)) (return which))
+          (set! j (+ j 1))))
+      (set! which (+ which 1)))
+    (if (= (large 3) -3) 42 99)))
+end-file
+
+# The vector modes other than sse2 have no read of a global array here.
+file free_array.tl
+(import free_array_lib as h)
+(define tab : (Array i64 8) (array 0 0 0 0 0 0 0 0))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8]) (set! (array-ref out i) (h.element i)))
+    (+ (array-ref out 1) (array-ref out 7))))
+end-file
+
+file free_array_lib.tl
+(define tab : (Array i64 8) (array 5 13 1 1 1 1 1 29))
+(define (element [x : i64]) : i64 (array-ref tab x))
+end-file
+
+# A vector mode cannot read a global under a condition yet (#11793). With the
+# caller's `k` captured this compiled, to the wrong value.
+file free_masked.tl
+(define k : i64 40)
+(define (pick [x : i64]) : i64 (+ x k))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [k : i64 7]
+    (foreach ([i : i64 0 4]) (when (> i 1) (set! (array-ref out i) (pick i))))
+    (array-ref out 2)))
+end-file
+
+# Control: the same loop with nothing to capture stays inlined.
+file free_same.tl
+(define (one [x : i64]) : i64 (+ x 1))
+(define (pick [x : i64]) : i64 (+ (one x) 4))
+(define (fill [xs : (& xs (__tl_dyn-array i64))]
+              [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (pick (array-ref xs i)))))
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    (fill (& xs) (&mut out) 19)
+    (fill (& xs) (&mut out) 3)
+    (array-ref out 18)))
+end-file
+
+case c340-helper-free-names-runtime
+source {{work}}/free_main.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c340-helper-free-names-array
+source {{work}}/free_array.tl
+opt 0 2
+mode scalar sse2
+do link-run
+exit 42
+
+case c340-helper-free-names-masked-scalar
+source {{work}}/free_masked.tl
+opt 0 2
+mode scalar
+do link-run
+exit 42
+
+case c340-helper-free-names-masked-simd
+source {{work}}/free_masked.tl
+mode sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c340-helper-free-names-inlined-shape
+source {{work}}/free_same.tl
+opt 2
+mode sse2 avx2 avx512
+in fn _tl_free_same_fill
+not-contains call _tl_
+if-mode sse2
+contains paddq
+end-if
+if-mode avx2 avx512
+contains vpaddq
+end-if
+
+# A helper of a prebuilt package that binds its index parameter's name again.
+case c340-helper-free-names-package
+opt 0 2
+mode scalar sse2 avx512
+
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(define (rebound [i : i64])
+  (:spmd-callable
+    (specialization
+      (lanes 8)
+      (args varying)
+      (result varying)
+      (index-param 0)))
+  : i64
+  (let [i : i64 (* i 2)] (+ i 40)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as provider)
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    (foreach ([i : i64 0 19]) (set! (array-ref out i) (provider.rebound i)))
+    (if (= (array-ref out 18) 76) (array-ref out 1) 1)))
+end-file
+do none
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --backend-mode {{mode}} --opt-level {{opt}}
+exit 0
+# `exec` would run the avx512 build on hosts without it; this uses the emulator.
+sh simd_execute {{mode}} "{{dir}}/app/target/dev/app{{exe}}"; test "$?" = 42
