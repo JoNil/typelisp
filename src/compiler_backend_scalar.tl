@@ -2874,9 +2874,8 @@
         reg))
     ""))
 
-;; Pop restores are correct only when the used callee-save homes are adjacent in
-;; stack order. The allocator hands out r12, r13, r14, r15, then rbx; for two or
-;; more such homes, `leaq slot, %rsp` plus pops is no larger than the movq loads.
+;; Only a prefix of the physical save slots qualifies for pop restores.
+;; Allocation may prefer r15 before r12, leaving holes that require movq loads.
 (define (compiler-backend-callee-save-pop-eligible?
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [backend-state : be_state.CompilerBackendState]) : bool

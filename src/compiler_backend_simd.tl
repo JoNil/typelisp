@@ -661,6 +661,7 @@
   (MaskCompare))
 
 (defenum SimdBinaryOperands
+  (:must-use)
   (Ok String String String String String)
   (Err String))
 

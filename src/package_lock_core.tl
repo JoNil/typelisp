@@ -6,7 +6,6 @@
 ;; fetch/replay behavior remains owned by the package build pipeline.
 (import stdlib.iterator)
 (import cli_event_core as events)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
 (import package_lock_controls_core as lock_controls)
@@ -99,11 +98,6 @@
 
 (define package-lock-version : String
   "v2")
-
-(define (package-lock-version-shared-view)
-  (:cold) : String
-  (unsafe
-    (ptr-read (ptr-addr-of package-lock-version))))
 
 (define (package-lock-char-code-at [text : (& text str)] [idx : i64])
   (:cold) : i64
@@ -681,46 +675,11 @@
       (let
         [code : i64 (package-lock-char-code-at text i)]
         (cond
-          [(= code 34)
-            (set!
-              out
-              (str_cat.str-cat
-                out
-                (owned_view.compiler-owned-shared-view slash)
-                (owned_view.compiler-owned-shared-view quote)
-                ""))]
-          [(= code 92)
-            (set!
-              out
-              (str_cat.str-cat
-                out
-                (owned_view.compiler-owned-shared-view slash)
-                (owned_view.compiler-owned-shared-view slash)
-                ""))]
-          [(= code 10)
-            (set!
-              out
-              (str_cat.str-cat
-                out
-                (owned_view.compiler-owned-shared-view slash)
-                "n"
-                ""))]
-          [(= code 9)
-            (set!
-              out
-              (str_cat.str-cat
-                out
-                (owned_view.compiler-owned-shared-view slash)
-                "t"
-                ""))]
-          [(= code 13)
-            (set!
-              out
-              (str_cat.str-cat
-                out
-                (owned_view.compiler-owned-shared-view slash)
-                "r"
-                ""))]
+          [(= code 34) (set! out (str_cat.str-cat out (& slash) (& quote) ""))]
+          [(= code 92) (set! out (str_cat.str-cat out (& slash) (& slash) ""))]
+          [(= code 10) (set! out (str_cat.str-cat out (& slash) "n" ""))]
+          [(= code 9) (set! out (str_cat.str-cat out (& slash) "t" ""))]
+          [(= code 13) (set! out (str_cat.str-cat out (& slash) "r" ""))]
           [else (set! out (str_cat.str-cat out (string.substring text i 1) ""))])))
     out))
 

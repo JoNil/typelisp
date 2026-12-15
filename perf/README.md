@@ -578,6 +578,7 @@ units there are, never what a unit does:
 | `cfg` | size of one function and its CFG | one two-armed branch on a running value, then a mask |
 | `fields` | width of one struct | one `i64` field, initialized once and read once |
 | `expansions` | macro expansions within one module | one `decls` function, defined by its own `: Decls` macro invocation inside one generated module |
+| `wrap` | call-free blocks behind an early exit | one branch storing to a global, in each of three arms that end in a call; measured by `build` phases, since typed MIR runs only when an object is written |
 
 Every program checks itself: the generator evaluates the same arithmetic while
 it emits the source, and `main` returns 42 only if the compiled program

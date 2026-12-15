@@ -442,7 +442,7 @@
       (load.compiler-load-session-state-dependency-tlci-force-source?
         (& (load.compiler-load-serial-test-session-state)))]
     (load.compiler-load-session-state-set-dependency-tlci-force-source!
-      (load.compiler-load-serial-test-session-state)
+      (& (load.compiler-load-serial-test-session-state))
       true)
     (let
       [result : load.ResultCompilerLoadWithPaths
@@ -453,7 +453,7 @@
           manifest-dir
           deps)]
       (load.compiler-load-session-state-set-dependency-tlci-force-source!
-        (load.compiler-load-serial-test-session-state)
+        (& (load.compiler-load-serial-test-session-state))
         prev)
       result)))
 
@@ -4811,11 +4811,9 @@
         "(-> i64 i64 i64)"
         (tlci.tlci-spmd-specializations-push
           (tlci.tlci-spmd-specializations-empty)
-          (& specialization)))]
+          specialization))]
     [callables-tlci : tlci.TlciSpmdCallables
-      (tlci.tlci-spmd-callables-push
-        (tlci.tlci-spmd-callables-empty)
-        (& callable))]
+      (tlci.tlci-spmd-callables-push (tlci.tlci-spmd-callables-empty) callable)]
     [row : tli.TliFnDecl
       (tli.TliFnDecl
         "helper"
@@ -6319,10 +6317,10 @@
       (load.compiler-load-dependency-catalog-owner-arena-ensure! (& state))]
     [checks : (__tl_dyn-array bool) (__tl_make-array false)]
     (load.compiler-load-session-state-set-dependency-tlci-force-source!
-      (load.compiler-load-global-shared-view state)
+      (& state)
       true)
     (load.compiler-load-session-state-set-dependency-tlci-force-source!
-      (load.compiler-load-global-shared-view other-state)
+      (& other-state)
       false)
     (in-arena
       (unsafe

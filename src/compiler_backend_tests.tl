@@ -4658,8 +4658,8 @@
         ;; there should be no caller-saved %r9 save/restore wrapper around it.
         (asm-lacks? a1 "    movq %r9, %rax\n    movq %rax, -")
         (asm-lacks? a1 "(%rbp), %r9\n")
-        (asm-has? a1 "    movq %r12, _tl_g5(%rip)\n")
-        (asm-has? a1 "    movq %r12, _tl_g5b(%rip)\n")
+        (asm-has? a1 "    movq %r15, _tl_g5(%rip)\n")
+        (asm-has? a1 "    movq %r15, _tl_g5b(%rip)\n")
         ;; %rbp is now the 6th callee-saved register (M-G3 stage 2), so the
         ;; call-spanning var 4 is homed in %rbp; var 6 remains rematerialised
         ;; after the call. W3 step (a): the literal recompute is now decided
@@ -6052,6 +6052,32 @@ high:
      alt:
        return"))
 
+(test
+  backend-sparse-callee-save-pair
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [pair (reg-homes "%0=%r15/%r13")]
+    (for [abi (iterator.range 0 2)]
+      (be_state.compiler-backend-set-current-fn-abi!
+        state
+        (if (= abi 0)
+          (Linux)
+          (Windows)))
+      (test.assert-i64-eq
+        (be_operand.compiler-backend-frame-slots 2 pair state)
+        6
+        "the frame covers the physical r15 slot")
+      (test.assert-string-eq
+        (be_scalar.compiler-backend-emit-save-callee-regs pair 2 state)
+        "    movq %r13, -32(%rbp)\n    movq %r15, -48(%rbp)\n"
+        "sparse pair saves retain physical slot order")
+      (test.assert-string-eq
+        (be_scalar.compiler-backend-emit-restore-callee-regs pair 2 state)
+        "    movq -48(%rbp), %r15\n    movq -32(%rbp), %r13\n"
+        "restore by slot without popping through a hole"))))
+
 (define (compiler-backend-callee-save-pop-epilogue-ok?) : bool
   (let
     [shared-state : be_state.CompilerBackendState
@@ -6438,11 +6464,12 @@ high:
   [stream : be_state.CompilerBackendStreamState]
   [obj : (& str)]
   [name : String]
-  [pushes : i64]
+  [saved : (& (Slice i64))]
   [expected : i64]
   [locals? : bool]
   [callees : (& (Slice String))]) : unit
   (let
+    [pushes (length saved)]
     [code (final_tests.coff-symbol-section obj (& name))]
     [data (be_state.compiler-backend-stream-state-view stream)]
     [bytes
@@ -6549,15 +6576,22 @@ high:
                 "unwind code count")
               (for [k (iterator.range 0 pushes)]
                 (let
+                  [reg (array-ref saved k)]
                   [off (* k 2)]
                   [at (+ row (+ 4 (* 2 (- pushes k))))]
                   (test.assert-i64-eq
                     (layout.compiler-object-layout-u16-at obj (+ start off))
-                    (+ 0x5441 (* k 256))
-                    "push R12..R15")
+                    (+ 0x5041 (* (- reg 8) 256))
+                    "push in physical save order")
+                  (test.assert-i64-eq
+                    (layout.compiler-object-layout-u16-at
+                      obj
+                      (+ start (- end (+ 3 off))))
+                    (+ 0x5841 (* (- reg 8) 256))
+                    "pop in reverse order before ret")
                   (test.assert-i64-eq
                     (layout.compiler-object-layout-u16-at obj at)
-                    (+ (+ off 2) (* (+ 12 k) 4096))
+                    (+ (+ off 2) (* reg 4096))
                     "PUSH_NONVOL in reverse order")))
               (let
                 [op (layout.compiler-object-layout-u8-at obj (+ row 5))]
@@ -6651,7 +6685,7 @@ entry:
       stream
       (& obj)
       "_tl_keep"
-      1
+      (& (array 15))
       40
       false
       (& (array "foreign")))
@@ -6659,7 +6693,7 @@ entry:
       stream
       (& obj)
       "_tl_send"
-      1
+      (& (array 15))
       56
       false
       (& (array "many")))
@@ -6667,7 +6701,7 @@ entry:
       stream
       (& obj)
       "_tl_stack"
-      4
+      (& (array 12 13 14 15))
       72
       false
       (& (array "foreign")))
@@ -6675,7 +6709,7 @@ entry:
       stream
       (& obj)
       "_tl_local"
-      1
+      (& (array 15))
       56
       true
       (& (array "sink")))
@@ -22278,55 +22312,6 @@ f:
       (& (regalloc.CompilerRegAssignment 1 dst-location))
       (regalloc.compiler-reg-assignment-table-empty))))
 
-(define (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-  [elem-ty : ast.AstType]
-  [lanes : i64]
-  [mnemonic : String]
-  [last-shift : String]) : bool
-  (asm-ok?
-    (be_operand.compiler-backend-emit-avx512-vector-reduce
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (compiler-backend-vector-reduce-direct-assignments
-        (Register cabi.compiler-reg-id-r10))
-      1
-      (Min)
-      (Var 0)
-      lanes
-      elem-ty
-      (cdiag.compiler-diagnostic-at-start "" "")
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active)))
-    (has
-      "    vextracti64x4 $1, %zmm6, %ymm2\n"
-      "    vextracti128 $1, %ymm2, %xmm3\n"
-      mnemonic
-      last-shift
-      "    vmovq %xmm2, ")
-    (lacks "unsupported AVX-512 vector reduction")))
-
-(define (compiler-backend-avx512-vector-reduce-narrow-ok?) : bool
-  (and
-    (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-      (I16)
-      32
-      "    vpminsw "
-      "    vpsrldq $2, ")
-    (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-      (U16)
-      32
-      "    vpminuw "
-      "    vpsrldq $2, ")
-    (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-      (I8)
-      64
-      "    vpminsb "
-      "    vpsrldq $1, ")
-    (compiler-backend-avx512-vector-reduce-narrow-case-ok?
-      (U8)
-      64
-      "    vpminub "
-      "    vpsrldq $1, ")))
-
 (define (compiler-backend-avx2-vector-reduce-direct-stack-ok?) : bool
   (asm-ok?
     (be_operand.compiler-backend-emit-avx2-vector-reduce
@@ -22412,8 +22397,7 @@ f:
     (compiler-backend-avx2-vector-reduce-direct-stack-ok?)
     (compiler-backend-avx2-vector-reduce-direct-register-ok?)
     (compiler-backend-avx512-vector-reduce-direct-stack-ok?)
-    (compiler-backend-avx512-vector-reduce-direct-register-ok?)
-    (compiler-backend-avx512-vector-reduce-narrow-ok?)))
+    (compiler-backend-avx512-vector-reduce-direct-register-ok?)))
 
 (define (compiler-backend-vector-home-program [func : ir.CompilerIrFunction]) : ir.CompilerIrProgram
   (Program
@@ -44645,11 +44629,12 @@ entry:
                     [(Err message) (io.panic message)])]
                 [divs (array "tl_div_abort" "tl_div_abort")]
                 [shifts (array "tl_shift_abort" "tl_shift_abort")]
+                [none : (Array i64 0) (array)]
                 (check-win64-push-frame
                   stream
                   (& obj)
                   "_tl_idx"
-                  0
+                  (& none)
                   40
                   false
                   (& (array "tl_oob_abort")))
@@ -44657,7 +44642,7 @@ entry:
                   stream
                   (& obj)
                   "_tl_quot"
-                  0
+                  (& none)
                   40
                   false
                   (& divs))
@@ -44665,7 +44650,7 @@ entry:
                   stream
                   (& obj)
                   "_tl_last"
-                  0
+                  (& none)
                   40
                   false
                   (& divs))
@@ -44673,7 +44658,7 @@ entry:
                   stream
                   (& obj)
                   "_tl_shift"
-                  0
+                  (& none)
                   40
                   false
                   (& shifts))
@@ -44681,7 +44666,7 @@ entry:
                   stream
                   (& obj)
                   "_tl_saved"
-                  1
+                  (& (array 15))
                   40
                   false
                   (& shifts))
@@ -44689,7 +44674,7 @@ entry:
                   stream
                   (& obj)
                   "_tl_eight"
-                  3
+                  (& (array 13 14 15))
                   88
                   false
                   (&
@@ -44705,8 +44690,8 @@ entry:
                     "movq 48(%rsp),"
                     "movq 56(%rsp),"
                     "movq 64(%rsp),"
-                    "addq $32, %rsp\n    popq %r12\n    ret")
-                  "three incoming words follow the R12 push, home area and return address")
+                    "addq $32, %rsp\n    popq %r15\n    ret")
+                  "three incoming words follow the R15 push, home area and return address")
                 (test.assert-true
                   (asm-has?
                     (compiler-backend-asm-function-body asm "_tl_eight")
@@ -53548,12 +53533,10 @@ entry:
               (asm-has?
                 fn-plat
                 "call ext_c_touch"
-                ".seh_pushreg %r12"
-                ".seh_pushreg %r13"
-                ".seh_stackalloc "
-                ".seh_endprologue"
+                "pushq %r13\n    .seh_pushreg %r13\n    pushq %r15\n    .seh_pushreg %r15\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue"
+                "addq $40, %rsp\n    popq %r15\n    popq %r13\n    ret"
                 ".seh_endproc")
-              (asm-lacks? fn-plat ".seh_pushreg %r14"))
+              (asm-lacks? fn-plat ".seh_pushreg %r12" ".seh_pushreg %r14"))
             "Win64 Pair live across Platform extern call must keep CSR GP-pair and SEH unwind directives")
           (test.assert-true
             (and

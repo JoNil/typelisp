@@ -1,0 +1,442 @@
+# A helper above the inline limit runs as a private SPMD call. Masked lowering
+# defines its uniform result only in active lanes, and the result was reduced
+# across all lanes, so a partial gang or a varying `when` took an inactive
+# lane's value (#11828). Full, partial and shorter-than-one gangs, uniform and
+# varying results, the same choice written inline, and every result width.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+# The issue's program: out[17] printed 1 instead of 2.
+file issue_11828.tl
+(import stdlib.io)
+(define (h [x : i32] [y : i32]) : i32 (if (and (>= x 0) (< x (cast 2 : i32))) 2 x))
+(define (run [a : (& (__tl_dyn-array i32))] [out : (&mut (__tl_dyn-array i32))]) (:cold) : unit
+  (foreach ([i : i64 0 19]) (set! (array-ref out i) (h 1 (array-ref a i)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    (let [out : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+      (run (& a) (&mut out))
+      (io.print "{} {} {} {}\n" (array-ref out 0) (array-ref out 16) (array-ref out 17) (array-ref out 18))
+      0)))
+end-file
+
+file helper_uniform_shapes.tl
+(import stdlib.iterator)
+
+;; Helpers above the inline limit lower to private SPMD calls. A uniform
+;; result is defined only in the active lanes of the caller's mask.
+(define (u32-pick [x : i32] [y : i32]) : i32
+  (if (and (>= x 0) (< x (cast 2 : i32)))
+    2
+    x))
+
+(define (v32-pick [x : i32] [y : i32]) : i32
+  (if (and (>= x 0) (< x (cast 2 : i32)))
+    (+ y 2)
+    (- y x)))
+
+(define (u64-pick [x : i64] [y : i64]) : i64
+  (if (and (>= x 0) (< x 2))
+    (+ x 4294967296)
+    (- x 7)))
+
+(define (u32-map
+  [a : (& (__tl_dyn-array i32))]
+  [out : (&mut (__tl_dyn-array i32))]
+  [k : i32]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (u32-pick k (array-ref a i)))))
+
+(define (v32-map
+  [a : (& (__tl_dyn-array i32))]
+  [out : (&mut (__tl_dyn-array i32))]
+  [k : i32]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (v32-pick k (array-ref a i)))))
+
+(define (u32-when
+  [a : (& (__tl_dyn-array i32))]
+  [out : (&mut (__tl_dyn-array i32))]
+  [k : i32]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (when
+      (< (array-ref a i) 1)
+      (set! (array-ref out i) (u32-pick k (array-ref a i))))))
+
+(define (u64-map
+  [a : (& (__tl_dyn-array i64))]
+  [out : (&mut (__tl_dyn-array i64))]
+  [k : i64]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (u64-pick k (array-ref a i)))))
+
+(define (inline-map
+  [a : (& (__tl_dyn-array i32))]
+  [out : (&mut (__tl_dyn-array i32))]
+  [k : i32]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set!
+      (array-ref out i)
+      (if (and (>= k 0) (< k (cast 2 : i32)))
+        2
+        k))))
+
+(define (a32 [i : i64]) : i32
+  (cast (- (% (* i 7) 5) 2) : i32))
+
+;; 0 = all lanes, 1 = lanes with a[i] < 1, 2 = the same choice written inline,
+;; 3 = a varying helper result.
+(define (check32 [shape : i64] [k : i32] [n : i64]) : bool
+  (let
+    [a : (__tl_dyn-array i32) (__tl_make-array i32 40)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 40)]
+    [ok : bool true]
+    (for [i (iterator.range 0 40)]
+      (set! (array-ref a i) (a32 i))
+      (set! (array-ref out i) -99))
+    (cond
+      [(= shape 0) (u32-map (& a) (&mut out) k n)]
+      [(= shape 1) (u32-when (& a) (&mut out) k n)]
+      [(= shape 2) (inline-map (& a) (&mut out) k n)]
+      [else (v32-map (& a) (&mut out) k n)])
+    (for [i (iterator.range 0 40)]
+      (let
+        [x : i32 (array-ref a i)]
+        [want : i32
+          (cond
+            [(>= i n) -99]
+            [(= shape 0) (u32-pick k x)]
+            [(= shape 1)
+              (if (< x 1)
+                (u32-pick k x)
+                -99)]
+            [(= shape 2) (u32-pick k x)]
+            [else (v32-pick k x)])]
+        (when (!= (array-ref out i) want) (set! ok false))))
+    ok))
+
+(define (check64 [k : i64] [n : i64]) : bool
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 40)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 40)]
+    [ok : bool true]
+    (for [i (iterator.range 0 40)]
+      (set! (array-ref a i) (- 3 i))
+      (set! (array-ref out i) -99))
+    (u64-map (& a) (&mut out) k n)
+    (for [i (iterator.range 0 40)]
+      (let
+        [want : i64
+          (if (< i n)
+            (u64-pick k (array-ref a i))
+            -99)]
+        (when (!= (array-ref out i) want) (set! ok false))))
+    ok))
+
+(define (main) : i64
+  (let
+    [ns : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+    [ks : (__tl_dyn-array i32) (__tl_make-array i32 3)]
+    [code : i64 42]
+    (set! (array-ref ks 0) 1)
+    (set! (array-ref ks 1) 5)
+    (set! (array-ref ks 2) -3)
+    ;; Shorter than a gang, whole gangs, and whole gangs plus a partial one.
+    (set! (array-ref ns 0) 0)
+    (set! (array-ref ns 1) 1)
+    (set! (array-ref ns 2) 2)
+    (set! (array-ref ns 3) 3)
+    (set! (array-ref ns 4) 4)
+    (set! (array-ref ns 5) 7)
+    (set! (array-ref ns 6) 8)
+    (set! (array-ref ns 7) 16)
+    (set! (array-ref ns 8) 17)
+    (set! (array-ref ns 9) 19)
+    (set! (array-ref ns 10) 32)
+    (set! (array-ref ns 11) 39)
+    (for [j (iterator.range 0 12)]
+      (for [m (iterator.range 0 3)]
+        (let
+          [n : i64 (array-ref ns j)]
+          [k : i32 (array-ref ks m)]
+          (for [shape (iterator.range 0 4)]
+            (when
+              (and (= code 42) (not (check32 shape k n)))
+              (set! code (+ 1 shape))))
+          (when
+            (and (= code 42) (not (check64 (cast k : i64) n)))
+            (set! code 5)))))
+    code))
+end-file
+
+file helper_uniform_widths.tl
+;; Each result width: a uniform helper result read in every lane count.
+(import stdlib.iterator)
+(import stdlib.math)
+
+(define (f32-pick [x : i32] [y : i32]) : f32
+  (if (and (>= x 0) (< x (cast 2 : i32)))
+    (cast 2.5 : f32)
+    (cast -0.0 : f32)))
+
+(define (f32-bits [v : f32]) : u32
+  (math.f32-to-bits v))
+
+(define (f32-map
+  [a : (& (__tl_dyn-array i32))]
+  [out : (&mut (__tl_dyn-array f32))]
+  [k : i32]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (f32-pick k (array-ref a i)))))
+
+(define (f32-ok? [k : i32] [n : i64]) : bool
+  (let
+    [a : (__tl_dyn-array i32) (__tl_make-array i32 72)]
+    [out : (__tl_dyn-array f32) (__tl_make-array f32 72)]
+    [ok : bool true]
+    (for [i (iterator.range 0 72)]
+      (set! (array-ref out i) (cast 77 : f32)))
+    (f32-map (& a) (&mut out) k n)
+    (for [i (iterator.range 0 72)]
+      (let
+        [want : f32
+          (if (< i n)
+            (f32-pick k (array-ref a i))
+            (cast 77 : f32))]
+        (when (!= (f32-bits (array-ref out i)) (f32-bits want)) (set! ok false))))
+    ok))
+
+(define (f64-pick [x : i64] [y : i64]) : f64
+  (if (and (>= x 0) (< x (cast 2 : i64)))
+    (cast 2.5 : f64)
+    (cast -0.0 : f64)))
+
+(define (f64-bits [v : f64]) : u64
+  (math.f64-to-bits v))
+
+(define (f64-map
+  [a : (& (__tl_dyn-array i64))]
+  [out : (&mut (__tl_dyn-array f64))]
+  [k : i64]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (f64-pick k (array-ref a i)))))
+
+(define (f64-ok? [k : i64] [n : i64]) : bool
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 72)]
+    [out : (__tl_dyn-array f64) (__tl_make-array f64 72)]
+    [ok : bool true]
+    (for [i (iterator.range 0 72)]
+      (set! (array-ref out i) (cast 77 : f64)))
+    (f64-map (& a) (&mut out) k n)
+    (for [i (iterator.range 0 72)]
+      (let
+        [want : f64
+          (if (< i n)
+            (f64-pick k (array-ref a i))
+            (cast 77 : f64))]
+        (when (!= (f64-bits (array-ref out i)) (f64-bits want)) (set! ok false))))
+    ok))
+
+(define (u32-pick [x : i32] [y : i32]) : u32
+  (if (and (>= x 0) (< x (cast 2 : i32)))
+    (cast 4000000000 : u32)
+    (cast 3 : u32)))
+
+(define (u32-bits [v : u32]) : u32
+  v)
+
+(define (u32-map
+  [a : (& (__tl_dyn-array i32))]
+  [out : (&mut (__tl_dyn-array u32))]
+  [k : i32]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (u32-pick k (array-ref a i)))))
+
+(define (u32-ok? [k : i32] [n : i64]) : bool
+  (let
+    [a : (__tl_dyn-array i32) (__tl_make-array i32 72)]
+    [out : (__tl_dyn-array u32) (__tl_make-array u32 72)]
+    [ok : bool true]
+    (for [i (iterator.range 0 72)]
+      (set! (array-ref out i) (cast 77 : u32)))
+    (u32-map (& a) (&mut out) k n)
+    (for [i (iterator.range 0 72)]
+      (let
+        [want : u32
+          (if (< i n)
+            (u32-pick k (array-ref a i))
+            (cast 77 : u32))]
+        (when (!= (u32-bits (array-ref out i)) (u32-bits want)) (set! ok false))))
+    ok))
+
+(define (u64-pick [x : i64] [y : i64]) : u64
+  (if (and (>= x 0) (< x (cast 2 : i64)))
+    (cast 18000000000000000000 : u64)
+    (cast 3 : u64)))
+
+(define (u64-bits [v : u64]) : u64
+  v)
+
+(define (u64-map
+  [a : (& (__tl_dyn-array i64))]
+  [out : (&mut (__tl_dyn-array u64))]
+  [k : i64]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (u64-pick k (array-ref a i)))))
+
+(define (u64-ok? [k : i64] [n : i64]) : bool
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 72)]
+    [out : (__tl_dyn-array u64) (__tl_make-array u64 72)]
+    [ok : bool true]
+    (for [i (iterator.range 0 72)]
+      (set! (array-ref out i) (cast 77 : u64)))
+    (u64-map (& a) (&mut out) k n)
+    (for [i (iterator.range 0 72)]
+      (let
+        [want : u64
+          (if (< i n)
+            (u64-pick k (array-ref a i))
+            (cast 77 : u64))]
+        (when (!= (u64-bits (array-ref out i)) (u64-bits want)) (set! ok false))))
+    ok))
+
+(define (i16-pick [x : i16] [y : i16]) : i16
+  (if (and (>= x 0) (< x (cast 2 : i16)))
+    (cast -300 : i16)
+    (cast 3 : i16)))
+
+(define (i16-bits [v : i16]) : i16
+  v)
+
+(define (i16-map
+  [a : (& (__tl_dyn-array i16))]
+  [out : (&mut (__tl_dyn-array i16))]
+  [k : i16]
+  [n : i64])
+  (:cold) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (i16-pick k (array-ref a i)))))
+
+(define (i16-ok? [k : i16] [n : i64]) : bool
+  (let
+    [a : (__tl_dyn-array i16) (__tl_make-array i16 72)]
+    [out : (__tl_dyn-array i16) (__tl_make-array i16 72)]
+    [ok : bool true]
+    (for [i (iterator.range 0 72)]
+      (set! (array-ref out i) (cast 77 : i16)))
+    (i16-map (& a) (&mut out) k n)
+    (for [i (iterator.range 0 72)]
+      (let
+        [want : i16
+          (if (< i n)
+            (i16-pick k (array-ref a i))
+            (cast 77 : i16))]
+        (when (!= (i16-bits (array-ref out i)) (i16-bits want)) (set! ok false))))
+    ok))
+
+(define (u8-pick [x : u8] [y : u8]) : u8
+  (if (and (>= x 0) (< x (cast 2 : u8)))
+    (cast 200 : u8)
+    (cast 3 : u8)))
+
+(define (u8-bits [v : u8]) : u8
+  v)
+
+(define (u8-map
+  [a : (& (__tl_dyn-array u8))]
+  [out : (&mut (__tl_dyn-array u8))]
+  [k : u8]
+  [n : i64])
+  (:cold) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (u8-pick k (array-ref a i)))))
+
+(define (u8-ok? [k : u8] [n : i64]) : bool
+  (let
+    [a : (__tl_dyn-array u8) (__tl_make-array u8 72)]
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 72)]
+    [ok : bool true]
+    (for [i (iterator.range 0 72)]
+      (set! (array-ref out i) (cast 77 : u8)))
+    (u8-map (& a) (&mut out) k n)
+    (for [i (iterator.range 0 72)]
+      (let
+        [want : u8
+          (if (< i n)
+            (u8-pick k (array-ref a i))
+            (cast 77 : u8))]
+        (when (!= (u8-bits (array-ref out i)) (u8-bits want)) (set! ok false))))
+    ok))
+
+(define (main) : i64
+  (let
+    [code : i64 42]
+    (for [n (iterator.range 0 72)]
+      (when
+        (not (and (f32-ok? (cast 1 : i32) n) (f32-ok? (cast 5 : i32) n)))
+        (set! code 1))
+      (when
+        (not (and (f64-ok? (cast 1 : i64) n) (f64-ok? (cast 5 : i64) n)))
+        (set! code 2))
+      (when
+        (not (and (u32-ok? (cast 1 : i32) n) (u32-ok? (cast 5 : i32) n)))
+        (set! code 3))
+      (when
+        (not (and (u64-ok? (cast 1 : i64) n) (u64-ok? (cast 5 : i64) n)))
+        (set! code 4))
+      (when
+        (not (and (i16-ok? (cast 1 : i16) n) (i16-ok? (cast 5 : i16) n)))
+        (set! code 5))
+      (when
+        (not (and (u8-ok? (cast 1 : u8) n) (u8-ok? (cast 5 : u8) n)))
+        (set! code 6))
+      unit)
+    code))
+end-file
+
+case c340-issue-11828
+source {{work}}/issue_11828.tl
+do link-run
+exit 0
+in stdout
+contains 2 2 2 2
+
+case c340-helper-uniform-shapes
+source {{work}}/helper_uniform_shapes.tl
+do link-run
+exit 42
+
+case c340-helper-uniform-widths
+source {{work}}/helper_uniform_widths.tl
+do link-run
+exit 42

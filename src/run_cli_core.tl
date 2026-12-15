@@ -190,16 +190,17 @@
         (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
     [doctest-status : i64
       (doc_test.doc-test-typecheck-file-status
-        (string.copy (& source))
-        (cli_svec.from-slice (cli_svec.view (& resolved.stdlib-bindings)))
+        (& source)
+        (& (cli_svec.from-slice (cli_svec.view (& resolved.stdlib-bindings))))
         target
         (& resolved.values.cfgs))]
     (if (= doctest-status 0)
       (let
         [inline-test-status : i64
           (test_cli_core.tltest-inline-typecheck-file-with-cfg
-            (string.copy (& source))
-            (cli_svec.from-slice (cli_svec.view (& resolved.stdlib-bindings)))
+            (& source)
+            (&
+              (cli_svec.from-slice (cli_svec.view (& resolved.stdlib-bindings))))
             (driver.compiler-driver-fresh-inline-test-cfgs
               target
               (& resolved.values.cfgs))
