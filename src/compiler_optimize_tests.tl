@@ -37417,7 +37417,7 @@
       [(No) 1]
       [(Some outer)
         (match (opt.opt-cfg-index-id
-          context.index
+          context.doms.index
           (ir.compiler-ir-label "outer-latch"))
           [(None) 2]
           [(Some latch-id)
@@ -48742,7 +48742,7 @@ exit:
             (&
               (opt.OptBceMbLoopScan
                 descriptor
-                (& context.pred-map)
+                (& context.doms.index)
                 (& context.doms)
                 all-loops
                 entry-label
@@ -51587,7 +51587,7 @@ exit:
     ;; flag_exit's half: one header's forward seed.
     [seeded : ir.CompilerIrBlockList
       (match (opt.opt-flag-facts-rewrite-seeds
-        (&mut context.index)
+        (& context.doms.index)
         context.doms
         (& sources)
         (ir.compiler-ir-label "head")
@@ -58871,14 +58871,14 @@ exit:
       (opt.opt-natural-loop-build
         (&mut work)
         large
-        context.pred-map
+        context.doms.index
         context.reachable
         header
         latch)]
     [expected : opt.OptNaturalLoop
       (opt.opt-natural-loop-build-by-label
         large
-        context.pred-map
+        context.doms.index
         context.reachable
         header
         latch)]
@@ -58915,19 +58915,19 @@ exit:
           (opt.opt-natural-loop-build
             (&mut work)
             small
-            small-context.pred-map
+            small-context.doms.index
             small-context.reachable
             next-header
             next-latch)]
         [oracle : opt.OptNaturalLoop
           (opt.opt-natural-loop-build-by-label
             small
-            small-context.pred-map
+            small-context.doms.index
             small-context.reachable
             next-header
             next-latch)]
         (test.assert-true
-          (opt-natural-loop-test-same? small-context.index next oracle)
+          (opt-natural-loop-test-same? small-context.doms.index next oracle)
           "nested, self and missing-latch walks read only their initialized prefixes")))
     (test.assert-true
       (and
@@ -58941,7 +58941,7 @@ exit:
             (ptr->int (__tl_array-data work.stack)))))
       "later walks reuse both existing buffers")
     (test.assert-true
-      (opt-natural-loop-test-same? context.index kept expected)
+      (opt-natural-loop-test-same? context.doms.index kept expected)
       "later walks and poisoned scratch cannot mutate an earlier loop")))
 
 (test
@@ -58985,7 +58985,7 @@ exit:
             [oracle : opt.OptNaturalLoop
               (opt.opt-natural-loop-build-by-label
                 blocks
-                context.pred-map
+                context.doms.index
                 context.reachable
                 header
                 latch)]
@@ -58993,18 +58993,18 @@ exit:
               (opt.opt-natural-loop-build
                 (&mut work)
                 blocks
-                context.pred-map
+                context.doms.index
                 context.reachable
                 header
                 latch)]
             (test.assert-true
-              (opt-natural-loop-test-same? context.index loop oracle)
+              (opt-natural-loop-test-same? context.doms.index loop oracle)
               "collection preserves discovery, block order, membership and preheaders")
             (test.assert-true
-              (opt-natural-loop-test-same? context.index direct oracle)
+              (opt-natural-loop-test-same? context.doms.index direct oracle)
               "direct builder agrees with the fallback")))
         (when
-          (not context.index.labels-unique)
+          (not context.doms.index.labels-unique)
           (test.assert-i64-eq
             (array-length work.found)
             0
@@ -88678,7 +88678,7 @@ exit:
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
     [original-labels : u64
       (unsafe
-        (ptr->int (__tl_array-data context.index.labels)))]
+        (ptr->int (__tl_array-data context.doms.index.labels)))]
     (match (opt.opt-loop-call-function-with-context-result
       opt-loop-call-test-keep
       (& context)
@@ -88693,7 +88693,7 @@ exit:
           (=
             original-labels
             (unsafe
-              (ptr->int (__tl_array-data kept-context.index.labels))))
+              (ptr->int (__tl_array-data kept-context.doms.index.labels))))
           "no candidate preserves context identity")])
     ;; #9013: the input verifies, so the deliberately rejected rewrite is an
     ;; internal error; captured here, the commit still returns its input.
@@ -88720,7 +88720,7 @@ exit:
           (=
             original-labels
             (unsafe
-              (ptr->int (__tl_array-data old-context.index.labels))))
+              (ptr->int (__tl_array-data old-context.doms.index.labels))))
           "rejection rolls back the original context")
         (test.assert-true
           (match (opt.opt-verify-function-with-context rolled-back old-context)
@@ -88741,11 +88741,10 @@ exit:
             3
             "all three candidates advance frame")
           (test.assert-true
-            (not
-              (=
-                original-labels
-                (unsafe
-                  (ptr->int (__tl_array-data next-context.index.labels)))))
+            (!=
+              original-labels
+              (unsafe
+                (ptr->int (__tl_array-data next-context.doms.index.labels))))
             "commit builds a new context")
           (for [index (iterator.range 0 3)]
             (match (ir.compiler-ir-block-seq-borrow blocks index)
@@ -88810,7 +88809,7 @@ exit:
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
     [labels : u64
       (unsafe
-        (ptr->int (__tl_array-data context.index.labels)))]
+        (ptr->int (__tl_array-data context.doms.index.labels)))]
     [called? : bool false]
     [expected? : bool (and candidate? (not invalid?) change? (not reject?))]
     ;; #9013: past the gate the input verifies, so a rejected change is an
@@ -88876,7 +88875,7 @@ exit:
             (=
               labels
               (unsafe
-                (ptr->int (__tl_array-data next-context.index.labels))))
+                (ptr->int (__tl_array-data next-context.doms.index.labels))))
             (not expected?))
           "rollback retains context identity; commit rebuilds it")
         (if expected?
@@ -90519,7 +90518,10 @@ exit:
     [context : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
     [frontiers : (__tl_dyn-array opt.OptLabelSet)
       (opt.opt-cfg-dominance-frontiers (& context))]
-    (opt.opt-cfg-dominance-frontier-of (& context.index) (& frontiers) label)))
+    (opt.opt-cfg-dominance-frontier-of
+      (& context.doms.index)
+      (& frontiers)
+      label)))
 
 ;; The frontier scan #8287 replaced, one pass over every block per label, kept
 ;; as the reference the property test below holds `opt-cfg-dominance-frontiers`
@@ -90597,7 +90599,7 @@ exit:
   [context : (& context opt.OptCfgContext)]
   [label : i64]) : opt.OptLabelSet
   (let
-    [index : (& context opt.OptCfgIndex) (& context.index)]
+    [index : (& context opt.OptCfgIndex) (& context.doms.index)]
     [label-id : i64
       (match (opt.opt-cfg-index-id index label)
         [(Some id) id]
@@ -90665,11 +90667,11 @@ exit:
       (opt.opt-cfg-context-build-borrowed (& blocks))]
     [frontiers : (__tl_dyn-array opt.OptLabelSet)
       (opt.opt-cfg-dominance-frontiers (& context))]
-    [count : i64 (opt.opt-cfg-index-block-count (& context.index))]
+    [count : i64 (opt.opt-cfg-index-block-count (& context.doms.index))]
     [bad : i64 0]
     (for [id (iterator.range 0 count)]
       (let
-        [label : i64 (opt.opt-cfg-index-label (& context.index) id)]
+        [label : i64 (opt.opt-cfg-index-label (& context.doms.index) id)]
         (when
           (not
             (opt-label-sets-same-order?
@@ -90678,7 +90680,7 @@ exit:
                 (& context)
                 label)
               (opt.opt-cfg-dominance-frontier-of
-                (& context.index)
+                (& context.doms.index)
                 (& frontiers)
                 label)))
           (+= bad 1))))
@@ -94038,7 +94040,7 @@ return
         (& (opt.opt-verify-function-with-context (& clean) (& ctx))))
       "fresh context accepts clean blocks")
     (opt.opt-cfg-index-refresh-blocks!
-      (& ctx.index)
+      (& ctx.doms.index)
       (& (opt.opt-function-blocks (& broken))))
     (test.assert-true
       (match (opt.opt-verify-function-with-context (& broken) (& ctx))
@@ -94049,7 +94051,7 @@ return
         [(Ok) false])
       "refreshed context detects post-terminator instruction")
     (opt.opt-cfg-index-refresh-blocks!
-      (& ctx.index)
+      (& ctx.doms.index)
       (& (opt.opt-function-blocks (& clean))))
     (test.assert-true
       (opt.opt-verify-ok?
@@ -98259,7 +98261,7 @@ i0.cont:
         [(Some loop)
           (let
             [body (opt.opt-natural-loop-body-info loop)]
-            (opt.opt-bg-loop-exit-count (& blocks) (& context.index) body))]))))
+            (opt.opt-bg-loop-exit-count (& blocks) (& context.doms.index) body))]))))
 
 (test
   bounds-group-exit-count-skips-runtime-abort
@@ -107519,7 +107521,7 @@ i0.cont:
             "pre-warmed OptUseCache matches fresh scan"))]
       (match (opt.opt-gep-offset-function-with-context-result
         tsb
-        (& (opt.opt-pass-ctx (& state)))
+        (opt.opt-pass-ctx-ref state)
         true
         (&mut state.uses)
         (& state.func))
@@ -107715,7 +107717,7 @@ i0.cont:
         (profile_state.compiler-profile-state-metrics
           (profile_state.compiler-profile-state-new))
         tsb
-        (& (opt.opt-pass-ctx (& state)))
+        (opt.opt-pass-ctx-ref state)
         (& (opt.opt-pass-params state))
         (& summaries.call-memory)
         (& summaries.global-cell)
@@ -109403,10 +109405,10 @@ i0.cont:
         [view (ir.compiler-ir-block-list-view (& blocks))]
         [count : i64 (array-length view)]
         (when
-          (!= (opt.opt-cfg-index-block-count (& ctx.index)) count)
+          (!= (opt.opt-cfg-index-block-count (& ctx.doms.index)) count)
           (return false))
         (for [id (iterator.range 0 count)]
-          (match (opt.opt-cfg-index-block (& ctx.index) id)
+          (match (opt.opt-cfg-index-block (& ctx.doms.index) id)
             [(No) (return false)]
             [(Some idx-blk)
               (let
@@ -109699,10 +109701,10 @@ i0.cont:
     [loop-label : i64 (ir.compiler-ir-label "loop")]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out.func))]
     (test.assert-true
-      (!= out.licm-noop-storage 0)
+      (!= out.memos.licm-noop-storage 0)
       "early licm (late?=false) must record its no-op memo on bitcast-only loop")
     (test.assert-true
-      (= out.post-lftr-licm-noop-storage 0)
+      (= out.memos.post-lftr-licm-noop-storage 0)
       "post_lftr_licm (late?=true) must rewrite and leave its no-op memo unset")
     (test.assert-true
       (> (opt-test-count-bitcast-in-label (& blocks) entry-label) 0)
@@ -109885,8 +109887,8 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.licm-noop-storage before-storage)
-      (set! state.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-storage before-storage)
+      (set! state.memos.licm-noop-frame before-frame)
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
@@ -109909,8 +109911,8 @@ i0.cont:
           (not
             (opt.opt-pass-same-body?
               (& after.func)
-              after.licm-noop-storage
-              after.licm-noop-frame))
+              after.memos.licm-noop-storage
+              after.memos.licm-noop-frame))
           "copy_fwd edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -109959,8 +109961,8 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.licm-noop-storage before-storage)
-      (set! state.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-storage before-storage)
+      (set! state.memos.licm-noop-frame before-frame)
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
@@ -109985,8 +109987,8 @@ i0.cont:
           (not
             (opt.opt-pass-same-body?
               (& after.func)
-              after.licm-noop-storage
-              after.licm-noop-frame))
+              after.memos.licm-noop-storage
+              after.memos.licm-noop-frame))
           "nrvo edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -110028,8 +110030,8 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.licm-noop-storage before-storage)
-      (set! state.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-storage before-storage)
+      (set! state.memos.licm-noop-frame before-frame)
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
@@ -110052,8 +110054,8 @@ i0.cont:
           (not
             (opt.opt-pass-same-body?
               (& after.func)
-              after.licm-noop-storage
-              after.licm-noop-frame))
+              after.memos.licm-noop-storage
+              after.memos.licm-noop-frame))
           "slot_fwd join edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -110108,7 +110110,7 @@ i0.cont:
           func
           false)]
       (set! summaries.global-cell.mod-ref.built? true)
-      (set! state.analysis (opt.OptAnalysisCache.Cfg stale-ctx))
+      (set! state.analysis (opt.OptAnalysisCache.Cfg (box stale-ctx)))
       (set! state.cvp-final-needed? false)
       (let
         [after : opt.OptPassState
@@ -110123,7 +110125,7 @@ i0.cont:
         (test.assert-i64-eq
           (opt-test-count-mov-global-in-label (& after-blocks) entry-label)
           0
-          "cell-read-sink with run-cvp?=false must refresh context.index and sink Mov Global out of entry")
+          "cell-read-sink with run-cvp?=false must refresh context.doms.index and sink Mov Global out of entry")
         (test.assert-i64-eq
           (opt-test-count-mov-global-in-label (& after-blocks) left-label)
           1
@@ -110428,7 +110430,7 @@ i0.cont:
           false))]
     [ctx0 : opt.OptCfgContext (opt.opt-pass-ctx (& s0))]
     [orig-storage : u64 (opt.opt-pass-body-storage (& s0.func))]
-    [epoch-before : i64 (opt.opt-cfg-index-refresh-epoch (& ctx0.index))]
+    [epoch-before : i64 (opt.opt-cfg-index-refresh-epoch (& ctx0.doms.index))]
     ;; Populate OptCfgLoopTopology cache before in-place mutation.
     [loops-before : opt_natural_loop_vec.Vec
       (opt.opt-cfg-natural-loops-with-context
@@ -110437,9 +110439,10 @@ i0.cont:
     ;; Consecutive refresh on unchanged blocks hits memo without bumping epoch.
     [_memo-hit : unit
       (opt.opt-cfg-index-refresh-blocks!
-        (& ctx0.index)
+        (& ctx0.doms.index)
         (& (opt.opt-function-blocks (& s0.func))))]
-    [epoch-after-hit : i64 (opt.opt-cfg-index-refresh-epoch (& ctx0.index))]
+    [epoch-after-hit : i64
+      (opt.opt-cfg-index-refresh-epoch (& ctx0.doms.index))]
     ;; Now mutate seq.slots in place via opt-dce-block-list-array-in-place.
     [used : (__tl_dyn-array i32)
       (opt.opt-collect-blocks-uses-array
@@ -110451,7 +110454,8 @@ i0.cont:
         (opt.opt-function-blocks (& s0.func)))]
     [s1 : opt.OptPassState (opt.opt-pass-with-blocks swept s0)]
     [ctx1 : opt.OptCfgContext (opt.opt-pass-ctx (& s1))]
-    [epoch-after-commit : i64 (opt.opt-cfg-index-refresh-epoch (& ctx1.index))]
+    [epoch-after-commit : i64
+      (opt.opt-cfg-index-refresh-epoch (& ctx1.doms.index))]
     [loops-after : opt_natural_loop_vec.Vec
       (opt.opt-cfg-natural-loops-with-context
         (& (opt.opt-function-blocks (& s1.func)))
@@ -110476,10 +110480,10 @@ i0.cont:
       "index.blocks must reflect post-DCE instructions after in-place mutation")
     ;; Subsequent refresh on post-DCE blocks hits memo cleanly (cfg test checks match).
     (opt.opt-cfg-index-refresh-blocks!
-      (& ctx1.index)
+      (& ctx1.doms.index)
       (& (opt.opt-function-blocks (& s1.func))))
     (test.assert-i64-eq
-      (opt.opt-cfg-index-refresh-epoch (& ctx1.index))
+      (opt.opt-cfg-index-refresh-epoch (& ctx1.doms.index))
       epoch-after-commit
       "subsequent refresh after commit must hit memo")
     ;; Cached loop body must have dropped the dead `%4 = add %1, 99` (3 -> 2 instrs).
@@ -110550,7 +110554,7 @@ i0.cont:
     [before-idom : u64
       (unsafe
         (ptr->int (ptr-cast (__tl_array-data ctx.doms.idom) : (Ptr u8))))]
-    [before-epoch : i64 (opt.opt-cfg-index-refresh-epoch (& ctx.index))]
+    [before-epoch : i64 (opt.opt-cfg-index-refresh-epoch (& ctx.doms.index))]
     [uses : opt.OptUseCache (opt.opt-use-cache-new)]
     [res : opt.OptFunctionCtxResult
       (opt.opt-licm-function-with-context-result-and-direct-call-clean
@@ -110573,11 +110577,15 @@ i0.cont:
           [pre-label : i64 (ir.compiler-ir-label "preheader")]
           [body-label : i64 (ir.compiler-ir-label "body")]
           [pre-len : i64
-            (match (opt.opt-cfg-index-find-block (& next-ctx.index) pre-label)
+            (match (opt.opt-cfg-index-find-block
+              (& next-ctx.doms.index)
+              pre-label)
               [(Some (Block _ ins)) ins.len]
               [(No) -1])]
           [body-len : i64
-            (match (opt.opt-cfg-index-find-block (& next-ctx.index) body-label)
+            (match (opt.opt-cfg-index-find-block
+              (& next-ctx.doms.index)
+              body-label)
               [(Some (Block _ ins)) ins.len]
               [(No) -1])]
           (test.assert-true
@@ -110585,7 +110593,7 @@ i0.cont:
             "LICM instruction commit must reuse OptCfgContext without rebuilding dominators")
           (test.assert-true
             (>
-              (opt.opt-cfg-index-refresh-epoch (& next-ctx.index))
+              (opt.opt-cfg-index-refresh-epoch (& next-ctx.doms.index))
               before-epoch)
             "LICM instruction commit must force-refresh index.blocks and bump epoch")
           (test.assert-i64-eq
@@ -110772,3 +110780,76 @@ i0.cont:
     (test.assert-true
       (opt.opt-inline-structure-ok? (& valid-trap))
       "TotalEnumSwitch with known trap-label must be accepted")))
+
+(test
+  c342-pr1-opt-round-state-invariants
+  ;; Verify OptAnalysisCache boxing + OptCfgIndex deduplication sizes, zero-copy
+  ;; opt-pass-ctx-ref borrowing, read-only empty-context sentinel, observe? flag,
+  ;; and packed u64 label table.
+  (test.assert-i64-eq
+    (comptime (size-of (type opt.OptAnalysisCache)))
+    16
+    "OptAnalysisCache must be 16 B with boxed OptCfgContext")
+  (test.assert-i64-eq
+    (comptime (size-of (type opt.OptCfgContext)))
+    312
+    "OptCfgContext must deduplicate OptCfgIndex to 312 B")
+  (test.assert-true
+    (<= (comptime (size-of (type opt.OptPassState))) 280)
+    "OptPassState must stay <= 280 B")
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = mov %0 : i64
+           %2 = add %1, 4 : i64
+           return %2")]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c342_pr1_state_test")
+        (irt.params "x=%0:i64")
+        (I64)
+        8
+        blocks
+        Ordinary
+        false)]
+    [empty-state : opt.OptPassState
+      (opt.opt-pass-state
+        tsb
+        (profile_state.compiler-profile-state-new)
+        false
+        func
+        false)]
+    [empty-ctx (opt.opt-pass-ctx-ref empty-state)]
+    (test.assert-i64-eq
+      (opt.opt-cfg-index-block-count (& empty-ctx.doms.index))
+      0
+      "opt-pass-ctx-ref on Empty analysis must borrow empty singleton")
+    (test.assert-i64-eq
+      empty-ctx.arena
+      -1
+      "empty OptCfgContext must use arena=-1 so tl_arena_current()==0 never mutates it")
+    (test.assert-false
+      empty-state.observe?
+      "OptPassState.observe? must be false when trace/dump flags are off")
+    (let
+      [ready : opt.OptPassState (opt.opt-pass-ensure-context empty-state)]
+      [live-ctx (opt.opt-pass-ctx-ref ready)]
+      [lbl : i64 (ir.compiler-ir-label "c342_pr1_lbl")]
+      [gen1 : i64 (opt.opt-cfg-label-table-begin!)]
+      (test.assert-i64-eq
+        (opt.opt-cfg-index-block-count (& live-ctx.doms.index))
+        1
+        "opt-pass-ctx-ref on Cfg analysis must borrow the boxed context")
+      (opt.opt-cfg-label-table-put! lbl 7 gen1)
+      (test.assert-i64-eq
+        (opt.opt-cfg-label-table-get lbl gen1)
+        7
+        "packed u64 label table must return stored slot for current generation")
+      (let
+        [gen2 : i64 (opt.opt-cfg-label-table-begin!)]
+        (test.assert-i64-eq
+          (opt.opt-cfg-label-table-get lbl gen2)
+          -1
+          "packed u64 label table must reject stale generation")))))

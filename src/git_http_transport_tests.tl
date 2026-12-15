@@ -1350,6 +1350,7 @@
     (gh-result (& gh-v2-fetch) false)
     5)
   (gh-is (gh-fetch-ls) "TrailingResponse" "bytes after the ls-refs flush")
+  (gh-is (string.copy (& gh-refs-out)) "" "no provisional refs on late data")
   (gh-require
     (= (string.string-length (& gh-sent-2)) 0)
     "no fetch POST after a trailing ls-refs response")
@@ -1385,6 +1386,26 @@
     (gh-fetch-ls)
     "Protocol:upload-pack:MalformedRef"
     "an invalid ref name"))
+
+(test
+  git-http-refs-require-complete-http-framing
+  ;; The Git flush was received. The chunk terminator is still missing or bad.
+  (for [bad (iterator.range 0 2)]
+    (gh-ls-script
+      (str_cat.str-cat
+        (gh-drop-tail (gh-result (& gh-ls-refs) true) 5)
+        (if (= bad 0)
+          ""
+          "x\r\n"))
+      (gh-result (& gh-v2-fetch) false)
+      1)
+    (let
+      [outcome (gh-fetch-ls)]
+      (gh-require
+        (proto.git-protocol-starts-with? (& outcome) "Faulted:upload-pack:")
+        (str_cat.str-cat "bad chunk terminator: " outcome))
+      (gh-is (string.copy (& gh-refs-out)) "" "no refs before chunk terminator")
+      (gh-require (= gh-closed-1 1) "the failed listing closes its connection"))))
 
 (test
   git-http-ls-refs-cancellation-at-every-step

@@ -6366,45 +6366,29 @@
   (CompilerIrValueSeq (__tl_make-array CompilerIrValue 0) 0))
 
 (define (compiler-ir-value-seq1 [a : CompilerIrValue]) : CompilerIrValueSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrValue)
-      (__tl_make-array CompilerIrValue 1)]
-    (set! (array-ref slots 0) a)
-    (CompilerIrValueSeq slots 1)))
+  (CompilerIrValueSeq (__tl_make-array a) 1))
 
 (define (compiler-ir-value-seq2 [a : CompilerIrValue] [b : CompilerIrValue]) : CompilerIrValueSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrValue)
-      (__tl_make-array CompilerIrValue 2)]
-    (set! (array-ref slots 0) a)
-    (set! (array-ref slots 1) b)
-    (CompilerIrValueSeq slots 2)))
+  (CompilerIrValueSeq
+    (__tl_make-array
+      (let
+        [x a]
+        x)
+      b)
+    2))
 
 (define (compiler-ir-value-seq3
   [a : CompilerIrValue]
   [b : CompilerIrValue]
   [c : CompilerIrValue]) : CompilerIrValueSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrValue)
-      (__tl_make-array CompilerIrValue 3)]
-    (set! (array-ref slots 0) a)
-    (set! (array-ref slots 1) b)
-    (set! (array-ref slots 2) c)
-    (CompilerIrValueSeq slots 3)))
+  (CompilerIrValueSeq (__tl_make-array a b c) 3))
 
 (define (compiler-ir-value-seq4
   [a : CompilerIrValue]
   [b : CompilerIrValue]
   [c : CompilerIrValue]
   [d : CompilerIrValue]) : CompilerIrValueSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrValue)
-      (__tl_make-array CompilerIrValue 4)]
-    (set! (array-ref slots 0) a)
-    (set! (array-ref slots 1) b)
-    (set! (array-ref slots 2) c)
-    (set! (array-ref slots 3) d)
-    (CompilerIrValueSeq slots 4)))
+  (CompilerIrValueSeq (__tl_make-array a b c d) 4))
 
 (define (compiler-ir-value-seq-count [values : (& values CompilerIrValueSeq)]) : i64
   values.len)

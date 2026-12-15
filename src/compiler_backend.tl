@@ -2946,38 +2946,44 @@
                 (be_operand.compiler-backend-global-symbol-index
                   ctx.program-index
                   name)))]
-          [addr : String (str_cat.str-cat symbol "(%rip)")]
-          ;; Only word cells take a `Store`: an inline cell is written in place.
-          (if (be_facts.compiler-backend-group-type?
-            ctx.type-segment-bases
-            ctx.program-index
-            ty)
-            ;; An internal store must preserve live homes across both words.
-            (compiler-backend-with-instr-diagnostic
-              (be_scalar.compiler-backend-emit-group-copy
-                ctx.type-segment-bases
-                ctx.assignments
-                (& (Global name))
-                value
-                ctx.vars
-                ty
-                ctx.program-index
-                ctx.backend-state)
-              (compiler-backend-emission-instr-diagnostic ctx source-instr))
-            (let
-              [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
-              (compiler-backend-with-instr-diagnostic
+          (compiler-backend-with-instr-diagnostic
+            (cond
+              [(be_facts.compiler-backend-group-type?
+                  ctx.type-segment-bases
+                  ctx.program-index
+                  ty)
+                (be_scalar.compiler-backend-emit-group-copy
+                  ctx.type-segment-bases
+                  ctx.assignments
+                  (& (Global name))
+                  value
+                  ctx.vars
+                  ty
+                  ctx.program-index
+                  ctx.backend-state)]
+              [(be_operand.compiler-backend-remat-load-foldable?
+                  ctx.backend-state
+                  name)
                 (be_scalar.compiler-backend-emit-store-value-to-address
                   ctx.type-segment-bases
                   ctx.assignments
                   value
                   ty
-                  addr
+                  (str_cat.str-cat symbol "(%rip)")
                   ctx.program-index
-                  no-exclude
+                  (__tl_make-array String 0)
                   0
-                  ctx.backend-state)
-                (compiler-backend-emission-instr-diagnostic ctx source-instr)))))]
+                  ctx.backend-state)]
+              [else
+                (be_scalar.compiler-backend-emit-store-ptr
+                  ctx.type-segment-bases
+                  ctx.assignments
+                  (GlobalAddr name)
+                  value
+                  ty
+                  ctx.program-index
+                  ctx.backend-state)])
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)))]
       [(Jump target)
         (match (be_calls.compiler-backend-emit-trivial-phi-return-edge
           ctx.type-segment-bases

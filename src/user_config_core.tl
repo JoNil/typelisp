@@ -6,6 +6,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.json)
+(import stdlib.net.url)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
@@ -14,14 +15,16 @@
   (jobs i64)
   (colour String)
   (verbosity String)
-  (cache-dir String))
+  (cache-dir String)
+  ;; Override only inactive ref lookups. Lock and cache identities stay canonical.
+  (github-refs-origin String))
 
 (defenum ResultUserConfig
   (Ok UserConfig)
   (Err String))
 
 (define user-config-active : UserConfig
-  (UserConfig 0 "" "" ""))
+  (UserConfig 0 "" "" "" ""))
 
 (define (user-config-absolute-path? [path : (& str)]) : bool
   (cfg
@@ -47,6 +50,38 @@
       (fs.path-join (& parent) "typelisp/config.json")
       "")))
 
+;; `https://host[:port]`, or `http://` to the loopback IP literals 127.0.0.1
+;; and [::1] only, without a path, query or fragment. Empty when invalid.
+(define (user-config-github-refs-origin-key [text : (& str)]) : String
+  (match (url.parse-uri-reference text (url.default-url-limits))
+    [(UriReferenceErr _) ""]
+    [(UriReferenceOk ref)
+      (unless
+        (and
+          (or (string.eq (& ref.path) "") (string.eq (& ref.path) "/"))
+          (match (& ref.query)
+            [(UrlPartAbsent) true]
+            [_ false])
+          (match (& ref.fragment)
+            [(UrlPartAbsent) true]
+            [_ false]))
+        (return ""))
+      (match (url.http-url-from-reference (& ref))
+        [(HttpUrlErr _) ""]
+        [(HttpUrlOk parsed)
+          (when
+            (match (& parsed.scheme)
+              [(HttpSchemeHttp) true]
+              [_ false])
+            (let
+              [host (url.url-host-to-string (& parsed.host))]
+              (unless
+                (or
+                  (string.eq (& host) "127.0.0.1")
+                  (string.eq (& host) "[::1]"))
+                (return ""))))
+          (url.http-origin-key (& (url.http-url-origin (& parsed))))])]))
+
 (define (user-config-error [path : (& str)] [message : (& str)]) : ResultUserConfig
   (Err (str_cat.str-cat-scoped path ": " message)))
 
@@ -54,7 +89,7 @@
   [path : (& str)]
   [members : (& members json.JsonMemberSeq)]) : ResultUserConfig
   (let
-    [out : UserConfig (UserConfig 0 "" "" "")]
+    [out : UserConfig (UserConfig 0 "" "" "" "")]
     [version-seen : bool false]
     (for [index (iterator.range 0 (json.member-list-count-ref members))]
       (let
@@ -141,6 +176,23 @@
                     (fs.path-normalize
                       (& (fs.path-join (& (fs.dirname path)) value)))))]
               [_ (return (user-config-error path "cache-dir must be a string"))])]
+          [(string.eq (& member.key) "github-refs-origin")
+            (match (& member.value)
+              [(JsonString value)
+                (let
+                  [key : String (user-config-github-refs-origin-key value)]
+                  (unless
+                    (and
+                      (string.eq (& out.github-refs-origin) "")
+                      (not (string.eq (& key) "")))
+                    (return
+                      (user-config-error
+                        path
+                        "expected one github-refs-origin: an https origin, or http to 127.0.0.1 or [::1], without a path")))
+                  (set! out.github-refs-origin key))]
+              [_
+                (return
+                  (user-config-error path "github-refs-origin must be a string"))])]
           [else
             (return
               (user-config-error
@@ -157,7 +209,7 @@
 
 (define (user-config-read [path : (& str)]) : ResultUserConfig
   (if (string.eq path "")
-    (Ok (UserConfig 0 "" "" ""))
+    (Ok (UserConfig 0 "" "" "" ""))
     (match (io.try-read-file path)
       [(OkIoBytes bytes)
         (match (json.parse (& (byte_buf.to-string bytes)))
@@ -168,7 +220,7 @@
           [_ (user-config-error path "invalid JSON")])]
       [(ErrIoBytes error)
         (if (io.error-not-found? error)
-          (Ok (UserConfig 0 "" "" ""))
+          (Ok (UserConfig 0 "" "" "" ""))
           (user-config-error path "could not read user configuration"))])))
 
 (define (user-config-install! [config : UserConfig]) : unit
@@ -188,7 +240,8 @@
     user-config-active.jobs
     (string.copy (& user-config-active.colour))
     (string.copy (& user-config-active.verbosity))
-    (string.copy (& user-config-active.cache-dir))))
+    (string.copy (& user-config-active.cache-dir))
+    (string.copy (& user-config-active.github-refs-origin))))
 
 (define (user-config-jobs) : i64
   user-config-active.jobs)
@@ -201,6 +254,9 @@
 
 (define (user-config-cache-dir) : String
   (string.copy (& user-config-active.cache-dir)))
+
+(define (user-config-github-refs-origin) : String
+  (string.copy (& user-config-active.github-refs-origin)))
 
 (define (user-config-colour-label [label : String] [code : (& str)]) : String
   (if (user-config-colour?)
