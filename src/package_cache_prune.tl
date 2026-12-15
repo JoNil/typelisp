@@ -8,6 +8,7 @@
 ;; `<root>/prune/<token>/record` is written before every move and names only
 ;; the slot and the token. Lease files are never deleted.
 (import package_cache_core as cache)
+(import package_cache_inventory as inventory)
 (import package_cache_transaction as cache_tx)
 (import stdlib.byte_buf)
 (import stdlib.fs)
@@ -538,7 +539,7 @@
   (match (cache.package-cache-observed-key path slot)
     [(Err message) (str_cat.str-cat-scoped "source/key mismatch: " message)]
     [(Ok key)
-      (match (cache.package-cache-verify-entry path (& key))
+      (match (cache.package-cache-verify-entry path (& key) inventory.Cached)
         [(Ok _) ""]
         [(Err failure)
           (str_cat.str-cat-scoped "source/key mismatch: " failure.reason)])]))

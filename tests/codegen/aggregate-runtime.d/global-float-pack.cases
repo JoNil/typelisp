@@ -1,0 +1,66 @@
+# A global in a Pack must agree with the floating-point word in the layout.
+# Even a discarded constructor affects the calling convention of other uses
+# of the same type (#11908).
+target -
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib
+do build-run
+
+file mixed_arg.tl
+(defstruct IntPair (a i64) (b i64))
+(defstruct Packed (a f32) (b f32) (k i64))
+(defstruct Mixed (i i64) (f f64))
+
+(define global : f64 1.5)
+(define (make [n : i64]) : unit (Mixed n global) unit)
+
+(define (pick [n : i64] [p : IntPair] [x : Packed] [u : u8] [m : Mixed]) : i64
+  (when (<= n 0) (return m.i))
+  (pick 0 p x u m))
+
+(define (main) : i64
+  (make 5)
+  (pick 3 (IntPair 2 1) (Packed 1.25 1.25 1) 31 (Mixed 5 -2.5)))
+end-file
+
+file mixed_result.tl
+(defstruct Mixed (i i64) (f f64))
+
+(define global : f64 1.5)
+(define (make [n : i64]) : unit (Mixed n global) unit)
+(define (result) (:cold) : Mixed (Mixed 8 3.75))
+(define (quarters [x : f64]) (:cold) : i64 (cast (* x 4.0) : i64))
+
+(define (main) : i64
+  (make 5)
+  (let [p (result)]
+    (+ (* p.i 3) (quarters p.f))))
+end-file
+
+file float_pair.tl
+(defstruct Pair (x f64) (y f64))
+
+(define global : f64 1.5)
+(define (make [x : f64]) : Pair (Pair global x))
+(define (clamp [x : f64]) : f64 (if (> x -100000.0) x 0.5))
+(define (swap [p : Pair]) : Pair (Pair (clamp p.y) p.x))
+
+(define (main) : i64
+  (let [p (swap (make 3.75))]
+    (if (and (= p.x 3.75) (= p.y 1.5)) 42 1)))
+end-file
+
+# The last integer argument must survive setting u to 31.
+case global-float-pack-argument
+source {{work}}/mixed_arg.tl
+exit 5
+
+# The returned float must reach the next call in a floating-point register.
+case global-float-pack-return
+source {{work}}/mixed_result.tl
+exit 39
+
+# Both words need floating-point homes.
+case global-float-pack-pair
+source {{work}}/float_pair.tl
+exit 42

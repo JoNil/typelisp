@@ -49,6 +49,15 @@
     (buf_core.byte-buf-builder-push (&mut b) (cast 90 : u8))
     (buf_core.byte-buf-builder-finish-string (& b))))
 
+;; The bytes up to the first -1.
+(define (bytes-string [bytes : (& (Array i64 20))]) : String
+  (let
+    [b (buf_core.byte-buf-builder-new)]
+    (for [k (iterator.range 0 20)]
+      (when (< (array-ref bytes k) 0) (break))
+      (buf_core.byte-buf-builder-push (&mut b) (cast (array-ref bytes k) : u8)))
+    (buf_core.byte-buf-builder-finish-string (& b))))
+
 (define (make-blob-bytes) : String
   (let
     [b (buf_core.byte-buf-builder-new)]
@@ -1562,30 +1571,6 @@ entry_fn:
       (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
       unit)))
 
-(test
-  mir-shrink-shares-only-long-warm-tails-at-o2
-  (let
-    [sink (mir_obj.mir-data-sink-new false false)]
-    (shrink-test-commit! sink "sa" 7 false)
-    (shrink-test-commit! sink "sc" 5 false)
-    (outline-test-commit! sink "fa" false)
-    (outline-test-commit! sink "fb" false)
-    (mir_shrink.merge-tails! sink.address false)
-    (let
-      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
-      [short : i64 (array-ref ou.fn-units.slots 1).instr-start]
-      [long : i64 (array-ref ou.fn-units.slots 3).instr-start]
-      (test.assert-true
-        (all? [k (iterator.range short (+ short 4))]
-          (= (array-ref ou.fn-tail.slots k) 0))
-        "a 10-byte warm suffix stays")
-      (test.assert-i64-eq
-        (array-ref ou.fn-tail.slots long)
-        (- -2 (array-ref ou.fn-units.slots 2).instr-start)
-        "fb's 24-byte body jumps into fa's")
-      (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
-      unit)))
-
 (define (tail-test-push!
   [b : (&mut mir_obj.MirFnBuilder)]
   [op : i64]
@@ -1593,14 +1578,274 @@ entry_fn:
   [imm : i64]) : unit
   (mir_obj.mir-fn-builder-push-instr! b op 8 0 dst 0 0 0 0 imm))
 
+;; `movl`s of 74 + from .. 74 + to - 1 into %r8 on and a `ret`: 6 bytes each.
+(define (warm-test-suffix! [b : (&mut mir_obj.MirFnBuilder)] [movs : i64]) : unit
+  (for [k (iterator.range (- 4 movs) 4)]
+    (tail-test-push! b mir_obj.mir-op-mov-ri (+ 8 k) (+ 74 k)))
+  (tail-test-push! b mir_obj.mir-op-ret 0 0))
+
+;; Functions of blocks that return alike, by `k`. Two empty blocks and then the
+;; copy `k` = 3 (block 4) are entered by jumps only, `k` = 5 (block 6) by a jump
+;; to the next block, which is left out. `k` = 8 opens with a prologue. 11 to 16
+;; end in pops, 14 and 15 one more, and an epilogue starts ahead of them in all
+;; but 14 and 16, in 12 for another frame size. A table names block `named`,
+;; unless that is 0.
+(define (warm-test-commit!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [coff? : bool]
+  [named : i64]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [case (mir_obj.mir-fn-builder-intern-sym! (&mut b) ".Lwarm_case")]
+    (for [k (iterator.range 0 17)]
+      (when (= k 2) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (when
+        (= k 8)
+        ;; subq $40, %rsp
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-alu-ri
+          8
+          mir_obj.mir-alu-sub
+          4
+          0
+          0
+          0
+          0
+          40)
+        (when
+          coff?
+          (mir_obj.mir-fn-builder-set-seh! (&mut b) 0 40 b.instrs.len)))
+      (cond
+        [(= k 0)
+          (when
+            (> named 0)
+            (tail-test-push!
+              (&mut b)
+              mir_obj.mir-op-blk-label
+              0
+              (bit-or (shl case 20) named)))
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-jcc
+            0
+            4
+            0
+            0
+            0
+            0
+            0
+            2)]
+        [(= k 2) unit]
+        [(= k 3) (warm-test-suffix! (&mut b) 1)]
+        [(= k 4)
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 3 k)
+          (tail-test-push! (&mut b) mir_obj.mir-op-jmp 0 6)]
+        [(= k 5) (warm-test-suffix! (&mut b) 1)]
+        [(>= k 11)
+          (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 3 k)
+          (when
+            (and (!= k 14) (!= k 16))
+            (tail-test-push!
+              (&mut b)
+              mir_obj.mir-op-alu-ri
+              4
+              (if (= k 12)
+                48
+                40)))
+          (when
+            (or (= k 14) (= k 15))
+            (tail-test-push! (&mut b) mir_obj.mir-op-pop-r 3 0))
+          (for [r (iterator.range 8 16)]
+            (tail-test-push! (&mut b) mir_obj.mir-op-pop-r r 0))
+          (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)]
+        [else
+          (when (!= k 8) (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 3 k))
+          (warm-test-suffix!
+            (&mut b)
+            (if (= k 7)
+              1
+              2))]))
+    (mir_obj.mir-fn-builder-commit! sink name false false 1 (& b))))
+
+(test
+  mir-shrink-shares-warm-tails-inside-a-function
+  (for [mode (iterator.range 0 6)]
+    (let
+      [coff? : bool (= (% mode 2) 1)]
+      ;; The copy, or the first of the empty ones that run on into it.
+      [named : i64 (cond [(< mode 2) 0] [(< mode 4) 4] [else 2])]
+      [named? : bool (> named 0)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      (warm-test-commit! sink "fa" coff? named)
+      (warm-test-commit! sink "fb" coff? 0)
+      (mir_shrink.merge-tails! sink.address false)
+      (let
+        [ou
+          (mir_obj.mir-data-sink-finish
+            sink
+            (text_buf.append
+              (text_buf.empty)
+              (if named?
+                ".data
+    .quad .Lwarm_case
+"
+                "")))]
+        ;; What the instructions of a function jump to instead.
+        [want : (Array i64 96) (make-array i64 96)]
+        (for [k (iterator.range 0 96)]
+          (set! (array-ref want k) -1))
+        ;; A whole block only jumps enter; 13 bytes; a whole epilogue.
+        (set! (array-ref want 5) 3)
+        (set! (array-ref want 12) 2)
+        (set! (array-ref want 53) 31)
+        (if coff?
+          ;; Under the prologue's unwind row, past its block, and never
+          ;; into or out of an epilogue.
+          (set! (array-ref want 27) 23)
+          (begin
+            (set! (array-ref want 19) 2)
+            (set! (array-ref want 23) 2)
+            (set! (array-ref want 27) 2)
+            (set! (array-ref want 43) 32)
+            (set! (array-ref want 65) 32)
+            (set! (array-ref want 76) 64)
+            (set! (array-ref want 87) 32)))
+        (for [f (iterator.range 0 2)]
+          (let
+            [start : i64 (array-ref ou.fn-units.slots f).instr-start]
+            [skip : i64
+              (if (and named? (= f 0))
+                1
+                0)]
+            (for [k (iterator.range 0 96)]
+              (let
+                [tail : i64 (array-ref ou.fn-tail.slots (+ start (+ skip k)))]
+                (test.assert-i64-eq
+                  (if (< tail 0)
+                    (- (- -2 tail) (+ start skip))
+                    -1)
+                  (array-ref want k)
+                  (str_cat.str-cat
+                    "the jump of instruction "
+                    (string.int->string k)))))))
+        (let
+          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+          ;; je to the second movl of block 1; block 3 is gone, or a jmp that
+          ;; keeps its name; then blocks 4 and 5 with no jump between.
+          (test.assert-true
+            (string.contains
+              (& obj.bytes)
+              (&
+                (bytes-string
+                  (&
+                    (array
+                      0x74
+                      0x0b
+                      0xbb
+                      1
+                      0
+                      0
+                      0
+                      0x41
+                      0xba
+                      76
+                      0
+                      0
+                      0
+                      0x41
+                      0xbb
+                      77
+                      0
+                      0
+                      0
+                      0xc3)))))
+            "a jump to the dropped copy goes to the kept one")
+          (test.assert-true
+            (=
+              (string.contains
+                (& obj.bytes)
+                (&
+                  (bytes-string
+                    (&
+                      (array
+                        0xc3
+                        0xeb
+                        0xf7
+                        0xbb
+                        4
+                        0
+                        0
+                        0
+                        0x41
+                        0xbb
+                        77
+                        0
+                        0
+                        0
+                        0xc3
+                        0xbb
+                        6
+                        0
+                        0
+                        0)))))
+              named?)
+            "a block a table names keeps its label"))))))
+
+;; At -Os an anchor leaves the labels of other blocks alone, and a warm Win64
+;; function shares nothing.
+(test
+  mir-shrink-keeps-block-labels-at-os
+  (for [mode (iterator.range 0 2)]
+    (let
+      [coff? : bool (= mode 1)]
+      [sink (mir_obj.mir-data-sink-new coff? false)]
+      (warm-test-commit! sink "fa" coff? 0)
+      (mir_shrink.merge-tails! sink.address true)
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
+        (test.assert-true (= (= ou.fn-tail.len 0) coff?) "ELF tails are shared")
+        (test.assert-true
+          (=
+            (string.contains
+              (& obj.bytes)
+              (&
+                (bytes-string
+                  (&
+                    (array
+                      0xc3
+                      0xeb
+                      0xf7
+                      0xbb
+                      4
+                      0
+                      0
+                      0
+                      0xeb
+                      -1
+                      0
+                      0
+                      0
+                      0
+                      0
+                      0
+                      0
+                      0
+                      0
+                      0)))))
+            (not coff?))
+          "block 3 is a jmp")))))
+
 ;; A framed function: three blocks end alike and go on to one return, the last
 ;; by falling into it; two blocks return. The last of them leaves another frame size, so
 ;; only the pops match.
 (define (tail-test-commit!
   [sink : mir_obj.MirDataSinkHandle]
   [name : (& str)]
-  [seed : i64]
-  [cold? : bool]) : unit
+  [seed : i64]) : unit
   (let
     [b (mir_obj.mir-fn-builder-new)]
     [callee (mir_obj.mir-fn-builder-intern-sym! (&mut b) "callee")]
@@ -1634,14 +1879,13 @@ entry_fn:
           (for [r (iterator.range 8 16)]
             (tail-test-push! (&mut b) mir_obj.mir-op-pop-r r 0))
           (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink name false cold? 1 (& b))))
+    (mir_obj.mir-fn-builder-commit! sink name false true 1 (& b))))
 
 (test
   mir-shrink-shares-cold-tails-inside-a-function
-  (for [mode (iterator.range 0 4)]
+  (for [mode (iterator.range 0 2)]
     (let
-      [coff? : bool (= (% mode 2) 1)]
-      [cold? : bool (< mode 2)]
+      [coff? : bool (= mode 1)]
       [sink (mir_obj.mir-data-sink-new coff? false)]
       (let
         [b (mir_obj.mir-fn-builder-new)]
@@ -1649,9 +1893,9 @@ entry_fn:
         (mir_obj.mir-fn-builder-begin-block! (&mut b))
         (mir_obj.mir-fn-builder-begin-block! (&mut b))
         (tail-test-push! (&mut b) mir_obj.mir-op-ret 0 0)
-        (mir_obj.mir-fn-builder-commit! sink "f0" false cold? 1 (& b)))
-      (tail-test-commit! sink "fa" 10 cold?)
-      (tail-test-commit! sink "fb" 20 cold?)
+        (mir_obj.mir-fn-builder-commit! sink "f0" false true 1 (& b)))
+      (tail-test-commit! sink "fa" 10)
+      (tail-test-commit! sink "fb" 20)
       (mir_shrink.merge-tails! sink.address false)
       (let
         [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
@@ -1683,11 +1927,9 @@ entry_fn:
                     "a Win64 jump stays under its function's unwind row and off its epilogues"))))))
         (test.assert-i64-eq
           cuts
-          (if cold?
-            (if coff?
-              4
-              7)
-            0)
+          (if coff?
+            4
+            7)
           "arms share within a cold function; only ELF shares returns")
         (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
         unit))))
@@ -1732,18 +1974,21 @@ entry_fn:
 ;; code, on Linux as `.debug_frame` deltas from its start.
 (test
   mir-shrink-keeps-the-tails-of-debug-functions
-  (let
-    [sink (mir_obj.mir-data-sink-new false false)]
-    (tail-test-commit! sink "fa" 10 true)
-    (unsafe
-      (set!
-        (array-ref (deref (mir_obj.mir-data-sink-ptr sink)).fn-units.slots 0).debug-fn
-        0))
-    (mir_shrink.merge-tails! sink.address true)
-    (test.assert-i64-eq
-      (mir_obj.mir-data-sink-finish sink (text_buf.empty)).fn-tail.len
-      0
-      "a function with call-frame rows keeps every instruction")))
+  ;; Cold and warm at -O2, then both at -Os.
+  (for [mode (iterator.range 0 4)]
+    (let
+      [sink (mir_obj.mir-data-sink-new false false)]
+      (warm-test-commit! sink "fa" false 0)
+      (unsafe
+        (let
+          [units (deref (mir_obj.mir-data-sink-ptr sink)).fn-units]
+          (set! (array-ref units.slots 0).debug-fn 0)
+          (set! (array-ref units.slots 0).cold? (= (% mode 2) 0))))
+      (mir_shrink.merge-tails! sink.address (>= mode 2))
+      (test.assert-i64-eq
+        (mir_obj.mir-data-sink-finish sink (text_buf.empty)).fn-tail.len
+        0
+        "a function with call-frame rows keeps every instruction"))))
 
 ;; `name` copies r12 to rdi in one of seven settings, then calls "callee".
 (define (entry-test-commit!
@@ -1802,8 +2047,8 @@ entry_fn:
     (mir_obj.mir-fn-builder-commit! sink name false true 1 (& b))))
 
 (test
-  mir-shrink-gives-cold-callees-an-argument-entry
-  ;; One text call counts too. One call alone, or a warm callee, gets no entry.
+  mir-shrink-gives-callees-an-argument-entry
+  ;; Cold or (mode 3) warm. One text call counts too, one call alone does not.
   (for [mode (iterator.range 0 4)]
     (let
       [sink (mir_obj.mir-data-sink-new false false)]
@@ -1812,7 +2057,7 @@ entry_fn:
       [best : (__tl_dyn-array i64) (__tl_make-array i64 2)]
       [defined : (__tl_dyn-array bool) (__tl_make-array bool 2)]
       [names (array "f0" "f1" "f2" "f3" "f4" "f5" "f6")]
-      [entry? : bool (< mode 2)]
+      [entry? : bool (!= mode 2)]
       (arg_symbols.insert! symbols "callee" 1)
       (for [k (iterator.range 0 60)]
         (set! (array-ref counts k) (cast 0 : u16)))
@@ -1846,7 +2091,7 @@ entry_fn:
         [taken : i64 0]
         (test.assert-true
           (= (array-ref defined 1) entry?)
-          "two like calls of a cold function give it an entry")
+          "two like calls of a function give it an entry")
         (for [f (iterator.range 0 (- ou.fn-units.len 1))]
           (let
             [fu (& (array-ref ou.fn-units.slots f))]
@@ -1873,7 +2118,7 @@ entry_fn:
               "the moved copy is gone, any other stays")))
         (test.assert-i64-eq
           taken
-          (cond [(= mode 0) 2] [(= mode 1) 1] [else 0])
+          (cond [(= mode 1) 1] [(= mode 2) 0] [else 2])
           "calls of the entry")
         (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
         unit))))

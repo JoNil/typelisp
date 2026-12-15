@@ -106,6 +106,8 @@
       [(LinuxRootedNotFound) NotFound]
       [(LinuxRootedAlreadyExists) AlreadyExists]
       [(LinuxRootedUnsafeResolution) UnsafeResolution]
+      [(or (LinuxRootedIdentityChanged) (LinuxRootedSourceChanged))
+        UnsafeResolution]
       [(LinuxRootedWrongKind) WrongKind]
       [(LinuxRootedPermissionDenied) PermissionDenied]
       [(LinuxRootedUnsupported) Unsupported]
@@ -288,6 +290,112 @@
           (native.linux-rooted-create-file (& parent.owner) name cancel)
           (native.linux-rooted-failed-file native.LinuxRootedInvalidComponent))
         validation))))
+
+;: Pin one created inode until publication. Keeping the reader live prevents
+;: an unlink and recreate from recycling the same device and inode numbers.
+(cfg
+  linux
+  (defstruct FileIdentity
+    (:cleanup drop-file-identity)
+    (pin native.FsLinuxRootedReadFile (:opaque) (:owned))))
+
+;: Retain the volume and file ID without keeping a child handle open across
+;: a Windows directory rename.
+(cfg
+  windows
+  (defstruct FileIdentity
+    (:cleanup drop-file-identity)
+    (id native.FileId (:opaque))
+    (valid bool (:opaque))))
+
+;: Allocate one empty identity in the active arena.
+(define (empty-file-identity) : FileIdentity
+  (cfg
+    windows
+    (FileIdentity
+      (native.FileId (cast 0 : u64) (cast 0 : u64) (cast 0 : u64))
+      false)
+    (FileIdentity
+      (native.linux-rooted-failed-read-file native.LinuxRootedClosed))))
+
+;: Record the identity through the live exclusive writer. On Linux, acquire
+;: the pin relative to the parent and compare it with the writer before use.
+;: The caller must close the identity even if recording or finishing fails.
+(define (record-file!
+  [identity : (&mut FileIdentity)]
+  [_parent : (& Directory)]
+  [_name : (& str)]
+  [file : (& File)]) : Status
+  (cfg
+    windows
+    (let
+      [result
+        (windows-outcome
+          (native.created-file-id (& file.owner) (&mut identity.id)))]
+      (set! identity.valid (ok? result))
+      (Status result Closed))
+    (let
+      [validation (linux-component-outcome _name)]
+      (unless (ok? validation) (return (Status validation Closed)))
+      (let
+        [result
+          (native.linux-rooted-pin-created-file!
+            (&mut identity.pin)
+            (& _parent.owner)
+            _name
+            (& file.owner)
+            never-cancelled)]
+        (Status (linux-outcome result.operation) (linux-outcome result.close))))))
+
+;: Check the physical file under a retained parent without following links.
+;: The temporary observation handle's close is reported independently.
+(define (file-at
+  [parent : (& Directory)]
+  [name : (& str)]
+  [identity : (& FileIdentity)]) : Status
+  (cfg
+    windows
+    (with
+      ([reader
+          (native.open-reader (& parent.owner) name 255 never-cancelled)
+          native.drop-reader])
+      (let
+        [opened (windows-status (native.reader-status (& reader)))]
+        (unless (ok? opened.operation) (return opened))
+        (let
+          [current (native.source-snapshot (& reader) never-cancelled)]
+          [result : Outcome
+            (cond
+              [(not identity.valid) Closed]
+              [(not (native.source-identified? (& current)))
+                (windows-outcome (native.source-result (& current)))]
+              [(native.same-id? (& identity.id) (& current.id)) Ok]
+              [else UnsafeResolution])]
+          (Status result (windows-outcome (native.close-reader! (&mut reader)))))))
+    (let
+      [validation (linux-component-outcome name)]
+      (unless (ok? validation) (return (Status validation Closed)))
+      (let
+        [held
+          (native.linux-rooted-read-file-source-snapshot
+            (& identity.pin)
+            never-cancelled)]
+        [result
+          (native.linux-rooted-source-revalidate
+            (& parent.owner)
+            name
+            (& held)
+            never-cancelled)]
+        (Status (linux-outcome result.operation) (linux-outcome result.close))))))
+
+;: Release a recorded file identity. Closed means no pin needed closing.
+(define (close-file-identity! [identity : (&mut FileIdentity)]) : Outcome
+  (cfg
+    windows
+    (begin
+      (set! identity.valid false)
+      Closed)
+    (linux-outcome (native.linux-rooted-read-file-close! (&mut identity.pin)))))
 
 ;: Open an existing physical directory relative to the retained parent.
 (define (reopen-directory [parent : (& Directory)] [name : (& str)]) : Directory
@@ -484,42 +592,61 @@
     (windows-outcome (native.close-file! (&mut file.owner)))
     (linux-outcome (native.linux-rooted-file-close! (&mut file.owner)))))
 
-;: Write the exact promised bytes, apply executable intent, optionally flush,
+;: Linux completes files as 0644, 0755 or 0600 respectively. Windows retains
+;: the inherited ACL and records executable intent for the inventory.
+(defenum FileMode
+  (RegularFile)
+  (ExecutableFile)
+  (PrivateFile))
+
+;: Write the exact promised bytes, apply the requested mode, optionally flush,
 ;: and close. A failed operation still reports its independent close result.
 (define (finish!
   [file : (&mut File)]
   [data : (& bytes)]
   [promised : i64]
-  [executable : bool]
+  [mode : FileMode]
   [flush : bool]
   [cancel : (-> bool)]) : Finished
-  (cfg
-    windows
-    (let
-      [result : native.Finished
-        (native.finish! (&mut file.owner) data promised executable flush cancel)]
-      (Finished (windows-status result.status) result.executable))
-    (let
-      [mode : native.FsLinuxRootedFileMode
-        (if executable
-          native.LinuxRootedExecutableFile
-          native.LinuxRootedRegularFile)]
-      [result : native.FsLinuxRootedFinishResult
-        (native.linux-rooted-file-finish!
-          (&mut file.owner)
-          data
-          promised
-          mode
-          flush
-          cancel)]
-      [operation : Outcome (linux-outcome result.operation)]
-      (when
-        (match operation
-          [(WriteFailure) (!= promised (byte_buf.bytes-length data))]
-          [_ false])
-        (set! file.local-error LengthMismatch)
-        (set! operation LengthMismatch))
-      (Finished (Status operation (linux-outcome result.close)) executable))))
+  (let
+    [executable
+      (match mode
+        [(ExecutableFile) true]
+        [_ false])]
+    [status : Status
+      (cfg
+        windows
+        (windows-status
+          (native.finish!
+            (&mut file.owner)
+            data
+            promised
+            executable
+            flush
+            cancel).status)
+        (let
+          [linux-mode : native.FsLinuxRootedFileMode
+            (match mode
+              [(RegularFile) native.LinuxRootedRegularFile]
+              [(ExecutableFile) native.LinuxRootedExecutableFile]
+              [(PrivateFile) native.LinuxRootedPrivateFile])]
+          [result : native.FsLinuxRootedFinishResult
+            (native.linux-rooted-file-finish!
+              (&mut file.owner)
+              data
+              promised
+              linux-mode
+              flush
+              cancel)]
+          [operation : Outcome (linux-outcome result.operation)]
+          (when
+            (match operation
+              [(WriteFailure) (!= promised (byte_buf.bytes-length data))]
+              [_ false])
+            (set! file.local-error LengthMismatch)
+            (set! operation LengthMismatch))
+          (Status operation (linux-outcome result.close))))]
+    (Finished status executable)))
 
 (test
   cancelled-root-acquisition

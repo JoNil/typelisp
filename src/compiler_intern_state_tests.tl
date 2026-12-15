@@ -409,8 +409,8 @@
       (__tl_make-array
         i64
         (+
-          17
           16
+          12
           (*
             (array-length table.entries)
             (comptime (size-of (type ci.InternStructuralEntry))))
@@ -421,19 +421,8 @@
             (array-length table.generated-symbol-handles)
             (comptime (size-of (type ci.InternSlotId))))
           (* (array-length table.map-slots) 4)
-          (* (array-length table.structural-cache-raws) 4)
           (* (array-length core.table-id-cell) 8)
-          (* (array-length state.reset-generation) 8)
-          (*
-            (array-length
-              (__tl-project-field
-                (array-ref
-                  (__tl-project-field
-                    (array-ref ci.intern-active-core 0)
-                    structural-table-cell)
-                  0)
-                structural-cache-raws))
-            4)))]
+          (* (array-length state.reset-generation) 8)))]
     [cursor : i64 0]
     (set! (array-ref image cursor) table.owner)
     (+= cursor 1)
@@ -477,14 +466,6 @@
       (array-ref image cursor)
       (cast ci.intern-active-structural-entries-address : i64))
     (+= cursor 1)
-    (set!
-      (array-ref image cursor)
-      (cast
-        (__tl-project-field
-          (array-ref ci.intern-active-core 0)
-          active-structural-cache-raws-address)
-        : i64))
-    (+= cursor 1)
     (intern-lookup-image-array!
       image
       cursor
@@ -501,20 +482,8 @@
       table.generated-symbol-handles
       (comptime (size-of (type ci.InternSlotId))))
     (intern-lookup-image-array! image cursor table.map-slots 4)
-    (intern-lookup-image-array! image cursor table.structural-cache-raws 4)
     (intern-lookup-image-array! image cursor core.table-id-cell 8)
     (intern-lookup-image-array! image cursor state.reset-generation 8)
-    (intern-lookup-image-array!
-      image
-      cursor
-      (__tl-project-field
-        (array-ref
-          (__tl-project-field
-            (array-ref ci.intern-active-core 0)
-            structural-table-cell)
-          0)
-        structural-cache-raws)
-      4)
     (test.assert-i64-eq cursor (array-length image) "complete snapshot")
     image))
 
