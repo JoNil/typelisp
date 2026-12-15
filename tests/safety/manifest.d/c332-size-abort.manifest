@@ -1,2 +1,0 @@
-# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
-size_abort_str_reject|check-fail|tests/safety/size_abort_str_reject.tl|-|type mismatch: expected String, found (& r str)

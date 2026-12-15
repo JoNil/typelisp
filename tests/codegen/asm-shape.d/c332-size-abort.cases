@@ -7,6 +7,15 @@ hosts linux
 do none
 target -
 opt 0 1 2 s
+file reject.tl
+(import stdlib.checked_size)
+
+(define (fail [message : (& r str)]) : i64
+  (checked_size.size-abort message))
+
+(define (main) : i64
+  (fail "borrowed\n"))
+end-file
 run build "{{root}}/tests/integration/size_abort_once.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/once"
 exec "{{dir}}/once"
 exit 134
@@ -25,6 +34,6 @@ exec "{{dir}}/once" x y z
 exit 134
 stderr count = 1 ^
 stderr match ^caller m is 7$
-run compile "{{root}}/tests/safety/size_abort_str_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/reject.s"
+run compile "{{dir}}/reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/reject.s"
 exit 1
 stderr contains type mismatch: expected String, found (& r str)
