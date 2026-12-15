@@ -2,3 +2,5 @@ path	required	advisory	reason
 tests/integration/c_abi_string_export.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c332-win64-string assembly-shape cases pin this fixture's calls at every level.
 benchmarks/c_abi_string_export/baseline.c	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	C side of the c_abi_string_export integration rows: calls C exports with String arguments and results.
 benchmarks/c_abi_two_word_struct_args/baseline.c	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	C side of the c_abi_two_word_struct_args integration rows, including the String struct arguments.
+tests/integration/size_abort_once.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c332-size-abort case runs this fixture at every level, -Os included.
+tests/safety/size_abort_str_reject.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c332-size-abort case checks this rejection at every level.

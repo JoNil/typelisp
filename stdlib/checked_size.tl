@@ -8,13 +8,14 @@
 (unsafe
   (extern (size-abort-words [data : (Ptr u8)] [len : i64]) : never (:symbol "tl_abort_string")))
 
-;: Write `message` to stderr and exit 134, without reaching stdlib.io. `message`
-;: is read twice, so pass a literal or a name. A macro, so each call site stays
-;: one call and the checks here inline as before.
+;: Write `message` to stderr and exit 134, without reaching stdlib.io. A macro,
+;: so each call site stays one call and the checks here inline as before.
 (defmacro (size-abort [message : Expr]) : never
-  ;; The message holds exactly its length of initialized bytes.
-  `(unsafe
-    (size-abort-words (string-data ,message) (string-length ,message))))
+  `(let
+    [m : String ,message]
+    ;; `m` holds exactly its length of initialized bytes.
+    (unsafe
+      (size-abort-words (string-data m) (string-length m)))))
 
 ;: Add non-negative sizes after proving the sum is representable.
 (define (add [left : i64] [right : i64]) : i64

@@ -3,10 +3,10 @@ call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort-word
 call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort-words
 call	function:stdlib.checked_size/overflow	extern:stdlib.checked_size/size-abort-words
 decl	extern:stdlib.checked_size/size-abort-words	extern	stdlib/checked_size.tl	9	3	unsafe	-	-	-
-decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	20	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	35	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	53	1	ordinary	-	-	-
-decl	macro:stdlib.checked_size/size-abort	macro	stdlib/checked_size.tl	14	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	21	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	36	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	54	1	ordinary	-	-	-
+decl	macro:stdlib.checked_size/size-abort	macro	stdlib/checked_size.tl	13	1	ordinary	-	-	-
 extern-link	extern:stdlib.checked_size/size-abort-words	tl_abort_string
 operation	function:stdlib.checked_size/add	surface:+
 operation	function:stdlib.checked_size/add	surface:-
@@ -60,10 +60,10 @@ call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort-word
 call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort-words
 call	function:stdlib.checked_size/overflow	extern:stdlib.checked_size/size-abort-words
 decl	extern:stdlib.checked_size/size-abort-words	extern	stdlib/checked_size.tl	9	3	unsafe	-	-	-
-decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	20	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	35	1	ordinary	-	-	-
-decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	53	1	ordinary	-	-	-
-decl	macro:stdlib.checked_size/size-abort	macro	stdlib/checked_size.tl	14	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	21	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	36	1	ordinary	-	-	-
+decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	54	1	ordinary	-	-	-
+decl	macro:stdlib.checked_size/size-abort	macro	stdlib/checked_size.tl	13	1	ordinary	-	-	-
 extern-link	extern:stdlib.checked_size/size-abort-words	tl_abort_string
 operation	function:stdlib.checked_size/add	surface:+
 operation	function:stdlib.checked_size/add	surface:-

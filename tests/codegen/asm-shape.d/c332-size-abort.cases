@@ -1,0 +1,30 @@
+# checked_size.size-abort evaluates its message once. The integration rows of the
+# same fixture run at -O0, -O1 and -O2; this adds -Os, which that manifest cannot
+# select, and compares the whole of stderr. A borrowed str is rejected.
+
+case c332-size-abort-once
+hosts linux
+do none
+target -
+opt 0 1 2 s
+run build "{{root}}/tests/integration/size_abort_once.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/once"
+exec "{{dir}}/once"
+exit 134
+stderr count = 1 ^
+stderr match ^first$
+exec "{{dir}}/once" x
+exit 134
+stderr count = 2 ^
+stderr count = 1 ^effect$
+stderr match ^after the effect$
+exec "{{dir}}/once" x y
+exit 134
+stderr count = 1 ^
+stderr match ^caller m$
+exec "{{dir}}/once" x y z
+exit 134
+stderr count = 1 ^
+stderr match ^caller m is 7$
+run compile "{{root}}/tests/safety/size_abort_str_reject.tl" --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/reject.s"
+exit 1
+stderr contains type mismatch: expected String, found (& r str)

@@ -1,0 +1,8 @@
+# checked_size.size-abort evaluates its message once (#11824). Each run prints
+# exactly the one message, and the effect of computing it once.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+size_abort_once|all|0,1,2|tests/integration/size_abort_once.tl|134|-|-|-|stage-stdlib+expected-stderr:first\n
+size_abort_once_effect|all|0,1,2|tests/integration/size_abort_once.tl|134|-|x|-|stage-stdlib+expected-stderr:effect\nafter the effect\n
+size_abort_once_caller_name|all|0,1,2|tests/integration/size_abort_once.tl|134|-|x y|-|stage-stdlib+expected-stderr:caller m\n
+size_abort_once_caller_integer|all|0,1,2|tests/integration/size_abort_once.tl|134|-|x y z|-|stage-stdlib+expected-stderr:caller m is 7\n
