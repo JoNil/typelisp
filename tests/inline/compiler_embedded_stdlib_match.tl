@@ -4,8 +4,10 @@
 ;; preparation, verbatim from before #8731 (with #8764's comment cut, and
 ;; #11236 keeping every `(cfg test ...)` form), as the reference.
 (import compiler_embedded_stdlib as ces)
+(import compiler_lzss as lzss)
 (import lex as lexer)
 (import stdlib.byte_buf)
+(import stdlib.byte_le)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
@@ -572,3 +574,84 @@
           ";;!tl-embedded-views:3\nabc"))
       "")
     "fingerprint case 9"))
+
+;; Check both the prefix a compile reads and the full source a tool restores.
+(define (packed-views?
+  [src : (& src str)]
+  [expected : (& expected str)]
+  [records : i64]) : bool
+  (let
+    [packed : String (ces.compiler-embedded-stdlib-source-views src)]
+    [frame
+      (byte_buf.to-array
+        (byte_buf.from-string (lzss.compiler-lzss-encode "" (& packed))))]
+    [none (__tl_make-array u8 0)]
+    [limit (ces.compiler-embedded-stdlib-source-limit)]
+    [start (+ 1 (string.index-of-byte (& packed) 0 (cast 10 : u8)))]
+    [boundary (ces.compiler-embedded-stdlib-view-boundary (& packed))]
+    (unless
+      (string.eq
+        expected
+        (& (ces.compiler-embedded-stdlib-payload-source (string.copy src))))
+      (return false))
+    (match (lzss.compiler-lzss-decode-frame-prefix
+      (& frame)
+      (& none)
+      limit
+      boundary)
+      [(Err _) (return false)]
+      [(Ok bytes)
+        (let
+          [text (ces.compiler-embedded-stdlib-bytes->string (& bytes))]
+          (unless
+            (string.eq
+              expected
+              (& (string.substring (& text) start (- boundary start))))
+            (return false)))])
+    (match (lzss.compiler-lzss-decode (& frame) (& none) limit)
+      [(Err _) false]
+      [(Ok bytes)
+        (let
+          [text (ces.compiler-embedded-stdlib-bytes->string (& bytes))]
+          [offset : i64 boundary]
+          [count : i64 0]
+          (while (< offset (array-length bytes))
+            (+= offset (+ 8 (byte_le.read-u32 (& bytes) (+ offset 4))))
+            (+= count 1))
+          (and
+            (= offset (array-length bytes))
+            (= count records)
+            (string.eq (& text) (& packed))
+            (string.eq
+              src
+              (&
+                (ces.compiler-embedded-stdlib-restore-source
+                  (& bytes)
+                  (& text)
+                  start
+                  boundary)))))])))
+
+(test
+  embedded-stdlib-pack-restore-records
+  (test.assert-true
+    (packed-views? "(test a)(test b)\r(test c)" "\r" 1)
+    "adjacent and bare CR")
+  (test.assert-true
+    (packed-views?
+      ";; a\r\n;; b\n\n(test c\n x)\r\n;; d\n"
+      "\r\n\n\n\n\r\n\n"
+      1)
+    "retained line breaks")
+  (test.assert-true
+    (packed-views? "(test a) \t(test b)\n(test c)" " \t\n" 2)
+    "horizontal gap")
+  (test.assert-true
+    (packed-views?
+      ";; a\n;; lint-allow: keep\n;; b\n"
+      "\n;; lint-allow: keep\n\n"
+      2)
+    "directive")
+  (test.assert-true (packed-views? ";; a\nx\n;; b" "\nx\n" 2) "code gap")
+  (test.assert-true
+    (packed-views? ";; a\n(test b" ";; a\n(test b" 0)
+    "unbalanced source"))

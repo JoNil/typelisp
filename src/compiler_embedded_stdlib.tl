@@ -678,15 +678,31 @@
         [out : text_buf.TextBuf (text_buf.empty)]
         [patch : bytes.ByteBufBuilder (bytes.byte-buf-builder-new)]
         [copied : i64 0]
-        (for [k (iterator.range 0 count)]
+        [k : i64 0]
+        (while (< k count)
           (let
             [start : i64 (array-ref ranges (* k 2))]
             [end : i64 (+ (array-ref ranges (+ (* k 2) 1)) 1)]
             (text_buf.append!
               out
               (string.substring (& src) copied (- start copied)))
+            (+= k 1)
             (when
               pack?
+              ;; Restore skips the line breaks in each record's body. A gap
+              ;; made only of those bytes can belong to the same record.
+              (while (< k count)
+                (let
+                  [next : i64 (array-ref ranges (* k 2))]
+                  [gap : i64 end]
+                  (while (and
+                    (< gap next)
+                    (compiler-embedded-stdlib-omission-retains-byte?
+                      (string.string-ref (& src) gap)))
+                    (+= gap 1))
+                  (when (< gap next) (break))
+                  (set! end (+ (array-ref ranges (+ (* k 2) 1)) 1))
+                  (+= k 1)))
               (byte_le.push-u32! (&mut patch) out.len)
               (byte_le.push-u32! (&mut patch) (- end start))
               (bytes.byte-buf-builder-append-string
