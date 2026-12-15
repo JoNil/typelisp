@@ -1,6 +1,6 @@
 # Bounded zlib and Adler-32
 
-`(import stdlib.compress.zlib)` reads and writes members in the [RFC 1950 format](https://www.rfc-editor.org/rfc/rfc1950.html). Each member contains
+Use `(import stdlib.compress.zlib)` to read [RFC 1950](https://www.rfc-editor.org/rfc/rfc1950.html) members and `(import stdlib.compress.zlib_encode)` to [write them](#encoding). Each member contains
 
 - a two-byte header;
 - an optional preset-dictionary identifier;
