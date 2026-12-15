@@ -390,7 +390,8 @@
 
 (define (package-cache-verify-entry
   [entry-path : (& str)]
-  [key : (& PackageCacheKey)])
+  [key : (& PackageCacheKey)]
+  [policy : inventory.CheckoutPolicy])
   (:cold) : ResultPackageVerifiedInventory
   (match (fs.try-file-kind-no-follow entry-path)
     [(OkFsFileKind kind)
@@ -464,7 +465,8 @@
           entry-path
           (& key.commit)
           (& raw)
-          (& decoded))
+          (& decoded)
+          policy)
           [(Ok _) (Ok (PackageVerifiedInventory decoded digest))]
           [(Err message) (Err message)])))))
 
@@ -561,7 +563,7 @@
   (:cold) : PackageCacheEntryState
   (match (fs.try-file-kind-no-follow entry-path)
     [(OkFsFileKind _)
-      (match (package-cache-verify-entry entry-path key)
+      (match (package-cache-verify-entry entry-path key inventory.Cached)
         [(Ok inventory) (CompleteHit inventory)]
         [(Err failure)
           (let
@@ -594,59 +596,3 @@
   (io.try-write-file
     (& (fs.path-join root name))
     (byte_buf.str-as-bytes contents)))
-
-(defenum CompletionWrite
-  (Metadata)
-  (Marker))
-
-(define (package-cache-write-completion-file
-  [root : (& str)]
-  [name : (& str)]
-  [contents : (& str)]
-  [phase : CompletionWrite]
-  [cancel : (-> CompletionWrite bool)]) : io.ResultIoUnit
-  (if (cancel phase)
-    (ErrIoUnit (IoInterrupted (fs.path-join root name)))
-    (package-cache-write-file root name contents)))
-
-(define (package-cache-write-complete-marker
-  [entry-path : (& str)]
-  [key : (& PackageCacheKey)]
-  [raw : (& str)]
-  [encoded : (& str)]
-  [cancel : (-> CompletionWrite bool)])
-  (:cold) : io.ResultIoUnit
-  (let
-    [digest : String (inventory.package-inventory-digest encoded)]
-    [metadata : String (package-cache-metadata-content key (& digest))]
-    [marker : String (package-cache-complete-marker-content)]
-    [_
-      (try
-        (package-cache-write-completion-file
-          entry-path
-          (& inventory.package-cache-commit-proof-name)
-          raw
-          Metadata
-          cancel))]
-    [_
-      (try
-        (package-cache-write-completion-file
-          entry-path
-          (& inventory.package-cache-inventory-name)
-          encoded
-          Metadata
-          cancel))]
-    [_
-      (try
-        (package-cache-write-completion-file
-          entry-path
-          (& inventory.package-cache-metadata-name)
-          (& metadata)
-          Metadata
-          cancel))]
-    (package-cache-write-completion-file
-      entry-path
-      (& inventory.package-cache-complete-marker-name)
-      (& marker)
-      Marker
-      cancel)))

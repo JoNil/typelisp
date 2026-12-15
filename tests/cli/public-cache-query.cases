@@ -350,6 +350,10 @@ end-file
 # Git waits for this hook before the publisher can validate and publish it.
 file hooks/post-checkout
 #!/bin/sh
+if [ -n "${CACHE_QUERY_EXTRA:-}" ]; then
+    printf 'generated\n' > target/generated.txt
+    exit $?
+fi
 [ -n "${CACHE_QUERY_READY:-}" ] || exit 0
 printf '%s\n' checked-out > "$CACHE_QUERY_READY.tmp" && mv "$CACHE_QUERY_READY.tmp" "$CACHE_QUERY_READY" || exit 1
 attempt=0
@@ -388,9 +392,17 @@ sh CCV_commit=$(git -C "{{dir}}/dep" rev-parse HEAD); sed -i "s/aaaaaaaaaaaaaaaa
 sh CCV_slot=$(printf 'https://github.com/a/b.git#%s' "{{commit}}" | sha256sum | cut -d ' ' -f1)
 sh CCV_entry="{{root}}/git/{{slot}}"
 
+step reject-initial-generated-output
+sh chmod +x "{{dir}}/hooks/post-checkout"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file CACHE_QUERY_EXTRA=1 "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
+exit 1
+stderr contains unexpected checkout entries
+test ! -e "{{entry}}"
+test -z "$(find "{{root}}/_staging" -mindepth 1 -print -quit)"
+
 step verify-during-publication
-sh chmod +x "{{dir}}/hooks/post-checkout" && : > "{{dir}}/pause"
-sh env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file CACHE_QUERY_READY="{{native-dir}}/ready" CACHE_QUERY_PAUSE="{{native-dir}}/pause" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json > "{{dir}}/publish.out" 2> "{{dir}}/publish.err" & CCV_publisher=$!
+sh : > "{{dir}}/pause"
+sh (if [ "{{host-target}}" = linux-x86_64 ]; then umask 077 || exit 1; fi; exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file CACHE_QUERY_READY="{{native-dir}}/ready" CACHE_QUERY_PAUSE="{{native-dir}}/pause" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json) > "{{dir}}/publish.out" 2> "{{dir}}/publish.err" & CCV_publisher=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/ready" checked-out "{{publisher}}" publish
 test ! -e "{{entry}}"
 sh find "{{dir}}/p" "{{root}}" -printf '%p|%y|%s|%T@\n' > "{{dir}}/paused.raw" && LC_ALL=C sort "{{dir}}/paused.raw" > "{{dir}}/paused.before"
@@ -407,6 +419,7 @@ same "{{dir}}/paused.before" "{{dir}}/paused.after"
 sh rm "{{dir}}/pause"
 sh wait "{{publisher}}"
 test -f "{{entry}}/typelisp-cache-entry.txt"
+sh if [ "{{host-target}}" = linux-x86_64 ]; then for proof in .typelisp-cache-commit .typelisp-cache-inventory typelisp-cache-entry.txt .typelisp-cache-complete; do test "$(stat -c %a "{{entry}}/$proof")" = 600 || exit 1; done; fi
 sh jq -es '([.[] | select(.kind == "git-invocation") | .operation] == ["clone","checkout","rev-parse"]) and any(.[]; .kind == "git-cache" and .outcome == "published") and .[-1].exit_code == 0' "{{dir}}/publish.out" >/dev/null
 
 step locked-build

@@ -361,7 +361,10 @@
         (let
           [proof : (Tuple String String)
             (with-scratch
-              (match (cache.package-cache-verify-entry path key)
+              (match (cache.package-cache-verify-entry
+                path
+                key
+                inventory.Cached)
                 [(Ok _) (tuple "verified" "")]
                 [(Err failure)
                   (tuple

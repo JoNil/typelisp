@@ -1757,6 +1757,28 @@
             OtherFile]
           [else ReparsePoint])))))
 
+;: Read the volume serial number and file ID directly from the exclusive
+;: writer. The ID is initialized only on success.
+(cfg
+  windows
+  (define (created-file-id [file : (& File)] [id : (&mut FileId)]) : Outcome
+    (unsafe
+      (let
+        [handle : i64 (deref file.state).handle]
+        [value (FileId (cast 0 : u64) (cast 0 : u64) (cast 0 : u64))]
+        (when
+          (or (= handle -1) (not (ok-outcome? (file-status file).operation)))
+          (return Closed))
+        (let
+          [result
+            (query-info
+              handle
+              (cast 18 : i32)
+              (ptr-cast (ptr-addr-of value) : (MutPtr u8))
+              (cast (comptime (size-of (type FileId))) : u32))]
+          (when (ok-outcome? result) (set! (deref id) value))
+          result)))))
+
 ;: Snapshot the source behind a live reader. Taking it from the handle the
 ;: caller reads through ties the identity to those bytes.
 (cfg
