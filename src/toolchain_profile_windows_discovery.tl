@@ -50,7 +50,7 @@
   (ErrLayout String))
 
 ;: A pinned host file, the root it must stay under ("" for an explicitly
-;: named tool, which may link anywhere) and its observation.
+;: named tool) and its observation. Stored tools require a non-link leaf.
 (defstruct Pin
   (host String)
   (root String)
@@ -154,6 +154,25 @@
       (LeafFound found)
       (LeafMissing))))
 
+(define (regular-leaf? [path : (& str)]) : bool
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+    [_ false]))
+
+;; A stored tool is reopened by its leaf under the bound parent. Check the
+;; leaf without following links at both observations. Ordinary imports can
+;; still report a caller-named tool alias outside the library roots.
+(define (measure-pin [pin : (& Pin)] [seal-tools? : bool]) : probe.ImageFacts
+  (when
+    (and
+      seal-tools?
+      (string.eq (& pin.root) "")
+      (not (regular-leaf? (& pin.host))))
+    (return
+      (probe.image-failure
+        "stored tool must be a regular file without a symlink")))
+  (probe.measure-file (& pin.host) max-library-bytes))
+
 ;; "" when the pinned identity `device`/`file` of `path` is a non-link entry
 ;; under `root`: `path` itself, or the target of a link inside the root (xwin
 ;; trees link case variants), or `root` is "". A bounded no-follow walk; a
@@ -163,13 +182,7 @@
   [path : (& str)]
   [device : u64]
   [file : u64]) : String
-  (when
-    (or
-      (= (string.string-length root) 0)
-      (match (fs.try-file-kind-no-follow path)
-        [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
-        [(ErrFsFileKind _) false]))
-    (return ""))
+  (when (or (= (string.string-length root) 0) (regular-leaf? path)) (return ""))
   (let
     [dirs : svec.Vec (svec.new)]
     [next : i64 0]
@@ -247,9 +260,9 @@
     (string.substring
       path
       0
-      (if (> cut 1)
-        (- cut 1)
-        cut))))
+      (if (or (<= cut 1) (and (= cut 3) (= (string.string-ref path 1) ':')))
+        cut
+        (- cut 1)))))
 
 (define tool-keys : (Array String 4)
   (array "compiler" "linker" "archiver" "assembler"))
@@ -284,6 +297,7 @@
   [evidence : (__tl_dyn-array t.WindowsDirectiveEvidence)]
   [probed : (& p probe.ImageFacts)]
   [profile-id : (& str)]
+  [seal-tools? : bool]
   [hardening : (__tl_dyn-array n.HardeningRow)]) : ResultImport
   (let
     [dirs : (Array String 3)
@@ -419,7 +433,7 @@
       (for [i (iterator.range 0 file-count)]
         (let
           [facts : probe.ImageFacts
-            (probe.measure-file (& (array-ref pins i).host) max-library-bytes)]
+            (measure-pin (& (array-ref pins i)) seal-tools?)]
           (when
             (not facts.ok)
             (return
@@ -491,12 +505,11 @@
         [binding : t.WindowsImportBinding
           (t.WindowsImportBinding selected-bindings observations)]
         [outcome : t.WindowsImportOutcome
-          (wi.import-request (& request) (& binding))]
+          (wi.import-request (& request) (& binding) seal-tools?)]
         (for [i (iterator.range 0 file-count)]
           (let
             [pin (& (array-ref pins i))]
-            [again : probe.ImageFacts
-              (probe.measure-file (& pin.host) max-library-bytes)]
+            [again : probe.ImageFacts (measure-pin pin seal-tools?)]
             (when
               (or
                 (not again.ok)
@@ -993,10 +1006,9 @@
           (let
             [row (& (array-ref result.profiles i))]
             [key : String
-              (str_cat.str-cat
-                (wi.mode-key (wi.mode-index (& row.mode)))
-                "."
-                (wi.output-key (- i (* 5 (/ i 5)))))]
+              (wi.profile-mode
+                (wi.mode-index (& row.mode))
+                (% i wi.output-count))]
             (text_buf.append!
               out
               (match (& row.status)

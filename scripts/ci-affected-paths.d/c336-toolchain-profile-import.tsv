@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tests/toolchain/profile-store.cases	stage2-toolchain-windows-import	@corpus	Toolchain profile --store and show CLI cases (#7368).
+scripts/ci-gates.d/stage2-toolchain-windows-import.tsv	stage2-toolchain-windows-import	@corpus	Registers the cross-host toolchain import and storage cases.
+src/toolchain_profile_show.tl	stage2-toolchain-windows-import	@compiler	Human and JSON rendering of stored toolchain profiles.

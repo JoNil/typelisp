@@ -223,9 +223,8 @@
       [(DiscoverFailed why) (Err why)]
       [(Discovered sealed frame key probes)
         (let
-          [stored : store.StoredProfile
-            (store.StoredProfile sealed.profile frame sealed.bindings)]
-          [stale : String (store.stale-file (& stored))]
+          [stale : String
+            (store.stale-file (& sealed.profile) (& sealed.bindings))]
           (unless
             (string.eq (& stale) "")
             (return
@@ -236,15 +235,11 @@
           (unless
             (string.eq (& entry) "")
             (let
-              [_ignored : String
-                (store.save!
-                  (& entry)
-                  (& key)
-                  (& stored.frame)
-                  (& stored.bindings))]
+              [_ignored : store.SaveResult
+                (store.save! (& entry) (& key) (& frame) (& sealed.bindings))]
               unit))
           (Ok
-            (SealedProfile stored.profile stored.bindings)
+            sealed
             (cat.str-cat
               "toolchain profile: discovered, "
               (string.int->string probes)

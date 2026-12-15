@@ -258,6 +258,9 @@ output. Relative paths bind to the directory of the declaring manifest.
 
 ### Machine-local preferences
 
+For the adjacent `toolchain-profiles` directory, see
+[Save and inspect imported profiles](native-link-v1.md#save-and-inspect-imported-profiles).
+
 On Linux, use `$XDG_CONFIG_HOME/typelisp/config.json`. When
 `XDG_CONFIG_HOME` is unset, empty or relative, use
 `$HOME/.config/typelisp/config.json`. On Windows, use

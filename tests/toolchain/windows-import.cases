@@ -39,8 +39,7 @@ exit nonzero
 stderr contains toolchain: unknown flag --vs-root
 
 case discover-windows-vs2022-sdk10
-hosts linux
-run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --profile-id vs2022
+run toolchain discover-windows --vs-root "{{native-root}}/tests/toolchain/windows/vs2022" --sdk-root "{{native-root}}/tests/toolchain/windows/sdk10" --profile-id vs2022
 exit 0
 stderr empty
 stdout contains family msvc
@@ -52,7 +51,7 @@ stdout contains file assembler tool-assembler "ml64.exe"
 stdout contains profile vs2022.mdd.gui bytes
 stdout contains profile vs2022.mtd.wgui bytes
 stdout contains profile vs2022.md.dll bytes
-run toolchain discover-windows --vs-root "{{root}}/tests/toolchain/windows/vs2022" --sdk-root "{{root}}/tests/toolchain/windows/sdk10" --family llvm --crt-modes mt
+run toolchain discover-windows --vs-root "{{native-root}}/tests/toolchain/windows/vs2022" --sdk-root "{{native-root}}/tests/toolchain/windows/sdk10" --family llvm --crt-modes mt
 exit 0
 stdout contains file linker tool-linker "lld-link.exe"
 stdout contains profile windows-msvc.mt.console bytes
@@ -112,6 +111,15 @@ stdout contains file msvcrt vc-lib "msvcrt.lib" size 27 sha256
 sh mkdir "{{dir}}/elsewhere" "{{dir}}/bin" && cp "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" "{{dir}}/elsewhere/lld-link-18" && ln -s ../elsewhere/lld-link-18 "{{dir}}/bin/lld-link"
 run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{dir}}/bin/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
 exit 0
+stderr empty
+stdout contains file linker tool-linker "lld-link"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{dir}}/bin/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt --store
+exit 1
+stderr contains stored tool must be a regular file without a symlink: {{dir}}/bin/lld-link
+stdout empty
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stdout is {"version":1,"profiles":[]}
 stderr empty
 sh rm "{{vc}}/msvcrt.lib" "{{vc}}/MSVCRT.lib" && cp "{{vc}}/real-msvcrt.lib" "{{dir}}/outside.lib" && ln -s "{{dir}}/outside.lib" "{{vc}}/msvcrt.lib"
 run toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{dir}}/x/sdk/lib/ucrt/x86_64" --um-lib "{{dir}}/x/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md,mt
