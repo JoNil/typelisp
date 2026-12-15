@@ -518,13 +518,13 @@
         (compiler-expand-walk-decl! walk names ctx env (deref inner) type-text)]
       [(ModuleBody _ inner)
         (compiler-expand-walk-decls! walk names ctx env (& (deref inner)))]
-      [(Import _ (Spec (MacroDecls call _) _ _ _ span))
+      [(Import _ (Spec (MacroDecls info) _ _ _ span))
         (when
           walk.declarations?
           (compiler-expand-decl-push!
             walk
             names
-            call
+            (deref info).call
             (deref span)
             "declarations"
             -1
