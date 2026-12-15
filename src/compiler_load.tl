@@ -951,10 +951,6 @@
   (Ok)
   (Err String))
 
-(define compiler-load-dependency-catalog-empty-slots : (__tl_dyn-array
-    CompilerLoadDependencyCatalogEntry)
-  (__tl_make-array CompilerLoadDependencyCatalogEntry 0))
-
 (define (compiler-load-dependency-catalog-empty-list) : CompilerLoadDependencyCatalogList
   (CompilerLoadDependencyCatalogList
     (__tl_make-array CompilerLoadDependencyCatalogEntry 0)
