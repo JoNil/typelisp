@@ -5365,147 +5365,202 @@
     [(SafeMod) 4]
     [_ 0]))
 
-;; `dst <- q*|d|` subtracted from the saved dividend in `xs`, result in `out`.
+;; The register home of `v`, else a negative.
+(define (var-home [ctx : (& LeafCtx)] [v : (& ir.CompilerIrValue)]) : i64
+  (match v
+    [(Var id) (array-ref ctx.regs id)]
+    [_ -1]))
+
+;; `v`, widened to 64 bits by its type `t`, into register `d`.
+(define (load-ext!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]
+  [t : i64]
+  [d : i64]) : bool
+  (let
+    [r : i64 (var-home ctx v)]
+    (if (>= r 0)
+      (extend! b r d t)
+      (begin
+        (unless (load! b ctx pi v t d) (return false))
+        (when (< (ty-w t) 8) (extend! b d d t))))
+    true))
+
+;; Keep the low `k` bits of `r`.
+(define (low-bits! [b : (&mut mo.MirFnBuilder)] [r : i64] [k : i64]) : unit
+  (if (< k 32)
+    (alu! b mo.mir-op-alu-ri 4 mo.mir-alu-and r 0 (- (shl 1 k) 1))
+    (begin
+      (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl r 0 (- 64 k))
+      (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shr r 0 (- 64 k)))))
+
+;; `x - q*d` for the dividend in `x`: in `x` itself when that is the result's
+;; home `dr`, else as `q*-d + x` beside it. Returns the result register.
 (define (emit-rem-from-q!
   [b : (&mut mo.MirFnBuilder)]
   [q : i64]
   [d : i64]
-  [xs : i64]
-  [out : i64]
-  [scr : i64]) : unit
-  (if (imm32? d)
-    (alu! b mo.mir-op-imul-ri 8 0 q q d)
-    (begin
-      (mov! b mo.mir-op-mov-ri 8 scr 0 0 d)
-      (alu! b mo.mir-op-imul-rr 8 0 q scr 0)))
-  (when (!= out xs) (rr! b out xs))
-  (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-sub out q 0))
+  [x : i64]
+  [dr : i64]
+  [scr : i64]) : i64
+  (let
+    [here? : bool (= x dr)]
+    [m : i64 (pick here? d (- 0 d))]
+    [p : i64 (pick (imm32? m) (pick (or here? (< dr 0)) q dr) scr)]
+    (if (imm32? m)
+      (alu! b mo.mir-op-imul-ri 8 0 p q m)
+      (begin
+        (mov! b mo.mir-op-mov-ri 8 scr 0 0 m)
+        (alu! b mo.mir-op-imul-rr 8 0 scr q 0)))
+    (if here?
+      (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-sub x p 0)
+      (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add p x 0))
+    (pick here? x p)))
 
-;; Constant divisor `d` (normalized, safe): power-of-two or multiply-high
-;; magic over the 64-bit extended dividend in %rax, `xs` = s2 keeps it.
+;; `v` divided by the constant `d` (normalized, safe): power-of-two or
+;; multiply-high magic over the 64-bit extended dividend. `dr` is the result's
+;; home or negative. Only %rax, %rdx, s1, s2 and `dr` are written, so a live
+;; dividend keeps its home. One that shares `dr` is read before the write.
 ;; Returns the result register, -1 to fail the function, -2 for no shape.
 (define (emit-const-divmod!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& LeafCtx)]
-  [sgn : bool]
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]
+  [t : i64]
+  [dr : i64]
   [rem? : bool]
   [d : i64]) : i64
   (let
     [s1 : i64 ctx.s1]
-    [xs : i64 ctx.s2]
-    [ad : i64 (pick (and sgn (< d 0)) (- 0 d) d)]
+    [w : i64 (ty-w t)]
+    [sgn : bool (= (ty-s t) 1)]
     [neg? : bool (and sgn (< d 0))]
-    [pow2? : bool (bsc.compiler-backend-u64-power-of-two? (cast ad : u64))]
+    [ad : i64 (pick neg? (- 0 d) d)]
     [k : i64 (bsc.compiler-backend-u64-log2 (cast ad : u64))]
-    (when (or (< s1 0) (< xs 0)) (return -1))
-    (cond
-      [(= ad 1)
-        (when rem? (mov! b mo.mir-op-mov-ri 8 r-rax 0 0 0))
-        r-rax]
-      [(and pow2? (not sgn))
+    [vr : i64 (var-home ctx v)]
+    [out : i64 (pick (>= dr 0) dr r-rax)]
+    [x : i64 vr]
+    [m : i64 0]
+    [sh : i64 0]
+    [fix? : bool false]
+    (when (or (< s1 0) (< ctx.s2 0)) (return -1))
+    (when
+      (= ad 1)
+      (if rem?
+        (mov! b mo.mir-op-mov-ri 8 out 0 0 0)
+        (unless (load! b ctx pi v t out) (return -1)))
+      (return out))
+    (when
+      (bsc.compiler-backend-u64-power-of-two? (cast ad : u64))
+      (unless
+        sgn
+        ;; The low bits need no widening, nor does a 32-bit shift.
+        (unless
+          (if (or rem? (= w 4))
+            (load! b ctx pi v t out)
+            (load-ext! b ctx pi v t out))
+          (return -1))
         (if rem?
-          (if (imm32? (- ad 1))
-            (alu! b mo.mir-op-alu-ri 8 mo.mir-alu-and r-rax 0 (- ad 1))
-            (begin
-              (mov! b mo.mir-op-mov-ri 8 s1 0 0 (- ad 1))
-              (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-and r-rax s1 0)))
-          (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shr r-rax 0 k))
-        r-rax]
-      [pow2?
-        (when rem? (rr! b xs r-rax))
-        (rr! b 2 r-rax)
-        (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar 2 0 63)
-        (if (imm32? (- ad 1))
-          (alu! b mo.mir-op-alu-ri 8 mo.mir-alu-and 2 0 (- ad 1))
-          (begin
-            (mov! b mo.mir-op-mov-ri 8 s1 0 0 (- ad 1))
-            (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-and 2 s1 0)))
-        (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add r-rax 2 0)
-        (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar r-rax 0 k)
-        (cond
-          [rem?
-            (emit-rem-from-q! b r-rax ad xs 2 s1)
-            2]
-          [else
-            (when neg? (alu! b mo.mir-op-neg 8 0 r-rax 0 0))
-            r-rax])]
-      [sgn
-        (let
-          [plan : be_div.CompilerBackendSignedDivMagic
-            (be_div.compiler-backend-signed-divisor-magic ad)]
-          (rr! b xs r-rax)
-          (mov! b mo.mir-op-mov-ri 8 s1 0 0 (cast plan.magic : i64))
-          (mo.mir-fn-builder-push-instr!
+          (low-bits! b out k)
+          (alu!
             b
-            mo.mir-op-muldiv
-            8
-            1
-            r-rax
-            s1
+            mo.mir-op-shift-imm
+            (pick (< w 8) 4 8)
+            mo.mir-shift-shr
+            out
             0
-            0
-            0
-            0)
-          (when
-            (bsc.compiler-backend-u64-high-bit? plan.magic)
-            (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add 2 xs 0))
-          (when
-            (> plan.shift 0)
-            (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar 2 0 plan.shift))
-          (rr! b r-rax xs)
-          (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar r-rax 0 63)
-          (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-sub 2 r-rax 0)
+            k))
+        (return out))
+      (when
+        (or (< vr 0) (< w 8))
+        (unless (load-ext! b ctx pi v t out) (return -1))
+        (set! x out))
+      ;; s1 = x < 0 ? 2^k-1 : 0, then (x+s1)>>k or ((x+s1) mod 2^k)-s1.
+      (rr! b s1 x)
+      (when (> k 1) (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar s1 0 63))
+      (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shr s1 0 (- 64 k))
+      (if (= x out)
+        (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add out s1 0)
+        (mem! b mo.mir-op-lea-idx 8 out x s1 0 0 0))
+      (if rem?
+        (begin
+          (low-bits! b out k)
+          (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-sub out s1 0))
+        (begin
+          (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar out 0 k)
+          (when neg? (alu! b mo.mir-op-neg 8 0 out 0 0))))
+      (return out))
+    ;; `fix?`: the multiply leaves a correction that reads the dividend
+    ;; (signed) or the magic (unsigned) again.
+    (if sgn
+      (let
+        [plan : be_div.CompilerBackendSignedDivMagic
+          (be_div.compiler-backend-signed-divisor-magic ad)]
+        (set! m (cast plan.magic : i64))
+        (set! sh plan.shift)
+        (set! fix? (bsc.compiler-backend-u64-high-bit? plan.magic)))
+      (begin
+        ;; An unsigned divisor with bit 63 set has no multiply-high magic (the
+        ;; legacy expansion excludes it too): use the hardware divide.
+        (when (< d 0) (return -2))
+        (match (be_div.compiler-backend-unsigned-divisor-magic (cast d : u64))
+          [(RoundUp mg s)
+            (set! m (cast mg : i64))
+            (set! sh s)]
+          [(RoundDown mg s)
+            (set! m (cast mg : i64))
+            (set! sh s)
+            (set! fix? true)]
+          [(No) (return -2)])))
+    (let
+      [down? : bool (and fix? (not sgn))]
+      [keep? : bool (or rem? (and fix? sgn))]
+      [mr : i64 r-rax]
+      ;; The product is m*x either way round, so `x` stays where it is unless
+      ;; the multiply overwrites it too early.
+      (when
+        (or (< vr 0) (< w 8) (= vr r-rax) (and keep? (= vr 2)))
+        (set!
+          x
           (cond
-            [rem?
-              (emit-rem-from-q! b 2 ad xs r-rax s1)
-              r-rax]
-            [else
-              (when neg? (alu! b mo.mir-op-neg 8 0 2 0 0))
-              2]))]
-      ;; An unsigned divisor with bit 63 set has no multiply-high magic (the
-      ;; legacy expansion excludes it too): use the hardware divide.
-      [(bsc.compiler-backend-u64-high-bit? (cast d : u64)) -2]
-      [else
-        (let
-          [m : i64 0]
-          [sh : i64 0]
-          [down? : bool false]
-          (match (be_div.compiler-backend-unsigned-divisor-magic (cast d : u64))
-            [(RoundUp mg s)
-              (set! m (cast mg : i64))
-              (set! sh s)]
-            [(RoundDown mg s)
-              (set! m (cast mg : i64))
-              (set! sh s)
-              (set! down? true)]
-            [(No) (return -2)])
-          (when rem? (rr! b xs r-rax))
-          (mov! b mo.mir-op-mov-ri 8 s1 0 0 m)
-          (mo.mir-fn-builder-push-instr!
-            b
-            mo.mir-op-muldiv
-            8
-            0
-            r-rax
-            s1
-            0
-            0
-            0
-            0)
-          (when
-            down?
-            (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add r-rax s1 0)
-            (alu! b mo.mir-op-alu-ri 8 mo.mir-alu-adc 2 0 0))
-          (when (> sh 0) (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shr 2 0 sh))
+            [(not keep?) r-rax]
+            [(and (>= dr 0) (!= dr r-rax) (!= dr 2)) dr]
+            [else ctx.s2]))
+        (unless (load-ext! b ctx pi v t x) (return -1)))
+      (when (and down? (!= x r-rax)) (rr! b r-rax x))
+      (when (or down? (= x r-rax)) (set! mr s1))
+      (mov! b mo.mir-op-mov-ri 8 mr 0 0 m)
+      (alu! b mo.mir-op-muldiv 8 (pick sgn 1 0) r-rax (pick (= mr s1) s1 x) 0)
+      (when
+        down?
+        (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add r-rax s1 0)
+        (alu! b mo.mir-op-alu-ri 8 mo.mir-alu-adc 2 0 0))
+      (when
+        (not sgn)
+        (when (> sh 0) (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shr 2 0 sh))
+        (return
           (if rem?
-            (begin
-              (emit-rem-from-q! b 2 d xs r-rax s1)
-              r-rax)
-            2))])))
+            (emit-rem-from-q! b 2 d x dr s1)
+            2)))
+      (when fix? (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add 2 x 0))
+      ;; The quotient is the shifted high word plus its sign bit.
+      (let
+        [q : i64 (pick (or rem? (= out 2)) r-rax out)]
+        (rr! b q 2)
+        (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shr q 0 63)
+        (when (> sh 0) (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-sar 2 0 sh))
+        (alu! b mo.mir-op-alu-rr 8 mo.mir-alu-add q 2 0)
+        (when rem? (return (emit-rem-from-q! b q ad x dr s1)))
+        (when neg? (alu! b mo.mir-op-neg 8 0 q 0 0))
+        q))))
 
-;; Div/Mod/SafeDiv/SafeMod: dividend staged in %rax (1/2-byte operands are
-;; widened to 32 bits), divisor in a non-%rax/%rdx register, the zero and
-;; signed-overflow guards (Div/Mod) jump to cold `tl_div_abort[_at]` stubs.
+;; Div/Mod/SafeDiv/SafeMod. By a variable: dividend staged in %rax (1/2-byte
+;; operands are widened to 32 bits), divisor in a non-%rax/%rdx register, the
+;; zero and signed-overflow guards (Div/Mod) jump to cold `tl_div_abort[_at]`
+;; stubs.
 (define (emit-divmod!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -5534,31 +5589,30 @@
           [d : i64 (norm-imm raw t)]
           (when
             (and (!= d 0) (or (not sgn) (!= d -1)))
-            (unless (load! b ctx pi rl t r-rax) (return false))
-            (when (< w 8) (extend! b r-rax r-rax t))
             (let
-              [res : i64 (emit-const-divmod! b ctx sgn rem? d)]
+              [res : i64
+                (emit-const-divmod!
+                  b
+                  ctx
+                  pi
+                  rl
+                  t
+                  (array-ref ctx.regs dst)
+                  rem?
+                  d)]
               (when (= res -1) (return false))
               (when (>= res 0) (return (store-var! b ctx dst res))))))]
       [(None) unit])
     (let
-      [vr : i64
-        (match rr
-          [(Var id) (array-ref ctx.regs id)]
-          [_ -1])]
+      [vr : i64 (var-home ctx rr)]
       [dvr : i64
         (if (and (>= vr 0) (>= w 4) (!= vr r-rax) (!= vr 2))
           vr
           scr)]
       (when
-        (= dvr scr)
-        (if (>= vr 0)
-          (extend! b vr scr t)
-          (begin
-            (unless (load! b ctx pi rr t scr) (return false))
-            (when (< w 8) (extend! b scr scr t)))))
-      (unless (load! b ctx pi rl t r-rax) (return false))
-      (when (< w 8) (extend! b r-rax r-rax t))
+        (and (= dvr scr) (not (load-ext! b ctx pi rr t scr)))
+        (return false))
+      (unless (load-ext! b ctx pi rl t r-rax) (return false))
       (when
         (< kind 3)
         (cmp! b mo.mir-op-test-rr dw dvr dvr 0)
@@ -8524,7 +8578,7 @@
               ps
               r
               v
-              (bc.compiler-backend-fuse-alloc-zero-blocks blocks)
+              (bc.compiler-backend-fuse-alloc-zero-blocks pi blocks)
               fabi
               c?)])]
       (lower-planned!

@@ -36099,6 +36099,7 @@ entry:
 
 (define (compiler-backend-direct-tail-call-stack-slot
   [target : be_state.CompilerBackendTarget]) : String
+  ;; lint-allow: identical-if-branches -- both targets emit the same FPO-relative tail slot
   (if (be_facts.compiler-backend-target-windows? target)
     ;; Win64 FPO rebases the outgoing tail stack-arg store (no Internal shadow).
     "    movq %r10, 96(%rsp)\n"
@@ -52421,6 +52422,298 @@ entry:
         (string.contains (& param) "return %0")
         (not (string.contains (& param) "return %2")))
       (str_cat.str-cat "a reassigned parameter keeps its own reads: " param))))
+
+(define (compiler-backend-fuse-test-builtin-id [sym : i64]) : i64
+  (let
+    [text : String (ir.compiler-ir-symbol-text sym)]
+    (cond
+      [(string.eq (& text) "tl_alloc") cbi.compiler-builtin-id-tl-alloc]
+      [(string.eq (& text) "tl_array_zero")
+        cbi.compiler-builtin-id-tl-array-zero]
+      [(string.eq (& text) "tl_memcpy") cbi.compiler-builtin-id-tl-memcpy]
+      [(string.eq (& text) "tl_memcpy_fresh")
+        cbi.compiler-builtin-id-tl-memcpy-fresh]
+      [else sym])))
+
+(define (compiler-backend-fuse-test-bind-blocks
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (match (& blocks)
+    [(ir.CompilerIrBlockList.Array seq)
+      (let
+        [bcount : i64 (ir.compiler-ir-block-seq-count seq)]
+        [out : (__tl_dyn-array ir.CompilerIrBlock)
+          (__tl_make-array ir.CompilerIrBlock bcount)]
+        (for [b (iterator.range 0 bcount)]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(ir.CompilerIrBlock.Block label instrs)
+              (let
+                [icount : i64 instrs.len]
+                [iout : (__tl_dyn-array ir.CompilerIrInstr)
+                  (__tl_make-array ir.CompilerIrInstr icount)]
+                (for [i (iterator.range 0 icount)]
+                  (set!
+                    (array-ref iout i)
+                    (match (ir.compiler-ir-instr-seq-ref instrs i)
+                      [(ir.CompilerIrInstr.Call dst name args ty)
+                        (ir.CompilerIrInstr.Call
+                          dst
+                          (compiler-backend-fuse-test-builtin-id name)
+                          args
+                          ty)]
+                      [_ (ir.compiler-ir-instr-seq-ref instrs i)])))
+                (set!
+                  (array-ref out b)
+                  (ir.CompilerIrBlock.Block
+                    label
+                    (ir.CompilerIrInstrSeq iout icount))))]))
+        (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq out bcount)))]))
+
+(define (compiler-backend-fuse-test-bind-externs
+  [externs : ir.CompilerIrExternSeq]) : ir.CompilerIrExternSeq
+  (let
+    [ecount : i64 (ir.compiler-ir-extern-seq-count (& externs))]
+    [out : (__tl_dyn-array ir.CompilerIrExtern)
+      (__tl_make-array ir.CompilerIrExtern ecount)]
+    (for [i (iterator.range 0 ecount)]
+      (set!
+        (array-ref out i)
+        (match (ir.compiler-ir-extern-seq-ref (& externs) i)
+          [(ir.CompilerIrExtern.Extern a b c d e link g h j k l m)
+            (ir.CompilerIrExtern.Extern
+              a
+              b
+              c
+              d
+              e
+              (compiler-backend-fuse-test-builtin-id link)
+              g
+              h
+              j
+              k
+              l
+              m)])))
+    (ir.CompilerIrExternSeq out ecount)))
+
+(define (compiler-backend-fuse-alloc-zero-test-text [source : String]) : String
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (match (irt.program source)
+    [(ir.CompilerIrProgram.Program _ functions externs _)
+      (let
+        [func : ir.CompilerIrFunction
+          (ir.compiler-ir-function-seq-ref (& functions) 0)]
+        [index : be_state.CompilerBackendProgramIndex
+          (compiler-backend-program-index-build
+            (ast.ast-node-pool-reader-type-segment-bases)
+            functions
+            (compiler-backend-fuse-test-bind-externs externs))]
+        (match func
+          [(ir.CompilerIrFunction.Function _ _ _ _ blocks _ _)
+            (irt.blocks-text
+              (be_calls.compiler-backend-fuse-alloc-zero-blocks
+                index
+                (compiler-backend-fuse-test-bind-blocks blocks)))]))]))
+
+(test
+  alloc-zero-elision-before-full-memcpy
+  (let
+    [elided-direct : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(src=%0:(Ptr u8), n=%1:i64) -> u64 vars 5 {
+         entry:
+         %2 = call tl_alloc(%1) : u64
+         %3 = call tl_array_zero(%2, %1) : unit
+         %4 = call tl_memcpy(%2, %0, %1) : unit
+         return %2
+         }")]
+    [elided-fresh-const : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(src=%0:(Ptr u8)) -> u64 vars 5 {
+         entry:
+         %2 = call tl_alloc(64) : u64
+         %3 = call tl_array_zero(%2, 64) : unit
+         %4 = call tl_memcpy_fresh(%2, %0, 64) : unit
+         return %2
+         }")]
+    [elided-alias-and-extern : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "extern @copy_ext symbol \"tl_memcpy_fresh\" : (-> (MutPtr u8) (Ptr u8) i64 unit) abi c
+         function @f(src_box=%0:(Ptr (Ptr u8)), n=%1:i64) -> u64 vars 7 {
+         entry:
+         %2 = call tl_alloc(%1) : u64
+         %3 = call tl_array_zero(%2, %1) : unit
+         %4 = cast %2 : u64 to (MutPtr u8)
+         %5 = load %0 : (Ptr u8)
+         %6 = call copy_ext(%4, %5, %1) : unit
+         return %2
+         }")]
+    [blocked-no-memcpy : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(n=%0:i64) -> u64 vars 3 {
+         entry:
+         %1 = call tl_alloc(%0) : u64
+         %2 = call tl_array_zero(%1, %0) : unit
+         return %1
+         }")]
+    [blocked-intervening-read : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(src=%0:(Ptr u8), n=%1:i64) -> i64 vars 6 {
+         entry:
+         %2 = call tl_alloc(%1) : u64
+         %3 = call tl_array_zero(%2, %1) : unit
+         %4 = load %2 : i64
+         %5 = call tl_memcpy(%2, %0, %1) : unit
+         return %4
+         }")]
+    [blocked-alias-read : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(src=%0:(Ptr u8), n=%1:i64) -> i64 vars 7 {
+         entry:
+         %2 = call tl_alloc(%1) : u64
+         %3 = call tl_array_zero(%2, %1) : unit
+         %4 = cast %2 : u64 to (MutPtr u8)
+         %5 = load %4 : i64
+         %6 = call tl_memcpy(%4, %0, %1) : unit
+         return %5
+         }")]
+    [blocked-different-len : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(src=%0:(Ptr u8), n=%1:i64, m=%2:i64) -> u64 vars 6 {
+         entry:
+         %3 = call tl_alloc(%1) : u64
+         %4 = call tl_array_zero(%3, %1) : unit
+         %5 = call tl_memcpy(%3, %0, %2) : unit
+         return %3
+         }")]
+    [blocked-self-copy : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(n=%0:i64) -> u64 vars 4 {
+         entry:
+         %1 = call tl_alloc(%0) : u64
+         %2 = call tl_array_zero(%1, %0) : unit
+         %3 = call tl_memcpy(%1, %1, %0) : unit
+         return %1
+         }")]
+    [blocked-alias-self-copy : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(n=%0:i64) -> u64 vars 5 {
+         entry:
+         %1 = call tl_alloc(%0) : u64
+         %2 = call tl_array_zero(%1, %0) : unit
+         %3 = cast %1 : u64 to (MutPtr u8)
+         %4 = call tl_memcpy(%3, %1, %0) : unit
+         return %1
+         }")]
+    [blocked-intervening-call : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(src=%0:(Ptr u8), n=%1:i64) -> u64 vars 6 {
+         entry:
+         %2 = call tl_alloc(%1) : u64
+         %3 = call tl_array_zero(%2, %1) : unit
+         %4 = call helper() : unit
+         %5 = call tl_memcpy(%2, %0, %1) : unit
+         return %2
+         }")]
+    [blocked-mutated-len : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(src=%0:(Ptr u8), n=%1:i64) -> u64 vars 5 {
+         entry:
+         %2 = call tl_alloc(%1) : u64
+         %3 = call tl_array_zero(%2, %1) : unit
+         %1 = add %1, 8 : i64
+         %4 = call tl_memcpy(%2, %0, %1) : unit
+         return %2
+         }")]
+    [blocked-escape-store : String
+      (compiler-backend-fuse-alloc-zero-test-text
+        "function @f(src=%0:(Ptr u8), n=%1:i64, slot=%2:(MutPtr u64)) -> u64 vars 6 {
+         entry:
+         %3 = call tl_alloc(%1) : u64
+         %4 = call tl_array_zero(%3, %1) : unit
+         store_ptr %2, %3 : u64
+         %5 = call tl_memcpy(%3, %0, %1) : unit
+         return %3
+         }")]
+    (test.assert-true
+      (and
+        (string.contains (& elided-direct) "call tl_alloc(")
+        (not (string.contains (& elided-direct) "tl_array_zero"))
+        (not (string.contains (& elided-direct) "tl_alloc_zeroed")))
+      (str_cat.str-cat
+        "direct full tl_memcpy elides tl_array_zero: "
+        elided-direct))
+    (test.assert-true
+      (and
+        (string.contains (& elided-fresh-const) "call tl_alloc(64)")
+        (not (string.contains (& elided-fresh-const) "tl_array_zero"))
+        (not (string.contains (& elided-fresh-const) "tl_alloc_zeroed")))
+      (str_cat.str-cat
+        "const-size tl_memcpy_fresh elides tl_array_zero: "
+        elided-fresh-const))
+    (test.assert-true
+      (and
+        (string.contains (& elided-alias-and-extern) "call tl_alloc(")
+        (not (string.contains (& elided-alias-and-extern) "tl_array_zero"))
+        (not (string.contains (& elided-alias-and-extern) "tl_alloc_zeroed")))
+      (str_cat.str-cat
+        "cast alias + unrelated load + extern tl_memcpy_fresh elides tl_array_zero: "
+        elided-alias-and-extern))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-no-memcpy) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-no-memcpy) "call tl_alloc(")))
+      (str_cat.str-cat
+        "without memcpy fuses to tl_alloc_zeroed: "
+        blocked-no-memcpy))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-intervening-read) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-intervening-read) "call tl_alloc(")))
+      (str_cat.str-cat
+        "intervening read blocks elision: "
+        blocked-intervening-read))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-alias-read) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-alias-read) "call tl_alloc(")))
+      (str_cat.str-cat
+        "intervening alias read blocks elision: "
+        blocked-alias-read))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-different-len) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-different-len) "call tl_alloc(")))
+      (str_cat.str-cat
+        "different memcpy length blocks elision: "
+        blocked-different-len))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-self-copy) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-self-copy) "call tl_alloc(")))
+      (str_cat.str-cat "self-copy blocks elision: " blocked-self-copy))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-alias-self-copy) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-alias-self-copy) "call tl_alloc(")))
+      (str_cat.str-cat
+        "alias self-copy blocks elision: "
+        blocked-alias-self-copy))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-intervening-call) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-intervening-call) "call tl_alloc(")))
+      (str_cat.str-cat
+        "intervening call blocks elision: "
+        blocked-intervening-call))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-mutated-len) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-mutated-len) "call tl_alloc(")))
+      (str_cat.str-cat "mutated length blocks elision: " blocked-mutated-len))
+    (test.assert-true
+      (and
+        (string.contains (& blocked-escape-store) "call tl_alloc_zeroed(")
+        (not (string.contains (& blocked-escape-store) "call tl_alloc(")))
+      (str_cat.str-cat "store escape blocks elision: " blocked-escape-store))))
 
 (test
   object-mode-bss-register-group-size-is-16

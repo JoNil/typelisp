@@ -803,17 +803,28 @@
       (test.assert-true (tls.authenticated? (& c)) "both reads authenticate")
       (tls.close (split-write c cf k)))))
 
-(test
-  c165-tls-every-partial-split
-  (let
-    [flight (data "combined")]
-    [ch (data "client")]
-    [sh (data "server")]
-    [cf (data "client_finished")]
-    [k : i64 0]
-    (while (<= k (buf.len (& flight)))
-      (with-arena scratch (check-split (& flight) (& ch) (& sh) (& cf) k))
-      (set! k (+ k 1)))))
+(cfg
+  test
+  ;; Every fourth split from FIRST. Each split replays a handshake, and all of
+  ;; them in one test can pass its deadline on a slow runner (#11786).
+  (define (check-splits [first : i64]) : unit
+    (let
+      [flight (data "combined")]
+      [ch (data "client")]
+      [sh (data "server")]
+      [cf (data "client_finished")]
+      [k : i64 first]
+      (while (<= k (buf.len (& flight)))
+        (with-arena scratch (check-split (& flight) (& ch) (& sh) (& cf) k))
+        (set! k (+ k 4))))))
+
+(test c165-tls-every-partial-split-0 (check-splits 0))
+
+(test c165-tls-every-partial-split-1 (check-splits 1))
+
+(test c165-tls-every-partial-split-2 (check-splits 2))
+
+(test c165-tls-every-partial-split-3 (check-splits 3))
 
 (test
   c165-tls-post-handshake-messages
