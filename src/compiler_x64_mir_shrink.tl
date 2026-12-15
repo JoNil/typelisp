@@ -1206,8 +1206,8 @@
                 (-= j 1)))
             (set! start (+ k 1))))))))
 
-;; Join the MIR calls to the text calls counted in `counts`, give each cold
-;; MIR callee its entry and tell the text through `defined`.
+;; Join the MIR calls to the text calls counted in `counts`, give each MIR
+;; callee its entry and tell the text through `defined`.
 (define (take-arg-entries!
   [sink-address : i64]
   [symbols : (& symbol_map.Map)]
@@ -1246,7 +1246,6 @@
           (when
             (and
               (>= callee 0)
-              (array-ref units.slots f).cold?
               (>=
                 (array-ref counts (+ (* callee 30) (array-ref best callee)))
                 2))

@@ -2047,8 +2047,8 @@ entry_fn:
     (mir_obj.mir-fn-builder-commit! sink name false true 1 (& b))))
 
 (test
-  mir-shrink-gives-cold-callees-an-argument-entry
-  ;; One text call counts too. One call alone, or a warm callee, gets no entry.
+  mir-shrink-gives-callees-an-argument-entry
+  ;; Cold or (mode 3) warm. One text call counts too, one call alone does not.
   (for [mode (iterator.range 0 4)]
     (let
       [sink (mir_obj.mir-data-sink-new false false)]
@@ -2057,7 +2057,7 @@ entry_fn:
       [best : (__tl_dyn-array i64) (__tl_make-array i64 2)]
       [defined : (__tl_dyn-array bool) (__tl_make-array bool 2)]
       [names (array "f0" "f1" "f2" "f3" "f4" "f5" "f6")]
-      [entry? : bool (< mode 2)]
+      [entry? : bool (!= mode 2)]
       (arg_symbols.insert! symbols "callee" 1)
       (for [k (iterator.range 0 60)]
         (set! (array-ref counts k) (cast 0 : u16)))
@@ -2091,7 +2091,7 @@ entry_fn:
         [taken : i64 0]
         (test.assert-true
           (= (array-ref defined 1) entry?)
-          "two like calls of a cold function give it an entry")
+          "two like calls of a function give it an entry")
         (for [f (iterator.range 0 (- ou.fn-units.len 1))]
           (let
             [fu (& (array-ref ou.fn-units.slots f))]
@@ -2118,7 +2118,7 @@ entry_fn:
               "the moved copy is gone, any other stays")))
         (test.assert-i64-eq
           taken
-          (cond [(= mode 0) 2] [(= mode 1) 1] [else 0])
+          (cond [(= mode 1) 1] [(= mode 2) 0] [else 2])
           "calls of the entry")
         (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
         unit))))

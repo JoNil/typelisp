@@ -7400,6 +7400,48 @@ out:
         (string.eq (& mir-out) (& txt-out))
         "entries must match the legacy exit code"))))
 
+;; `walk` calls itself through its entry, and `hook` holds its own address: the
+;; entry lies ahead of the function, which starts where it did.
+(test
+  mir-warm-argument-entries-run-like-legacy
+  (let
+    [src
+      "(define seen : i64 1)
+(define (walk [n : i64] [x : i64]) : i64
+  (if (< n 1)
+    (begin (set! seen (% (+ (* seen 3) x) 1000003)) seen)
+    (let [a : i64 (walk (- n 1) x)] [b : i64 (walk (- n 2) x)]
+      (% (+ (* a 5) (+ b x)) 1000003))))
+(define hook : (-> i64 i64 i64) walk)
+(define (main) : i64
+  (let [k : i64 (walk 5 2)]
+    (% (+ k (+ (hook 4 3) (walk 3 k))) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    [calls : i64 0]
+    [entries : i64 0]
+    (for [f (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots f))]
+        (when
+          (string.contains (& fu.symbol) "walk")
+          (test.assert-true (not fu.cold?) "walk is warm")
+          (when (> (string.string-length (& fu.entry)) 0) (+= entries 1))
+          (for [k
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+              (when
+                (and
+                  (= (cast ins.op : i64) mir_obj.mir-op-call-sym)
+                  (string.eq
+                    (& (array-ref u.fn-syms.slots ins.imm))
+                    (& fu.entry)))
+                (+= calls 1)))))))
+    (test.assert-i64-eq entries 1 "walk has an entry")
+    (test.assert-i64-eq calls 2 "walk calls it")
+    (assert-runs-like-legacy (& src) "157|")))
+
 ;; Build `src` at -O2 through MIR and through the text backend, and run both.
 (define (assert-runs-like-legacy [src : (& str)] [want : (& str)]) : unit
   (let
