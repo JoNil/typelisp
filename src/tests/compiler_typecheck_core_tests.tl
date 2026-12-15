@@ -14313,6 +14313,116 @@
     [(typed.TypedStoreResult.Err error)
       (io.panic (tc_core.tc-selected-error error))]))
 
+(defstruct TcSelectedTestResult
+  (closed tc_core.TcSelectedClosedResult)
+  (binding-count i64))
+
+(define (tc-selected-test-infer-id-capture!
+  [ctx : tc_core.TcContext]
+  [env : tc_core.TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [source : ownership.OwnershipSource]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [bindings : tc_core.TcSelectedBindings]) : TcSelectedTestResult
+  (let
+    [cap : (tc_core.TcSelectedCaptureCtx store lease intern)
+      (tc_core.TcSelectedCaptureCtx store lease bindings)]
+    [closed : tc_core.TcSelectedClosedResult
+      (tc_core.tc-selected-close
+        (tc_core.tc-infer-selected-id
+          ctx
+          env
+          id
+          expected
+          source
+          (tc_core.tc-selected-capture (&mut cap))))]
+    (TcSelectedTestResult closed cap.bindings.len)))
+
+(define (tc-selected-test-infer-id-closed!
+  [ctx : tc_core.TcContext]
+  [env : tc_core.TcTypeEnv]
+  [id : i64]
+  [expected : ast.AstMaybeType]
+  [source : ownership.OwnershipSource]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [bindings : tc_core.TcSelectedBindings]) : tc_core.TcSelectedClosedResult
+  (tc-selected-test-infer-id-capture!
+    ctx
+    env
+    id
+    expected
+    source
+    store
+    lease
+    bindings).closed)
+
+(define (tc-selected-test-infer-closed!
+  [ctx : tc_core.TcContext]
+  [env : tc_core.TcTypeEnv]
+  [expr : (& ast.AstExpr)]
+  [syntax : typed.TypedSyntax]
+  [expected : ast.AstMaybeType]
+  [source : ownership.OwnershipSource]
+  [already-checked? : bool]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [bindings : tc_core.TcSelectedBindings]) : tc_core.TcSelectedClosedResult
+  (let
+    [cap : (tc_core.TcSelectedCaptureCtx store lease intern)
+      (tc_core.TcSelectedCaptureCtx store lease bindings)]
+    (tc_core.tc-selected-close
+      (tc_core.tc-infer-selected
+        ctx
+        env
+        expr
+        syntax
+        expected
+        source
+        already-checked?
+        (tc_core.tc-selected-capture (&mut cap))))))
+
+(define (tc-selected-test-infer-call-sig-closed!
+  [ctx : tc_core.TcContext]
+  [env : tc_core.TcTypeEnv]
+  [func-expr : ast.AstExpr]
+  [func-id : i64]
+  [callee-expr-id : i64]
+  [fn-ty : ast.AstType]
+  [constructor? : bool]
+  [indirect? : bool]
+  [owner-kind : i64]
+  [args : (& args ast.AstExprList)]
+  [syntax : typed.TypedSyntax]
+  [expected : ast.AstMaybeType]
+  [hint : ast.AstMaybeType]
+  [source : ownership.OwnershipSource]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [bindings : tc_core.TcSelectedBindings]) : tc_core.TcSelectedClosedResult
+  (let
+    [cap : (tc_core.TcSelectedCaptureCtx store lease intern)
+      (tc_core.TcSelectedCaptureCtx store lease bindings)]
+    (tc_core.tc-selected-close
+      (tc_core.tc-infer-selected-call-signature
+        ctx
+        env
+        func-expr
+        func-id
+        callee-expr-id
+        fn-ty
+        constructor?
+        indirect?
+        owner-kind
+        args
+        syntax
+        expected
+        hint
+        source
+        (tc_core.tc-selected-capture (&mut cap))))))
+
 (define (tc-selected-test-infer!
   [ctx : tc_core.TcContext]
   [store : (&mut store typed.TypedStore)]
@@ -14320,8 +14430,11 @@
   [id : i64]
   [want : ast.AstType]) : typed.TypedOccurrenceId
   (let
-    [bindings : tc_core.TcSelectedBindings
-      (tc_core.tc-selected-bindings-new lease)]
+    [cap : (tc_core.TcSelectedCaptureCtx store lease intern)
+      (tc_core.TcSelectedCaptureCtx
+        store
+        lease
+        (tc_core.tc-selected-bindings-new lease))]
     (match (tc_core.tc-infer-selected-id
       ctx
       (tc_core.tc-empty-env)
@@ -14332,11 +14445,11 @@
         7
         3
         (ownership.ownership-expansion-none))
-      (tc_core.tc-selected-capture store lease (&mut bindings)))
+      (tc_core.tc-selected-capture (&mut cap)))
       [(tc_core.TcSelectedResult.Ok _ occurrence _)
-        (match occurrence
-          [(tc_core.TcSelectedOccurrence.Selected root) root]
-          [_ (io.panic "selected inference: missing root")])]
+        (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+          (tc_core.tc-selected-occurrence-id (& occurrence))
+          (io.panic "selected inference: missing root"))]
       [(tc_core.TcSelectedResult.Err message _) (io.panic message)])))
 
 (define (tc-selected-test-type?
@@ -14475,7 +14588,7 @@
         (tc-selected-test-type? (&mut store) (& lease) wide ast.AstType.I64)
         (tc-selected-test-type? (&mut store) (& lease) root ast.AstType.I64))]
     [generated : bool
-      (match (tc_core.tc-infer-selected
+      (match (tc-selected-test-infer-closed!
         ctx
         (tc_core.tc-empty-env)
         (& (ast.AstExpr.Literal (ast.ast-lit-int 9)))
@@ -14487,18 +14600,17 @@
           4
           (ownership.ownership-expansion-frame 0 1 2 3 4 5 6 7))
         false
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-1)))
-        [(tc_core.TcSelectedResult.Ok
-            _
-            (tc_core.TcSelectedOccurrence.Selected id)
-            sink)
-          (match sink
-            [(tc_core.TcSelectedSink.Capture output owner _)
-              (tc-selected-test-type? output owner id ast.AstType.U16)]
-            [_ false])]
+        (&mut store)
+        (& lease)
+        selected-bindings-1)
+        [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
+          (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+            (tc-selected-test-type?
+              (&mut store)
+              (& lease)
+              (tc_core.tc-selected-occurrence-id (& occurrence))
+              ast.AstType.U16)
+            false)]
         [_ false])]
     [query-count : i64 store.occurrence-count]
     [query : bool
@@ -14514,9 +14626,7 @@
           (ownership.ownership-expansion-none))
         tc_core.TcSelectedSink.Query)
         [(tc_core.TcSelectedResult.Ok _ occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Unrepresented) true]
-            [_ false])]
+          (not (tc_core.tc-selected-occurrence-selected? (& occurrence)))]
         [_ false])]
     (typed.typed-store-retire! (&mut store))
     (and different generated query (= query-count store.occurrence-count))))
@@ -14570,23 +14680,25 @@
         tc_core.TcSelectedSink.Query)
         [(tc_core.TcSelectedResult.Ok
             ty
-            (tc_core.TcSelectedOccurrence.Unrepresented)
+            occurrence
             (tc_core.TcSelectedSink.Query))
-          (let
-            [_allocated : i64 (- (profile.alloc-total) before)]
-            (test.assert-true
-              (tc_core.tc-type-eq ty want)
-              (string.copy (& form)))
-            (cfg
-              compile-profile
+          (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+            (io.panic "selected query published an occurrence")
+            (let
+              [_allocated : i64 (- (profile.alloc-total) before)]
               (test.assert-true
-                (<= _allocated _max-query-bytes)
-                (str_cat.str-cat
-                  form
-                  " allocated "
-                  (string.int->string _allocated)
-                  " bytes, expected at most "
-                  (string.int->string _max-query-bytes)))))]
+                (tc_core.tc-type-eq ty want)
+                (string.copy (& form)))
+              (cfg
+                compile-profile
+                (test.assert-true
+                  (<= _allocated _max-query-bytes)
+                  (str_cat.str-cat
+                    form
+                    " allocated "
+                    (string.int->string _allocated)
+                    " bytes, expected at most "
+                    (string.int->string _max-query-bytes))))))]
         [(tc_core.TcSelectedResult.Err message _) (io.panic message)]
         [_ (io.panic "selected query published an occurrence")]))))
 
@@ -14707,7 +14819,7 @@
       (tc_core.tc-selected-bindings-new (& lease))]
     [store : typed.TypedStore (tc-selected-test-store (& lease))]
     [root : typed.TypedOccurrenceId
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         branch
@@ -14717,14 +14829,16 @@
           3
           2
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-2)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I32) occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected id) id]
-            [_ (io.panic "selected plain if: missing selected root")])]
+        (&mut store)
+        (& lease)
+        selected-bindings-2)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I32) occurrence)
+          (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+            (let
+              [id : typed.TypedOccurrenceId
+                (tc_core.tc-selected-occurrence-id (& occurrence))]
+              id)
+            (io.panic "selected plain if: missing selected root"))]
         [_ (io.panic "selected plain if: canonical result")])]
     [left : typed.TypedOccurrenceId
       (tc-selected-test-child! (&mut store) (& lease) root 1)]
@@ -14784,7 +14898,7 @@
         [_ false])]
     [count : i64 store.occurrence-count]
     [rejected : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         bad
@@ -14794,14 +14908,13 @@
           8
           2
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-3)))
-        [(tc_core.TcSelectedResult.Err _ _) true]
+        (&mut store)
+        (& lease)
+        selected-bindings-3)
+        [(tc_core.TcSelectedClosedResult.Err _) true]
         [_ false])]
     [overflow-rejected : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         overflow
@@ -14811,11 +14924,10 @@
           9
           2
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-4)))
-        [(tc_core.TcSelectedResult.Err _ _) true]
+        (&mut store)
+        (& lease)
+        selected-bindings-4)
+        [(tc_core.TcSelectedClosedResult.Err _) true]
         [_ false])]
     [query : bool
       (match (tc_core.tc-expr-id ctx (tc_core.tc-empty-env) branch)
@@ -14901,7 +15013,7 @@
         (tc-selected-test-type? (&mut store) (& lease) right ast.AstType.I32)
         (tc-selected-test-type? (&mut store) (& lease) root ast.AstType.Bool))]
     [plain : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         sum
@@ -14911,14 +15023,11 @@
           3
           2
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-5)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I32) occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected _) true]
-            [_ false])]
+        (&mut store)
+        (& lease)
+        selected-bindings-5)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I32) occurrence)
+          (tc_core.tc-selected-occurrence-selected? (& occurrence))]
         [_ false])]
     [return-type : typed.TypedTypeId
       (match (typed.typed-type-add! (&mut store) (& lease) ast.AstType.Bool)
@@ -14936,7 +15045,7 @@
         [_ false])]
     [count : i64 store.occurrence-count]
     [literal-selected : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         literal-sum
@@ -14946,19 +15055,16 @@
           5
           2
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-6)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I32) occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected _) true]
-            [_ false])]
+        (&mut store)
+        (& lease)
+        selected-bindings-6)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I32) occurrence)
+          (tc_core.tc-selected-occurrence-selected? (& occurrence))]
         [_ false])]
     [_checks-before : i64
       (cfg test (tc_core.tc-let-binding-init-type-call-count-for-test) 0)]
     [rejected : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         bad
@@ -14968,11 +15074,10 @@
           7
           2
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-7)))
-        [(tc_core.TcSelectedResult.Err _ _) true]
+        (&mut store)
+        (& lease)
+        selected-bindings-7)
+        [(tc_core.TcSelectedClosedResult.Err _) true]
         [_ false])]
     [twice : bool
       (cfg
@@ -15069,7 +15174,7 @@
     [work : i64 store.work]
     [_budget : unit (when (= mode 4) (set! store.limits.work (+ work 10)))]
     [result : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         sum
@@ -15079,77 +15184,73 @@
           7
           2
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-8)))
-        [(tc_core.TcSelectedResult.Err message _)
+        (&mut store)
+        (& lease)
+        selected-bindings-8)
+        [(tc_core.TcSelectedClosedResult.Err message)
           (if (= mode 4)
             (string.eq
               message
               (tc_core.tc-selected-error typed.TypedError.Budget))
             (= mode 3))]
-        [(tc_core.TcSelectedResult.Ok actual occurrence sink)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Unrepresented) false]
-            [(tc_core.TcSelectedOccurrence.Selected root)
-              (match sink
-                [(tc_core.TcSelectedSink.Query) false]
-                [(tc_core.TcSelectedSink.Capture output owner _)
-                  (let
-                    [left : typed.TypedOccurrenceId
-                      (tc-selected-test-child! output owner root 0)]
-                    [right : typed.TypedOccurrenceId
-                      (tc-selected-test-child! output owner root 1)]
-                    [origin : ownership.OwnershipSource
-                      (match (tc_core.tc-selected-occurrence-origin-copy!
-                        output
-                        owner
-                        left)
-                        [(tc_core.TcSelectedOriginResult.Ok source) source]
-                        [_ (io.panic "literal probe: origin")])]
-                    [types : bool
-                      (and
-                        (tc_core.tc-type-eq actual (deref (& want)))
-                        (tc-selected-test-type?
-                          output
-                          owner
-                          left
-                          (deref (& want)))
-                        (tc-selected-test-type?
-                          output
-                          owner
-                          right
-                          (deref (& want))))]
-                    [return-type : typed.TypedTypeId
-                      (match (typed.typed-type-add! output owner want)
-                        [(typed.TypedTypeIdResult.Ok id) id]
-                        [_ (io.panic "literal probe: return type")])]
-                    [normalized : bool
-                      (match (ownership_normalize.ownership-normalize!
-                        output
-                        owner
-                        root
-                        return-type
-                        (__tl_make-array
-                          ownership_normalize.OwnershipNormalizeTypeClass
-                          0)
-                        (ownership_normalize.ownership-normalize-default-limits))
-                        [(ownership_normalize.OwnershipNormalizeResult.Ok _)
-                          true]
-                        [_ false])]
-                    (and
-                      (< mode 3)
-                      types
-                      normalized
-                      (= origin.line 8)
-                      (= origin.column 5)
-                      (if (= mode 2)
-                        (< left.handle.serial right.handle.serial)
-                        (> left.handle.serial right.handle.serial))
-                      (= output.occurrence-count 6)
-                      (= output.binder-count 1)
-                      (= output.attempt-count 0)))])])])]
+        [(tc_core.TcSelectedClosedResult.Ok actual occurrence)
+          (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+            (let
+              [root : typed.TypedOccurrenceId
+                (tc_core.tc-selected-occurrence-id (& occurrence))]
+              [left : typed.TypedOccurrenceId
+                (tc-selected-test-child! (&mut store) (& lease) root 0)]
+              [right : typed.TypedOccurrenceId
+                (tc-selected-test-child! (&mut store) (& lease) root 1)]
+              [origin : ownership.OwnershipSource
+                (match (tc_core.tc-selected-occurrence-origin-copy!
+                  (&mut store)
+                  (& lease)
+                  left)
+                  [(tc_core.TcSelectedOriginResult.Ok source) source]
+                  [_ (io.panic "literal probe: origin")])]
+              [types : bool
+                (and
+                  (tc_core.tc-type-eq actual (deref (& want)))
+                  (tc-selected-test-type?
+                    (&mut store)
+                    (& lease)
+                    left
+                    (deref (& want)))
+                  (tc-selected-test-type?
+                    (&mut store)
+                    (& lease)
+                    right
+                    (deref (& want))))]
+              [return-type : typed.TypedTypeId
+                (match (typed.typed-type-add! (&mut store) (& lease) want)
+                  [(typed.TypedTypeIdResult.Ok id) id]
+                  [_ (io.panic "literal probe: return type")])]
+              [normalized : bool
+                (match (ownership_normalize.ownership-normalize!
+                  (&mut store)
+                  (& lease)
+                  root
+                  return-type
+                  (__tl_make-array
+                    ownership_normalize.OwnershipNormalizeTypeClass
+                    0)
+                  (ownership_normalize.ownership-normalize-default-limits))
+                  [(ownership_normalize.OwnershipNormalizeResult.Ok _) true]
+                  [_ false])]
+              (and
+                (< mode 3)
+                types
+                normalized
+                (= origin.line 8)
+                (= origin.column 5)
+                (if (= mode 2)
+                  (< left.handle.serial right.handle.serial)
+                  (> left.handle.serial right.handle.serial))
+                (= store.occurrence-count 6)
+                (= store.binder-count 1)
+                (= store.attempt-count 0)))
+            false)])]
     [checks-ok : bool
       (cfg
         test
@@ -15227,7 +15328,7 @@
     [serial : u64 store.next-serial]
     [before : i64 store.work]
     [failed : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         bad
@@ -15237,11 +15338,10 @@
           2
           1
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-9)))
-        [(tc_core.TcSelectedResult.Err _ _) true]
+        (&mut store)
+        (& lease)
+        selected-bindings-9)
+        [(tc_core.TcSelectedClosedResult.Err _) true]
         [_ false])]
     [rolled-back : bool
       (and
@@ -15251,7 +15351,7 @@
         (> store.next-serial serial)
         (> store.work before))]
     [unrepresented : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         branch
@@ -15261,14 +15361,11 @@
           2
           1
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-10)))
-        [(tc_core.TcSelectedResult.Ok _ occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected _) true]
-            [_ false])]
+        (&mut store)
+        (& lease)
+        selected-bindings-10)
+        [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
+          (tc_core.tc-selected-occurrence-selected? (& occurrence))]
         [_ false])]
     [retained : bool
       (and
@@ -15277,7 +15374,7 @@
         (tc-selected-test-type? (&mut store) (& lease) root ast.AstType.I64))]
     [_budget : unit (set! store.limits.work store.work)]
     [hard-failure : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         literal
@@ -15287,11 +15384,10 @@
           2
           1
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-11)))
-        [(tc_core.TcSelectedResult.Err message _)
+        (&mut store)
+        (& lease)
+        selected-bindings-11)
+        [(tc_core.TcSelectedClosedResult.Err message)
           (string.eq
             message
             (tc_core.tc-selected-error typed.TypedError.Budget))]
@@ -15360,7 +15456,7 @@
     ;; The same compatibility override cannot redirect a captured body's read.
     ;; An invalid index also proves the lease is rejected before any AST access.
     [capture : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         9223372036854775807
@@ -15370,11 +15466,10 @@
           1
           1
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-12)))
-        [(tc_core.TcSelectedResult.Err message _)
+        (&mut store)
+        (& lease)
+        selected-bindings-12)
+        [(tc_core.TcSelectedClosedResult.Err message)
           (string.eq message (tc_core.tc-selected-error typed.TypedError.Lease))]
         [_ false])]
     [_clear : unit (ast.ast-node-pool-compat-context-clear!)]
@@ -15407,7 +15502,7 @@
         [(tc_core.ResultTcType.Ok ty) (tc_core.tc-type-eq ty ast.AstType.I64)]
         [_ false])]
     [capture-bound : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         (tc_core.tc-empty-env)
         past-end
@@ -15417,11 +15512,10 @@
           1
           1
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-13)))
-        [(tc_core.TcSelectedResult.Err message _)
+        (&mut store)
+        (& lease)
+        selected-bindings-13)
+        [(tc_core.TcSelectedClosedResult.Err message)
           (string.eq
             message
             (tc_core.tc-selected-error typed.TypedError.Unknown))]
@@ -15499,7 +15593,7 @@
       (match (tc_core.tc-selected-consume-body
         (&mut store)
         (& lease)
-        (tc_core.TcSelectedOccurrence.Selected
+        (tc_core.tc-selected-occurrence-selected
           (typed.TypedOccurrenceId (typed.typed-handle-copy (& root.handle))))
         (typed.TypedTypeId (typed.typed-handle-copy (& return-type.handle)))
         (__tl_make-array ownership_normalize.OwnershipNormalizeTypeClass 0))
@@ -15509,7 +15603,7 @@
       (match (tc_core.tc-selected-consume-body
         (&mut store)
         (& lease)
-        (tc_core.TcSelectedOccurrence.Selected root)
+        (tc_core.tc-selected-occurrence-selected root)
         wrong-type
         (__tl_make-array ownership_normalize.OwnershipNormalizeTypeClass 0))
         [(tc_core.ResultTcUnit.Err message)
@@ -15555,7 +15649,7 @@
       (match (tc_core.tc-selected-consume-body
         (&mut store)
         (& lease)
-        (tc_core.TcSelectedOccurrence.Selected read)
+        (tc_core.tc-selected-occurrence-selected read)
         return-type
         (__tl_make-array ownership_normalize.OwnershipNormalizeTypeClass 0))
         [(tc_core.ResultTcUnit.Err message)
@@ -15920,7 +16014,7 @@
     ;; A sequence ends at its diverging child: the unreachable tail is typed
     ;; but not represented.
     [early-occurrence : tc_core.TcSelectedOccurrence
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         early-id
@@ -15930,21 +16024,23 @@
           7
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-14)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I8) occurrence _) occurrence]
-        [_ tc_core.TcSelectedOccurrence.Unrepresented])]
+        (&mut store)
+        (& lease)
+        selected-bindings-14)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I8) occurrence)
+          occurrence]
+        [_ (tc_core.tc-selected-occurrence-unrepresented)])]
     [early : bool
-      (match early-occurrence
-        [(tc_core.TcSelectedOccurrence.Selected id)
+      (if (tc_core.tc-selected-occurrence-selected? (& early-occurrence))
+        (let
+          [id : typed.TypedOccurrenceId
+            (tc_core.tc-selected-occurrence-id (& early-occurrence))]
           (match (typed.typed-occurrence-get! (&mut store) (& lease) id)
             [(typed.TypedNodeResult.Ok node) (= node.child-count 1)]
-            [_ false])]
-        [_ false])]
+            [_ false]))
+        false)]
     [unreachable-checked : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         early-id
@@ -15954,13 +16050,10 @@
           7
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-15)))
-        ;; Canonical expected-or-actual returns the actual integer type for
-        ;; this mismatch. The tail must still be checked after the return.
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I32) _ _) true]
+        (&mut store)
+        (& lease)
+        selected-bindings-15)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I32) _) true]
         [_ false])]
     (typed.typed-store-retire! (&mut store))
     (unless selected (io.panic "selected begin: ordered contextual children"))
@@ -16098,31 +16191,30 @@
     [checks-before : i64
       (cfg test (tc_core.tc-let-binding-init-type-call-count-for-test) 0)]
     [root : typed.TypedOccurrenceId
-      (match (tc_core.tc-infer-selected-id
-        ctx
-        env
-        outer
-        (ast.AstMaybeType.Some ast.AstType.I8)
-        (ownership.OwnershipSource
-          (ownership.ownership-body-path "selected-let.tl")
-          7
-          3
-          (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-16)))
-        [(tc_core.TcSelectedResult.Ok _ occurrence sink)
-          (match sink
-            [(tc_core.TcSelectedSink.Capture _ _ associations)
-              (unless
-                (= associations.len 0)
-                (io.panic "selected let: visible scope restored"))]
-            [_ (io.panic "selected let: lost capture")])
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected root) root]
-            [_ (io.panic "selected let: missing root")])]
-        [(tc_core.TcSelectedResult.Err message _) (io.panic message)])]
+      (let
+        [tested : TcSelectedTestResult
+          (tc-selected-test-infer-id-capture!
+            ctx
+            env
+            outer
+            (ast.AstMaybeType.Some ast.AstType.I8)
+            (ownership.OwnershipSource
+              (ownership.ownership-body-path "selected-let.tl")
+              7
+              3
+              (ownership.ownership-expansion-none))
+            (&mut store)
+            (& lease)
+            selected-bindings-16)]
+        (match tested.closed
+          [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
+            (unless
+              (= tested.binding-count 0)
+              (io.panic "selected let: visible scope restored"))
+            (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+              (tc_core.tc-selected-occurrence-id (& occurrence))
+              (io.panic "selected let: missing root"))]
+          [(tc_core.TcSelectedClosedResult.Err message) (io.panic message)]))]
     [once? : bool
       (cfg
         test
@@ -16231,7 +16323,7 @@
               "selected-let.tl"))]
         [_ false])]
     [abandoned? : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         abandoned
@@ -16241,14 +16333,11 @@
           9
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-17)))
-        [(tc_core.TcSelectedResult.Ok _ occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected _) true]
-            [_ false])]
+        (&mut store)
+        (& lease)
+        selected-bindings-17)
+        [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
+          (tc_core.tc-selected-occurrence-selected? (& occurrence))]
         [_ false])]
     [count : i64 store.occurrence-count]
     [binders : i64 store.binder-count]
@@ -16257,7 +16346,7 @@
         [(tc_core.ResultTcType.Ok (ast.AstType.I8)) true]
         [_ false])]
     [rejected? : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         rejected
@@ -16267,11 +16356,10 @@
           9
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-18)))
-        [(tc_core.TcSelectedResult.Err message _)
+        (&mut store)
+        (& lease)
+        selected-bindings-18)
+        [(tc_core.TcSelectedClosedResult.Err message)
           (let
             [diagnostic : cdiag.CompilerDiagnostic
               (tc_core.tc-diag-at-start message)]
@@ -16373,7 +16461,7 @@
     [before : i64
       (cfg test (tc_core.tc-let-binding-init-type-call-count-for-test) 0)]
     [root : typed.TypedOccurrenceId
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         outer
@@ -16383,15 +16471,17 @@
           7
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-19)))
-        [(tc_core.TcSelectedResult.Ok _ occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected root) root]
-            [_ (io.panic "selected set: missing root")])]
-        [(tc_core.TcSelectedResult.Err message _) (io.panic message)])]
+        (&mut store)
+        (& lease)
+        selected-bindings-19)
+        [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
+          (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+            (let
+              [root : typed.TypedOccurrenceId
+                (tc_core.tc-selected-occurrence-id (& occurrence))]
+              root)
+            (io.panic "selected set: missing root"))]
+        [(tc_core.TcSelectedClosedResult.Err message) (io.panic message)])]
     [once? : bool
       (cfg
         test
@@ -16448,7 +16538,7 @@
         [_ false])]
     [count : i64 store.occurrence-count]
     [persistent : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         persistent-assign
@@ -16458,14 +16548,11 @@
           9
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-20)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.Unit) occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Unrepresented) true]
-            [_ false])]
+        (&mut store)
+        (& lease)
+        selected-bindings-20)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.Unit) occurrence)
+          (not (tc_core.tc-selected-occurrence-selected? (& occurrence)))]
         [_ false])]
     [query : bool
       (match (tc_core.tc-expr-id ctx env outer)
@@ -16554,7 +16641,7 @@
       (tc_core.tc-type-env-scoped-runtime-enter!
         (tc_core.tc-type-env-scoped-carrier-from-env env))]
     [root : typed.TypedOccurrenceId
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         outer
@@ -16564,18 +16651,20 @@
           7
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-21)))
-        [(tc_core.TcSelectedResult.Ok ty occurrence _)
+        (&mut store)
+        (& lease)
+        selected-bindings-21)
+        [(tc_core.TcSelectedClosedResult.Ok ty occurrence)
           (unless
             (tc_core.tc-type-eq ty ast.AstType.I64)
             (io.panic "selected return: canonical contextual result"))
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected root) root]
-            [_ (io.panic "selected return: missing root")])]
-        [(tc_core.TcSelectedResult.Err message _) (io.panic message)])]
+          (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+            (let
+              [root : typed.TypedOccurrenceId
+                (tc_core.tc-selected-occurrence-id (& occurrence))]
+              root)
+            (io.panic "selected return: missing root"))]
+        [(tc_core.TcSelectedClosedResult.Err message) (io.panic message)])]
     [sequence : typed.TypedOccurrenceId
       (tc-selected-test-child! (&mut store) (& lease) root 1)]
     [branch-node : typed.TypedOccurrenceId
@@ -16649,7 +16738,7 @@
     ;; A divergent binary operand is represented: the return is the operand's
     ;; Never occurrence and the unreachable remainder is never evaluated.
     [binary-selected : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         divergent-binary
@@ -16659,19 +16748,16 @@
           9
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-22)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I64) occurrence _)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected _) true]
-            [_ false])]
+        (&mut store)
+        (& lease)
+        selected-bindings-22)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I64) occurrence)
+          (tc_core.tc-selected-occurrence-selected? (& occurrence))]
         [_ false])]
     ;; A divergent operand is an exit: the unary operation is represented, its
     ;; own result Never while its checked type stays the contextual one.
     [unary-occurrence : tc_core.TcSelectedOccurrence
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         divergent-unary
@@ -16681,29 +16767,30 @@
           9
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-27)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I64) occurrence _)
+        (&mut store)
+        (& lease)
+        selected-bindings-27)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I64) occurrence)
           occurrence]
-        [_ tc_core.TcSelectedOccurrence.Unrepresented])]
+        [_ (tc_core.tc-selected-occurrence-unrepresented)])]
     [unary-exit : bool
-      (match unary-occurrence
-        [(tc_core.TcSelectedOccurrence.Selected id)
+      (if (tc_core.tc-selected-occurrence-selected? (& unary-occurrence))
+        (let
+          [id : typed.TypedOccurrenceId
+            (tc_core.tc-selected-occurrence-id (& unary-occurrence))]
           (match (tc_core.tc-selected-occurrence-never!
             (&mut store)
             (& lease)
             id)
             [(tc_core.TcSelectedBoolResult.Ok never?) never?]
-            [_ false])]
-        [_ false])]
+            [_ false]))
+        false)]
     ;; A divergent initializer is an exit: the `let` is its prefix through
     ;; the initializer (the return, typed Never), and the never-initialized
     ;; local has no binder.
     [initializer-binders : i64 store.binder-count]
     [initializer-occurrence : tc_core.TcSelectedOccurrence
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         divergent-init
@@ -16713,44 +16800,42 @@
           9
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-24)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I64) occurrence _)
+        (&mut store)
+        (& lease)
+        selected-bindings-24)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I64) occurrence)
           occurrence]
-        [_ tc_core.TcSelectedOccurrence.Unrepresented])]
+        [_ (tc_core.tc-selected-occurrence-unrepresented)])]
     [initializer-exit : bool
-      (match initializer-occurrence
-        [(tc_core.TcSelectedOccurrence.Selected id)
-          (let
-            [exit : typed.TypedOccurrenceId
-              (tc-selected-test-child!
-                (&mut store)
-                (& lease)
-                (typed.TypedOccurrenceId
-                  (typed.typed-handle-copy (& id.handle)))
-                0)]
-            (and
-              (= store.binder-count initializer-binders)
-              (match (tc_core.tc-selected-occurrence-never!
-                (&mut store)
-                (& lease)
-                (typed.TypedOccurrenceId
-                  (typed.typed-handle-copy (& id.handle))))
-                [(tc_core.TcSelectedBoolResult.Ok never?) never?]
-                [_ false])
-              (match (typed.typed-occurrence-get! (&mut store) (& lease) id)
-                [(typed.TypedNodeResult.Ok node) (= node.child-count 1)]
-                [_ false])
-              (match (typed.typed-occurrence-get! (&mut store) (& lease) exit)
-                [(typed.TypedNodeResult.Ok node)
-                  (match node.operation
-                    [(typed.TypedOperation.Return) true]
-                    ;; ArenaScope (as Sequence) takes this arm.
-                    [_ false])]
-                [_ false])))]
-        [_ false])]
+      (if (tc_core.tc-selected-occurrence-selected? (& initializer-occurrence))
+        (let
+          [id : typed.TypedOccurrenceId
+            (tc_core.tc-selected-occurrence-id (& initializer-occurrence))]
+          [exit : typed.TypedOccurrenceId
+            (tc-selected-test-child!
+              (&mut store)
+              (& lease)
+              (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle)))
+              0)]
+          (and
+            (= store.binder-count initializer-binders)
+            (match (tc_core.tc-selected-occurrence-never!
+              (&mut store)
+              (& lease)
+              (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
+              [(tc_core.TcSelectedBoolResult.Ok never?) never?]
+              [_ false])
+            (match (typed.typed-occurrence-get! (&mut store) (& lease) id)
+              [(typed.TypedNodeResult.Ok node) (= node.child-count 1)]
+              [_ false])
+            (match (typed.typed-occurrence-get! (&mut store) (& lease) exit)
+              [(typed.TypedNodeResult.Ok node)
+                (match node.operation
+                  [(typed.TypedOperation.Return) true]
+                  ;; ArenaScope (as Sequence) takes this arm.
+                  [_ false])]
+              [_ false])))
+        false)]
     [count : i64 store.occurrence-count]
     [query : bool
       (and
@@ -16765,7 +16850,7 @@
           [(tc_core.ResultTcType.Ok (ast.AstType.I64)) true]
           [_ false]))]
     [mismatch : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         bad-return
@@ -16775,11 +16860,10 @@
           9
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-23)))
-        [(tc_core.TcSelectedResult.Err message _)
+        (&mut store)
+        (& lease)
+        selected-bindings-23)
+        [(tc_core.TcSelectedClosedResult.Err message)
           (let
             [diagnostic : cdiag.CompilerDiagnostic
               (tc_core.tc-diag-at-start message)]
@@ -16789,7 +16873,7 @@
         [_ false])]
     [_restored : unit (tc_core.tc-type-env-scoped-runtime-restore! saved)]
     [missing : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         base
         bad-return
@@ -16799,11 +16883,10 @@
           9
           3
           (ownership.ownership-expansion-none))
-        (tc_core.tc-selected-capture
-          (&mut store)
-          (& lease)
-          (&mut selected-bindings-25)))
-        [(tc_core.TcSelectedResult.Err message _)
+        (&mut store)
+        (& lease)
+        selected-bindings-25)
+        [(tc_core.TcSelectedClosedResult.Err message)
           (string.eq message "typecheck: return requires enclosing function")]
         [_ false])]
     [unchanged : bool (= count store.occurrence-count)]
@@ -16892,7 +16975,7 @@
       (match (tc_core.tc-selected-binding-find!
         (&mut store)
         (& lease)
-        (& bindings)
+        (&mut bindings)
         env
         (tc-selected-test-origin env name))
         [(tc_core.TcSelectedBinderLookup.Ok found)
@@ -16927,7 +17010,7 @@
       (match (tc_core.tc-selected-binding-find!
         (&mut store)
         (& lease)
-        (& bindings)
+        (&mut bindings)
         replacement-env
         old-origin)
         [(tc_core.TcSelectedBinderLookup.Err error)
@@ -16939,7 +17022,7 @@
       (match (tc_core.tc-selected-binding-find!
         (&mut store)
         (& lease)
-        (& bindings)
+        (&mut bindings)
         replacement-env
         (tc-selected-test-origin replacement-env local-name))
         [(tc_core.TcSelectedBinderLookup.Ok found)
@@ -16953,7 +17036,7 @@
       (match (tc_core.tc-selected-binding-find!
         (&mut store)
         (& lease)
-        (& bindings)
+        (&mut bindings)
         env
         (tc-selected-test-origin env name))
         [(tc_core.TcSelectedBinderLookup.Err error)
@@ -16965,40 +17048,41 @@
     [read-id : i64
       (ast.ast-node-pool-context-expr-push pools (ast.AstExpr.Var name))]
     [selected : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         read-id
         (ast.AstMaybeType.Some ast.AstType.I64)
         source
-        (tc_core.TcSelectedSink.Capture (&mut store) (& lease) (&mut bindings)))
-        [(tc_core.TcSelectedResult.Ok (ast.AstType.I64) occurrence sink)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected root)
-              (match sink
-                [(tc_core.TcSelectedSink.Capture output owner _)
-                  (match (typed.typed-occurrence-get! output owner root)
-                    [(typed.TypedNodeResult.Ok node)
-                      (match node.operation
-                        [(typed.TypedOperation.Read binder)
-                          (and
-                            (= binder.handle.index (cast 0 : u32))
-                            (match (typed.typed-binder-get!
-                              output
-                              owner
-                              (typed.TypedBinderId
-                                (typed.typed-handle-copy (& binder.handle))))
-                              [(typed.TypedBinderView.Ok record)
-                                (match (& record.kind)
-                                  [(typed.TypedBinderKind.Parameter) true]
-                                  [_ false])]
-                              [_ false]))]
-                        ;; ArenaScope (as Sequence) takes this arm.
-                        [_ false])]
-                    [_ false])]
-                [_ false])]
-            [_ false])]
-        [(tc_core.TcSelectedResult.Err message _) (io.panic message)]
+        (&mut store)
+        (& lease)
+        bindings)
+        [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I64) occurrence)
+          (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+            (match (typed.typed-occurrence-get!
+              (&mut store)
+              (& lease)
+              (tc_core.tc-selected-occurrence-id (& occurrence)))
+              [(typed.TypedNodeResult.Ok node)
+                (match node.operation
+                  [(typed.TypedOperation.Read binder)
+                    (and
+                      (= binder.handle.index (cast 0 : u32))
+                      (match (typed.typed-binder-get!
+                        (&mut store)
+                        (& lease)
+                        (typed.TypedBinderId
+                          (typed.typed-handle-copy (& binder.handle))))
+                        [(typed.TypedBinderView.Ok record)
+                          (match (& record.kind)
+                            [(typed.TypedBinderKind.Parameter) true]
+                            [_ false])]
+                        [_ false]))]
+                  ;; ArenaScope (as Sequence) takes this arm.
+                  [_ false])]
+              [_ false])
+            false)]
+        [(tc_core.TcSelectedClosedResult.Err message) (io.panic message)]
         [_ false])]
     (tc_core.tc-type-env-scoped-runtime-restore! save)
     (typed.typed-store-retire! (&mut store))
@@ -17240,26 +17324,28 @@
             (= mode 2)
             (string.eq message "typecheck: tuple index out of bounds"))])]
     [selected : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         input
         ast.AstMaybeType.No
         source
-        (tc_core.TcSelectedSink.Capture (&mut store) (& lease) (&mut bindings)))
-        [(tc_core.TcSelectedResult.Ok _ occurrence sink)
-          (match occurrence
-            [(tc_core.TcSelectedOccurrence.Selected root)
-              (match sink
-                [(tc_core.TcSelectedSink.Capture output owner _)
-                  (or
-                    (= mode 3)
-                    (and
-                      (< mode 2)
-                      (tc-selected-tuple-path-ok? output owner root (= mode 1))))]
-                [_ false])]
-            [(tc_core.TcSelectedOccurrence.Unrepresented) false])]
-        [(tc_core.TcSelectedResult.Err message _)
+        (&mut store)
+        (& lease)
+        bindings)
+        [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
+          (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+            (or
+              (= mode 3)
+              (and
+                (< mode 2)
+                (tc-selected-tuple-path-ok?
+                  (&mut store)
+                  (& lease)
+                  (tc_core.tc-selected-occurrence-id (& occurrence))
+                  (= mode 1))))
+            false)]
+        [(tc_core.TcSelectedClosedResult.Err message)
           (and
             (= mode 2)
             (string.eq message "typecheck: tuple index out of bounds"))])]
@@ -17541,34 +17627,32 @@
     [_before : i64
       (cfg test (tc_core.tc-let-binding-init-type-call-count-for-test) 0)]
     [selected : bool
-      (match (tc_core.tc-infer-selected-id
+      (match (tc-selected-test-infer-id-closed!
         ctx
         env
         input
         ast.AstMaybeType.No
         source
-        (tc_core.TcSelectedSink.Capture (&mut store) (& lease) (&mut bindings)))
-        [(tc_core.TcSelectedResult.Ok _ occurrence sink)
+        (&mut store)
+        (& lease)
+        bindings)
+        [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
           (and
             (match query-result
               [(tc_core.ResultTcType.Ok (ast.AstType.I64)) true]
               [_ false])
-            (match occurrence
-              [(tc_core.TcSelectedOccurrence.Selected root)
-                (match sink
-                  [(tc_core.TcSelectedSink.Capture output owner _)
-                    (or
-                      (= mode 4)
-                      (and
-                        (or (< mode 2) (= mode 5))
-                        (tc-selected-array-path-ok?
-                          output
-                          owner
-                          root
-                          (= mode 5))))]
-                  [_ false])]
-              [(tc_core.TcSelectedOccurrence.Unrepresented) false]))]
-        [(tc_core.TcSelectedResult.Err message _)
+            (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+              (or
+                (= mode 4)
+                (and
+                  (or (< mode 2) (= mode 5))
+                  (tc-selected-array-path-ok?
+                    (&mut store)
+                    (& lease)
+                    (tc_core.tc-selected-occurrence-id (& occurrence))
+                    (= mode 5))))
+              false))]
+        [(tc_core.TcSelectedClosedResult.Err message)
           (and
             (or (= mode 2) (= mode 3))
             (match query-result
@@ -18009,26 +18093,15 @@
     [initializers : i64
       (cfg test (tc_core.tc-let-binding-init-type-call-count-for-test) 0)]
     [accepted : bool
-      (tc-selected-while-result?
+      (tc-selected-while-case-in
         ctx
         env
         expression
         mode
         initializers
-        (tc_core.tc-infer-selected-id
-          ctx
-          env
-          expression
-          ast.AstMaybeType.No
-          (ownership.OwnershipSource
-            (ownership.ownership-body-path "selected-while.tl")
-            19
-            3
-            (ownership.ownership-expansion-none))
-          (tc_core.tc-selected-capture
-            (&mut store)
-            (& lease)
-            (&mut selected-bindings-26))))]
+        (&mut store)
+        (& lease)
+        selected-bindings-26)]
     [restored : bool (not (tc_core.tc-in-loop-target? env))]
     [query : bool
       (if (or
@@ -18046,6 +18119,36 @@
     (typed.typed-store-retire! (&mut store))
     (and accepted restored query)))
 
+(define (tc-selected-while-case-in
+  [ctx : tc_core.TcContext]
+  [env : tc_core.TcTypeEnv]
+  [expression : i64]
+  [mode : i64]
+  [initializers : i64]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [bindings : tc_core.TcSelectedBindings]) : bool
+  (let
+    [cap : (tc_core.TcSelectedCaptureCtx store lease intern)
+      (tc_core.TcSelectedCaptureCtx store lease bindings)]
+    (tc-selected-while-result?
+      ctx
+      env
+      expression
+      mode
+      initializers
+      (tc_core.tc-infer-selected-id
+        ctx
+        env
+        expression
+        ast.AstMaybeType.No
+        (ownership.OwnershipSource
+          (ownership.ownership-body-path "selected-while.tl")
+          19
+          3
+          (ownership.ownership-expansion-none))
+        (tc_core.tc-selected-capture (&mut cap))))))
+
 (define (tc-selected-while-result?
   [ctx : tc_core.TcContext]
   [env : tc_core.TcTypeEnv]
@@ -18057,7 +18160,7 @@
     [(tc_core.TcSelectedResult.Err message sink)
       (match sink
         [(tc_core.TcSelectedSink.Query) false]
-        [(tc_core.TcSelectedSink.Capture store _ associations)
+        [(tc_core.TcSelectedSink.Capture cap)
           (and
             (or
               (= mode 4)
@@ -18066,9 +18169,9 @@
               (= mode 8)
               (= mode 9)
               (= mode 10))
-            (= store.occurrence-count 0)
-            (= store.binder-count 0)
-            (= associations.len 0)
+            (= cap.store.occurrence-count 0)
+            (= cap.store.binder-count 0)
+            (= cap.bindings.len 0)
             ;; Both condition and body are invalid in mode 7. Condition failure
             ;; must win without inferring the later binding initializer.
             (or
@@ -18092,50 +18195,53 @@
     [(tc_core.TcSelectedResult.Ok (ast.AstType.Unit) occurrence sink)
       (match sink
         [(tc_core.TcSelectedSink.Query) false]
-        [(tc_core.TcSelectedSink.Capture store lease associations)
+        [(tc_core.TcSelectedSink.Capture cap)
           (and
-            (= associations.len 0)
-            (match occurrence
-              [(tc_core.TcSelectedOccurrence.Unrepresented)
-                (and
-                  (= mode 6)
-                  (= store.occurrence-count 0)
-                  (= store.binder-count 0))]
-              [(tc_core.TcSelectedOccurrence.Selected root)
-                (let
-                  [once? : bool
-                    (cfg
-                      test
-                      (=
-                        (-
-                          (tc_core.tc-let-binding-init-type-call-count-for-test)
-                          _initializers)
-                        (cond [(= mode 3) 1] [(= mode 11) 2] [else 0]))
-                      true)]
-                  [type : typed.TypedTypeId
-                    (match (typed.typed-type-add! store lease ast.AstType.Unit)
-                      [(typed.TypedTypeIdResult.Ok type) type]
-                      [_ (io.panic "selected while: return type")])]
-                  [normalized : bool
-                    (match (ownership_normalize.ownership-normalize!
-                      store
-                      lease
-                      root
-                      type
-                      (__tl_make-array
-                        ownership_normalize.OwnershipNormalizeTypeClass
-                        0)
-                      (ownership_normalize.ownership-normalize-default-limits))
-                      [(ownership_normalize.OwnershipNormalizeResult.Ok output)
-                        (and
-                          (=
-                            (array-length output.body.blocks)
-                            (if (or (= mode 2) (= mode 11))
-                              7
-                              4))
-                          (or (!= mode 11) (= store.binder-count 2)))]
-                      [_ false])]
-                  (and once? normalized))]))])]
+            (= cap.bindings.len 0)
+            (if (tc_core.tc-selected-occurrence-selected? (& occurrence))
+              (let
+                [root : typed.TypedOccurrenceId
+                  (tc_core.tc-selected-occurrence-id (& occurrence))]
+                [once? : bool
+                  (cfg
+                    test
+                    (=
+                      (-
+                        (tc_core.tc-let-binding-init-type-call-count-for-test)
+                        _initializers)
+                      (cond [(= mode 3) 1] [(= mode 11) 2] [else 0]))
+                    true)]
+                [type : typed.TypedTypeId
+                  (match (typed.typed-type-add!
+                    cap.store
+                    cap.lease
+                    ast.AstType.Unit)
+                    [(typed.TypedTypeIdResult.Ok type) type]
+                    [_ (io.panic "selected while: return type")])]
+                [normalized : bool
+                  (match (ownership_normalize.ownership-normalize!
+                    cap.store
+                    cap.lease
+                    root
+                    type
+                    (__tl_make-array
+                      ownership_normalize.OwnershipNormalizeTypeClass
+                      0)
+                    (ownership_normalize.ownership-normalize-default-limits))
+                    [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+                      (and
+                        (=
+                          (array-length output.body.blocks)
+                          (if (or (= mode 2) (= mode 11))
+                            7
+                            4))
+                        (or (!= mode 11) (= cap.store.binder-count 2)))]
+                    [_ false])]
+                (and once? normalized))
+              (and
+                (= mode 6)
+                (= cap.store.occurrence-count 0)
+                (= cap.store.binder-count 0))))])]
     [_ false]))
 
 (define (tc-selected-while-ok?) : bool
@@ -18737,18 +18843,17 @@
           (tc_core.tc-type-env-scoped-runtime-enter!
             (tc_core.tc-type-env-scoped-carrier-from-env env))]
         [accepted? : bool
-          (match (tc_core.tc-infer-selected-id
+          (match (tc-selected-test-infer-id-closed!
             ctx
             env
             expression
             ast.AstMaybeType.No
             (tc_core.tc-infer-unlocated-source)
-            (tc_core.tc-selected-capture (&mut store) (& lease) (&mut bindings)))
-            [(tc_core.TcSelectedResult.Ok
-                (ast.AstType.I32)
-                (tc_core.TcSelectedOccurrence.Unrepresented)
-                _)
-              true]
+            (&mut store)
+            (& lease)
+            bindings)
+            [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I32) occurrence)
+              (not (tc_core.tc-selected-occurrence-selected? (& occurrence)))]
             [_ false])]
         [initializer-hint? : bool false]
         [use-hint? : bool false]
@@ -18992,7 +19097,7 @@
               [_ (io.panic "could not pin scope fixture bindings")])
             (tc_core.tc-job-state-set-semantic-observer! job observer)
             (tc_core.tc-context-set-semantic-observer! ctx observer)
-            (match (tc_core.tc-infer-selected-id
+            (match (tc-selected-test-infer-id-closed!
               ctx
               env
               id
@@ -19002,17 +19107,16 @@
                 1
                 1
                 (ownership.ownership-expansion-none))
-              (tc_core.tc-selected-capture
-                (&mut store)
-                (& lease)
-                (&mut bindings)))
-              [(tc_core.TcSelectedResult.Err message _)
+              (&mut store)
+              (& lease)
+              bindings)
+              [(tc_core.TcSelectedClosedResult.Err message)
                 (test.assert-true
                   (and
                     (> i 0)
                     (string.contains message "use of moved value `owned`"))
                   message)]
-              [(tc_core.TcSelectedResult.Ok _ occurrence _)
+              [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
                 (test.assert-true
                   (and
                     (= i 0)
@@ -19103,7 +19207,7 @@
           (tc_core.tc-selected-bindings-new (& lease))]
         [store : typed.TypedStore (tc-selected-test-store (& lease))]
         [before : u64 store.next-serial]
-        (match (tc_core.tc-infer-selected
+        (match (tc-selected-test-infer-closed!
           ctx
           env
           operand
@@ -19111,11 +19215,13 @@
           (ast.AstMaybeType.Some ast.AstType.Bool)
           (tc_core.tc-infer-unlocated-source)
           false
-          (tc_core.tc-selected-capture (&mut store) (& lease) (&mut bindings)))
-          [(tc_core.TcSelectedResult.Ok
-              (ast.AstType.I64)
-              (tc_core.TcSelectedOccurrence.Unrepresented)
-              _)
+          (&mut store)
+          (& lease)
+          (tc_core.tc-selected-bindings-new (& lease)))
+          [(tc_core.TcSelectedClosedResult.Ok (ast.AstType.I64) occurrence)
+            (when
+              (tc_core.tc-selected-occurrence-selected? (& occurrence))
+              (io.panic "the contextual operand must stay unrepresented"))
             unit]
           [_ (io.panic "the contextual operand must retain its i64 type")])
         (let
@@ -19125,17 +19231,16 @@
           (tc_core.tc-context-set-semantic-observer! ctx observer)
           (let
             [rejected? : bool
-              (match (tc_core.tc-infer-selected-id
+              (match (tc-selected-test-infer-id-closed!
                 ctx
                 env
                 expression
                 (ast.AstMaybeType.Some ast.AstType.Bool)
                 (tc_core.tc-infer-unlocated-source)
-                (tc_core.tc-selected-capture
-                  (&mut store)
-                  (& lease)
-                  (&mut bindings)))
-                [(tc_core.TcSelectedResult.Err message _)
+                (&mut store)
+                (& lease)
+                bindings)
+                [(tc_core.TcSelectedClosedResult.Err message)
                   (string.contains message "not")]
                 [_ false])]
             (tc_core.tc-context-set-semantic-observer!
@@ -19517,7 +19622,7 @@
             1
             1
             (ownership.ownership-expansion-none))]
-        (match (tc_core.tc-infer-selected-call-signature
+        (match (tc-selected-test-infer-call-sig-closed!
           ctx
           (tc_core.tc-empty-env)
           func-expr
@@ -19532,15 +19637,16 @@
           ast.AstMaybeType.No
           ast.AstMaybeType.No
           source
-          (tc_core.tc-selected-capture (&mut store) (& lease) (&mut bindings)))
-          [(tc_core.TcSelectedResult.Ok _ occurrence _)
-            (match occurrence
-              [(tc_core.TcSelectedOccurrence.Unrepresented) unit]
-              [_
-                (test.assert-true
-                  false
-                  "undeclared arena owner call must stay unrepresented")])]
-          [(tc_core.TcSelectedResult.Err message _)
+          (&mut store)
+          (& lease)
+          bindings)
+          [(tc_core.TcSelectedClosedResult.Ok _ occurrence)
+            (when
+              (tc_core.tc-selected-occurrence-selected? (& occurrence))
+              (test.assert-true
+                false
+                "undeclared arena owner call must stay unrepresented"))]
+          [(tc_core.TcSelectedClosedResult.Err message)
             (test.assert-true false message)])))))
 
 (cfg
@@ -19656,3 +19762,55 @@
               h-cfunc-a
               h-cfunc-b
               "CFunc arena-store hash is invariant to type-node IDs")))))))
+
+(cfg
+  test
+  (test
+    tc-selected-result-64b-layout-and-niche
+    (test.assert-i64-eq
+      (comptime (size-of (type (tc_core.TcSelectedSink s l i b))))
+      16
+      "TcSelectedSink must stay 16 bytes (tag + single &mut TcSelectedCaptureCtx)")
+    (test.assert-i64-eq
+      (comptime (size-of (type tc_core.TcSelectedOccurrence)))
+      16
+      "TcSelectedOccurrence must stay 16 bytes (niche-packed TypedHandle)")
+    (test.assert-i64-eq
+      (comptime (size-of (type (tc_core.TcSelectedResult s l i b))))
+      64
+      "TcSelectedResult must stay 64 bytes (exact 1 cache line)")
+    (let
+      [unrep : tc_core.TcSelectedOccurrence
+        (tc_core.tc-selected-occurrence-unrepresented)]
+      [raw-id : typed.TypedOccurrenceId
+        (typed.TypedOccurrenceId
+          (typed.TypedHandle (cast 99 : u64) (cast 7 : u32) (cast 1 : u32)))]
+      [sel : tc_core.TcSelectedOccurrence
+        (tc_core.tc-selected-occurrence-selected raw-id)]
+      [roundtrip : typed.TypedOccurrenceId
+        (tc_core.tc-selected-occurrence-id (& sel))]
+      (test.assert-true
+        (not (tc_core.tc-selected-occurrence-selected? (& unrep)))
+        "serial == 0 encodes TcSelectedOccurrence Unrepresented niche")
+      (test.assert-true
+        (= unrep.handle.serial (cast 0 : u32))
+        "Unrepresented niche stores serial == 0")
+      (test.assert-true
+        (tc_core.tc-selected-occurrence-selected? (& sel))
+        "serial > 0 encodes a valid Selected TypedOccurrenceId")
+      (test.assert-true
+        (and
+          (= roundtrip.handle.store-stamp (cast 99 : u64))
+          (= roundtrip.handle.index (cast 7 : u32))
+          (= roundtrip.handle.serial (cast 1 : u32)))
+        "Selected niche round-trips TypedHandle fields losslessly")
+      (match (tc_core.tc-selected-close
+        (tc_core.TcSelectedResult.Ok
+          ast.AstType.I64
+          sel
+          tc_core.TcSelectedSink.Query))
+        [(tc_core.TcSelectedClosedResult.Err message)
+          (test.assert-true
+            (string.eq message "typecheck: selected body lost its capability")
+            "tc-selected-close still enforces linear Capture capability")]
+        [_ (test.assert-true false "tc-selected-close must reject Query sink")]))))

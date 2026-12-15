@@ -1,6 +1,8 @@
 (import stdlib.byte_buf)
 (import stdlib.compress.deflate)
+(import stdlib.compress.deflate_encode)
 (import stdlib.compress.zlib)
+(import stdlib.compress.zlib_encode)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.profile)
@@ -11,31 +13,31 @@
 ;; Each driver uses either member from the same API. The raw constructor does
 ;; not write a zlib header or charge its framing work.
 (defstruct Encoders
-  (raw deflate.Encoder)
-  (framed zlib.Encoder))
+  (raw deflate_encode.Encoder)
+  (framed zlib_encode.Encoder))
 
 (define (new-encoders
-  [options : (& options deflate.EncodeOptions)]
-  [limits : (& limits deflate.EncodeLimits)]
+  [options : (& options deflate_encode.EncodeOptions)]
+  [limits : (& limits deflate_encode.EncodeLimits)]
   [preset? : bool]
   [dictionary : (& dictionary bytes)]) : Encoders
-  (match (deflate.encoder-new-with-dictionary options limits dictionary)
-    [(deflate.EncoderNewOk raw)
+  (match (deflate_encode.encoder-new-with-dictionary options limits dictionary)
+    [(deflate_encode.EncoderNewOk raw)
       (let
         [result
           (if preset?
-            (zlib.encoder-new-with-dictionary options limits dictionary)
-            (zlib.encoder-new options limits))]
+            (zlib_encode.encoder-new-with-dictionary options limits dictionary)
+            (zlib_encode.encoder-new options limits))]
         (match result
-          [(zlib.EncoderNewOk framed) (Encoders raw framed)]
+          [(zlib_encode.EncoderNewOk framed) (Encoders raw framed)]
           [_ (io.panic "cannot construct zlib encoder")]))]
     [_ (io.panic "cannot construct raw encoder")]))
 
-(define (encoder [state : (&mut state Encoders)] [framed? : bool]) : (zlib.EncodeMember
+(define (encoder [state : (&mut state Encoders)] [framed? : bool]) : (zlib_encode.EncodeMember
     state)
   (if framed?
-    (zlib.ZlibEncodeMember (&mut state.framed))
-    (zlib.RawEncodeMember (&mut state.raw))))
+    (zlib_encode.ZlibEncodeMember (&mut state.framed))
+    (zlib_encode.RawEncodeMember (&mut state.raw))))
 
 (define (drive-encode!
   [state : (&mut state Encoders)]
@@ -64,7 +66,7 @@
               0))]
         [step
           (if pull?
-            (zlib.encode-pull!
+            (zlib_encode.encode-pull!
               (encoder state framed?)
               staging
               (&mut source)
@@ -83,7 +85,7 @@
             (let
               [left (- size totals.consumed)]
               [offer (streams.min-count quantum left)]
-              (zlib.encode-push!
+              (zlib_encode.encode-push!
                 (encoder state framed?)
                 (byte_buf.bytes-slice-view input totals.consumed offer)
                 (= left offer)
@@ -197,23 +199,31 @@
 (define (round-trip
   [input : (& input bytes)]
   [dictionary : (& dictionary bytes)]
-  [options : (& options deflate.EncodeOptions)]
+  [options : (& options deflate_encode.EncodeOptions)]
   [framed? : bool]
   [quantum : i64]) : unit
   (with-arena
     round-trip-arena
     (let
       [preset? (> (byte_buf.bytes-length dictionary) 0)]
-      [limits (deflate.default-encode-limits)]
+      [limits (deflate_encode.default-encode-limits)]
       [reference
         (cond
           [(not framed?)
-            (deflate.encode-with-dictionary input options (& limits) dictionary)]
+            (deflate_encode.encode-with-dictionary
+              input
+              options
+              (& limits)
+              dictionary)]
           [preset?
-            (zlib.encode-with-dictionary input options (& limits) dictionary)]
-          [else (zlib.encode input options (& limits))])]
+            (zlib_encode.encode-with-dictionary
+              input
+              options
+              (& limits)
+              dictionary)]
+          [else (zlib_encode.encode input options (& limits))])]
       (match reference
-        [(deflate.EncodeOk expected)
+        [(deflate_encode.EncodeOk expected)
           (let
             [gold (byte_buf.as-bytes (& expected.bytes))]
             [size (byte_buf.bytes-length gold)]
@@ -262,7 +272,7 @@
   (let
     [pending (zlib.DecodeRange 0 0)]
     [first
-      (zlib.encode-push!
+      (zlib_encode.encode-push!
         (encoder state true)
         input
         true
@@ -282,7 +292,7 @@
             [(= event 2) streams.write-zero]
             [else streams.write-failed])]
         [step
-          (zlib.encode-push!
+          (zlib_encode.encode-push!
             (encoder state true)
             input
             true
@@ -308,7 +318,7 @@
           "distinct push stops")))
     (let
       [step
-        (zlib.encode-push!
+        (zlib_encode.encode-push!
           (encoder state true)
           input
           true
@@ -333,7 +343,7 @@
     (byte_buf.bytes-set! stage 0 (byte_buf.bytes-ref input 0))
     (let
       [step
-        (zlib.encode-pull!
+        (zlib_encode.encode-pull!
           (encoder state false)
           stage
           (&mut source)
@@ -352,7 +362,7 @@
       (test.assert-i64-eq step.transferred 0 "reader failure transfers nothing"))
     (let
       [canceled
-        (zlib.encode-pull!
+        (zlib_encode.encode-pull!
           (encoder state false)
           stage
           (&mut source)
@@ -365,7 +375,7 @@
         [_ (io.panic "expected pull cancellation")]))
     (let
       [blocked
-        (zlib.encode-pull!
+        (zlib_encode.encode-pull!
           (encoder state false)
           stage
           (&mut source)
@@ -378,7 +388,7 @@
         [_ (io.panic "expected read backpressure")]))
     (let
       [invalid
-        (zlib.encode-pull!
+        (zlib_encode.encode-pull!
           (encoder state false)
           stage
           (&mut source)
@@ -401,8 +411,8 @@
 (define (check-stops [input : (& input bytes)]) : unit
   (let
     [empty (byte_buf.str-as-bytes "")]
-    [options (deflate.EncodeOptions deflate.Fixed 3 256)]
-    [limits (deflate.default-encode-limits)]
+    [options (deflate_encode.EncodeOptions deflate_encode.Fixed 3 256)]
+    [limits (deflate_encode.default-encode-limits)]
     [out (fixtures.buffer 1)]
     [live (profile.alloc-live)]
     (for [job (iterator.range 0 16)]
@@ -431,7 +441,7 @@
         [stage (fixtures.buffer 4)]
         [pending (zlib.DecodeRange 0 0)]
         [step
-          (zlib.encode-push!
+          (zlib_encode.encode-push!
             (encoder (&mut state) true)
             input
             true
@@ -510,8 +520,8 @@
 (define (check-container [plain : (& plain bytes)]) : unit
   (let
     [empty (byte_buf.str-as-bytes "")]
-    [options (deflate.EncodeOptions deflate.Dynamic 5 256)]
-    [limits (deflate.default-encode-limits)]
+    [options (deflate_encode.EncodeOptions deflate_encode.Dynamic 5 256)]
+    [limits (deflate_encode.default-encode-limits)]
     [size (byte_buf.bytes-length plain)]
     [joined (fixtures.buffer 128)]
     [stage (fixtures.buffer 128)]
@@ -614,37 +624,37 @@
     (round-trip
       empty
       empty
-      (& (deflate.EncodeOptions deflate.Stored 5 256))
+      (& (deflate_encode.EncodeOptions deflate_encode.Stored 5 256))
       false
       1)
     (round-trip
       empty
       empty
-      (& (deflate.EncodeOptions deflate.Fixed 5 256))
+      (& (deflate_encode.EncodeOptions deflate_encode.Fixed 5 256))
       true
       1)
     (round-trip
       small
       preset
-      (& (deflate.EncodeOptions deflate.Fixed 3 256))
+      (& (deflate_encode.EncodeOptions deflate_encode.Fixed 3 256))
       false
       1)
     (round-trip
       small
       preset
-      (& (deflate.EncodeOptions deflate.Dynamic 3 256))
+      (& (deflate_encode.EncodeOptions deflate_encode.Dynamic 3 256))
       true
       2)
     (round-trip
       (byte_buf.as-bytes (& noise))
       empty
-      (& (deflate.EncodeOptions deflate.Stored 32768 32768))
+      (& (deflate_encode.EncodeOptions deflate_encode.Stored 32768 32768))
       false
       4093)
     (round-trip
       (byte_buf.as-bytes (& repeated))
       empty
-      (& (deflate.EncodeOptions deflate.Dynamic 32768 32768))
+      (& (deflate_encode.EncodeOptions deflate_encode.Dynamic 32768 32768))
       true
       4093))
   42)

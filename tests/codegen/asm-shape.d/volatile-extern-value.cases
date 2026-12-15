@@ -1,0 +1,81 @@
+# A volatile pointer helper used as a function value is a lambda around the
+# inline access (#11809): every call through the value is one access, also when
+# its result is unused. tests/integration/volatile_extern_value runs it.
+do compile
+target linux-x86_64 windows-x86_64
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+
+file volatile-value.tl
+(extern (load64 [p : (MutPtr i64)]) : i64 (:symbol "tl_volatile_i64_load_ptr"))
+(extern (store64 [p : (MutPtr i64)] [value : i64]) : unit (:symbol "tl_volatile_i64_store_ptr"))
+(extern (load32 [p : (MutPtr i32)]) : i32 (:symbol "tl_volatile_i32_load_ptr"))
+(extern (store32 [p : (MutPtr i32)] [value : i32]) : unit (:symbol "tl_volatile_i32_store_ptr"))
+(define (twice64 [p : (MutPtr i64)]) (:cold) : i64
+  (let [f : (-> (MutPtr i64) i64) load64] (+ (f p) (f p))))
+(define (twice32 [p : (MutPtr i32)]) (:cold) : i32
+  (let [f : (-> (MutPtr i32) i32) load32] (+ (f p) (f p))))
+(define (unused [p : (MutPtr i64)]) (:cold) : unit
+  (let [f : (-> (MutPtr i64) i64) load64] (f p) (f p) unit))
+(define (overwrite64 [p : (MutPtr i64)]) (:cold) : unit
+  (let [f : (-> (MutPtr i64) i64 unit) store64] (f p 1) (f p 2)))
+(define (overwrite32 [p : (MutPtr i32)]) (:cold) : unit
+  (let [f : (-> (MutPtr i32) i32 unit) store32] (f p (cast 1 : i32)) (f p (cast 2 : i32))))
+(define (main) : i64
+  (unsafe
+    (let [wide : (MutPtr i64) (int->ptr 8 : (MutPtr i64))] [narrow : (MutPtr i32) (int->ptr 8 : (MutPtr i32))]
+      (unused wide)
+      (overwrite64 wide)
+      (overwrite32 narrow)
+      (+ (twice64 wide) (cast (twice32 narrow) : i64)))))
+end-file
+
+case volatile-extern-value-closure
+source {{work}}/volatile-value.tl
+opt 0 1
+in fn _tl_volatile_value_twice64
+count = 2 ^[[:space:]]+call [*]
+in fn _tl_volatile_value_twice32
+count = 2 ^[[:space:]]+call [*]
+in fn _tl_volatile_value_unused
+count = 2 ^[[:space:]]+call [*]
+in fn _tl_volatile_value_overwrite64
+count = 2 ^[[:space:]]+call [*]
+in fn _tl_volatile_value_overwrite32
+count = 2 ^[[:space:]]+call [*]
+
+case volatile-extern-value-direct
+source {{work}}/volatile-value.tl
+opt 2
+in fn _tl_volatile_value_twice64
+count = 2 ^[[:space:]]+call _tl___tl_lambda_volatile_value_
+in fn _tl_volatile_value_twice32
+count = 2 ^[[:space:]]+call _tl___tl_lambda_volatile_value_
+in fn _tl_volatile_value_unused
+count = 2 ^[[:space:]]+call _tl___tl_lambda_volatile_value_
+in fn _tl_volatile_value_overwrite64
+count = 2 ^[[:space:]]+call _tl___tl_lambda_volatile_value_
+in fn _tl_volatile_value_overwrite32
+count = 2 ^[[:space:]]+call _tl___tl_lambda_volatile_value_
+in fn _tl___tl_lambda_volatile_value_twice64_0
+count = 1 ^[[:space:]]+mov[lq] [(]%r[a-z0-9]+[)], %
+in fn _tl___tl_lambda_volatile_value_twice32_0
+count = 1 ^[[:space:]]+mov[lq] [(]%r[a-z0-9]+[)], %
+in fn _tl___tl_lambda_volatile_value_overwrite64_0
+count = 1 ^[[:space:]]+mov[lq] %[a-z0-9]+, [(]%r[a-z0-9]+[)]$
+in fn _tl___tl_lambda_volatile_value_overwrite32_0
+count = 1 ^[[:space:]]+mov[lq] %[a-z0-9]+, [(]%r[a-z0-9]+[)]$
+
+case volatile-extern-value-inline
+source {{work}}/volatile-value.tl
+opt s
+in fn _tl_volatile_value_twice64
+count = 2 ^[[:space:]]+(mov|add)[lq] [(]%r[a-z0-9]+[)], %
+in fn _tl_volatile_value_twice32
+count = 2 ^[[:space:]]+(mov|add)[lq] [(]%r[a-z0-9]+[)], %
+in fn _tl_volatile_value_unused
+count = 2 ^[[:space:]]+(mov|add)[lq] [(]%r[a-z0-9]+[)], %
+in fn _tl_volatile_value_overwrite64
+count = 2 ^[[:space:]]+mov[lq] %[a-z0-9]+, [(]%r[a-z0-9]+[)]$
+in fn _tl_volatile_value_overwrite32
+count = 2 ^[[:space:]]+mov[lq] %[a-z0-9]+, [(]%r[a-z0-9]+[)]$
