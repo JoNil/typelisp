@@ -1,0 +1,2 @@
+path	required	advisory	reason
+benchmarks/extern_callback_global/baseline.c	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	C callee that calls and keeps TypeLisp callbacks through the descriptor slots it is given.

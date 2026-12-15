@@ -2124,7 +2124,10 @@
         (package_cache_core.package-cache-pin-kind-eq?
           (package_lock_core.package-lock-pin-kind-copy (& entry.pin-kind))
           kind)
-        (string.eq (& entry.pin-value) (& dep.pin-value)))]))
+        (string.eq (& entry.pin-value) (& dep.pin-value))
+        (or
+          (not (build-git-dep-rev? dep))
+          (string.eq (& entry.commit) (& dep.pin-value))))]))
 
 (define (build-package-lock-matching-entry
   [entries : (& package_lock_entry_vec.Vec)]
@@ -2150,11 +2153,7 @@
         [(No) (build-package-lock-missing-message (string.copy alias))]
         [(Some entry)
           (when
-            (and
-              (build-package-lock-entry-matches? (& entry) alias dep)
-              (or
-                (not (build-git-dep-rev? dep))
-                (string.eq (& entry.commit) (& dep.pin-value))))
+            (build-package-lock-entry-matches? (& entry) alias dep)
             (return (Ok entry)))
           (build-package-lock-stale-message (string.copy alias))])]
     (Err

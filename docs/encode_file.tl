@@ -1,14 +1,14 @@
 ;; Encode one bounded zlib member to a private staging file. See encode-adapters.md.
 (import decode_file as files)
 (import stdlib.byte_buf)
-(import stdlib.compress.deflate)
-(import stdlib.compress.zlib)
+(import stdlib.compress.deflate_encode)
+(import stdlib.compress.zlib_encode)
 (import stdlib.io)
 
 (define (transform!
   [src : (& src io.FileHandle)]
   [dst : (& dst io.FileHandle)]
-  [state : (&mut state zlib.Encoder)]
+  [state : (&mut state zlib_encode.Encoder)]
   [stage : (&mut stage bytes)]
   [out : (&mut out bytes)]
   [pending : (&mut pending byte_buf.ByteBuf)]) : bool
@@ -19,8 +19,8 @@
       (unless (files.refill! src pending (&mut fetch)) (return false))
       (let
         [step
-          (zlib.encode-pull!
-            (zlib.ZlibEncodeMember state)
+          (zlib_encode.encode-pull!
+            (zlib_encode.ZlibEncodeMember state)
             stage
             (&mut cursor)
             out
@@ -52,9 +52,9 @@
   (with-arena
     job
     (let
-      [options (deflate.default-encode-options)]
-      [limits (deflate.default-encode-limits)]
-      (match (zlib.encoder-new (& options) (& limits))
+      [options (deflate_encode.default-encode-options)]
+      [limits (deflate_encode.default-encode-limits)]
+      (match (zlib_encode.encoder-new (& options) (& limits))
         [(EncoderNewOk state)
           (let
             [input (files.chunk-buffer)]

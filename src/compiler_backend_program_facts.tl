@@ -2273,13 +2273,6 @@
     (string.eq name "tl_atomic_i32_fetch_add_ptr")
     (string.eq name "tl_atomic_i32_cas_ptr")))
 
-(define (compiler-backend-volatile-call-name? [name : (& name str)]) : bool
-  (or
-    (string.eq name "tl_volatile_i64_load_ptr")
-    (string.eq name "tl_volatile_i64_store_ptr")
-    (string.eq name "tl_volatile_i32_load_ptr")
-    (string.eq name "tl_volatile_i32_store_ptr")))
-
 ;; The atomic or volatile helper that NAME links to, or "". Its body and direct
 ;; calls are emitted inline. A source name proves nothing: an extern spelled like
 ;; a helper may link elsewhere, and only stdlib/runtime.tl defines the helpers.
@@ -2297,7 +2290,7 @@
           (be_operand.compiler-backend-index-extern-link-symbol index name)))]
     (if (or
       (compiler-backend-atomic-call-name? symbol)
-      (compiler-backend-volatile-call-name? symbol))
+      (compiler_abi.compiler-abi-volatile-helper-symbol? symbol))
       symbol
       "")))
 

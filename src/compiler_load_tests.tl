@@ -4971,7 +4971,7 @@
       (load.compiler-load-session-state-program-cache-note-hit! (& state-a))]
     [_admit : bool
       (load.compiler-load-session-state-program-admission-record
-        (&mut state-a)
+        (& state-a)
         program-key)]
     [prelude-key : load.CompilerLoadPreludeCacheKey
       (load.CompilerLoadPreludeCacheKey
@@ -4987,7 +4987,7 @@
         (sym_i64_env.sym-i64-empty))]
     [dotted : String
       (load.compiler-load-session-state-dotted-module-path-id
-        (owned_view.compiler-owned-shared-view state-a)
+        (& state-a)
         702
         "pkg.explicit")]
     [ok : bool
@@ -5490,21 +5490,18 @@
         (set! (array-ref state-b.runtime-prelude-cache-ready 0) true))]
     [_clear-a-caches : unit
       (begin
-        (load.compiler-load-session-state-program-cache-clear!
-          (owned_view.compiler-owned-shared-view state-a))
+        (load.compiler-load-session-state-program-cache-clear! (& state-a))
         (load.compiler-load-session-state-runtime-prelude-cache-clear!
-          (owned_view.compiler-owned-shared-view state-a)))]
+          (& state-a)))]
     [dotted-id : i64 alias-a-member-id]
     [_seed-b-dotted : unit
       (begin
-        (load.compiler-load-session-state-dotted-path-cache-reset!
-          (owned_view.compiler-owned-shared-view state-b))
+        (load.compiler-load-session-state-dotted-path-cache-reset! (& state-b))
         (load.compiler-load-session-state-dotted-path-cache-store!
-          (&mut state-b)
+          (& state-b)
           dotted-id
           "pkg/member.tl")
-        (load.compiler-load-session-state-dotted-path-cache-reset!
-          (owned_view.compiler-owned-shared-view state-a)))]
+        (load.compiler-load-session-state-dotted-path-cache-reset! (& state-a)))]
     [_record-a : unit
       (begin
         (load.compiler-load-session-state-surface-summary-load-enter!
@@ -5519,7 +5516,7 @@
           alias-a-id
           secondary-root-id)
         (load.compiler-load-session-state-lazy-qualified-observer-note!
-          (&mut state-a)
+          (& state-a)
           alias-a-member-id))]
     [_record-b : unit
       (begin
@@ -5534,7 +5531,7 @@
           alias-b-id
           secondary-root-id)
         (load.compiler-load-session-state-lazy-qualified-observer-note!
-          (&mut state-b)
+          (& state-b)
           alias-b-member-id))]
     [observed-b : CompilerLoadLazyQualifiedObserverResult
       (compiler-load-session-state-lazy-qualified-observer-end-pair!
@@ -6319,8 +6316,7 @@
     [other-state : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [owner : i64
-      (load.compiler-load-dependency-catalog-owner-arena-ensure!
-        (load.compiler-load-global-shared-view state))]
+      (load.compiler-load-dependency-catalog-owner-arena-ensure! (& state))]
     [checks : (__tl_dyn-array bool) (__tl_make-array false)]
     (load.compiler-load-session-state-set-dependency-tlci-force-source!
       (load.compiler-load-global-shared-view state)
@@ -6638,7 +6634,7 @@
       (load.compiler-load-session-state-new)]
     [owner : i64
       (load.compiler-load-dependency-catalog-owner-arena-ensure!
-        (compiler-load-test-catalog-child (& parent)))]
+        (& (compiler-load-test-catalog-child (& parent))))]
     [slots : (__tl_dyn-array i64) (__tl_make-array i64 3)]
     (in-arena
       (unsafe
@@ -7607,10 +7603,8 @@
   [state : (& state load.CompilerLoadSessionState)]
   [module : String]) : bool
   (let
-    [state : load.CompilerLoadSessionState
-      (owned_view.compiler-owned-reference-shared-view state)]
     [ids : sym_i64_env.SymI64Env
-      (load.compiler-load-session-state-embedded-module-ids-shared-view state)]
+      (array-ref state.embedded-stdlib-provenance.module-ids 0)]
     (if (array-ref state.intern-state-ready 0)
       (match (ci.intern-compat-state-lookup
         (& (array-ref state.intern-state 0))
