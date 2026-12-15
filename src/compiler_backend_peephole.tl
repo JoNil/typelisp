@@ -19315,53 +19315,27 @@
 ;; Compaction 3: `jcc; jmp` inversion, multi-label fallthrough `jmp` drop,
 ;; trampoline threading, and per-function argless cold abort-stub dedup.
 ;; ---------------------------------------------------------------------------
-(define (compiler-backend-branch-label-match
-  [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]
-  [tdata : (Ptr u8)]
-  [ts : i64]
-  [te : i64]) : i64
+;; The label tag also admits instructions and directives whose comments end
+;; in a colon. Only a complete symbol definition can be skipped.
+(define (compiler-backend-asm-label-def-line?
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]) : bool
   (let
-    [span : AsmSpan (record-span rec)]
-    (cond
-      [(and
-          (label-record? rec)
-          ;; An owned record may hide code after its leading label.
-          (not (compiler-backend-peephole-record-owned? rec))
-          (> span.end span.start)
-          (asm-byte-is? span.data (- span.end 1) 58))
-        (if (be_operand.compiler-backend-peephole-ranges-eq?
-          span.data
-          span.start
-          (- span.end 1)
-          tdata
-          ts
-          te)
-          1
-          2)]
-      [(and
-          (compiler-backend-peephole-record-owned? rec)
-          (> span.end span.start)
-          (asm-byte-is? span.data span.start 46))
-        (let
-          [nl : i64
-            (be_operand.compiler-backend-peephole-scan-byte-range
-              span.data
-              span.start
-              span.end
-              10)]
-          (if (and
-            (> nl (+ span.start 1))
-            (asm-byte-is? span.data (- nl 1) 58)
-            (be_operand.compiler-backend-peephole-ranges-eq?
-              span.data
-              span.start
-              (- nl 1)
-              tdata
-              ts
-              te))
-            1
-            0))]
-      [else 0])))
+    [colon (- end 1)]
+    (and
+      (> colon start)
+      (asm-byte-is? data colon 58)
+      (= (compiler-backend-tail-symbol-end data start colon) colon))))
+
+(define (plain-fallthrough-label?
+  [rec : (& be_state.CompilerBackendPeepholeLineRecord)]) : bool
+  (and
+    (label-record? rec)
+    (not (compiler-backend-peephole-record-owned? rec))
+    (let
+      [span (record-span rec)]
+      (compiler-backend-asm-label-def-line? span.data span.start span.end))))
 
 (define (compiler-backend-branch-find-fallthrough-label
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
@@ -19370,20 +19344,38 @@
   [tdata : (Ptr u8)]
   [ts : i64]
   [te : i64]) : i64
-  (let
-    [k : i64 start]
-    (while (< k hi)
-      (if (= (array-ref v.live k) 0)
-        (+= k 1)
-        (let
-          [m : i64
-            (compiler-backend-branch-label-match
-              (& (array-ref v.lines k))
+  (for [k (iterator.range start hi)]
+    (when
+      (!= (array-ref v.live k) 0)
+      (let
+        [rec (& (array-ref v.lines k))]
+        [span (record-span rec)]
+        ;; An owned record can match at its first label but may hide code after it.
+        [end
+          (cond
+            [(compiler-backend-peephole-record-owned? rec)
+              (unless (span-prefix? span ".") (return -1))
+              (be_operand.compiler-backend-peephole-scan-byte-range
+                span.data
+                span.start
+                span.end
+                10)]
+            [(label-record? rec) span.end]
+            [else (return -1)])]
+        (when
+          (and
+            (> end (+ span.start 1))
+            (asm-byte-is? span.data (- end 1) 58)
+            (be_operand.compiler-backend-peephole-ranges-eq?
+              span.data
+              span.start
+              (- end 1)
               tdata
               ts
-              te)]
-          (cond [(= m 1) (return k)] [(= m 2) (+= k 1)] [else (return -1)]))))
-    -1))
+              te))
+          (return k))
+        (unless (plain-fallthrough-label? rec) (return -1)))))
+  -1)
 
 (define (compiler-backend-branch-local-jmp?
   [data : (Ptr u8)]
@@ -20061,7 +20053,7 @@
                 [scan : i64 (compiler-backend-compact-step-live v i hi 1)]
                 (while (and
                   (>= scan 0)
-                  (label-record? (& (array-ref v.lines scan))))
+                  (plain-fallthrough-label? (& (array-ref v.lines scan))))
                   (set! scan (compiler-backend-compact-step-live v scan hi 1)))
                 (when
                   (and
@@ -20582,30 +20574,14 @@
 (define (compiler-backend-asm-jmp-prefix-len) : i64
   8)
 
-;; A line that is a label followed by `:` and nothing else. Whitespace anywhere
-;; (an indented directive, `.globl sym`, a label with a trailing comment) or an
-;; interior colon disqualifies it, so only real label definitions -- the one
-;; thing that emits zero bytes -- can separate a `jmp` from its target.
-;; Is [start, end) `name:` with nothing but name bytes before the colon? The
-;; name is checked eight bytes at a time, for the same reason the line splitter
+;; The layout index has checked the length and trailing colon. It screens
+;; names eight bytes at a time, for the same reason the line splitter
 ;; is: emitted local names run to thirty-odd bytes, this is asked of every
 ;; unindented line of every function, and a byte loop here would be the single
 ;; most expensive piece of the layout index. One word rejects a space, a
 ;; tab and a second colon at once -- three `x - ones & ~x & highs` probes ORed
 ;; together -- and the sub-word tail is covered by one final word that OVERLAPS
 ;; the last full one, so no byte loop remains for a name of eight bytes or more.
-(define (compiler-backend-asm-label-def-line?
-  [data : (Ptr u8)]
-  [start : i64]
-  [end : i64]) : bool
-  (if (< (- end start) 2)
-    false
-    (if (not (asm-byte-is? data (- end 1) 58))
-      false
-      (compiler-backend-asm-label-name-clean? data start end))))
-
-;; The walk itself, for a caller that has already established the length and the
-;; trailing colon.
 (define (compiler-backend-asm-label-name-clean?
   [data : (Ptr u8)]
   [start : i64]

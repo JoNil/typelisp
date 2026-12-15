@@ -17767,7 +17767,35 @@ f:
             (be_state.CompilerBackendTarget.Linux)
             true)
           text)
-        "code, data, pinned labels, indirect jumps, locations and function ends block sharing"))))
+        "code, data, pinned labels, indirect jumps, locations and function ends block sharing"))
+    ;; A colon in a comment does not make the entire record a label.
+    (for [barrier (array "    .byte 0xcc # trap:\n" "nop#trap:\n")]
+      (for [text
+        (array
+          (str_cat.str-cat "f:\n" guard barrier tail)
+          (str_cat.str-cat
+            "f:\n    cmpq %rax, %rbx\n    jbe .Lok\n    call tl_oob_abort\n    ud2\n.Lalias:\n"
+            barrier
+            tail)
+          (str_cat.str-cat
+            "f:\n    call tl_oob_abort\n    ud2\n.Lalias:\n"
+            barrier
+            ".Lok:\n    call tl_oob_abort\n    ud2\n")
+          (str_cat.str-cat
+            "f:\n    jmp .Lok\n.Lalias:\n"
+            barrier
+            ".Lok:\n    ret\n")
+          (str_cat.str-cat
+            "f:\n    je .Lok\n    jmp .Lother\n.Lalias:\n"
+            barrier
+            ".Lok:\n    ret\n.Lother:\n    incq %rax\n    ret\n"))]
+        (test.assert-owned-string-eq
+          (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+            (string.copy (& text))
+            (be_state.CompilerBackendTarget.Linux)
+            true)
+          text
+          "fallthrough cannot cross emitted bytes")))))
 
 (test
   abort-call-alias-owned-record
