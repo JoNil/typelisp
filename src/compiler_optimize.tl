@@ -123157,8 +123157,8 @@
   [index : (& OptFunctionIndex)]
   [state : (&mut OptReachState)]
   [globals : (& ir.CompilerIrGlobalSeq)]) : unit
-  ;; A runtime initializer names the generated function the backend calls
-  ;; before main. Visiting it here keeps that function in the pruned program.
+  ;; Visit initializer bodies even when no instruction reads the result.
+  ;; opt-filter-reachable-globals keeps their startup calls in source order.
   (for [position (iterator.range 0 globals.len)]
     (match (ir.compiler-ir-global-seq-borrow globals position)
       [(Global _ _ value _) (opt-reach-value index state value)])))
@@ -123193,7 +123193,7 @@
               (ir.compiler-ir-function-builder-push! (&mut builder) func))])))
     (ir.compiler-ir-function-builder-to-seq builder)))
 
-(define (opt-runtime-global?
+(define (opt-common-global?
   [ty : (& ast.AstType)]
   [value : (& ir.CompilerIrValue)]) : bool
   (match value
@@ -123218,11 +123218,12 @@
           [(Global name ty value _)
             (when
               (or
-                (if static-arrays-only?
-                  (match (& value)
-                    [(StaticArray _) false]
-                    [_ true])
-                  (opt-runtime-global? (& ty) (& value)))
+                ;; A RuntimeGlobal row schedules a call. Keeping the row
+                ;; does not make later stores to an unread cell observable.
+                (match value
+                  [(RuntimeGlobal _) true]
+                  [(StaticArray _) false]
+                  [_ (or static-arrays-only? (opt-common-global? ty value))])
                 (and
                   (opt_i64_i64_map.contains?
                     reachable
@@ -127359,7 +127360,7 @@
 ;; need the extern list: no `Extern` entry names its symbol (an `extern`
 ;; declaration or a provided export promises the definition to other objects),
 ;; and this module defines its storage -- a `.comm` runtime global
-;; (opt-runtime-global?: non-unit cell, no IR initializer) is kept for the same
+;; (opt-common-global?: non-unit cell, no IR initializer) is kept for the same
 ;; reason opt-filter-reachable-globals retains it unconditionally.
 (define (opt-extern-name-set
   [externs : (& ir.CompilerIrExternSeq)]
@@ -127391,7 +127392,7 @@
                 (opt_i64_i64_map.contains? (& stored) id)
                 (not (opt_i64_i64_map.contains? (& reads) id))
                 (not (opt_i64_i64_map.contains? (& declared) id))
-                (not (opt-runtime-global? (& ty) (& value))))
+                (not (opt-common-global? (& ty) (& value))))
               (opt_i64_i64_map.insert-ref! (&mut out) id 1)))]))
     out))
 
