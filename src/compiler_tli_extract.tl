@@ -138,9 +138,15 @@
 
 (defstruct TliExtractRoots
   (:lifetimes s m o)
+  (windows bool)
   (sources (& s (__tl_dyn-array TliSource)))
   (root-type-slots (& m str_map.Map))
   (root-origins (& o (__tl_dyn-array i64))))
+
+(define (tli-extract-mode [windows : bool]) : lower.CompilerLowerMode
+  (if windows
+    (WindowsScalar)
+    (LinuxScalar)))
 
 (define (tli-extract-nominal-name
   [roots : (& (TliExtractRoots s m o))]
@@ -283,7 +289,11 @@
     [empty-roots : str_map.Map (str_map.with-capacity 4)]
     [empty-origins : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [roots
-      (TliExtractRoots (& empty-sources) (& empty-roots) (& empty-origins))]
+      (TliExtractRoots
+        false
+        (& empty-sources)
+        (& empty-roots)
+        (& empty-origins))]
     (tli-extract-type-in ctx (& roots) ty)))
 
 ;; Stdlib-only SPMD bodies name no package-local type root.
@@ -2206,6 +2216,7 @@
     [runtime-init : bool false]
     (match (lower.lower-global-value
       ctx
+      (tli-extract-mode roots.windows)
       names
       (tc.tc-context-expr-get ctx expr)
       (tc.tc-type-without-regions (deref (& ty))))
@@ -2683,8 +2694,13 @@
     [meta-kind : i64
       (match meta
         [(No) 0]
-        [(Export _)
-          (if (lower.lower-c-export-needs-wrapper? ctx (& params) (& ret))
+        [(Export symbol)
+          (if (lower.lower-c-export-needs-wrapper?
+            ctx
+            (tli-extract-mode roots.windows)
+            (intern.intern-id-value symbol)
+            (& params)
+            (& ret))
             tli.tli-fn-meta-wrapped-export
             1)]
         [(SpmdCallable _) 2])]
@@ -3769,7 +3785,11 @@
             [(Ok decl)
               (let
                 [roots
-                  (TliExtractRoots sources (& root-type-slots) (& root-origins))]
+                  (TliExtractRoots
+                    (string.contains (& target) "windows")
+                    sources
+                    (& root-type-slots)
+                    (& root-origins))]
                 (tli-extract-decl!
                   (&mut (array-ref records slot))
                   (&mut extracted-bodies)
