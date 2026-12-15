@@ -1968,6 +1968,24 @@
           [(Some handle) (Some handle)]
           [(None) None])])))
 
+;; A macro call in a body that is not expanded, such as a test's. A qualified key
+;; names its module; a bare one means what it does in the current module.
+(define (use-macro-handle [ctx : tc.TcContext] [lookup-id : i64])
+  (:cold) : i64
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
+    [key-id : i64 (ast.ast-nominal-name-id-key lookup-id)]
+    (if (csym.compiler-composite-pair-key-id? key-id)
+      (csym.compiler-symbols-lookup-macro-in-module-id-or
+        symbols
+        (csym.compiler-composite-pair-left-id key-id)
+        (csym.compiler-composite-pair-right-id key-id)
+        (csym.compiler-symbols-missing-handle))
+      (tc.macro-visible-handle-in-module
+        symbols
+        (tc.tc-context-module-id ctx)
+        key-id))))
+
 ;; `lookup-id` is the key that the source name `name-id` resolved to. A qualified
 ;; variant has no value key, so its own spelling names it.
 (define (use-handle [ctx : tc.TcContext] [name-id : i64] [lookup-id : i64])
@@ -1977,15 +1995,16 @@
     (match (csym.compiler-symbols-lookup-value-id symbols lookup-id)
       [(Some handle) (Some handle)]
       [(None)
-        (match (csym.compiler-symbols-lookup-macro-id symbols lookup-id)
-          [(Some handle) (Some handle)]
-          [(None)
+        (let
+          [macro-handle : i64 (use-macro-handle ctx lookup-id)]
+          (if (csym.compiler-symbols-handle-found? macro-handle)
+            (Some macro-handle)
             (match (csym.compiler-symbols-lookup-type-id symbols lookup-id)
               [(Some handle) (Some handle)]
               [(None)
                 (match (tc.tc-dotted-alias-variant-handle ctx name-id)
                   [(Some handle) (Some handle)]
-                  [(None) None])])])])))
+                  [(None) None])])))])))
 
 (define (handle-module-id [ctx : tc.TcContext] [handle : i64])
   (:cold) : i64
@@ -5533,10 +5552,20 @@
               decl-index
               (csym.compiler-symbol-root-module-id))]
           [key-is-pair : bool (csym.compiler-composite-pair-key-id? key-id)]
+          ;; A bare macro key is the entry module's binding. A bare value key
+          ;; may also be another module's tentative alias.
+          [entry-key? : bool
+            (and
+              (not key-is-pair)
+              (or
+                (=
+                  namespace-tag
+                  (compiler-semantic-binding-namespace-macro-mask))
+                (csym.compiler-symbol-root-module-id? owner-module-id)))]
           [module-id : i64
             (if key-is-pair
               (csym.compiler-composite-pair-left-id key-id)
-              owner-module-id)]
+              (csym.compiler-symbol-root-module-id))]
           [name-id : i64
             (if key-is-pair
               (csym.compiler-composite-pair-right-id key-id)
@@ -5544,9 +5573,7 @@
           [module-index : i64
             (if (or
               (csym.compiler-composite-triple-key-id? key-id)
-              (and
-                (not key-is-pair)
-                (not (csym.compiler-symbol-root-module-id? owner-module-id))))
+              (not (or key-is-pair entry-key?)))
               -1
               (compiler-semantic-module-index-find modules module-len module-id))]
           (if (and
@@ -5572,30 +5599,8 @@
             unit))
         unit))))
 
-(define (module-shadows-core-macro?
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [macros : (& macros csym.CompilerSymbolMap)]
-  [module-id : i64]
-  [name-id : i64])
-  (:cold) : bool
-  (let
-    [handle : i64
-      (csym.compiler-symbol-map-lookup-handle-id
-        macros
-        (csym.compiler-symbol-module-key-id-by-id module-id name-id))]
-    (if (< handle 0)
-      false
-      (if (csym.compiler-symbol-root-module-id? module-id)
-        (csym.compiler-symbol-root-module-id?
-          (csym.compiler-symbols-owner-module-id-at-index-or
-            symbols
-            (csym.compiler-symbol-handle-index handle)
-            (csym.compiler-symbol-root-module-id)))
-        true))))
-
 (define (core-macro-walk!
   [session : cis.InternStructuralSessionHandle]
-  [symbols : (& symbols csym.CompilerSymbols)]
   [macros : (& macros csym.CompilerSymbolMap)]
   [core-module-id : i64]
   [modules : (& modules (__tl_dyn-array CompilerSemanticModuleInfo))]
@@ -5629,11 +5634,10 @@
               (for [module-index (iterator.range 0 module-len)]
                 (let
                   [module-id : i64 (array-ref modules module-index).module-id]
-                  (if (module-shadows-core-macro?
-                    symbols
+                  ;; The module's own or imported macro replaces the prelude's.
+                  (if (csym.compiler-symbol-map-contains-id?
                     macros
-                    module-id
-                    name-id)
+                    (csym.compiler-symbol-module-key-id-by-id module-id name-id))
                     unit
                     (add-top-candidate!
                       modules
@@ -5709,7 +5713,6 @@
           count-only)
         (core-macro-walk!
           session
-          symbols
           macros
           core-module-id
           modules

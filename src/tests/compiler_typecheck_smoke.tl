@@ -3430,6 +3430,17 @@
         state-ok
         (compiler-typecheck-smoke-macro-dependency-missing-ok?)))))
 
+(define (compiler-typecheck-smoke-surface-macro?
+  [module-id : i64]
+  [name-id : i64]) : bool
+  (match (tc_core.macro-surface-call-decl-in-module
+    (ast.ast-node-pool-active-expr-segment-bases)
+    (tc_core.tc-job-state-macro-state (tc_core.tc-serial-job-state))
+    module-id
+    name-id)
+    [(Some _ _ _ _ _ _) true]
+    [(No) false]))
+
 (define (compiler-typecheck-smoke-surface-macro-summary-ok?) : bool
   (let
     [provider : String "target/tc_surface_macro_provider.tl"]
@@ -3489,18 +3500,18 @@
           [before-reset : bool
             (and
               (tc_core.tc-name-id-list-contains names hook-id)
-              (tc_core.macro-surface-macro-in-module? provider-id hook-id)
-              (tc_core.macro-surface-macro-in-module?
+              (compiler-typecheck-smoke-surface-macro? provider-id hook-id)
+              (compiler-typecheck-smoke-surface-macro?
                 provider-id
                 (ci.intern "first"))
-              (tc_core.macro-surface-macro-in-module?
+              (compiler-typecheck-smoke-surface-macro?
                 provider-id
                 (ci.intern "last"))
               (not
-                (tc_core.macro-surface-macro-in-module? provider-id missing-id))
+                (compiler-typecheck-smoke-surface-macro? provider-id missing-id))
               (tc_core.macro-surface-module-has-macro? provider-id)
               (not
-                (tc_core.macro-surface-macro-in-module?
+                (compiler-typecheck-smoke-surface-macro?
                   provider-id
                   (ci.intern "wide")))
               (match (tc_core.macro-surface-call-decl-in-module
@@ -3519,11 +3530,11 @@
               (not (= generated-provider-id provider-id))
               (not (= generated-hook-id hook-id))
               (not
-                (tc_core.macro-surface-macro-in-module?
+                (compiler-typecheck-smoke-surface-macro?
                   generated-provider-id
                   hook-id))
               (not
-                (tc_core.macro-surface-macro-in-module?
+                (compiler-typecheck-smoke-surface-macro?
                   provider-id
                   generated-hook-id))
               (not
@@ -3574,7 +3585,7 @@
                     [(I64) true]
                     [_ false]))]
               [(No) false])
-            (not (tc_core.macro-surface-macro-in-module? provider-id hook-id))
+            (not (compiler-typecheck-smoke-surface-macro? provider-id hook-id))
             (not (tc_core.macro-surface-module-has-macro? provider-id))
             (match (tc_core.macro-surface-call-decl-in-module
               (ast.ast-node-pool-active-expr-segment-bases)
