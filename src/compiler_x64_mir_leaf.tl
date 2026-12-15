@@ -4632,7 +4632,18 @@
       (unless
         (emit-call-args! b ctx fa pi name args ty sh false)
         (return false))
-      (br! b mo.mir-op-call-sym 0 sid)
+      ;; `cc`: the register, if not 0, whose value an Internal callee returns in
+      ;; %rax: the result address, where that is the first argument.
+      (br!
+        b
+        mo.mir-op-call-sym
+        (match args
+          [(Sret sret)
+            (if (and (= sret.index 0) (abi.compiler-abi-internal? conv))
+              (abi.compiler-abi-gp-arg-register-id fa conv 0)
+              0)]
+          [_ 0])
+        sid)
       (when
         (bf.compiler-backend-runtime-abort-call? pi name)
         (br! b mo.mir-op-ud2 0 0)
@@ -6617,12 +6628,27 @@
       (set! (array-ref done (array-ref top k)) true))
     (* ntop 8)))
 
+;; The copies into `v` all come from a variable that only copies of `v` set.
+(define (copy-twins?
+  [twin : (& (__tl_dyn-array i64))]
+  [defs : (& (__tl_dyn-array i64))]
+  [v : i64]) : bool
+  (let
+    [w : i64 (array-ref twin v)]
+    (and
+      (var-ok? w (array-length twin))
+      (= (array-ref defs w) 0)
+      (= (array-ref twin w) v))))
+
 ;; A spilled address inside a frame object, whose only def is an `AddrOf` or a
 ;; constant `Gep` off such an address, needs no slot: every use addresses the
 ;; object off %rsp, which holds still wherever a reload of that slot could
-;; stand. Takes such variables out of `regs`; returns their addresses, with the
-;; object's variable as `idx`. An offset outside the object is left alone: it
-;; could reach another slot or overflow the displacement.
+;; stand. Nor does the spilled copy the caller-save rewrite makes of such an
+;; address: `w = v` ahead of a call, `v = w` behind it, and no other def. The
+;; second copy forms the address anew. Takes such variables out of `regs`;
+;; returns their addresses, with the object's variable as `idx`. An offset
+;; outside the object is left alone: it could reach another slot or overflow
+;; the displacement.
 (define (frame-addrs!
   [bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
@@ -6634,7 +6660,10 @@
     [vars : i64 (array-length (deref regs))]
     [da : (__tl_dyn-array MirAddr) (__tl_make-array MirAddr vars)]
     [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    ;; The one variable `v` is copied from, or -1; such copies are no `defs`.
+    [twin : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
     (for [v (it.range 0 vars)]
+      (set! (array-ref twin v) -1)
       (set! (array-ref da v) (no-addr))
       (set! (array-ref defs v) 0))
     (for [p (it.range 0 params.len)]
@@ -6650,6 +6679,11 @@
                 (var-ok? d vars)
                 (+= (array-ref defs d) 1)
                 (match (& (array-ref ins.slots i))
+                  [(Mov _ (Var src) _)
+                    (when
+                      (or (= (array-ref twin d) -1) (= (array-ref twin d) src))
+                      (set! (array-ref twin d) src)
+                      (-= (array-ref defs d) 1))]
                   [(AddrOf _ src _)
                     (set! (array-ref da d) (MirAddr true no-reg src 0 0))]
                   [(Gep _ (Var base) (I64 k) ety)
@@ -6676,24 +6710,38 @@
                 (array-ref da a.base)
                 (no-addr))]
             (set! a (MirAddr up.ok no-reg up.idx 0 (+ up.disp a.disp)))))
+        (unless
+          (and
+            a.ok
+            (var-ok? a.idx vars)
+            (>= a.disp 0)
+            (<=
+              a.disp
+              (*
+                (array-ref scan.addr-words a.idx)
+                (pick (grp? (array-ref scan.var-tys a.idx)) 16 8)))
+            (= (array-ref defs v) 1)
+            (or (= (array-ref twin v) -1) (copy-twins? (& twin) (& defs) v))
+            (= (array-ref regs a.idx) reg-spill)
+            (array-ref scan.force-stack a.idx)
+            (not (array-ref scan.force-stack v))
+            (= (array-ref scan.addr-words v) 0))
+          (set! a (no-addr)))
+        (set! (array-ref da v) a)))
+    ;; A copy has the higher id.
+    (for [k (it.range 1 (+ vars 1))]
+      (let
+        [v : i64 (- vars k)]
+        [w : i64 (array-ref twin v)]
+        (when
+          (and (= (array-ref defs v) 0) (var-ok? w v) (array-ref da w).ok)
+          (set! (array-ref da v) (array-ref da w)))
         (if (and
-          a.ok
-          (var-ok? a.idx vars)
-          (>= a.disp 0)
-          (<=
-            a.disp
-            (*
-              (array-ref scan.addr-words a.idx)
-              (pick (grp? (array-ref scan.var-tys a.idx)) 16 8)))
-          (= (array-ref defs v) 1)
+          (array-ref da v).ok
           (= (array-ref regs v) reg-spill)
-          (= (array-ref regs a.idx) reg-spill)
-          (array-ref scan.force-stack a.idx)
           (not (array-ref scan.force-stack v))
           (= (array-ref scan.addr-words v) 0))
-          (begin
-            (set! (array-ref regs v) reg-dead)
-            (set! (array-ref da v) a))
+          (set! (array-ref regs v) reg-dead)
           (set! (array-ref da v) (no-addr)))))
     da))
 
@@ -7023,7 +7071,8 @@
               (= op mo.mir-op-mov-sx)
               (= w 4)
               (= d s1)
-              (!= (bit-and s32 (shl 1 d)) 0)))]
+              (!= (bit-and s32 (shl 1 d)) 0))
+            (and (= op mo.mir-op-mov-zx) (> wp start) (ins=? b i (- wp 1))))]
         (unless
           drop
           (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
@@ -7125,7 +7174,8 @@
                     (+ n16 (zero-tail-count (% bytes 16))))
                   orig)]
               (cond
-                [(and (< xmm-cost orig) (< xmm-cost gp-cost))
+                ;; At the same count %xmm stores are the shorter ones.
+                [(and (>= n16 1) (<= xmm-cost orig) (<= xmm-cost gp-cost))
                   (unless
                     xmm-zero?
                     (set!
@@ -7183,49 +7233,22 @@
 ;; Linux: a callee-saved register the body never names (an unused scratch)
 ;; needs no push/pop; its 8 bytes fold into the existing rsp adjustment, so
 ;; slot and incoming-argument offsets and call alignment are unchanged.
-;; The rewrite below only touches prologues (pushes then `sub $n, %rsp`)
-;; and epilogues (`add $n, %rsp` then pops); any other push/pop of a dropped
-;; register or rsp adjustment by `n` keeps the frame as built.
-(define (idle-spans-ok? [b : (& mo.MirFnBuilder)] [n : i64] [drop : i64]) : bool
-  (let
-    [pro : bool false]
-    [epi : bool false]
-    (for [i (it.range 0 b.instrs.len)]
-      (let
-        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
-        [op : i64 (cast ins.op : i64)]
-        [rsp-n? : bool
-          (and
-            (= op mo.mir-op-alu-ri)
-            (= (cast ins.dst : i64) r-rsp)
-            (= ins.imm n))]
-        [sub? : bool (= (cast ins.cc : i64) mo.mir-alu-sub)]
-        (cond
-          [(= op mo.mir-op-push-r) (set! pro true)]
-          [(and pro rsp-n? sub?) (set! pro false)]
-          [else
-            (when pro (return false))
-            (cond
-              [rsp-n?
-                (when sub? (return false))
-                (set! epi true)]
-              [(= op mo.mir-op-pop-r)
-                (when
-                  (and
-                    (not epi)
-                    (!= (bit-and drop (shl 1 (cast ins.dst : i64))) 0))
-                  (return false))]
-              [else (set! epi false)])])))
-    true))
-
+;; Without that adjustment the saves themselves align %rsp: an odd number goes
+;; only if nothing is called but `tl_oob_abort`, which takes any alignment, and
+;; none if the function reads arguments behind them.
 (define (drop-idle-saves! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
   (when
-    (or ctx.win? (fp? ctx) (<= ctx.sub-bytes 0) (> (+ ctx.sub-bytes 64) 4096))
+    (or
+      ctx.win?
+      (fp? ctx)
+      (and (= ctx.sub-bytes 0) (> ctx.in-stack-args 0))
+      (> (+ ctx.sub-bytes 64) 4096))
     (return unit))
   (let
     [n : i64 b.instrs.len]
     [drop : i64 0]
     [extra : i64 0]
+    [calls? : bool false]
     (for [ci (it.range 0 ctx.saved-cnt)]
       (let
         [r : i64 (array-ref ctx.saved-regs ci)]
@@ -7243,10 +7266,16 @@
                   (= (cast ins.src1 : i64) r)
                   (= (cast ins.src2 : i64) r)))
               (set! hit true)
-              (break))))
+              (break))
+            (when
+              (and
+                (= op mo.mir-op-call-sym)
+                (not
+                  (str.eq (& (array-ref b.syms.slots ins.imm)) "tl_oob_abort")))
+              (set! calls? true))))
         (unless hit (set! drop (bit-or drop (shl 1 r))) (+= extra 8))))
     (when
-      (or (= drop 0) (not (idle-spans-ok? b ctx.sub-bytes drop)))
+      (or (= drop 0) (and (= ctx.sub-bytes 0) calls? (!= (bit-and extra 8) 0)))
       (return unit))
     (let
       [wp : i64 0]
@@ -7301,27 +7330,107 @@
 (define frame-anchor : i64
   112)
 
-(define (anchor-lea? [ins : (& mo.MirInstr)]) : bool
-  (and (= (cast ins.op : i64) mo.mir-op-lea-idx) (= (cast ins.dst : i64) r-rbp)))
+;; Bytes that depend on the base in an operand `disp(base)` of width `w`: SIB,
+;; displacement, and a REX prefix only the base needs. An index takes the SIB
+;; byte with any base: then the base chosen may save nothing, but costs nothing.
+(define (base-bytes [base : i64] [disp : i64] [w : i64]) : i64
+  (+
+    (+ (pick (= (bit-and base 7) 4) 1 0) (pick (and (>= base 8) (!= w 8)) 1 0))
+    (cond
+      [(and (= disp 0) (!= (bit-and base 7) 5)) 0]
+      [(and (>= disp -128) (< disp 128)) 1]
+      [else 4])))
 
-;; Address an anchored frame off %rbp after the instruction that sets it. Last:
+;; Address the frame off a register that holds an address in it, where that is
+;; shorter than off %rsp: until the register or %rsp changes, or a jump may
+;; enter. The anchor in %rbp holds from the prologue to the end (`keep`). Last:
 ;; the other passes know the frame by its %rsp operands.
-(define (anchor-frame! [b : (&mut mo.MirFnBuilder)]) : unit
+(define (reuse-bases! [b : (&mut mo.MirFnBuilder)] [keep : i64]) : unit
   (let
-    [set? : bool false]
+    ;; The registers that hold one, and its %rsp offset.
+    [known : i64 0]
+    [at : (Array i64 16) (make-array i64 16)]
+    [nb : i64 b.block-starts.len]
+    [hit : (__tl_dyn-array bool) (blk-targets b nb)]
+    [bk : i64 0]
     (for [i (it.range 0 b.instrs.len)]
+      (while (and (< bk nb) (<= (array-ref b.block-starts.slots bk) i))
+        (when (array-ref hit bk) (set! known (bit-and known keep)))
+        (+= bk 1))
+      ;; With no base known, only a `lea` matters.
+      (when
+        (and
+          (= known 0)
+          (!= (cast (array-ref b.instrs.slots i).op : i64) mo.mir-op-lea-idx))
+        (continue))
       (let
         [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        [src : i64 (cast ins.src1 : i64)]
+        [dst : i64 (mo.mir-instr-written-reg ins)]
+        ;; The offset of the address it leaves in `dst`, or -1.
+        [off : i64 -1]
+        [lost : i64
+          (cond
+            [(= op mo.mir-op-call-sym) caller-gp-mask]
+            [(= op mo.mir-op-muldiv) ar-div-mask]
+            [(or
+                (= op mo.mir-op-push-r)
+                (= op mo.mir-op-pop-r)
+                (= op mo.mir-op-local)
+                (= dst r-rsp))
+              0xffff]
+            [(>= dst 0) (shl 1 dst)]
+            [else 0])]
         (cond
-          [(anchor-lea? (& ins)) (set! set? true)]
           [(and
-              set?
-              (= (cast ins.src1 : i64) r-rsp)
-              (mo.mir-op-mem? (cast ins.op : i64)))
-            (set!
-              (array-ref b.instrs.slots i)
-              (mo.mir-instr-rebase ins r-rbp (- 0 frame-anchor)))]
-          [else unit])))))
+              (mo.mir-op-mem? op)
+              (= src r-rsp)
+              (>= (mo.mir-instr-disp ins) 0))
+            (let
+              ;; %rbp also wins a tie, so an anchored frame leaves %rsp alone.
+              [disp : i64 (mo.mir-instr-disp ins)]
+              [w : i64 (cast ins.width : i64)]
+              [least : i64
+                (+
+                  (base-bytes r-rsp disp w)
+                  (pick (!= (bit-and known keep) 0) 1 0))]
+              [base : i64 -1]
+              (when
+                (and (= op mo.mir-op-lea-idx) (= (cast ins.src2 : i64) no-reg))
+                (set! off disp))
+              (for [r (it.range 0 16)]
+                (when (= (shr known r) 0) (break))
+                (when
+                  (!= (bit-and known (shl 1 r)) 0)
+                  (let
+                    [n : i64 (base-bytes r (- disp (array-ref at r)) w)]
+                    (when (< n least) (set! least n) (set! base r)))))
+              (when
+                (>= base 0)
+                (set!
+                  (array-ref b.instrs.slots i)
+                  (mo.mir-instr-rebase ins base (- 0 (array-ref at base))))))]
+          [(and
+              (= op mo.mir-op-mov-rr)
+              (= (cast ins.width : i64) 8)
+              (!= (bit-and known (shl 1 src)) 0))
+            (set! off (array-ref at src))]
+          [(and
+            (= op mo.mir-op-call-sym)
+            (!= (cast ins.cc : i64) 0)
+            (!= (bit-and known (shl 1 (cast ins.cc : i64))) 0))
+            (set! dst r-rax)
+            (set! off (array-ref at (cast ins.cc : i64)))]
+          [else unit])
+        (set! known (bit-and known (bit-or keep (bit-not lost))))
+        (when
+          (and (>= off 0) (!= dst r-rsp))
+          (set! known (bit-or known (shl 1 dst)))
+          (set! (array-ref at dst) off))))))
+
+(define (anchor-lea? [ins : (& mo.MirInstr)]) : bool
+  (and (= (cast ins.op : i64) mo.mir-op-lea-idx) (= (cast ins.dst : i64) r-rbp)))
 
 ;; ---------------------------------------------------------------------------
 ;; Tail merging (cross-jumping): straight-line runs that end alike in `ret`
@@ -8259,7 +8368,7 @@
     (drop-dead-spill-stores! b dse (&mut tails))
     (when ctx.framed? (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b (& ctx)))
-    (when ctx.anchor? (anchor-frame! b))
+    (when ctx.framed? (reuse-bases! b (pick ctx.anchor? (shl 1 r-rbp) 0)))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
     ;; `ud2`, keeping the return address inside the function's unwind range.
     (when

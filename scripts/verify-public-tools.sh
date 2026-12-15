@@ -74,6 +74,7 @@ cli_transcripts_files() {
                 tests/cli/public-package-tli.cases \
                 tests/cli/public-package-comptime-templates.cases \
                 tests/cli/public-package-dep-globals.cases \
+                tests/cli/public-package-c-export-abi.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
@@ -95,6 +96,7 @@ cli_transcripts_files() {
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
                 tests/cli/public-extern-function-params.cases \
+                tests/cli/public-c-export-function-types.cases \
                 tests/cli/public-line-terminators.cases \
                 tests/cli/public-prebuilt-vector-macro.cases \
                 tests/cli/public-installed-stdlib.cases
@@ -125,6 +127,7 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-extra-tli-inline-test-cfg.cases \
                 tests/cli/public-extra-tli-qualified-enum.cases \
+                tests/cli/public-dotted-pattern.cases \
                 tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-parser-must-use.cases \
                 tests/cli/public-result-must-use.cases \

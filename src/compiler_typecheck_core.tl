@@ -40,6 +40,7 @@
 (import token)
 (cfg compile-profile (import stdlib.profile))
 (cfg (any compile-profile test) (import compiler_profile_peak as profile_peak))
+(import compiler_abi as cabi)
 (import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (cfg
@@ -518,7 +519,11 @@
   (type-resolution-cache-state-address i64)
   ;; Only spelling suggestions need unprojected keys. A function store
   ;; shares this immutable list with the longer-lived top environment.
-  (interface-names (__tl_dyn-array i64)))
+  (interface-names (__tl_dyn-array i64))
+  ;; Monotone per-store count of cleanup-owner markers reachable from this
+  ;; store (inherited across `tc-type-env-fork-function-store`). A zero count
+  ;; proves no spine in this store contains a cleanup-owner marker.
+  (cleanup-owner-count i64))
 
 ;; Structural index over one store's explicit top-env layer forest. `map` sends
 ;; a binding key to the packed reference of the newest layer that binds it;
@@ -602,7 +607,11 @@
   (marks (__tl_dyn-array TcTypeEnvScopedMark))
   (mark-count i64)
   (scope-depth i64)
-  (cache-generation i64))
+  (cache-generation i64)
+  ;; Monotone presence flags for non-dense bindings (`>= dense capacity` and
+  ;; `< 0`) so qualified names skip empty `lookup-cache` hashmap probes.
+  (has-high-non-dense? bool)
+  (has-neg-non-dense? bool))
 
 (defstruct TcTypeEnvScopedMarkerCursor
   (stack TcTypeEnvScopedStack)
@@ -647,14 +656,17 @@
   (key1 i64)
   (result bool))
 
+(defstruct TcDenseLookupEntry
+  (epoch i32)
+  (index i32))
+
 (defstruct TcTypeEnvScopedStateData
   (owner-arena i64)
   (runtime-active bool)
   ;; The carrier is kept in a separate fixed cell so hot runtime mutations do
   ;; not copy the dense-lane and lifetime-memo descriptors beside it.
   (runtime-carrier-address i64)
-  (dense-lookup-indices (__tl_dyn-array i64))
-  (dense-lookup-epochs (__tl_dyn-array i64))
+  (dense-lookup (__tl_dyn-array TcDenseLookupEntry))
   (next-lookup-epoch i64)
   (visible-cache-address i64)
   (outlives-binding-cache-address i64)
@@ -2642,10 +2654,10 @@
                   : (Ptr TcTypeEnvScopedStateData))))
             : i64))]
       [dummy-env : TcTypeEnv (TcTypeEnv 0 -1 0)]
-      [dense-indices : (__tl_dyn-array i64)
-        (__tl_make-array i64 tc-type-env-scoped-dense-lookup-capacity)]
-      [dense-epochs : (__tl_dyn-array i64)
-        (__tl_make-array i64 tc-type-env-scoped-dense-lookup-capacity)]
+      [dense-lookup : (__tl_dyn-array TcDenseLookupEntry)
+        (__tl_make-array
+          TcDenseLookupEntry
+          tc-type-env-scoped-dense-lookup-capacity)]
       [dummy-stack : TcTypeEnvScopedStack
         (TcTypeEnvScopedStack
           state.address
@@ -2656,7 +2668,9 @@
           (__tl_make-array TcTypeEnvScopedMark 1)
           0
           0
-          0)]
+          0
+          false
+          false)]
       [carrier-cell : (__tl_dyn-array TcTypeEnvScopedCarrier)
         (__tl_make-array
           (TcTypeEnvScopedCarrier
@@ -2677,8 +2691,7 @@
           owner
           false
           carrier-address
-          dense-indices
-          dense-epochs
+          dense-lookup
           4
           (tc-type-env-scoped-bool-cache-alloc)
           (tc-type-env-scoped-bool-cache-alloc)
@@ -6620,11 +6633,16 @@
           (tc-selected-ids2 box-id value-id)
           (tc-selected-ids2 8 6)))]
     [(or (ast.AstExpr.MakeArray elem-id len-id)
+         (ast.AstExpr.MakeArrayUninit elem-id len-id)
          (ast.AstExpr.FixedMakeArray elem-id len-id))
       (let
         [fixed? : bool
           (match expr
             [(ast.AstExpr.FixedMakeArray _ _) true]
+            [_ false])]
+        [uninit? : bool
+          (match expr
+            [(ast.AstExpr.MakeArrayUninit _ _) true]
             [_ false])]
         (tc-infer-selected-typed-form
           ctx
@@ -6636,7 +6654,7 @@
             ctx
             env
             expected
-            (tc-make-array-type ctx env elem-id len-id fixed?))
+            (tc-make-array-type ctx env elem-id len-id fixed? uninit?))
           (if fixed?
             119
             103)
@@ -33669,11 +33687,12 @@
           [(No) (No)])
         (match (& node)
           [(or (MacroExpansion inner _ _) (Unary _ inner) (TupleRef inner _)
-               (FixedMakeArray _ inner) (MakeArray _ inner) (Set _ inner)
-               (Ann inner _) (Cast inner _) (Borrow _ _ inner) (Box inner)
-               (BoxGet inner) (BoxTake inner) (Comptime inner) (Quote inner)
-               (Quasiquote inner) (Unquote inner) (UnquoteSplicing inner)
-               (Try inner) (Return inner) (PtrNullCheck inner) (PtrAddrOf inner)
+               (FixedMakeArray _ inner) (MakeArray _ inner)
+               (MakeArrayUninit _ inner) (Set _ inner) (Ann inner _)
+               (Cast inner _) (Borrow _ _ inner) (Box inner) (BoxGet inner)
+               (BoxTake inner) (Comptime inner) (Quote inner) (Quasiquote inner)
+               (Unquote inner) (UnquoteSplicing inner) (Try inner)
+               (Return inner) (PtrNullCheck inner) (PtrAddrOf inner)
                (PtrRead inner) (PtrCast inner _) (PtrToInt inner)
                (IntToPtr inner _) (StringData inner) (ArrayData inner)
                (Xgetbv inner))
@@ -33697,13 +33716,13 @@
     ;; A wrapper read by value keeps its own span until #6927.
     [(Spanned _ span) (Some span)]
     [(or (MacroExpansion inner _ _) (Unary _ inner) (TupleRef inner _)
-         (FixedMakeArray _ inner) (MakeArray _ inner) (Set _ inner)
-         (Ann inner _) (Cast inner _) (Borrow _ _ inner) (Box inner)
-         (BoxGet inner) (BoxTake inner) (Comptime inner) (Quote inner)
-         (Quasiquote inner) (Unquote inner) (UnquoteSplicing inner) (Try inner)
-         (Return inner) (PtrNullCheck inner) (PtrAddrOf inner) (PtrRead inner)
-         (PtrCast inner _) (PtrToInt inner) (IntToPtr inner _)
-         (StringData inner) (ArrayData inner) (Xgetbv inner))
+         (FixedMakeArray _ inner) (MakeArray _ inner) (MakeArrayUninit _ inner)
+         (Set _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner)
+         (Box inner) (BoxGet inner) (BoxTake inner) (Comptime inner)
+         (Quote inner) (Quasiquote inner) (Unquote inner)
+         (UnquoteSplicing inner) (Try inner) (Return inner) (PtrNullCheck inner)
+         (PtrAddrOf inner) (PtrRead inner) (PtrCast inner _) (PtrToInt inner)
+         (IntToPtr inner _) (StringData inner) (ArrayData inner) (Xgetbv inner))
       (tc-expr-id-maybe-span-with-pools pools inner)]
     [(Lambda lambda-box)
       (match lambda-box
@@ -34137,7 +34156,8 @@
         0
         structural-session-address
         type-resolution-cache-state-address
-        interface-names))
+        interface-names
+        0))
     (unsafe
       (cast (ptr->int (ptr-cast (__tl_array-data cell) : (Ptr u8))) : i64))))
 
@@ -34369,6 +34389,16 @@
 (define (tc-cleanup-owner-markers-possible?) : bool
   (not (= tc-cleanup-owner-marker-bind-count 0)))
 
+(define (tc-cleanup-owner-markers-possible-in-env? [env : TcTypeEnv]) : bool
+  (and
+    (!= tc-cleanup-owner-marker-bind-count 0)
+    (!= env.store 0)
+    (!=
+      (unsafe
+        (ptr-read
+          (tc-type-env-store-field-ptr env.store cleanup-owner-count i64)))
+      0)))
+
 (define (tc-type-env-cache-index [head : i64]) : i64
   (- 0 head))
 
@@ -34381,7 +34411,12 @@
     [_note-marker : unit
       (cond
         [(= name-id (tc-cleanup-owner-marker-id))
-          (+= tc-cleanup-owner-marker-bind-count 1)]
+          (+= tc-cleanup-owner-marker-bind-count 1)
+          (let
+            [count-ptr : (MutPtr i64)
+              (tc-type-env-store-field-ptr store-handle cleanup-owner-count i64)]
+            (unsafe
+              (ptr-write! count-ptr (+ (ptr-read count-ptr) 1))))]
         [(= name-id (tc-ordinary-arena-owner-marker-id))
           (set! tc-ordinary-arena-owner-seen? true)]
         [(= name-id (tc-atomic-arena-owner-marker-id))
@@ -35723,12 +35758,16 @@
                 (< name-id tc-type-env-scoped-dense-lookup-capacity))
                 (let
                   [entry : i64
-                    (array-ref
-                      (tc-type-env-scoped-state-field
-                        state
-                        dense-lookup-epochs
-                        (__tl_dyn-array i64))
-                      name-id)]
+                    (cast
+                      (__tl-project-field
+                        (array-ref
+                          (tc-type-env-scoped-state-field
+                            state
+                            dense-lookup
+                            (__tl_dyn-array TcDenseLookupEntry))
+                          name-id)
+                        epoch)
+                      : i64)]
                   (cond
                     [(< (cast entry : u64) (cast epoch : u64)) false]
                     [(=
@@ -35839,10 +35878,11 @@
         (tc-type-env-scoped-state-ptr state)]
       [epoch : i64 (deref data).next-lookup-epoch]
       ;; Zero is a permanent exhausted state. Epochs advance by 2 (always even)
-      ;; so `epoch + 1` tags lifetime-only dense entries without multiplying.
+      ;; so `epoch + 1` tags lifetime-only dense entries without multiplying,
+      ;; bounded so `epoch`, `epoch + 1`, `-epoch`, and `epoch + 2` stay in i32.
       (set!
         (deref data).next-lookup-epoch
-        (if (or (<= epoch 0) (>= epoch 9223372036854775804))
+        (if (or (<= epoch 0) (>= epoch 2147483644))
           0
           (+ epoch 2)))
       (set! (deref data).lifetime-marker-count 0)
@@ -35857,19 +35897,12 @@
           (set! (deref data).shadow-epoch -1)
           0)))))
 
-(define (tc-type-env-scoped-state-dense-lookup-indices [state-address : i64]) : (__tl_dyn-array
-    i64)
+(define (tc-type-env-scoped-state-dense-lookup [state-address : i64]) : (__tl_dyn-array
+    TcDenseLookupEntry)
   (tc-type-env-scoped-state-field
     (TcTypeEnvScopedState state-address)
-    dense-lookup-indices
-    (__tl_dyn-array i64)))
-
-(define (tc-type-env-scoped-state-dense-lookup-epochs [state-address : i64]) : (__tl_dyn-array
-    i64)
-  (tc-type-env-scoped-state-field
-    (TcTypeEnvScopedState state-address)
-    dense-lookup-epochs
-    (__tl_dyn-array i64)))
+    dense-lookup
+    (__tl_dyn-array TcDenseLookupEntry)))
 
 (define (tc-type-env-scoped-state-lifetime-marker-slots [state-address : i64]) : (__tl_dyn-array
     i64)
@@ -35893,41 +35926,45 @@
         i64)))
     (let
       [entry : i64
-        (array-ref
-          (tc-type-env-scoped-state-field
-            (TcTypeEnvScopedState state-address)
-            dense-lookup-epochs
-            (__tl_dyn-array i64))
-          name-id)]
+        (cast
+          (__tl-project-field
+            (array-ref
+              (tc-type-env-scoped-state-field
+                (TcTypeEnvScopedState state-address)
+                dense-lookup
+                (__tl_dyn-array TcDenseLookupEntry))
+              name-id)
+            epoch)
+          : i64)]
       (or (= (bit-and entry -2) epoch) (= entry (- 0 epoch))))
     true))
 
 (define (tc-type-env-scoped-dense-mark-lifetime-id!
-  [dense-epochs : (&mut dense-epochs (__tl_dyn-array i64))]
+  [dense-lookup : (&mut dense-lookup (__tl_dyn-array TcDenseLookupEntry))]
   [epoch : i64]
   [id : i64]) : unit
   (when
     (and (>= id 0) (< id tc-type-env-scoped-dense-lookup-capacity))
     (let
-      [cur : i64 (array-ref dense-epochs id)]
+      [cur : i64 (cast (array-ref dense-lookup id).epoch : i64)]
       (when
         (and (!= cur epoch) (!= cur (- 0 epoch)))
-        (set! (array-ref dense-epochs id) (+ epoch 1))))))
+        (set! (array-ref dense-lookup id).epoch (cast (+ epoch 1) : i32))))))
 
 (define (tc-type-env-scoped-dense-mark-sig-ty!
-  [dense-epochs : (&mut dense-epochs (__tl_dyn-array i64))]
+  [dense-lookup : (&mut dense-lookup (__tl_dyn-array TcDenseLookupEntry))]
   [epoch : i64]
   [ty : (& ty ast.AstType)]) : unit
   (match ty
     [(Var lt)
-      (tc-type-env-scoped-dense-mark-lifetime-id! dense-epochs epoch lt)]
+      (tc-type-env-scoped-dense-mark-lifetime-id! dense-lookup epoch lt)]
     [(VarArgs _ lifetimes)
       (let
         [len : i64 (ast.ty-node-list-len lifetimes)]
         [i : i64 0]
         (while (< i len)
           (tc-type-env-scoped-dense-mark-lifetime-id!
-            dense-epochs
+            dense-lookup
             epoch
             (ast.ty-node-list-get lifetimes i))
           (+= i 1)))]
@@ -35941,8 +35978,8 @@
   (when
     (> epoch 0)
     (let
-      [dense-epochs : (__tl_dyn-array i64)
-        (tc-type-env-scoped-state-dense-lookup-epochs state-address)]
+      [dense-lookup : (__tl_dyn-array TcDenseLookupEntry)
+        (tc-type-env-scoped-state-dense-lookup state-address)]
       (cond
         [(= marker-tag 10)
           (match ty
@@ -35950,19 +35987,19 @@
               (let
                 [inner-ty : ast.AstType (ast.ty-node-get inner)]
                 (tc-type-env-scoped-dense-mark-sig-ty!
-                  (&mut dense-epochs)
+                  (&mut dense-lookup)
                   epoch
                   (& inner-ty)))]
             [_
               (tc-type-env-scoped-dense-mark-sig-ty!
-                (&mut dense-epochs)
+                (&mut dense-lookup)
                 epoch
                 ty)])]
         [(or (= marker-tag 4) (= marker-tag 7) (= marker-tag 8))
           (match ty
             [(Var lt)
               (tc-type-env-scoped-dense-mark-lifetime-id!
-                (&mut dense-epochs)
+                (&mut dense-lookup)
                 epoch
                 lt)]
             [_ unit])]
@@ -36178,7 +36215,9 @@
         (tc-type-env-scoped-capacity mark-capacity))
       0
       0
-      0)))
+      0
+      false
+      false)))
 
 (define (tc-type-env-scoped-stack-len [stack : (& stack TcTypeEnvScopedStack)]) : i64
   stack.slot-count)
@@ -36203,10 +36242,8 @@
   (let
     [index : i64 stack.slot-count]
     [marker-tag : i64 (tc-type-env-scoped-marker-kind-tag marker-kind)]
-    [dense-indices : (__tl_dyn-array i64)
-      (tc-type-env-scoped-state-dense-lookup-indices stack.state-address)]
-    [dense-epochs : (__tl_dyn-array i64)
-      (tc-type-env-scoped-state-dense-lookup-epochs stack.state-address)]
+    [dense-lookup : (__tl_dyn-array TcDenseLookupEntry)
+      (tc-type-env-scoped-state-dense-lookup stack.state-address)]
     (begin
       (tc-type-env-scoped-stack-reserve-slots! stack (+ index 1))
       ;; A restored stack reuses array storage. Mark the overwritten name's
@@ -36218,11 +36255,16 @@
         (if (and
           (>= old-name-id 0)
           (< old-name-id tc-type-env-scoped-dense-lookup-capacity))
-          (if (and
-            (= (array-ref dense-epochs old-name-id) stack.lookup-epoch)
-            (= (array-ref dense-indices old-name-id) index))
-            (set! (array-ref dense-epochs old-name-id) (- 0 stack.lookup-epoch))
-            unit)
+          (let
+            [old-entry : TcDenseLookupEntry
+              (array-ref dense-lookup old-name-id)]
+            (when
+              (and
+                (= (cast old-entry.epoch : i64) stack.lookup-epoch)
+                (= (cast old-entry.index : i64) index))
+              (set!
+                (array-ref dense-lookup old-name-id).epoch
+                (cast (- 0 stack.lookup-epoch) : i32))))
           (match (tc_i64_i64_map.get
             (& (__tl-box-place stack.lookup-cache))
             old-name-id)
@@ -36246,13 +36288,19 @@
       (if (and
         (>= name-id 0)
         (< name-id tc-type-env-scoped-dense-lookup-capacity))
+        (set!
+          (array-ref dense-lookup name-id)
+          (TcDenseLookupEntry
+            (cast stack.lookup-epoch : i32)
+            (cast index : i32)))
         (begin
-          (set! (array-ref dense-indices name-id) index)
-          (set! (array-ref dense-epochs name-id) stack.lookup-epoch))
-        (tc_i64_i64_map.insert-ref!
-          (&mut (__tl-box-place stack.lookup-cache))
-          name-id
-          index))
+          (if (>= name-id tc-type-env-scoped-dense-lookup-capacity)
+            (set! stack.has-high-non-dense? true)
+            (set! stack.has-neg-non-dense? true))
+          (tc_i64_i64_map.insert-ref!
+            (&mut (__tl-box-place stack.lookup-cache))
+            name-id
+            index)))
       (when
         (>= marker-tag 4)
         (if (tc-type-env-scoped-marker-tag-lifetime-source? marker-tag)
@@ -36465,18 +36513,17 @@
   [stack : (& stack TcTypeEnvScopedStack)]
   [name-id : i64]) : i64
   (let
-    [dense-indices : (__tl_dyn-array i64)
-      (tc-type-env-scoped-state-dense-lookup-indices stack.state-address)]
-    [dense-epochs : (__tl_dyn-array i64)
-      (tc-type-env-scoped-state-dense-lookup-epochs stack.state-address)]
+    [dense-lookup : (__tl_dyn-array TcDenseLookupEntry)
+      (tc-type-env-scoped-state-dense-lookup stack.state-address)]
     [index : i64
       (tc-type-env-scoped-stack-find-id-index-from
         stack
         name-id
         (- stack.slot-count 1))]
     (begin
-      (set! (array-ref dense-indices name-id) index)
-      (set! (array-ref dense-epochs name-id) stack.lookup-epoch)
+      (set!
+        (array-ref dense-lookup name-id)
+        (TcDenseLookupEntry (cast stack.lookup-epoch : i32) (cast index : i32)))
       (cfg compile-profile (counters.bump! tc-profile-env-scoped-cache-misses))
       index)))
 
@@ -36533,48 +36580,45 @@
 (define (tc-type-env-scoped-stack-lookup-index
   [stack : (& stack TcTypeEnvScopedStack)]
   [name-id : i64]) : i64
-  (if (<= stack.lookup-epoch 0)
-    ;; Query clients may still read a carrier after the identity allocator is
-    ;; exhausted. Do not admit a zero-epoch hit from another carrier's cache.
-    (tc-type-env-scoped-stack-find-id-index-from
-      stack
-      name-id
-      (- stack.slot-count 1))
-    (if (and
-      (>= name-id 0)
-      (< name-id tc-type-env-scoped-dense-lookup-capacity))
+  (cond
+    [(<= stack.lookup-epoch 0)
+      ;; Query clients may still read a carrier after the identity allocator is
+      ;; exhausted. Do not admit a zero-epoch hit from another carrier's cache.
+      (tc-type-env-scoped-stack-find-id-index-from
+        stack
+        name-id
+        (- stack.slot-count 1))]
+    [(and (>= name-id 0) (< name-id tc-type-env-scoped-dense-lookup-capacity))
       (let
-        [dense-epochs : (__tl_dyn-array i64)
-          (tc-type-env-scoped-state-dense-lookup-epochs stack.state-address)]
-        [entry-epoch : i64 (array-ref dense-epochs name-id)]
+        [dense-lookup : (__tl_dyn-array TcDenseLookupEntry)
+          (tc-type-env-scoped-state-dense-lookup stack.state-address)]
+        [entry : TcDenseLookupEntry (array-ref dense-lookup name-id)]
+        [entry-epoch : i64 (cast entry.epoch : i64)]
         (cond
           [(= entry-epoch stack.lookup-epoch)
             (let
-              [dense-indices : (__tl_dyn-array i64)
-                (tc-type-env-scoped-state-dense-lookup-indices
-                  stack.state-address)]
-              [index : i64 (array-ref dense-indices name-id)]
-              (if (< index 0)
-                (begin
+              [index : i64 (cast entry.index : i64)]
+              (cond
+                [(< index 0)
                   (cfg
                     compile-profile
                     (counters.bump! tc-profile-env-scoped-cache-hits))
-                  -1)
-                (if (< index stack.slot-count)
-                  (begin
-                    (cfg
-                      compile-profile
-                      (counters.bump! tc-profile-env-scoped-cache-hits))
-                    index)
+                  -1]
+                [(< index stack.slot-count)
+                  (cfg
+                    compile-profile
+                    (counters.bump! tc-profile-env-scoped-cache-hits))
+                  index]
+                [else
                   (tc-type-env-scoped-stack-dense-lookup-id-refresh
                     (& stack)
-                    name-id))))]
+                    name-id)]))]
           ;; Monotonic epochs mean `0 <= entry-epoch < stack.lookup-epoch`
           ;; (checked in one unsigned compare) proves `name-id` was never
-          ;; touched in this epoch without reading `next-lookup-epoch` or
-          ;; `dense-indices`. Otherwise, when no newer epoch has run, any value
-          ;; other than `-lookup-epoch` (including odd `lookup-epoch + 1`
-          ;; lifetime-only markers) also proves no ordinary slot exists.
+          ;; touched in this epoch without reading `next-lookup-epoch`.
+          ;; Otherwise, when no newer epoch has run, any value other than
+          ;; `-lookup-epoch` (including odd `lookup-epoch + 1` lifetime-only
+          ;; markers) also proves no ordinary slot exists.
           [(or
             (< (cast entry-epoch : u64) (cast stack.lookup-epoch : u64))
             (and
@@ -36590,8 +36634,14 @@
               (counters.bump! tc-profile-env-scoped-cache-hits))
             -1]
           [else
-            (tc-type-env-scoped-stack-dense-lookup-id-refresh (& stack) name-id)]))
-      (tc-type-env-scoped-stack-map-lookup-id stack name-id))))
+            (tc-type-env-scoped-stack-dense-lookup-id-refresh (& stack) name-id)]))]
+    [(if (>= name-id tc-type-env-scoped-dense-lookup-capacity)
+        stack.has-high-non-dense?
+        stack.has-neg-non-dense?)
+      (tc-type-env-scoped-stack-map-lookup-id stack name-id)]
+    [else
+      (cfg compile-profile (counters.bump! tc-profile-env-scoped-cache-hits))
+      -1]))
 
 (define (tc-type-env-scoped-stack-lookup-id
   [stack : (& stack TcTypeEnvScopedStack)]
@@ -37848,12 +37898,12 @@
                 (and
                   track-resolution
                   (tc-type-needs-resolution-for-state? resolution-state (& ty)))
-                (set!
-                  (array-ref
-                    unsafe-flags
-                    (+ (array-length values) 1 resolution-next))
-                  name-id)
-                (+= resolution-next 1))
+                (let
+                  [pair-base : i64
+                    (+ (array-length values) 1 (* resolution-next 2))]
+                  (set! (array-ref unsafe-flags pair-base) name-id)
+                  (set! (array-ref unsafe-flags (+ pair-base 1)) next)
+                  (+= resolution-next 1)))
               (+= next 1))
             ;; Construction-only handoff; the cache node replaces this slot
             ;; with the covered-bind count after reading the activation flag.
@@ -38333,7 +38383,7 @@
           i64
           (if scan-through
             capacity
-            (+ (* capacity 2) 2)))]
+            (+ (* capacity 3) 2)))]
       [shadow-flags : (__tl_dyn-array i64) (__tl_make-array i64 capacity)]
       [ids : tc_i64_i64_map.Map
         (tc-env-cache-fill-core
@@ -45349,59 +45399,52 @@
   (let
     [store-handle : i64 env.store]
     [head : i64 env.head]
-    (cond
-      [(= head -1) Nil]
-      [(< head -1)
+    [marker-id : i64 (tc-cleanup-owner-marker-id)]
+    [owners : TcNameIdList Nil]
+    (while (!= head -1)
+      (if (< head -1)
         (let
-          [cache : TcTypeEnvCache
-            (tc-type-env-cache-at
-              (tc-type-env-cache-ptr
-                store-handle
-                (tc-type-env-cache-index head)))]
-          (if cache.scan-through
-            (tc-active-cleanup-owners-scan
-              root
-              (TcTypeEnv store-handle cache.rest env.abi-pad))
-            Nil))]
-      [else
+          [cache-ptr : (Ptr TcTypeEnvCache)
+            (tc-type-env-cache-ptr store-handle (tc-type-env-cache-index head))]
+          (if (tc-type-env-cache-field-at cache-ptr scan-through bool)
+            (set! head (tc-type-env-cache-field-at cache-ptr rest i64))
+            (set! head -1)))
         (let
           [binding-ptr : (Ptr TcTypeEnvBinding)
             (tc-type-env-binding-ptr store-handle head)]
           [key : i64 (tc-type-env-binding-name-at binding-ptr)]
-          [ty : ast.AstType (tc-type-env-binding-type-at binding-ptr)]
-          [rest : TcTypeEnv
-            (TcTypeEnv
-              store-handle
-              (tc-type-env-binding-parent-at binding-ptr)
-              env.abi-pad)]
-          [owners : TcNameIdList (tc-active-cleanup-owners-scan root rest)]
-          (if (= key (tc-cleanup-owner-marker-id))
-            (match ty
+          [parent : i64 (tc-type-env-binding-parent-at binding-ptr)]
+          (when
+            (= key marker-id)
+            (match (tc-type-env-binding-type-at binding-ptr)
               [(Var owner)
-                (if (tc-cleanup-owner-active-id? root owner)
-                  (tc-name-id-list-add owners owner)
-                  owners)]
-              [_ owners])
-            owners))])))
+                (when
+                  (tc-cleanup-owner-active-id? root owner)
+                  (set! owners (tc-name-id-list-add owners owner)))]
+              [_ unit]))
+          (set! head parent))))
+    owners))
 
 (define (tc-active-cleanup-owners [env : TcTypeEnv]) : TcNameIdList
   (begin
     (cfg compile-profile (counters.bump! tc-profile-env-marker-scans))
-    (if (not (tc-cleanup-owner-markers-possible?))
+    (if (not (tc-cleanup-owner-markers-possible-in-env? env))
       Nil
       (let
         [head : i64 env.head]
         (if (< head -1)
           (let
             [store-handle : i64 env.store]
-            [cache : TcTypeEnvCache
-              (tc-type-env-cache-at
-                (tc-type-env-cache-ptr
-                  store-handle
-                  (tc-type-env-cache-index head)))]
+            [cache-ptr : (Ptr TcTypeEnvCache)
+              (tc-type-env-cache-ptr
+                store-handle
+                (tc-type-env-cache-index head))]
             (tc-active-cleanup-owners-scan
               env
-              (TcTypeEnv store-handle cache.rest env.abi-pad)))
+              (TcTypeEnv
+                store-handle
+                (tc-type-env-cache-field-at cache-ptr rest i64)
+                env.abi-pad)))
           (tc-active-cleanup-owners-scan env env))))))
 
 (define (tc-lifetime-list-count [items : (& items ast.AstLifetimeList)]) : i64
@@ -63528,29 +63571,110 @@
 ;; restates those types itself.
 ;; Lowering reads a wrapper through its inner node and states these kinds'
 ;; types from their syntax (`lower-expr-syntactic-type`), so none is recorded.
-(define (tc-checked-expr-type-fact-kind? [expr : (& ast.AstExpr)]) : bool
-  (match expr
-    [(or (MacroExpansion _ _ _) (Literal _) (Var _) (Return _) (Set _ _)
-         (StructSet _ _ _) (BoxSet _ _) (While _ _) (ArraySet _ _ _)
-         (ArrayPush _ _) (PtrWrite _ _) (BinaryData _) (StringData _)
-         (SpmdProgramIndex) (SpmdProgramCount) (PtrNullCheck _) (PtrToInt _)
-         (Ann _ _) (Cast _ _) (PtrNull _) (PtrCast _ _) (IntToPtr _ _))
-      false]
-    [_ true]))
+(define (tc-checked-expr-type-fact-skip-mask [hi? : bool]) : u64
+  (let
+    [empty : ast.AstExprList (ast.ast-expr-list-new)]
+    [samples : (Array ast.AstExpr 22)
+      (array
+        (ast.AstExpr.MacroExpansion 0 0 0)
+        (ast.AstExpr.Literal (ast.AstLiteral.Bool false))
+        (ast.AstExpr.Var 0)
+        (ast.AstExpr.Return 0)
+        (ast.AstExpr.Set 0 0)
+        (ast.AstExpr.StructSet 0 0 0)
+        (ast.AstExpr.BoxSet 0 0)
+        (ast.AstExpr.While 0 empty)
+        (ast.AstExpr.ArraySet 0 0 0)
+        (ast.AstExpr.ArrayPush 0 0)
+        (ast.AstExpr.PtrWrite 0 0)
+        (ast.AstExpr.BinaryData "")
+        (ast.AstExpr.StringData 0)
+        (ast.AstExpr.SpmdProgramIndex)
+        (ast.AstExpr.SpmdProgramCount)
+        (ast.AstExpr.PtrNullCheck 0)
+        (ast.AstExpr.PtrToInt 0)
+        (ast.AstExpr.Ann 0 0)
+        (ast.AstExpr.Cast 0 0)
+        (ast.AstExpr.PtrNull 0)
+        (ast.AstExpr.PtrCast 0 0)
+        (ast.AstExpr.IntToPtr 0 0))]
+    [mask : u64 (cast 0 : u64)]
+    (for [i (iterator.range 0 22)]
+      (let
+        [tag : i64 (ast.ast-expr-storage-tag (& (array-ref samples i)))]
+        (when
+          (if hi?
+            (and (>= tag 64) (< tag 128))
+            (and (>= tag 0) (< tag 64)))
+          (set!
+            mask
+            (bit-or
+              mask
+              (shl
+                (cast 1 : u64)
+                (cast
+                  (if hi?
+                    (- tag 64)
+                    tag)
+                  : u64)))))))
+    mask))
+
+(define tc-checked-expr-type-fact-skip-tag-mask-lo : u64
+  (tc-checked-expr-type-fact-skip-mask false))
+(define tc-checked-expr-type-fact-skip-tag-mask-hi : u64
+  (tc-checked-expr-type-fact-skip-mask true))
+(define tc-checked-expr-type-fact-call-tag : i64
+  (ast.ast-expr-storage-tag (& (ast.AstExpr.Call 0 (ast.ast-expr-list-new)))))
+
+(define (tc-checked-expr-type-fact-tag-kind? [tag : i64]) : bool
+  (cond
+    [(and (>= tag 0) (< tag 64))
+      (=
+        (bit-and
+          tc-checked-expr-type-fact-skip-tag-mask-lo
+          (shl (cast 1 : u64) (cast tag : u64)))
+        (cast 0 : u64))]
+    [(and (>= tag 64) (< tag 128))
+      (=
+        (bit-and
+          tc-checked-expr-type-fact-skip-tag-mask-hi
+          (shl (cast 1 : u64) (cast (- tag 64) : u64)))
+        (cast 0 : u64))]
+    [else true]))
 
 (define (tc-checked-expr-type-fact-record!
   [ctx : TcContext]
   [expr-id : i64]
   [want-code : i64]
   [result : (& ast.AstType)]) : unit
+  ;; Read only the 8-byte storage tag (and inner id for Spanned) directly from
+  ;; the pool row instead of copying the 40-byte AstExpr by value.
   (let
     [contextual? : bool (>= want-code 0)]
-    [expr : ast.AstExpr (tc-context-expr-get ctx expr-id)]
+    [seg-bases : i64 (tc-context-expr-segment-bases ctx)]
+    [row : (Ptr i64)
+      (unsafe
+        (int->ptr
+          (+
+            (ptr-read
+              (ptr-offset
+                (int->ptr seg-bases : (Ptr i64))
+                (shr expr-id ast.ast-expr-node-pool-segment-shift)))
+            (* expr-id (ast.ast-expr-node-bytes)))
+          : (Ptr i64)))]
+    [tag : i64
+      (unsafe
+        (ptr-read row))]
     (when
       (and
-        (tc-checked-expr-type-fact-kind? (& expr))
+        (tc-checked-expr-type-fact-tag-kind? tag)
         ;; Lowering reads a span wrapper through its inner node.
-        (< (tc-context-span-wrapper-inner (& ctx) expr-id) 0)
+        (or
+          (!= tag ast.ast-expr-spanned-storage-tag)
+          (<
+            (unsafe
+              (ptr-read (ptr-offset row 1)))
+            0))
         (or
           (not contextual?)
           (= (tc-checked-expr-type-fact-encode-type ctx result) want-code)))
@@ -63575,9 +63699,7 @@
                 lifetime-free?
                 (and
                   (not contextual?)
-                  (match expr
-                    [(Call _ _) false]
-                    [_ true])
+                  (!= tag tc-checked-expr-type-fact-call-tag)
                   (>= (tc-checked-expr-type-fact-encode-type ctx result) 0)))
               (tc-checked-expr-type-fact-store!
                 ctx
@@ -71256,7 +71378,10 @@
             (ast.ast-node-pool-reader-type-push (& ty)))
           (tc-call-open-varargs-tail-types-into-at ctx env args (+ index 1) out))
         (Err
-          (tc-extern-abi-unsupported-message "variadic argument" (& resolved)))))))
+          (tc-extern-abi-unsupported-message
+            ctx
+            "variadic argument"
+            (& resolved)))))))
 
 (define (tc-call-extern-varargs-params
   [ctx : TcContext]
@@ -80980,9 +81105,9 @@
     [(or (Set _ _) (ArrayPush _ _) (BoxSet _ _) (PtrWrite _ _))
       (tc-spmd-masked-if-unsupported
         "side effects other than contiguous array writes inside masked branches")]
-    [(or (FixedMakeArray _ _) (MakeArray _ _) (Array _) (DynArray _) (Box _)
-         (WithRegion _ _) (WithEscape _ _) (WithScratch _) (CloneOut _ _)
-         (InArena _ _))
+    [(or (FixedMakeArray _ _) (MakeArray _ _) (MakeArrayUninit _ _) (Array _)
+         (DynArray _) (Box _) (WithRegion _ _) (WithEscape _ _) (WithScratch _)
+         (CloneOut _ _) (InArena _ _))
       (tc-spmd-masked-if-unsupported
         "allocations that can escape masked branches")]
     [(BoxTake _)
@@ -95784,7 +95909,8 @@
   [env : TcTypeEnv]
   [elem-id : i64]
   [len-id : i64]
-  [fixed? : bool]) : ResultTcType
+  [fixed? : bool]
+  [uninit? : bool]) : ResultTcType
   (let
     [elem : ast.AstType (tc-resolve-type ctx (tc-context-type-get ctx elem-id))]
     [len : ast.AstExpr (tc-context-expr-get ctx len-id)]
@@ -95821,9 +95947,16 @@
             (ComptimeConstraint)
             "typecheck: make-array length must be a non-negative compile-time integer")))
       (let
+        [_
+          (when
+            uninit?
+            (try (tc-require-unsafe ctx env "__tl_make-array-uninit")))]
         [len-ty (try (tc-expr-with-expected-or-actual-id ctx env len-id (I64)))]
         (if (not (tc-integer-type? len-ty))
-          (Err "typecheck: __tl_make-array length must be integer")
+          (Err
+            (if uninit?
+              "typecheck: __tl_make-array-uninit length must be integer"
+              "typecheck: __tl_make-array length must be integer"))
           (let
             [_
               (try
@@ -95835,6 +95968,11 @@
                       (tc-context-expr-segment-bases ctx)
                       (& len)))
                   (deref (& elem))))]
+            [_
+              (when
+                (and uninit? (tc-type-reaches-cleanup? ctx (deref (& elem))))
+                (return
+                  (Err (tc-make-array-not-zii-message ctx elem (CleanupOwner)))))]
             (Ok (tc-tag-active-region env (ast.ast-ty-dyn-array (& elem))))))))))
 
 (define (tc-quasiquote-template-list-ok-at
@@ -99107,14 +99245,94 @@
 (define (tc-expr [ctx : TcContext] [env : TcTypeEnv] [expr : (& ast.AstExpr)]) : ResultTcType
   (tc-expr-with-id ctx env -1 expr))
 
+;; Whether by-value TY contains a plain `(-> ...)` inline; pointers, references,
+;; Box, DynArray and CFunc stop the walk, while struct fields and enum payloads recurse.
+(define (tc-type-contains-plain-func?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]) : bool
+  (tc-type-contains-plain-func-at? ctx ty Nil))
+
+(define (tc-type-list-contains-plain-func?
+  [ctx : TcContext]
+  [types : i64]
+  [seen : (& seen TcNameIdList)]) : bool
+  (for [i (iterator.range 0 (ast.ty-node-list-len types))]
+    (when
+      (tc-type-contains-plain-func-at?
+        ctx
+        (& (tc-context-type-get ctx (ast.ty-node-list-get types i)))
+        (tc-clone-name-id-list seen))
+      (return true)))
+  false)
+
+(define (tc-type-contains-plain-func-at?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [seen : TcNameIdList]) : bool
+  (let
+    [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
+    (match (& resolved)
+      [(Func _ _) true]
+      [(Tuple elems) (tc-type-list-contains-plain-func? ctx elems (& seen))]
+      [(Array elem _)
+        (tc-type-contains-plain-func-at?
+          ctx
+          (& (tc-context-type-get ctx elem))
+          seen)]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+          false
+          (let
+            [next-seen : TcNameIdList
+              (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+            [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+            (match (tc-struct-decl-id field-ctx name)
+              [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
+                (for [i (iterator.range 0 fields.len)]
+                  (match (ast.ast-field-def-list-get
+                    (& fields)
+                    i
+                    (ast.ast-field-def-fallback))
+                    [(Def _ field-ty _ _)
+                      (when
+                        (tc-type-contains-plain-func-at?
+                          field-ctx
+                          (& field-ty)
+                          (tc-clone-name-id-list (& next-seen)))
+                        (return true))]))
+                false]
+              [(ResultTcStructDecl.Err _)
+                (match (tc-enum-decl-id field-ctx name)
+                  [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
+                    (for [i (iterator.range 0 variants.len)]
+                      (match (& (array-ref variants.slots i))
+                        [(ast.AstVariantDef.Def _ payloads _)
+                          (when
+                            (tc-type-list-contains-plain-func?
+                              field-ctx
+                              (ast.ty-node-list-intern
+                                (& payloads.slots)
+                                payloads.len)
+                              (& next-seen))
+                            (return true))]))
+                    false]
+                  [(ResultTcEnumDecl.Err _) false])])))]
+      [_ false])))
+
+(define (tc-reject-plain-func-type [ctx : TcContext] [ty : (& ty ast.AstType)]) : ResultTcUnit
+  (if (tc-type-contains-plain-func? ctx ty)
+    (Err "typecheck: raw C function pointer requires an explicit CFunc type")
+    Ok))
+
 (define (tc-extern-abi-value-type-ok?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
   (match (tc-type-without-regions-ref ty)
     [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
-         (Unit) (Never) (Ptr _) (MutPtr _) (DynArray _) (Struct _)
-         (StructArgs _ _))
+         (Unit) (Never) (Ptr _) (MutPtr _) (DynArray _))
       true]
+    [(or (Struct _) (StructArgs _ _))
+      (not (tc-type-contains-plain-func? ctx ty))]
     [(CFunc signature _)
       (match (tc-check-extern-signature
         ctx
@@ -99122,43 +99340,42 @@
         true)
         [(Ok) true]
         [(Err _) false])]
-    [(or (Enum _) (EnumArgs _ _))
-      (match (tc-type-without-regions-ref ty)
-        [(or (Enum name) (EnumArgs name _))
-          (match (tc-inline-aggregate-layout-for-with-stack
-            ctx
-            (tc-nominal-name-id-display name)
-            name
-            Nil)
-            [(Ok layout)
-              (match layout
-                [(Enum _ _ _) true]
-                [_ false])]
-            [(Err _) false])]
-        [_ false])]
+    [(or (Enum name) (EnumArgs name _))
+      (and
+        (not (tc-type-contains-plain-func? ctx ty))
+        (match (tc-inline-aggregate-layout-for-with-stack
+          ctx
+          (tc-nominal-name-id-display name)
+          name
+          Nil)
+          [(Ok (Enum _ _ _)) true]
+          [_ false]))]
     [_ false]))
 
 ;; A TypeLisp function value is a descriptor called with the internal
 ;; convention, which is not a C contract, so every position rejects it (#11829).
 (define (tc-extern-abi-unsupported-message
+  [ctx : TcContext]
   [position : String]
   [ty : (& ty ast.AstType)])
   (:cold) : String
-  (match (tc-type-without-regions-ref ty)
-    [(Func _ _)
-      "typecheck: raw C function pointer requires an explicit CFunc type"]
-    [(or (Enum _) (EnumArgs _ _))
-      (str_cat.str-cat
-        "typecheck: extern ABI c does not support enum aggregate "
-        position
-        " type "
-        (tc-type-render-ref ty))]
-    [_
-      (str_cat.str-cat
-        "typecheck: extern ABI c does not support "
-        position
-        " type "
-        (tc-type-render-ref ty))]))
+  (if (match (tc-type-without-regions-ref ty)
+    [(or (Tuple _) (Array _ _)) false]
+    [_ (tc-type-contains-plain-func? ctx ty)])
+    "typecheck: raw C function pointer requires an explicit CFunc type"
+    (match (tc-type-without-regions-ref ty)
+      [(or (Enum _) (EnumArgs _ _))
+        (str_cat.str-cat
+          "typecheck: extern ABI c does not support enum aggregate "
+          position
+          " type "
+          (tc-type-render-ref ty))]
+      [_
+        (str_cat.str-cat
+          "typecheck: extern ABI c does not support "
+          position
+          " type "
+          (tc-type-render-ref ty))])))
 
 ;; A public Slice reference is a two-word (pointer, length) value in the
 ;; language ABI, but native externals do not have a corresponding direct
@@ -99192,10 +99409,13 @@
           (& (tc-context-type-get ctx signature))
           true)]
       ;; C has no tuple or array value to pass or return (#11806).
-      [(or (Tuple _) (Array _ _) (Func _ _))
-        (Err (tc-extern-abi-unsupported-message position (& resolved)))]
+      [(or (Tuple _) (Array _ _))
+        (Err (tc-extern-abi-unsupported-message ctx position (& resolved)))]
       [_
         (cond
+          [(tc-type-contains-plain-func? ctx (& resolved))
+            (Err
+              "typecheck: raw C function pointer requires an explicit CFunc type")]
           [(tc-extern-native-slice-ref-type? ctx resolved)
             (tc-err-unit
               (TypeMismatch)
@@ -99216,7 +99436,7 @@
   (cond
     [(not c-types-only?) (tc-check-extern-native-value-type ctx position ty)]
     [(tc-extern-abi-value-type-ok? ctx (& ty)) Ok]
-    [else (Err (tc-extern-abi-unsupported-message position (& ty)))]))
+    [else (Err (tc-extern-abi-unsupported-message ctx position (& ty)))]))
 
 ;; Check the parameters and then the result of an extern or `CFunc` signature.
 ;; `:abi c` and `CFunc` admit C types only.
@@ -99245,7 +99465,7 @@
   [ty : (& ty ast.AstType)]) : ResultTcUnit
   (if (tc-extern-abi-value-type-ok? ctx ty)
     Ok
-    (Err (tc-extern-abi-unsupported-message "value" ty))))
+    (Err (tc-extern-abi-unsupported-message ctx "value" ty))))
 
 (define (tc-check-extern-decl
   [ctx : TcContext]
@@ -99281,6 +99501,7 @@
                           Ok
                           (Err
                             (tc-extern-abi-unsupported-message
+                              ctx
                               "variadic argument"
                               (& tail-ty)))))
                       Ok)
@@ -99533,6 +99754,10 @@
     [(StringData _) (Disallowed "string-data" "unsafe FFI bridge")]
     [(StringFromBytes _ _) (Disallowed "string-from-bytes" "unsafe FFI bridge")]
     [(ArrayData _) (Disallowed "__tl_array-data" "unsafe FFI bridge")]
+    [(MakeArrayUninit _ _)
+      (Disallowed
+        "__tl_make-array-uninit"
+        "unsafe uninitialized buffer allocation")]
     [(ProgramArgc) (Disallowed "program-argc" "runtime process state")]
     [(ProgramArgv) (Disallowed "program-argv" "runtime process state")]
     [(ProgramEnvp) (Disallowed "program-envp" "runtime process state")]
@@ -101783,7 +102008,7 @@
   [env : TcTypeEnv]
   [owner : i64]
   [region : i64]) : i64
-  (if (tc-cleanup-owner-markers-possible?)
+  (if (tc-cleanup-owner-markers-possible-in-env? env)
     (tc-move-live-cleanup-owner-in-region-scan env env owner region -1 (Unit))
     -1))
 
@@ -104936,7 +105161,8 @@
       [(Ann inner _) (tc-arena-store-fresh? ctx collector inner limit)]
       [(or (Literal _) (Cast _ _) (Unary _ _) (Binary _ _ _)) true]
       ;; A new array is allocated here; its elements start zeroed.
-      [(or (MakeArray _ count) (FixedMakeArray _ count))
+      [(or (MakeArray _ count) (MakeArrayUninit _ count)
+           (FixedMakeArray _ count))
         (tc-arena-store-fresh? ctx collector count limit)]
       [(or (Unsafe items) (Begin items))
         (and
@@ -106739,7 +106965,8 @@
               [(or (Unary _ a) (Return a) (Try a) (Cast a _) (Ann a _)
                    (TupleRef a _) (Box a) (BoxGet a) (BoxTake a)
                    (PtrNullCheck a) (PtrCast a _) (PtrToInt a) (IntToPtr a _)
-                   (StringData a) (MakeArray _ a) (FixedMakeArray _ a))
+                   (StringData a) (MakeArray _ a) (MakeArrayUninit _ a)
+                   (FixedMakeArray _ a))
                 (set! next-id a)]
               [(ArrayData a)
                 (tc-global-effect-raw-operand! collector a)
@@ -107607,8 +107834,7 @@
   [count : i64]
   [symbol : ci.InternId]) : bool
   (let
-    [body : String
-      (str_cat.str-cat (ci.intern-str (ci.intern-id-value symbol)) "$typelisp")]
+    [text : String (ci.intern-str (ci.intern-id-value symbol))]
     (for [index (iterator.range 0 count)]
       (when
         (csym.compiler-symbols-decl-valid-index? (tc-context-symbols ctx) index)
@@ -107622,8 +107848,10 @@
               [(ast.AstExternMetadata.Metadata (TypeLisp) link _ _ _)
                 (when
                   (string.eq
-                    (& (ci.intern-str (ci.intern-id-value link)))
-                    (& body))
+                    (&
+                      (cabi.compiler-abi-c-export-symbol
+                        (& (ci.intern-str (ci.intern-id-value link)))))
+                    (& text))
                   (return true))]
               [_ unit])]
           [_ unit])))
@@ -107777,7 +108005,8 @@
       [(or (Literal _) (Binary _ _ _) (Unary _ _) (Cast _ _) (PtrToInt _)
            (PtrNullCheck _) (StringData _) (PtrNull _) (IntToPtr _ _)
            (StringRef _ _) (StringFromBytes _ _) (MakeArray _ _)
-           (FixedMakeArray _ _) (BinaryData _) (Comptime _) (TypeLiteral _))
+           (MakeArrayUninit _ _) (FixedMakeArray _ _) (BinaryData _)
+           (Comptime _) (TypeLiteral _))
         (return unit)]
       [(or (PtrAddrOf inner) (ArrayData inner) (PtrCast inner _)
            (PtrOffset inner _))
@@ -108152,10 +108381,7 @@
     [(ast.AstExternMetadata.Metadata (TypeLisp) link _ _ _)
       (let
         [text : String (ci.intern-str (ci.intern-id-value link))]
-        [len : i64 (string.string-length (& text))]
-        (if (and
-          (>= len 9)
-          (string.is-string-prefix-at (& text) (& "$typelisp") (- len 9)))
+        (if (cabi.compiler-abi-c-export-body-symbol? (& text))
           true
           (tc-with-tli-facts
             [facts owner]
@@ -119716,10 +119942,14 @@
   [origin : (& ast.AstExpr)]) : ResultMacroSexpr
   (match pattern
     [(Binding name)
-      (Ok
-        (macro-spanned-symbol-id
-          (macro-output-source-identity-id-at session name "pattern-binding")
-          span))]
+      (let
+        [id : i64
+          (macro-output-source-identity-id-at session name "pattern-binding")]
+        [at : token.SourceSpan span]
+        (when
+          (parser.parse-ast-dotted-pattern-name? id)
+          (set! at.end-col (bit-not at.end-col)))
+        (Ok (macro-spanned-symbol-id id at)))]
     [(Wildcard)
       (Ok (macro-spanned-symbol-id (cbi.compiler-builtin-ctfe "_") span))]
     [(Literal lit) (Ok (macro-literal-to-spanned-sexpr lit span))]
@@ -120118,6 +120348,7 @@
     [(IntToPtr _ _) (cbi.compiler-builtin-ctfe "int->ptr")]
     [(FixedMakeArray _ _) (ci.intern "make-array")]
     [(MakeArray _ _) (ci.intern "__tl_make-array")]
+    [(MakeArrayUninit _ _) (ci.intern "__tl_make-array-uninit")]
     [_ -1]))
 
 ;; A `(module <name> ...)` declaration's name is a whole module identifier,
@@ -120715,7 +120946,8 @@
                 (ast.ty-node-get ty-id)
                 span
                 origin)]
-            [(or (FixedMakeArray ty-id len-id) (MakeArray ty-id len-id))
+            [(or (FixedMakeArray ty-id len-id) (MakeArray ty-id len-id)
+                 (MakeArrayUninit ty-id len-id))
               (macro-type-child-form2-id
                 owner
                 head-id
@@ -125430,20 +125662,21 @@
                     call-env
                     macro-name
                     depth)])))]
-        [(FixedMakeArray ty-id len-box)
+        [(or (FixedMakeArray ty-id len-box) (MakeArray ty-id len-box)
+             (MakeArrayUninit ty-id len-box))
           (let
-            [len : i64 len-box]
-            (ast.ast-expr-fixed-make-array-with-pools
+            [ty : i64
+              (ast.ast-type-pool-cell-push!
+                env.pools.type-pool
+                (& (macro-hygiene-type (ast.ty-node-get ty-id) env macro-name)))]
+            [len : i64
+              (macro-hygiene-expr expr-bases len-box env macro-name depth)]
+            (ast.ast-node-pool-context-expr-push
               env.pools
-              (& (macro-hygiene-type (ast.ty-node-get ty-id) env macro-name))
-              (macro-hygiene-expr expr-bases len env macro-name depth)))]
-        [(MakeArray ty-id len-box)
-          (let
-            [len : i64 len-box]
-            (ast.ast-expr-make-array-with-pools
-              env.pools
-              (& (macro-hygiene-type (ast.ty-node-get ty-id) env macro-name))
-              (macro-hygiene-expr expr-bases len env macro-name depth)))]
+              (match (& expr)
+                [(FixedMakeArray _ _) (FixedMakeArray ty len)]
+                [(MakeArrayUninit _ _) (MakeArrayUninit ty len)]
+                [_ (MakeArray ty len)])))]
         [(Let let-box)
           (match (__tl-box-place let-box)
             [(Let bindings body-box)
@@ -139867,10 +140100,10 @@
           (macro-expr-list-might-fire? state expr-bases items))]
       [(or (Unary _ a) (StructGet a _) (Borrow _ _ a) (Ann a _) (Cast a _)
            (Try a) (Return a) (TupleRef a _) (Box a) (BoxGet a) (BoxTake a)
-           (FixedMakeArray _ a) (MakeArray _ a) (Comptime a) (PtrNullCheck a)
-           (PtrAddrOf a) (PtrRead a) (PtrCast a _) (PtrToInt a) (IntToPtr a _)
-           (StringData a) (ArrayData a) (Xgetbv a) (MacroExpansion a _ _)
-           (ForeachActive _ a) (LaneValue a))
+           (FixedMakeArray _ a) (MakeArray _ a) (MakeArrayUninit _ a)
+           (Comptime a) (PtrNullCheck a) (PtrAddrOf a) (PtrRead a) (PtrCast a _)
+           (PtrToInt a) (IntToPtr a _) (StringData a) (ArrayData a) (Xgetbv a)
+           (MacroExpansion a _ _) (ForeachActive _ a) (LaneValue a))
         (macro-expr-id-might-fire? state expr-bases a)]
       [(or (Binary _ a b) (ArrayRef a b) (StructSet a _ b) (Replace a b)
            (ArrayPush a b) (StringRef a b) (SpmdBroadcast a b) (SpmdShuffle a b)
@@ -140097,10 +140330,11 @@
         false]
       [(or (Unary _ a) (Set _ a) (StructGet a _) (Borrow _ _ a) (Ann a _)
            (Cast a _) (Try a) (Return a) (TupleRef a _) (Box a) (BoxGet a)
-           (BoxTake a) (FixedMakeArray _ a) (MakeArray _ a) (Comptime a)
-           (PtrNullCheck a) (PtrAddrOf a) (PtrRead a) (PtrCast a _) (PtrToInt a)
-           (IntToPtr a _) (StringData a) (ArrayData a) (Xgetbv a)
-           (MacroExpansion a _ _) (ForeachActive _ a) (LaneValue a))
+           (BoxTake a) (FixedMakeArray _ a) (MakeArray _ a)
+           (MakeArrayUninit _ a) (Comptime a) (PtrNullCheck a) (PtrAddrOf a)
+           (PtrRead a) (PtrCast a _) (PtrToInt a) (IntToPtr a _) (StringData a)
+           (ArrayData a) (Xgetbv a) (MacroExpansion a _ _) (ForeachActive _ a)
+           (LaneValue a))
         (ctfe-prescan-node! expr-bases state a)]
       [(Call func-box args)
         (or
@@ -140367,7 +140601,6 @@
     [cache : TcTypeEnvCache
       (unsafe
         (ptr-read cache-ptr))]
-    [ids : tc_i64_i64_map.Map cache.ids]
     [values : (__tl_dyn-array ast.AstType) cache.values]
     [sidecar : (__tl_dyn-array i64) cache.unsafe-flags]
     [capacity : i64 (array-length values)]
@@ -140383,20 +140616,23 @@
       (= count 0)
       (set! (array-ref sidecar stamp-slot) generation)
       (return 0))
-    ;; Names and offsets compact toward opposite ends of the candidate
-    ;; space. The leaf lists between them stay put. Each starts with its
-    ;; exclusive end so a changed signature can reuse its own space.
+    ;; Candidate (name-id, value-slot) pairs and plan offsets compact toward
+    ;; opposite ends of the candidate space. The leaf lists between them stay
+    ;; put. Each starts with its exclusive end so a changed signature can reuse
+    ;; its own space.
     (let
       [revision-slot : i64 (- stamp-slot 1)]
       [last-offset : i64 (- revision-slot 1)]
       [limit : i64 (- revision-slot count)]
-      [cursor : i64 (+ capacity 1 count)]
+      [cursor : i64 (+ capacity 1 (* count 2))]
       [owner : TcTypeResolutionCacheState
         (tc-type-env-type-resolution-cache-state (deref env))]
       [state : TcTypeResolutionCacheState
         (tc-job-state-type-resolution-cache (tc-context-job-state ctx))]
       [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
       [revision : i64 (ast.ast-node-pool-context-type-live-revision (& pools))]
+      [structural-session : cis.InternStructuralSessionHandle
+        (tc-context-structural-session ctx)]
       ;; Only the shape survives a splice. A pool switch or truncation
       ;; changes its process-unique revision. Derive the binding module on
       ;; every scan and use the full leaf key for every resolution decision.
@@ -140411,6 +140647,8 @@
             ast.ty-node-pool-segment-bases))]
       [replay : bool
         (and enabled (= (array-ref sidecar revision-slot) revision))]
+      [last-module-id : i64 -2]
+      [last-binding-ctx : TcContext ctx]
       ;; Replay skips the recursive predicate that normally binds the job's
       ;; cache. The next layer classifies new signatures using that binding.
       (when
@@ -140421,12 +140659,13 @@
           ast.ty-node-pool-segment-bases))
       (while (< read-index count)
         (let
-          [name-id : i64 (array-ref sidecar (+ capacity 1 read-index))]
+          [read-base : i64 (+ capacity 1 (* read-index 2))]
+          [name-id : i64 (array-ref sidecar read-base)]
+          [value-slot : i64 (array-ref sidecar (+ read-base 1))]
           [plan : i64
             (if replay
               (array-ref sidecar (- last-offset read-index))
               0)]
-          [value-slot : i64 (tc_i64_i64_map.get-value-or (& ids) name-id -1)]
           (if (and (>= value-slot 0) (< value-slot (array-length values)))
             (let
               [before : ast.AstType (array-ref values value-slot)]
@@ -140434,36 +140673,48 @@
                 (> plan 0)
                 (tc-type-needs-resolution-for-context? ctx (& before)))
                 (let
-                  [binding-ctx : TcContext
-                    (if (tc-name-qualified-id?
-                      (tc-context-structural-session ctx)
-                      name-id)
+                  [target-module-id : i64
+                    (if (tc-name-qualified-id? structural-session name-id)
                       (let
                         [module-id : i64 (tc-qualified-name-module-id name-id)]
                         (if (>= module-id 0)
-                          (tc-context-with-module-id
-                            ctx
-                            (tc-env-key-name-text module-id)
-                            module-id)
-                          ctx))
-                      (tc-context-with-module-id
-                        ctx
-                        ""
-                        cbi.compiler-builtin-id-fix-empty))]
+                          module-id
+                          -1))
+                      cbi.compiler-builtin-id-fix-empty)]
+                  [_ctx-sync : unit
+                    (when
+                      (!= target-module-id last-module-id)
+                      (set! last-module-id target-module-id)
+                      (set!
+                        last-binding-ctx
+                        (cond
+                          [(< target-module-id 0) ctx]
+                          [(=
+                              target-module-id
+                              cbi.compiler-builtin-id-fix-empty)
+                            (tc-context-with-module-id
+                              ctx
+                              ""
+                              cbi.compiler-builtin-id-fix-empty)]
+                          [else
+                            (tc-context-with-module-id
+                              ctx
+                              (tc-env-key-name-text target-module-id)
+                              target-module-id)])))]
                   ;; Probe in order and rebuild at the first changed leaf.
                   [same : bool
                     (if (> plan 0)
                       (tc-top-env-leaves-unchanged?
-                        binding-ctx
+                        last-binding-ctx
                         (& sidecar)
                         plan)
-                      (tc-type-resolves-to-itself? binding-ctx before))]
+                      (tc-type-resolves-to-itself? last-binding-ctx before))]
                   [keep : bool
                     (or
                       same
                       (let
                         [after : ast.AstType
-                          (tc-resolve-type-ref binding-ctx (& before))]
+                          (tc-resolve-type-ref last-binding-ctx (& before))]
                         (unless
                           (ast.ast-type-eq? before after)
                           (set! (array-ref values value-slot) after)
@@ -140512,9 +140763,10 @@
                       (set!
                         (array-ref sidecar (- last-offset write-index))
                         plan))
-                    (set!
-                      (array-ref sidecar (+ capacity 1 write-index))
-                      name-id)
+                    (let
+                      [write-base : i64 (+ capacity 1 (* write-index 2))]
+                      (set! (array-ref sidecar write-base) name-id)
+                      (set! (array-ref sidecar (+ write-base 1)) value-slot))
                     (+= write-index 1)))
                 unit))
             (io.panic
@@ -150487,6 +150739,19 @@
           address)
         (tc-type-env-store-read env.store).interface-names)]
     (tc-chain-state-set! store (tc-chain-state-address env.store))
+    (when
+      (!= env.store 0)
+      (let
+        [parent-cleanup-count : i64
+          (unsafe
+            (ptr-read
+              (tc-type-env-store-field-ptr env.store cleanup-owner-count i64)))]
+        (when
+          (!= parent-cleanup-count 0)
+          (unsafe
+            (ptr-write!
+              (tc-type-env-store-field-ptr store cleanup-owner-count i64)
+              parent-cleanup-count)))))
     (TcTypeEnv store env.head env.abi-pad)))
 
 ;; A rewound function store invalidates address-keyed memos and any diagnostic
@@ -150792,11 +151057,22 @@
   ;; walk, so keep cache entries scoped to one checked declaration.
   (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
   (match decl
-    [(DefFn decl-meta name params ret body-box _)
+    [(DefFn decl-meta name params ret body-box metadata)
       (let
         [signature
           (try
             (tc-elide-function-signature (tc-context-type-bases ctx) params ret))]
+        (match metadata
+          [(Export _)
+            (try (tc-reject-plain-func-type ctx (& signature.ret)))
+            (for [i
+              (iterator.range 0 (ast.ast-param-list-len (& signature.params)))]
+              (match (ast.ast-param-list-get
+                (& signature.params)
+                i
+                (ast.ast-param-fallback))
+                [(Param _ ty _) (try (tc-reject-plain-func-type ctx (& ty)))]))]
+          [_ unit])
         (tc-check-fn-decl-scoped
           ctx
           global-env
@@ -150974,18 +151250,25 @@
         [env : TcTypeEnv top-env]
         [name-id : i64 (tc-check-decl-scoped-name-id ctx name)]
         [struct-name : String (tc-nominal-name-id-display name-id)]
-        (if (and
+        (when
+          (and (ast.ast-struct-repr-c? repr) (ast.ast-struct-cleanup? cleanup))
+          (return (Err (tc-struct-cleanup-repr-c-message struct-name))))
+        (when
           (ast.ast-struct-repr-c? repr)
-          (ast.ast-struct-cleanup? cleanup))
-          (Err (tc-struct-cleanup-repr-c-message struct-name))
-          (tc-check-cleanup-struct-fields-at
-            ctx
-            env
-            (& struct-name)
-            name-id
-            cleanup
-            (& fields)
-            0)))]
+          (for [i (iterator.range 0 fields.len)]
+            (match (ast.ast-field-def-list-get
+              (& fields)
+              i
+              (ast.ast-field-def-fallback))
+              [(Def _ ty _ _) (try (tc-reject-plain-func-type ctx (& ty)))])))
+        (tc-check-cleanup-struct-fields-at
+          ctx
+          env
+          (& struct-name)
+          name-id
+          cleanup
+          (& fields)
+          0))]
     [(Unsafe inner-box)
       (let
         [inner : ast.AstDecl (deref inner-box)]

@@ -743,6 +743,10 @@ Examples:
 - In a variant payload position of a pattern, a bare binder whose name spells
   a variant of the payload's enum is rejected, because it would match every
   payload. Write `(V)` to match that variant, or choose another binder name.
+- A dotted name in a pattern, at any depth, is never a binder: `E.B` is the
+  nullary variant pattern `(E.B)`, and a name that is no such variant is an
+  error. Only the names that a binding clause, `pattern-binding` or
+  `pattern-list-bindings` (§3.7.1) gives stay binders.
 
 ```lisp test=run name=enum-expected-variant exit=42 stdout=""
 (defenum Reply (Ok i64) (Err i64))
@@ -843,7 +847,11 @@ form after a field is rejected. Duplicate `:repr` metadata is rejected.
 Unknown metadata keys and unknown representation names are rejected. Cleanup
 ownership metadata is specified separately in section 4.7.1 and is not a layout
 contract. `packed`, `(:repr packed)`, and equivalent packed-layout spellings
-are reserved and rejected.
+are reserved and rejected. A `(:repr c)` struct field cannot hold a plain
+`(-> ...)` type, directly, through a nested struct field, through an enum
+payload, or as a fixed-array element: a TypeLisp function value is the address
+of a closure descriptor, not a C function pointer. Spell a C code pointer as
+`CFunc`.
 
 Both `defstruct` and `defenum` may carry the type-level declaration marker
 `(:must-use)` before their first field or variant. It takes no arguments and
@@ -3813,6 +3821,13 @@ in a `CFunc` signature, is rejected: a TypeLisp function value is the address of
 a closure descriptor and is called with the internal convention, neither of
 which is a C contract. No conversion turns such a value into a `CFunc`; C code
 supplies every `CFunc` value.
+
+A struct or enum passed by value in a C extern position or a `CFunc` signature,
+and a parameter or result of a function with `:export-symbol`, must not contain
+a plain `(-> ...)` directly, through a fixed array, through another struct
+field, or through an enum payload. Pointers, references, boxes and dynamic
+arrays carry the value indirectly and are not inspected; a `CFunc` field is
+valid.
 
 External data is a writable storage place: `(set! name value)` stores a value
 of the declared type, and `(unsafe (ptr-addr-of name))` returns a `(MutPtr T)`
@@ -9618,7 +9633,8 @@ implicit conversion from text, arrays, or raw pointers to byte buffers;
 binary APIs use explicit borrow/copy helpers.
 
 **Private dynamic buffers.** `__tl_dyn-array`,
-`__tl_make-array`, `__tl_array-push!`, and `__tl_array-data` are a private
+`__tl_make-array`, `__tl_make-array-uninit`, `__tl_array-push!`, and
+`__tl_array-data` are a private
 compiler/runtime surface, not a public growable-collection API. The former bare
 `(Array T)`, `make-array`, `array-push!`, and `array-data` aliases are rejected.
 Public growable collections route through `stdlib.vector`, take `&` / `&mut`
@@ -9633,6 +9649,16 @@ runtime contracts:
   zero payload bytes. A literal zero length uses the all-zero descriptor
   directly. For a positive length the buffer contains `n` elements of ZII
   type `T` in bulk-zeroed storage.
+- `(__tl_make-array-uninit T n)` is the `unsafe`-only uninitialized counterpart
+  of `(__tl_make-array T n)` for compiler/runtime builders that overwrite every
+  slot before reading. It is rejected outside `(unsafe ...)` and in pure
+  `comptime`, rejected for any non-ZII element type `T` or any type reaching a
+  custom cleanup hook, and carries the same active-arena ownership and escape
+  rules as `(__tl_make-array T n)`. At runtime it evaluates `n` once, traps
+  through `tl_oob_abort` on `n < 0` or `n * sizeof(T)` overflow, returns an
+  all-zero empty descriptor with zero allocation for literal or runtime `0`,
+  and allocates `n * sizeof(T)` uninitialized bytes via `tl_alloc` (without
+  zero-filling) for positive `n`.
 - `(__tl_make-array value ...)` is the explicit-value form. It evaluates
   each operand once in source order and stores one element per operand using
   the ordinary array literal ownership rules. The two-operand form selects

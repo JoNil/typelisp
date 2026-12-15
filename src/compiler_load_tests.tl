@@ -4730,7 +4730,7 @@
 (define (compiler-load-package-extern-typelisp-abi-ok?) : bool
   (let
     [ok : bool true]
-    (for [kind (iterator.range 0 2)]
+    (for [kind (iterator.range 0 3)]
       (let
         [row : tli.TliFnDecl
           (tli.TliFnDecl
@@ -4738,9 +4738,10 @@
             "dep.src.lib"
             "_tl_dep_src_lib_helper"
             0
-            (if (= kind 0)
-              0
-              1)
+            (match kind
+              [0 0]
+              [1 1]
+              [_ tli.tli-fn-meta-wrapped-export])
             (if (= kind 0)
               ""
               "helper_c")
@@ -4772,9 +4773,10 @@
         (unless
           (string.eq
             (& sym)
-            (if (= kind 0)
-              "_tl_dep_src_lib_helper"
-              "helper_c$typelisp"))
+            (match kind
+              [0 "_tl_dep_src_lib_helper"]
+              [1 "helper_c$typelisp"]
+              [_ "_tl_dep_src_lib_helper$helper_c$typelisp"]))
           (set! ok false))))
     ok))
 

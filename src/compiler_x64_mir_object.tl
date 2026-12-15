@@ -713,6 +713,54 @@
     (set! b.seh-stack-alloc stack-alloc)
     (set! b.seh-prolog-end (- prolog-end (array-ref b.block-starts.slots at)))))
 
+;; Whether only jumps enter block `b` of `fu`: what comes before it leaves, or
+;; jumps elsewhere.
+(define (mir-block-jumped-to?
+  [instrs : (& mir_instrs.Vec)]
+  [blocks : (& mir_i64s.Vec)]
+  [fu : (& MirFunctionUnit)]
+  [b : i64]) : bool
+  (let
+    [lo : i64 (array-ref blocks.slots (+ fu.block-start b))]
+    (and
+      (> lo fu.instr-start)
+      (let
+        [ins : MirInstr (array-ref instrs.slots (- lo 1))]
+        [op : i64 (cast ins.op : i64)]
+        (or
+          (= op mir-op-ret)
+          (= op mir-op-jmp-sym)
+          (= op mir-op-jmp-r)
+          (and
+            (= op mir-op-jmp)
+            (!= (array-ref blocks.slots (+ fu.block-start ins.imm)) lo)))))))
+
+;; The shared-tail anchor that stands for all of block `b`, or -1: the plan
+;; cuts the block at its start and lets its labels move (anchor mark 2), and
+;; only jumps enter it.
+(define (mir-rebound-anchor
+  [object-unit : (& MirObjectUnit)]
+  [fu : (& MirFunctionUnit)]
+  [b : i64]) : i64
+  (let
+    [k : i64 (array-ref object-unit.fn-block-starts.slots (+ fu.block-start b))]
+    [at : i64
+      (if (and
+        (< k object-unit.fn-tail.len)
+        (< k (+ fu.instr-start fu.instr-len)))
+        (- -2 (array-ref object-unit.fn-tail.slots k))
+        -1)]
+    (if (and
+      (>= at 0)
+      (= (array-ref object-unit.fn-tail.slots at) 2)
+      (mir-block-jumped-to?
+        (& object-unit.fn-instrs)
+        (& object-unit.fn-block-starts)
+        fu
+        b))
+      at
+      -1)))
+
 ;; The first block of the unwind range that block `b` of `fu` lies in, or -1
 ;; ahead of the prologue.
 (define (mir-seh-range [fu : (& MirFunctionUnit)] [b : i64]) : i64
@@ -881,6 +929,8 @@
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
+      ;; The most frequent ones first: register moves and loads.
+      [(<= opcode mir-op-load) (cast ins.dst : i64)]
       [(or
           (= opcode mir-op-store-r)
           (= opcode mir-op-store-i)
@@ -2324,6 +2374,28 @@
                     (!= (array-ref block-labels target) lid))
                   (return (Err "mir: block named twice")))
                 (set! (array-ref block-labels target) lid)))))
+        (for [b (iterator.range 0 bcount)]
+          (let
+            [at : i64 (mir-rebound-anchor object-unit fn-unit b)]
+            (when
+              (and
+                (>= at 0)
+                (< (array-ref block-labels b) 0)
+                ;; Empty blocks ahead run on into this one, and one is named.
+                (or
+                  (!=
+                    (array-ref
+                      object-unit.fn-block-starts.slots
+                      (+ fn-unit.block-start (- b 1)))
+                    (array-ref
+                      object-unit.fn-block-starts.slots
+                      (+ fn-unit.block-start b)))
+                  (=
+                    (array-ref block-labels (- b 1))
+                    (mir-anchor-id! image anchors at))))
+              (set!
+                (array-ref block-labels b)
+                (mir-anchor-id! image anchors at)))))
         (for [k (iterator.range fn-unit.instr-start i-end)]
           (let
             [ins : MirInstr (array-ref object-unit.fn-instrs.slots k)]
@@ -2341,6 +2413,13 @@
                     (array-ref block-labels target)
                     (sym.temporary! (&mut image.table)))))))))
       (for [b (iterator.range 0 bcount)]
+        (let
+          [at : i64 (mir-rebound-anchor object-unit fn-unit b)]
+          (when
+            (and
+              (>= at 0)
+              (= (array-ref block-labels b) (array-ref anchors at)))
+            (continue)))
         (when
           (>= (array-ref block-labels b) 0)
           (try (asm.define-label-id! image (array-ref block-labels b))))

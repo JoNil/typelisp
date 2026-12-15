@@ -750,6 +750,10 @@
     : lower_i64_i64_map.Map
     (lower_i64_i64_map.with-capacity 16)]
   [alias-overlay-valid : bool true]
+  [alias-overlay-dirty-keys
+    : (__tl_dyn-array i64)
+    (unobserved (__tl_make-array i64 0))]
+  [alias-overlay-dirty-len : i64 (unobserved 0)]
   [alias-symbol-memo : (__tl_dyn-array i64) (__tl_make-array i64 0)]
   [canonical-path-count : i64 0]
   [canonical-path-memo-arena : i64 0]
@@ -6074,28 +6078,71 @@
   [ids : (&mut ids lower_i64_i64_map.Map)]
   [source-id : i64]
   [logical-id : i64]) : unit
-  (if (>= ids.len ids.growth-limit)
-    (in-arena
-      (lower-alias-overlay-owner-arena lower-state)
+  (let
+    [before-len : i64 ids.len]
+    [grew? : bool (>= before-len ids.growth-limit)]
+    (if grew?
+      (in-arena
+        (lower-alias-overlay-owner-arena lower-state)
+        (lower_i64_i64_map.insert-ref! ids source-id logical-id))
       (lower_i64_i64_map.insert-ref! ids source-id logical-id))
-    (lower_i64_i64_map.insert-ref! ids source-id logical-id)))
+    (when
+      (> ids.len before-len)
+      (let
+        [dlen : i64 (compiler-lower-state-alias-overlay-dirty-len lower-state)]
+        (if (or grew? (< dlen 0) (>= dlen 256))
+          (compiler-lower-state-set-alias-overlay-dirty-len! lower-state -1)
+          (let
+            [dkeys-box : (Box (__tl_dyn-array i64))
+              (compiler-lower-state-alias-overlay-dirty-keys-box lower-state)]
+            (if (= (array-length (__tl-box-place dkeys-box)) 0)
+              (let
+                [fresh : (__tl_dyn-array i64)
+                  (in-arena
+                    (lower-alias-overlay-owner-arena lower-state)
+                    (__tl_make-array i64 256))]
+                (set! (array-ref fresh dlen) source-id)
+                (compiler-lower-state-set-alias-overlay-dirty-keys!
+                  lower-state
+                  fresh))
+              (set! (array-ref (__tl-box-place dkeys-box) dlen) source-id))
+            (compiler-lower-state-set-alias-overlay-dirty-len!
+              lower-state
+              (+ dlen 1))))))))
 
 ;; The overlay set is insert-only, so an empty table has no tombstones and
-;; already has its full growth limit. Clearing costs its whole capacity, so
-;; skip it for a table that is already empty; when non-empty, stage the 4-word
-;; header in a local so `clear-ref!` keeps its bounds-check-eliminated 8x
-;; unrolled clear loop.
+;; already has its full growth limit. Skip already-empty tables, and when only
+;; a small set of distinct keys was inserted without resizing, clear their
+;; exact slots in reverse insertion order instead of memsetting the entire
+;; high-water-mark backing table.
 (define (lower-alias-overlay-clear-state! [lower-state : CompilerLowerState]) : unit
   (let
     [ids-box : (Box lower_i64_i64_map.Map)
       (compiler-lower-state-alias-overlay-ids-box lower-state)]
+    [dlen : i64 (compiler-lower-state-alias-overlay-dirty-len lower-state)]
     (when
       (> (__tl-project-field (__tl-box-place ids-box) len) 0)
       (let
         [ids : lower_i64_i64_map.Map
           (compiler-lower-state-alias-overlay-ids lower-state)]
-        (lower_i64_i64_map.clear-ref! (&mut ids))
-        (compiler-lower-state-set-alias-overlay-ids! lower-state ids)))))
+        [cap : i64 (lower_i64_i64_map.capacity (& ids))]
+        (if (and (>= dlen 0) (< (* dlen 8) cap))
+          (let
+            [dkeys : (__tl_dyn-array i64)
+              (compiler-lower-state-alias-overlay-dirty-keys lower-state)]
+            [i : i64 (- dlen 1)]
+            (while (>= i 0)
+              (let
+                [slot : i64
+                  (lower_i64_i64_map.find-index (& ids) (array-ref dkeys i))]
+                (when (>= slot 0) (set! (array-ref ids.slots slot).key 0)))
+              (-= i 1))
+            (set! ids.len 0))
+          (lower_i64_i64_map.clear-ref! (&mut ids)))
+        (compiler-lower-state-set-alias-overlay-ids! lower-state ids)))
+    (when
+      (!= dlen 0)
+      (compiler-lower-state-set-alias-overlay-dirty-len! lower-state 0))))
 
 (define (lower-alias-overlay-reset! [lower-state : CompilerLowerState]) : unit
   ;; The set is consulted only while constructing the current overlay.
@@ -17644,13 +17691,31 @@
       (lower-register-word-sse-type? (& (ast.ty-node-get inner)))]
     [_ false]))
 
+;; A global operand carries only its symbol. Give the load an explicit f64
+;; definition so Pack and one-word struct users see the same SSE class.
+(define (lower-materialize-sse-global
+  [state : LowerState]
+  [name : i64]
+  [ty : ast.AstType]) : LowerExpr
+  (match (lower-state-alloc-var state)
+    [(Alloc allocated var-id)
+      (Expr
+        (lower-state-emit allocated (Mov var-id (Global name) (F64)))
+        (Var var-id)
+        ty)]))
+
 (define (lower-materialize-register-word
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [from-ty : ast.AstType]
   [word-ty : ast.AstType]) : LowerExpr
   (if (lower-type-eq-borrowed (& from-ty) (& word-ty))
-    (Expr state value word-ty)
+    (match (& value)
+      [(Global name)
+        (if (lower-register-word-sse-type? (& word-ty))
+          (lower-materialize-sse-global state name word-ty)
+          (Expr state value word-ty))]
+      [_ (Expr state value word-ty)])
     (if (lower-register-word-sse-type? (& word-ty))
       (lower-bitcast-value state value (U64) word-ty)
       (Expr state value word-ty))))
@@ -29316,15 +29381,7 @@
                   (= words 1)
                   (lower-register-word-sse-type?
                     (& (lower-register-word-type ctx (& t) 0))))
-                (match (lower-state-alloc-var s)
-                  [(Alloc allocated var-id)
-                    (Ok
-                      (Expr
-                        (lower-state-emit
-                          allocated
-                          (Mov var-id (Global name) (F64)))
-                        (Var var-id)
-                        t))])]
+                (Ok (lower-materialize-sse-global s name t))]
               [else (Ok (Expr s (Global name) t))]))]
         [_ (Ok (Expr s v t))])]))
 
@@ -32274,12 +32331,15 @@
         value-box
         origin)]
     [(FixedMakeArray _ _) (lower-fixed-make-array scope.ctx state expr-ty)]
-    [(MakeArray elem-ty-id len-box)
+    [(or (MakeArray elem-ty-id len-box) (MakeArrayUninit elem-ty-id len-box))
       (lower-make-array
         scope
         state
         (tc_core.tc-context-type-get scope.ctx elem-ty-id)
-        len-box)]
+        len-box
+        (match expr
+          [(MakeArrayUninit _ _) true]
+          [_ false]))]
     [(Array values) (lower-array-literal scope state values expr-ty origin)]
     [(DynArray values)
       (lower-dyn-array-literal scope state values expr-ty origin)]
@@ -33866,10 +33926,10 @@
                       (& (Var buf-var))
                       values
                       resolved-elem))]
-                (lower-make-array-store-fat
+                (lower-make-array-store-fat-value
                   final-state
                   arr-ty
-                  buf-var
+                  (Var buf-var)
                   (I64 count)))])))]
     [_
       (Err
@@ -41882,71 +41942,112 @@
           arr-value
           arr-ty))]))
 
-(define (lower-make-array-store-fat
+(define (lower-make-array-alloc-bytes
+  [state : LowerState]
+  [len-i64 : ir.CompilerIrValue]
+  [elem-size : i64]
+  [uninit? : bool]) : ResultLowerExpr
+  (match (lower-emit-binop-borrowed
+    state
+    (Mul)
+    (& len-i64)
+    (& (I64 elem-size))
+    (& (I64)))
+    [(Expr byte-state byte-count _)
+      (match (lower-state-alloc-var byte-state)
+        [(Alloc buf-alloc buf-var)
+          (let
+            [alloc-state : LowerState
+              (lower-state-emit
+                buf-alloc
+                (ir.ir-call
+                  buf-var
+                  (lower-tl-alloc-symbol)
+                  (One byte-count)
+                  (U64)))]
+            (if uninit?
+              (Ok (Expr alloc-state (Var buf-var) (U64)))
+              (match (try
+                (lower-runtime-call-values
+                  alloc-state
+                  (lower-tl-array-zero-symbol)
+                  (ir.compiler-ir-value-seq2 (Var buf-var) byte-count)
+                  (& (Unit))))
+                [(Expr done-state _ _)
+                  (Ok (Expr done-state (Var buf-var) (U64)))])))])]))
+
+(define (lower-fresh-label-id [state : LowerState] [prefix : String]) : i64
+  (match (lower-state-fresh-label state prefix)
+    [(Label _ id) id]))
+
+(define (lower-make-array-alloc-uninit
   [state : LowerState]
   [arr-ty : ast.AstType]
-  [buf-var : i64]
-  [len-i64 : ir.CompilerIrValue]) : ResultLowerExpr
-  (lower-make-array-store-fat-value state arr-ty (Var buf-var) len-i64))
-
-(define (lower-make-array-alloc-and-zero
-  [state : LowerState]
-  [buf-var : i64]
-  [byte-count : ir.CompilerIrValue]) : ResultLowerState
-  (let
-    [alloc-state : LowerState
-      (lower-state-emit
-        state
-        (ir.ir-call buf-var (lower-tl-alloc-symbol) (One byte-count) (U64)))]
-    [lowered
-      (try
-        (lower-runtime-call-values
-          alloc-state
-          (lower-tl-array-zero-symbol)
-          (ir.compiler-ir-value-seq2 (Var buf-var) byte-count)
-          (& (Unit))))]
-    (match lowered
-      [(Expr done-state _ _) (Ok done-state)])))
-
-(define (lower-make-array-zero-literal-length? [len : ast.AstExpr]) : bool
-  (match (ast.ast-expr-unspan (& len))
-    [(Literal (Int value _)) (= value 0)]
-    [_ false]))
+  [len-i64 : ir.CompilerIrValue]
+  [elem-size : i64]) : ResultLowerExpr
+  (match (try (lower-reserve-inline-storage state 16 arr-ty))
+    [(Expr s0 arr-value _)
+      (let
+        [s0 : LowerState (lower-store-at-offset s0 arr-value 8 len-i64 (I64))]
+        [empty-label : i64 (lower-fresh-label-id s0 "make_array_uninit_empty")]
+        [alloc-label : i64 (lower-fresh-label-id s0 "make_array_uninit_alloc")]
+        [done-label : i64 (lower-fresh-label-id s0 "make_array_uninit_done")]
+        [empty-start : LowerState
+          (lower-state-finish-block
+            (match (lower-emit-binop-borrowed
+              s0
+              (Eq)
+              (& len-i64)
+              (& (I64 0))
+              (& (I64)))
+              [(Expr s4 is-zero _)
+                (lower-state-emit s4 (Branch is-zero empty-label alloc-label))])
+            empty-label)]
+        [empty-end : LowerState
+          (lower-state-emit
+            (lower-store-at-offset
+              empty-start
+              arr-value
+              0
+              (& (ir.CompilerIrValue.I64 0))
+              (U64))
+            (Jump done-label))]
+        (match (try
+          (lower-make-array-alloc-bytes
+            (lower-state-finish-block empty-end alloc-label)
+            len-i64
+            elem-size
+            true))
+          [(Expr alloc-state buf-val _)
+            (Ok
+              (Expr
+                (lower-state-finish-block
+                  (lower-state-emit
+                    (lower-store-at-offset
+                      alloc-state
+                      arr-value
+                      0
+                      buf-val
+                      (U64))
+                    (Jump done-label))
+                  done-label)
+                arr-value
+                arr-ty))]))]))
 
 (define (lower-make-array-alloc-buffer
   [state : LowerState]
   [arr-ty : ast.AstType]
   [len-i64 : ir.CompilerIrValue]
-  [elem-size : i64]) : ResultLowerExpr
-  (if (= elem-size 0)
-    (lower-make-array-store-fat-value state arr-ty (I64 0) len-i64)
-    (match (lower-emit-binop-borrowed
-      state
-      (Mul)
-      (& len-i64)
-      (& (I64 elem-size))
-      (& (I64)))
-      [(Expr byte-state byte-count _)
-        (match (lower-state-alloc-var byte-state)
-          [(Alloc buf-alloc buf-var)
-            (let
-              [zero-state
-                (try
-                  (lower-make-array-alloc-and-zero buf-alloc buf-var byte-count))]
-              (lower-make-array-store-fat zero-state arr-ty buf-var len-i64))])])))
-
-(define (lower-make-array-after-max-check
-  [state : LowerState]
-  [fail-label : i64]
-  [alloc-label : i64]
-  [arr-ty : ast.AstType]
-  [len-i64 : ir.CompilerIrValue]
-  [elem-size : i64]) : ResultLowerExpr
-  (let
-    [fail-start : LowerState (lower-state-finish-block state fail-label)]
-    [alloc-start : LowerState
-      (lower-state-finish-block (lower-oob-abort fail-start) alloc-label)]
-    (lower-make-array-alloc-buffer alloc-start arr-ty len-i64 elem-size)))
+  [elem-size : i64]
+  [uninit? : bool]) : ResultLowerExpr
+  (cond
+    [(= elem-size 0)
+      (lower-make-array-store-fat-value state arr-ty (I64 0) len-i64)]
+    [uninit? (lower-make-array-alloc-uninit state arr-ty len-i64 elem-size)]
+    [else
+      (match (try (lower-make-array-alloc-bytes state len-i64 elem-size false))
+        [(Expr zero-state buf-val _)
+          (lower-make-array-store-fat-value zero-state arr-ty buf-val len-i64)])]))
 
 (define (lower-make-array-from-len
   [ctx : tc_core.TcContext]
@@ -41954,7 +42055,8 @@
   [elem-ty : ast.AstType]
   [len-value : ir.CompilerIrValue]
   [len-ty : ast.AstType]
-  [len-expr : ast.AstExpr]) : ResultLowerExpr
+  [len-expr : ast.AstExpr]
+  [uninit? : bool]) : ResultLowerExpr
   (let
     [resolved-elem : ast.AstType (tc_core.tc-resolve-type ctx elem-ty)]
     (match (lower-cast-value state len-value len-ty (I64))
@@ -41963,67 +42065,74 @@
           [elem-size : i64 (lower-type-size ctx resolved-elem)]
           [arr-ty : ast.AstType (ast.ast-ty-dyn-array (& resolved-elem))]
           (if (or
-            (lower-make-array-zero-literal-length? len-expr)
+            (match (ast.ast-expr-unspan (& len-expr))
+              [(Literal (Int value _)) (= value 0)]
+              [_ false])
             (match (& len-i64)
               [(I64 literal-len) (= literal-len 0)]
               [_ false]))
             (lower-make-array-store-fat-value len-state arr-ty (I64 0) (I64 0))
-            (match (lower-state-fresh-label len-state "make_array_len_nonneg")
-              [(Label s1 check-max-label)
-                (match (lower-state-fresh-label s1 "make_array_len_fail")
-                  [(Label s2 fail-label)
-                    (match (lower-state-fresh-label s2 "make_array_len_ok")
-                      [(Label s3 alloc-label)
-                        (match (lower-emit-binop-borrowed
-                          s3
-                          (Le)
-                          (& (I64 0))
-                          (& len-i64)
-                          (& (I64)))
-                          [(Expr s4 non-negative _)
-                            (let
-                              [check-start : LowerState
-                                (lower-state-finish-block
-                                  (lower-state-emit
-                                    s4
-                                    (Branch
-                                      non-negative
-                                      check-max-label
-                                      fail-label))
-                                  check-max-label)]
-                              [max-len : i64
-                                (if (= elem-size 0)
-                                  9223372036854775807
-                                  (/ 9223372036854775807 elem-size))]
-                              (match (lower-emit-binop-borrowed
-                                check-start
-                                (Le)
-                                (& len-i64)
-                                (& (I64 max-len))
-                                (& (I64)))
-                                [(Expr s5 within-max _)
-                                  (lower-make-array-after-max-check
-                                    (lower-state-emit
-                                      s5
-                                      (Branch within-max alloc-label fail-label))
-                                    fail-label
-                                    alloc-label
-                                    arr-ty
-                                    len-i64
-                                    elem-size)]))])])])])))])))
+            (let
+              [check-max-label : i64
+                (lower-fresh-label-id len-state "make_array_len_nonneg")]
+              [fail-label : i64
+                (lower-fresh-label-id len-state "make_array_len_fail")]
+              [alloc-label : i64
+                (lower-fresh-label-id len-state "make_array_len_ok")]
+              [check-start : LowerState
+                (lower-state-finish-block
+                  (match (lower-emit-binop-borrowed
+                    len-state
+                    (Le)
+                    (& (I64 0))
+                    (& len-i64)
+                    (& (I64)))
+                    [(Expr s4 non-negative _)
+                      (lower-state-emit
+                        s4
+                        (Branch non-negative check-max-label fail-label))])
+                  check-max-label)]
+              [max-len : i64
+                (if (= elem-size 0)
+                  9223372036854775807
+                  (/ 9223372036854775807 elem-size))]
+              [fail-start : LowerState
+                (lower-state-finish-block
+                  (match (lower-emit-binop-borrowed
+                    check-start
+                    (Le)
+                    (& len-i64)
+                    (& (I64 max-len))
+                    (& (I64)))
+                    [(Expr s5 within-max _)
+                      (lower-state-emit
+                        s5
+                        (Branch within-max alloc-label fail-label))])
+                  fail-label)]
+              (lower-make-array-alloc-buffer
+                (lower-state-finish-block
+                  (lower-oob-abort fail-start)
+                  alloc-label)
+                arr-ty
+                len-i64
+                elem-size
+                uninit?))))])))
 
 (define (lower-make-array
   [scope : LowerExprScope]
   [state : LowerState]
   [elem-ty : ast.AstType]
-  [len-id : i64]) : ResultLowerExpr
+  [len-id : i64]
+  [uninit? : bool]) : ResultLowerExpr
   (match (try
     (lower-integer-expr-with-expected-or-actual-id
       scope
       state
       len-id
       (& (I64))
-      "lower: __tl_make-array length must be integer"))
+      (if uninit?
+        "lower: __tl_make-array-uninit length must be integer"
+        "lower: __tl_make-array length must be integer")))
     [(Expr len-state len-value len-ty)
       (lower-make-array-from-len
         scope.ctx
@@ -42031,7 +42140,8 @@
         elem-ty
         len-value
         len-ty
-        (tc_core.tc-context-expr-get scope.ctx len-id))]))
+        (tc_core.tc-context-expr-get scope.ctx len-id)
+        uninit?)]))
 
 ;; `(array-ref arr index)` -> bounds-checked typed element load.
 ;; Read an array element given its address. For a memory aggregate
@@ -48528,8 +48638,9 @@
   (match (lower-context-unspan (& ctx) (& expr))
     [(or (Ann inner-box _) (Cast inner-box _) (Borrow _ _ inner-box)
          (Unary _ inner-box) (FixedMakeArray _ inner-box)
-         (MakeArray _ inner-box) (StructGet inner-box _) (TupleRef inner-box _)
-         (Box inner-box) (BoxGet inner-box) (BoxTake inner-box))
+         (MakeArray _ inner-box) (MakeArrayUninit _ inner-box)
+         (StructGet inner-box _) (TupleRef inner-box _) (Box inner-box)
+         (BoxGet inner-box) (BoxTake inner-box))
       (lower-spmd-reduce-node-writes-id? ctx name inner-box)]
     [(or (Binary _ left-box right-box) (ArrayRef left-box right-box)
          (ArrayPush left-box right-box) (StringRef left-box right-box)
@@ -77127,69 +77238,52 @@
         [(Ok _) unit]
         [(Err _) unit]))))
 
+;; The interned `X$typelisp` of a C export body's link text, wrapped or not;
+;; -1 for any other symbol.
+(define (lower-c-export-identity-id [symbol-id : i64]) : i64
+  (if (< symbol-id 0)
+    -1
+    (let
+      [export : String
+        (cabi.compiler-abi-c-export-symbol
+          (& (ir.compiler-ir-symbol-text symbol-id)))]
+      (if (= (string.string-length (& export)) 0)
+        -1
+        (ci.intern (cabi.compiler-abi-c-export-body-symbol export))))))
+
+;; Materialize each deferred C export that another export of the same C symbol
+;; collides with, so that symbol validation sees both.
 (define (lower-collect-duplicate-deferred-extern-syms!
   [deferred : (& LowerDeferredHydratedExternBuilder)]
   [needed-syms : (&mut lower_i64_i64_map.Map)]) : unit
   (let
-    [deferred-len : i64 deferred.len]
-    [first-mod : i64 -1]
-    [multi-mod? : bool false]
-    (when
-      (>= deferred-len 2)
-      (for [di (iterator.range 0 deferred-len)]
-        (let
-          [item : LowerDeferredHydratedExtern (array-ref deferred.slots di)]
+    [owners : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 32)]
+    (for [di (iterator.range 0 deferred.len)]
+      (let
+        [item : LowerDeferredHydratedExtern (array-ref deferred.slots di)]
+        [identity : i64
           (match item.kind
             [(LowerDeferredHydratedKind.Extern)
-              (when
-                (>= item.symbol-id 0)
+              (lower-c-export-identity-id item.symbol-id)]
+            [_ -1])]
+        (when
+          (>= identity 0)
+          (let
+            [key : i64 (ir.compiler-ir-symbol-id identity)]
+            (when
+              (lower_i64_i64_map.contains? needed-syms key)
+              (lower-collect-needed-sym! needed-syms item.symbol-id))
+            (match (lower_i64_i64_map.get (& owners) key)
+              [(LookupMissing)
+                (lower_i64_i64_map.insert-ref! (&mut owners) key di)]
+              [(LookupFound first)
                 (let
-                  [sym-text : String
-                    (ir.compiler-ir-symbol-text item.symbol-id)]
+                  [other : LowerDeferredHydratedExtern
+                    (array-ref deferred.slots first)]
                   (when
-                    (cabi.compiler-abi-c-export-body-symbol? (& sym-text))
-                    (if (< first-mod 0)
-                      (set! first-mod item.module-id)
-                      (when
-                        (!= item.module-id first-mod)
-                        (set! multi-mod? true)
-                        (break))))))]
-            [_ unit])))
-      (when
-        multi-mod?
-        (let
-          [extern-owners : lower_i64_i64_map.Map
-            (lower_i64_i64_map.with-capacity 32)]
-          (for [di (iterator.range 0 deferred-len)]
-            (let
-              [item : LowerDeferredHydratedExtern (array-ref deferred.slots di)]
-              (match item.kind
-                [(LowerDeferredHydratedKind.Extern)
-                  (when
-                    (>= item.symbol-id 0)
-                    (let
-                      [sym-text : String
-                        (ir.compiler-ir-symbol-text item.symbol-id)]
-                      (when
-                        (cabi.compiler-abi-c-export-body-symbol? (& sym-text))
-                        (let
-                          [sym-key : i64
-                            (ir.compiler-ir-symbol-id item.symbol-id)]
-                          (match (lower_i64_i64_map.get
-                            (& extern-owners)
-                            sym-key)
-                            [(LookupMissing)
-                              (lower_i64_i64_map.insert-ref!
-                                (&mut extern-owners)
-                                sym-key
-                                item.module-id)]
-                            [(LookupFound prev-mod)
-                              (when
-                                (!= prev-mod item.module-id)
-                                (lower-collect-needed-sym!
-                                  needed-syms
-                                  item.symbol-id))])))))]
-                [_ unit]))))))))
+                    (!= other.module-id item.module-id)
+                    (lower-collect-needed-sym! needed-syms other.symbol-id)
+                    (lower-collect-needed-sym! needed-syms item.symbol-id)))])))))))
 
 (define (lower-flush-deferred-hydrated-externs!
   [lower-state : CompilerLowerState]
@@ -77242,14 +77336,11 @@
                   (ci.intern
                     (cabi.compiler-abi-c-export-body-symbol
                       (ir.compiler-ir-symbol-text elink))))))
-            (when
-              (and
-                (not (ast.ast-extern-abi-c? eabi))
-                (>= elink 0)
-                (let
-                  [elink-text : String (ir.compiler-ir-symbol-text elink)]
-                  (cabi.compiler-abi-c-export-body-symbol? (& elink-text))))
-              (lower-collect-needed-sym! (&mut needed-syms) elink)))]))
+            (unless
+              (ast.ast-extern-abi-c? eabi)
+              (lower-collect-needed-sym!
+                (&mut needed-syms)
+                (lower-c-export-identity-id elink))))]))
     (lower-collect-duplicate-deferred-extern-syms! deferred (&mut needed-syms))
     (let
       [mat-externs : ir.CompilerIrExternBuilder

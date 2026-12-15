@@ -3199,6 +3199,7 @@
   (compiler-parse-tag-expr-array "array" 222)
   (compiler-parse-tag-expr-fixed-make-array "make-array" 315)
   (compiler-parse-tag-expr-make-array "__tl_make-array" 223)
+  (compiler-parse-tag-expr-make-array-uninit "__tl_make-array-uninit" 321)
   (compiler-parse-tag-expr-array-ref "array-ref" 240)
   (compiler-parse-tag-expr-array-ref "__tl_array-ref")
   ;; Removed public place spellings retain parser tags solely to produce focused
@@ -6377,6 +6378,17 @@
             (InvalidPattern)
             "parse: slice pattern `&` must be followed by exactly one rest binding or `_`"))))))
 
+;; A dotted name written in a pattern is never a binder: `E.B` is the nullary
+;; variant pattern `(E.B)` (SPEC 3.5.1). The name may carry a hygiene identity.
+;; Slash-qualified names are not handled here (#11808).
+(define (parse-ast-dotted-pattern-name? [name-id : i64]) : bool
+  (let
+    [written : i64
+      (ci.intern-active-syntax-source-name-id-or name-id true name-id)]
+    (and
+      (>= (ci.intern-first-dot written) 0)
+      (<= (ci.intern-qualified-last-slash written) 0))))
+
 (define (parse-ast-pattern
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -6399,7 +6411,14 @@
               dispatch
               s
               CompilerParseSemanticOriginKind.BindingDefinition)
-            (Ok (ast.ast-pat-binding-id name-id))]))]
+            ;; `macro-pattern-to-spanned-sexpr` marks a computed dotted binder
+            ;; by complementing its end column, and it stays a binder.
+            (Ok
+              (if (and
+                (parse-ast-dotted-pattern-name? name-id)
+                (>= (reader.spanned-sexpr-span s).end-col 0))
+                (ast.ast-pat-variant-id name-id (ast.ast-pattern-list-new))
+                (ast.ast-pat-binding-id name-id)))]))]
     [(List (slice (Sym name _) & args))
       (let
         [name-id : i64 (ci.intern-syntax-id-value name)]
@@ -7345,25 +7364,31 @@
         [(Err _) (parse-ast-dyn-array-literal dispatch pools rest)])]
     [_ (parse-ast-dyn-array-literal dispatch pools rest)]))
 
-(define (parse-ast-fixed-make-array
+(define (parse-ast-typed-make-array
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
+  [rest : reader.SpannedSexpr]
+  [fixed? : bool]) : ResultAstExpr
   (match (reader.spanned-sexpr-view rest)
     [(List (slice elem-ty len) _)
       (let
         [parsed-ty (try (parse-ast-type-spanned dispatch pools elem-ty))]
         [parsed-len (try (parse-ast-expr-with-pools dispatch pools len))]
+        [ty-id : i64
+          (ast.ast-type-pool-cell-push! pools.type-pool (& parsed-ty))]
         (Ok
-          (ast.ast-expr-fixed-make-array-with-pools
+          (ast.ast-node-pool-context-expr-push
             pools
-            (& parsed-ty)
-            parsed-len)))]
+            (if fixed?
+              (ast.AstExpr.FixedMakeArray ty-id parsed-len)
+              (ast.AstExpr.MakeArrayUninit ty-id parsed-len)))))]
     [_
       (Err
         (parse-kind-message
           (MalformedForm)
-          "parse: make-array expects exactly one type and one length"))]))
+          (if fixed?
+            "parse: make-array expects exactly one type and one length"
+            "parse: __tl_make-array-uninit expects exactly one type and one length")))]))
 
 (define (parse-ast-array-ref-like
   [dispatch : sym_i64_env.SymI64Env]
@@ -8502,16 +8527,17 @@
               [parsed-pattern (try (parse-ast-pattern dispatch pools pattern))]
               (compiler-parse-semantic-pattern-origins! dispatch pattern)
               (let
+                [at : token.SourceSpan (reader.spanned-sexpr-span pattern)]
                 [parsed-body
                   (try (parse-ast-match-arm-body dispatch pools body-tail))]
+                (when (< at.end-col 0) (set! at.end-col (bit-not at.end-col)))
                 (Ok
                   (ast.ast-match-arm
                     parsed-pattern
                     (ast.ast-expr-spanned-with-pools
                       pools
                       parsed-body
-                      (ast-source-span-from-source-span
-                        (reader.spanned-sexpr-span pattern)))))))]
+                      (ast-source-span-from-source-span at))))))]
           [_
             (Err
               (parse-kind-message (MalformedForm) "parse: malformed match arm"))]))]
@@ -8835,7 +8861,10 @@
     [compiler-parse-tag-expr-tuple-ref parse-ast-tuple-ref]
     [compiler-parse-tag-expr-array parse-ast-array]
     [compiler-parse-tag-expr-make-array parse-ast-make-array]
-    [compiler-parse-tag-expr-fixed-make-array parse-ast-fixed-make-array]
+    [compiler-parse-tag-expr-fixed-make-array
+      (parse-ast-typed-make-array dispatch pools rest true)]
+    [compiler-parse-tag-expr-make-array-uninit
+      (parse-ast-typed-make-array dispatch pools rest false)]
     [compiler-parse-tag-expr-array-ref
       (parse-ast-array-ref-like dispatch pools false rest)]
     [compiler-parse-tag-expr-array-set parse-ast-array-set]
