@@ -4,3 +4,6 @@
 c14c119e5da58f1477d00243ab50dacb074f49e4	numerical-failure	https://github.com/JoNil-Botta/typelisp/pull/10356
 # 6c34867150 telescopes over 7 coalesced merges (3a97b05ddb..720646c5d2; #11521): every PR record is comparable and the span's class-M A is -1037.7 ppm against the 1000 ppm bound, an improvement from the b864833a46 / 03921ff16b interaction.
 6c3486715046a571b2be86056ea6830bae790c38	numerical-failure	https://github.com/JoNil/typelisp/pull/11521
+# #11864 changed the procedure hash (02d484e4 to b9126213). Run 49452811908 was cancelled before measuring #11867, so its old-procedure +6,184,307 Ir (49447412010) is reported only.
+# Run 49454256966 reproduced #11875's +55,419 Ir exactly. The measured 842d638a71..a8c7cd632d span is +5,573,398 Ir (+49.833 ppm). No cross-procedure residual is inferred.
+a8c7cd632da6eb5cd4b9f1c44e49a3d9d346b017	comparability-failure	https://github.com/JoNil/typelisp/actions/runs/49454256966
