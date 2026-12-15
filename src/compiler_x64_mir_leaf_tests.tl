@@ -8449,6 +8449,51 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
       (> (idle-saves (& u) "reads") 0)
       "a stack argument is read past the saves")))
 
+;; A zero extension goes behind the same one in the same block, also from another
+;; register; behind another instruction or width it stays.
+(test
+  mir-repeated-zero-extensions-go
+  (for [k (iterator.range 0 6)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ends (mir_leaf.tail-ends-new)]
+      ;; Two equal `add`s are both needed.
+      [op : i64
+        (if (= k 5)
+          mir_obj.mir-op-alu-ri
+          mir_obj.mir-op-mov-zx)]
+      [src : i64
+        (if (= k 1)
+          1
+          0)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) op 1 0 src 0 0)
+      (when (= k 2) (push-ins! (&mut b) mir_obj.mir-op-setcc 1 0 0 0 0))
+      (let
+        [start : i64
+          (if (= k 3)
+            1
+            0)]
+        (when (= k 3) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
+        (push-ins!
+          (&mut b)
+          op
+          (if (= k 4)
+            2
+            1)
+          0
+          src
+          0
+          0)
+        (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+        (mir_leaf.compact-block! (&mut b) start false (&mut ends)))
+      (test.assert-i64-eq
+        (count-ops (& b) op)
+        (if (< k 2)
+          1
+          2)
+        (str_cat.str-cat "case " (string.int->string k))))))
+
 ;; Zero stores of 16 adjacent bytes become one store of %xmm4, which a call
 ;; clobbers and the function then reports as clobbered; fewer bytes, a gap,
 ;; another base or another value stay as they are.

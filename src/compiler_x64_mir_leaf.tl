@@ -7071,7 +7071,8 @@
               (= op mo.mir-op-mov-sx)
               (= w 4)
               (= d s1)
-              (!= (bit-and s32 (shl 1 d)) 0)))]
+              (!= (bit-and s32 (shl 1 d)) 0))
+            (and (= op mo.mir-op-mov-zx) (> wp start) (ins=? b i (- wp 1))))]
         (unless
           drop
           (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
