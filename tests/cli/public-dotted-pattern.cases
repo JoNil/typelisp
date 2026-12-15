@@ -129,3 +129,60 @@ run check "{{dir}}/scalar_reject.tl"
 exit 1
 stderr contains scalar match only supports literal, binding, or wildcard patterns
 stderr contains scalar_reject.tl:3:6
+
+# `pattern-list-bindings` builds binders even when its prefix is dotted, in a
+# dependency's native macro image and in source CTFE alike. `expand` runs no
+# program, so the same two files, compiled without a package, run the source one.
+case dotted-pattern-computed-binders
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file dep/src/lib.tl
+(import stdlib.comptime)
+(defenum K
+  (P i64 i64)
+  (Q))
+(defmacro (is-p [v : Expr]) : Expr
+  (comptime.expr-match
+    v
+    (comptime.match-arm-list-cons
+      (comptime.match-arm
+        (comptime.pattern-variant "P" (comptime.pattern-list-bindings "a.b" 2))
+        (comptime.expr-int 42))
+      (comptime.match-arm-list-cons
+        (comptime.match-arm (comptime.pattern-wildcard) (comptime.expr-int 2))
+        (comptime.match-arm-list-empty)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64
+  (dep.is-p (dep.K.P 1 2)))
+end-file
+file main.tl
+(import dep.src.lib as dep)
+(define (main) : i64
+  (dep.is-p (dep.K.P 1 2)))
+end-file
+step source-run
+cwd {{dir}}
+run run main.tl
+exit 42
+stderr empty
+step native-run
+cwd {{dir}}/app
+run run --manifest-path typelisp.pkg
+exit 42
+step native-expand
+run expand --manifest-path typelisp.pkg --at 3:4
+stderr empty
+stdout contains route: native-tlci
+stdout contains (P a.b0 a.b1)
+step source-expand
+run expand --manifest-path typelisp.pkg --at 3:4 --dependency-macros-from-source
+stderr empty
+stdout contains route: source-ctfe
+stdout contains (P a.b0 a.b1)
