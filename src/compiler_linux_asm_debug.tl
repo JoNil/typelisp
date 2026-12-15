@@ -23,9 +23,9 @@
   (Resume)
   (Start)
   (End)
-  (CfaRule i64 i64)
-  (RegisterOffset i64 i64)
-  (Restore i64))
+  (CfaOffset i64)
+  (CfaRegister i64)
+  (RegisterOffset i64 i64))
 
 (defstruct Event
   (at sym.Position)
@@ -313,13 +313,13 @@
           [(string.eq word ".cfi_def_cfa_offset")
             (set! debug.epilogue 0)
             (set! debug.cfa-offset (try (dir.number args)))
-            (CfaRule 14 debug.cfa-offset)]
+            (CfaOffset debug.cfa-offset)]
           [(string.eq word ".cfi_def_cfa_register")
             (let
               [r (try (reg args))]
               (set! debug.epilogue 0)
               (set! debug.rbp? (= r 6))
-              (CfaRule 13 r))]
+              (CfaRegister r))]
           [(string.eq word ".cfi_offset")
             (let
               [i : i64 0]
@@ -555,8 +555,8 @@
               [(Resume)
                 (frame-rule! (&mut s.raw) 13 6)
                 (frame-rule! (&mut s.raw) 14 16)]
-              [(CfaRule op v) (frame-rule! (&mut s.raw) op v)]
-              [(Restore r) (u8! (&mut s.raw) (+ 192 r))]
+              [(CfaOffset v) (frame-rule! (&mut s.raw) 14 v)]
+              [(CfaRegister r) (frame-rule! (&mut s.raw) 13 r)]
               [(RegisterOffset r offset)
                 (frame-rule! (&mut s.raw) (+ 128 r) offset)]
               [_ unit])])))

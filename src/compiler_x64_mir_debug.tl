@@ -472,34 +472,18 @@
         (array-ref unit-in.locs.slots (+ st.loc 1)))
       (+= st.loc 2))))
 
-;; %rbx, %rbp and %r12 up, as DWARF numbers.
-(define callee-saved : (Array i64 6)
-  (array 3 6 12 13 14 15))
-
 (define (mir-debug-emit-before!
   [st : (&mut MirDebugEmit)]
   [debug : (&mut dbg.Debug)]
   [codeview : (&mut cv.Debug)]
   [image : (& asm.Image)]
   [unit-in : (& u MirDebugUnit)]
-  [rel : i64]
-  [kind : i64]
-  [reg : i64]) : unit
+  [rel : i64]) : unit
   (when (< st.fn 0) (return unit))
-  (cond
-    ;; Another prologue, as nothing else pushes %rbp: the frame is again that of
-    ;; the function's entry, callee-saved registers included.
-    [(and (> st.pushes 0) (= kind mir-debug-kind-push) (= reg 5))
-      (dbg.record-action! debug image (dbg.Action.Leave))
-      (for [r (& callee-saved)]
-        (dbg.record-action! debug image (dbg.Action.Restore (deref r))))
-      (set! st.prologue? true)
-      (set! st.pushes 0)
-      (set! st.epilogue 0)]
-    [(= st.epilogue 2)
-      (dbg.record-action! debug image (dbg.Action.Resume))
-      (set! st.epilogue 0)]
-    [else unit])
+  (when
+    (= st.epilogue 2)
+    (dbg.record-action! debug image (dbg.Action.Resume))
+    (set! st.epilogue 0))
   (rows-through! st debug codeview image unit-in rel))
 
 ;; The call frame of the framed prologue `push %rbp; mov %rsp, %rbp; push
@@ -515,11 +499,11 @@
     [st.prologue?
       (cond
         [(and (= kind mir-debug-kind-push) (= st.pushes 0))
-          (dbg.record-action! debug image (dbg.Action.CfaRule 14 16))
+          (dbg.record-action! debug image (dbg.Action.CfaOffset 16))
           (dbg.record-action! debug image (dbg.Action.RegisterOffset 6 2))
           (set! st.pushes 1)]
         [(= kind mir-debug-kind-frame)
-          (dbg.record-action! debug image (dbg.Action.CfaRule 13 6))]
+          (dbg.record-action! debug image (dbg.Action.CfaRegister 6))]
         [(= kind mir-debug-kind-push)
           (dbg.record-action!
             debug

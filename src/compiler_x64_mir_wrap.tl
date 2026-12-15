@@ -3,24 +3,23 @@
 ;; register plan before emission.
 ;;
 ;; A block that needs the frame is framed with every block reachable from it;
-;; a prologue heads each block that only frameless ones lead to. No path leaves
-;; a framed region, so none runs a prologue twice, loops included. With two
-;; prologues the regions are disjoint: no jump leads from one into the other,
-;; which the Win64 unwinder would take for a tail call behind an epilogue.
+;; one prologue heads the only block that frameless ones lead to, or there is
+;; no wrap. No path leaves the framed region, so none runs the prologue twice,
+;; loops included.
 (import compiler_ir_types as ir)
 (import compiler_liveness as live)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as lmap)
 (import stdlib.iterator as it)
 
-;; `group`: per block 0 without the frame, else its region (empty: no wrap).
-;; `entry`: the block at the head of each region, or -1. `ahead`: the `args`
-;; bits read from there on, `used`: the registers frameless code holds.
+;; `group`: per block 0 without the frame, else 1 (empty: no wrap). `entry`:
+;; the block at the head of the framed ones, or -1. `ahead`: the `args` bits
+;; read from there on, `used`: the registers frameless code holds.
 ;; `args`: one bit per word of a parameter, its register or 16 up for the stack.
 (defstruct Wrap
   (group (__tl_dyn-array i64))
-  (entry (Array i64 3))
-  (ahead (Array i64 3))
+  (entry i64)
+  (ahead i64)
   (used i64)
   (args (__tl_dyn-array i64)))
 
@@ -33,7 +32,7 @@
 
 ;; No wrap yet; `args` for `vars` variables to fill in.
 (define (wrap-new [vars : i64]) : Wrap
-  (Wrap (zeros 0) (array -1 -1 -1) (array 0 0 0) 0 (zeros vars)))
+  (Wrap (zeros 0) -1 0 0 (zeros vars)))
 
 (define (merge! [set : (&mut (__tl_dyn-array i64))] [i : i64] [bits : i64]) : unit
   (set! (array-ref set i) (bit-or (array-ref set i) bits)))
@@ -66,18 +65,15 @@
               (bit-not (array-ref stop t))))
           (when (!= (array-ref set t) old) (set! again? true)))))))
 
-;; Place the prologues in `w`, or leave it as it is. `need` marks the blocks
+;; Place the prologue in `w`, or leave it as it is. `need` marks the blocks
 ;; that use the frame whatever the plan; `home` has the registers of each
-;; variable's frameless home, or -1. One epilogue takes `frame` bytes and a
-;; prologue `setup`: the code must not grow.
+;; variable's frameless home, or -1.
 (define (plan!
   [w : (&mut Wrap)]
   [seq : (& ir.CompilerIrBlockSeq)]
   [lbls : (& lmap.Map)]
   [need : (&mut (__tl_dyn-array bool))]
-  [home : (& (__tl_dyn-array i64))]
-  [frame : i64]
-  [setup : i64]) : unit
+  [home : (& (__tl_dyn-array i64))]) : unit
   (let
     [n : i64 seq.len]
     [from : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
@@ -94,8 +90,7 @@
     [reg : (__tl_dyn-array i64) (zeros 0)]
     ;; Bit 0 for a branch from frameless code, 1 from framed code.
     [preds : (__tl_dyn-array i64) (zeros 0)]
-    [entry : (Array i64 3) (array -1 -1 -1)]
-    [k : i64 0]
+    [entry : i64 -1]
     [rounds : i64 0]
     [used : i64 0]
     [at : i64 0]
@@ -152,7 +147,7 @@
           (and (= (array-ref kind u) 3) (= (array-ref kind t) 2))
           (set! (array-ref kind t) 1))))
     ;; Two ways out, one to a Phi: that edge may need a block of its own, which
-    ;; is laid out last, behind the framed regions.
+    ;; is laid out last, behind the framed blocks.
     (for [e (it.range 1 to.len)]
       (when
         (and
@@ -211,8 +206,7 @@
     (while true
       (let
         [ok? : bool true]
-        (set! k 0)
-        (set! entry (array -1 -1 -1))
+        (set! entry -1)
         (set! reg (zeros n))
         (for [b (it.range 0 n)]
           (when (array-ref need b) (set! (array-ref reg b) 1)))
@@ -230,32 +224,14 @@
               (= (array-ref reg b) 1)
               (!= (array-ref kind b) 2)
               (!= (bit-and (array-ref preds b) 1) 0))
-            (+= k 1)
-            (if (or (>= k 3) (array-ref phis? b) (= (array-ref preds b) 3))
+            (if (or (>= entry 0) (array-ref phis? b) (= (array-ref preds b) 3))
               (set! ok? false)
-              (set! (array-ref entry k) b))))
-        (when
-          (and ok? (= k 2))
-          (let
-            [split : (__tl_dyn-array i64) (zeros n)]
-            (set! (array-ref split (array-ref entry 1)) 1)
-            (set! (array-ref split (array-ref entry 2)) 2)
-            (spread! (& from) (& to) (& none) (&mut split))
-            (for [b (it.range 0 n)]
-              (when
-                (and
-                  (!= (array-ref reg b) 0)
-                  (or
-                    (= (array-ref split b) 0)
-                    (and (= (array-ref split b) 3) (!= (array-ref kind b) 2))
-                    (and (= (array-ref split b) 1) (= (array-ref kind b) 4))))
-                (set! ok? false)))
-            (when ok? (set! reg split))))
+              (set! entry b))))
         (when ok? (break))
-        ;; Each round moves the prologues one block up: a few must do.
+        ;; Each round moves the prologue one block up: a few must do.
         (+= rounds 1)
         (when (> rounds 8) (return unit))
-        ;; No prologue fits there: start one block earlier on each way in.
+        ;; No one prologue fits there: start one block earlier on each way in.
         (for [e (it.range 0 to.len)]
           (let
             [u : i64 (array-ref from.slots e)]
@@ -266,25 +242,21 @@
                 (!= (array-ref reg t) 0)
                 (!= (array-ref kind t) 2))
               (set! (array-ref need u) true))))))
-    ;; A lone return stays with the first group that reaches it.
+    ;; A lone return that frameless code reaches stays without the frame.
     (let
       [exits : i64 0]
       (for [b (it.range 0 n)]
         (when
-          (= (array-ref kind b) 2)
-          (cond
-            [(!= (bit-and (array-ref preds b) 1) 0) (set! (array-ref reg b) 0)]
-            [(= (array-ref reg b) 3) (set! (array-ref reg b) 1)]
-            [else unit]))
+          (and (= (array-ref kind b) 2) (!= (bit-and (array-ref preds b) 1) 0))
+          (set! (array-ref reg b) 0))
         (when
           (and
             (= (array-ref reg b) 0)
             (or (= (array-ref kind b) 1) (= (array-ref kind b) 2)))
           (+= exits 1)))
       (when
-        (and (> exits 0) (or (< k 2) (<= setup (* exits frame))))
-        (for [r (it.range 1 (+ k 1))]
-          (set! (array-ref w.ahead r) (array-ref ahead (array-ref entry r))))
+        (> exits 0)
+        (when (>= entry 0) (set! w.ahead (array-ref ahead entry)))
         (set! w.used (bit-or used (bit-and (array-ref ahead 0) 0xffff)))
         (set! w.entry entry)
         (set! w.group reg)))))

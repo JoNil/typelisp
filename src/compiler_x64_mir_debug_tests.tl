@@ -1237,24 +1237,6 @@ f2:
 (define (caller [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
 (define (main) : i64 (caller 3))
 "]
-    ;; Two arms of `fork` call, each with a prologue of its own.
-    [fork-src
-      "(define seen : i64 1)
-(define (note [k : i64]) (:cold) : i64 (set! seen (+ (* seen 3) k)) seen)
-(define (fork [k : i64] [a : i64] [b : i64]) (:cold) : i64
-  (match k
-    [0 (+ a b)]
-    [1 (+ (note a) (* 2 (+ (note b) a)))]
-    [2 (- a b)]
-    [3 (* a b)]
-    [4 (* (note b) (+ (note a) b))]
-    [5 (+ a 5)]
-    [6 (bit-xor a b)]
-    [7 (bit-and a b)]
-    [8 (- b a)]
-    [_ b]))
-(define (main) : i64 (+ (fork 1 2 3) (fork 4 5 6)))
-"]
     ;; -O1: all but main lower through MIR; `checked` ends in a noreturn call.
     ;; `shifted` guards both counts with a cold abort stub; a COFF object gives
     ;; each function its own section, where one with an abort row stays legacy.
@@ -1345,19 +1327,7 @@ f2:
       (be_state.CompilerBackendTarget.Windows)
       2
       2
-      "_tl_pick=1")
-    (emit-debug-source-parity!
-      (& fork-src)
-      (be_state.CompilerBackendTarget.Linux)
-      2
-      2
-      "_tl_fork=2 _tl_note=0")
-    (emit-debug-source-parity!
-      (& fork-src)
-      (be_state.CompilerBackendTarget.Windows)
-      2
-      2
-      "_tl_fork=2 _tl_note=0")))
+      "_tl_pick=1")))
 
 ;; --- Per-MIR-function line rows, call frame and backtrace-map row ---------
 (define (packed-loc [file : i64] [line : i64] [col : i64]) : i64

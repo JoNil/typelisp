@@ -25,10 +25,8 @@ set -eu
 #    through the caller's rows.
 # 5. Merged tails. One arm of outlined.tl's `either` jumps into the other. A
 #    fault in the shared end must unwind by the rows of `either`.
-# 6. Late prologues. `forked` has code without a frame, then a range per
-#    calling arm. No jump may lead from one range of a function into another:
-#    the unwinder would take it for a tail call with the frame gone. A fault in
-#    each range and ahead of them must unwind.
+# 6. Late prologue. `forked` has code without a frame, then the range of its
+#    calling arm. A fault in that range and ahead of it must unwind.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -423,51 +421,19 @@ status=0
 [ "$status" = 42 ] || fail "$image did not unwind out of a merged tail (exit $status)"
 echo "win64 unwind left the merged tail"
 
-# Reject a jump between two unwind ranges of one function in object $1.
-closed_ranges() {
-    llvm-readobj --unwind "$1" > "$1.unwind"
-    llvm-objdump -d --no-show-raw-insn "$1" > "$1.dis"
-    awk '
-        function hex(s,    i, v) {
-            for (i=1; i<=length(s); i++) v=v*16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
-            return v
-        }
-        function offset(s) { return s ~ /\+0x/ ? hex(substr(s, index(s, "+0x")+3)) : 0 }
-        function range(at,    i) {
-            for (i=1; i<=n; i++) if (fn[i] == cur && at >= lo[i] && at < hi[i]) return i
-            return 0
-        }
-        { sub(/\r$/, "") }
-        NR == FNR {
-            if ($1 == "StartAddress:") { fn[++n]=$2; lo[n]=offset($3) }
-            if ($1 == "EndAddress:") hi[n]=($2 == fn[n] ? offset($3) : 2^40)
-            next
-        }
-        /^[0-9a-f]+ <.*>:$/ { base=hex($1); cur=substr($2, 2, length($2)-3); next }
-        $2 ~ /^jmp/ && $NF ~ /^<.*>$/ {
-            to=substr($NF, 2, length($NF)-2)
-            name=to; sub(/\+0x[0-9a-f]+$/, "", name)
-            if (name != cur) next
-            a=range(hex(substr($1, 1, length($1)-1)) - base); b=range(offset(to))
-            if (a && b && a != b) { print "jump between unwind ranges of " cur ": " $0 > "/dev/stderr"; bad=1 }
-        }
-        END { exit bad }
-    ' "$1.unwind" "$1.dis"
-}
-
 "$COMPILER" run src/tests/mir_route_fixture.tl \
     --stdlib-root "$ROOT/stdlib" \
     --stdlib-root "$ROOT/src" \
     -- "$FIXTURES/outlined.tl" 2 "$ROOT/stdlib" "$WORK/forked.obj" _tl_outlined_forked \
     || fail "-O2 does not emit forked through MIR"
-closed_ranges "$WORK/forked.obj" || fail "a jump crosses unwind ranges"
-[ "$(grep -c 'StartAddress: _tl_outlined_forked +0x' "$WORK/forked.obj.unwind")" -eq 2 ] \
-    || fail "forked does not have two late unwind ranges"
+llvm-readobj --unwind "$WORK/forked.obj" > "$WORK/forked.obj.unwind"
+[ "$(grep -c 'StartAddress: _tl_outlined_forked +0x' "$WORK/forked.obj.unwind")" -eq 1 ] \
+    || fail "forked does not have a late unwind range"
 set -- fault fork
-for place in first second ahead; do
+for place in late ahead; do
     set -- "$@" "$place"
     status=0
     "$image" "$@" || status=$?
     [ "$status" = 42 ] || fail "$image did not unwind out of forked ($place, exit $status)"
 done
-echo "win64 unwind left both late frames and the code ahead of them"
+echo "win64 unwind left the late frame and the code ahead of it"

@@ -62,17 +62,15 @@
     (when (< section.alignment 4) (set! section.alignment 4)))
   (Ok unit))
 
-;; Start a range here, closing the one before: a function may have code ahead
-;; of its prologue, which runs as a leaf, and one range per prologue.
+;; Start the range of a function's prologue here: code ahead of it runs as a
+;; leaf.
 (define (begin-range! [state : (&mut u Unwind)] [image : (&mut img asm.Image)]) : asm.Status
   (let
     [at
       (asm.position
         (& (array-ref image.items.slots image.current))
         image.current)]
-    (when
-      state.active
-      (try (record! state image ".seh_endproc" "" (arena.current))))
+    (when state.active (return (Err "nested .seh_proc")))
     (procedures.push-ref!
       (&mut state.procedures)
       (Procedure -1 at (sym.Position -1 0 0) at 0 state.actions.len 0 0 -1 -1))

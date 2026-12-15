@@ -7,8 +7,8 @@
 ;; `sum1` must lead to `fault`. The sums have larger frames, addressed off
 ;; %rbp, so the unwind must also give `fault` its %rbp back.
 ;; With two arguments the fault is in the end that both arms of `either` share,
-;; under the rows of `either` itself. With three or four it is behind one of the
-;; two late prologues of `forked`, with five in its code ahead of them.
+;; under the rows of `either` itself. With three it is behind the late prologue
+;; of `forked`, with four in its code ahead of it.
 (import stdlib.io)
 
 (defstruct Words
@@ -108,16 +108,15 @@
         (set! (deref w).e (add (deref w).b)))))
   (+ (add 3) k))
 
-;; Two arms call, each in a frame of its own; the others run without one.
+;; One arm calls, in a frame; the others run without one.
 (define (forked [w : (MutPtr Words)] [k : i64])
   (:cold) : i64
   (unsafe
     (match k
       [4 (return (+ (add 3001) (deref w).a))]
-      [5 (return (* 3 (+ (add 3002) (deref w).b)))]
-      [6 (return (deref w).c)]
-      [7 (return (deref w).d)]
-      [8 (return (deref w).e)]
+      [5 (return (deref w).c)]
+      [6 (return (deref w).d)]
+      [7 (return (deref w).e)]
       [_ (return k)])))
 
 ;; Keep the direct build on the closed PE path. Importing the ntdll functions
@@ -186,7 +185,7 @@
             (io.array-const-ptr (io.c-string "RtlVirtualUnwind"))))]
       [scratch (+ before 4096)]
       [sp (read-word (+ context 0x98))]
-      [ahead? (= (io.arg-count) 6)]
+      [ahead? (= (io.arg-count) 5)]
       [rows? (and (> (io.arg-count) 2) (not ahead?))]
       ;; The fault in the helper, or ahead of a prologue, is in a leaf, so its
       ;; caller is at %rsp. The others are in a function with rows.

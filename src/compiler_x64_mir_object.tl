@@ -699,8 +699,8 @@
     (&mut b.rows)
     (MirAbortRow kind loc (string.copy path) (string.copy text))))
 
-;; The block just begun opens with the prologue, now emitted: it starts an
-;; unwind range. `seh-at` packs the first two such blocks, 32 bits each.
+;; The block just begun opens with the prologue, now emitted: it starts the
+;; unwind range.
 (define (mir-fn-builder-set-seh!
   [b : (&mut MirFnBuilder)]
   [push-count : i64]
@@ -708,24 +708,17 @@
   [prolog-end : i64]) : unit
   (let
     [at : i64 (- b.block-starts.len 1)]
-    (set!
-      b.seh-at
-      (if (< b.seh-push-count 0)
-        at
-        (bit-or b.seh-at (shl at 32))))
+    (set! b.seh-at at)
     (set! b.seh-push-count push-count)
     (set! b.seh-stack-alloc stack-alloc)
     (set! b.seh-prolog-end (- prolog-end (array-ref b.block-starts.slots at)))))
 
-;; The first block of the unwind range that block `b` of `fu` lies in, or -1.
+;; The first block of the unwind range that block `b` of `fu` lies in, or -1
+;; ahead of the prologue.
 (define (mir-seh-range [fu : (& MirFunctionUnit)] [b : i64]) : i64
-  (let
-    [first : i64 (bit-and fu.seh-at 0xffffffff)]
-    [second : i64 (shr fu.seh-at 32)]
-    (cond
-      [(and (> second 0) (>= b second)) second]
-      [(>= b first) first]
-      [else -1])))
+  (if (>= b fu.seh-at)
+    fu.seh-at
+    -1))
 
 (define (mir-fn-builder-push-instr!
   [b : (&mut MirFnBuilder)]
@@ -2408,9 +2401,7 @@
                   codeview
                   image
                   (& object-unit.debug)
-                  (- k fn-unit.instr-start)
-                  dkind
-                  (cast ins.src1 : i64)))
+                  (- k fn-unit.instr-start)))
               (when
                 (and
                   (= (cast ins.op : i64) mir-op-jmp)

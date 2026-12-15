@@ -7735,9 +7735,10 @@
           (= op mo.mir-op-jmp-r))))))
 
 ;; Fill `order` (and its inverse `pos`) with the layout of `seq`: frameless
-;; blocks first, then each framed region. A Win64 unwind range covers one
-;; region, and --debug rows and an anchored frame hold from a prologue on. A
-;; frameless block that only leads to a region goes last, to fall into it.
+;; blocks first, then the framed ones. The Win64 unwind range covers those,
+;; and --debug rows and an anchored frame hold from the prologue on. A
+;; frameless block that only leads to the framed ones goes last, to fall into
+;; them.
 (define (layout-blocks!
   [seq : (& ir.CompilerIrBlockSeq)]
   [group : (& (__tl_dyn-array i64))]
@@ -7765,7 +7766,7 @@
       (set!
         (array-ref span bi)
         (+ (array-ref span bi) (array-ref span (- bi 1)))))
-    (for [pass (it.range 0 (pick wrapped? 6 2))]
+    (for [pass (it.range 0 (pick wrapped? 4 2))]
       (for [bi (it.range 0 n)]
         (let
           [ins (blk-instrs seq bi)]
@@ -7874,7 +7875,6 @@
   [regs : (& (__tl_dyn-array i64))]
   [regs1 : (& (__tl_dyn-array i64))]
   [frame : (& (__tl_dyn-array MirAddr))]
-  [bytes : i64]
   [bare : (&mut Homes)]) : wrap.Wrap
   (let
     [n : i64 (array-length regs)]
@@ -7951,14 +7951,7 @@
       (let
         [d : i64 (flags-only scan (blk-instrs seq bi))]
         (when (>= d 0) (set! (array-ref home d) 0))))
-    (wrap.plan!
-      (&mut w)
-      seq
-      (& scan.lbl-to-blk)
-      (&mut need)
-      (& home)
-      bytes
-      (+ bytes (* 3 params.len)))
+    (wrap.plan! (&mut w) seq (& scan.lbl-to-blk) (&mut need) (& home))
     (when
       (> (array-length w.group) 0)
       (let
@@ -8049,18 +8042,14 @@
             [_prologue : unit
               (when
                 (if wrapped?
-                  (= bi (array-ref ctx.wr.entry (array-ref ctx.wr.group bi)))
+                  (= bi ctx.wr.entry)
                   (= p 0))
                 (when
                   wrapped?
                   (for [v (it.range 0 (array-length ctx.wr.args))]
                     (set!
                       (array-ref refs v)
-                      (!=
-                        (bit-and
-                          (array-ref ctx.wr.args v)
-                          (array-ref ctx.wr.ahead (array-ref ctx.wr.group bi)))
-                        0))))
+                      (!= (bit-and (array-ref ctx.wr.args v) ctx.wr.ahead) 0))))
                 (unless
                   (emit-frame!
                     b
@@ -8454,9 +8443,6 @@
                     (& regs)
                     (& regs1)
                     (& frame)
-                    (+
-                      (* 2 saved-cnt)
-                      (cond [(= sub-bytes 0) 0] [(< sub-bytes 128) 4] [else 7]))
                     (&mut bare))
                   (wrap.wrap-new 0))]
               (when (> sub-bytes 2147483640) (return (None)))

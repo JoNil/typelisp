@@ -513,8 +513,8 @@
                     (and
                       (tail-end? (array-ref view.instrs.slots k))
                       ;; A COFF function keeps its own epilogue and its
-                      ;; prologue blocks; only a cold one shares inside, in
-                      ;; one unwind range.
+                      ;; prologue block; only a cold one shares inside, in
+                      ;; its unwind range.
                       (or
                         (not coff?)
                         (and
@@ -692,9 +692,7 @@
             ;; COFF code ahead of the prologue is a leaf: it must not call.
             [lo : i64
               (if coff?
-                (array-ref
-                  view.blocks.slots
-                  (+ fu.block-start (bit-and fu.seh-at 0xffffffff)))
+                (array-ref view.blocks.slots (+ fu.block-start fu.seh-at))
                 fu.instr-start)]
             [hi : i64 (+ fu.instr-start fu.instr-len)]
             ;; Leave the final straight-line return sequence to ELF tail

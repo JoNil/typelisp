@@ -7655,7 +7655,7 @@ out:
           "a switch in a loop must match the legacy exit code")))))
 
 ;; Prologues of the function named by `needle`, or 0 if one opens it. On Win64
-;; each starts an unwind range, and no jump leads from one range to another.
+;; one starts the unwind range, and no jump leaves that range.
 (define (late-prologues [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
   (let
     [found : i64 0]
@@ -7704,7 +7704,7 @@ out:
 
 (test
   mir-cold-early-exits-run-without-the-frame
-  ;; `guard`: one way around. `routed`: two arms need a frame, for themselves.
+  ;; `guard`: one way around. `routed`: two arms would need a prologue each.
   ;; `looped`: the prologue stands before the loop, not in it. `crossed`: its
   ;; first result lives where an argument still waits. `stacked`:
   ;; the exit reads a stack argument. `shared`: both sides end in one return.
@@ -7761,6 +7761,6 @@ out:
           "a frameless result would overwrite an argument")
         (test.assert-i64-eq
           (late-prologues (& u) "routed")
-          2
-          "each calling arm sets up its own frame")))
+          0
+          "one prologue cannot serve both calling arms")))
     (assert-runs-like-legacy (& src) "37|")))
