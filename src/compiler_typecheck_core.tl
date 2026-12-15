@@ -150687,7 +150687,7 @@
               (when
                 (and (!= parts 0) (not (tc-call-flow-branded? (& param))))
                 (set! held (bit-or held bit)))
-              ;; Anything can be allocated through a handle.
+              ;; Anything can be allocated through a handle, or held by a function.
               (when
                 (or
                   (and
@@ -150699,7 +150699,7 @@
                     (!= result 0)
                     (!= (bit-and held bit) 0)
                     (or
-                      (!= (bit-and (bit-or parts result) 8) 0)
+                      (!= (bit-and (bit-or parts result) 10) 0)
                       (!= (bit-and (bit-and parts result) (bit-not 16)) 0))))
                 (set! fits (bit-or fits bit)))))
           (when

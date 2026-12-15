@@ -67,3 +67,4 @@ call_flow_closure_nested_reject|check-fail|tests/safety/call_flow_closure_nested
 call_flow_global_store_handle_reject|check-fail|tests/safety/call_flow_global_store_handle_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_global_store_field_reject|check-fail|tests/safety/call_flow_global_store_field_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 call_flow_global_store_function_reject|check-fail|tests/safety/call_flow_global_store_function_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_function_result_reject|check-fail|tests/safety/call_flow_function_result_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
