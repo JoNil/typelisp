@@ -1,0 +1,39 @@
+# Startup runs each initializer in declaration order even when its result
+# is never read or is overwritten by main (#11905).
+target -
+opt 0 1 2 s
+
+file ordered.tl
+(define t : i64 0)
+(define first (set! t 1))
+(define unread : i64 (begin (set! t (+ (* t 10) 2)) 5))
+
+(define (record) (:cold) : i64
+  (set! t (+ (* t 10) 3))
+  6)
+
+(define overwritten : i64 (record))
+(define dead-cell : i64 9)
+
+(define (main) : i64
+  (set! overwritten 7)
+  (set! dead-cell 8)
+  t)
+end-file
+
+case global-initializer-order
+source {{work}}/ordered.tl
+do build-run
+exit 123
+
+# Removing unobserved stores must keep the startup call. A plain static
+# cell with only a store has no such obligation.
+case global-initializer-dead-store
+source {{work}}/ordered.tl
+opt 2 s
+do link-run
+exit 123
+in asm
+not-contains _tl_ordered_dead_cell
+# Only startup may write the initializer's result into the cell.
+count <= 1 _tl_ordered_overwritten\(%rip\)
