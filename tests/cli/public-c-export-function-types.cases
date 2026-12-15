@@ -1,0 +1,232 @@
+# A plain function type is the address of a closure descriptor, not a C
+# contract, so C export signatures, (:repr c) fields, and by-value structs
+# passed to C reject it (#11859, #11860). Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case c-export-plain-func-reject
+file export-param.tl
+(define (f [g : (-> i64 i64)]) (:export-symbol "f") : i64 0)
+end-file
+file export-result.tl
+(define (f) (:export-symbol "f") : (-> i64 i64)
+  (lambda ([x : i64]) : i64 x))
+end-file
+file export-array-param.tl
+(define (f [gs : (Array (-> i64 i64) 2)]) (:export-symbol "f") : i64 0)
+end-file
+file export-struct-param.tl
+(defstruct Plain (f (-> i64 i64)))
+(define (f [p : Plain]) (:export-symbol "f") : i64 0)
+end-file
+file export-struct-result.tl
+(defstruct Inner (f (-> i64 i64)))
+(defstruct Outer (inner Inner))
+(define (f) (:export-symbol "f") : Outer
+  (Outer (Inner (lambda ([x : i64]) : i64 x))))
+end-file
+each export-param export-result export-array-param export-struct-param export-struct-result
+run check "{{dir}}/{{each}}.tl"
+exit 1
+stdout empty
+stderr contains typecheck: raw C function pointer requires an explicit CFunc type
+stderr contains {{each}}.tl:
+
+case repr-c-plain-func-reject
+file dep.tl
+(defstruct Inner (f (-> i64 i64)))
+end-file
+file field.tl
+(defstruct S (:repr c) (f (-> i64 i64)))
+end-file
+file array.tl
+(defstruct S (:repr c) (fs (Array (-> i64 i64) 2)))
+end-file
+file nested.tl
+(defstruct Inner (f (-> i64 i64)))
+(defstruct S (:repr c) (inner Inner))
+end-file
+file nested-array.tl
+(defstruct Inner (f (-> i64 i64)))
+(defstruct S (:repr c) (items (Array Inner 2)))
+end-file
+file alias.tl
+(import dep as d)
+(defstruct S (:repr c) (inner d.Inner))
+end-file
+file generic.tl
+(defmacro (make-gen [name : Expr] [ty : Expr]) : Decls
+  `(defstruct ,name (:repr c) (f ,ty)))
+(make-gen Gen (-> i64 i64))
+end-file
+each field array nested nested-array alias generic
+run check "{{dir}}/{{each}}.tl"
+exit 1
+stdout empty
+stderr contains typecheck: raw C function pointer requires an explicit CFunc type
+stderr contains {{each}}.tl:
+
+case c-by-value-struct-reject
+file types.tl
+(defstruct Plain (f (-> i64 i64)))
+(defstruct Nested (plain Plain))
+(defstruct WithArray (items (Array Plain 2)))
+end-file
+file extern-param.tl
+(import types)
+(extern (takes [p : types.Plain]) : i64)
+end-file
+file extern-param-c.tl
+(import types)
+(extern (takes [p : types.Plain]) : i64 (:abi c))
+end-file
+file extern-result.tl
+(import types)
+(extern (makes) : types.Plain)
+end-file
+file extern-data.tl
+(import types)
+(extern value (:symbol "plain_value") : types.Plain)
+end-file
+file extern-nested.tl
+(import types)
+(extern (takes [n : types.Nested]) : i64)
+end-file
+file extern-array.tl
+(import types)
+(extern (takes [a : types.WithArray]) : i64)
+end-file
+file varargs-call.tl
+(import types)
+(extern (ap [x : i64] ...) : i64)
+(define (call [p : types.Plain]) : i64 (ap 1 p))
+(define (main) : i64 0)
+end-file
+file varargs-typed.tl
+(defstruct Plain (f (-> i64 i64)))
+(extern (ap [x : i64] [rest : ...Plain]) : i64)
+end-file
+file cfunc-param.tl
+(defstruct Plain (f (-> i64 i64)))
+(define (call [f : (CFunc non-null (-> Plain i64))]) : i64 0)
+end-file
+file cfunc-result.tl
+(defstruct Plain (f (-> i64 i64)))
+(define (call [f : (CFunc non-null (-> i64 Plain))]) : i64 0)
+end-file
+file export-param.tl
+(import types)
+(define (f [p : types.Plain]) (:export-symbol "f") : i64 0)
+end-file
+file export-result.tl
+(import types)
+(define (f) (:export-symbol "f") : types.Plain
+  (types.Plain (lambda ([x : i64]) : i64 x)))
+end-file
+each extern-param extern-param-c extern-result extern-data extern-nested extern-array varargs-call varargs-typed cfunc-param cfunc-result export-param export-result
+run check "{{dir}}/{{each}}.tl"
+exit 1
+stdout empty
+stderr contains typecheck: raw C function pointer requires an explicit CFunc type
+stderr contains {{each}}.tl:
+
+# CFunc code pointers, pointers to a struct with a function field, and plain
+# TypeLisp structs used only inside TypeLisp stay valid.
+case c-export-function-types-accept
+file dep.tl
+(defstruct Inner (f (CFunc non-null (-> i64 i64))))
+end-file
+file accept.tl
+(import dep as d)
+(defstruct Plain (f (-> i64 i64)))
+(defstruct Cb (:repr c) (f (CFunc non-null (-> i64 i64))))
+(defstruct CbArray (:repr c) (fs (Array (CFunc non-null (-> i64 i64)) 2)))
+(defstruct Nested (:repr c) (cb Cb) (p (Ptr Plain)) (inner d.Inner))
+(defmacro (make-gen [name : Expr] [ty : Expr]) : Decls
+  `(defstruct ,name (:repr c) (f ,ty)))
+(make-gen GenCf (CFunc non-null (-> i64 i64)))
+(define (texp [f : (CFunc non-null (-> i64 i64))] [x : i64])
+  (:export-symbol "texp") : i64
+  (f x))
+(define (get-cb) (:export-symbol "get_cb") : (CFunc non-null (-> i64 i64))
+  (c-fn-check (ptr-null : (CFunc nullable (-> i64 i64)))))
+(extern (ap [f : (CFunc non-null (-> i64 i64))] [x : i64]) : i64)
+(extern (ap-c [f : (CFunc non-null (-> i64 i64))] ...) : i64 (:abi c))
+(extern (slot [f : (Ptr (-> i64 i64))]) : i64 (:abi c))
+(extern (cb-struct [c : Cb]) : Cb (:abi c))
+(extern (ptr-plain [p : (MutPtr Plain)]) : i64 (:abi c))
+(extern (ptr-cb [p : (MutPtr Cb)]) : i64 (:abi c))
+(extern cb-data : (CFunc non-null (-> i64 i64)))
+(extern cb-struct-data (:symbol "cb_struct_data") : Cb)
+(define (internal [p : Plain] [x : i64]) : i64 (p.f x))
+(define (use-cb [c : Cb] [x : i64]) : i64 (c.f x))
+(define (main) : i64 0)
+end-file
+run check "{{dir}}/accept.tl"
+stdout contains Type checking passed!
+stderr empty
+
+# CFunc versions of #11859 and #11860 build, link with C, run, and return 42 at
+# O0 and O2.
+case c-export-function-types-link
+hosts linux
+opt 0 2
+file issue1.tl
+(extern (call-export [x : i64]) : i64 (:symbol "call_export"))
+(define (texp [f : (CFunc non-null (-> i64 i64))] [x : i64])
+  (:export-symbol "texp") : i64
+  (f x))
+(define (main) : i64 (call-export 21))
+end-file
+file issue1.c
+long texp(long (*f)(long), long x);
+static long twice(long x) { return x * 2; }
+long call_export(long x) { return texp(twice, x); }
+end-file
+file issue2.tl
+(defstruct S (:repr c) (f (CFunc non-null (-> i64 i64))))
+(extern (get-twice) : (CFunc non-null (-> i64 i64)) (:symbol "get_twice"))
+(extern (call-field [s : (MutPtr S)] [x : i64]) : i64 (:symbol "call_field"))
+(define (main) : i64
+  (let [s : S (S (get-twice))]
+    (call-field (unsafe (ptr-addr-of s)) 21)))
+end-file
+file issue2.c
+typedef struct { long (*f)(long); } S;
+static long twice(long x) { return x * 2; }
+long (*get_twice(void))(long) { return twice; }
+long call_field(S *s, long x) { return s->f(x); }
+end-file
+step compile-issue1-c
+exec cc -c "{{dir}}/issue1.c" -o "{{dir}}/issue1.o"
+stdout empty
+stderr empty
+step archive-issue1
+exec ar rcs "{{dir}}/libissue1.a" "{{dir}}/issue1.o"
+stdout empty
+stderr empty
+step compile-issue2-c
+exec cc -c "{{dir}}/issue2.c" -o "{{dir}}/issue2.o"
+stdout empty
+stderr empty
+step archive-issue2
+exec ar rcs "{{dir}}/libissue2.a" "{{dir}}/issue2.o"
+stdout empty
+stderr empty
+step build-issue1-o{{opt}}
+run build "{{dir}}/issue1.tl" -o "{{dir}}/issue1-{{opt}}{{exe}}" --target linux-x86_64 --opt-level {{opt}} --link-search "{{dir}}" --link-lib issue1
+stderr empty
+stdout contains Built
+step run-issue1-o{{opt}}
+exec "{{dir}}/issue1-{{opt}}{{exe}}"
+exit 42
+stderr empty
+step build-issue2-o{{opt}}
+run build "{{dir}}/issue2.tl" -o "{{dir}}/issue2-{{opt}}{{exe}}" --target linux-x86_64 --opt-level {{opt}} --link-search "{{dir}}" --link-lib issue2
+stderr empty
+stdout contains Built
+step run-issue2-o{{opt}}
+exec "{{dir}}/issue2-{{opt}}{{exe}}"
+exit 42
+stderr empty
