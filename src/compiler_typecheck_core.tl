@@ -121085,6 +121085,35 @@
     (token.SourceSpan 1 1 1 1)
     origin))
 
+(define (macro-decl-test-form? [form : reader.SpannedSexpr]) : bool
+  (match (reader.spanned-sexpr-view form)
+    [(List (slice) _) false]
+    [(List (slice (Sym head _) & _) _)
+      (let
+        [raw : i64 (ci.intern-syntax-id-value head)]
+        [tag : i64 (parser.compiler-parse-default-dispatch-tag-id raw)]
+        (cond
+          [(= tag (parser.compiler-parse-tag-decl-test)) true]
+          [(or
+              (= tag (parser.compiler-parse-tag-expr-begin))
+              (= tag (parser.compiler-parse-tag-expr-unsafe))
+              (= tag (parser.compiler-parse-tag-decl-module))
+              (= raw (cbi.compiler-builtin-ctfe "cfg")))
+            (macro-decl-test-form?
+              (reader.spanned-sexpr-drop
+                form
+                (if (= tag (parser.compiler-parse-tag-decl-module))
+                  2
+                  (if (= raw (cbi.compiler-builtin-ctfe "cfg"))
+                    2
+                    1))))]
+          [else false]))]
+    [(List (slice first & _) _)
+      (or
+        (macro-decl-test-form? first)
+        (macro-decl-test-form? (reader.spanned-sexpr-drop form 1)))]
+    [_ false]))
+
 (define (macro-parse-decls-from-one-expr-id
   [owner : (& owner MacroSexprOwner)]
   [dispatch : sym_i64_env.SymI64Env]
@@ -121094,6 +121123,15 @@
     [mark : i64 (reader.sp-node-pool-len)]
     (match (macro-expr-id-to-spanned-sexpr owner expr-id origin)
       [(Ok form)
+        (when
+          (macro-decl-test-form? form)
+          (reader.sp-node-pool-truncate! mark)
+          (return
+            (Err
+              (macro-diag-box
+                (MacroOutput)
+                origin
+                "typecheck: macro output cannot declare a test"))))
         (let
           [pools : ast.AstNodePoolContext
             (ast.ast-node-pool-context-capture-active)]

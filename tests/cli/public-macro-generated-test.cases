@@ -1,0 +1,104 @@
+# A `: Decls` macro whose output splices a `test` form is rejected at the macro
+# call site in every mode (#11889): package test discovery is textual and can
+# never see generated tests. Quoted test-shaped data that is not spliced as a
+# declaration remains legal.
+do none
+target -
+opt -
+
+case decls-macro-generated-test-rejected
+file direct.tl
+(defmacro (m) : Decls (quote
+  (test hidden (missing) unit)))
+(m)
+(define (main) : i64 0)
+end-file
+run check "{{dir}}/direct.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains direct.tl:3:1
+stderr contains | (m)
+run test --check "{{dir}}/direct.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains direct.tl:3:1
+stderr contains | (m)
+run build "{{dir}}/direct.tl" -o "{{dir}}/direct{{exe}}"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains direct.tl:3:1
+stderr contains | (m)
+
+case generated-test-wrappers-rejected
+file cfg.tl
+(import stdlib.comptime)
+(defmacro (m) : Decls
+  (let
+    [cfg-head : Expr (expr-var "cfg")]
+    `(,cfg-head test (test hidden unit))))
+(m)
+(define (main) : i64 0)
+end-file
+file module.tl
+(import stdlib.comptime)
+(defmacro (mod) : Module
+  (let
+    [module-head : Expr (expr-var "module")]
+    `(,module-head gen.mod
+      (test hidden unit))))
+(import (mod) as gen)
+(define (main) : i64 0)
+end-file
+file unsafe.tl
+(import stdlib.comptime)
+(defmacro (m) : Decls
+  (let
+    [unsafe-head : Expr (expr-var "unsafe")]
+    `(,unsafe-head (test hidden unit))))
+(m)
+(define (main) : i64 0)
+end-file
+run check "{{dir}}/cfg.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains cfg.tl:6:1
+stderr contains | (m)
+run test --check "{{dir}}/cfg.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains cfg.tl:6:1
+stderr contains | (m)
+run build "{{dir}}/cfg.tl" -o "{{dir}}/cfg{{exe}}"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains cfg.tl:6:1
+stderr contains | (m)
+run check "{{dir}}/module.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains module.tl:7:9
+stderr contains | (import (mod) as gen)
+run check "{{dir}}/unsafe.tl"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains unsafe.tl:6:1
+stderr contains | (m)
+
+case quoted-test-data-stays-legal
+file quoted.tl
+(define (quoted) : Expr (quote (test hidden (missing))))
+(defmacro (m) : Decls (quote (define (answer) : i64 42)))
+(m)
+(define (main) : i64 0)
+end-file
+run check "{{dir}}/quoted.tl"
+exit 0
+stdout contains Type checking passed!
