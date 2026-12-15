@@ -1335,6 +1335,10 @@
                   index-reg
                   elem-ty)))))])))
 
+(defenum SimdLoadOp
+  (Move)
+  (Unary i64 String String)) ; result id, result register, mnemonic
+
 (define (compiler-backend-emit-vector-load
   [mode : be_state.CompilerBackendMode]
   [type-segment-bases : i64]
@@ -1344,6 +1348,7 @@
   [index : compiler_ir_types.CompilerIrValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
+  [op : SimdLoadOp]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
@@ -1362,25 +1367,25 @@
             index
             elem-ty
             backend-state))]
-      [addr-asm : String addr-plan.asm]
-      [addr : String addr-plan.addr]
+      [mnemonic (compiler-backend-mode-vector-move mode elem-ty)]
+      (match op
+        [(Move) unit]
+        [(Unary result reg name)
+          (set! dst result)
+          (set! dst-reg reg)
+          (set! mnemonic name)])
       (Ok
-        (str_cat.str-cat
-          addr-asm
-          "    "
-          (compiler-backend-mode-vector-move mode elem-ty)
-          " "
-          addr
-          ", "
-          dst-reg
-          "\n"
-          (compiler-backend-vector-store-dst
-            assignments
-            dst
-            (compiler-backend-mode-width mode)
-            elem-ty
-            dst-reg
-            backend-state))))
+        (simd-asm
+          (parts addr-plan.asm)
+          (insn mnemonic addr-plan.addr dst-reg)
+          (parts
+            (compiler-backend-vector-store-dst
+              assignments
+              dst
+              (compiler-backend-mode-width mode)
+              elem-ty
+              dst-reg
+              backend-state)))))
     (compiler-backend-mode-shape-diagnostic
       mode
       type-segment-bases

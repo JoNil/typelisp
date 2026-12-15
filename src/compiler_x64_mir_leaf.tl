@@ -6464,8 +6464,10 @@
   [st : bs.CompilerBackendState]
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& ir.CompilerIrFunction)]
-  [color? : bool]) : O2Plan
-  (regalloc.compiler-reg-set-rbp-pool-enabled! false)
+  [color? : bool]
+  [rbp? : bool]) : O2Plan
+  ;; As on the text backend, %rbp is the last register the plan takes.
+  (regalloc.compiler-reg-set-rbp-pool-enabled! rbp?)
   (let
     [wt : regalloc.CompilerRegVarTypes
       (regalloc.compiler-reg-function-var-types-with-representations-and-metrics
@@ -6501,6 +6503,7 @@
           [(Function _ params _ _ _ _ _)
             (frame-colors bases params splan (& cs))])
         (__tl_make-array i64 0))]
+    (regalloc.compiler-reg-set-rbp-pool-enabled! false)
     (match cs
       [(Rewrite out-blks _ out-vars extra-asgn _)
         (O2Plan
@@ -6520,6 +6523,14 @@
   [rloads : (&mut (__tl_dyn-array i64))]) : i64
   (let
     [used : i64 0]
+    ;; %rbp costs a push and a pop per call: values that read it less often
+    ;; are no dearer in their slots.
+    [rbp-uses : i64 0]
+    (for [v (it.range 0 vars)]
+      (match (regalloc.compiler-reg-assignment-table-lookup asgn v)
+        [(Some (Register r))
+          (when (= r r-rbp) (+= rbp-uses (array-ref scan.use-counts v)))]
+        [_ unit]))
     (for [v (it.range 0 vars)]
       (when
         (array-ref scan.var-refs v)
@@ -6541,14 +6552,13 @@
             (match (regalloc.compiler-reg-assignment-table-lookup asgn v)
               [(Some (Register r))
                 (when
-                  (or
-                    (< r 0)
-                    (>= r 16)
-                    (= r abi.compiler-reg-id-rsp)
-                    (= r abi.compiler-reg-id-rbp))
+                  (or (< r 0) (>= r 16) (= r abi.compiler-reg-id-rsp))
                   (return -1))
-                (set! (array-ref regs v) r)
-                (set! used (bit-or used (shl 1 r)))]
+                (if (and (= r r-rbp) (< rbp-uses 3))
+                  (set! (array-ref regs v) reg-spill)
+                  (begin
+                    (set! (array-ref regs v) r)
+                    (set! used (bit-or used (shl 1 r)))))]
               [(Some (Spill _)) (set! (array-ref regs v) reg-spill)]
               [(Some (Remat inner))
                 (unless
@@ -8365,7 +8375,7 @@
           st)))
     ;; Dead stores go first: copies of one return may store to slots of their
     ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
-    (drop-dead-spill-stores! b dse (&mut tails))
+    (drop-dead-spill-stores! b dse (&mut tails) ctx.anchor?)
     (when ctx.framed? (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b (& ctx)))
     (when ctx.framed? (reuse-bases! b (pick ctx.anchor? (shl 1 r-rbp) 0)))
@@ -8558,8 +8568,10 @@
                   (!= (bit-and saved-mask (shl 1 cr)) 0)
                   (set! (array-ref saved-regs saved-cnt) cr)
                   (+= saved-cnt 1))))
+            ;; A planned %rbp (warm, no --debug) excludes the anchor and the
+            ;; cold scratch above; it is saved last like any other register.
             (when
-              anchor?
+              (or anchor? (!= (bit-and used (shl 1 r-rbp)) 0))
               (set! (array-ref saved-regs saved-cnt) r-rbp)
               (+= saved-cnt 1))
             (unless
@@ -8855,7 +8867,8 @@
 (define (drop-dead-spill-stores!
   [b : (&mut mo.MirFnBuilder)]
   [ds : (&mut DseSlots)]
-  [tails : (&mut TailEnds)]) : unit
+  [tails : (&mut TailEnds)]
+  [anchor? : bool]) : unit
   (let
     [words : i64 (array-length ds.cand)]
     (when (= words 0) (return unit))
@@ -8886,7 +8899,7 @@
             (= s1 r-rsp)
             (cond
               ;; It names the frame, not a word of it.
-              [(anchor-lea? (& ins)) unit]
+              [(and anchor? (anchor-lea? (& ins))) unit]
               [(or (= op mo.mir-op-store-r) (= op mo.mir-op-store-i))
                 (when
                   (and (= d no-reg) (>= (dse-store-word ds ins) 0))
@@ -9025,7 +9038,18 @@
                 cold?)])]
         (if (bs.compiler-backend-state-scalar-registers-enabled? st)
           (let
-            [o2p : O2Plan (plan-o2 bases tp.abi st pi func framed?)]
+            [o2p : O2Plan
+              (plan-o2
+                bases
+                tp.abi
+                st
+                pi
+                func
+                framed?
+                (and
+                  framed?
+                  (not cold?)
+                  (not (bs.compiler-backend-state-debug-info? st))))]
             ;; A frameless leaf keeps its own blocks: the plan only splits calls.
             (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))
             (lower-blocks-and-commit!

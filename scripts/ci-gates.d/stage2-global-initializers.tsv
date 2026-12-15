@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-global-initializers	291	all	stage2 global initializers	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/codegen/runtime.d	linux-2	windows-2	compiler,stdlib,corpus	Runs startup effects at every optimization level and checks that unrelated dead stores still disappear.

@@ -638,7 +638,7 @@ stderr empty
 # Lock v2, Fixes #7096. Every declared remote has a row with its activation.
 # The host build checks out only its active `zcore`; the other target's
 # `other` (annotated tag) and `mine` (test-only branch) rows come from
-# `git ls-remote` alone. --locked compares the whole declared contract before
+# native Git discovery alone. --locked compares the whole declared contract before
 # any cache or Git work, so a missing inactive row fails with Git trapped.
 case glv
 sh case "{{host-target}}" in linux-x86_64) CCV_other=windows-x86_64 ;; *) CCV_other=linux-x86_64 ;; esac
@@ -707,7 +707,11 @@ file lock-tail
   ))
 end-file
 sh cat "{{dir}}/lock-head" "{{dir}}/lock-mine" "{{dir}}/lock-other" "{{dir}}/lock-zcore" "{{dir}}/lock-tail" > "{{dir}}/expected"
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
 sh CCV_entries=$(find "{{dir}}/p/target/typelisp/cache" -name typelisp-cache-entry.txt | wc -l | tr -d ' ')
@@ -744,12 +748,12 @@ stderr contains unsupported version `v1`; run with --update-lock to regenerate t
 test ! -f "{{dir}}/git.log"
 step glv-update-migrates
 sh mv "{{dir}}/offline" "{{dir}}/d"
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
 sh CCV_entries=$(find "{{dir}}/p/target/typelisp/cache" -name typelisp-cache-entry.txt | wc -l | tr -d ' ')
 test "{{entries}}" = 1
-# ls-remote, like clone, ignores the local config of a repository enclosing
+# Native discovery, like clone, ignores the local config of a repository enclosing
 # the working directory: its longer insteadOf would resolve `other` to `w`.
 step glv-enclosing-config
 sh for r in core tagged branched; do git clone -q --bare "{{dir}}/d" "{{dir}}/$r.git"; done
@@ -761,10 +765,12 @@ sh CCV_gitprefix=$(cc_native_path "{{dir}}/gitconfig-prefix")
 sh git init -q "{{dir}}/w" && git -C "{{dir}}/w" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q --allow-empty -m decoy && git -C "{{dir}}/w" tag v1
 sh git -C "{{dir}}/p" init -q && git -C "{{dir}}/p" config url."{{dir}}/w".insteadOf https://github.com/a/tagged.git
 cwd p
-exec env GIT_CONFIG_GLOBAL="{{gitprefix}}" "{{compiler}}" build --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" GIT_CONFIG_GLOBAL="{{gitprefix}}" "{{compiler}}" build --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 cwd -
 same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
+sh kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"
 # A host build's cache verifies: the other target's rows are inactive here.
 exec "{{compiler}}" cache verify --manifest-path "{{dir}}/p/typelisp.pkg" --message-format json > "{{dir}}/verify"
 stderr empty

@@ -1,0 +1,22 @@
+# The integration manifest runs the native C boundary on both hosts at O0-O2.
+source tests/integration/c_abi_exact_widths.tl
+file -x compile-c
+cc -std=c99 -O2 -c "{{root}}/benchmarks/c_abi_exact_widths/baseline.c" -o widths.o
+end-file
+prepare compile-c
+
+case c343-repr-c-widths-size
+target linux-x86_64
+opt s
+args --stdlib-root {{root}}/stdlib --link-arg {{work}}/.fixtures/widths.o
+do build-run
+exit 42
+
+case c343-repr-c-widths-win64
+target windows-x86_64
+opt 0 1 2 s
+args --stdlib-root {{root}}/stdlib
+not-empty
+contains call tl_check_widths
+contains call tl_check_tail
+contains tl_check_tail_ptr

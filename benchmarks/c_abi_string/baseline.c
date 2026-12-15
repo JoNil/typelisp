@@ -1,6 +1,9 @@
 /* A TypeLisp String in an extern signature is this struct by value. */
 #include <stdint.h>
 
+/* MSVC ABI float-use marker needed for -NODEFAULTLIB integration links. */
+int _fltused = 0;
+
 typedef struct {
   const char *ptr;
   int64_t len;
