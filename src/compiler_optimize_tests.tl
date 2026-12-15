@@ -110772,3 +110772,56 @@ i0.cont:
     (test.assert-true
       (opt.opt-inline-structure-ok? (& valid-trap))
       "TotalEnumSwitch with known trap-label must be accepted")))
+
+(test
+  global-entry-loads-mid-block-back-edge
+  (let
+    [symbols : OptGcTestSymbols (opt-gc-test-symbols)]
+    [entry-block : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "entry")
+        (opt-test-instrs
+          (ir.ir-binop 0 (Add) (Global symbols.k) (I64 1) (I64))
+          (ir.ir-binop 1 (Add) (Global symbols.k) (I64 2) (I64))
+          (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "body"))))]
+    [body-block : ir.CompilerIrBlock
+      (Block
+        (ir.compiler-ir-label "body")
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Store symbols.k (I64 1) (I64))
+          (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "entry"))
+          (ir.CompilerIrInstr.Mov 2 (I64 0) (I64))))]
+    [func : ir.CompilerIrFunction
+      (Function
+        symbols.reader
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        3
+        (ir.compiler-ir-blocks entry-block body-block)
+        Ordinary
+        false)]
+    [out : ir.CompilerIrFunction
+      (opt.opt-global-entry-loads
+        (& (opt-gc-test-summaries symbols (opt-gc-test-functions1 func)))
+        func)]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
+    (test.assert-i64-eq
+      (opt.opt-function-frame out)
+      3
+      "opt-global-entry-loads must not hoist @gc_k across a mid-block back-edge store")
+    (test.assert-i64-eq
+      (opt-gc-test-block-instr-count blocks 0)
+      3
+      "entry block must not gain a hoisted @gc_k load")
+    (test.assert-true
+      (match (opt-gc-test-instr-at blocks 0 0)
+        [(BinOp d _ lhs _ _)
+          (and (= d 0) (opt-gc-test-is-global-named? lhs "gc_k"))]
+        [_ false])
+      "first entry read of @gc_k must remain a direct global read")
+    (test.assert-true
+      (match (opt-gc-test-instr-at blocks 0 1)
+        [(BinOp d _ lhs _ _)
+          (and (= d 1) (opt-gc-test-is-global-named? lhs "gc_k"))]
+        [_ false])
+      "second entry read of @gc_k must remain a direct global read")))

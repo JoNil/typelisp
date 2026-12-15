@@ -133914,7 +133914,7 @@
 ;; back edges in block order.
 (define (opt-global-loop-refs [blocks : (& ir.CompilerIrBlockList)]) : OptGlobalCellScan
   (let
-    [index : OptCfgIndex (opt-cfg-index-build-transient-tail-only blocks)]
+    [index : OptCfgIndex (opt-cfg-index-build-transient blocks)]
     [count : i64 (opt-cfg-index-block-count index)]
     [csr (& index.succs)]
     [open : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
@@ -133949,7 +133949,7 @@
 ;; itself). An untrusted CFG or an exhausted walk budget marks every store.
 (define (opt-global-observed-stores [blocks : (& ir.CompilerIrBlockList)]) : opt_i64_i64_map.Map
   (let
-    [index : OptCfgIndex (opt-cfg-index-build-transient-tail-only blocks)]
+    [index : OptCfgIndex (opt-cfg-index-build-transient blocks)]
     [count : i64 (opt-cfg-index-block-count index)]
     [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]

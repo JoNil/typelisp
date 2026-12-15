@@ -1487,7 +1487,7 @@
           (ast.ast-decl-def-struct-id
             struct-id
             (ast.ast-struct-repr-with-field-align
-              (C 16 (ast.ast-no-field-aligns))
+              (ast.ast-struct-repr-c-with 16 (ast.ast-no-field-aligns))
               0
               8)
             No
