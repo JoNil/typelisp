@@ -74,7 +74,7 @@
         (ir.compiler-ir-instr-builder-push!
           (&mut out)
           (if (>= memcpy-dst 0)
-            (ir.CompilerIrInstr.Call
+            (ir.ir-call
               memcpy-dst
               cbi.compiler-builtin-id-tl-memcpy
               (ir.compiler-ir-call-args-from-seq
@@ -825,7 +825,7 @@
                     (ir.compiler-ir-instr-builder-push!
                       (&mut bldr)
                       (if (>= mc-dst 0)
-                        (ir.CompilerIrInstr.Call
+                        (ir.ir-call
                           mc-dst
                           cbi.compiler-builtin-id-tl-memcpy
                           (ir.compiler-ir-call-args-from-seq
@@ -3884,7 +3884,7 @@
   (let
     [generated-alloc : i64 (opt-test-symbol "tl_alloc")]
     [runtime-alloc : ir.CompilerIrInstr
-      (Call
+      (ir.ir-call
         91
         cbi.compiler-builtin-id-tl-alloc
         (One (I64 16))
@@ -3892,7 +3892,7 @@
     [hygienic-alloc : ir.CompilerIrInstr
       (irt.instr "%92 = call tl_alloc(16) : HygienicPair")]
     [runtime-abort : ir.CompilerIrInstr
-      (Call 93 cbi.compiler-builtin-id-tl-abort-label (Nil) (Unit))]
+      (ir.ir-call 93 cbi.compiler-builtin-id-tl-abort-label (Nil) (Unit))]
     [hygienic-abort : ir.CompilerIrInstr
       (irt.instr "%94 = call .L_tl_abort() : unit")]
     [runtime-facts : opt.OptAliasFacts
@@ -4124,7 +4124,7 @@
     (opt-test-symbol "opaque")))
 
 (define (opt-inline-span-callee-call [symbols : OptInlineSpanTestSymbols]) : ir.CompilerIrInstr
-  (Call 1 symbols.opaque (One (Var 0)) (I64)))
+  (ir.ir-call 1 symbols.opaque (One (Var 0)) (I64)))
 
 (define (opt-inline-span-callee [symbols : OptInlineSpanTestSymbols]) : ir.CompilerIrFunction
   (Function
@@ -4142,7 +4142,7 @@
     false))
 
 (define (opt-inline-span-caller-call [symbols : OptInlineSpanTestSymbols]) : ir.CompilerIrInstr
-  (Call 0 symbols.inline-span (One (I64 7)) (I64)))
+  (ir.ir-call 0 symbols.inline-span (One (I64 7)) (I64)))
 
 (define (opt-inline-span-caller [symbols : OptInlineSpanTestSymbols]) : ir.CompilerIrFunction
   (Function
@@ -4187,7 +4187,7 @@
         801
         (opt-test-span 81 15))]
     [cloned-call : ir.CompilerIrInstr
-      (Call 1 symbols.opaque (One (I64 7)) (I64))]
+      (ir.ir-call 1 symbols.opaque (One (I64 7)) (I64))]
     (match (with-test-inline-mode
       (opt.optimize-program-with-spans-and-level
         (& (opt-inline-span-program symbols))
@@ -4219,7 +4219,7 @@
         (& (opt-inline-span-caller-call symbols))
         (opt-test-span 91 17))]
     [cloned-call : ir.CompilerIrInstr
-      (Call 1 symbols.opaque (One (I64 7)) (I64))]
+      (ir.ir-call 1 symbols.opaque (One (I64 7)) (I64))]
     (match (with-test-inline-mode
       (opt.optimize-program-with-spans-and-level
         (& (opt-inline-span-program symbols))
@@ -4323,7 +4323,7 @@
       (opt-test-span 57 29))
     (opt-test-span-symbol "main")
     (&
-      (Call
+      (ir.ir-call
         2
         symbols.mb-bounds
         (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -4423,11 +4423,7 @@
     name
     param-type
     (opt-test-instrs
-      (ir.CompilerIrInstr.Call
-        1
-        (opt-test-symbol "job_pool_leaf")
-        (One (Var 0))
-        (I64))
+      (ir.ir-call 1 (opt-test-symbol "job_pool_leaf") (One (Var 0)) (I64))
       (ir.CompilerIrInstr.Return (Some (Var 1))))))
 
 (define (opt-inline-job-pool-leaf-calls [func : (& func ir.CompilerIrFunction)]) : i64
@@ -5581,7 +5577,7 @@
                       (ir.CompilerIrBlock.Block
                         (ir.compiler-ir-label "entry")
                         (opt-test-instrs
-                          (ir.CompilerIrInstr.Call
+                          (ir.ir-call
                             2
                             (opt-test-symbol callee-name)
                             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -6077,14 +6073,14 @@
     [(Program _ funcs _ _authority) (ir.compiler-ir-function-seq-ref funcs 0)]))
 
 (define (opt-agsplit-alloc [dst : i64] [size : i64]) : ir.CompilerIrInstr
-  (Call
+  (ir.ir-call
     dst
     cbi.compiler-builtin-id-tl-alloc
     (One (I64 size))
     (Struct (ci.intern "Pair"))))
 
 (define (opt-agsplit-gep [dst : i64] [base : i64] [offset : i64]) : ir.CompilerIrInstr
-  (Gep dst (Var base) (I64 offset) (U8)))
+  (ir.ir-gep dst (Var base) (I64 offset) (U8)))
 
 (define (opt-agsplit-store-literal [ptr : i64] [literal : i64]) : ir.CompilerIrInstr
   (StorePtr (Var ptr) (I64 literal) (I64)))
@@ -6107,7 +6103,7 @@
       (opt-test-instrs
         (opt-agsplit-alloc 1 16)
         (ir.CompilerIrInstr.EntryArgc 2)
-        (ir.CompilerIrInstr.BinOp 3 Eq (Var 2) (I64 0) (I64))
+        (ir.ir-binop 3 Eq (Var 2) (I64 0) (I64))
         (ir.CompilerIrInstr.Branch
           (Var 3)
           (ir.compiler-ir-label "arm0")
@@ -6121,7 +6117,7 @@
     (opt-agsplit-block
       "next1"
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 5 Eq (Var 2) (I64 1) (I64))
+        (ir.ir-binop 5 Eq (Var 2) (I64 1) (I64))
         (ir.CompilerIrInstr.Branch
           (Var 5)
           (ir.compiler-ir-label "arm1")
@@ -6143,7 +6139,7 @@
       (opt-test-instrs
         (opt-agsplit-gep 8 1 0)
         (opt-agsplit-load 9 8)
-        (ir.CompilerIrInstr.BinOp 10 Eq (Var 9) (I64 7) (I64))
+        (ir.ir-binop 10 Eq (Var 9) (I64 7) (I64))
         (ir.CompilerIrInstr.Branch
           (Var 10)
           (ir.compiler-ir-label "hit")
@@ -6190,11 +6186,7 @@
         (opt-agsplit-store-literal 3 6)
         (opt-agsplit-gep 4 1 0)
         (opt-agsplit-load 5 4)
-        (ir.CompilerIrInstr.Call
-          6
-          (opt-test-symbol "touch")
-          (One (Var 1))
-          (Unit))
+        (ir.ir-call 6 (opt-test-symbol "touch") (One (Var 1)) (Unit))
         (ir.CompilerIrInstr.Return (Some (Var 5)))))))
 
 ;; NEGATIVE: escape:call. The same call, but the aggregate is read again after
@@ -6207,11 +6199,7 @@
         (opt-agsplit-alloc 1 16)
         (opt-agsplit-gep 2 1 0)
         (opt-agsplit-store-literal 2 5)
-        (ir.CompilerIrInstr.Call
-          3
-          (opt-test-symbol "touch")
-          (One (Var 1))
-          (Unit))
+        (ir.ir-call 3 (opt-test-symbol "touch") (One (Var 1)) (Unit))
         (opt-agsplit-gep 4 1 0)
         (opt-agsplit-load 5 4)
         (ir.CompilerIrInstr.Return (Some (Var 5)))))))
@@ -6320,11 +6308,11 @@
         (opt-agsplit-gep 3 1 1)
         (ir.CompilerIrInstr.StorePtr (Var 3) (I64 -5) (I8))
         (ir.CompilerIrInstr.Load 4 (Var 3) (I8))
-        (ir.CompilerIrInstr.Cast 5 (Var 4) (I8) (I64))
+        (ir.ir-cast 5 (Var 4) (I8) (I64))
         (ir.CompilerIrInstr.Load 6 (Var 1) (U64))
-        (ir.CompilerIrInstr.BinOp 7 (ShrU64) (Var 6) (I64 16) (U64))
-        (ir.CompilerIrInstr.Cast 8 (Var 7) (U64) (I64))
-        (ir.CompilerIrInstr.BinOp 9 (Add) (Var 5) (Var 8) (I64))
+        (ir.ir-binop 7 (ShrU64) (Var 6) (I64 16) (U64))
+        (ir.ir-cast 8 (Var 7) (U64) (I64))
+        (ir.ir-binop 9 (Add) (Var 5) (Var 8) (I64))
         (ir.CompilerIrInstr.Return (Some (Var 9)))))))
 
 ;; POSITIVE packed bool: storing `false` at byte 0 and nonzero `i32` at byte 4
@@ -6374,7 +6362,7 @@
       (opt-test-instrs
         (opt-agsplit-alloc 1 16)
         (ir.CompilerIrInstr.EntryArgc 2)
-        (ir.CompilerIrInstr.Gep 3 (Var 1) (Var 2) (U8))
+        (ir.ir-gep 3 (Var 1) (Var 2) (U8))
         (opt-agsplit-load 4 3)
         (ir.CompilerIrInstr.Return (Some (Var 4)))))))
 
@@ -6634,7 +6622,7 @@
         name
         (ir.clone-compiler-ir-call-args args)
         (if (= name cbi.compiler-builtin-id-tl-alloc)
-          (String)
+          (ir.ir-type-pack (String))
           ty))]
     [_ instr]))
 
@@ -6712,7 +6700,7 @@
     (test.assert-true
       (match (opt.opt-aggregate-split-direct-alloc
         (&
-          (Call
+          (ir.ir-call
             1
             (if (= mode 0)
               (opt-test-symbol "foreign-alloc")
@@ -7429,15 +7417,15 @@
   (opt-test-instrs
     (ir.CompilerIrInstr.Mov 20 (I64 (- 0 1)) (U64))
     (ir.CompilerIrInstr.Mov 21 (I64 63) (U8))
-    (ir.CompilerIrInstr.BinOp 22 (ShrU8) (Var 20) (Var 21) (U64))
-    (ir.CompilerIrInstr.BinOp 23 (ShlU8) (Var 20) (I64 256) (U64))))
+    (ir.ir-binop 22 (ShrU8) (Var 20) (Var 21) (U64))
+    (ir.ir-binop 23 (ShlU8) (Var 20) (I64 256) (U64))))
 
 (define (opt-typed-fold-shift-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs-with-tail
     (opt-typed-fold-u64-shr-instrs)
     (ir.CompilerIrInstr.Mov 15 (I64 1) (I64))
     (ir.CompilerIrInstr.Mov 16 (I64 3) (U8))
-    (ir.CompilerIrInstr.BinOp 17 (ShlU8) (Var 15) (Var 16) (I64))
+    (ir.ir-binop 17 (ShlU8) (Var 15) (Var 16) (I64))
     (irt.instr "%18 = mov -8 : i64")
     (irt.instr "%19 = shr %18, 1 : i64")))
 
@@ -7478,33 +7466,19 @@
 
 (define (opt-typed-fold-invalid-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.BinOp 30 (Div) (I64 1) (I64 0) (I64))
-    (ir.CompilerIrInstr.BinOp 31 (Div) (I64 (- 0 128)) (I64 (- 0 1)) (I8))
-    (ir.CompilerIrInstr.BinOp 32 (ShlI64) (I64 1) (I64 (- 0 1)) (I64))
-    (ir.CompilerIrInstr.BinOp 33 (ShlI64) (I64 1) (I64 8) (U8))))
+    (ir.ir-binop 30 (Div) (I64 1) (I64 0) (I64))
+    (ir.ir-binop 31 (Div) (I64 (- 0 128)) (I64 (- 0 1)) (I8))
+    (ir.ir-binop 32 (ShlI64) (I64 1) (I64 (- 0 1)) (I64))
+    (ir.ir-binop 33 (ShlI64) (I64 1) (I64 8) (U8))))
 
 (define (opt-float-fold-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (ir.CompilerIrInstr.Mov 40 (F64 (opt-test-f64-bits "1.5")) (F64))
-    (ir.CompilerIrInstr.BinOp
-      41
-      (Add)
-      (Var 40)
-      (F64 (opt-test-f64-bits "2.25"))
-      (F64))
-    (ir.CompilerIrInstr.BinOp
-      42
-      (Lt)
-      (Var 41)
-      (F64 (opt-test-f64-bits "4.0"))
-      (F64))
+    (ir.ir-binop 41 (Add) (Var 40) (F64 (opt-test-f64-bits "2.25")) (F64))
+    (ir.ir-binop 42 (Lt) (Var 41) (F64 (opt-test-f64-bits "4.0")) (F64))
     (irt.instr "%43 = neg %41 : f64")
-    (ir.CompilerIrInstr.Cast
-      44
-      (F64 (opt-test-f64-bits "1.00000001"))
-      (F64)
-      (F32))
-    (ir.CompilerIrInstr.BinOp
+    (ir.ir-cast 44 (F64 (opt-test-f64-bits "1.00000001")) (F64) (F32))
+    (ir.ir-binop
       56
       (Mul)
       (F64 (opt-test-f64-bits "-0.0"))
@@ -7513,54 +7487,54 @@
 
 (define (opt-float-fold-invalid-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.BinOp
+    (ir.ir-binop
       45
       (Div)
       (F64 (opt-test-f64-bits "1.0"))
       (F64 (opt-test-f64-bits "0.0"))
       (F64))
-    (ir.CompilerIrInstr.BinOp
+    (ir.ir-binop
       57
       (Div)
       (F64 (opt-test-f32-bits "1.0"))
       (F64 (opt-test-f32-bits "0.0"))
       (F32))
-    (ir.CompilerIrInstr.BinOp
+    (ir.ir-binop
       58
       (Mul)
       (F64 (opt-test-f64-bits "1e+308"))
       (F64 (opt-test-f64-bits "1e+308"))
       (F64))
-    (ir.CompilerIrInstr.Cast 59 (F64 (opt-test-f64-bits "3.5e+38")) (F64) (F32))))
+    (ir.ir-cast 59 (F64 (opt-test-f64-bits "3.5e+38")) (F64) (F32))))
 
 (define (opt-finite-cast-fold-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%46 = cast -42 : i64 to f64")
     (irt.instr "%47 = cast -1 : u64 to f64")
     (irt.instr "%48 = cast -1 : u64 to f32")
-    (ir.CompilerIrInstr.Cast 49 (Char 'A') (Char) (F64))
-    (ir.CompilerIrInstr.Cast 50 (F64 (opt-test-f64-bits "3.75")) (F64) (I64))
-    (ir.CompilerIrInstr.Cast 51 (F64 (opt-test-f64-bits "-3.75")) (F64) (I64))
-    (ir.CompilerIrInstr.Cast 52 (F64 (opt-test-f64-bits "65.9")) (F64) (Char))
-    (ir.CompilerIrInstr.Cast 53 (F64 (opt-test-f32-bits "3.9")) (F32) (I64))
+    (ir.ir-cast 49 (Char 'A') (Char) (F64))
+    (ir.ir-cast 50 (F64 (opt-test-f64-bits "3.75")) (F64) (I64))
+    (ir.ir-cast 51 (F64 (opt-test-f64-bits "-3.75")) (F64) (I64))
+    (ir.ir-cast 52 (F64 (opt-test-f64-bits "65.9")) (F64) (Char))
+    (ir.ir-cast 53 (F64 (opt-test-f32-bits "3.9")) (F32) (I64))
     (irt.instr "%54 = cast 16777217 : i64 to f32")
-    (ir.CompilerIrInstr.Cast 55 (F64 (opt-test-f32-bits "-3.9")) (F32) (I64))
-    (ir.CompilerIrInstr.Cast
+    (ir.ir-cast 55 (F64 (opt-test-f32-bits "-3.9")) (F32) (I64))
+    (ir.ir-cast
       63
       (F64 (opt-test-f64-bits "9223372036854775808.0"))
       (F64)
       (U64))
-    (ir.CompilerIrInstr.Cast
+    (ir.ir-cast
       64
       (F64 (opt-test-f64-bits "9223372036854777856.0"))
       (F64)
       (U64))
-    (ir.CompilerIrInstr.Cast
+    (ir.ir-cast
       65
       (F64 (opt-test-f64-bits "18446744073709549568.0"))
       (F64)
       (U64))
-    (ir.CompilerIrInstr.Cast
+    (ir.ir-cast
       66
       (F64 (opt-test-f32-bits "18446742974197923840.0"))
       (F32)
@@ -7569,13 +7543,13 @@
 
 (define (opt-finite-cast-no-fold-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Cast
+    (ir.ir-cast
       60
       (F64 (opt-test-f64-bits "9223372036854775808.0"))
       (F64)
       (I64))
-    (ir.CompilerIrInstr.Cast 61 (F64 (opt-test-f64-bits "-1.0")) (F64) (U8))
-    (ir.CompilerIrInstr.Cast 62 (F64 (opt-test-f64-bits "256.0")) (F64) (Char))))
+    (ir.ir-cast 61 (F64 (opt-test-f64-bits "-1.0")) (F64) (U8))
+    (ir.ir-cast 62 (F64 (opt-test-f64-bits "256.0")) (F64) (Char))))
 
 (define (compiler-optimize-float-fold-ok?) : bool
   (let
@@ -7727,21 +7701,11 @@
     (irt.instr "%8 = shl 2, %0 : i64")
     (irt.instr "%9 = sub 0, %0 : i64")
     (irt.instr "%10 = sub 0, %0 : i32")
-    (ir.CompilerIrInstr.BinOp
-      11
-      (Add)
-      (F64 (opt-test-f64-bits "2.0"))
-      (Var 0)
-      (F64))
+    (ir.ir-binop 11 (Add) (F64 (opt-test-f64-bits "2.0")) (Var 0) (F64))
     (irt.instr "%12 = sub 0, 5 : i64")
-    (ir.CompilerIrInstr.BinOp 13 (Add) (Global (opt-cc-g)) (Var 0) (I64))
-    (ir.CompilerIrInstr.BinOp
-      14
-      (Add)
-      (Global (opt-cc-g))
-      (Global (opt-cc-h))
-      (I64))
-    (ir.CompilerIrInstr.BinOp 15 (Add) (Global (opt-cc-g)) (Var 0) (I64))
+    (ir.ir-binop 13 (Add) (Global (opt-cc-g)) (Var 0) (I64))
+    (ir.ir-binop 14 (Add) (Global (opt-cc-g)) (Global (opt-cc-h)) (I64))
+    (ir.ir-binop 15 (Add) (Global (opt-cc-g)) (Var 0) (I64))
     (ir.CompilerIrInstr.Store (opt-cc-g) (Var 15) (I64))))
 
 ;; 0 when `instr` has the shape the rule prescribes for its dst, else the code
@@ -8141,7 +8105,7 @@
             instrs)])]
     [expected : ir.CompilerIrInstrSeq
       (ir.compiler-ir-instr-seq2
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           3
           (if bit-test?
             (ir.CompilerIrBinOp.BitTestEq)
@@ -8321,7 +8285,7 @@
       (ir.compiler-ir-label "entry")
       (if guarded?
         (opt-test-instrs
-          (ir.CompilerIrInstr.BinOp 2 guard-op (Var 0) (I64 0) (deref (& ty)))
+          (ir.ir-binop 2 guard-op (Var 0) (I64 0) (deref (& ty)))
           (if guard-true-edge?
             (irt.instr "branch %2, pre, exit")
             (irt.instr "branch %2, exit, pre")))
@@ -8353,10 +8317,10 @@
                 (ir.compiler-ir-label "loop")
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
           (deref (& ty)))
-        (ir.CompilerIrInstr.BinOp 5 (ShrI64) (Var 4) (I64 shift) (deref (& ty)))
-        (ir.CompilerIrInstr.BinOp 7 (Add) (Var 3) (I64 step) (deref (& ty)))
+        (ir.ir-binop 5 (ShrI64) (Var 4) (I64 shift) (deref (& ty)))
+        (ir.ir-binop 7 (Add) (Var 3) (I64 step) (deref (& ty)))
         (ir.CompilerIrInstr.Mov 6 (Var 7) (deref (& ty)))
-        (ir.CompilerIrInstr.BinOp 8 exit-op (Var 5) (I64 0) (deref (& ty)))
+        (ir.ir-binop 8 exit-op (Var 5) (I64 0) (deref (& ty)))
         (irt.instr "branch %8, loop, exit")))
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "exit")
@@ -8592,8 +8556,8 @@
 ;; first. A shared Var would be malformed IR because it cannot have both types.
 (define (opt-cse-shift-count-type-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.BinOp 60 (ShlI8) (Var 0) (I64 (- 0 1)) (I64))
-    (ir.CompilerIrInstr.BinOp 61 (ShlU8) (Var 0) (I64 (- 0 1)) (I64))))
+    (ir.ir-binop 60 (ShlI8) (Var 0) (I64 (- 0 1)) (I64))
+    (ir.ir-binop 61 (ShlU8) (Var 0) (I64 (- 0 1)) (I64))))
 
 (define (opt-shift-binop-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
@@ -8772,53 +8736,23 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 10 (Mod) (Var 0) (Global symbols.konst) (I64))
-        (ir.CompilerIrInstr.BinOp
-          11
-          (Mod)
-          (Var 0)
-          (Global symbols.mutable)
-          (I64))
-        (ir.CompilerIrInstr.BinOp
-          12
-          (Div)
-          (Var 0)
-          (Global symbols.uninit)
-          (I64))
-        (ir.CompilerIrInstr.BinOp 13 (Add) (Var 0) (Global symbols.konst) (I64))
-        (ir.CompilerIrInstr.BinOp
-          14
-          (BitAnd)
-          (Var 0)
-          (Global symbols.borrowed)
-          (I64))
-        (ir.CompilerIrInstr.BinOp
-          15
-          (BitAnd)
-          (Var 0)
-          (Global symbols.zero)
-          (I64))
-        (ir.CompilerIrInstr.BinOp
-          16
-          (BitAnd)
-          (Var 0)
-          (Global symbols.big)
-          (I64))
+        (ir.ir-binop 10 (Mod) (Var 0) (Global symbols.konst) (I64))
+        (ir.ir-binop 11 (Mod) (Var 0) (Global symbols.mutable) (I64))
+        (ir.ir-binop 12 (Div) (Var 0) (Global symbols.uninit) (I64))
+        (ir.ir-binop 13 (Add) (Var 0) (Global symbols.konst) (I64))
+        (ir.ir-binop 14 (BitAnd) (Var 0) (Global symbols.borrowed) (I64))
+        (ir.ir-binop 15 (BitAnd) (Var 0) (Global symbols.zero) (I64))
+        (ir.ir-binop 16 (BitAnd) (Var 0) (Global symbols.big) (I64))
         (ir.CompilerIrInstr.Mov 17 (Global symbols.konst) (I64))
         (irt.instr "%18 = bit_xor %17, 1 : i64")
         (ir.CompilerIrInstr.Mov 19 (Global symbols.konst) (I64))
         (irt.instr "%21 = lt %0, %19 : i64")
         ;; A zero-valued constant global in a DIVISOR position keeps its load.
-        (ir.CompilerIrInstr.BinOp 22 (Mod) (Var 0) (Global symbols.zero) (I64))
+        (ir.ir-binop 22 (Mod) (Var 0) (Global symbols.zero) (I64))
         ;; A wide constant global is refused on profitability, everywhere.
-        (ir.CompilerIrInstr.BinOp 23 (Div) (Var 0) (Global symbols.big) (I64))
+        (ir.ir-binop 23 (Div) (Var 0) (Global symbols.big) (I64))
         ;; A startup-initialised global is not foldable in any position.
-        (ir.CompilerIrInstr.BinOp
-          24
-          (BitAnd)
-          (Var 0)
-          (Global symbols.runtime)
-          (I64))
+        (ir.ir-binop 24 (BitAnd) (Var 0) (Global symbols.runtime) (I64))
         (ir.CompilerIrInstr.Mov 20 (GlobalAddr symbols.borrowed) (U64))
         (ir.CompilerIrInstr.Store symbols.mutable (I64 9) (I64))
         (irt.instr "return %10")))))
@@ -10014,13 +9948,13 @@
     false))
 
 (define (opt-cmp-dup-test-compare [lhs : ir.CompilerIrValue]) : ir.CompilerIrInstr
-  (BinOp 5 (Lt) lhs (Var 1) (I64)))
+  (ir.ir-binop 5 (Lt) lhs (Var 1) (I64)))
 
 ;; The same comparison against a LITERAL right operand. One variable operand
 ;; means a copy exchanges the boolean's live range for that variable's
 ;; one-for-one, which is what admits a SINGLE-reader sink.
 (define (opt-cmp-dup-test-compare-lit [lhs : ir.CompilerIrValue]) : ir.CompilerIrInstr
-  (BinOp 5 (Lt) lhs (I64 7) (I64)))
+  (ir.ir-binop 5 (Lt) lhs (I64 7) (I64)))
 
 (define (opt-cmp-dup-test-branch [cond-var : i64] [yes : String] [no : String]) : ir.CompilerIrInstr
   (Branch
@@ -10112,7 +10046,7 @@
 ;; `add` on the two parameters, used as the definition -- or, twice over, as the
 ;; MULTIPLE definitions -- of the comparison's left operand.
 (define (opt-cmp-dup-operand-def [rhs : i64]) : ir.CompilerIrInstr
-  (BinOp 6 (Add) (Var 0) (Var rhs) (I64)))
+  (ir.ir-binop 6 (Add) (Var 0) (Var rhs) (I64)))
 
 ;; One instruction on its own list, the shape the fixture heads want.
 (define (opt-cmp-dup-one-instr [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstrSeq
@@ -10942,7 +10876,7 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "merge")
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 3 (Add) (Var 2) (I64 step) (I64))
+        (ir.ir-binop 3 (Add) (Var 2) (I64 step) (I64))
         (irt.instr "%13 = gep %12, 16 : u8")
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "header"))))))
 
@@ -13076,8 +13010,8 @@
 ;; guard proves, or unconstrained `probe` (%2), the negative case for the gate.
 (define (opt-range-merge-high-instr [kind : i64] [bound : i64]) : ir.CompilerIrInstr
   (if (= kind 0)
-    (BinOp 4 (Lt) (Var 0) (Var bound) (I64))
-    (BinOp 4 (Gt) (Var bound) (Var 0) (I64))))
+    (ir.ir-binop 4 (Lt) (Var 0) (Var bound) (I64))
+    (ir.ir-binop 4 (Gt) (Var bound) (Var 0) (I64))))
 
 (define (opt-range-merge-low-instrs
   [low-kind : i64]
@@ -13189,9 +13123,9 @@
     (+
       (match (ir.compiler-ir-instr-seq-ref instrs pos)
         [(BinOp _ _ _ _ ty)
-          (match ty
-            [(U64) 1]
-            [_ 0])]
+          (if (= ty.bits 9)
+            1
+            0)]
         [_ 0])
       (opt-range-merge-count-instrs instrs (+ pos 1)))))
 
@@ -13406,7 +13340,7 @@
     ;; neg <- -3
     (ir.CompilerIrInstr.Store symbols.neg (I64 (- 0 3)) (I64))
     ;; len <- (string-length (& text)): load (gep &@text, 1) : i64
-    (ir.CompilerIrInstr.Gep 1 (GlobalAddr symbols.text) (I64 1) (I64))
+    (ir.ir-gep 1 (GlobalAddr symbols.text) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
     (ir.CompilerIrInstr.Store symbols.len (Var 2) (I64))
     ;; plen <- (array-length p), p the header parameter, through one Mov copy
@@ -13415,7 +13349,7 @@
     (ir.CompilerIrInstr.Mov 5 (Var 4) (I64))
     (ir.CompilerIrInstr.Store symbols.plen (Var 5) (I64))
     ;; counter <- counter + 1
-    (ir.CompilerIrInstr.BinOp 6 (Add) (Global symbols.counter) (I64 1) (I64))
+    (ir.ir-binop 6 (Add) (Global symbols.counter) (I64 1) (I64))
     (ir.CompilerIrInstr.Store symbols.counter (Var 6) (I64))
     ;; masked <- (bit-and opaque 63)
     (irt.instr "%7 = bit_and %4, 63 : i64")
@@ -13535,7 +13469,7 @@
   (BoundsCheck index length (ir.compiler-ir-label (& label))))
 
 (define (opt-bounds-run-add [dst : i64] [offset : i64]) : ir.CompilerIrInstr
-  (BinOp dst (Add) (Var 1) (I64 offset) (I64)))
+  (ir.ir-binop dst (Add) (Var 1) (I64 offset) (I64)))
 
 (define (opt-bounds-run-return) : ir.CompilerIrInstrSeq
   (irt.instrs "return %1"))
@@ -13709,7 +13643,7 @@
           (opt-bounds-run-add idx offset))
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          (ir.CompilerIrInstr.Cast length (Var 2) (I64) (U64)))
+          (ir.ir-cast length (Var 2) (I64) (U64)))
         (for [link (iterator.range 1 links)]
           (ir.compiler-ir-instr-builder-push!
             (&mut builder)
@@ -13813,7 +13747,7 @@
   (Block
     (ir.compiler-ir-label (& label))
     (opt-test-instr-seq-prepend
-      (BinOp dst (Add) (Var 8) (I64 offset) (I64))
+      (ir.ir-binop dst (Add) (Var 8) (I64 offset) (I64))
       (opt-test-instr-seq-prepend
         (opt-bounds-run-check (Var dst) length ok-label)
         (opt-test-instr-seq-prepend
@@ -13828,7 +13762,7 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instr-seq-prepend
-        (BinOp 8 (Mul) (Var 1) (I64 scale) (I64))
+        (ir.ir-binop 8 (Mul) (Var 1) (I64 scale) (I64))
         (irt.instrs "jump w2")))
     (opt-bounds-stride-check-block "w2" "w2_ok" 9 2 length "w3")
     (opt-bounds-stride-check-block "w3" "w3_ok" 10 second length "w0")
@@ -14437,7 +14371,7 @@
       (ir.compiler-ir-label "latch")
       (opt-test-instrs
         (irt.instr "%5 = add %3, 1 : i64")
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           7
           (Lt)
           (Var 5)
@@ -15180,7 +15114,7 @@
   (opt-test-instrs
     (ir.CompilerIrInstr.Mov 3 (Global symbols.used-global) (I64))
     (ir.CompilerIrInstr.Store symbols.stored-global (I64 99) (I64))
-    (ir.CompilerIrInstr.Call 1 symbols.helper (Nil) (I64))
+    (ir.ir-call 1 symbols.helper (Nil) (I64))
     (irt.instr "%2 = call tl_substring(0, 0, 0) : i64")
     (irt.instr "return %3")))
 
@@ -15502,16 +15436,14 @@
 
 (define (opt-callgraph-main-instrs [symbols : OptCallgraphTestSymbols]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Call 0 symbols.a Nil (I64))
-    (ir.CompilerIrInstr.Call 1 symbols.external Nil (I64))
+    (ir.ir-call 0 symbols.a Nil (I64))
+    (ir.ir-call 1 symbols.external Nil (I64))
     (ir.ir-instr-call-indirect 2 (Function symbols.c) Nil (I64) (Unit))
     (ir.CompilerIrInstr.Mov 3 (Global symbols.address-taken) (I64))
     (ir.CompilerIrInstr.TailCall symbols.b Nil (I64))))
 
 (define (opt-callgraph-call-instrs [name : i64]) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (ir.CompilerIrInstr.Call 0 name Nil (I64))
-    (irt.instr "return 0")))
+  (opt-test-instrs (ir.ir-call 0 name Nil (I64)) (irt.instr "return 0")))
 
 (define (opt-callgraph-tail-instrs [name : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs (ir.CompilerIrInstr.TailCall name Nil (I64))))
@@ -15551,8 +15483,8 @@
 
 (define (opt-callgraph-rec-even-instrs [symbols : OptCallgraphTestSymbols]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Call 0 symbols.rec-odd Nil (I64))
-    (ir.CompilerIrInstr.Call 1 symbols.rec-odd Nil (I64))
+    (ir.ir-call 0 symbols.rec-odd Nil (I64))
+    (ir.ir-call 1 symbols.rec-odd Nil (I64))
     (irt.instr "return 0")))
 
 (define (opt-callgraph-recursive-functions [symbols : OptCallgraphTestSymbols]) : ir.CompilerIrFunctionSeq
@@ -15793,10 +15725,10 @@
       (opt-test-function-symbol
         symbols.main
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 symbols.c Nil (I64))
-          (ir.CompilerIrInstr.Call 1 symbols.a Nil (I64))
-          (ir.CompilerIrInstr.Call 2 symbols.c Nil (I64))
-          (ir.CompilerIrInstr.Call 3 symbols.b Nil (I64))
+          (ir.ir-call 0 symbols.c Nil (I64))
+          (ir.ir-call 1 symbols.a Nil (I64))
+          (ir.ir-call 2 symbols.c Nil (I64))
+          (ir.ir-call 3 symbols.b Nil (I64))
           (irt.instr "return 0"))))
     (&
       (ir.compiler-ir-function-seq-prepend
@@ -16031,7 +15963,7 @@
                 0)
               (ir.CompilerIrSpmdCallResult.Unit)
               (ir.CompilerIrSpmdCallOrigin.Private (box abi)))))
-        (ir.CompilerIrInstr.Call 0 (opt-test-symbol "plain") Nil (I64))
+        (ir.ir-call 0 (opt-test-symbol "plain") Nil (I64))
         (irt.instr "return 0"))]
     [functions : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-seq-empty)]
     (set!
@@ -16120,7 +16052,7 @@
         (opt-test-instrs
           (irt.instr "%0 = mov 10 : i64")
           (irt.instr "%1 = mov 32 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.inline-add
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -16200,7 +16132,7 @@
           (irt.instr "%0 = mov 99 : i64")
           (irt.instr "%1 = mov 20 : i64")
           (irt.instr "%2 = mov 22 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             3
             symbols.inline-group-word
             (ir.compiler-ir-call-args-two (Var 1) (Var 2))
@@ -16238,7 +16170,7 @@
     (opt-test-instrs (ir.CompilerIrInstr.Return (Some (Var idx))))
     (opt-test-instrs-with-tail
       (opt-inline-large-callee-instrs (+ idx 1))
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         (+ idx 1)
         (Add)
         (if (= idx 0)
@@ -16288,7 +16220,7 @@
 
 (define (opt-inline-call-one [dst : i64] [callee : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Call dst callee Nil (I64))
+    (ir.ir-call dst callee Nil (I64))
     (ir.CompilerIrInstr.Return (Some (Var dst)))))
 
 (define (opt-inline-call-large [symbols : OptInlineBoundsTestSymbols]) : ir.CompilerIrFunction
@@ -16314,7 +16246,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.bounds-inline
             (ir.compiler-ir-call-args-two (I64 0) (I64 4))
@@ -16333,12 +16265,12 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.bounds-inline
             (ir.compiler-ir-call-args-two (I64 0) (I64 4))
             (I64))
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             3
             symbols.bounds-inline
             (ir.compiler-ir-call-args-two (I64 1) (I64 4))
@@ -16423,7 +16355,7 @@
         (opt-test-instrs
           (irt.instr "%0 = mov 1 : i64")
           (irt.instr "%1 = mov 8 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.bounds-leaf-inline
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -16458,12 +16390,12 @@
         (opt-test-instrs
           (irt.instr "%0 = mov 1 : i64")
           (irt.instr "%1 = mov 8 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.bounds-leaf-inline
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (Unit))
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             3
             symbols.bounds-leaf-inline
             (ir.compiler-ir-call-args-two (Var 1) (Var 0))
@@ -16567,12 +16499,12 @@
         (opt-test-instrs
           (irt.instr "%0 = mov 1 : i64")
           (irt.instr "%1 = mov 8 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             callee
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (deref (& ret)))
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             3
             callee
             (ir.compiler-ir-call-args-two (Var 1) (Var 0))
@@ -16656,7 +16588,7 @@
     (opt-test-instrs (ir.CompilerIrInstr.Return (Some (Var (+ limit 1)))))
     (opt-test-instrs-with-tail
       (opt-inline-band-instrs (+ index 1) limit)
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         (+ index 2)
         (Add)
         (if (= index 0)
@@ -16702,12 +16634,12 @@
         (opt-test-instrs
           (irt.instr "%0 = mov 3 : i64")
           (irt.instr "%1 = mov 5 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             (opt-inline-band-symbol)
             (opt-inline-band-args const-args? 0 1)
             (I64))
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             3
             (opt-inline-band-symbol)
             (opt-inline-band-args const-args? 1 0)
@@ -16736,12 +16668,12 @@
         (opt-test-instrs
           (irt.instr "%0 = mov 10 : i64")
           (irt.instr "%1 = mov 20 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.inline-add
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (I64))
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             3
             symbols.inline-add
             (ir.compiler-ir-call-args-two (Var 1) (Var 2))
@@ -16768,7 +16700,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.inline-add
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -16789,7 +16721,7 @@
         (opt-test-instrs
           (irt.instr "%0 = mov 20 : i64")
           (irt.instr "%1 = mov 22 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.inline-mid
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -17277,7 +17209,7 @@
     (opt-test-instrs (ir.CompilerIrInstr.Return (Some (Var idx))))
     (opt-test-instrs-with-tail
       (opt-inline-mb2-big-instrs (+ idx 1) limit)
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         (+ idx 1)
         (Add)
         (if (= idx 0)
@@ -17313,8 +17245,8 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 first (One (Bool true)) (I64))
-          (ir.CompilerIrInstr.Call 1 second (One (Bool false)) (I64))
+          (ir.ir-call 0 first (One (Bool true)) (I64))
+          (ir.ir-call 1 second (One (Bool false)) (I64))
           (irt.instr "%2 = add %0, %1 : i64")
           (irt.instr "return %2"))))
     Ordinary
@@ -17347,7 +17279,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 callee (One (Bool true)) (I64))
+          (ir.ir-call 0 callee (One (Bool true)) (I64))
           (irt.instr "return %0"))))
     Ordinary
     false))
@@ -17895,7 +17827,7 @@
     false))
 
 (define (opt-inline-branch-caller-call [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrInstr
-  (Call 0 symbols.inline-branch (One (Bool true)) (I64)))
+  (ir.ir-call 0 symbols.inline-branch (One (Bool true)) (I64)))
 
 (define (opt-inline-branch-caller [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunction
   (Function
@@ -17951,20 +17883,12 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
-            0
-            symbols.inline-tiny-predicate
-            (One (I64 7))
-            (Bool))
+          (ir.ir-call 0 symbols.inline-tiny-predicate (One (I64 7)) (Bool))
           (irt.instr "branch %0, second, done")))
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "second")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
-            1
-            symbols.inline-tiny-predicate
-            (One (I64 12))
-            (Bool))
+          (ir.ir-call 1 symbols.inline-tiny-predicate (One (I64 12)) (Bool))
           (irt.instr "return %1"))))
     Ordinary
     false))
@@ -18073,7 +17997,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 symbols.inline-loop Nil (I64))
+          (ir.ir-call 0 symbols.inline-loop Nil (I64))
           (irt.instr "return %0"))))
     Ordinary
     false))
@@ -18140,7 +18064,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             symbols.mb-bounds
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -18249,7 +18173,7 @@
     (set! (array-ref args 0) (ir.CompilerIrValue.Var 1))
     (set! (array-ref args 1) (ir.CompilerIrValue.Var 0))
     (set! (array-ref args 2) (ir.CompilerIrValue.Var 2))
-    (Call 3 callee-name (Array args) (I64))))
+    (ir.ir-call 3 callee-name (Array args) (I64))))
 
 (define (opt-inline-switch-caller-named
   [symbols : OptInlineMultiTestSymbols]
@@ -18483,7 +18407,7 @@
     (set! (array-ref args 0) (ir.CompilerIrValue.Var idx-var))
     (set! (array-ref args 1) (ir.CompilerIrValue.Var 0))
     (set! (array-ref args 2) (ir.CompilerIrValue.Var 2))
-    (Call dst callee-name (Array args) (I64))))
+    (ir.ir-call dst callee-name (Array args) (I64))))
 
 (define (opt-inline-loop-site-call [callee-name : i64] [dst : i64]) : ir.CompilerIrInstr
   (let
@@ -18492,7 +18416,7 @@
     (set! (array-ref args 0) (ir.CompilerIrValue.Var 1))
     (set! (array-ref args 1) (ir.CompilerIrValue.Var 0))
     (set! (array-ref args 2) (ir.CompilerIrValue.Var 2))
-    (Call dst callee-name (Array args) (I64))))
+    (ir.ir-call dst callee-name (Array args) (I64))))
 
 ;; entry -> header -> {body -> latch -> header, exit}. The call sits in `body`,
 ;; a member of the natural loop headed by `header`. The back edge leaves from
@@ -18722,7 +18646,7 @@
     (set! (array-ref args 0) (ir.CompilerIrValue.Var 0))
     (opt-test-instrs-with-tail
       (opt-inline-dup-leaf-jump-zero-instrs)
-      (ir.CompilerIrInstr.Call 4 helper-name (Array args) (I64)))))
+      (ir.ir-call 4 helper-name (Array args) (I64)))))
 
 (define (opt-inline-dup-leaf-plain [callee-name : i64]) : ir.CompilerIrFunction
   (opt-inline-dup-leaf-named
@@ -19768,7 +19692,7 @@
     (set! (array-ref args 0) tag)
     (set! (array-ref args 1) (ir.CompilerIrValue.Var 1))
     (set! (array-ref args 2) (ir.CompilerIrValue.Var 2))
-    (Call 5 callee-name (Array args) (I64))))
+    (ir.ir-call 5 callee-name (Array args) (I64))))
 
 ;; The loop-site caller's shape, with the site's first argument either the
 ;; temp a literal `1` was materialized into or the caller's own parameter.
@@ -19929,7 +19853,7 @@
     (set! (array-ref args 2) (ir.CompilerIrValue.Var 2))
     (opt-test-instrs-with-tail
       (opt-inline-dup-leaf-jump-zero-instrs)
-      (ir.CompilerIrInstr.Call 4 callee-name (Array args) (I64)))))
+      (ir.ir-call 4 callee-name (Array args) (I64)))))
 
 (define (opt-inline-rescan-chain-leaf [name : i64] [callee-name : i64]) : ir.CompilerIrFunction
   (opt-inline-dup-leaf-named
@@ -19949,7 +19873,7 @@
     (set! (array-ref args 0) (ir.CompilerIrValue.Var 0))
     (set! (array-ref args 1) (ir.CompilerIrValue.Var 1))
     (set! (array-ref args 2) (ir.CompilerIrValue.Var 2))
-    (Call dst callee-name (Array args) (I64))))
+    (ir.ir-call dst callee-name (Array args) (I64))))
 
 (define (opt-inline-rescan-chain-cold-caller
   [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrFunction
@@ -20155,7 +20079,7 @@
       (opt-inline-absorb-rescan-first-link-blocks
         params
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             (+ (opt-inline-wide-phi-var params) 1)
             callee-name
             (Array args)
@@ -21351,7 +21275,7 @@
     [trap cbi.compiler-builtin-id-tl-oob-abort]
     [compact (ci.intern "compact/tl_oob_abort")]
     [other (ci.intern "other_bounds")]
-    [call (ir.CompilerIrInstr.Call 0 compact (Nil) (Never))]
+    [call (ir.ir-call 0 compact (Nil) (Never))]
     (for [mode (iterator.range 0 4)]
       (let
         [b (ir.compiler-ir-extern-builder-with-capacity 2)]
@@ -21376,11 +21300,10 @@
     (test.assert-true
       (not
         (opt.opt-inline-instr-non-trap-call?
-          (& (ir.CompilerIrInstr.Call 0 trap (Nil) (Unit)))))
+          (& (ir.ir-call 0 trap (Nil) (Unit)))))
       "the total-switch trap retains its raw Unit convention")
     (test.assert-true
-      (opt.opt-inline-instr-non-trap-call?
-        (& (ir.CompilerIrInstr.Call 0 -1 (Nil) (Never))))
+      (opt.opt-inline-instr-non-trap-call? (& (ir.ir-call 0 -1 (Nil) (Never))))
       "an invalid ID never identifies a runtime trap")
     (opt-test-inline-trap-price "%3 = call tl_oob_abort() : i64\nreturn" true)
     (opt-test-inline-trap-price
@@ -23008,7 +22931,7 @@
     tail
     (opt-test-instrs-with-tail
       (opt-inline-checked-builder-chain (+ index 1) count (+ acc-var 1) tail)
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         (+ acc-var 1)
         (Add)
         (Var acc-var)
@@ -23084,7 +23007,7 @@
     [args : (__tl_dyn-array ir.CompilerIrValue)
       (__tl_make-array ir.CompilerIrValue count)]
     (opt-inline-checked-builder-args! (&mut args) 0 count)
-    (Call dst callee-name (Array args) (I64))))
+    (ir.ir-call dst callee-name (Array args) (I64))))
 
 ;; --- INL-9: the arms of a DISPATCH, and the clause that is on the callee -----
 ;;
@@ -23403,12 +23326,7 @@
     tail
     (opt-test-instrs-with-tail
       (opt-inline-checked-live-defs (+ index 1) count tail)
-      (ir.CompilerIrInstr.BinOp
-        (+ 6 index)
-        (Add)
-        (Var 1)
-        (I64 (+ index 1))
-        (I64)))))
+      (ir.ir-binop (+ 6 index) (Add) (Var 1) (I64 (+ index 1)) (I64)))))
 
 (define (opt-inline-checked-live-uses
   [index : i64]
@@ -23419,12 +23337,7 @@
     tail
     (opt-test-instrs-with-tail
       (opt-inline-checked-live-uses (+ index 1) count (+ acc-var 1) tail)
-      (ir.CompilerIrInstr.BinOp
-        (+ acc-var 1)
-        (Add)
-        (Var acc-var)
-        (Var (+ 6 index))
-        (I64)))))
+      (ir.ir-binop (+ acc-var 1) (Add) (Var acc-var) (Var (+ 6 index)) (I64)))))
 
 ;; Values the caller keeps live across its own loop.
 (define (opt-inline-checked-depth0-live) : i64
@@ -23496,7 +23409,7 @@
             live
             (+ 6 live)
             (irt.instrs "jump latch"))
-          (ir.CompilerIrInstr.BinOp (+ 6 live) (Add) (Var 4) (Var 5) (I64)))))))
+          (ir.ir-binop (+ 6 live) (Add) (Var 4) (Var 5) (I64)))))))
 
 ;; The block the builder call sits in, and nothing else, is what the three
 ;; shapes vary; the caller, its loop, its live set and the frequency are
@@ -24233,7 +24146,7 @@
     tail
     (opt-test-instrs-with-tail
       (opt-inline-wide-pad-instrs (- remaining 1) (+ dst 1) tail)
-      (ir.CompilerIrInstr.BinOp dst (Add) (Var 0) (I64 1) (I64)))))
+      (ir.ir-binop dst (Add) (Var 0) (I64 1) (I64)))))
 
 ;; The join phi sits just past the padding, so a fixture's var count is
 ;; params + padding + 1.
@@ -24318,7 +24231,7 @@
     [args : (__tl_dyn-array ir.CompilerIrValue)
       (__tl_make-array ir.CompilerIrValue params)]
     (opt-inline-wide-fill-args! (&mut args) 0 params 0)
-    (Call dst callee-name (Array args) (I64))))
+    (ir.ir-call dst callee-name (Array args) (I64))))
 
 ;; The same wide callee with one call inside its loop, for the call-free clause.
 (define (opt-inline-wide-callee-calling [callee-name : i64] [helper-name : i64]) : ir.CompilerIrFunction
@@ -24843,7 +24756,7 @@
     false))
 
 (define (opt-inline-fuel-tiny-call [callee-name : i64] [dst : i64]) : ir.CompilerIrInstr
-  (Call dst callee-name (One (Var 0)) (I64)))
+  (ir.ir-call dst callee-name (One (Var 0)) (I64)))
 
 ;; entry absorbs the 34-block single-site callee; `mid` then holds three sites
 ;; of the tiny leaf, walked with whatever growth accumulator the absorption
@@ -26442,7 +26355,7 @@
     tail
     (opt-test-instrs-with-tail
       (opt-inline-hot-loop-big-leaf-pad-from (+ var 1) (- remaining 1) tail)
-      (ir.CompilerIrInstr.BinOp var (Add) (Var (- var 1)) (I64 1) (I64)))))
+      (ir.ir-binop var (Add) (Var (- var 1)) (I64 1) (I64)))))
 
 ;; The same leaf shape at 135 body instructions -- one past
 ;; opt-inline-hot-loop-leaf-max-body -- still call-free, still cyclic, still at
@@ -26963,12 +26876,7 @@
             ;; literal), so the sites stay distinct calls: identical write-free
             ;; calls along the chain would otherwise be one call and five copies
             ;; (CSE-CALL), which is not the fuel question this fixture asks
-            (ir.CompilerIrInstr.BinOp
-              (+ 10 index)
-              (Add)
-              (Var 1)
-              (I64 index)
-              (I64))
+            (ir.ir-binop (+ 10 index) (Add) (Var 1) (I64 index) (I64))
             (opt-inline-loop-site-call-idx callee-name (+ 3 index) (+ 10 index))
             (ir.CompilerIrInstr.Jump
               (if (< (+ index 1) sites)
@@ -27067,7 +26975,7 @@
     (set! (array-ref args 0) (ir.CompilerIrValue.Var 0))
     (opt-test-instrs-with-tail
       (opt-inline-dup-leaf-jump-zero-instrs)
-      (ir.CompilerIrInstr.Call 39 helper-name (Array args) (I64)))))
+      (ir.ir-call 39 helper-name (Array args) (I64)))))
 
 (define (opt-inline-hot-loop-mid-leaf-calling
   [callee-name : i64]
@@ -27251,16 +27159,8 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
-            0
-            symbols.inline-switch-costly
-            (One (I64 0))
-            (I64))
-          (ir.CompilerIrInstr.Call
-            1
-            symbols.inline-switch-costly
-            (One (I64 1))
-            (I64))
+          (ir.ir-call 0 symbols.inline-switch-costly (One (I64 0)) (I64))
+          (ir.ir-call 1 symbols.inline-switch-costly (One (I64 1)) (I64))
           (irt.instr "%2 = add %0, %1 : i64")
           (irt.instr "return %2"))))
     Ordinary
@@ -27322,11 +27222,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
-            0
-            symbols.inline-mut-param-loop
-            (One (I64 4))
-            (I64))
+          (ir.ir-call 0 symbols.inline-mut-param-loop (One (I64 4)) (I64))
           (irt.instr "return %0"))))
     Ordinary
     false))
@@ -27380,7 +27276,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 symbols.inline-loop Nil (I64))
+          (ir.ir-call 0 symbols.inline-loop Nil (I64))
           (irt.instr "branch true, left, right"))))
     Ordinary
     false))
@@ -27433,7 +27329,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "call")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 helper-name Nil (I64))
+          (ir.ir-call 0 helper-name Nil (I64))
           (irt.instr "return %0"))))
     Ordinary
     false))
@@ -27451,7 +27347,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 symbols.inline-nonleaf Nil (I64))
+          (ir.ir-call 0 symbols.inline-nonleaf Nil (I64))
           (irt.instr "return %0"))))
     Ordinary
     false))
@@ -27477,10 +27373,10 @@
 ;; The caller's call to the multiblock call-carrying callee, and the callee's
 ;; own call, as span keys.
 (define (opt-inline-nonleaf-caller-call [symbols : OptInlineMultiTestSymbols]) : ir.CompilerIrInstr
-  (Call 0 symbols.inline-nonleaf Nil (I64)))
+  (ir.ir-call 0 symbols.inline-nonleaf Nil (I64)))
 
 (define (opt-inline-nonleaf-inner-call [helper-name : i64]) : ir.CompilerIrInstr
-  (Call 0 helper-name Nil (I64)))
+  (ir.ir-call 0 helper-name Nil (I64)))
 
 ;; The SPANS variant of the multiblock clone, carrying a call.
 ;;
@@ -27505,7 +27401,7 @@
         803
         (opt-test-span 83 17))]
     [cloned-call : ir.CompilerIrInstr
-      (Call 1 symbols.external-helper Nil (I64))]
+      (ir.ir-call 1 symbols.external-helper Nil (I64))]
     [ok : bool
       (match (opt-test-inline-program-with-spans
         (ast.ast-node-pool-reader-context-current)
@@ -27632,7 +27528,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "mid_call")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 symbols.inline-nonleaf Nil (I64))
+          (ir.ir-call 0 symbols.inline-nonleaf Nil (I64))
           (irt.instr "return %0"))))
     Ordinary
     false))
@@ -27647,7 +27543,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 0 symbols.inline-loop Nil (I64))
+          (ir.ir-call 0 symbols.inline-loop Nil (I64))
           (irt.instr "return %0"))))
     Ordinary
     false))
@@ -28570,7 +28466,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "call")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 1 symbols.external-predicate Nil (Bool))
+          (ir.ir-call 1 symbols.external-predicate Nil (Bool))
           (irt.instr "return %1"))))
     Ordinary
     false))
@@ -28588,20 +28484,12 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
-            0
-            symbols.inline-tiny-nonleaf-predicate
-            Nil
-            (Bool))
+          (ir.ir-call 0 symbols.inline-tiny-nonleaf-predicate Nil (Bool))
           (irt.instr "branch %0, second, done")))
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "second")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
-            1
-            symbols.inline-tiny-nonleaf-predicate
-            Nil
-            (Bool))
+          (ir.ir-call 1 symbols.inline-tiny-nonleaf-predicate Nil (Bool))
           (irt.instr "return %1"))))
     Ordinary
     false))
@@ -28848,7 +28736,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "private_memory.caller")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             2
             callee-name
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -29107,7 +28995,7 @@
     (for [k (iterator.range 1 (+ count 1))]
       (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        (ir.CompilerIrInstr.BinOp k (Add) (Var (- k 1)) (I64 1) (I64))))
+        (ir.ir-binop k (Add) (Var (- k 1)) (I64 1) (I64))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Return (Some (Var count))))
@@ -29362,7 +29250,7 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "body")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             8
             callee-name
             (ir.compiler-ir-call-args-two (Bool true) (Var 4))
@@ -31765,8 +31653,10 @@
 
 (define (opt-global-expr-hash-collision-guard-ok?) : bool
   (let
-    [key : opt.OptGlobalExprKey (BinKey (Add) (Var 1) (Var 2) (I64))]
-    [other-key : opt.OptGlobalExprKey (BinKey (Sub) (Var 1) (Var 2) (I64))]
+    [key : opt.OptGlobalExprKey
+      (BinKey (Add) (Var 1) (Var 2) (ir.CompilerIrType 1))]
+    [other-key : opt.OptGlobalExprKey
+      (BinKey (Sub) (Var 1) (Var 2) (ir.CompilerIrType 1))]
     [buckets : (__tl_dyn-array opt.OptGlobalFacts)
       (__tl_make-array opt.OptGlobalFacts 1)]
     [table : opt.OptGlobalFactTable (opt.OptGlobalFactTable buckets)]
@@ -31810,8 +31700,10 @@
 (test
   global-facts-large-bucket
   (let
-    [key : opt.OptGlobalExprKey (BinKey (Add) (Var 1) (Var 2) (I64))]
-    [other : opt.OptGlobalExprKey (BinKey (Sub) (Var 1) (Var 2) (I64))]
+    [key : opt.OptGlobalExprKey
+      (BinKey (Add) (Var 1) (Var 2) (ir.CompilerIrType 1))]
+    [other : opt.OptGlobalExprKey
+      (BinKey (Sub) (Var 1) (Var 2) (ir.CompilerIrType 1))]
     [facts : opt.OptGlobalFacts (opt.opt-global-facts-new)]
     [buckets : (__tl_dyn-array opt.OptGlobalFacts)
       (__tl_make-array opt.OptGlobalFacts 1)]
@@ -32674,12 +32566,7 @@
 
 (define (opt-gsf-read-twice-tail [symbols : OptGsfSymbols]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.BinOp
-      6
-      (Add)
-      (Global symbols.cell)
-      (Global symbols.cell)
-      (I64))
+    (ir.ir-binop 6 (Add) (Global symbols.cell) (Global symbols.cell) (I64))
     (opt-load-subst-return 6)))
 
 (define (opt-gsf-blocks [symbols : OptGsfSymbols] [call? : bool]) : ir.CompilerIrBlockList
@@ -32690,7 +32577,7 @@
         (if call?
           (opt-test-instrs
             (ir.CompilerIrInstr.Store symbols.cell (Var 1) (I64))
-            (ir.CompilerIrInstr.Call 5 symbols.writer (Nil) (I64)))
+            (ir.ir-call 5 symbols.writer (Nil) (I64)))
           (opt-test-instrs
             (ir.CompilerIrInstr.Store symbols.cell (Var 1) (I64))))
         (opt-gsf-read-twice-tail symbols)))))
@@ -32809,7 +32696,7 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.CompilerIrInstr.Gep 10 (Global symbols.arr) (I64 0) (I64))
+        (ir.ir-gep 10 (Global symbols.arr) (I64 0) (I64))
         (irt.instr "%11 = load %10 : u64")
         (irt.instr "%12 = gep %11, %1 : i64")
         (irt.instr "%13 = load %12 : i64")
@@ -34950,7 +34837,7 @@
         (if (= mode 1)
           (irt.instrs "%8 = mov %6 : bool")
           (ir.compiler-ir-instr-seq-empty))
-        (ir.CompilerIrInstr.BinOp 6 first-op (Var 3) (Var 4) (Bool)))]
+        (ir.ir-binop 6 first-op (Var 3) (Var 4) (Bool)))]
     [entry-tail : ir.CompilerIrInstrSeq
       (opt.opt-licm-unswitch-instrs-onto
         (& after-first)
@@ -38276,7 +38163,7 @@
       (ir.CompilerIrInstr.Load 10 (Var 9) (U64))
       (irt.instr "%11 = gep %10, %4 : i64")
       (irt.instr "store_ptr %11, 100 : i64")
-      (ir.CompilerIrInstr.Call 12 symbols.touch (Nil) (I64)))
+      (ir.ir-call 12 symbols.touch (Nil) (I64)))
     8))
 
 ;; The DESCRIPTOR-HANDLE spelling of a header load: `load %array` reads the
@@ -38292,7 +38179,7 @@
       (ir.CompilerIrInstr.Load 8 (Var 1) (U64))
       (irt.instr "%9 = gep %8, %4 : i64")
       (irt.instr "store_ptr %9, 100 : i64")
-      (ir.CompilerIrInstr.Call 12 symbols.touch (Nil) (I64)))
+      (ir.ir-call 12 symbols.touch (Nil) (I64)))
     8))
 
 (define (opt-licm-header-load-unknown-store-blocks) : ir.CompilerIrBlockList
@@ -38365,17 +38252,13 @@
         [(= tail 2)
           (opt-test-instrs-with-tail
             (opt-licm-loop-finish-instrs)
-            (ir.CompilerIrInstr.Call 12 symbols.touch (Nil) (I64)))]
+            (ir.ir-call 12 symbols.touch (Nil) (I64)))]
         [(= tail 3)
           (opt-test-instrs-with-tail
             (opt-licm-loop-finish-instrs)
-            (ir.CompilerIrInstr.Call
-              12
-              cbi.compiler-builtin-id-tl-oob-abort
-              (Nil)
-              (Unit)))]
+            (ir.ir-call 12 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit)))]
         [else (opt-licm-loop-finish-instrs)])
-      (ir.CompilerIrInstr.Gep 7 (Global cell) (I64 0) (U8))
+      (ir.ir-gep 7 (Global cell) (I64 0) (U8))
       (ir.CompilerIrInstr.Load 8 (Var 7) (I64)))
     8))
 
@@ -38386,7 +38269,7 @@
       (opt-test-function-symbol
         symbols.probe
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 90 symbols.probe (Nil) (I64))
+          (ir.ir-call 90 symbols.probe (Nil) (I64))
           (irt.instr "return %90"))))
     (&
       (ir.compiler-ir-function-seq-prepend
@@ -38474,9 +38357,9 @@
             (& (opt-licm-checked-root-barrier barrier-mode))
             (& (opt-licm-checked-root-loop-tail)))
           (irt.instr "%6 = phi [%5, entry], [%7, body] : i64")
-          (ir.CompilerIrInstr.Gep 8 (Var load-base) (I64 0) (I64))
+          (ir.ir-gep 8 (Var load-base) (I64 0) (I64))
           (irt.instr "%9 = load %8 : i64")
-          (ir.CompilerIrInstr.Gep 10 (Var store-base) (I64 0) (I64))
+          (ir.ir-gep 10 (Var store-base) (I64 0) (I64))
           (irt.instr "store_ptr %10, 9 : i64"))))))
 
 (cfg
@@ -38492,11 +38375,7 @@
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
           (ir.CompilerIrInstr.Mov 5 (I64 0) (I64))
-          (ir.CompilerIrInstr.Call
-            12
-            cbi.compiler-builtin-id-tl-alloc
-            (Nil)
-            (U64))
+          (ir.ir-call 12 cbi.compiler-builtin-id-tl-alloc (Nil) (U64))
           (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "loop")
@@ -38521,7 +38400,7 @@
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
           (ir.CompilerIrInstr.Mov 5 (I64 0) (I64))
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             12
             cbi.compiler-builtin-id-tl-alloc
             (One (I64 16))
@@ -38786,11 +38665,7 @@
         ;; mode 0: the call; 1 and 2: a store into the frame object
         ;; instead (FRAME-STORE); 2 also reads that word back below
         (if (= mode 0)
-          (ir.CompilerIrInstr.Call
-            11
-            (opt-test-symbol "touch")
-            (One (Var arg-var))
-            (I64))
+          (ir.ir-call 11 (opt-test-symbol "touch") (One (Var arg-var)) (I64))
           (irt.instr "store_ptr %13, 7 : i64"))
         (if (= mode 2)
           (irt.instr "%14 = load %13 : i64")
@@ -39551,7 +39426,7 @@
     [store-summary : opt.OptLicmStoreSummary
       (opt-licm-summary-for-instr (irt.instr "store_ptr %6, 100 : i64"))]
     [call-summary : opt.OptLicmStoreSummary
-      (opt-licm-summary-for-instr (Call 81 symbols.touch (Nil) (I64)))]
+      (opt-licm-summary-for-instr (ir.ir-call 81 symbols.touch (Nil) (I64)))]
     [element-summary : opt.OptLicmStoreSummary
       (opt.opt-licm-store-summary-element-only-store
         (opt.opt-licm-element-class-any))]
@@ -40231,7 +40106,7 @@
   [base : i64]
   [offset : i64]
   [ty : ast.AstType]) : ir.CompilerIrInstr
-  (Gep dst (Var base) (I64 offset) ty))
+  (ir.ir-gep dst (Var base) (I64 offset) ty))
 
 (define (opt-licm-ls-load [dst : i64] [ptr : i64] [ty : ast.AstType]) : ir.CompilerIrInstr
   (Load dst (Var ptr) ty))
@@ -40284,7 +40159,7 @@
       (opt-test-instr-seq-prepend
         (AddrOf 21 20 0)
         (opt-test-instr-seq-prepend
-          (Call
+          (ir.ir-call
             22
             symbols.ret-arg
             (One (Var 21))
@@ -40324,7 +40199,7 @@
 
 (define (opt-licm-ls-call-instrs [symbols : OptLicmTestSymbols]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (Call 12 symbols.touch (Nil) (I64))
+    (ir.ir-call 12 symbols.touch (Nil) (I64))
     (opt-licm-ls-finish-instrs)))
 
 ;; The pointer P16 must still refuse: a fixed word of a STRUCT ELEMENT, reached
@@ -40540,9 +40415,9 @@
             (Mov 3 (I64 0) (I64))
             (Alloc 20 (opt-licm-ls-local-object-type))
             (AddrOf 21 20 0)
-            (Gep 23 (Var 1) (I64 0) (U8))
+            (ir.ir-gep 23 (Var 1) (I64 0) (U8))
             (Load 24 (Var 23) (U64))
-            (Call
+            (ir.ir-call
               22
               symbols.ret-arg
               (ir.compiler-ir-call-args-two (Var 21) (Var 24))
@@ -41442,9 +41317,9 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "body")
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 4 (Mul) (Var 3) (I64 scale) (I64))
+        (ir.ir-binop 4 (Mul) (Var 3) (I64 scale) (I64))
         (irt.instr "%6 = add %4, 7 : i64")
-        (ir.CompilerIrInstr.BinOp 5 (Add) (Var 3) (I64 step) (I64))
+        (ir.ir-binop 5 (Add) (Var 3) (I64 step) (I64))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))))
 
 (define (opt-induction-gep-blocks [step : i64]) : ir.CompilerIrBlockList
@@ -41462,7 +41337,7 @@
       (opt-test-instrs
         (irt.instr "%4 = gep %2, %3 : u8")
         (irt.instr "%6 = load %4 : u8")
-        (ir.CompilerIrInstr.BinOp 5 (Add) (Var 3) (I64 step) (I64))
+        (ir.ir-binop 5 (Add) (Var 3) (I64 step) (I64))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))))
 
 (define (opt-induction-offset-index-mul-blocks
@@ -41482,10 +41357,10 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "body")
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 4 op (Var 3) (I64 offset) (I64))
-        (ir.CompilerIrInstr.BinOp 6 (Mul) (Var 4) (I64 scale) (I64))
+        (ir.ir-binop 4 op (Var 3) (I64 offset) (I64))
+        (ir.ir-binop 6 (Mul) (Var 4) (I64 scale) (I64))
         (irt.instr "%7 = add %6, 7 : i64")
-        (ir.CompilerIrInstr.BinOp 5 (Add) (Var 3) (I64 step) (I64))
+        (ir.ir-binop 5 (Add) (Var 3) (I64 step) (I64))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))))
 
 (define (opt-induction-offset-index-gep-blocks
@@ -41504,10 +41379,10 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "body")
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 4 op (Var 3) (I64 offset) (I64))
+        (ir.ir-binop 4 op (Var 3) (I64 offset) (I64))
         (irt.instr "%6 = gep %2, %4 : u8")
         (irt.instr "%7 = load %6 : u8")
-        (ir.CompilerIrInstr.BinOp 5 (Add) (Var 3) (I64 step) (I64))
+        (ir.ir-binop 5 (Add) (Var 3) (I64 step) (I64))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))))
 
 (define (opt-induction-multi-offset-blocks [duplicate : bool]) : ir.CompilerIrBlockList
@@ -41530,7 +41405,7 @@
         (opt-test-instrs
           (irt.instr "%4 = mul %3, 4 : i64")
           (irt.instr "%6 = add %4, 7 : i64")
-          (ir.CompilerIrInstr.BinOp 7 (Mul) (Var 3) (I64 second-scale) (I64))
+          (ir.ir-binop 7 (Mul) (Var 3) (I64 second-scale) (I64))
           (irt.instr "%8 = add %7, 11 : i64")
           (irt.instr "%5 = add %3, 1 : i64")
           (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop")))))))
@@ -41679,8 +41554,8 @@
         ;; the folder); the product var is then an unread `mov`
         (if (= scale 1)
           (irt.instr "%7 = mov %3 : i64")
-          (ir.CompilerIrInstr.BinOp 7 (Mul) (Var 3) (I64 scale) (I64)))
-        (ir.CompilerIrInstr.BinOp
+          (ir.ir-binop 7 (Mul) (Var 3) (I64 scale) (I64)))
+        (ir.ir-binop
           4
           (Add)
           (if invariant?
@@ -42452,11 +42327,11 @@
             (& extra)
             (&
               (opt-test-instrs
-                (ir.CompilerIrInstr.BinOp 11 (Lt) compare-lhs (Var 1) (I64))
+                (ir.ir-binop 11 (Lt) compare-lhs (Var 1) (I64))
                 (irt.instr "branch %11, loop, exit"))))
           (irt.instr "%6 = add %3, 1 : i64")
           (ir.CompilerIrInstr.Mov 7 (Var 6) (I64))
-          (ir.CompilerIrInstr.Gep 8 (Var 9) stride (U8)))))))
+          (ir.ir-gep 8 (Var 9) stride (U8)))))))
 
 (define (opt-lftr-exit-block [result : ir.CompilerIrValue]) : ir.CompilerIrBlock
   (Block
@@ -42643,7 +42518,7 @@
             (irt.instr "%6 = add %3, 1 : i64")
             (irt.instr "%7 = mov %6 : i64")
             (irt.instr "%8 = add %9, 3 : i64")
-            (ir.CompilerIrInstr.BinOp 11 (Lt) compare-lhs (Var 1) (I64))
+            (ir.ir-binop 11 (Lt) compare-lhs (Var 1) (I64))
             (irt.instr "branch %11, loop, exit")))))))
 
 ;; LFTR-SUM: the counter retires onto the sum phi's advanced value -- with a
@@ -42929,7 +42804,7 @@
         (irt.instr "%2 = phi [0, entry], [%5, body] : i64")
         (irt.instr "%3 = phi [0, entry], [%4, body] : i64")
         (irt.instr "%4 = add %3, %2 : i64")
-        (ir.CompilerIrInstr.BinOp 5 (Add) (Var 2) (I64 step) (I64))
+        (ir.ir-binop 5 (Add) (Var 2) (I64 step) (I64))
         (irt.instr "%6 = lt %5, %0 : bool")
         (irt.instr "branch %6, body, exit")))))
 
@@ -43014,7 +42889,7 @@
       (ir.compiler-ir-label "body")
       (opt-test-instrs
         (irt.instr "%9 = mov %1 : i64")
-        (ir.CompilerIrInstr.VectorLoad
+        (ir.ir-vector-load
           6
           (if loop-local-base?
             (Var 9)
@@ -43081,7 +42956,7 @@
       (opt-test-instrs
         (irt.instr "%10 = mov %3 : i64")
         (irt.instr "%7 = vector_load %1, %4 lanes 4 : i64")
-        (ir.CompilerIrInstr.VectorLoad
+        (ir.ir-vector-load
           8
           (if (= mode 1)
             (Var 1)
@@ -43944,7 +43819,7 @@ exit:
     (if (= (ir.compiler-ir-instr-seq-count instrs) 0)
       (- 0 1)
       (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-        [(Phi _ inputs _) inputs.len]
+        [(Phi _ inputs _) (cast inputs.len : i64)]
         [_ (- 0 1)]))))
 
 (define (compiler-optimize-unroll-done-self-test) : i64
@@ -44261,7 +44136,7 @@ exit:
     (irt.instr "%6 = add %3, 3 : i64")
     (irt.instr "%7 = gep %1, %6 : i64")
     (irt.instr "store_ptr %7, %5 : i64")
-    (ir.CompilerIrInstr.BinOp
+    (ir.ir-binop
       9
       (Sub)
       (Var 3)
@@ -44270,7 +44145,7 @@ exit:
           2
           1))
       (I64))
-    (ir.CompilerIrInstr.BinOp
+    (ir.ir-binop
       10
       (Ge)
       (Var 9)
@@ -44670,7 +44545,7 @@ exit:
         (Var 1))]
     [after-check : ir.CompilerIrInstrSeq
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           6
           (Add)
           (Var 3)
@@ -44687,7 +44562,7 @@ exit:
               (I64 8)]
             [else (I64 1)])
           (I64))
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           7
           (Lt)
           (Var 6)
@@ -44868,7 +44743,7 @@ exit:
       [(or (= variant 12) (= variant 13))
         (opt-test-instrs-with-tail
           check
-          (ir.CompilerIrInstr.BinOp
+          (ir.ir-binop
             11
             (Mul)
             (Var 3)
@@ -45128,7 +45003,7 @@ exit:
         [(BinOp _ instr-op _ _ instr-ty)
           (if (and
             (opt.opt-binop-eq (& instr-op) op)
-            (opt.opt-type-eq (- 0 1) instr-ty ty))
+            (opt.opt-type-eq (- 0 1) (& (ir.ir-type-unpack instr-ty)) ty))
             (+ acc 1)
             acc)]
         [_ acc]))))
@@ -45177,7 +45052,7 @@ exit:
   [lhs : ir.CompilerIrValue]
   [rhs : ir.CompilerIrValue]
   [ty : ast.AstType]) : ir.CompilerIrInstr
-  (BinOp dst op lhs rhs ty))
+  (ir.ir-binop dst op lhs rhs ty))
 
 (define (opt-bce-mask-test-i64
   [dst : i64]
@@ -45692,7 +45567,7 @@ exit:
               4))
           (Var 1)
           (ir.compiler-ir-label "bce_while_ok"))
-        (ir.CompilerIrInstr.Gep
+        (ir.ir-gep
           6
           (Var 2)
           (Var
@@ -46807,7 +46682,7 @@ exit:
               (ir.compiler-ir-label "else")
               (& (ir.compiler-ir-phi-input-seq-empty)))))
         (I64))
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         8
         (if (= variant 14)
           (Sub)
@@ -46818,7 +46693,7 @@ exit:
             2
             1))
         (I64))
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         9
         (if (opt-bce-mb-test-descending-variant? variant)
           (Ge)
@@ -46846,11 +46721,7 @@ exit:
     (Block
       label
       (opt-test-instrs
-        (ir.CompilerIrInstr.Call
-          12
-          cbi.compiler-builtin-id-tl-oob-abort
-          (Nil)
-          (Unit))
+        (ir.ir-call 12 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
         (ir.CompilerIrInstr.Jump label)))))
 
 (define (opt-bce-mb-test-blocks [variant : i64]) : ir.CompilerIrBlockList
@@ -47460,7 +47331,7 @@ exit:
       ;; or the header's non-phi `i + n`
       [(or (= variant 2) (= variant 6))
         (opt-test-instrs
-          (ir.CompilerIrInstr.BinOp
+          (ir.ir-binop
             13
             (Lt)
             (Var
@@ -47602,7 +47473,7 @@ exit:
 (define (opt-bce-mb2-test-phi-input-var-from
   [inputs : ir.CompilerIrPhiInputSeq]
   [pred : i64]) : i64
-  (for [index (iterator.range 0 inputs.len)]
+  (for [index (iterator.range 0 (cast inputs.len : i64))]
     (let
       [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
       (when
@@ -47855,7 +47726,7 @@ exit:
   (opt-test-symbol "pcd_impure"))
 
 (define (opt-pcd-test-call [dst : i64] [callee : i64] [arg : i64]) : ir.CompilerIrInstr
-  (Call dst callee (One (Var arg)) (I64)))
+  (ir.ir-call dst callee (One (Var arg)) (I64)))
 
 (define (opt-pcd-test-blocks) : ir.CompilerIrBlockList
   (irt.blocks
@@ -47941,7 +47812,7 @@ exit:
   (opt-test-symbol "pcd_agg"))
 
 (define (opt-pcd-test-agg-call [dst : i64] [arg : i64]) : ir.CompilerIrInstr
-  (Call dst (opt-pcd-test-agg) (One (Var arg)) (Struct 7)))
+  (ir.ir-call dst (opt-pcd-test-agg) (One (Var arg)) (Struct 7)))
 
 (define (opt-pcd-test-redef-blocks) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
@@ -48595,21 +48466,13 @@ exit:
         (Var (opt-bce-fuse-test-arm-index variant))
         (Var 2)
         (ir.compiler-ir-label "fuse_ok2"))
-      (ir.CompilerIrInstr.Gep
-        13
-        (Var 4)
-        (Var (opt-bce-fuse-test-arm-index variant))
-        (I64))
+      (ir.ir-gep 13 (Var 4) (Var (opt-bce-fuse-test-arm-index variant)) (I64))
       (ir.CompilerIrInstr.Load 14 (Var 13) (I64))
       (ir.CompilerIrInstr.BoundsCheck
         (Var (opt-bce-fuse-test-arm-index2 variant))
         (Var 3)
         (ir.compiler-ir-label "fuse_ok3"))
-      (ir.CompilerIrInstr.Gep
-        15
-        (Var 4)
-        (Var (opt-bce-fuse-test-arm-index2 variant))
-        (I64))
+      (ir.ir-gep 15 (Var 4) (Var (opt-bce-fuse-test-arm-index2 variant)) (I64))
       (if (= variant 2)
         (irt.instr "store_ptr %15, %14 : i64")
         (irt.instr "%16 = load %15 : i64"))
@@ -49007,7 +48870,7 @@ exit:
   (let
     [core : ir.CompilerIrInstrSeq
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           6
           (if (opt-bce-fold-test-derived-check-variant? variant)
             (Add)
@@ -50134,7 +49997,7 @@ exit:
       (opt-test-instrs-with-tail
         (opt-gep-offset-test-second-base variant)
         (irt.instr "%12 = add %3, %10 : i64")
-        (ir.CompilerIrInstr.Gep 13 base (Var 12) (I64))
+        (ir.ir-gep 13 base (Var 12) (I64))
         (irt.instr "%14 = load %13 : i64"))]
     (if (= variant 3)
       ;; the base itself becomes loop variant
@@ -50658,7 +50521,7 @@ exit:
       (opt-test-instr-seq-prepend
         (irt.instr "%24 = add %13, %25 : i64")
         (opt-test-instr-seq-prepend
-          (Gep 26 base (Var 24) (I64))
+          (ir.ir-gep 26 base (Var 24) (I64))
           (opt-test-instr-seq-prepend
             (irt.instr "%27 = load %26 : i64")
             (opt-gep-nested-test-addend-use variant)))))
@@ -50675,7 +50538,7 @@ exit:
       (opt-test-instr-seq-prepend
         (irt.instr "%21 = add %13, %20 : i64")
         (opt-test-instr-seq-prepend
-          (Gep 22 base (Var 21) (I64))
+          (ir.ir-gep 22 base (Var 21) (I64))
           (opt-test-instr-seq-prepend
             (irt.instr "%23 = load %22 : i64")
             (opt-gep-nested-test-second-access variant base)))))))
@@ -51192,11 +51055,7 @@ exit:
   (opt-test-instrs-with-tail
     (if (= variant 4)
       (opt-test-instrs
-        (ir.CompilerIrInstr.Call
-          19
-          cbi.compiler-builtin-id-tl-abort-label
-          (Nil)
-          (Unit))
+        (ir.ir-call 19 cbi.compiler-builtin-id-tl-abort-label (Nil) (Unit))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop")))
       (opt-test-instrs (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))
     (irt.instr "%14 = add %10, 1 : i64")))
@@ -52028,7 +51887,7 @@ exit:
               (ir.compiler-ir-label "loop")
               (& (ir.compiler-ir-phi-input-seq-empty)))))
         (Bool))
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         24
         (Add)
         (if (= variant 2)
@@ -52751,7 +52610,7 @@ exit:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.CompilerIrInstr.Gep 3 (Var 2) offset elem-ty)
+        (ir.ir-gep 3 (Var 2) offset elem-ty)
         (irt.instr "%4 = gep %3, 0 : u8")
         (irt.instr "store_ptr %4, %1 : i64")
         (if other-use
@@ -52795,7 +52654,7 @@ exit:
                     (opt.opt-value-eq (& offset) (& expected-offset))
                     (opt.opt-type-eq
                       (ast.ast-node-pool-reader-type-segment-bases)
-                      elem-ty
+                      (& (ir.ir-type-unpack elem-ty))
                       (& expected-ty)))]
                 [_ false])
               false)])]
@@ -53407,7 +53266,7 @@ exit:
           (match (ir.compiler-ir-block-seq-borrow seq 0)
             [(Block _ instrs)
               (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-                [(BinOp 1 _ (Var 0) (I64 4) (I32)) true]
+                [(BinOp 1 _ (Var 0) (I64 4) ty) (= ty.bits 3)]
                 [_ false])])])
       "cast_hoist leaves signed i32 shifts untouched")
     (test.assert-true
@@ -54061,7 +53920,7 @@ exit:
         [(= variant 2) (irt.instr "%30 = mul %5, %5 : i64")]
         [(= variant 3) (irt.instr "%30 = mul %5, 2 : i64")]
         [else (irt.instr "%30 = mov 0 : i64")])
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         8
         (Add)
         (if (= variant 2)
@@ -54403,9 +54262,9 @@ exit:
   [rest : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-test-instrs-with-tail
     rest
-    (ir.CompilerIrInstr.Gep gep-var handle (I64 1) (I64))
+    (ir.ir-gep gep-var handle (I64 1) (I64))
     (ir.CompilerIrInstr.Load load-var (Var gep-var) (I64))
-    (ir.CompilerIrInstr.Cast cast-var (Var load-var) (I64) (U64))
+    (ir.ir-cast cast-var (Var load-var) (I64) (U64))
     (ir.CompilerIrInstr.BoundsCheck (Var 7) length ok-label)))
 
 (define (opt-bce-mbcall-test-body-block [variant : i64]) : ir.CompilerIrBlock
@@ -54458,7 +54317,7 @@ exit:
         [(= variant 1) (irt.instr "%12 = mov 0 : i64")]
         [(= variant 3) (irt.instr "%12 = call* %2(%2) : i64")]
         [else
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             12
             (opt-bce-mbcall-test-callee variant)
             (One (Var 2))
@@ -55641,7 +55500,7 @@ exit:
       (begin
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          (ir.CompilerIrInstr.BinOp
+          (ir.ir-binop
             11
             (Lt)
             (Var 2)
@@ -55689,7 +55548,7 @@ exit:
             (ir.compiler-ir-label "arm_ok")))
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          (ir.CompilerIrInstr.Gep
+          (ir.ir-gep
             14
             (Var
               (if (= mode 12)
@@ -55706,7 +55565,7 @@ exit:
             (ir.compiler-ir-label "arm_ok")))
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          (ir.CompilerIrInstr.Gep
+          (ir.ir-gep
             14
             (Var
               (if (= mode 8)
@@ -56394,7 +56253,7 @@ exit:
       (irt.instr "%6 = gep %0, 1 : i64")
       (ir.CompilerIrInstr.Load 7 (Var 6) (I64))
       (irt.instr "bounds_check %3, %7 message \"licm_dh_ok\"")
-      (ir.CompilerIrInstr.Gep
+      (ir.ir-gep
         8
         (Var
           (if variant-base?
@@ -56840,7 +56699,7 @@ exit:
                branch %4, trap, ok"))
           (Block
             (ir.compiler-ir-label "trap")
-            (opt-test-instrs (ir.CompilerIrInstr.Call 5 oob (Nil) (Never))))
+            (opt-test-instrs (ir.ir-call 5 oob (Nil) (Never))))
           (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
         Ordinary
         false)]
@@ -56858,7 +56717,7 @@ exit:
                 (opt-test-symbol "c193_diag_g")
                 (I64 1)
                 (I64))
-              (ir.CompilerIrInstr.Call 1 ext-trap (Nil) (Never)))))
+              (ir.ir-call 1 ext-trap (Nil) (Never)))))
         Ordinary
         false)]
     [local-caller-fn : ir.CompilerIrFunction
@@ -56873,8 +56732,7 @@ exit:
             (irt.instrs "branch %0, trap, ok"))
           (Block
             (ir.compiler-ir-label "trap")
-            (opt-test-instrs
-              (ir.CompilerIrInstr.Call 1 local-never-sym (Nil) (Never))))
+            (opt-test-instrs (ir.ir-call 1 local-never-sym (Nil) (Never))))
           (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
         Ordinary
         false)]
@@ -56890,8 +56748,7 @@ exit:
             (irt.instrs "branch %0, trap, ok"))
           (Block
             (ir.compiler-ir-label "trap")
-            (opt-test-instrs
-              (ir.CompilerIrInstr.Call 1 gen-oob-sym (Nil) (Never))))
+            (opt-test-instrs (ir.ir-call 1 gen-oob-sym (Nil) (Never))))
           (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
         Ordinary
         false)]
@@ -56939,7 +56796,7 @@ exit:
           (Block
             (ir.compiler-ir-label "trap_guard")
             (opt-test-instrs
-              (ir.CompilerIrInstr.Call
+              (ir.ir-call
                 7
                 check-sym
                 (Two (box (ir.CompilerIrCallArgsTwo (Var 0) (Var 3))))
@@ -57182,7 +57039,7 @@ exit:
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
         (ir.CompilerIrInstr.Mov 3 (I64 0) (I64))
-        (ir.CompilerIrInstr.Gep 6 (Var 2) (I64 head-offset) (U8))
+        (ir.ir-gep 6 (Var 2) (I64 head-offset) (U8))
         (irt.instr "%11 = gep %2, 0 : u8")
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))
     (ir.CompilerIrBlock.Block
@@ -57788,29 +57645,29 @@ exit:
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "first")
             (opt-test-instrs
-              (ir.CompilerIrInstr.BinOp
+              (ir.ir-binop
                 1
                 (Add)
                 (Var 0)
                 (I64 9223372036854775807)
                 (deref (& ty)))
-              (ir.CompilerIrInstr.BinOp 2 (Add) (Var 1) (I64 1) (deref (& ty)))
+              (ir.ir-binop 2 (Add) (Var 1) (I64 1) (deref (& ty)))
               (ir.CompilerIrInstr.Mov 0 (I64 17) (deref (& ty)))
-              (ir.CompilerIrInstr.BinOp 3 (Add) (Var 1) (I64 2) (deref (& ty)))
-              (ir.CompilerIrInstr.BinOp 4 (Add) (Var 3) (I64 3) (deref (& ty)))
-              (ir.CompilerIrInstr.BinOp
+              (ir.ir-binop 3 (Add) (Var 1) (I64 2) (deref (& ty)))
+              (ir.ir-binop 4 (Add) (Var 3) (I64 3) (deref (& ty)))
+              (ir.ir-binop
                 7
                 (Mul)
                 (Var 0)
                 (I64 -9223372036854775808)
                 (deref (& ty)))
-              (ir.CompilerIrInstr.BinOp 8 (Mul) (Var 7) (I64 -1) (deref (& ty)))
+              (ir.ir-binop 8 (Mul) (Var 7) (I64 -1) (deref (& ty)))
               (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "second"))))
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "second")
             (opt-test-instrs
-              (ir.CompilerIrInstr.BinOp 5 (Add) (Var 4) (I64 1) (deref (& ty)))
-              (ir.CompilerIrInstr.BinOp 6 (Add) (Var 5) (I64 1) ty)
+              (ir.ir-binop 5 (Add) (Var 4) (I64 1) (deref (& ty)))
+              (ir.ir-binop 6 (Add) (Var 5) (I64 1) ty)
               (irt.instr "return %6")))))]
     [first : ir.CompilerIrBlock (opt-affine-test-first-block blocks)]
     (when
@@ -58628,12 +58485,12 @@ exit:
           "preheader holds two synthesized phis followed by jump loop")
         (test.assert-true
           (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-            [(Phi 10 inputs _) (= inputs.len 2)]
+            [(Phi 10 inputs _) (= (cast inputs.len : i64) 2)]
             [_ false])
           "first preheader phi merges left and right edges into %10")
         (test.assert-true
           (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-            [(Phi 11 inputs _) (= inputs.len 2)]
+            [(Phi 11 inputs _) (= (cast inputs.len : i64) 2)]
             [_ false])
           "second preheader phi merges left and right edges into %11")
         (test.assert-true
@@ -58650,7 +58507,7 @@ exit:
               (let
                 [first (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
                 (and
-                  (= inputs.len 2)
+                  (= (cast inputs.len : i64) 2)
                   (= first.label pre-label)
                   (opt.opt-value-eq (& first.value) (& (Var 10)))))]
             [_ false])
@@ -58661,7 +58518,7 @@ exit:
               (let
                 [first (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
                 (and
-                  (= inputs.len 2)
+                  (= (cast inputs.len : i64) 2)
                   (= first.label pre-label)
                   (opt.opt-value-eq (& first.value) (& (I64 10)))))]
             [_ false])
@@ -58861,7 +58718,7 @@ exit:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           3
           (Lt)
           (Var 0)
@@ -59969,7 +59826,7 @@ done:
                 (ir.compiler-ir-label (& latch))
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
           (I64))
-        (ir.CompilerIrInstr.BinOp cond-var (Lt) (Var phi) (Var 0) (Bool))
+        (ir.ir-binop cond-var (Lt) (Var phi) (Var 0) (Bool))
         (ir.CompilerIrInstr.Branch
           (Var cond-var)
           (ir.compiler-ir-label (& body))
@@ -59977,7 +59834,7 @@ done:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label (& body))
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp step (Add) (Var phi) (I64 1) (I64))
+        (ir.ir-binop step (Add) (Var phi) (I64 1) (I64))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label (& latch)))))
     (opt-dead-phi-test-jump-block latch header)))
 
@@ -64201,9 +64058,9 @@ done:
 
 (define (opt-load-cse-fresh-tl-alloc-root-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Call 4 cbi.compiler-builtin-id-tl-alloc (Nil) (U64))
-    (ir.CompilerIrInstr.Gep 5 (Var 4) (I64 0) (I64))
-    (ir.CompilerIrInstr.Gep 2 (Var 0) (I64 0) (I64))
+    (ir.ir-call 4 cbi.compiler-builtin-id-tl-alloc (Nil) (U64))
+    (ir.ir-gep 5 (Var 4) (I64 0) (I64))
+    (ir.ir-gep 2 (Var 0) (I64 0) (I64))
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
     (ir.CompilerIrInstr.StorePtr (Var 5) (I64 9) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 2) (I64))))
@@ -64248,7 +64105,7 @@ done:
       (irt.instr "%2 = gep %0, 0 : i64")
       (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
       (ir.CompilerIrInstr.Mov 4 (Var 1) (deref (& ref-ty)))
-      (ir.CompilerIrInstr.Bitcast 5 (Var 4) ref-ty (U64))
+      (ir.ir-bitcast 5 (Var 4) ref-ty (U64))
       (irt.instr "%6 = gep %5, 0 : i64")
       (irt.instr "store_ptr %6, 9 : i64")
       (ir.CompilerIrInstr.Load 7 (Var 2) (I64)))))
@@ -64274,10 +64131,10 @@ done:
       (Var 20)
       (Var 3)
       (opt-test-symbol "slice_bounds"))
-    (ir.CompilerIrInstr.Gep 4 (Var 2) (Var 20) (I64))
+    (ir.ir-gep 4 (Var 2) (Var 20) (I64))
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
     (ir.CompilerIrInstr.Word 6 (Var 1) 0 (U64))
-    (ir.CompilerIrInstr.Gep 7 (Var 6) (Var 20) (I64))
+    (ir.ir-gep 7 (Var 6) (Var 20) (I64))
     (ir.CompilerIrInstr.StorePtr (Var 7) (I64 99) (I64))
     (ir.CompilerIrInstr.Word 8 (Var 0) 0 (U64))
     (ir.CompilerIrInstr.Word 9 (Var 0) 1 (U64))
@@ -64285,7 +64142,7 @@ done:
       (Var 20)
       (Var 9)
       (opt-test-symbol "slice_bounds"))
-    (ir.CompilerIrInstr.Gep 10 (Var 8) (Var 20) (I64))
+    (ir.ir-gep 10 (Var 8) (Var 20) (I64))
     (ir.CompilerIrInstr.Load 11 (Var 10) (I64))))
 
 ;; The same data-root derivation must NOT retain a cached load when a copy may
@@ -64356,33 +64213,33 @@ done:
 ;; copies. The second load must fold to a Mov of the first.
 (define (opt-load-cse-global-canonical-gep-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 1 (GlobalAddr global) (I64 1) (I64))
+    (ir.ir-gep 1 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
     (ir.CompilerIrInstr.BoundsCheck
       (I64 0)
       (Var 2)
       (opt-test-symbol "bounds_ok"))
-    (ir.CompilerIrInstr.Gep 3 (GlobalAddr global) (I64 1) (I64))
+    (ir.ir-gep 3 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
 
 ;; MUST-INVALIDATE: an intervening StorePtr through an unclassified pointer may
 ;; alias the global's storage, so the re-load stays a load.
 (define (opt-load-cse-global-store-barrier-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 1 (GlobalAddr global) (I64 1) (I64))
+    (ir.ir-gep 1 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
     (irt.instr "store_ptr %99, 9 : i64")
-    (ir.CompilerIrInstr.Gep 3 (GlobalAddr global) (I64 1) (I64))
+    (ir.ir-gep 3 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
 
 ;; Chained const offsets sum: `gep (gep @g 1) 1` and the flat `gep @g 2` are one
 ;; canonical key, so the second load folds.
 (define (opt-load-cse-global-gep-chain-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 1 (GlobalAddr global) (I64 1) (I64))
+    (ir.ir-gep 1 (GlobalAddr global) (I64 1) (I64))
     (irt.instr "%2 = gep %1, 1 : i64")
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-    (ir.CompilerIrInstr.Gep 4 (GlobalAddr global) (I64 2) (I64))
+    (ir.ir-gep 4 (GlobalAddr global) (I64 2) (I64))
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))))
 
 ;; A VARIABLE offset off a global ends the canonical resolution: the gep keeps
@@ -64390,10 +64247,10 @@ done:
 ;; (var 3); a load through a gep at a DIFFERENT index var must not (var 6).
 (define (opt-load-cse-global-var-offset-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 1 (GlobalAddr global) (Var 0) (I64))
+    (ir.ir-gep 1 (GlobalAddr global) (Var 0) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
     (ir.CompilerIrInstr.Load 3 (Var 1) (I64))
-    (ir.CompilerIrInstr.Gep 5 (GlobalAddr global) (Var 4) (I64))
+    (ir.ir-gep 5 (GlobalAddr global) (Var 4) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))))
 
 ;; The shape every access to a global array emits: the gep base is the POINTER
@@ -64401,13 +64258,13 @@ done:
 ;; global's address. Distinct temps of one slot must fold across a BoundsCheck.
 (define (opt-load-cse-global-value-base-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 1 (Global global) (I64 1) (I64))
+    (ir.ir-gep 1 (Global global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
     (ir.CompilerIrInstr.BoundsCheck
       (I64 0)
       (Var 2)
       (opt-test-symbol "bounds_ok"))
-    (ir.CompilerIrInstr.Gep 3 (Global global) (I64 1) (I64))
+    (ir.ir-gep 3 (Global global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
 
 ;; MUST-INVALIDATE, and the reason the value-base map is dropped by every write:
@@ -64415,11 +64272,11 @@ done:
 ;; group addresses a DIFFERENT descriptor and the re-load must stay a load.
 (define (opt-load-cse-global-value-base-store-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 1 (Global global) (I64 1) (I64))
+    (ir.ir-gep 1 (Global global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
     (ir.CompilerIrInstr.Store global (I64 9) (I64))
     (ir.CompilerIrInstr.Load 5 (Var 1) (I64))
-    (ir.CompilerIrInstr.Gep 3 (Global global) (I64 1) (I64))
+    (ir.ir-gep 3 (Global global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
 
 ;; A named-cell write leaves DESCRIPTOR HEADER words alone: the cell holds the
@@ -64439,22 +64296,22 @@ done:
 ;; roots the element address; the cell entry belongs to an unrelated global.
 (define (opt-load-cse-global-cell-element-store-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 2 (Global global) (I64 1) (I64))
+    (ir.ir-gep 2 (Global global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
     (irt.instr "%4 = gep %0, 0 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
     (irt.instr "%6 = gep %5, 2 : i64")
     (irt.instr "store_ptr %6, 7 : i64")
-    (ir.CompilerIrInstr.Gep 7 (Global global) (I64 1) (I64))
+    (ir.ir-gep 7 (Global global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 8 (Var 7) (I64))))
 
 ;; The two spellings are DIFFERENT addresses -- `Global g` is [g]+8, `GlobalAddr
 ;; g` is &g+8 -- so one offset off one symbol must not fold across them.
 (define (opt-load-cse-global-base-form-mismatch-instrs [global : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 1 (Global global) (I64 1) (I64))
+    (ir.ir-gep 1 (Global global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 2 (Var 1) (I64))
-    (ir.CompilerIrInstr.Gep 3 (GlobalAddr global) (I64 1) (I64))
+    (ir.ir-gep 3 (GlobalAddr global) (I64 1) (I64))
     (ir.CompilerIrInstr.Load 4 (Var 3) (I64))))
 
 (define (opt-load-global-base-test-eq?
@@ -64613,7 +64470,7 @@ done:
   (opt-test-instrs
     (irt.instr "%2 = gep %0, 1 : i64")
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-    (ir.CompilerIrInstr.Call 4 name (One (Var 1)) (Unit))
+    (ir.ir-call 4 name (One (Var 1)) (Unit))
     (irt.instr "%5 = gep %0, 1 : i64")
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))))
 
@@ -64626,7 +64483,7 @@ done:
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
     (irt.instr "%4 = gep %3, 2 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
-    (ir.CompilerIrInstr.Call 6 name (One (Var 1)) (Unit))
+    (ir.ir-call 6 name (One (Var 1)) (Unit))
     (irt.instr "%7 = gep %3, 2 : i64")
     (ir.CompilerIrInstr.Load 8 (Var 7) (I64))))
 
@@ -64635,7 +64492,7 @@ done:
   [arg : ir.CompilerIrValue]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (ir.CompilerIrInstr.Load 3 (Var 0) (I64))
-    (ir.CompilerIrInstr.Call 4 name (One arg) (Unit))
+    (ir.ir-call 4 name (One arg) (Unit))
     (ir.CompilerIrInstr.Load 5 (Var 0) (I64))))
 
 (define (opt-call-memory-test-function
@@ -64709,7 +64566,7 @@ done:
         [2
           (ir.compiler-ir-instr-builder-push!
             (&mut instrs)
-            (ir.CompilerIrInstr.Call 800 known (One (Var 0)) (Unit)))]
+            (ir.ir-call 800 known (One (Var 0)) (Unit)))]
         [3
           (ir.compiler-ir-instr-builder-push!
             (&mut instrs)
@@ -64956,7 +64813,7 @@ done:
           wrapper
           (ir.clone-compiler-ir-param-seq (& params))
           (opt-test-instrs
-            (ir.CompilerIrInstr.Call
+            (ir.ir-call
               3
               leaf
               (ir.compiler-ir-call-args-two (Var 1) (Var 0))
@@ -65002,7 +64859,7 @@ done:
                               recursive
                               (ir.clone-compiler-ir-param-seq (& params))
                               (opt-test-instrs
-                                (ir.CompilerIrInstr.Call
+                                (ir.ir-call
                                   3
                                   recursive
                                   (ir.compiler-ir-call-args-two (Var 0) (Var 1))
@@ -65029,7 +64886,7 @@ done:
 ;; point rather than optimistic-forever -- a seed of 0 that were simply
 ;; committed would report both members global-clean.
 (define (opt-call-memory-cycle-tail [callee : i64]) : ir.CompilerIrInstrSeq
-  (opt-test-instrs (ir.CompilerIrInstr.Call 5 callee (One (Var 0)) (Unit))))
+  (opt-test-instrs (ir.ir-call 5 callee (One (Var 0)) (Unit))))
 
 (define (opt-call-memory-cycle-body
   [callee : i64]
@@ -65132,7 +64989,7 @@ done:
 
 (define (opt-call-memory-ladder-calls [rung : i64] [rungs : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Call
+    (ir.ir-call
       5
       (opt-call-memory-ladder-symbol
         (if (> rung 0)
@@ -65140,7 +64997,7 @@ done:
           rung))
       (One (Var 0))
       (Unit))
-    (ir.CompilerIrInstr.Call
+    (ir.ir-call
       6
       (opt-call-memory-ladder-symbol
         (if (< (+ rung 1) rungs)
@@ -65291,7 +65148,7 @@ done:
         writer
         (ir.compiler-ir-param-seq-empty)
         (opt-test-instrs
-          (ir.CompilerIrInstr.Gep 0 (Global array) (I64 0) (U64))
+          (ir.ir-gep 0 (Global array) (I64 0) (U64))
           (ir.CompilerIrInstr.Load 1 (Var 0) (U64))
           (irt.instr "%2 = gep %1, 4 : u64")
           (irt.instr "store_ptr %2, 7 : u64")
@@ -65315,12 +65172,12 @@ done:
     (ir.compiler-ir-param-seq-empty)
     (opt-test-instrs
       (ir.CompilerIrInstr.Mov 0 (I64 length) (I64))
-      (ir.CompilerIrInstr.Call
+      (ir.ir-call
         5
         cbi.compiler-builtin-id-tl-alloc
         (One (I64 (* length 8)))
         (U64))
-      (ir.CompilerIrInstr.Call
+      (ir.ir-call
         7
         cbi.compiler-builtin-id-tl-alloc
         (One (I64 16))
@@ -65379,12 +65236,8 @@ done:
     name
     (ir.compiler-ir-param-seq-empty)
     (opt-test-instrs
-      (ir.CompilerIrInstr.Call
-        5
-        cbi.compiler-builtin-id-tl-alloc
-        (One (I64 128))
-        (U64))
-      (ir.CompilerIrInstr.Call
+      (ir.ir-call 5 cbi.compiler-builtin-id-tl-alloc (One (I64 128)) (U64))
+      (ir.ir-call
         7
         cbi.compiler-builtin-id-tl-alloc
         (One (I64 16))
@@ -65393,7 +65246,7 @@ done:
       (irt.instr "store_ptr %8, %5 : u64")
       (irt.instr "%9 = gep %7, 8 : u8")
       (irt.instr "store_ptr %9, 16 : i64")
-      (ir.CompilerIrInstr.Call 10 callee (One (Var 7)) (Unit))
+      (ir.ir-call 10 callee (One (Var 7)) (Unit))
       (irt.instr "return %7"))))
 
 ;; The data slot points back at the descriptor instead of at the distinct fresh
@@ -65405,24 +65258,20 @@ done:
     name
     (ir.compiler-ir-param-seq-empty)
     (opt-test-instrs
-      (ir.CompilerIrInstr.Call
-        5
-        cbi.compiler-builtin-id-tl-alloc
-        (One (I64 128))
-        (U64))
-      (ir.CompilerIrInstr.Call
+      (ir.ir-call 5 cbi.compiler-builtin-id-tl-alloc (One (I64 128)) (U64))
+      (ir.ir-call
         7
         cbi.compiler-builtin-id-tl-alloc
         (One (I64 16))
         (DynArray 0))
-      (ir.CompilerIrInstr.Gep 8 (Var 7) (I64 0) (U8))
+      (ir.ir-gep 8 (Var 7) (I64 0) (U8))
       (ir.CompilerIrInstr.StorePtr (Var 8) (Var 7) (U64))
-      (ir.CompilerIrInstr.Gep 9 (Var 7) (I64 8) (U8))
+      (ir.ir-gep 9 (Var 7) (I64 8) (U8))
       (ir.CompilerIrInstr.StorePtr (Var 9) (I64 16) (I64))
       (ir.CompilerIrInstr.Return (Some (Var 7))))))
 
 (define (opt-cl-test-length-gep [dst : i64] [global : i64]) : ir.CompilerIrInstr
-  (Gep dst (Global global) (I64 1) (I64)))
+  (ir.ir-gep dst (Global global) (I64 1) (I64)))
 
 ;; One reader: the four globals' lengths read the same way, and then the
 ;; three refusals -- the second global's cell is stored, the third's handle is
@@ -65445,12 +65294,12 @@ done:
       (ir.CompilerIrInstr.Store stored (Global stored) (DynArray 0))
       (opt-cl-test-length-gep 4 escaped)
       (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
-      (ir.CompilerIrInstr.Call
+      (ir.ir-call
         6
         sink
         (ir.compiler-ir-call-args-two (Global escaped) (Global escaped))
         (Unit))
-      (ir.CompilerIrInstr.Gep 7 (Global header) (I64 8) (U8))
+      (ir.ir-gep 7 (Global header) (I64 8) (U8))
       (irt.instr "store_ptr %7, 3 : i64")
       (ir.CompilerIrInstr.Return (No)))))
 
@@ -66234,7 +66083,7 @@ done:
     (ir.CompilerIrInstr.Mov 36 (Var 21) (I64))
     (irt.instr "%23 = sub %28, 1 : i64")
     (ir.CompilerIrInstr.Mov 37 (Var 23) (I64))
-    (ir.CompilerIrInstr.BinOp 39 (Ge) (Var 23) bound (I64))
+    (ir.ir-binop 39 (Ge) (Var 23) bound (I64))
     (irt.instr "branch %39, lc_body, lc_exit")))
 
 (define (opt-lc-word-test-blocks
@@ -66273,7 +66122,7 @@ done:
     (irt.instr "%23 = add %28, 1 : i64")
     (ir.CompilerIrInstr.Mov 36 (Var 9) (I64))
     (ir.CompilerIrInstr.Mov 37 (Var 23) (I64))
-    (ir.CompilerIrInstr.BinOp 39 (Lt) (Var 28) (I64 bound) (I64))
+    (ir.ir-binop 39 (Lt) (Var 28) (I64 bound) (I64))
     (irt.instr "branch %39, lc_body, lc_exit")))
 
 (define (opt-lc-asc-test-function [bound : i64]) : ir.CompilerIrFunction
@@ -66349,17 +66198,17 @@ done:
     (cond
       [(= mode 4)
         (opt-test-instrs
-          (ir.CompilerIrInstr.BinOp 300 (Add) prev (Var 133) (I64))
+          (ir.ir-binop 300 (Add) prev (Var 133) (I64))
           (irt.instr "return %300"))]
       [(= mode 8)
         (opt-test-instrs
           (irt.instr "%310 = shl 0, 64 : i64")
-          (ir.CompilerIrInstr.BinOp 311 (BitOr) prev (Var 310) (I64))
+          (ir.ir-binop 311 (BitOr) prev (Var 310) (I64))
           (irt.instr "return %311"))]
       [(= mode 9)
         (opt-test-instrs-with-tail
           (opt-lc-compose-test-nest 7)
-          (ir.CompilerIrInstr.BinOp 310 (ShlI64) (I64 0) (I64 64) (I64)))]
+          (ir.ir-binop 310 (ShlI64) (I64 0) (I64 64) (I64)))]
       [else (opt-test-instrs (ir.CompilerIrInstr.Return (Some prev)))])
     (let
       [k : i64
@@ -66387,8 +66236,8 @@ done:
           (opt-test-instrs-with-tail
             (opt-lc-compose-test-instrs mode (+ j 1) (Var r))
             (if (= mode 7)
-              (ir.CompilerIrInstr.BinOp s (Mul) prev (I64 256) (I64))
-              (ir.CompilerIrInstr.BinOp
+              (ir.ir-binop s (Mul) prev (I64 256) (I64))
+              (ir.ir-binop
                 s
                 (ShlI64)
                 prev
@@ -66398,23 +66247,23 @@ done:
                     8))
                 (I64)))
             (if (= mode 7)
-              (ir.CompilerIrInstr.BinOp r (Add) (Var s) (Var c) (I64))
-              (ir.CompilerIrInstr.BinOp r (BitOr) (Var s) (Var c) (I64)))))]
+              (ir.ir-binop r (Add) (Var s) (Var c) (I64))
+              (ir.ir-binop r (BitOr) (Var s) (Var c) (I64)))))]
       (opt-test-instrs-with-tail
         (if (and (= mode 6) (= j 4))
           (opt-test-instrs-with-tail
             step-tail
             (ir.CompilerIrInstr.StorePtr (Var g) (Var c) (U8)))
           step-tail)
-        (ir.CompilerIrInstr.BinOp a (Add) (Var 1) (I64 off) (I64))
+        (ir.ir-binop a (Add) (Var 1) (I64 off) (I64))
         (ir.CompilerIrInstr.BoundsCheck
           (Var a)
           (Var 2)
           (ir.compiler-ir-label
             (& (str_cat.str-cat "lc_b" (string.int->string j)))))
-        (ir.CompilerIrInstr.Gep g (Var 0) (Var a) (deref (& elem-ty)))
+        (ir.ir-gep g (Var 0) (Var a) (deref (& elem-ty)))
         (ir.CompilerIrInstr.Load l (Var g) (deref (& elem-ty)))
-        (ir.CompilerIrInstr.Cast c (Var l) elem-ty (I64))))))
+        (ir.ir-cast c (Var l) elem-ty (I64))))))
 
 (define (opt-lc-compose-test-blocks [mode : i64]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
@@ -66430,23 +66279,18 @@ done:
   (if (= i 7)
     (opt-test-instrs-with-tail
       (opt-lc-compose-test-nest 6)
-      (ir.CompilerIrInstr.BinOp 207 (BitOr) (Var 173) (Var 310) (I64)))
+      (ir.ir-binop 207 (BitOr) (Var 173) (Var 310) (I64)))
     (if (< i 0)
       (irt.instrs "return %200")
       (opt-test-instrs-with-tail
         (opt-lc-compose-test-nest (- i 1))
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           (+ 300 i)
           (ShlI64)
           (Var (+ 103 (* i 10)))
           (I64 (* 8 (- 7 i)))
           (I64))
-        (ir.CompilerIrInstr.BinOp
-          (+ 200 i)
-          (BitOr)
-          (Var (+ 300 i))
-          (Var (+ 201 i))
-          (I64))))))
+        (ir.ir-binop (+ 200 i) (BitOr) (Var (+ 300 i)) (Var (+ 201 i)) (I64))))))
 
 ;; kind: 0 = Load u8, 1 = Load i64, 2 = BoundsCheck, 3 = Phi, 4 = Branch,
 ;; 5 = BinOp typed u64, 6 = BinOp And, 7 = BinOp Gt.
@@ -66474,9 +66318,9 @@ done:
           [(BinOp _ op _ _ ty)
             (cond
               [(= kind 5)
-                (match ty
-                  [(U64) 1]
-                  [_ 0])]
+                (if (= ty.bits 9)
+                  1
+                  0)]
               [(= kind 6)
                 (match op
                   [(And) 1]
@@ -67918,12 +67762,12 @@ done:
       (opt-test-instrs
         (ir.CompilerIrInstr.Mov 11 (Global symbols.konst) (I64))
         (ir.CompilerIrInstr.UnOp 12 (Neg) (Global symbols.konst) (I64))
-        (ir.CompilerIrInstr.Cast 13 (Global symbols.konst) (I64) (U64))
+        (ir.ir-cast 13 (Global symbols.konst) (I64) (U64))
         (ir.CompilerIrInstr.Mov 14 (Global symbols.mutable) (I64))
         (ir.CompilerIrInstr.Mov 15 (Global symbols.borrowed) (I64))
         (ir.CompilerIrInstr.Mov 16 (GlobalAddr symbols.borrowed) (U64))
         (ir.CompilerIrInstr.Store symbols.mutable (I64 9) (I64))
-        (ir.CompilerIrInstr.BinOp 10 (Lt) (Var 0) (Global symbols.konst) (I64))
+        (ir.ir-binop 10 (Lt) (Var 0) (Global symbols.konst) (I64))
         (irt.instr "branch %10, then, else")))))
 
 (define (compiler-optimize-const-global-early-self-test) : i64
@@ -68049,7 +67893,7 @@ done:
 (define (opt-gc-test-reader-call [symbols : OptGcTestSymbols] [call-mode : i64]) : ir.CompilerIrInstr
   (if (= call-mode 3)
     (irt.instr "%9 = call* %3(%3) : i64")
-    (Call
+    (ir.ir-call
       9
       (if (= call-mode 2)
         cbi.compiler-builtin-id-tl-oob-abort
@@ -68081,7 +67925,7 @@ done:
     ;; this fixture is about LEGALITY (store / call / address-taken), and one
     ;; reference would now be refused on profitability before legality was
     ;; ever exercised. The single-reference refusal is fixture H below.
-    (ir.CompilerIrInstr.Gep 0 (Global symbols.arr) (I64 0) (I64))))
+    (ir.ir-gep 0 (Global symbols.arr) (I64 0) (I64))))
 
 ;; reader fixture: descriptor gep off @gc_arr, a scalar operand @gc_k, a
 ;; Mov of @gc_k, and a Mov of the non-word-cell @gc_agg.
@@ -68100,9 +67944,9 @@ done:
       (ir.compiler-ir-label "body")
       (opt-test-instrs-with-tail
         (opt-gc-test-reader-tail symbols store-k? call-mode)
-        (ir.CompilerIrInstr.Gep 1 (Global symbols.arr) (I64 1) (I64))
+        (ir.ir-gep 1 (Global symbols.arr) (I64 1) (I64))
         (irt.instr "%2 = load %1 : i64")
-        (ir.CompilerIrInstr.BinOp 3 (Add) (Var 2) (Global symbols.k) (I64))
+        (ir.ir-binop 3 (Add) (Var 2) (Global symbols.k) (I64))
         (ir.CompilerIrInstr.Mov 4 (Global symbols.k) (I64))
         (irt.instr "%5 = add %3, %4 : i64")))))
 
@@ -68460,7 +68304,7 @@ done:
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instr-seq-prepend
-          (Call 0 symbols.writer (Nil) (I64))
+          (ir.ir-call 0 symbols.writer (Nil) (I64))
           (irt.instrs "return 0"))))
     Ordinary
     false))
@@ -68509,7 +68353,7 @@ done:
   (if (<= remaining 0)
     tail
     (opt-test-instr-seq-prepend
-      (BinOp (+ acc 1) (Add) (Var acc) (Var next) (I64))
+      (ir.ir-binop (+ acc 1) (Add) (Var acc) (Var next) (I64))
       (opt-gc-test-pressure-chain (+ acc 1) (+ next 1) (- remaining 1) tail))))
 
 (define (opt-gc-test-pressure-function
@@ -68528,7 +68372,7 @@ done:
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "body")
           (opt-test-instr-seq-prepend
-            (Gep 10 (Global symbols.arr) (I64 1) (I64))
+            (ir.ir-gep 10 (Global symbols.arr) (I64 1) (I64))
             (opt-test-instr-seq-prepend
               (irt.instr "%11 = load %10 : i64")
               (opt-gc-test-pressure-chain
@@ -68536,9 +68380,9 @@ done:
                 0
                 live-ins
                 (opt-test-instr-seq-prepend
-                  (Gep (+ acc 1) (Global symbols.arr) (I64 0) (U8))
+                  (ir.ir-gep (+ acc 1) (Global symbols.arr) (I64 0) (U8))
                   (opt-test-instr-seq-prepend
-                    (Call (+ acc 2) symbols.callee (One (Var acc)) (I64))
+                    (ir.ir-call (+ acc 2) symbols.callee (One (Var acc)) (I64))
                     (opt-test-instr-seq-prepend
                       (Branch
                         (Var acc)
@@ -68968,8 +68812,8 @@ done:
     (opt-test-instrs
       (irt.instr "%4 = gep %0, %3 : i64")
       (ir.CompilerIrInstr.StorePtr (Var 4) value (opt-fc-test-i64))
-      (ir.CompilerIrInstr.BinOp 5 (Add) (Var 3) (I64 step) (opt-fc-test-i64))
-      (ir.CompilerIrInstr.BinOp 6 (Lt) (Var 5) bound (I64))
+      (ir.ir-binop 5 (Add) (Var 3) (I64 step) (opt-fc-test-i64))
+      (ir.ir-binop 6 (Lt) (Var 5) bound (I64))
       (ir.CompilerIrInstr.Branch (Var 6) loop exit))))
 
 ;; F7's block-local bound: `%7 = mov %1` inside the loop, compared against
@@ -69417,7 +69261,7 @@ done:
   (Block
     pred
     (opt-test-instrs
-      (ir.CompilerIrInstr.BinOp 3 (Lt) (I64 0) bound (I64))
+      (ir.ir-binop 3 (Lt) (I64 0) bound (I64))
       (ir.CompilerIrInstr.Branch (Var 3) loop exit))))
 
 ;; The loop's bound: the `bound` parameter for the dynamic-trip fixtures, a
@@ -69549,15 +69393,10 @@ done:
         (opt-cc-test-second-store
           second-store?
           (opt-test-instrs
-            (ir.CompilerIrInstr.BinOp
-              8
-              (Add)
-              (Var 4)
-              (I64 step)
-              (opt-cc-test-i64))
-            (ir.CompilerIrInstr.BinOp 9 (Lt) (Var 8) bound (I64))
+            (ir.ir-binop 8 (Add) (Var 4) (I64 step) (opt-cc-test-i64))
+            (ir.ir-binop 9 (Lt) (Var 8) bound (I64))
             (ir.CompilerIrInstr.Branch (Var 9) loop exit)))
-        (ir.CompilerIrInstr.Gep
+        (ir.ir-gep
           7
           (Var 2)
           (if invariant-index?
@@ -69567,7 +69406,7 @@ done:
               (Var 4)))
           elem-ty)
         (ir.CompilerIrInstr.StorePtr (Var 7) store-value store-ty)))
-    (ir.CompilerIrInstr.Gep 5 (Var 0) (Var 4) (deref (& elem-ty)))
+    (ir.ir-gep 5 (Var 0) (Var 4) (deref (& elem-ty)))
     (ir.CompilerIrInstr.Load 6 (Var 5) load-ty)))
 
 (define (opt-cc-test-function
@@ -70474,7 +70313,7 @@ done:
           0
           (String (ir.compiler-ir-payload "abcd"))
           (Str))
-        (ir.CompilerIrInstr.Gep
+        (ir.ir-gep
           3
           (String (ir.compiler-ir-payload "wxyz12345"))
           (I64 1)
@@ -70966,11 +70805,7 @@ done:
           (opt-test-instrs-with-tail
             (irt.instrs
               "%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%4 = load %3 : u32\nreturn")
-            (ir.CompilerIrInstr.Gep
-              1
-              (StrDesc (ir.compiler-ir-payload "abcd"))
-              (I64 0)
-              (U8)))))
+            (ir.ir-gep 1 (StrDesc (ir.compiler-ir-payload "abcd")) (I64 0) (U8)))))
       ""
       "%4 = mov 1684234849 : u32"
       "direct literal descriptor")
@@ -70980,7 +70815,7 @@ done:
           (ir.compiler-ir-label "direct_word")
           (opt-test-instrs-with-tail
             (irt.instrs "%4 = load %1 : i64\nreturn")
-            (ir.CompilerIrInstr.Gep
+            (ir.ir-gep
               1
               (String (ir.compiler-ir-payload "abcdefgh"))
               (I64 0)
@@ -71609,7 +71444,7 @@ done:
   (Block
     (ir.compiler-ir-label "head")
     (opt-test-instrs
-      (ir.CompilerIrInstr.BinOp 1 (Lt) (Var 0) (Global symbols.k) (Bool))
+      (ir.ir-binop 1 (Lt) (Var 0) (Global symbols.k) (Bool))
       (irt.instr "branch %1, body, exit"))))
 
 ;; body: [store gc_k when in-loop?] %2 = add %0, 1 ; jump head
@@ -71783,10 +71618,10 @@ done:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "body")
       (opt-test-instrs
-        (ir.CompilerIrInstr.Gep 11 (Global symbols.arr) (I64 1) (I64))
+        (ir.ir-gep 11 (Global symbols.arr) (I64 1) (I64))
         (irt.instr "%12 = load %11 : i64")
         (irt.instr "bounds_check %4, %12 message \"gc_while_ok\"")
-        (ir.CompilerIrInstr.Gep 13 (Global symbols.arr) (I64 0) (I64))
+        (ir.ir-gep 13 (Global symbols.arr) (I64 0) (I64))
         (irt.instr "%14 = load %13 : u64")
         (irt.instr "%6 = gep %14, %4 : i64")
         (irt.instr "%7 = load %6 : i64")
@@ -72086,8 +71921,8 @@ done:
           (opt-licm-loop-finish-instrs)
           (ir.CompilerIrInstr.Store symbols.g1 (I64 104) (I64)))
         (opt-licm-loop-finish-instrs))
-      (ir.CompilerIrInstr.BinOp 8 (Mul) (Var 4) (Global symbols.g1) (I64))
-      (ir.CompilerIrInstr.BinOp 9 (Add) (Var 8) (Global symbols.g2) (I64))
+      (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+      (ir.ir-binop 9 (Add) (Var 8) (Global symbols.g2) (I64))
       (ir.CompilerIrInstr.Mov 10 (Global symbols.agg) (Struct symbols.agg)))
     9))
 
@@ -72111,7 +71946,7 @@ done:
       (ir.compiler-ir-label "loop")
       (opt-test-instrs
         (irt.instr "%4 = phi [%3, pre], [%5, body] : i64")
-        (ir.CompilerIrInstr.BinOp 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+        (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
         (irt.instr "branch %0, body, exit")))))
 
 ;; A RETURNING call in the entry block: the function-scope global_cell pass
@@ -72131,13 +71966,13 @@ done:
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
         (ir.CompilerIrInstr.Mov 3 (I64 0) (I64))
-        (ir.CompilerIrInstr.Call 11 symbols.callee (Nil) (I64))
+        (ir.ir-call 11 symbols.callee (Nil) (I64))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "loop")
       (opt-test-instrs
         (irt.instr "%4 = phi [%3, entry], [%5, body] : i64")
-        (ir.CompilerIrInstr.BinOp 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+        (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
         (irt.instr "branch %0, body, exit")))))
 
 (define (opt-lp-test-call-function [symbols : OptLpTestSymbols]) : ir.CompilerIrFunction
@@ -72180,12 +72015,12 @@ done:
       (opt-test-instrs
         (ir.CompilerIrInstr.Mov 3 (I64 0) (I64))
         (ir.CompilerIrInstr.Mov 4 (I64 0) (I64))
-        (ir.CompilerIrInstr.Call 15 symbols.callee (Nil) (I64))
+        (ir.ir-call 15 symbols.callee (Nil) (I64))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "header"))))
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "header")
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 5 (Lt) (Var 4) (Global symbols.g1) (Bool))
+        (ir.ir-binop 5 (Lt) (Var 4) (Global symbols.g1) (Bool))
         (irt.instr "branch %5, body, exit")))))
 
 (define (opt-lp-test-version-function [symbols : OptLpTestSymbols]) : ir.CompilerIrFunction
@@ -72232,13 +72067,9 @@ done:
   (opt-licm-loop-blocks-with-body
     (opt-test-instrs-with-tail
       (opt-licm-loop-finish-instrs)
-      (ir.CompilerIrInstr.BinOp 8 (Mul) (Var 4) (Global symbols.g1) (I64))
-      (ir.CompilerIrInstr.Call
-        11
-        symbols.callee
-        (ir.clone-compiler-ir-call-args args)
-        (I64))
-      (ir.CompilerIrInstr.BinOp 9 (Add) (Var 8) (Global symbols.g2) (I64)))
+      (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+      (ir.ir-call 11 symbols.callee (ir.clone-compiler-ir-call-args args) (I64))
+      (ir.ir-binop 9 (Add) (Var 8) (Global symbols.g2) (I64)))
     9))
 
 ;; The same call body under REGISTER PRESSURE. `opt-licm-global-promote-live-in-budget`
@@ -72264,7 +72095,7 @@ done:
     tail
     (opt-test-instrs-with-tail
       (opt-lp-pressure-body-uses (+ var 1) stop (+ var 20) tail)
-      (ir.CompilerIrInstr.BinOp (+ var 20) (Add) (Var src) (Var var) (I64)))))
+      (ir.ir-binop (+ var 20) (Add) (Var src) (Var var) (I64)))))
 
 (define (opt-lp-pressure-live-in-floor) : i64
   20)
@@ -72297,9 +72128,9 @@ done:
           4
           (opt-test-instrs-with-tail
             (opt-licm-loop-finish-instrs)
-            (ir.CompilerIrInstr.BinOp 8 (Mul) (Var 4) (Global symbols.g1) (I64))
-            (ir.CompilerIrInstr.Call 11 symbols.callee args (I64))
-            (ir.CompilerIrInstr.BinOp 9 (Add) (Var 8) (Global symbols.g2) (I64))))
+            (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.g1) (I64))
+            (ir.ir-call 11 symbols.callee args (I64))
+            (ir.ir-binop 9 (Add) (Var 8) (Global symbols.g2) (I64))))
         (irt.instr "%4 = phi [%3, entry], [%5, body] : i64")))))
 
 ;; Same as opt-lp-promoted-with-clean, but the function declares enough vars for
@@ -72640,7 +72471,7 @@ done:
   (opt-mr-one-block-function
     symbols.write-via
     (opt-test-instr-seq-prepend
-      (Call 30 symbols.write-a Nil (I64))
+      (ir.ir-call 30 symbols.write-a Nil (I64))
       (opt-mr-return-zero))))
 
 ;; Writes through a POINTER only. No `GlobalAddr` exists in this program, so no
@@ -72712,11 +72543,11 @@ done:
 (define (opt-mr-call-body-blocks [symbols : OptMrTestSymbols] [callee : i64]) : ir.CompilerIrBlockList
   (opt-licm-loop-blocks-with-body
     (opt-test-instr-seq-prepend
-      (BinOp 8 (Mul) (Var 4) (Global symbols.a) (I64))
+      (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.a) (I64))
       (opt-test-instr-seq-prepend
-        (Call 11 callee Nil (I64))
+        (ir.ir-call 11 callee Nil (I64))
         (opt-test-instr-seq-prepend
-          (BinOp 9 (Add) (Var 8) (Global symbols.b) (I64))
+          (ir.ir-binop 9 (Add) (Var 8) (Global symbols.b) (I64))
           (opt-licm-loop-finish-instrs))))
     9))
 
@@ -72724,11 +72555,11 @@ done:
 (define (opt-mr-store-body-blocks [symbols : OptMrTestSymbols]) : ir.CompilerIrBlockList
   (opt-licm-loop-blocks-with-body
     (opt-test-instr-seq-prepend
-      (BinOp 8 (Mul) (Var 4) (Global symbols.a) (I64))
+      (ir.ir-binop 8 (Mul) (Var 4) (Global symbols.a) (I64))
       (opt-test-instr-seq-prepend
         (Store symbols.a (I64 5) (I64))
         (opt-test-instr-seq-prepend
-          (BinOp 9 (Add) (Var 8) (Global symbols.b) (I64))
+          (ir.ir-binop 9 (Add) (Var 8) (Global symbols.b) (I64))
           (opt-licm-loop-finish-instrs))))
     9))
 
@@ -73012,7 +72843,7 @@ done:
     (ir.compiler-ir-instr-seq-empty)))
 
 (define (opt-fz-call-instr [dst : i64] [callee : i64]) : ir.CompilerIrInstr
-  (Call dst callee Nil (I64)))
+  (ir.ir-call dst callee Nil (I64)))
 
 ;; The four-instruction chain off `base`: box-word address, descriptor handle,
 ;; descriptor length address, length. `first` is the first of four var ids.
@@ -73021,11 +72852,11 @@ done:
   [first : i64]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (Gep first base (I64 0) (U8))
+    (ir.ir-gep first base (I64 0) (U8))
     (opt-test-instr-seq-prepend
       (Load (+ first 1) (Var first) (DynArray 0))
       (opt-test-instr-seq-prepend
-        (Gep (+ first 2) (Var (+ first 1)) (I64 1) (I64))
+        (ir.ir-gep (+ first 2) (Var (+ first 1)) (I64 1) (I64))
         (opt-test-instr-seq-prepend
           (Load (+ first 3) (Var (+ first 2)) (I64))
           tail)))))
@@ -73151,7 +72982,7 @@ done:
       (opt-le-params (- count 1)))))
 
 (define (opt-le-alloc16 [dst : i64]) : ir.CompilerIrInstr
-  (Call dst cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (I64)))
+  (ir.ir-call dst cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (I64)))
 
 ;; `store_ptr (gep base, word), value`, in the byte-offset spelling the
 ;; lowering emits for a struct field.
@@ -73162,7 +72993,7 @@ done:
   [value : ir.CompilerIrValue]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (Gep gep-dst base (I64 (* word 8)) (U8))
+    (ir.ir-gep gep-dst base (I64 (* word 8)) (U8))
     (opt-test-instr-seq-prepend (StorePtr (Var gep-dst) value (I64)) tail)))
 
 ;; `(Vec (make-array T n) n)` as the lowering emits it: a fresh descriptor whose
@@ -73205,13 +73036,13 @@ done:
     (opt-test-instr-seq-prepend
       (AddrOf (+ first 1) first 0)
       (opt-test-instr-seq-prepend
-        (Call
+        (ir.ir-call
           (+ first 2)
           ctor
           (ir.compiler-ir-call-args-two length (Var (+ first 1)))
           (I64))
         (opt-test-instr-seq-prepend
-          (Call (+ first 3) allocator (One (I64 16)) (I64))
+          (ir.ir-call (+ first 3) allocator (One (I64 16)) (I64))
           (opt-test-instr-seq-prepend
             (CopyBytes (Var (+ first 3)) (Var (+ first 2)) 16)
             tail))))))
@@ -73245,7 +73076,7 @@ done:
     (opt-test-instr-seq-prepend (opt-le-store-instr cell (+ first 3)) tail)))
 
 (define (opt-le-call-instr [dst : i64] [callee : i64]) : ir.CompilerIrInstr
-  (Call dst callee Nil (I64)))
+  (ir.ir-call dst callee Nil (I64)))
 
 (define (opt-le-reset-function [symbols : OptLeTestSymbols]) : ir.CompilerIrFunction
   (opt-le-function
@@ -73316,7 +73147,7 @@ done:
     symbols.pass-c
     (opt-le-params 0)
     (opt-test-instr-seq-prepend
-      (Call 1 symbols.grow (One (Global symbols.c)) (I64))
+      (ir.ir-call 1 symbols.grow (One (Global symbols.c)) (I64))
       (opt-mr-return-zero))))
 
 ;; Reads a member's length: a call to this between two of a family's stores is
@@ -73917,7 +73748,7 @@ done:
   [cell : i64]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (Gep first (Global cell) (I64 8) (U8))
+    (ir.ir-gep first (Global cell) (I64 8) (U8))
     (opt-test-instr-seq-prepend (Load (+ first 1) (Var first) (I64)) tail)))
 
 (define (opt-le-field-guarded?
@@ -74046,7 +73877,7 @@ done:
   [dst : i64]
   [callee : i64]
   [arg : ir.CompilerIrValue]) : ir.CompilerIrInstr
-  (Call dst callee (One arg) (I64)))
+  (ir.ir-call dst callee (One arg) (I64)))
 
 (define (opt-og-caller [name : i64] [dst : i64] [callee : i64] [global : i64]) : ir.CompilerIrFunction
   (opt-mr-one-block-function
@@ -75240,8 +75071,8 @@ return 0" true)
       (opt-test-instrs
         (Store symbols.a (I64 0) (I64))
         (Mov 1 (Global symbols.a) (I64))
-        (Call 2 callee Nil (I64))
-        (BinOp 3 (Sub) (Global symbols.a) (Var 1) (I64))
+        (ir.ir-call 2 callee Nil (I64))
+        (ir.ir-binop 3 (Sub) (Global symbols.a) (Var 1) (I64))
         (irt.instr "return %3")))))
 
 ;; The same shape through a pointer: the second load may reuse the first only if
@@ -75252,7 +75083,7 @@ return 0" true)
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
         (irt.instr "%2 = load %1 : i64")
-        (Call 3 callee Nil (I64))
+        (ir.ir-call 3 callee Nil (I64))
         (irt.instr "%4 = load %1 : i64")
         (irt.instr "%5 = sub %4, %2 : i64")
         (irt.instr "return %5")))))
@@ -75921,7 +75752,7 @@ return 0" true)
 ;; pointer whose provenance the walk cannot resolve.
 (define (opt-al-chain-instrs [global : i64] [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (Gep 6 (Global global) (I64 0) (U8))
+    (ir.ir-gep 6 (Global global) (I64 0) (U8))
     (opt-test-instr-seq-prepend
       (irt.instr "%7 = load %6 : (__tl_dyn-array i64)")
       (opt-test-instr-seq-prepend
@@ -76046,8 +75877,8 @@ return 0" true)
     (irt.instr "%9 = add %7, 3 : i64")
     (irt.instr "bounds_check %9, %1 message \"down_write\"")
     (irt.instr "%5 = add %4, %3 : i64")
-    (ir.CompilerIrInstr.BinOp 6 (Sub) (Var 3) (I64 step) (I64))
-    (ir.CompilerIrInstr.BinOp 10 latch (Var 6) (I64 0) (Bool))
+    (ir.ir-binop 6 (Sub) (Var 3) (I64 step) (I64))
+    (ir.ir-binop 10 latch (Var 6) (I64 0) (Bool))
     (irt.instr "branch %10, loop, done")))
 
 (define (opt-al-down-blocks [step : i64] [latch : ir.CompilerIrBinOp]) : ir.CompilerIrBlockList
@@ -76199,7 +76030,7 @@ return 0" true)
            branch %5, body, exit")
         (opt-test-instrs
           (irt.instr "%4 = add %2, %3 : i64")
-          (ir.CompilerIrInstr.BinOp
+          (ir.ir-binop
             5
             (if (opt-vt-descending-variant? variant)
               (Ge)
@@ -76215,15 +76046,10 @@ return 0" true)
   (if (opt-vt-derived-variant? variant)
     (opt-test-instrs
       (irt.instr "%8 = add %3, 1 : i64")
-      (ir.CompilerIrInstr.BinOp
-        9
-        (Add)
-        (Var 4)
-        (I64 (opt-vt-cursor-step variant))
-        (I64))
+      (ir.ir-binop 9 (Add) (Var 4) (I64 (opt-vt-cursor-step variant)) (I64))
       (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "header")))
     (opt-test-instrs
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         8
         (if (opt-vt-descending-variant? variant)
           (Sub)
@@ -76244,7 +76070,7 @@ return 0" true)
           (irt.instr "%10 = add %3, 1 : i64")
           (irt.instr "%11 = mov 0 : i64"))
         (opt-test-instr-seq-prepend
-          (BinOp
+          (ir.ir-binop
             6
             (Add)
             (Var (opt-vt-index-base variant))
@@ -76663,7 +76489,7 @@ return 0" true)
   [callee : i64]
   [first : ir.CompilerIrValue]
   [second : ir.CompilerIrValue]) : ir.CompilerIrInstr
-  (Call dst callee (opt-ag-call-args first second) (I64)))
+  (ir.ir-call dst callee (opt-ag-call-args first second) (I64)))
 
 (define (opt-ag-function [name : i64] [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrFunction
   (Function
@@ -77128,7 +76954,7 @@ return 0" true)
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instr-seq-prepend
-          (Call 9 callee Nil (I64))
+          (ir.ir-call 9 callee Nil (I64))
           (opt-test-instr-seq-prepend
             (irt.instr "%1 = load %0 : i64")
             (opt-mr-return-zero)))))
@@ -77462,7 +77288,7 @@ return 0" true)
 (define (opt-cm-elem-length-instrs) : ir.CompilerIrInstrSeq
   (opt-cm-elem-accessor-instrs
     (opt-test-instrs
-      (ir.CompilerIrInstr.Gep 4 (Var 3) (I64 1) (I64))
+      (ir.ir-gep 4 (Var 3) (I64 1) (I64))
       (ir.CompilerIrInstr.StorePtr (Var 4) (I64 5) (I64)))))
 
 ;; A pointer simply LOADED out of the parameter: the same instruction sequence
@@ -77485,7 +77311,7 @@ return 0" true)
       (ir.CompilerIrInstr.Mov 3 (I64 0) (opt-cm-elem-descriptor-ty)))))
 
 (define (opt-cm-elem-caller-instrs [callee : i64]) : ir.CompilerIrInstrSeq
-  (opt-test-instrs (ir.CompilerIrInstr.Call 9 callee (One (Var 0)) (Unit))))
+  (opt-test-instrs (ir.ir-call 9 callee (One (Var 0)) (Unit))))
 
 (define (opt-cm-elem-function [name : i64] [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrFunction
   (opt-call-memory-test-function name (opt-cm-elem-vec-param) instrs))
@@ -78209,11 +78035,11 @@ return 0" true)
 ;; spill and the add stays (opt-licm-global-value-invariant?).
 (define (opt-lpc-tail-instrs [symbols : OptMrTestSymbols]) : ir.CompilerIrInstrSeq
   (opt-test-instr-seq-prepend
-    (BinOp 8 (Add) (Var 1) (Global symbols.b) (I64))
+    (ir.ir-binop 8 (Add) (Var 1) (Global symbols.b) (I64))
     (opt-test-instr-seq-prepend
-      (Call 11 symbols.write-a Nil (I64))
+      (ir.ir-call 11 symbols.write-a Nil (I64))
       (opt-test-instr-seq-prepend
-        (BinOp 9 (Add) (Var 8) (Var 4) (I64))
+        (ir.ir-binop 9 (Add) (Var 8) (Var 4) (I64))
         (opt-licm-loop-finish-instrs)))))
 
 (define (opt-lpc-blocks [symbols : OptMrTestSymbols] [pressured? : bool]) : ir.CompilerIrBlockList
@@ -78365,14 +78191,16 @@ return 0" true)
   (if (> index live)
     tail
     (opt-test-instr-seq-prepend
-      (BinOp (+ 49 index) (Add) (Var prev) (Var (+ 39 index)) (I64))
+      (ir.ir-binop (+ 49 index) (Add) (Var prev) (Var (+ 39 index)) (I64))
       (opt-lpa-sum-instrs (+ index 1) live (+ 49 index) tail))))
 
 (define (opt-lpa-extra-gep
   [dst : i64]
   [global : i64]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt-test-instr-seq-prepend (Gep dst (Global global) (I64 1) (I64)) tail))
+  (opt-test-instr-seq-prepend
+    (ir.ir-gep dst (Global global) (I64 1) (I64))
+    tail))
 
 (define (opt-lpa-loop-blocks [symbols : OptOgTestSymbols] [live : i64]) : ir.CompilerIrBlockList
   (opt-licm-loop-blocks-with-body
@@ -78401,7 +78229,7 @@ return 0" true)
                     live
                     4
                     (opt-test-instr-seq-prepend
-                      (BinOp 27 (Add) (Var (+ 49 live)) (Var 14) (I64))
+                      (ir.ir-binop 27 (Add) (Var (+ 49 live)) (Var 14) (I64))
                       (opt-test-instr-seq-prepend
                         (irt.instr "%28 = add %27, %18 : i64")
                         (opt-test-instr-seq-prepend
@@ -78501,7 +78329,7 @@ return 0" true)
   (if (>= at count)
     tail
     (opt-test-instr-seq-prepend
-      (Gep first (Global (opt-pk-symbol at)) (I64 0) (U8))
+      (ir.ir-gep first (Global (opt-pk-symbol at)) (I64 0) (U8))
       (opt-test-instr-seq-prepend
         (Load (+ first 1) (Var first) (DynArray 0))
         (opt-pk-chains (+ at 1) count (+ first 2) tail)))))
@@ -78590,7 +78418,7 @@ return 0" true)
       (Global symbols.b)
       6
       (opt-test-instr-seq-prepend
-        (Gep 12 (Global symbols.a) (I64 0) (I64))
+        (ir.ir-gep 12 (Global symbols.a) (I64 0) (I64))
         (opt-test-instr-seq-prepend
           (irt.instr "%13 = load %12 : u64")
           (opt-test-instr-seq-prepend
@@ -80003,9 +79831,9 @@ done:
 
 (define (opt-test-backend-compare-input) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.BinOp 0 Eq (I64 2) (I64 2) (opt-test-compare-tag))
-    (ir.CompilerIrInstr.BinOp 1 Ne (I64 0) (I64 3) (opt-test-compare-tag))
-    (ir.CompilerIrInstr.BinOp 2 Lt (I64 (- 0 1)) (I64 0) (opt-test-compare-tag))
+    (ir.ir-binop 0 Eq (I64 2) (I64 2) (opt-test-compare-tag))
+    (ir.ir-binop 1 Ne (I64 0) (I64 3) (opt-test-compare-tag))
+    (ir.ir-binop 2 Lt (I64 (- 0 1)) (I64 0) (opt-test-compare-tag))
     (irt.instr "%3 = eq 0, 0 : (Ptr i64)")
     (irt.instr "%4 = lt -1, 0 : (MutPtr u8)")
     (irt.instr "%5 = eq 0, 0 : (CFunc nullable (-> i64 i64))")
@@ -80196,12 +80024,7 @@ done:
           "entry"
           (opt-test-instrs
             (ir.CompilerIrInstr.Mov 0 (I64 0) (opt-test-compare-tag))
-            (ir.CompilerIrInstr.BinOp
-              1
-              Eq
-              (Var 0)
-              (I64 3)
-              (opt-test-compare-tag))
+            (ir.ir-binop 1 Eq (Var 0) (I64 3) (opt-test-compare-tag))
             (ir.CompilerIrInstr.Branch
               (Var 1)
               (ir.compiler-ir-label "tag_equal")
@@ -80310,9 +80133,9 @@ done:
                 self
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
           (I64))
-        (ir.CompilerIrInstr.BinOp s (Add) (Var a) (Var c) (I64))
-        (ir.CompilerIrInstr.BinOp n (Add) (Var c) (I64 1) (I64))
-        (ir.CompilerIrInstr.BinOp cd (Lt) (Var n) (Var 0) (Bool))
+        (ir.ir-binop s (Add) (Var a) (Var c) (I64))
+        (ir.ir-binop n (Add) (Var c) (I64 1) (I64))
+        (ir.ir-binop cd (Lt) (Var n) (Var 0) (Bool))
         (ir.CompilerIrInstr.Branch (Var cd) self exit-label)))))
 
 (define (opt-loop-budget-unroll-mid-block [k : i64]) : ir.CompilerIrBlock
@@ -80412,13 +80235,13 @@ done:
                 self
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
           (I64))
-        (ir.CompilerIrInstr.BinOp s (Add) (Var a) (Var c) (I64))
+        (ir.ir-binop s (Add) (Var a) (Var c) (I64))
         (ir.CompilerIrInstr.BoundsCheck
           (Var c)
           (Var 1)
           (opt-loop-budget-label "ok" k))
-        (ir.CompilerIrInstr.BinOp n (Add) (Var c) (I64 1) (I64))
-        (ir.CompilerIrInstr.BinOp cd (Lt) (Var n) (Var 0) (Bool))
+        (ir.ir-binop n (Add) (Var c) (I64 1) (I64))
+        (ir.ir-binop cd (Lt) (Var n) (Var 0) (Bool))
         (ir.CompilerIrInstr.Branch (Var cd) self exit-label)))))
 
 (define (opt-loop-budget-bce-mid-block [k : i64]) : ir.CompilerIrBlock
@@ -80516,8 +80339,8 @@ done:
     (Block
       (opt-loop-budget-label "latch" k)
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp n (Add) (Var c) (I64 1) (I64))
-        (ir.CompilerIrInstr.BinOp cd (Lt) (Var n) (Var 0) (Bool))
+        (ir.ir-binop n (Add) (Var c) (I64 1) (I64))
+        (ir.ir-binop cd (Lt) (Var n) (Var 0) (Bool))
         (ir.CompilerIrInstr.Branch
           (Var cd)
           (opt-loop-budget-label "head" k)
@@ -81164,7 +80987,7 @@ done:
   (Block
     label
     (opt-test-instrs
-      (ir.CompilerIrInstr.BinOp dst op (Var value-var) (I64 bound) ty)
+      (ir.ir-binop dst op (Var value-var) (I64 bound) ty)
       (ir.CompilerIrInstr.Branch (Var dst) true-label next-label))))
 
 (define (opt-bit-test-arms) : ir.CompilerIrBlockList
@@ -81376,9 +81199,7 @@ done:
         (opt.opt-binop-eq (& instr-op) (& op))
         (opt.opt-value-eq (& instr-lhs) (& lhs))
         (opt.opt-value-eq (& instr-rhs) (& rhs))
-        (match instr-ty
-          [(U64) true]
-          [_ false]))]
+        (= instr-ty.bits 9))]
     [_ false]))
 
 (define (opt-bit-test-mov-matches?
@@ -81941,7 +81762,7 @@ done:
     (opt-bn-label "entry")
     (if guard?
       (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 2 (Lt) (I64 seed) (Var 0) (I64))
+        (ir.ir-binop 2 (Lt) (I64 seed) (Var 0) (I64))
         (irt.instr "branch %2, pre, exit"))
       (irt.instrs "%2 = eq %0, 7 : i64
          branch %2, pre, exit"))))
@@ -81996,7 +81817,7 @@ done:
   (Block
     (opt-bn-label label)
     (opt-test-instrs
-      (ir.CompilerIrInstr.BinOp dst (Add) (Var 5) (I64 step) (I64))
+      (ir.ir-binop dst (Add) (Var 5) (I64 step) (I64))
       (ir.CompilerIrInstr.Jump (opt-bn-label "latch")))))
 
 ;; `latch`: the merged advance and the loop test. `sole-use?` false gives the
@@ -82099,7 +81920,7 @@ done:
             (opt.opt-binop-eq (& op) (& (Lt)))
             (opt.opt-value-is-var? lhs 9)
             (opt.opt-value-is-var? rhs bound-var)
-            (opt.opt-type-eq 0 ty (& (U64))))]
+            (= ty.bits 9))]
         [_ false]))))
 
 ;; Every phi input label in `label`'s block, as a membership test.
@@ -82381,8 +82202,10 @@ done:
                 [(CallBody)
                   (not
                     (match (opt-block-instr-at block phi-count)
-                      [(Call 9 name (One (Var 5)) (I64))
-                        (= name (opt-test-symbol "ubound_clean"))]
+                      [(Call 9 name (One (Var 5)) ty)
+                        (and
+                          (<= ty.bits 1)
+                          (= name (opt-test-symbol "ubound_clean")))]
                       [_ false]))]
                 [_ false])
               (return 10))
@@ -82390,8 +82213,8 @@ done:
               (and
                 (>= count (+ phi-count 2))
                 (match (opt-block-instr-at block (- count 2))
-                  [(BinOp dst (Lt) (Var back) (Var bound) (U64))
-                    (and (= dst 10) (= back 9) (= bound 14))]
+                  [(BinOp dst (Lt) (Var back) (Var bound) ty)
+                    (and (= ty.bits 9) (= dst 10) (= back 9) (= bound 14))]
                   [_ false])
                 (match (opt-block-instr-at block (- count 1))
                   [(Branch (Var cmp) yes no)
@@ -82475,9 +82298,9 @@ done:
       (opt-test-instrs (ir.CompilerIrInstr.Jump (opt-bg-label "pre")))
       (opt-test-instrs-with-tail
         (opt-test-instrs (ir.CompilerIrInstr.Jump (opt-bg-label "pre")))
-        (ir.CompilerIrInstr.Gep 2 (Var 0) (I64 1) (I64))
+        (ir.ir-gep 2 (Var 0) (I64 1) (I64))
         (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-        (ir.CompilerIrInstr.Gep 4 (Var 1) (I64 1) (I64))
+        (ir.ir-gep 4 (Var 1) (I64 1) (I64))
         (ir.CompilerIrInstr.Load 5 (Var 4) (I64))))))
 
 (define (opt-bg-pre-block) : ir.CompilerIrBlock
@@ -82605,9 +82428,7 @@ done:
       (>= count 2)
       (match (opt-block-instr-at block (- count 2))
         [(BinOp _ op _ _ ty)
-          (and
-            (opt.opt-binop-eq (& op) (& (Lt)))
-            (opt.opt-type-eq 0 ty (& (U64))))]
+          (and (opt.opt-binop-eq (& op) (& (Lt))) (= ty.bits 9))]
         [_ false])
       (match (opt-block-instr-at block (- count 1))
         [(Branch _ yes no) (and (= yes ok-label) (= no slow-label))]
@@ -83084,7 +82905,7 @@ done:
     (irt.instr "%3 = load %2 : (Box i64)")
     (irt.instr "%4 = gep %3, 0 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
-    (ir.CompilerIrInstr.Gep 6 (Var 5) (I64 2) (deref (& store-ty)))
+    (ir.ir-gep 6 (Var 5) (I64 2) (deref (& store-ty)))
     (ir.CompilerIrInstr.StorePtr (Var 6) (I64 7) store-ty)
     (irt.instr "%8 = gep %0, 0 : (Box i64)")
     (irt.instr "%9 = load %8 : (Box i64)")))
@@ -83100,7 +82921,7 @@ done:
   (opt-test-instrs
     (irt.instr "%2 = gep %1, 0 : (Box i64)")
     (irt.instr "%3 = load %2 : (Box i64)")
-    (ir.CompilerIrInstr.Gep 4 (Var store-base) (I64 0) (deref (& store-ty)))
+    (ir.ir-gep 4 (Var store-base) (I64 0) (deref (& store-ty)))
     (ir.CompilerIrInstr.StorePtr (Var 4) (I64 7) store-ty)
     (irt.instr "%5 = gep %1, 0 : (Box i64)")
     (irt.instr "%6 = load %5 : (Box i64)")))
@@ -83486,7 +83307,7 @@ done:
   [dst : i64]
   [lhs : ir.CompilerIrValue]
   [rhs : ir.CompilerIrValue]) : ir.CompilerIrInstr
-  (BinOp dst (Eq) lhs rhs (I64)))
+  (ir.ir-binop dst (Eq) lhs rhs (I64)))
 
 ;; With `same-reads?` the `same` exit reads the kind phi too, so the merge's
 ;; definitions are live in two exits and the rail must refuse the site.
@@ -84117,7 +83938,7 @@ done:
   [op : ir.CompilerIrBinOp]
   [var : i64]
   [literal : i64]) : ir.CompilerIrInstr
-  (BinOp dst op (Var var) (I64 literal) (I64)))
+  (ir.ir-binop dst op (Var var) (I64 literal) (I64)))
 
 ;; `dst = <op> lhs, rhs : i64`
 (define (opt-nn-cmp-var
@@ -84125,7 +83946,7 @@ done:
   [op : ir.CompilerIrBinOp]
   [lhs : i64]
   [rhs : i64]) : ir.CompilerIrInstr
-  (BinOp dst op (Var lhs) (Var rhs) (I64)))
+  (ir.ir-binop dst op (Var lhs) (Var rhs) (I64)))
 
 (define (opt-nn-check [idx : i64] [len : i64] [label : String]) : ir.CompilerIrInstr
   (BoundsCheck (Var idx) (Var len) (ir.compiler-ir-label (& label))))
@@ -84196,13 +84017,7 @@ done:
     (if (<= (opt-block-instr-count block) index)
       false
       (match (opt-block-instr-at block index)
-        [(BinOp found-dst _ _ _ ty)
-          (and
-            (= found-dst dst)
-            (opt.opt-type-eq
-              (ast.ast-node-pool-reader-type-segment-bases)
-              ty
-              (& (I64))))]
+        [(BinOp found-dst _ _ _ ty) (and (= found-dst dst) (<= ty.bits 1))]
         [_ false]))))
 
 ;; (a) TWO NESTED COUNTERS. The outer index reaches its own phi three ways: the
@@ -84499,7 +84314,7 @@ done:
   [op : ir.CompilerIrBinOp]
   [lhs : ir.CompilerIrValue]
   [rhs : ir.CompilerIrValue]) : ir.CompilerIrInstr
-  (BinOp dst op lhs rhs (I64)))
+  (ir.ir-binop dst op lhs rhs (I64)))
 
 (define (opt-unr-var [var : i64]) : ir.CompilerIrValue
   (Var var))
@@ -84586,12 +84401,12 @@ done:
           (return
             (if (opt.opt-type-eq
               (ast.ast-node-pool-reader-type-segment-bases)
-              ty
+              (& (ir.ir-type-unpack ty))
               (& (I64)))
               1
               (if (opt.opt-type-eq
                 (ast.ast-node-pool-reader-type-segment-bases)
-                ty
+                (& (ir.ir-type-unpack ty))
                 (& (U64)))
                 2
                 3))))]
@@ -84683,19 +84498,14 @@ done:
             (ir.compiler-ir-label "body")
             (& (ir.compiler-ir-phi-input-seq-empty)))))
       (I64))
-    (ir.CompilerIrInstr.Gep 9 (opt-unr-var 1) (opt-unr-var 8) (I64))
+    (ir.ir-gep 9 (opt-unr-var 1) (opt-unr-var 8) (I64))
     (ir.CompilerIrInstr.Load 10 (opt-unr-var 9) (I64))
     (irt.instr "%11 = gep %2, %8 : i64")
     (ir.CompilerIrInstr.Load 12 (opt-unr-var 11) (I64))
     (opt-unr-bin 14 (Or) (opt-unr-var 10) (opt-unr-var 12))
     (irt.instr "store_ptr %9, %14 : i64")
     (opt-unr-bin 13 (Add) (opt-unr-var 8) (opt-unr-lit 1))
-    (ir.CompilerIrInstr.BinOp
-      15
-      (Lt)
-      (opt-unr-var 13)
-      (opt-unr-loop-bound mode)
-      (Bool))
+    (ir.ir-binop 15 (Lt) (opt-unr-var 13) (opt-unr-loop-bound mode) (Bool))
     (irt.instr "branch %15, body, exit")))
 
 (define (opt-unr-loop-function [mode : i64]) : ir.CompilerIrFunction
@@ -84862,12 +84672,7 @@ done:
 
 (define (opt-flag-exit-sent-gate-instrs [variant : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.BinOp
-      8
-      (Eq)
-      (Var 3)
-      (opt-flag-exit-sent-gate-value variant)
-      (I64))
+    (ir.ir-binop 8 (Eq) (Var 3) (opt-flag-exit-sent-gate-value variant) (I64))
     (irt.instr "branch %8, cont, escape")))
 
 ;; `%9` is the value the assignment site gives the flag: computed inside the
@@ -85599,7 +85404,7 @@ done:
 
 ;; `%dst = <op> %x, %y : i64`
 (define (opt-ifc-binop [dst : i64] [op : ir.CompilerIrBinOp]) : ir.CompilerIrInstr
-  (BinOp dst op (Var 0) (Var 1) (I64)))
+  (ir.ir-binop dst op (Var 0) (Var 1) (I64)))
 
 (define (opt-ifc-cmp [dst : i64]) : ir.CompilerIrInstr
   (opt-ifc-binop dst (Lt)))
@@ -86074,7 +85879,7 @@ done:
       (I64))
     (irt.instr "%6 = gep %0, 0 : u64")
     (ir.CompilerIrInstr.Load 7 (Var 6) (U64))
-    (ir.CompilerIrInstr.Gep 8 (Var 7) (Var index-var) (I64))
+    (ir.ir-gep 8 (Var 7) (Var index-var) (I64))
     (ir.CompilerIrInstr.Load 9 (Var 8) (I64))
     (irt.instr "return %9")))
 
@@ -86136,13 +85941,13 @@ done:
 ;; row holds h alone.
 (define (opt-t22-cell-instrs [symbols : OptT22CellSymbols] [middle : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.BinOp 2 Add (Global symbols.g) (I64 1) (I64))
+    (ir.ir-binop 2 Add (Global symbols.g) (I64 1) (I64))
     (cond
       [(= middle 1) (ir.CompilerIrInstr.Store symbols.g (I64 5) (I64))]
-      [(= middle 2) (ir.CompilerIrInstr.Call 4 symbols.writer Nil (Unit))]
-      [(= middle 3) (ir.CompilerIrInstr.Call 4 symbols.clean Nil (Unit))]
+      [(= middle 2) (ir.ir-call 4 symbols.writer Nil (Unit))]
+      [(= middle 3) (ir.ir-call 4 symbols.clean Nil (Unit))]
       [else (ir.CompilerIrInstr.Mov 5 (I64 3) (I64))])
-    (ir.CompilerIrInstr.BinOp 3 Add (Global symbols.g) (I64 2) (I64))
+    (ir.ir-binop 3 Add (Global symbols.g) (I64 2) (I64))
     (irt.instr "return %3")))
 
 (define (opt-t22-global-operand? [value : ir.CompilerIrValue] [name : i64]) : bool
@@ -86225,7 +86030,7 @@ done:
   (opt-test-instrs
     (irt.instr "%2 = gep %1, 0 : (Box i64)")
     (irt.instr "%3 = load %2 : (Box i64)")
-    (ir.CompilerIrInstr.Call 4 callee (One (Var 0)) (Unit))
+    (ir.ir-call 4 callee (One (Var 0)) (Unit))
     (irt.instr "%5 = gep %1, 0 : (Box i64)")
     (irt.instr "%6 = load %5 : (Box i64)")
     (irt.instr "return %6")))
@@ -86237,7 +86042,7 @@ done:
     (opt-test-instrs
       (irt.instr "%4 = gep %3, 0 : i64")
       (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
-      (ir.CompilerIrInstr.Gep 6 (Var 5) (I64 1) (deref (& store-ty)))
+      (ir.ir-gep 6 (Var 5) (I64 1) (deref (& store-ty)))
       (ir.CompilerIrInstr.StorePtr (Var 6) (I64 7) store-ty))))
 
 (define (opt-t22-element-call-loads [store-ty : ast.AstType]) : i64
@@ -86262,10 +86067,10 @@ done:
 ;; the MF-5 (i) one.
 (define (opt-t22-cell-row-instrs [symbols : OptT22CellSymbols] [callee : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 2 (GlobalAddr symbols.g) (I64 0) (I64))
+    (ir.ir-gep 2 (GlobalAddr symbols.g) (I64 0) (I64))
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-    (ir.CompilerIrInstr.Call 4 callee Nil (Unit))
-    (ir.CompilerIrInstr.Gep 5 (GlobalAddr symbols.g) (I64 0) (I64))
+    (ir.ir-call 4 callee Nil (Unit))
+    (ir.ir-gep 5 (GlobalAddr symbols.g) (I64 0) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))
     (irt.instr "return %6")))
 
@@ -86340,10 +86145,10 @@ done:
   [callee : i64]
   [arg : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.Gep 2 (Global symbols.g) (I64 0) (I64))
+    (ir.ir-gep 2 (Global symbols.g) (I64 0) (I64))
     (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-    (ir.CompilerIrInstr.Call 4 callee (One (Global arg)) (I64))
-    (ir.CompilerIrInstr.Gep 5 (Global symbols.g) (I64 0) (I64))
+    (ir.ir-call 4 callee (One (Global arg)) (I64))
+    (ir.ir-gep 5 (Global symbols.g) (I64 0) (I64))
     (ir.CompilerIrInstr.Load 6 (Var 5) (I64))
     (irt.instr "return %6")))
 
@@ -86423,10 +86228,10 @@ done:
                 (I64 0))))])]
     [instrs
       (opt-test-instrs
-        (ir.CompilerIrInstr.Gep 2 (Global symbols.g) (I64 0) (I64))
+        (ir.ir-gep 2 (Global symbols.g) (I64 0) (I64))
         (irt.instr "%3 = load %2 : i64")
-        (ir.CompilerIrInstr.Call 4 callee args (Unit))
-        (ir.CompilerIrInstr.Gep 5 (Global symbols.g) (I64 0) (I64))
+        (ir.ir-call 4 callee args (Unit))
+        (ir.ir-gep 5 (Global symbols.g) (I64 0) (I64))
         (irt.instr "%6 = load %5 : i64")
         (irt.instr "return %6"))]
     [functions
@@ -87567,7 +87372,7 @@ done:
       (ir.compiler-ir-label "entry")
       (if feed?
         (opt-test-instrs
-          (ir.CompilerIrInstr.Gep 2 (Global global) (Var 1) (U8))
+          (ir.ir-gep 2 (Global global) (Var 1) (U8))
           (irt.instr "%3 = load %2 : i64")
           (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "header")))
         (irt.instrs "%3 = mov %1 : i64
@@ -87596,7 +87401,7 @@ done:
       (ir.compiler-ir-label "use")
       (if call?
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 5 callee (One (Var 2)) (I64))
+          (ir.ir-call 5 callee (One (Var 2)) (I64))
           (irt.instr "%4 = add %2, %5 : i64")
           (irt.instr "return %4"))
         (irt.instrs "%4 = add %2, 1 : i64
@@ -87752,7 +87557,7 @@ done:
     "a store-free counted body that reads one element per trip gets a second, four-copy group between its reduction group and the one-at-a-time remainder, the rewrite stays idempotent, and the nearest store-only neighbour is refused a cascade so the load-and-store and word-merge tiers keep the factors they were measured at"))
 
 (define (opt-bce-hoist-test-call [dst : i64] [arg : i64]) : ir.CompilerIrInstr
-  (Call dst (opt-test-symbol "bce_hoist_helper") (One (Var arg)) (I64)))
+  (ir.ir-call dst (opt-test-symbol "bce_hoist_helper") (One (Var arg)) (I64)))
 
 (define (opt-bce-hoist-test-check
   [index : ir.CompilerIrValue]
@@ -88613,7 +88418,7 @@ exit:
         (opt-test-instrs
           (irt.instr "%0 = mov 99 : i64")
           (irt.instr "%1 = mov 41 : i64")
-          (ir.CompilerIrInstr.Call 2 symbols.bump (One (Var 1)) (I64))
+          (ir.ir-call 2 symbols.bump (One (Var 1)) (I64))
           (irt.instr "return %2"))))
     Ordinary
     false))
@@ -89498,7 +89303,7 @@ exit:
     [used : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
     [uses : (__tl_dyn-array i32) (__tl_make-array i32 8)]
     [instr : ir.CompilerIrInstr
-      (BinOp
+      (ir.ir-binop
         3
         (if right?
           (ir.compiler-ir-binop-shr (& count-ty))
@@ -89578,7 +89383,7 @@ exit:
       (ir.CompilerIrInstr.Load 11 (Var 2) (deref (& ty))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         12
         (if (= mode 6)
           (Sub)
@@ -89598,7 +89403,7 @@ exit:
       (or (= mode 3) (= mode 4) (= mode 5))
       (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        (ir.CompilerIrInstr.Gep
+        (ir.ir-gep
           20
           (Var 2)
           (Var
@@ -89792,7 +89597,7 @@ exit:
         (U64)
         (I64))]
     [product : ir.CompilerIrInstr
-      (BinOp
+      (ir.ir-binop
         9
         (Mul)
         (if left?
@@ -90014,7 +89819,7 @@ exit:
     (for [i (iterator.range 2 limit)]
       (ir.compiler-ir-instr-builder-push!
         (&mut b)
-        (ir.CompilerIrInstr.BinOp i (Add) (Var (- i 1)) (I64 1) (I64))))
+        (ir.ir-binop i (Add) (Var (- i 1)) (I64 1) (I64))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
       (ir.CompilerIrInstr.Return (Some (Var (- limit 1)))))
@@ -90050,7 +89855,7 @@ exit:
         (>= mode 13)
         (ir.compiler-ir-instr-builder-push!
           (&mut guard)
-          (ir.CompilerIrInstr.BinOp
+          (ir.ir-binop
             7
             (cond
               [(= mode 13) (Div)]
@@ -90062,7 +89867,7 @@ exit:
             (I64))))
       (ir.compiler-ir-instr-builder-push!
         (&mut guard)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           3
           (Lt)
           (Var
@@ -90110,7 +89915,7 @@ exit:
           (irt.instr "%7 = div %1, %0 : i64")))
       (ir.compiler-ir-instr-builder-push!
         (&mut b)
-        (ir.CompilerIrInstr.Call
+        (ir.ir-call
           4
           (opt-pcd-test-pure)
           (ir.compiler-ir-call-args-two
@@ -90378,7 +90183,7 @@ exit:
       (ir.CompilerIrBlock.Block
         header
         (opt-test-instrs
-          (ir.CompilerIrInstr.BinOp
+          (ir.ir-binop
             6
             (if (= mode 4)
               (Le)
@@ -90392,14 +90197,10 @@ exit:
           (ir.CompilerIrInstr.Branch (Var 6) body exit))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
-      (ir.CompilerIrInstr.Call
-        7
-        (opt-test-symbol "sum.probe")
-        (One (Var 1))
-        (deref (& ty))))
+      (ir.ir-call 7 (opt-test-symbol "sum.probe") (One (Var 1)) (deref (& ty))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         sum
         (Add)
         (Var acc)
@@ -90418,7 +90219,7 @@ exit:
         (ir.CompilerIrInstr.Mov 9 (I64 1) (deref (& ty)))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
-      (ir.CompilerIrInstr.BinOp
+      (ir.ir-binop
         10
         (if (= mode 8)
           (Sub)
@@ -90562,7 +90363,7 @@ exit:
                         (irt.instr "%7 = mov %2 : i64")))
                     (ir.compiler-ir-instr-builder-push!
                       (&mut b)
-                      (ir.CompilerIrInstr.BinOp
+                      (ir.ir-binop
                         7
                         (cond
                           [(= mode 0) (Add)]
@@ -91275,14 +91076,14 @@ exit:
     (=
       (opt.opt-flag-exit-pure-instr?
         (&
-          (BinOp
+          (ir.ir-binop
             1
             (ir.clone-compiler-ir-bin-op (& op))
             (I64 1)
             (deref rhs)
             (I64))))
       skippable?)
-    (= (opt.opt-loop-call-binop-ok? (& op) rhs (& (I64))) run-once?)))
+    (= (opt.opt-loop-call-binop-ok? (& op) rhs (ir.CompilerIrType 1)) run-once?)))
 
 (test
   optimizer-loop-rewrites-share-the-binop-fault-rule
@@ -91773,11 +91574,7 @@ exit:
       (opt-test-function
         (opt-test-instrs
           (if heap?
-            (ir.CompilerIrInstr.Call
-              0
-              cbi.compiler-builtin-id-tl-alloc
-              (One (I64 16))
-              (U64))
+            (ir.ir-call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
             (ir.CompilerIrInstr.Alloc 0 (I64)))
           (ir.CompilerIrInstr.AddrOf 1 0 0)
           (ir.CompilerIrInstr.Return (Some (I64 42)))))]
@@ -94661,11 +94458,7 @@ return
         (opt-test-instrs
           (ir.CompilerIrInstr.Mov 1 (Global symbols.read) (I64))
           (ir.CompilerIrInstr.Load 2 (Global symbols.load) (I64))
-          (ir.CompilerIrInstr.Gep
-            3
-            (GlobalAddr symbols.addressed)
-            (I64 1)
-            (I64))
+          (ir.ir-gep 3 (GlobalAddr symbols.addressed) (I64 1) (I64))
           (ir.CompilerIrInstr.Mov 4 (GlobalAddr symbols.pointer) (U64))
           (ir.CompilerIrInstr.StorePtr (Var 4) (I64 9) (I64))
           (ir.CompilerIrInstr.Return (Some (Var 1))))))
@@ -97839,7 +97632,7 @@ i0.cont:
             "head retains load + cast + le + branch")
           (test.assert-true
             (match (opt-block-instr-at head (- head-count 3))
-              [(Cast 16 (Var 2) (I64) (U64)) true]
+              [(Cast 16 (Var 2) ft tt) (and (<= ft.bits 1) (= tt.bits 9))]
               [_ false])
             "zero-base range pair casts loaded i64 to u64 before unsigned compare")
           (test.assert-true
@@ -97894,7 +97687,7 @@ i0.cont:
           (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) ref-dyn-ty))
         (ir.compiler-ir-instr-builder-push!
           (&mut b0-builder)
-          (ir.CompilerIrInstr.Gep
+          (ir.ir-gep
             4
             (ir.CompilerIrValue.Var 0)
             (ir.CompilerIrValue.I64 0)
@@ -97906,7 +97699,7 @@ i0.cont:
       (begin
         (ir.compiler-ir-instr-builder-push!
           (&mut b1-builder)
-          (ir.CompilerIrInstr.Gep
+          (ir.ir-gep
             2
             (ir.CompilerIrValue.Var 1)
             (ir.CompilerIrValue.I64 0)
@@ -98446,7 +98239,7 @@ i0.cont:
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "trap")
         (ir.compiler-ir-instr-seq1
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             4
             cbi.compiler-builtin-id-tl-oob-abort
             (ir.CompilerIrCallArgs.Nil)
@@ -98491,7 +98284,7 @@ i0.cont:
   [lhs : i64]
   [rhs : i64]
   [ty : ast.AstType]) : ir.CompilerIrInstr
-  (ir.CompilerIrInstr.BinOp dst (opt-bitfold-op code) (Var lhs) (Var rhs) ty))
+  (ir.ir-binop dst (opt-bitfold-op code) (Var lhs) (Var rhs) ty))
 
 (define (opt-bitfold-not [dst : i64] [src : i64] [ty : ast.AstType]) : ir.CompilerIrInstr
   (ir.CompilerIrInstr.UnOp dst (BitNot) (Var src) ty))
@@ -98964,16 +98757,12 @@ i0.cont:
           (ir.CompilerIrInstr.Alloc 1 (U64))
           (ir.CompilerIrInstr.Alloc 2 (U64))
           (ir.CompilerIrInstr.AddrOf 3 2 2)
-          (ir.CompilerIrInstr.Gep 4 (Var 3) (I64 0) (U32))
+          (ir.ir-gep 4 (Var 3) (I64 0) (U32))
           (ir.CompilerIrInstr.StorePtr (Var 4) (I64 5) (U32))
-          (ir.CompilerIrInstr.Gep 5 (Var 3) (I64 1) (U32))
+          (ir.ir-gep 5 (Var 3) (I64 1) (U32))
           (ir.CompilerIrInstr.StorePtr (Var 5) (I64 9) (U32))
           (if (= shape 2)
-            (ir.CompilerIrInstr.Call
-              17
-              cbi.compiler-builtin-id-tl-alloc
-              (One (Var 3))
-              (I64))
+            (ir.ir-call 17 cbi.compiler-builtin-id-tl-alloc (One (Var 3)) (I64))
             (ir.CompilerIrInstr.Mov 17 (I64 0) (I64)))
           (if (= shape 6)
             (ir.CompilerIrInstr.Mov 28 (Var 3) (I64))
@@ -98990,7 +98779,7 @@ i0.cont:
             6
             (opt-promote-phi (I64 0) "pre" (Var 13) "body")
             (I64))
-          (ir.CompilerIrInstr.BinOp 7 Lt (Var 6) (Var 0) (I64))
+          (ir.ir-binop 7 Lt (Var 6) (Var 0) (I64))
           (ir.CompilerIrInstr.Branch
             (Var 7)
             (ir.compiler-ir-label "body")
@@ -98998,7 +98787,7 @@ i0.cont:
       (opt-agsplit-block
         "body"
         (opt-test-instrs
-          (ir.CompilerIrInstr.Gep
+          (ir.ir-gep
             8
             (if (= shape 6)
               (Var 28)
@@ -99007,7 +98796,7 @@ i0.cont:
             (U32))
           (ir.CompilerIrInstr.Load 9 (Var 8) (U32))
           (if (or (= shape 4) (= shape 5))
-            (ir.CompilerIrInstr.Gep
+            (ir.ir-gep
               24
               (Var 3)
               (if (= shape 4)
@@ -99021,8 +98810,8 @@ i0.cont:
           (if (or (= shape 4) (= shape 5))
             (ir.CompilerIrInstr.StorePtr (Var 24) (Var 25) (U8))
             (ir.CompilerIrInstr.Mov 25 (Var 25) (I64)))
-          (ir.CompilerIrInstr.BinOp 16 BitAnd (Var 6) (I64 1) (I64))
-          (ir.CompilerIrInstr.Gep
+          (ir.ir-binop 16 BitAnd (Var 6) (I64 1) (I64))
+          (ir.ir-gep
             10
             (Var 3)
             (if (= shape 3)
@@ -99030,18 +98819,14 @@ i0.cont:
               (I64 1))
             (U32))
           (ir.CompilerIrInstr.Load 11 (Var 10) (U32))
-          (ir.CompilerIrInstr.BinOp 12 Add (Var 9) (Var 11) (U32))
+          (ir.ir-binop 12 Add (Var 9) (Var 11) (U32))
           (ir.CompilerIrInstr.StorePtr (Var 8) (Var 11) (U32))
           (ir.CompilerIrInstr.StorePtr (Var 10) (Var 12) (U32))
           (if (= shape 1)
-            (ir.CompilerIrInstr.Call
-              18
-              cbi.compiler-builtin-id-tl-alloc
-              (One (I64 8))
-              (I64))
+            (ir.ir-call 18 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (I64))
             (ir.CompilerIrInstr.Mov 18 (I64 0) (I64)))
-          (ir.CompilerIrInstr.BinOp 13 Add (Var 6) (I64 1) (I64))
-          (ir.CompilerIrInstr.BinOp 26 Lt (I64 2) (Var 13) (I64))
+          (ir.ir-binop 13 Add (Var 6) (I64 1) (I64))
+          (ir.ir-binop 26 Lt (I64 2) (Var 13) (I64))
           (ir.CompilerIrInstr.Branch
             (Var 26)
             (ir.compiler-ir-label "early")
@@ -99057,15 +98842,15 @@ i0.cont:
             27
             (opt-promote-phi (Var 6) "head" (I64 7) "early")
             (I64))
-          (ir.CompilerIrInstr.BinOp 14 BitAnd (Var 0) (I64 1) (I64))
-          (ir.CompilerIrInstr.Gep 15 (Var 3) (Var 14) (U32))
+          (ir.ir-binop 14 BitAnd (Var 0) (I64 1) (I64))
+          (ir.ir-gep 15 (Var 3) (Var 14) (U32))
           (ir.CompilerIrInstr.Load 19 (Var 15) (U32))
-          (ir.CompilerIrInstr.Gep 20 (Var 3) (I64 0) (U32))
+          (ir.ir-gep 20 (Var 3) (I64 0) (U32))
           (ir.CompilerIrInstr.Load 21 (Var 20) (U32))
-          (ir.CompilerIrInstr.BinOp 22 Mul (Var 19) (I64 1000) (I64))
-          (ir.CompilerIrInstr.BinOp 23 Add (Var 22) (Var 21) (I64))
-          (ir.CompilerIrInstr.BinOp 29 Mul (Var 27) (I64 1000000) (I64))
-          (ir.CompilerIrInstr.BinOp 30 Add (Var 23) (Var 29) (I64))
+          (ir.ir-binop 22 Mul (Var 19) (I64 1000) (I64))
+          (ir.ir-binop 23 Add (Var 22) (Var 21) (I64))
+          (ir.ir-binop 29 Mul (Var 27) (I64 1000000) (I64))
+          (ir.ir-binop 30 Add (Var 23) (Var 29) (I64))
           (ir.CompilerIrInstr.Return (Some (Var 30))))))
     Ordinary
     false))
@@ -99139,7 +98924,8 @@ i0.cont:
                               (opt-promote-value (& vars) base)
                               (*
                                 (opt-promote-value (& vars) index)
-                                (opt-promote-elem-size ty))))]
+                                (opt-promote-elem-size
+                                  (& (ir.ir-type-unpack ty))))))]
                         [(Load dst address ty)
                           (set!
                             (array-ref vars dst)
@@ -99156,11 +98942,17 @@ i0.cont:
                             (opt-promote-mask
                               ty
                               (opt-promote-value (& vars) value)))]
-                        [(or (Mov dst value ty) (Cast dst value _ ty))
+                        [(Mov dst value ty)
                           (set!
                             (array-ref vars dst)
                             (opt-promote-mask
                               ty
+                              (opt-promote-value (& vars) value)))]
+                        [(Cast dst value _ ty)
+                          (set!
+                            (array-ref vars dst)
+                            (opt-promote-mask
+                              (& (ir.ir-type-unpack ty))
                               (opt-promote-value (& vars) value)))]
                         [(BinOp dst op lhs rhs ty)
                           (let
@@ -99169,7 +98961,7 @@ i0.cont:
                             (set!
                               (array-ref vars dst)
                               (opt-promote-mask
-                                ty
+                                (& (ir.ir-type-unpack ty))
                                 (match op
                                   [(Add) (+ a b)]
                                   [(Sub) (- a b)]
@@ -99186,7 +98978,7 @@ i0.cont:
                                       0)]
                                   [_ -1]))))]
                         [(Phi dst inputs _)
-                          (for [k (iterator.range 0 inputs.len)]
+                          (for [k (iterator.range 0 (cast inputs.len : i64))]
                             (let
                               [input
                                 (ir.compiler-ir-phi-input-seq-borrow inputs k)]
@@ -99978,7 +99770,7 @@ i0.cont:
               (Switch
                 (Var 0)
                 0
-                (ir.CompilerIrSwitchCaseSeq
+                (ir.compiler-ir-switch-case-seq-of
                   (__tl_make-array ir.CompilerIrSwitchCase 0)
                   0)
                 (ir.compiler-ir-label "def"))))
@@ -100066,7 +99858,7 @@ i0.cont:
           (Block
             (ir.compiler-ir-label "trap")
             (ir.compiler-ir-instr-seq2
-              (Call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+              (ir.ir-call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
               (Jump (ir.compiler-ir-label "trap")))))
         (Ordinary)
         false)]
@@ -100129,7 +99921,7 @@ i0.cont:
           (Block
             (ir.compiler-ir-label "trap")
             (ir.compiler-ir-instr-seq2
-              (Call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+              (ir.ir-call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
               (Jump (ir.compiler-ir-label "trap")))))
         (Ordinary)
         false)]
@@ -102090,7 +101882,7 @@ i0.cont:
                     10
                     (ir.CompilerIrValueSeq pack-slots 4)
                     (I64))
-                  (ir.CompilerIrInstr.Call 11 f-callee (Array call-args) (I64))
+                  (ir.ir-call 11 f-callee (Array call-args) (I64))
                   (ir.CompilerIrInstr.TailCall
                     f-callee
                     (One (Global g-i8))
@@ -102316,7 +102108,7 @@ i0.cont:
       (__tl_make-array ir.CompilerIrValue 2)]
     (set! (array-ref out 0) a)
     (set! (array-ref out 1) b)
-    (ir.CompilerIrCallArgs.Sret out sret-index)))
+    (ir.compiler-ir-call-args-sret out sret-index)))
 
 (define (opt-test-sret-args-3
   [a : ir.CompilerIrValue]
@@ -102329,7 +102121,7 @@ i0.cont:
     (set! (array-ref out 0) a)
     (set! (array-ref out 1) b)
     (set! (array-ref out 2) c)
-    (ir.CompilerIrCallArgs.Sret out sret-index)))
+    (ir.compiler-ir-call-args-sret out sret-index)))
 
 (test
   inline-sret-staging-and-sret-param-def-guard
@@ -102798,7 +102590,7 @@ i0.cont:
       (ir.compiler-ir-instr-builder-with-capacity 2)]
     (ir.compiler-ir-instr-builder-push!
       (&mut b0)
-      (ir.CompilerIrInstr.BinOp 2 (Gt) (Var 0) (I64 0) (Bool)))
+      (ir.ir-binop 2 (Gt) (Var 0) (I64 0) (Bool)))
     (ir.compiler-ir-instr-builder-push!
       (&mut b0)
       (ir.CompilerIrInstr.Branch
@@ -102808,7 +102600,7 @@ i0.cont:
     (for [k (iterator.range 0 steps)]
       (ir.compiler-ir-instr-builder-push!
         (&mut b1)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           (+ 3 k)
           (Add)
           (Var
@@ -105042,11 +104834,7 @@ i0.cont:
       (opt-test-function
         (opt-test-instrs
           (ir.CompilerIrInstr.Alloc 0 (I64))
-          (ir.CompilerIrInstr.Call
-            1
-            cbi.compiler-builtin-id-tl-alloc
-            (One (I64 16))
-            (U64))
+          (ir.ir-call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
           (ir.CompilerIrInstr.AddrOf 2 0 0)
           (ir.CompilerIrInstr.Return (Some (I64 42)))))]
     [params (opt.opt-function-params (& func))]
@@ -105113,7 +104901,7 @@ i0.cont:
           (irt.instr "%5 = load %4 : i64")
           (irt.instr "%6 = gep %3, 0 : i64")
           (irt.instr "%7 = load %6 : i64")
-          (ir.CompilerIrInstr.Call
+          (ir.ir-call
             8
             cbi.compiler-builtin-id-tl-memcpy
             (ir.CompilerIrCallArgs.Array
@@ -106430,23 +106218,15 @@ i0.cont:
             (opt-test-instrs
               (ir.CompilerIrInstr.Mov 9 (opt-reach-test-value only 0) (I64))
               (ir.CompilerIrInstr.Load 9 (opt-reach-test-value only 0) (I64))
-              (ir.CompilerIrInstr.Cast
-                9
-                (opt-reach-test-value only 0)
-                (I64)
-                (I64))
-              (ir.CompilerIrInstr.Bitcast
-                9
-                (opt-reach-test-value only 0)
-                (I64)
-                (I64))
+              (ir.ir-cast 9 (opt-reach-test-value only 0) (I64) (I64))
+              (ir.ir-bitcast 9 (opt-reach-test-value only 0) (I64) (I64))
               (ir.CompilerIrInstr.UnOp
                 9
                 (Neg)
                 (opt-reach-test-value only 0)
                 (I64))
               (ir.CompilerIrInstr.Splat 9 (opt-reach-test-value only 0) 4 (I64))
-              (ir.CompilerIrInstr.VectorReduce
+              (ir.ir-vector-reduce
                 9
                 (Sum)
                 (opt-reach-test-value only 0)
@@ -106489,12 +106269,12 @@ i0.cont:
             only
             2
             (opt-test-instrs
-              (ir.CompilerIrInstr.Gep
+              (ir.ir-gep
                 9
                 (opt-reach-test-value only 0)
                 (opt-reach-test-value only 1)
                 (I64))
-              (ir.CompilerIrInstr.BinOp
+              (ir.ir-binop
                 9
                 (Add)
                 (opt-reach-test-value only 0)
@@ -106506,7 +106286,7 @@ i0.cont:
                 (opt-reach-test-value only 0)
                 (opt-reach-test-value only 1)
                 4)
-              (ir.CompilerIrInstr.VectorLoad
+              (ir.ir-vector-load
                 9
                 (opt-reach-test-value only 0)
                 (opt-reach-test-value only 1)
@@ -106592,7 +106372,7 @@ i0.cont:
             only
             3
             (opt-test-instrs
-              (ir.CompilerIrInstr.Call
+              (ir.ir-call
                 9
                 (opt-reach-test-symbol 2)
                 (opt-reach-test-two only)
@@ -106612,7 +106392,7 @@ i0.cont:
                 (opt-reach-test-value only 2)
                 (opt-reach-test-two only)
                 (I64))
-              (ir.CompilerIrInstr.TailCallIndirect
+              (ir.ir-tail-call-indirect
                 (opt-reach-test-value only 2)
                 (opt-reach-test-two only)
                 (I64))
@@ -106746,7 +106526,7 @@ i0.cont:
           (ir.CompilerIrBlock.Block
             0
             (opt-test-instrs
-              (Call
+              (ir.ir-call
                 2
                 f1
                 (Two (box (ir.CompilerIrCallArgsTwo (Var 1) (Var 0))))
@@ -106765,7 +106545,7 @@ i0.cont:
           (ir.CompilerIrBlock.Block
             0
             (opt-test-instrs
-              (Call
+              (ir.ir-call
                 2
                 f2
                 (Two (box (ir.CompilerIrCallArgsTwo (Var 0) (Var 1))))
@@ -106786,7 +106566,7 @@ i0.cont:
             0
             (opt-test-instrs
               (StorePtr (Var 0) (I64 1) (I64))
-              (Call
+              (ir.ir-call
                 2
                 f0
                 (Two (box (ir.CompilerIrCallArgsTwo (Var 1) (Var 0))))
@@ -106807,7 +106587,7 @@ i0.cont:
             0
             (opt-test-instrs
               (Alloc 2 (I64))
-              (Call
+              (ir.ir-call
                 3
                 f1
                 (Two (box (ir.CompilerIrCallArgsTwo (Var 2) (Var 0))))
@@ -106862,7 +106642,7 @@ i0.cont:
         (ir.compiler-ir-blocks
           (ir.CompilerIrBlock.Block
             0
-            (opt-test-instrs (Call 1 writer (Nil) (Unit)) (Return (No)))))
+            (opt-test-instrs (ir.ir-call 1 writer (Nil) (Unit)) (Return (No)))))
         Ordinary
         false)]
     [fn-writer : ir.CompilerIrFunction
@@ -106875,11 +106655,11 @@ i0.cont:
           (ir.CompilerIrBlock.Block
             0
             (opt-test-instrs
-              (Gep 1 (Global arr) (I64 0) (I64))
+              (ir.ir-gep 1 (Global arr) (I64 0) (I64))
               (Load 2 (Var 1) (I64))
-              (Gep 3 (Var 2) (I64 8) (U64))
+              (ir.ir-gep 3 (Var 2) (I64 8) (U64))
               (StorePtr (Var 3) (I64 7) (U64))
-              (Call 4 caller (Nil) (Unit))
+              (ir.ir-call 4 caller (Nil) (Unit))
               (Return (No)))))
         Ordinary
         false)]
@@ -106960,7 +106740,9 @@ i0.cont:
           (Block 1 (opt-test-instrs (Mov 2 (Var 1) (I64)) (Jump 0))))
         (ir.compiler-ir-block-builder-push!
           (&mut bb)
-          (Block 2 (opt-test-instrs (Gep 1 (Global g1) (I64 0) (I64)) (Jump 1))))
+          (Block
+            2
+            (opt-test-instrs (ir.ir-gep 1 (Global g1) (I64 0) (I64)) (Jump 1))))
         (Array (ir.CompilerIrBlockSeq bb.slots bb.len)))]
     ;; fn-b reuses the EXACT same var ids (%1, %2, %3) with no global owner,
     ;; verifying stamped-slot clear does not leak fn-a's owners into fn-b.
@@ -106980,8 +106762,8 @@ i0.cont:
         (ir.CompilerIrBlock.Block
           0
           (opt-test-instrs
-            (Gep 1 (Global g2) (I64 0) (I64))
-            (BinOp 2 (Add) (Var 1) (I64 8) (I64))
+            (ir.ir-gep 1 (Global g2) (I64 0) (I64))
+            (ir.ir-binop 2 (Add) (Var 1) (I64 8) (I64))
             (Return (Some (Var 2))))))]
     [functions-clean : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
@@ -109733,7 +109515,7 @@ i0.cont:
         (ir.CompilerIrBlock.Block
           0
           (opt-test-instrs
-            (Call 2 cbi.compiler-builtin-id-tl-memcpy (Nil) (Unit))
+            (ir.ir-call 2 cbi.compiler-builtin-id-tl-memcpy (Nil) (Unit))
             (Return (No)))))]
     (test.assert-true
       (not (opt.opt-blocks-have-copy-op? (& no-copy)))
