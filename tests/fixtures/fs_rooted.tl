@@ -198,7 +198,12 @@
     (with
       ([first
           (rooted.create-file original "regular" rooted.never-cancelled)
-          rooted.drop-file])
+          rooted.drop-file]
+        [id (rooted.empty-file-identity) rooted.drop-file-identity])
+      (unless
+        (rooted.ok?
+          (rooted.record-file! (&mut id) original "regular" (& first)).operation)
+        (return 61))
       (when (!= (fs.rename-status "claim/child" "claim/second") 0) (return 23))
       (with
         ([second
@@ -223,7 +228,42 @@
                 false
                 true
                 rooted.never-cancelled))
-            (return 24))))))
+            (return 24)))
+        (let
+          [same (rooted.file-at original "regular" (& id))]
+          [other (rooted.file-at (& replacement) "regular" (& id))]
+          (unless
+            (and
+              (rooted.ok? same.operation)
+              (rooted.ok? same.close)
+              (not (rooted.ok? other.operation))
+              (rooted.ok? other.close))
+            (return 62)))
+        ;; A failed observation close must not be hidden by a matching ID.
+        (cfg
+          windows
+          (native.inject! native.FlushAndClose)
+          (native.linux-rooted-test-fail-on!
+            native.fs-linux-rooted-syscall-kind-close
+            (+ (close-count) 1)
+            5))
+        (let
+          [fault (rooted.file-at original "regular" (& id))]
+          (cfg windows (native.inject! native.Normal))
+          (unless
+            (and
+              (rooted.ok? fault.operation)
+              (match fault.close
+                [(CloseFailure) true]
+                [_ false]))
+            (return 63)))
+        (let
+          [released (rooted.close-file-identity! (&mut id))]
+          (unless
+            (and
+              (cfg windows (closed? released) (rooted.ok? released))
+              (closed? (rooted.close-file-identity! (&mut id))))
+            (return 64))))))
   (if (and
     (contents-match? "claim/moved/regular" "payload")
     (contents-match? "claim/second/regular" "second owner"))

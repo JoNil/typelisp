@@ -9,6 +9,7 @@
 (import stdlib.fs)
 (import stdlib.byte_buf)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 
 (define (main) : i64
@@ -212,9 +213,10 @@
         (string.eq stage-root (cache.package-cache-entry-path root (& key-a)))))))
 
 (define (package-cache-write-fixture
-  [root : (& str)]
+  [stage : (&mut tx.Stage)]
   [key : (& cache.PackageCacheKey)]) : io.ResultIoUnit
   (let
+    [root (tx.stage-path stage)]
     [manifest : String
       "(package (name \"inventory_fixture\") (version \"1\") (kind staticlib))\n"]
     [raw : String
@@ -249,18 +251,16 @@
       [_ (try (cache.package-cache-write-file root "src/leaf" "hello"))]
       [_
         (try (cache.package-cache-write-file root "typelisp.pkg" (& manifest)))]
-      (cache.package-cache-write-complete-marker
-        root
-        key
-        (& raw)
-        (& encoded)
-        (lambda ([_phase : cache.CompletionWrite]) : bool
-          false)))))
+      [error
+        (tx.write-proofs! stage key (& raw) (& encoded) tx.never-cancelled)]
+      (unless (string.eq (& error) "") (io.panic (& error)))
+      (OkIoUnit))))
 
 (define (transaction-admit
   [candidate : (& str)]
-  [key : (& cache.PackageCacheKey)]) : tx.Admission
-  (match (cache.package-cache-verify-entry candidate key)
+  [key : (& cache.PackageCacheKey)]
+  [policy : proof.CheckoutPolicy]) : tx.Admission
+  (match (cache.package-cache-verify-entry candidate key policy)
     [(Ok proof) (Admitted proof)]
     [(Err failure)
       (let
@@ -271,12 +271,13 @@
 
 (define (transaction-winner-unavailable
   [candidate : (& str)]
-  [key : (& cache.PackageCacheKey)]) : tx.Admission
+  [key : (& cache.PackageCacheKey)]
+  [policy : proof.CheckoutPolicy]) : tx.Admission
   (let
     [name : String (fs.basename candidate)]
     (if (string.eq (& name) "slot")
       (Unavailable "fixture read failure")
-      (transaction-admit candidate key))))
+      (transaction-admit candidate key policy))))
 
 (define (transaction-require [condition : bool] [message : (& str)]) : unit
   (unless condition (io.panic message)))
@@ -336,7 +337,7 @@
       (let
         [stage-path : String (string.copy (tx.stage-path (& stage)))]
         (package-cache-expect-ok
-          (package-cache-write-fixture (& stage-path) key)
+          (package-cache-write-fixture (&mut stage) key)
           "write repair stage: ")
         (match (tx.publish!
           (&mut stage)
@@ -394,7 +395,7 @@
     (with
       ([retry (transaction-stage staging staging-path) tx.drop-stage])
       (package-cache-expect-ok
-        (package-cache-write-fixture (tx.stage-path (& retry)) key)
+        (package-cache-write-fixture (&mut retry) key)
         "write retry stage: ")
       (match (tx.publish!
         (&mut retry)
@@ -411,7 +412,7 @@
             [(ReusedWinner) (io.panic "empty slot unexpectedly reused")])]
         [(Err reason) (io.panic (& reason))])
       (transaction-finish (&mut retry) staging))
-    (match (transaction-admit (& entry) key)
+    (match (transaction-admit (& entry) key proof.Cached)
       [(Admitted _) unit]
       [_ (io.panic "repair retry did not publish an admitted entry")])))
 
@@ -419,16 +420,44 @@
   "")
 (define change-on-repair : bool
   false)
+(define changed-name : String
+  "")
 
 (define (change-stage-at-checkpoint [phase : tx.Checkpoint]) : bool
   (when
     (match phase
-      [(LockSlot) (not change-on-repair)]
-      [(Quarantine) change-on-repair]
+      [(Quarantine)
+        (set! change-on-repair false)
+        false]
+      [(ValidateStage)
+        (and
+          (not change-on-repair)
+          (not (proof.package-cache-inventory-bookkeeping? (& changed-name))))]
+      [(Rename)
+        (and
+          (not change-on-repair)
+          (proof.package-cache-inventory-bookkeeping? (& changed-name)))]
       [_ false])
-    (package-cache-expect-ok
-      (cache.package-cache-write-file (& changed-path) "src/leaf" "world")
-      "change staged file: "))
+    (let
+      [path (fs.path-join (& changed-path) (& changed-name))]
+      (cond
+        [(string.eq (& changed-name) "target")
+          (package-cache-expect-ok (fs.try-mkdir (& path)) "plant target: ")]
+        [(string.eq (& changed-name) "src/leaf")
+          (package-cache-expect-ok
+            (cache.package-cache-write-file (& changed-path) "src/leaf" "world")
+            "change staged file: ")]
+        [else
+          ;; Preserve every byte and leave no extra entry in the stage.
+          (let
+            [bytes (io.read-file (string.copy (& path)))]
+            [other (fs.path-join (& changed-path) "replacement")]
+            (package-cache-expect-ok
+              (io.try-write-file (& other) (byte_buf.as-bytes (& bytes)))
+              "copy proof: ")
+            (package-cache-expect-ok
+              (fs.try-atomic-replace (& other) (& path))
+              "replace proof: "))])))
   false)
 
 (define (transaction-changed-stage
@@ -456,7 +485,7 @@
         (set! changed-path (string.copy (& path)))
         (set! change-on-repair repair)
         (package-cache-expect-ok
-          (package-cache-write-fixture (& path) key)
+          (package-cache-write-fixture (&mut stage) key)
           "write stage: ")
         (match (tx.publish!
           (&mut stage)
@@ -467,10 +496,20 @@
           key
           change-stage-at-checkpoint
           transaction-admit)
-          [(Ok _) (io.panic "published a changed nested file")]
+          [(Ok _)
+            (io.panic
+              (str_cat.str-cat
+                "published changed "
+                (string.copy (& changed-name))))]
           [(Err message)
             (transaction-require
-              (string.contains (& message) "src/leaf")
+              (string.contains
+                (& message)
+                (cond
+                  [(string.eq (& changed-name) "src/leaf") "src/leaf"]
+                  [(string.eq (& changed-name) "target")
+                    "unexpected checkout entries"]
+                  [else "cache proof identity"]))
               (& message))])
         (transaction-finish (&mut stage) staging)
         (transaction-require
@@ -485,9 +524,10 @@
 
 (define (cancel-during-admission
   [candidate : (& str)]
-  [key : (& cache.PackageCacheKey)]) : tx.Admission
+  [key : (& cache.PackageCacheKey)]
+  [policy : proof.CheckoutPolicy]) : tx.Admission
   (let
-    [admission : tx.Admission (transaction-admit candidate key)]
+    [admission : tx.Admission (transaction-admit candidate key policy)]
     (set! admission-cancelled true)
     admission))
 
@@ -502,7 +542,7 @@
     (let
       [path : String (string.copy (tx.stage-path (& stage)))]
       (package-cache-expect-ok
-        (package-cache-write-fixture (& path) key)
+        (package-cache-write-fixture (&mut stage) key)
         "write stage: ")
       (set! admission-cancelled false)
       (match (tx.publish!
@@ -551,10 +591,10 @@
             (not (string.eq (& first-path) (& second-path)))
             "active attempts must acquire different directories")
           (package-cache-expect-ok
-            (package-cache-write-fixture (& first-path) key)
+            (package-cache-write-fixture (&mut first) key)
             "write first stage: ")
           (package-cache-expect-ok
-            (package-cache-write-fixture (& second-path) key)
+            (package-cache-write-fixture (&mut second) key)
             "write second stage: ")
           ;; Keep the tracked proof identical and exercise ordinary deep Git data
           ;; in the stage which will lose the slot.
@@ -588,6 +628,13 @@
                 [_ (io.panic "first stage did not publish")])]
             [(Err reason) (io.panic (& reason))])
           (transaction-finish (&mut first) (& staging))
+          ;; Outputs created after publication are allowed on winner reuse.
+          (package-cache-expect-ok
+            (fs.try-mkdir (& (fs.path-join (& entry) "target")))
+            "create derived directory: ")
+          (package-cache-expect-ok
+            (cache.package-cache-write-file (& entry) "target/out" "generated")
+            "create derived output: ")
           (match (tx.publish!
             (&mut second)
             (& staging)
@@ -703,27 +750,32 @@
         (& destination)
         (& destination-path)
         key)
-      (transaction-changed-stage
-        (& staging)
-        (& staging-path)
-        (& destination)
-        (& destination-path)
-        key
-        false)
-      (transaction-changed-stage
-        (& staging)
-        (& staging-path)
-        (& destination)
-        (& destination-path)
-        key
-        true)
+      (let
+        [changes
+          (array
+            "src/leaf"
+            "target"
+            (string.copy (& proof.package-cache-commit-proof-name))
+            (string.copy (& proof.package-cache-inventory-name))
+            (string.copy (& proof.package-cache-metadata-name))
+            (string.copy (& proof.package-cache-complete-marker-name)))]
+        (for [name (& changes)]
+          (set! changed-name (string.copy name))
+          (for [attempt (iterator.range 0 2)]
+            (transaction-changed-stage
+              (& staging)
+              (& staging-path)
+              (& destination)
+              (& destination-path)
+              key
+              (= attempt 1)))))
       (transaction-repair
         (& staging)
         (& staging-path)
         (& destination)
         (& destination-path)
         key)
-      (match (transaction-admit (& entry) key)
+      (match (transaction-admit (& entry) key proof.Cached)
         [(Admitted _) unit]
         [_ (io.panic "the earlier winner was lost")]))))
 
@@ -744,7 +796,7 @@
       (package-cache-expect-key "https://github.com/owner/repo.git#rev=bad999")]
     [wrong-key : cache.PackageCacheKey
       (package-cache-expect-key "https://github.com/owner/repo.git#rev=other")]
-    [complete : String (cache.package-cache-entry-path root (& complete-key))]
+    [complete : String (fs.path-join (& root) "slots/slot")]
     [partial : String (cache.package-cache-entry-path root (& partial-key))]
     [mismatch : String (cache.package-cache-entry-path root (& mismatch-key))]
     [partial-metadata-path : String (cache.package-cache-metadata-path partial)]
@@ -757,12 +809,6 @@
     [wrong-metadata : String
       (cache.package-cache-metadata-content (& wrong-key) "")]
     [marker : String (cache.package-cache-complete-marker-content)]
-    (package-cache-expect-ok
-      (package-cache-prepare-entry-dir root (& complete-key))
-      "prepare complete entry: ")
-    (package-cache-expect-ok
-      (package-cache-write-fixture (& complete) (& complete-key))
-      "write complete marker: ")
     (package-cache-expect-ok
       (package-cache-prepare-entry-dir root (& partial-key))
       "prepare partial entry: ")

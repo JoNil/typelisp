@@ -3,11 +3,13 @@ blocked-call-closure	function:stdlib.fs_rooted/create-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted/create-file	unknown
 blocked-call-closure	function:stdlib.fs_rooted/create-population-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted/directory-at	unknown
+blocked-call-closure	function:stdlib.fs_rooted/file-at	unknown
 blocked-call-closure	function:stdlib.fs_rooted/finish!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/linux-component-outcome	unknown
 blocked-call-closure	function:stdlib.fs_rooted/open-root	unknown
 blocked-call-closure	function:stdlib.fs_rooted/publish-directory!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/quarantine-entry	unknown
+blocked-call-closure	function:stdlib.fs_rooted/record-file!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/remove-entry-tree!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/remove-owned-tree!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/reopen-directory	unknown
@@ -15,6 +17,8 @@ call	function:stdlib.fs_rooted/close-directory!	function:stdlib.fs_rooted/linux-
 call	function:stdlib.fs_rooted/close-directory!	function:stdlib.fs_rooted_linux/linux-rooted-directory-close!
 call	function:stdlib.fs_rooted/close-file!	function:stdlib.fs_rooted/linux-outcome
 call	function:stdlib.fs_rooted/close-file!	function:stdlib.fs_rooted_linux/linux-rooted-file-close!
+call	function:stdlib.fs_rooted/close-file-identity!	function:stdlib.fs_rooted/linux-outcome
+call	function:stdlib.fs_rooted/close-file-identity!	function:stdlib.fs_rooted_linux/linux-rooted-read-file-close!
 call	function:stdlib.fs_rooted/create-directory	function:stdlib.fs_rooted/linux-component-outcome
 call	function:stdlib.fs_rooted/create-directory	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/create-directory	function:stdlib.fs_rooted_linux/linux-rooted-create-directory
@@ -39,6 +43,12 @@ call	function:stdlib.fs_rooted/directory-control	function:stdlib.fs_rooted_linux
 call	function:stdlib.fs_rooted/directory-status	function:stdlib.fs_rooted/linux-outcome
 call	function:stdlib.fs_rooted/directory-status	function:stdlib.fs_rooted_linux/linux-rooted-directory-close-result
 call	function:stdlib.fs_rooted/directory-status	function:stdlib.fs_rooted_linux/linux-rooted-directory-result
+call	function:stdlib.fs_rooted/empty-file-identity	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted/linux-component-outcome
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted/linux-outcome
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted/ok?
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_linux/linux-rooted-source-revalidate
 call	function:stdlib.fs_rooted/file-status	function:stdlib.fs_rooted/linux-outcome
 call	function:stdlib.fs_rooted/file-status	function:stdlib.fs_rooted_linux/linux-rooted-file-close-result
 call	function:stdlib.fs_rooted/file-status	function:stdlib.fs_rooted_linux/linux-rooted-file-result
@@ -58,6 +68,10 @@ call	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted/linu
 call	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted_linux/linux-rooted-publish-directory
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/linux-outcome
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted_linux/linux-rooted-rename-no-replace
+call	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted/linux-component-outcome
+call	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted/linux-outcome
+call	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted/ok?
+call	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!
 call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/directory-status
 call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/remove-owned-tree!
@@ -69,31 +83,36 @@ call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	474	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	481	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	223	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	277	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	241	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	339	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	164	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	176	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	489	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	582	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	589	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file-identity!	function	stdlib/fs_rooted.tl	392	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	225	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	279	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	243	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	447	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	420	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	166	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/empty-file-identity	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/file-at	function	stdlib/fs_rooted.tl	352	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	178	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	597	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	91	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/linux-component-outcome	function	stdlib/fs_rooted.tl	206	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/linux-component-outcome	function	stdlib/fs_rooted.tl	208	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-outcome	function	stdlib/fs_rooted.tl	101	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/never-cancelled	function	stdlib/fs_rooted.tl	95	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	85	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	190	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	374	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	408	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	457	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	437	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	293	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	192	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	482	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	516	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/record-file!	function	stdlib/fs_rooted.tl	324	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	565	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	545	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	401	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Directory	struct	stdlib/fs_rooted.tl	57	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/File	struct	stdlib/fs_rooted.tl	72	3	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/FileIdentity	struct	stdlib/fs_rooted.tl	298	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Finished	struct	stdlib/fs_rooted.tl	50	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	319	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	427	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Status	struct	stdlib/fs_rooted.tl	45	1	ordinary	-	-	-
 operation	function:stdlib.fs_rooted/create-directory	surface:if
 operation	function:stdlib.fs_rooted/create-file	surface:if
@@ -101,6 +120,9 @@ operation	function:stdlib.fs_rooted/create-population-directory	surface:begin
 operation	function:stdlib.fs_rooted/create-population-directory	surface:if
 operation	function:stdlib.fs_rooted/create-population-directory	surface:not
 operation	function:stdlib.fs_rooted/directory-at	surface:if
+operation	function:stdlib.fs_rooted/file-at	surface:begin
+operation	function:stdlib.fs_rooted/file-at	surface:if
+operation	function:stdlib.fs_rooted/file-at	surface:return
 operation	function:stdlib.fs_rooted/finish!	surface:!=
 operation	function:stdlib.fs_rooted/finish!	surface:begin
 operation	function:stdlib.fs_rooted/finish!	surface:if
@@ -114,6 +136,9 @@ operation	function:stdlib.fs_rooted/open-root	surface:-
 operation	function:stdlib.fs_rooted/open-root	surface:=
 operation	function:stdlib.fs_rooted/open-root	surface:>
 operation	function:stdlib.fs_rooted/open-root	surface:if
+operation	function:stdlib.fs_rooted/record-file!	surface:begin
+operation	function:stdlib.fs_rooted/record-file!	surface:if
+operation	function:stdlib.fs_rooted/record-file!	surface:return
 operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:if
 operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:+
 operation	function:stdlib.fs_rooted/reopen-directory	surface:if
@@ -137,6 +162,16 @@ reaches-operation	function:stdlib.fs_rooted/close-file!	surface:ptr-read
 reaches-operation	function:stdlib.fs_rooted/close-file!	surface:ptr-write!
 reaches-operation	function:stdlib.fs_rooted/close-file!	surface:syscall
 reaches-operation	function:stdlib.fs_rooted/close-file!	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:<
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:=
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:begin
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:if
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:not
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:syscall
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:*
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:+
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:-
@@ -288,6 +323,42 @@ reaches-operation	function:stdlib.fs_rooted/directory-status	surface:if
 reaches-operation	function:stdlib.fs_rooted/directory-status	surface:ptr-null?
 reaches-operation	function:stdlib.fs_rooted/directory-status	surface:ptr-read
 reaches-operation	function:stdlib.fs_rooted/directory-status	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/empty-file-identity	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted/empty-file-identity	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted/empty-file-identity	surface:begin
+reaches-operation	function:stdlib.fs_rooted/empty-file-identity	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted/empty-file-identity	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:*
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:+
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:-
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:<
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:<=
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:=
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:>
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:>=
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_string_ref
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:begin
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:cast
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:if
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:not
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:return
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:shr
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:string-data
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:string-length
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:syscall
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:while
 reaches-operation	function:stdlib.fs_rooted/file-status	surface:if
 reaches-operation	function:stdlib.fs_rooted/file-status	surface:ptr-null?
 reaches-operation	function:stdlib.fs_rooted/file-status	surface:ptr-read
@@ -421,6 +492,38 @@ reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:string-leng
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:syscall
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:while
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:*
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:+
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:-
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:<
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:<=
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:=
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:>
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:>=
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:__tl_string_ref
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:begin
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:cast
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:if
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:not
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:return
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:shr
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:string-data
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:string-length
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:syscall
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:while
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:!=
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:*
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:+
@@ -534,12 +637,15 @@ reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:while
 scc	enum:stdlib.fs_rooted/Outcome	enum:stdlib.fs_rooted/Outcome
 scc	function:stdlib.fs_rooted/close-directory!	function:stdlib.fs_rooted/close-directory!
 scc	function:stdlib.fs_rooted/close-file!	function:stdlib.fs_rooted/close-file!
+scc	function:stdlib.fs_rooted/close-file-identity!	function:stdlib.fs_rooted/close-file-identity!
 scc	function:stdlib.fs_rooted/create-directory	function:stdlib.fs_rooted/create-directory
 scc	function:stdlib.fs_rooted/create-file	function:stdlib.fs_rooted/create-file
 scc	function:stdlib.fs_rooted/create-population-directory	function:stdlib.fs_rooted/create-population-directory
 scc	function:stdlib.fs_rooted/directory-at	function:stdlib.fs_rooted/directory-at
 scc	function:stdlib.fs_rooted/directory-control	function:stdlib.fs_rooted/directory-control
 scc	function:stdlib.fs_rooted/directory-status	function:stdlib.fs_rooted/directory-status
+scc	function:stdlib.fs_rooted/empty-file-identity	function:stdlib.fs_rooted/empty-file-identity
+scc	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted/file-at
 scc	function:stdlib.fs_rooted/file-status	function:stdlib.fs_rooted/file-status
 scc	function:stdlib.fs_rooted/finish!	function:stdlib.fs_rooted/finish!
 scc	function:stdlib.fs_rooted/finished?	function:stdlib.fs_rooted/finished?
@@ -550,28 +656,34 @@ scc	function:stdlib.fs_rooted/ok?	function:stdlib.fs_rooted/ok?
 scc	function:stdlib.fs_rooted/open-root	function:stdlib.fs_rooted/open-root
 scc	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted/publish-directory!
 scc	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/quarantine-entry
+scc	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted/record-file!
 scc	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/remove-entry-tree!
 scc	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted/remove-owned-tree!
 scc	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/reopen-directory
 scc	struct:stdlib.fs_rooted/Directory	struct:stdlib.fs_rooted/Directory
 scc	struct:stdlib.fs_rooted/File	struct:stdlib.fs_rooted/File
+scc	struct:stdlib.fs_rooted/FileIdentity	struct:stdlib.fs_rooted/FileIdentity
 scc	struct:stdlib.fs_rooted/Finished	struct:stdlib.fs_rooted/Finished
 scc	struct:stdlib.fs_rooted/Mutation	struct:stdlib.fs_rooted/Mutation
 scc	struct:stdlib.fs_rooted/Status	struct:stdlib.fs_rooted/Status
 unsafe-declaration-path	function:stdlib.fs_rooted/close-directory!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/close-file!	present
+unsafe-declaration-path	function:stdlib.fs_rooted/close-file-identity!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/create-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted/create-file	present
 unsafe-declaration-path	function:stdlib.fs_rooted/create-population-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted/directory-at	present
 unsafe-declaration-path	function:stdlib.fs_rooted/directory-control	present
 unsafe-declaration-path	function:stdlib.fs_rooted/directory-status	present
+unsafe-declaration-path	function:stdlib.fs_rooted/empty-file-identity	present
+unsafe-declaration-path	function:stdlib.fs_rooted/file-at	present
 unsafe-declaration-path	function:stdlib.fs_rooted/file-status	present
 unsafe-declaration-path	function:stdlib.fs_rooted/finish!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/linux-component-outcome	present
 unsafe-declaration-path	function:stdlib.fs_rooted/open-root	present
 unsafe-declaration-path	function:stdlib.fs_rooted/publish-directory!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/quarantine-entry	present
+unsafe-declaration-path	function:stdlib.fs_rooted/record-file!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/remove-entry-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/remove-owned-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/reopen-directory	present
@@ -580,6 +692,7 @@ blocked-call-closure	function:stdlib.fs_rooted/create-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted/create-file	unknown
 blocked-call-closure	function:stdlib.fs_rooted/create-population-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted/directory-at	unknown
+blocked-call-closure	function:stdlib.fs_rooted/file-at	unknown
 blocked-call-closure	function:stdlib.fs_rooted/finish!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/open-root	unknown
 blocked-call-closure	function:stdlib.fs_rooted/publish-directory!	unknown
@@ -597,6 +710,16 @@ call	function:stdlib.fs_rooted/directory-at	function:stdlib.fs_rooted_windows/di
 call	function:stdlib.fs_rooted/directory-control	function:stdlib.fs_rooted/directory-status
 call	function:stdlib.fs_rooted/directory-status	function:stdlib.fs_rooted/windows-status
 call	function:stdlib.fs_rooted/directory-status	function:stdlib.fs_rooted_windows/directory-status
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted/ok?
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted/windows-outcome
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted/windows-status
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_windows/close-reader!
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_windows/open-reader
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_windows/reader-status
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_windows/same-id?
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_windows/source-identified?
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_windows/source-result
+call	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted_windows/source-snapshot
 call	function:stdlib.fs_rooted/file-status	function:stdlib.fs_rooted/windows-status
 call	function:stdlib.fs_rooted/file-status	function:stdlib.fs_rooted_windows/file-status
 call	function:stdlib.fs_rooted/finish!	function:stdlib.fs_rooted/windows-status
@@ -609,6 +732,9 @@ call	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted_wind
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/windows-mutation
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/windows-outcome
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted_windows/rename-entry-no-replace
+call	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted/ok?
+call	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted/windows-outcome
+call	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted_windows/created-file-id
 call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/windows-status
 call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted_windows/remove-entry-tree!
 call	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted/windows-status
@@ -617,34 +743,46 @@ call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_window
 call	function:stdlib.fs_rooted/windows-mutation	function:stdlib.fs_rooted/windows-outcome
 call	function:stdlib.fs_rooted/windows-status	function:stdlib.fs_rooted/windows-outcome
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	474	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	481	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	223	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	277	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	241	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	339	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	164	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	176	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	489	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	582	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	589	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file-identity!	function	stdlib/fs_rooted.tl	392	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	225	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	279	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	243	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	447	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	420	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	166	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/empty-file-identity	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/file-at	function	stdlib/fs_rooted.tl	352	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	178	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	597	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	91	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/never-cancelled	function	stdlib/fs_rooted.tl	95	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	85	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	190	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	374	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	408	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	457	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	437	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	293	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/windows-mutation	function	stdlib/fs_rooted.tl	326	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/windows-outcome	function	stdlib/fs_rooted.tl	124	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/windows-status	function	stdlib/fs_rooted.tl	160	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	192	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	482	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	516	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/record-file!	function	stdlib/fs_rooted.tl	324	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	565	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	545	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	401	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/windows-mutation	function	stdlib/fs_rooted.tl	434	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/windows-outcome	function	stdlib/fs_rooted.tl	126	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/windows-status	function	stdlib/fs_rooted.tl	162	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Directory	struct	stdlib/fs_rooted.tl	65	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/File	struct	stdlib/fs_rooted.tl	80	3	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/FileIdentity	struct	stdlib/fs_rooted.tl	306	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Finished	struct	stdlib/fs_rooted.tl	50	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	319	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	427	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Status	struct	stdlib/fs_rooted.tl	45	1	ordinary	-	-	-
+operation	function:stdlib.fs_rooted/close-file-identity!	surface:begin
+operation	function:stdlib.fs_rooted/empty-file-identity	surface:cast
+operation	function:stdlib.fs_rooted/file-at	surface:begin
+operation	function:stdlib.fs_rooted/file-at	surface:if
+operation	function:stdlib.fs_rooted/file-at	surface:not
+operation	function:stdlib.fs_rooted/file-at	surface:return
 operation	function:stdlib.fs_rooted/finished?	surface:if
+operation	function:stdlib.fs_rooted/record-file!	surface:begin
 operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:+
 operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:+
 reaches-operation	function:stdlib.fs_rooted/close-directory!	surface:=
@@ -661,6 +799,7 @@ reaches-operation	function:stdlib.fs_rooted/close-file!	surface:cast
 reaches-operation	function:stdlib.fs_rooted/close-file!	surface:if
 reaches-operation	function:stdlib.fs_rooted/close-file!	surface:return
 reaches-operation	function:stdlib.fs_rooted/close-file!	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/close-file-identity!	surface:begin
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:!=
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:*
 reaches-operation	function:stdlib.fs_rooted/create-directory	surface:+
@@ -797,6 +936,40 @@ reaches-operation	function:stdlib.fs_rooted/directory-control	surface:__tl_box-t
 reaches-operation	function:stdlib.fs_rooted/directory-control	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/directory-status	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted/directory-status	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/empty-file-identity	surface:cast
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:!=
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:*
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:+
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:-
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:<
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:<=
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:=
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:>
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:>=
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_box-take
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:__tl_string_ref
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:array-length
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:begin
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:bit-or
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:cast
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:comptime
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:if
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:not
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:return
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:shr
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:string-data
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/file-at	surface:while
 reaches-operation	function:stdlib.fs_rooted/file-status	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted/file-status	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/finish!	surface:!=
@@ -926,6 +1099,17 @@ reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:string-data
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:tuple
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:while
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:=
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:__tl_box-take
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:begin
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:cast
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:comptime
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:if
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:not
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:return
+reaches-operation	function:stdlib.fs_rooted/record-file!	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:!=
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:%
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:*
@@ -1026,12 +1210,15 @@ reaches-operation	function:stdlib.fs_rooted/reopen-directory	surface:while
 scc	enum:stdlib.fs_rooted/Outcome	enum:stdlib.fs_rooted/Outcome
 scc	function:stdlib.fs_rooted/close-directory!	function:stdlib.fs_rooted/close-directory!
 scc	function:stdlib.fs_rooted/close-file!	function:stdlib.fs_rooted/close-file!
+scc	function:stdlib.fs_rooted/close-file-identity!	function:stdlib.fs_rooted/close-file-identity!
 scc	function:stdlib.fs_rooted/create-directory	function:stdlib.fs_rooted/create-directory
 scc	function:stdlib.fs_rooted/create-file	function:stdlib.fs_rooted/create-file
 scc	function:stdlib.fs_rooted/create-population-directory	function:stdlib.fs_rooted/create-population-directory
 scc	function:stdlib.fs_rooted/directory-at	function:stdlib.fs_rooted/directory-at
 scc	function:stdlib.fs_rooted/directory-control	function:stdlib.fs_rooted/directory-control
 scc	function:stdlib.fs_rooted/directory-status	function:stdlib.fs_rooted/directory-status
+scc	function:stdlib.fs_rooted/empty-file-identity	function:stdlib.fs_rooted/empty-file-identity
+scc	function:stdlib.fs_rooted/file-at	function:stdlib.fs_rooted/file-at
 scc	function:stdlib.fs_rooted/file-status	function:stdlib.fs_rooted/file-status
 scc	function:stdlib.fs_rooted/finish!	function:stdlib.fs_rooted/finish!
 scc	function:stdlib.fs_rooted/finished?	function:stdlib.fs_rooted/finished?
@@ -1040,6 +1227,7 @@ scc	function:stdlib.fs_rooted/ok?	function:stdlib.fs_rooted/ok?
 scc	function:stdlib.fs_rooted/open-root	function:stdlib.fs_rooted/open-root
 scc	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted/publish-directory!
 scc	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/quarantine-entry
+scc	function:stdlib.fs_rooted/record-file!	function:stdlib.fs_rooted/record-file!
 scc	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/remove-entry-tree!
 scc	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted/remove-owned-tree!
 scc	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/reopen-directory
@@ -1048,6 +1236,7 @@ scc	function:stdlib.fs_rooted/windows-outcome	function:stdlib.fs_rooted/windows-
 scc	function:stdlib.fs_rooted/windows-status	function:stdlib.fs_rooted/windows-status
 scc	struct:stdlib.fs_rooted/Directory	struct:stdlib.fs_rooted/Directory
 scc	struct:stdlib.fs_rooted/File	struct:stdlib.fs_rooted/File
+scc	struct:stdlib.fs_rooted/FileIdentity	struct:stdlib.fs_rooted/FileIdentity
 scc	struct:stdlib.fs_rooted/Finished	struct:stdlib.fs_rooted/Finished
 scc	struct:stdlib.fs_rooted/Mutation	struct:stdlib.fs_rooted/Mutation
 scc	struct:stdlib.fs_rooted/Status	struct:stdlib.fs_rooted/Status
@@ -1057,10 +1246,12 @@ unsafe-declaration-path	function:stdlib.fs_rooted/create-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted/create-file	present
 unsafe-declaration-path	function:stdlib.fs_rooted/create-population-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted/directory-at	present
+unsafe-declaration-path	function:stdlib.fs_rooted/file-at	present
 unsafe-declaration-path	function:stdlib.fs_rooted/finish!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/open-root	present
 unsafe-declaration-path	function:stdlib.fs_rooted/publish-directory!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/quarantine-entry	present
+unsafe-declaration-path	function:stdlib.fs_rooted/record-file!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/remove-entry-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/remove-owned-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/reopen-directory	present

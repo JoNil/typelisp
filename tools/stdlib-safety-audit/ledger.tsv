@@ -526,15 +526,19 @@ coverage	function:stdlib.fs/windows-nt-create-not-found?	unreviewed
 coverage	function:stdlib.fs/windows-nt-create-ok?	unreviewed
 coverage	function:stdlib.fs/windows-nt-create-reparse-point?	unreviewed
 coverage	function:stdlib.fs/windows-nt-create-result-normalize	unreviewed
+coverage	function:stdlib.fs_rooted/close-file-identity!	unreviewed
 coverage	function:stdlib.fs_rooted/create-population-directory	unreviewed
 coverage	function:stdlib.fs_rooted/directory-at	unreviewed
 coverage	function:stdlib.fs_rooted/directory-control	unreviewed
+coverage	function:stdlib.fs_rooted/empty-file-identity	unreviewed
+coverage	function:stdlib.fs_rooted/file-at	unreviewed
 coverage	function:stdlib.fs_rooted/finished?	unreviewed
 coverage	function:stdlib.fs_rooted/linux-outcome	unreviewed
 coverage	function:stdlib.fs_rooted/never-cancelled	unreviewed
 coverage	function:stdlib.fs_rooted/ok?	unreviewed
 coverage	function:stdlib.fs_rooted/publish-directory!	unreviewed
 coverage	function:stdlib.fs_rooted/quarantine-entry	unreviewed
+coverage	function:stdlib.fs_rooted/record-file!	unreviewed
 coverage	function:stdlib.fs_rooted/remove-entry-tree!	unreviewed
 coverage	function:stdlib.fs_rooted/remove-owned-tree!	unreviewed
 coverage	function:stdlib.fs_rooted/reopen-directory	unreviewed
@@ -568,6 +572,7 @@ coverage	function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	unrev
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-metadata-length	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-metadata-result	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-never-cancelled	unreviewed
+coverage	function:stdlib.fs_rooted_linux/linux-rooted-pin-created-file!	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-publish-directory	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-read-bytes	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-read-eof?	unreviewed
@@ -596,6 +601,7 @@ coverage	function:stdlib.fs_rooted_linux/linux-rooted-write-request-count	unrevi
 coverage	function:stdlib.fs_rooted_windows/apply-attributes	unreviewed
 coverage	function:stdlib.fs_rooted_windows/clear-owned-directory	unreviewed
 coverage	function:stdlib.fs_rooted_windows/create-population-directory	unreviewed
+coverage	function:stdlib.fs_rooted_windows/created-file-id	unreviewed
 coverage	function:stdlib.fs_rooted_windows/directory-at	unreviewed
 coverage	function:stdlib.fs_rooted_windows/drop-guard-state	unreviewed
 coverage	function:stdlib.fs_rooted_windows/entry-kind	unreviewed
@@ -1515,6 +1521,7 @@ coverage	struct:stdlib.fs/FsWindowsRenameInfo	unreviewed
 coverage	struct:stdlib.fs/FsWindowsUnicodeString	unreviewed
 coverage	struct:stdlib.fs_rooted/Directory	unreviewed
 coverage	struct:stdlib.fs_rooted/File	unreviewed
+coverage	struct:stdlib.fs_rooted/FileIdentity	unreviewed
 coverage	struct:stdlib.fs_rooted/Finished	unreviewed
 coverage	struct:stdlib.fs_rooted/Mutation	unreviewed
 coverage	struct:stdlib.fs_rooted/Status	unreviewed

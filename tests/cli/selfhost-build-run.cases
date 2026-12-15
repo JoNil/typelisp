@@ -627,6 +627,7 @@ sh CCV_winner=$(dirname "{{winner}}")
 test -n "{{winner}}"
 test "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -type d -name 'dep-*' | wc -l)" -eq 1
 sh cp "{{winner}}/typelisp-cache-entry.txt" "{{dir}}/winner-metadata" && cp "{{winner}}/.typelisp-cache-inventory" "{{dir}}/winner-inventory"
+sh mkdir -p "{{winner}}/target" && printf 'generated\n' > "{{winner}}/target/after-publication"
 sh rm "{{dir}}/cache-second.pause" && wait "{{second}}"
 step package-graph-github-cache-revalidated-winner
 in file {{dir}}/cache-second.err
@@ -636,6 +637,7 @@ test -z "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -print -quit)"
 test "$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete | wc -l)" -eq 1
 same "{{winner}}/typelisp-cache-entry.txt" "{{dir}}/winner-metadata"
 same "{{winner}}/.typelisp-cache-inventory" "{{dir}}/winner-inventory"
+test -f "{{winner}}/target/after-publication"
 
 # A fixture process exits itself inside a claimed stage, before the transaction
 # unwinds: the unreferenced stage and its sentinel survive and no complete entry

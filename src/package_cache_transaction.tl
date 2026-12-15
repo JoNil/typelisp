@@ -2,6 +2,8 @@
 ;; owns the staging namespace. Cooperating writers never mutate another
 ;; attempt and serialize every destination mutation through the same guard.
 (import package_cache_core as cache)
+(import package_cache_inventory as inventory)
+(import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
 (import stdlib.io)
@@ -63,6 +65,10 @@
 (defstruct Stage
   (:cleanup drop-stage)
   (directory rooted.Directory (:opaque) (:owned))
+  (commit rooted.FileIdentity (:opaque) (:owned))
+  (inventory rooted.FileIdentity (:opaque) (:owned))
+  (metadata rooted.FileIdentity (:opaque) (:owned))
+  (marker rooted.FileIdentity (:opaque) (:owned))
   (name String (:opaque))
   (path String (:opaque))
   (state StageState (:opaque)))
@@ -202,7 +208,16 @@
       [(Ok)
         (let
           [path : String (fs.path-join parent-path (& name))]
-          (Ok (Stage dir name path Active)))]
+          (Ok
+            (Stage
+              dir
+              (rooted.empty-file-identity)
+              (rooted.empty-file-identity)
+              (rooted.empty-file-identity)
+              (rooted.empty-file-identity)
+              name
+              path
+              Active)))]
       [(AlreadyExists)
         (rooted.drop-directory dir)
         (match status.close
@@ -232,8 +247,115 @@
 (define (stage-path [stage : (& stage Stage)]) : (& stage str)
   (& stage.path))
 
+(define (write-proof!
+  [dir : (& rooted.Directory)]
+  [name : (& str)]
+  [identity : (&mut rooted.FileIdentity)]
+  [contents : (& str)]
+  [phase : Checkpoint]
+  [cancel : (-> Checkpoint bool)]) : String
+  (let
+    [stop : (-> bool)
+      (lambda () : bool
+        (cancel phase))]
+    [action : String
+      (str_cat.str-cat-scoped "write cache proof " (string.copy name))]
+    (when (stop) (return (str_cat.str-cat-scoped action ": interrupted")))
+    (with
+      ([file (rooted.create-file dir name stop) rooted.drop-file])
+      (let
+        [opened (rooted.file-status (& file))]
+        (unless
+          (rooted.ok? opened.operation)
+          (return (status-error (& action) opened)))
+        (let
+          [recorded (rooted.record-file! identity dir name (& file))]
+          (unless
+            (rooted.ok? recorded.operation)
+            (return
+              (join-errors
+                (& (status-error (& action) recorded))
+                (&
+                  (status-error
+                    (& action)
+                    (rooted.Status rooted.Ok (rooted.close-file! (&mut file))))))))
+          (let
+            [result
+              (rooted.finish!
+                (&mut file)
+                (byte_buf.str-as-bytes contents)
+                (string.string-length contents)
+                false
+                true
+                stop)]
+            (status-error (& action) result.status)))))))
+
+;; The marker is always last. Each identity belongs to this attempt until
+;; finish!, including on a failed write or a second rename after quarantine.
+(define (write-proofs!
+  [stage : (&mut Stage)]
+  [key : (& cache.PackageCacheKey)]
+  [raw : (& str)]
+  [encoded : (& str)]
+  [cancel : (-> Checkpoint bool)])
+  (:cold) : String
+  (let
+    [commit
+      (write-proof!
+        (& stage.directory)
+        (& inventory.package-cache-commit-proof-name)
+        (&mut stage.commit)
+        raw
+        Metadata
+        cancel)]
+    (unless (string.eq (& commit) "") (return commit))
+    (let
+      [records
+        (write-proof!
+          (& stage.directory)
+          (& inventory.package-cache-inventory-name)
+          (&mut stage.inventory)
+          encoded
+          Metadata
+          cancel)]
+      (unless (string.eq (& records) "") (return records))
+      (let
+        [digest (inventory.package-inventory-digest encoded)]
+        [metadata (cache.package-cache-metadata-content key (& digest))]
+        [problem
+          (write-proof!
+            (& stage.directory)
+            (& inventory.package-cache-metadata-name)
+            (&mut stage.metadata)
+            (& metadata)
+            Metadata
+            cancel)]
+        (unless (string.eq (& problem) "") (return problem))
+        (write-proof!
+          (& stage.directory)
+          (& inventory.package-cache-complete-marker-name)
+          (&mut stage.marker)
+          (& (cache.package-cache-complete-marker-content))
+          Marker
+          cancel)))))
+
+(define (close-proof! [identity : (&mut rooted.FileIdentity)]) : String
+  (status-error
+    "cache proof"
+    (rooted.Status rooted.Ok (rooted.close-file-identity! identity))))
+
 (define (finish! [stage : (&mut Stage)] [parent : (& rooted.Directory)]) : String
   (let
+    [proofs
+      (join-errors
+        (&
+          (join-errors
+            (& (close-proof! (&mut stage.commit)))
+            (& (close-proof! (&mut stage.inventory)))))
+        (&
+          (join-errors
+            (& (close-proof! (&mut stage.metadata)))
+            (& (close-proof! (&mut stage.marker))))))]
     [cleanup : String
       (match stage.state
         [(Active)
@@ -247,7 +369,7 @@
         [(Finished) (return "")])]
     (set! stage.state Finished)
     (join-errors
-      (& cleanup)
+      (& (join-errors (& proofs) (& cleanup)))
       (&
         (status-error
           "cache stage"
@@ -283,6 +405,46 @@
   (Occupied)
   (Done ResultPublication))
 
+(define (check-proof
+  [dir : (& rooted.Directory)]
+  [name : (& str)]
+  [identity : (& rooted.FileIdentity)]) : String
+  (let
+    [status (rooted.file-at dir name identity)]
+    (if (and (rooted.ok? status.operation) (rooted.ok? status.close))
+      ""
+      (status-error
+        (& (str_cat.str-cat-scoped "cache proof identity " (string.copy name)))
+        status))))
+
+;; Host Git still owns the checkout files. Native materialization must also
+;; bind each tracked child to its created handle before replacing that path.
+(define (proof-identity-error [stage : (& Stage)]) : String
+  (let
+    [dir (& stage.directory)]
+    [commit
+      (check-proof
+        dir
+        (& inventory.package-cache-commit-proof-name)
+        (& stage.commit))]
+    [_ (unless (string.eq (& commit) "") (return commit))]
+    [records
+      (check-proof
+        dir
+        (& inventory.package-cache-inventory-name)
+        (& stage.inventory))]
+    [_ (unless (string.eq (& records) "") (return records))]
+    [metadata
+      (check-proof
+        dir
+        (& inventory.package-cache-metadata-name)
+        (& stage.metadata))]
+    [_ (unless (string.eq (& metadata) "") (return metadata))]
+    (check-proof
+      dir
+      (& inventory.package-cache-complete-marker-name)
+      (& stage.marker))))
+
 ;; Admit the current stage under the slot lock on each rename attempt.
 ;; The caller owns the stage exclusively through the rooted rename.
 (define (try-publish!
@@ -292,18 +454,26 @@
   [component : (& str)]
   [key : (& identity cache.PackageCacheKey)]
   [cancel : (-> Checkpoint bool)]
-  [admit : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : PublishAttempt
+  [admit
+    : (->
+      (& candidate str)
+      (& identity cache.PackageCacheKey)
+      inventory.CheckoutPolicy
+      Admission)]) : PublishAttempt
   (when
     (cancel ValidateStage)
     (return (Done (Err (cancel-message ValidateStage)))))
   (let
     [proof : cache.PackageVerifiedInventory
-      (match (admit (& stage.path) key)
+      (match (admit (& stage.path) key inventory.Initial)
         [(Admitted proof) proof]
         [(or (Invalid reason) (Unavailable reason))
           (return
             (Done
               (Err (str_cat.str-cat-scoped "validate cache stage: " reason))))])]
+    [_ (when (cancel Rename) (return (Done (Err (cancel-message Rename)))))]
+    [changed (proof-identity-error stage)]
+    [_ (unless (string.eq (& changed) "") (return (Done (Err changed))))]
     [result : rooted.Mutation
       (rooted.publish-directory!
         staging
@@ -311,7 +481,8 @@
         (&mut stage.directory)
         destination
         component
-        ;; Rename is a read-only cancellation poll after the inventory walk.
+        ;; Keep the native last cancellation poll, including when a signal
+        ;; arrived during the identity checks. This poll must be read-only.
         (lambda () : bool
           (cancel Rename)))]
     (when (rooted.ok? result.operation) (set! stage.state Committed))
@@ -341,7 +512,12 @@
   [admission : cache.PackageCacheEntryState]
   [key : (& identity cache.PackageCacheKey)]
   [cancel : (-> Checkpoint bool)]
-  [admit : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : ResultPublication
+  [admit
+    : (->
+      (& candidate str)
+      (& identity cache.PackageCacheKey)
+      inventory.CheckoutPolicy
+      Admission)]) : ResultPublication
   (match admission
     [(Miss _) (Err "cache publish race: winner disappeared")]
     [(CompleteHit proof)
@@ -408,7 +584,11 @@
   [path : (& str)]
   [key : (& identity cache.PackageCacheKey)]
   [validate
-    : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : cache.PackageCacheEntryState
+    : (->
+      (& candidate str)
+      (& identity cache.PackageCacheKey)
+      inventory.CheckoutPolicy
+      Admission)]) : cache.PackageCacheEntryState
   (with
     ([observed
         (rooted.reopen-directory destination component)
@@ -421,7 +601,7 @@
       (match status.operation
         [(Ok)
           (let
-            [admission : Admission (validate path key)]
+            [admission : Admission (validate path key inventory.Cached)]
             [closed : rooted.Outcome (rooted.close-directory! (&mut observed))]
             (if (rooted.ok? closed)
               (match admission
@@ -459,7 +639,11 @@
   [path : (& str)]
   [key : (& identity cache.PackageCacheKey)]
   [validate
-    : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : cache.PackageCacheEntryState
+    : (->
+      (& candidate str)
+      (& identity cache.PackageCacheKey)
+      inventory.CheckoutPolicy
+      Admission)]) : cache.PackageCacheEntryState
   (when
     (cache.package-cache-entry-pinned? path)
     (return (observe destination component path key validate)))
@@ -505,7 +689,11 @@
   [path : (& str)]
   [key : (& identity cache.PackageCacheKey)]
   [validate
-    : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : cache.PackageCacheEntryState
+    : (->
+      (& candidate str)
+      (& identity cache.PackageCacheKey)
+      inventory.CheckoutPolicy
+      Admission)]) : cache.PackageCacheEntryState
   (let
     [guard : String (str_cat.str-cat-scoped (string.copy path) ".lock")]
     [guard-error : String (cache.package-cache-guard-path-error (& guard))]
@@ -558,7 +746,12 @@
   [component : (& str)]
   [key : (& identity cache.PackageCacheKey)]
   [cancel : (-> Checkpoint bool)]
-  [admit : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : ResultPublication
+  [admit
+    : (->
+      (& candidate str)
+      (& identity cache.PackageCacheKey)
+      inventory.CheckoutPolicy
+      Admission)]) : ResultPublication
   (match stage.state
     [(Active) unit]
     [_ (return (Err "cache stage is no longer active"))])
