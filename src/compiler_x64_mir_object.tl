@@ -929,6 +929,8 @@
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
+      ;; The most frequent ones first: register moves and loads.
+      [(<= opcode mir-op-load) (cast ins.dst : i64)]
       [(or
           (= opcode mir-op-store-r)
           (= opcode mir-op-store-i)

@@ -4632,7 +4632,18 @@
       (unless
         (emit-call-args! b ctx fa pi name args ty sh false)
         (return false))
-      (br! b mo.mir-op-call-sym 0 sid)
+      ;; `cc`: the register, if not 0, whose value an Internal callee returns in
+      ;; %rax: the result address, where that is the first argument.
+      (br!
+        b
+        mo.mir-op-call-sym
+        (match args
+          [(Sret sret)
+            (if (and (= sret.index 0) (abi.compiler-abi-internal? conv))
+              (abi.compiler-abi-gp-arg-register-id fa conv 0)
+              0)]
+          [_ 0])
+        sid)
       (when
         (bf.compiler-backend-runtime-abort-call? pi name)
         (br! b mo.mir-op-ud2 0 0)
@@ -7338,27 +7349,107 @@
 (define frame-anchor : i64
   112)
 
-(define (anchor-lea? [ins : (& mo.MirInstr)]) : bool
-  (and (= (cast ins.op : i64) mo.mir-op-lea-idx) (= (cast ins.dst : i64) r-rbp)))
+;; Bytes that depend on the base in an operand `disp(base)` of width `w`: SIB,
+;; displacement, and a REX prefix only the base needs. An index takes the SIB
+;; byte with any base: then the base chosen may save nothing, but costs nothing.
+(define (base-bytes [base : i64] [disp : i64] [w : i64]) : i64
+  (+
+    (+ (pick (= (bit-and base 7) 4) 1 0) (pick (and (>= base 8) (!= w 8)) 1 0))
+    (cond
+      [(and (= disp 0) (!= (bit-and base 7) 5)) 0]
+      [(and (>= disp -128) (< disp 128)) 1]
+      [else 4])))
 
-;; Address an anchored frame off %rbp after the instruction that sets it. Last:
+;; Address the frame off a register that holds an address in it, where that is
+;; shorter than off %rsp: until the register or %rsp changes, or a jump may
+;; enter. The anchor in %rbp holds from the prologue to the end (`keep`). Last:
 ;; the other passes know the frame by its %rsp operands.
-(define (anchor-frame! [b : (&mut mo.MirFnBuilder)]) : unit
+(define (reuse-bases! [b : (&mut mo.MirFnBuilder)] [keep : i64]) : unit
   (let
-    [set? : bool false]
+    ;; The registers that hold one, and its %rsp offset.
+    [known : i64 0]
+    [at : (Array i64 16) (make-array i64 16)]
+    [nb : i64 b.block-starts.len]
+    [hit : (__tl_dyn-array bool) (blk-targets b nb)]
+    [bk : i64 0]
     (for [i (it.range 0 b.instrs.len)]
+      (while (and (< bk nb) (<= (array-ref b.block-starts.slots bk) i))
+        (when (array-ref hit bk) (set! known (bit-and known keep)))
+        (+= bk 1))
+      ;; With no base known, only a `lea` matters.
+      (when
+        (and
+          (= known 0)
+          (!= (cast (array-ref b.instrs.slots i).op : i64) mo.mir-op-lea-idx))
+        (continue))
       (let
         [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        [src : i64 (cast ins.src1 : i64)]
+        [dst : i64 (mo.mir-instr-written-reg ins)]
+        ;; The offset of the address it leaves in `dst`, or -1.
+        [off : i64 -1]
+        [lost : i64
+          (cond
+            [(= op mo.mir-op-call-sym) caller-gp-mask]
+            [(= op mo.mir-op-muldiv) ar-div-mask]
+            [(or
+                (= op mo.mir-op-push-r)
+                (= op mo.mir-op-pop-r)
+                (= op mo.mir-op-local)
+                (= dst r-rsp))
+              0xffff]
+            [(>= dst 0) (shl 1 dst)]
+            [else 0])]
         (cond
-          [(anchor-lea? (& ins)) (set! set? true)]
           [(and
-              set?
-              (= (cast ins.src1 : i64) r-rsp)
-              (mo.mir-op-mem? (cast ins.op : i64)))
-            (set!
-              (array-ref b.instrs.slots i)
-              (mo.mir-instr-rebase ins r-rbp (- 0 frame-anchor)))]
-          [else unit])))))
+              (mo.mir-op-mem? op)
+              (= src r-rsp)
+              (>= (mo.mir-instr-disp ins) 0))
+            (let
+              ;; %rbp also wins a tie, so an anchored frame leaves %rsp alone.
+              [disp : i64 (mo.mir-instr-disp ins)]
+              [w : i64 (cast ins.width : i64)]
+              [least : i64
+                (+
+                  (base-bytes r-rsp disp w)
+                  (pick (!= (bit-and known keep) 0) 1 0))]
+              [base : i64 -1]
+              (when
+                (and (= op mo.mir-op-lea-idx) (= (cast ins.src2 : i64) no-reg))
+                (set! off disp))
+              (for [r (it.range 0 16)]
+                (when (= (shr known r) 0) (break))
+                (when
+                  (!= (bit-and known (shl 1 r)) 0)
+                  (let
+                    [n : i64 (base-bytes r (- disp (array-ref at r)) w)]
+                    (when (< n least) (set! least n) (set! base r)))))
+              (when
+                (>= base 0)
+                (set!
+                  (array-ref b.instrs.slots i)
+                  (mo.mir-instr-rebase ins base (- 0 (array-ref at base))))))]
+          [(and
+              (= op mo.mir-op-mov-rr)
+              (= (cast ins.width : i64) 8)
+              (!= (bit-and known (shl 1 src)) 0))
+            (set! off (array-ref at src))]
+          [(and
+            (= op mo.mir-op-call-sym)
+            (!= (cast ins.cc : i64) 0)
+            (!= (bit-and known (shl 1 (cast ins.cc : i64))) 0))
+            (set! dst r-rax)
+            (set! off (array-ref at (cast ins.cc : i64)))]
+          [else unit])
+        (set! known (bit-and known (bit-or keep (bit-not lost))))
+        (when
+          (and (>= off 0) (!= dst r-rsp))
+          (set! known (bit-or known (shl 1 dst)))
+          (set! (array-ref at dst) off))))))
+
+(define (anchor-lea? [ins : (& mo.MirInstr)]) : bool
+  (and (= (cast ins.op : i64) mo.mir-op-lea-idx) (= (cast ins.dst : i64) r-rbp)))
 
 ;; ---------------------------------------------------------------------------
 ;; Tail merging (cross-jumping): straight-line runs that end alike in `ret`
@@ -8296,7 +8387,7 @@
     (drop-dead-spill-stores! b dse (&mut tails))
     (when ctx.framed? (merge-tails! b (& tails)))
     (when ctx.framed? (drop-idle-saves! b (& ctx)))
-    (when ctx.anchor? (anchor-frame! b))
+    (when ctx.framed? (reuse-bases! b (pick ctx.anchor? (shl 1 r-rbp) 0)))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
     ;; `ud2`, keeping the return address inside the function's unwind range.
     (when

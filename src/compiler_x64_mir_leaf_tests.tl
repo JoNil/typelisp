@@ -42,6 +42,7 @@
 (import stdlib.vector)
 (import (hashmap.hashmap i64 i64) as lmap)
 (import (vector.vector i64 core) as i64_vec)
+(import (vector.vector mir_obj.MirInstr core) as mir_instrs)
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res
@@ -8028,6 +8029,271 @@ entry:
             (% (frame-addresses-checked (& u) name) 100)
             2
             name))))))
+
+;; The base of a load of 72(%rsp) behind an instruction, when `reg` got the
+;; address 72(%rsp) ahead of it; the load still reads that word. `shape` 1 adds
+;; %rax to the address, 2 begins a block behind the instruction, 3 a block that
+;; something jumps to. -1 if a load ahead of the instruction has another base.
+(define (frame-base-behind
+  [reg : i64]
+  [shape : i64]
+  [keep : i64]
+  [ins : mir_obj.MirInstr]) : i64
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [none : i64 mir_leaf.no-reg]
+    [rsp : i64 mir_leaf.r-rsp]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (when
+      (= shape 3)
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-jcc
+        0
+        4
+        0
+        0
+        0
+        0
+        0
+        1))
+    (push-ins!
+      (&mut b)
+      mir_obj.mir-op-lea-idx
+      8
+      reg
+      rsp
+      (if (= shape 1)
+        0
+        none)
+      72)
+    (push-ins! (&mut b) mir_obj.mir-op-load 8 10 rsp none 72)
+    (mir_instrs.push-ref! (&mut b.instrs) ins)
+    (when (>= shape 2) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
+    (push-ins! (&mut b) mir_obj.mir-op-load 8 10 rsp none 72)
+    (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+    (mir_leaf.reuse-bases! (&mut b) keep)
+    (let
+      [n : i64 b.instrs.len]
+      [ahead : mir_obj.MirInstr (array-ref b.instrs.slots (- n 4))]
+      [behind : mir_obj.MirInstr (array-ref b.instrs.slots (- n 2))]
+      [base : i64 (cast behind.src1 : i64)]
+      (test.assert-i64-eq
+        (mir_obj.mir-instr-disp behind)
+        (if (= base rsp)
+          72
+          0)
+        "the same word")
+      (if (=
+        (cast ahead.src1 : i64)
+        (if (= shape 1)
+          rsp
+          reg))
+        base
+        -1))))
+
+;; A register stops standing for a frame address at any write to it, also of
+;; one byte; a copy and the result of a call that returns its result address
+;; start to. %xmm numbers are no registers, and a store leaves the address be.
+(test
+  mir-frame-bases-end-where-the-register-changes
+  (let
+    [none : i64 mir_leaf.no-reg]
+    [rsp : i64 mir_leaf.r-rsp]
+    ;; Register, then the instruction's op, width, cc, dst, src1, src2 and imm,
+    ;; then the base expected behind it.
+    [rows : (Array (Array i64 9) 31)
+      (array
+        (array 3 mir_obj.mir-op-cmp-rr 8 0 3 3 0 0 3)
+        (array 3 mir_obj.mir-op-store-r 8 0 none 3 3 0 3)
+        (array 3 mir_obj.mir-op-xorps-zero 16 0 3 0 0 0 3)
+        (array 3 mir_obj.mir-op-load-xmm 16 0 3 0 none 0 3)
+        (array 3 mir_obj.mir-op-mov-rr 8 0 6 3 0 0 3)
+        (array 3 mir_obj.mir-op-mov-ri 8 0 3 0 0 5 rsp)
+        (array 3 mir_obj.mir-op-mov-ri 1 0 3 0 0 5 rsp)
+        (array 3 mir_obj.mir-op-setcc 1 4 3 0 0 0 rsp)
+        (array 3 mir_obj.mir-op-cmovcc 8 4 3 1 0 0 rsp)
+        (array 3 mir_obj.mir-op-mov-rr 8 0 3 1 0 0 rsp)
+        (array 3 mir_obj.mir-op-mov-rr 4 0 3 3 0 0 rsp)
+        (array 3 mir_obj.mir-op-mov-zx 1 0 3 1 0 0 rsp)
+        (array 3 mir_obj.mir-op-load 8 0 3 0 none 0 rsp)
+        (array 3 mir_obj.mir-op-alu-ri 8 0 3 0 0 8 rsp)
+        (array 3 mir_obj.mir-op-inc 8 0 3 0 0 0 rsp)
+        (array 1 mir_obj.mir-op-call-sym 0 0 0 0 0 0 rsp)
+        (array 3 mir_obj.mir-op-call-sym 0 0 0 0 0 0 3)
+        (array 7 mir_obj.mir-op-call-sym 0 0 0 0 0 0 rsp)
+        (array 7 mir_obj.mir-op-call-sym 0 7 0 0 0 0 0)
+        (array 1 mir_obj.mir-op-call-sym 0 7 0 0 0 0 rsp)
+        (array 1 mir_obj.mir-op-call-sym 0 1 0 0 0 0 0)
+        (array 7 mir_obj.mir-op-call-sym 0 1 0 0 0 0 rsp)
+        (array 1 mir_obj.mir-op-muldiv 8 0 0 6 0 0 1)
+        (array 0 mir_obj.mir-op-muldiv 8 0 0 6 0 0 rsp)
+        (array 2 mir_obj.mir-op-muldiv 8 0 0 6 0 0 rsp)
+        (array 2 mir_obj.mir-op-cxt 8 0 2 0 0 0 rsp)
+        (array 3 mir_obj.mir-op-push-r 8 0 0 1 0 0 rsp)
+        (array 3 mir_obj.mir-op-pop-r 8 0 1 0 0 0 rsp)
+        (array 3 mir_obj.mir-op-alu-ri 8 mir_obj.mir-alu-sub rsp 0 0 8 rsp)
+        (array 3 mir_obj.mir-op-mov-rr 8 0 rsp 3 0 0 rsp)
+        (array 3 mir_obj.mir-op-local 0 0 0 0 0 0 rsp))]
+    (for [k (iterator.range 0 31)]
+      (let
+        [row : (Array i64 9) (array-ref rows k)]
+        (test.assert-i64-eq
+          (frame-base-behind
+            (array-ref row 0)
+            0
+            0
+            (mir_obj.MirInstr
+              (cast (array-ref row 1) : u8)
+              (cast (array-ref row 2) : u8)
+              (cast (array-ref row 3) : u8)
+              (cast (array-ref row 4) : u8)
+              (cast (array-ref row 5) : u8)
+              (cast (array-ref row 6) : u8)
+              (cast 0 : u8)
+              (cast 0 : u8)
+              (array-ref row 7)))
+          (array-ref row 8)
+          (str_cat.str-cat "row " (string.int->string k)))))
+    (let
+      [cmp (mir_leaf.mk-ins mir_obj.mir-op-cmp-rr 8 3 3 0 0 0)]
+      [call (mir_leaf.mk-ins mir_obj.mir-op-call-sym 0 0 0 0 0 0)]
+      (test.assert-i64-eq
+        (frame-base-behind 6 1 0 cmp)
+        rsp
+        "an address with an index is another one")
+      (test.assert-i64-eq
+        (frame-base-behind 3 2 0 cmp)
+        3
+        "a block entered from above")
+      (test.assert-i64-eq
+        (frame-base-behind 3 3 0 cmp)
+        rsp
+        "a block something jumps to")
+      ;; The anchor holds in every block, and nothing else does.
+      (test.assert-i64-eq (frame-base-behind 5 3 32 cmp) 5 "the anchor")
+      (test.assert-i64-eq (frame-base-behind 5 0 32 call) 5 "the anchor")
+      (test.assert-i64-eq
+        (frame-base-behind
+          5
+          0
+          32
+          (mir_leaf.mk-ins mir_obj.mir-op-alu-ri 8 rsp 0 0 0 8))
+        5
+        "a block behind an epilogue has the anchor")
+      (test.assert-i64-eq (frame-base-behind 3 3 32 cmp) rsp "not the anchor"))))
+
+;; A call says which register held the result address it returns: the first
+;; argument's of the target. A later argument, or a C function, says none.
+(test
+  mir-calls-name-the-result-address-they-return
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @cmk symbol \"cmk\" : (-> (Ptr i64) i64 i64) abi c
+function @mk(p=%0:(Ptr i64), a=%1:i64) -> i64 vars 2 cold {
+entry:
+  store_ptr %0, %1 : i64
+  return %1
+}
+function @late(a=%0:i64, p=%1:(Ptr i64)) -> i64 vars 2 cold {
+entry:
+  store_ptr %1, %0 : i64
+  return %0
+}
+function @first(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 5 cold {
+entry:
+  %2 = call mk([sret arg 0] %1, %0) : i64
+  %3 = add %2, %0 : i64
+  return %3
+}
+function @second(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 5 cold {
+entry:
+  %2 = call late([sret arg 1] %0, %1) : i64
+  %3 = add %2, %0 : i64
+  return %3
+}
+function @plain(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 5 cold {
+entry:
+  %2 = call mk(%1, %0) : i64
+  %3 = add %2, %0 : i64
+  return %3
+}
+function @outer(x=%0:i64, p=%1:(Ptr i64)) -> i64 vars 5 cold {
+entry:
+  %2 = call cmk([sret arg 0] %1, %0) : i64
+  %3 = add %2, %0 : i64
+  return %3
+}"]
+    (for [win? (array false true)]
+      (let
+        [u
+          (ir-unit
+            (& text)
+            (if win?
+              (be_state.CompilerBackendTarget.Windows)
+              (be_state.CompilerBackendTarget.Linux))
+            2
+            true)]
+        [calls : i64 0]
+        (for [fu (& u.fn-units)]
+          (for [k
+            (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+            (let
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots k)]
+              (when
+                (= (cast ins.op : i64) mir_obj.mir-op-call-sym)
+                (+= calls 1)
+                (test.assert-i64-eq
+                  (cast ins.cc : i64)
+                  (if (string.contains (& fu.symbol) "first")
+                    (if win?
+                      1
+                      7)
+                    0)
+                  (string.copy fu.symbol))))))
+        (test.assert-i64-eq calls 4 "four calls")))))
+
+;; The work per frame access does not grow with the block: one that did would
+;; run into the test's deadline.
+(test
+  mir-frame-bases-of-a-large-block-take-linear-time
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [none : i64 mir_leaf.no-reg]
+    [n : i64 400000]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [r (iterator.range 0 10)]
+      (unless
+        (or (= r mir_leaf.r-rsp) (= r mir_leaf.r-rbp))
+        (push-ins!
+          (&mut b)
+          mir_obj.mir-op-lea-idx
+          8
+          r
+          mir_leaf.r-rsp
+          none
+          (+ 4096 (* 256 r)))))
+    (for [k (iterator.range 0 n)]
+      (push-ins!
+        (&mut b)
+        mir_obj.mir-op-load
+        8
+        10
+        mir_leaf.r-rsp
+        none
+        (+ 4096 (* 8 (% k 64)))))
+    (mir_leaf.reuse-bases! (&mut b) 0)
+    (for [k (iterator.range 0 n)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref b.instrs.slots (+ 8 k))]
+        (unless
+          (and
+            (!= (cast ins.src1 : i64) mir_leaf.r-rsp)
+            (=
+              (+ (* 256 (cast ins.src1 : i64)) (mir_obj.mir-instr-disp ins))
+              (* 8 (% k 64))))
+          (io.panic "a load of another word"))))))
 
 ;; `name`'s first compare with memory as `w << 40 | imm << 8 | cc`, the
 ;; condition being the one the next instruction reads; -1 without one.
