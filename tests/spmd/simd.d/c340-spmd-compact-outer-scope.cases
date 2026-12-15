@@ -1,0 +1,9 @@
+# spmd-compact evaluates start, end and slot seed in the enclosing scope (#11817).
+target -
+
+case c340-spmd-compact-outer-scope-runtime
+source tests/spmd/c340_spmd_compact_outer_scope.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42

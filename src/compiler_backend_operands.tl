@@ -532,10 +532,6 @@
     [(Min)
       (match elem-ty
         [(I64) "vpminsq"]
-        [(I16) "vpminsw"]
-        [(U16) "vpminuw"]
-        [(I8) "vpminsb"]
-        [(U8) "vpminub"]
         [_ (compiler-backend-avx2-vector-reduce-op-mnemonic op elem-ty)])]
     [(Max)
       (match elem-ty
@@ -2938,31 +2934,6 @@
           4
           acc-xmm
           scratch-xmm))]
-    [(or (I16) (U16) (I8) (U8))
-      (str_cat.str-cat
-        (compiler-backend-vector-reduce-byte-shift-asm
-          mnemonic
-          8
-          acc-xmm
-          scratch-xmm)
-        (compiler-backend-vector-reduce-byte-shift-asm
-          mnemonic
-          4
-          acc-xmm
-          scratch-xmm)
-        (compiler-backend-vector-reduce-byte-shift-asm
-          mnemonic
-          2
-          acc-xmm
-          scratch-xmm)
-        (match elem-ty
-          [(or (I8) (U8))
-            (compiler-backend-vector-reduce-byte-shift-asm
-              mnemonic
-              1
-              acc-xmm
-              scratch-xmm)]
-          [_ ""]))]
     [_ ""]))
 
 (define (compiler-backend-avx2-i64-cmp-blend-asm
@@ -3057,7 +3028,6 @@
       [supported? : bool
         (match elem-ty
           [(or (F32) (F64) (I64) (I32)) true]
-          [(or (I16) (U16) (I8) (U8)) avx512?]
           [_ false])]
       (if (not supported?)
         ""
@@ -3380,45 +3350,21 @@
             ", %xmm0\n    movdqa %xmm0, %xmm1\n    psrldq $8, %xmm1\n    paddd %xmm1, %xmm0\n    movdqa %xmm0, %xmm1\n    psrldq $4, %xmm1\n    paddd %xmm1, %xmm0\n")]
         [_ ""])]
     [(F64)
-      (let
-        [scalar-op : String
-          (match op
-            [(Sum) "addsd"]
-            [(Min) "minsd"]
-            [(Max) "maxsd"]
-            [_ ""])]
-        (if (= (string.string-length (& scalar-op)) 0)
-          ""
+      (match op
+        [(Sum)
           (str_cat.str-cat
             "    movapd "
             xmm
-            ", %xmm0\n    movapd %xmm0, %xmm1\n    unpckhpd %xmm1, %xmm1\n    "
-            scalar-op
-            " %xmm1, %xmm0\n")))]
+            ", %xmm0\n    movapd %xmm0, %xmm1\n    unpckhpd %xmm1, %xmm1\n    addsd %xmm1, %xmm0\n")]
+        [_ ""])]
     [(F32)
-      (let
-        [packed-op : String
-          (match op
-            [(Sum) "addps"]
-            [(Min) "minps"]
-            [(Max) "maxps"]
-            [_ ""])]
-        [scalar-op : String
-          (match op
-            [(Sum) "addss"]
-            [(Min) "minss"]
-            [(Max) "maxss"]
-            [_ ""])]
-        (if (= (string.string-length (& packed-op)) 0)
-          ""
+      (match op
+        [(Sum)
           (str_cat.str-cat
             "    movaps "
             xmm
-            ", %xmm0\n    movaps %xmm0, %xmm1\n    shufps $78, %xmm1, %xmm1\n    "
-            packed-op
-            " %xmm1, %xmm0\n    movaps %xmm0, %xmm1\n    shufps $177, %xmm1, %xmm1\n    "
-            scalar-op
-            " %xmm1, %xmm0\n")))]
+            ", %xmm0\n    movaps %xmm0, %xmm1\n    shufps $78, %xmm1, %xmm1\n    addps %xmm1, %xmm0\n    movaps %xmm0, %xmm1\n    shufps $177, %xmm1, %xmm1\n    addss %xmm1, %xmm0\n")]
+        [_ ""])]
     [_ ""]))
 
 (define (compiler-backend-emit-sse2-vector-reduce

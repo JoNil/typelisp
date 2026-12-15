@@ -3039,6 +3039,7 @@
     [else "%rax"]))
 
 (defenum CompilerBackendSharedObjectLine
+  (:must-use)
   (Ok String)
   (Err String))
 
@@ -4011,6 +4012,7 @@
                                   prefix-buf)))))))))))))))))
 
 (defenum ResultCompilerBackendGlobals
+  (:must-use)
   (Ok text_buf.TextBuf)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 

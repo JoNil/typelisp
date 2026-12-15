@@ -10,7 +10,6 @@
 (import source_text_core as source_text)
 (import compiler_load as load)
 (import compiler_intern as ci)
-(import compiler_owned_view as owned_view)
 (import compiler_typecheck_core as tc)
 (import stdlib.arena)
 (import stdlib.io)
@@ -103,7 +102,7 @@
         (unless
           (string.eq
             (load.compiler-load-session-state-dotted-module-path-id
-              (owned_view.compiler-owned-shared-view state)
+              (& state)
               17
               "cache.scratch.owner")
             "cache/scratch/owner.tl")
@@ -111,17 +110,16 @@
     [_retire-scratch : unit (arena.destroy-safe! scratch)]
     [hit : String
       (load.compiler-load-session-state-dotted-module-path-id
-        (owned_view.compiler-owned-shared-view state)
+        (& state)
         17
         "cache.scratch.owner")]
     [miss : String
       (load.compiler-load-session-state-dotted-module-path-id
-        (owned_view.compiler-owned-shared-view state)
+        (& state)
         18
         "cache.caller.copy")]
     [_reset : unit
-      (load.compiler-load-session-state-dotted-path-cache-reset!
-        (owned_view.compiler-owned-shared-view state))]
+      (load.compiler-load-session-state-dotted-path-cache-reset! (& state))]
     (and
       (string.eq hit "cache/scratch/owner.tl")
       (string.eq miss "cache/caller/copy.tl")

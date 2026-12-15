@@ -22454,9 +22454,23 @@
             (& (ast.ast-extern-metadata-abi (deref metadata))))]
         [_ false]))))
 
+;; Whether the C extern `name-id` links to a volatile pointer helper.
+(define (lower-volatile-helper-extern?
+  [ctx : tc_core.TcContext]
+  [name-id : i64]) : bool
+  (match (csym.compiler-symbols-decl-at-index
+    (tc_core.tc-context-symbols ctx)
+    (csym.compiler-symbol-handle-index
+      (lower-top-level-value-handle-id ctx name-id)))
+    [(Ok (Extern _ _ _ metadata _))
+      (cabi.compiler-abi-volatile-helper-symbol?
+        (ast.ast-extern-metadata-symbol (& (deref metadata))))]
+    [_ false]))
+
 ;; Whether `name-id`, a value of function type `ty`, is a C extern with an
-;; aggregate parameter or result or a narrow integer parameter, which the C call
-;; must extend. The closure adapter serves any other extern.
+;; aggregate parameter or result, a narrow integer parameter, which the C call
+;; must extend, or a link to a volatile pointer helper, whose calls are emitted
+;; inline (#11809). The closure adapter serves any other extern.
 ;; No type is an aggregate on one target only, so any C target's class tells.
 (define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
@@ -22469,6 +22483,7 @@
       [(Func params ret)
         (let
           [count : i64 (tc_core.tc-context-type-list-len ctx params)]
+          (when (lower-volatile-helper-extern? ctx name-id) (return true))
           (for [index (iterator.range 0 (+ count 1))]
             (let
               [value-ty : ast.AstType
@@ -22492,8 +22507,8 @@
           false)]
       [_ false])))
 
-;; A C extern with an aggregate signature as a function value. Closure calls use
-;; the internal convention, so the value is an internal function
+;; Such a C extern as a function value. Closure calls use the internal
+;; convention and need a body to call, so the value is an internal function
 ;; `(lambda (params) (extern params))`, whose body is an ordinary direct C call.
 (define (lower-c-extern-function-value
   [scope : LowerExprScope]
@@ -49158,6 +49173,8 @@
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-acc-id state))]
     [end-name-id : i64
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-end-id state))]
+    [start-name-id : i64
+      (cis.intern-lower-private-identity-raw (lower-spmd-reduce-start-id state))]
     [zero-id : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     [one-id : i64
@@ -49220,12 +49237,19 @@
             (array
               (ast.ast-expr-if-with-pools pools keep-id selected-id unit-id)
               (lower-spmd-inc-index-expr pools index-id))))
+        ;; Start, end and seed are evaluated in source order in the enclosing
+        ;; scope, as for `spmd-reduce` and `spmd-scan`; the index is bound
+        ;; last so an index spelled like an outer local cannot capture them.
         (lower-spmd-bindings
           (&
             (array
-              (ast.ast-let-binding-id index-id (Some (I64)) start-id)
+              (ast.ast-let-binding-id start-name-id (Some (I64)) start-id)
               (ast.ast-let-binding-id end-name-id (Some (I64)) end-id)
-              (ast.ast-let-binding-id cursor-id (Some (I64)) init-id))))
+              (ast.ast-let-binding-id cursor-id (Some (I64)) init-id)
+              (ast.ast-let-binding-id
+                index-id
+                (Some (I64))
+                (lower-spmd-var-expr pools start-name-id)))))
         (lower-spmd-var-expr pools cursor-id))]
     (lower-expr-id (LowerExprScope ctx env type-env) state root-id)))
 
@@ -58568,16 +58592,22 @@
 (define (lower-predicated-tail-limit [offset : i64]) : i64
   (- 9223372036854775807 offset))
 
+;; Whether the predicated tail may run its one masked gang at `index` and end
+;; the loop. Besides bounds, the gang must cover every remaining iteration:
+;; the gang loop's entry guard refuses some starts (any below zero, #11845),
+;; and the scalar tail then reaches here with several gangs left.
 (define (lower-predicated-tail-ok
   [state : LowerState]
   [index-var : i64]
   [end-value : (& end-value ir.CompilerIrValue)]
-  [arrays : LowerArrayVarSet]) : LowerExpr
+  [arrays : LowerArrayVarSet]
+  [lanes : i64]) : LowerExpr
   (let
     [s : LowerState state]
     [max-offset : i64 (lower-array-var-set-max-offset arrays)]
     [ok : ir.CompilerIrValue Unit]
     [within : ir.CompilerIrValue Unit]
+    [remaining : ir.CompilerIrValue Unit]
     (lower-spmd-bind-value!
       s
       ok
@@ -58591,10 +58621,15 @@
         end-value
         (& (I64 (lower-predicated-tail-limit max-offset)))))
     (lower-spmd-bind-value! s ok (lower-emit-binop s (And) ok within (Bool)))
+    ;; Only read when `0 <= index`, where `end - index` cannot overflow.
+    (lower-spmd-bind-value!
+      s
+      remaining
+      (lower-emit-binop s (Sub) (deref end-value) (Var index-var) (I64)))
     (lower-spmd-bind-value!
       s
       within
-      (lower-vector-loop-i64-compare s (Le) (& (Var index-var)) end-value))
+      (lower-vector-loop-i64-compare s (Le) (& remaining) (& (I64 lanes))))
     (match (lower-emit-binop s (And) ok within (Bool))
       [(Expr next-s value _)
         (lower-predicated-array-set-end-ok
@@ -61815,8 +61850,9 @@
             (match (& lowered)
               [(Expr body-state value _)
                 (let
-                  ;; Masked lowering represents a uniform result as identical
-                  ;; lanes; the private uniform ABI returns one scalar value.
+                  ;; The private uniform ABI returns one scalar value. Masked
+                  ;; lowering defines a uniform result only in active lanes
+                  ;; (#11828), so read it from an active lane.
                   [return-expr : LowerExpr
                     (cond
                       [(or
@@ -61824,14 +61860,27 @@
                           (tc_core.tc-type-eq (deref (& ret-ty)) (Unit)))
                         lowered]
                       [(lower-type-bool? ret-ty)
-                        (lower-emit-mask-reduce body-state (Any) value lanes)]
-                      [else
-                        (lower-emit-vector-reduce
+                        (lower-emit-mask-reduce
                           body-state
-                          (Min)
-                          value
+                          (Any)
+                          (&
+                            (lower-built-value
+                              (lower-emit-mask-binop
+                                body-state
+                                (And)
+                                (& (Var 0))
+                                value
+                                lanes)))
+                          lanes)]
+                      [else
+                        (match (lower-first-active-lane
+                          body-state
+                          (Var 0)
+                          (lower-ir-copy-value value)
                           lanes
-                          (& ret-ty))])]
+                          (& ret-ty))
+                          [(Err message) (return (Err message))]
+                          [(Ok first) first])])]
                   [source-params : ir.CompilerIrParamSeq
                     (match (& return-expr)
                       [(Expr return-state _ _)
@@ -63563,7 +63612,12 @@
                 (lower-spmd-bind-value!
                   s
                   tail-safe
-                  (lower-predicated-tail-ok s index-var (& end-value) arrays))
+                  (lower-predicated-tail-ok
+                    s
+                    index-var
+                    (& end-value)
+                    arrays
+                    lanes))
                 (set!
                   s
                   (lower-spmd-branch-to-body
@@ -65802,18 +65856,90 @@
         (lower-built-value
           (lower-vector-loop-i64-compare s (Ne) (& (Var bits)) (& (I64 0))))]
       (lower-spmd-branch-to-body s any run exit))
-    ;; bit_length(bits & -bits) - 1 is ctz for every nonzero u64.
+    (lower-emit-lowest-lane s (Var bits) low lane-var)
     (let
-      [neg
-        (lower-built-value (lower-emit-binop s (Sub) (I64 0) (Var bits) (U64)))]
-      [length (lower-fresh-var-id s)]
       [minus-one
         (lower-built-value (lower-emit-binop s (Sub) (Var bits) (I64 1) (U64)))]
-      (lower-state-emit s (BinOp low (BitAnd) neg (Var bits) (U64)))
-      (lower-state-emit s (UnOp length (BitLength) (Var low) (U64)))
-      (lower-state-emit s (BinOp lane-var (Sub) (Var length) (I64 1) (I64)))
       (lower-state-emit s (BinOp bits (BitAnd) (Var bits) minus-one (U64))))
     (LowerActiveLoop lane-var low header exit)))
+
+;; Set `low` to the lowest set bit of `bits` and `lane` to its index:
+;; bit_length(bits & -bits) - 1 is ctz for every nonzero u64.
+(define (lower-emit-lowest-lane
+  [s : LowerState]
+  [bits : ir.CompilerIrValue]
+  [low : i64]
+  [lane : i64]) : unit
+  (let
+    [neg
+      (lower-built-value
+        (lower-emit-binop s (Sub) (I64 0) (lower-ir-copy-value (& bits)) (U64)))]
+    [length (lower-fresh-var-id s)]
+    (lower-state-emit s (BinOp low (BitAnd) neg bits (U64)))
+    (lower-state-emit s (UnOp length (BitLength) (Var low) (U64)))
+    (lower-state-emit s (BinOp lane (Sub) (Var length) (I64 1) (I64)))
+    unit))
+
+;; Spill a gang value to a frame slot so single lanes can be loaded.
+(define (lower-spill-gang
+  [s : LowerState]
+  [value : ir.CompilerIrValue]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (let
+    [home
+      (lower-built-value
+        (try
+          (lower-reserve-inline-storage
+            s
+            (lower-simd-vector-bytes (lower-state-mode s))
+            (& (U64)))))]
+    (lower-emit-vector-store-data
+      s
+      (lower-ir-copy-value (& home))
+      (I64 0)
+      value
+      lanes
+      ty)
+    (Ok (Expr s home (U64)))))
+
+(define (lower-load-spilled-lane
+  [s : LowerState]
+  [value : i64]
+  [home : (& ir.CompilerIrValue)]
+  [lane : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]) : LowerState
+  (let
+    [addr (lower-built-value (lower-emit-gep s home lane ty))]
+    (lower-state-emit s (Load value addr (deref ty)))))
+
+;; A uniform value computed by masked code is only meaningful in active lanes;
+;; read it from the lowest one (the highest lane when none is active).
+(define (lower-first-active-lane
+  [s : LowerState]
+  [active : ir.CompilerIrValue]
+  [value : ir.CompilerIrValue]
+  [lanes : i64]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (let
+    [bits
+      (lower-built-value
+        (lower-emit-binop
+          s
+          (BitOr)
+          (lower-active-bits s (Some active) lanes)
+          (I64 (shl 1 (- lanes 1)))
+          (U64)))]
+    [low (lower-fresh-var-id s)]
+    [lane (lower-fresh-var-id s)]
+    [home (lower-built-value (try (lower-spill-gang s value lanes ty)))]
+    [value (lower-fresh-var-id s)]
+    (lower-emit-lowest-lane s bits low lane)
+    (Ok
+      (Expr
+        (lower-load-spilled-lane s value (& home) (Var lane) ty)
+        (Var value)
+        (deref ty)))))
 
 (defstruct LowerLaneCapture
   (name i64)
@@ -65863,17 +65989,7 @@
                     [addr
                       (lower-built-value
                         (try
-                          (lower-reserve-inline-storage
-                            s
-                            (lower-simd-vector-bytes (lower-state-mode s))
-                            (& (U64)))))]
-                    (lower-emit-vector-store-data
-                      s
-                      (lower-ir-copy-value (& addr))
-                      (I64 0)
-                      (Var v)
-                      lanes
-                      (& (deref (& ty))))
+                          (lower-spill-gang s (Var v) lanes (& (deref (& ty))))))]
                     (__tl_array-push! captures (LowerLaneCapture name addr ty)))]
                 [else unit]))])))
     (let
@@ -65910,15 +66026,12 @@
                 (lower-ir-copy-value (& capture.home))
                 (Var loop.low)
                 (U64)))
-            (let
-              [addr
-                (lower-built-value
-                  (lower-emit-gep
-                    s
-                    (& (lower-ir-copy-value (& capture.home)))
-                    (Var lane-var)
-                    (& capture.ty)))]
-              (lower-state-emit s (Load value addr (deref (& capture.ty))))))
+            (lower-load-spilled-lane
+              s
+              value
+              (& capture.home)
+              (Var lane-var)
+              (& capture.ty)))
           (set!
             scalar-env
             (sym_i64_env.sym-i64-bind-id scalar-env capture.name value))))
@@ -79651,9 +79764,9 @@
                 driver.job-state
                 pre-macro.pools)
               (load.compiler-load-session-state-program-cache-clear!
-                (lower-global-shared-view driver.load-state))
+                (& driver.load-state))
               (load.compiler-load-session-state-runtime-prelude-cache-clear!
-                (lower-global-shared-view driver.load-state))
+                (& driver.load-state))
               (tc_core.tc-prefix-snapshot-cache-clear-for-state!
                 driver.prefix-cache))
             (when
@@ -80282,7 +80395,7 @@
       (tc_core.tc-prefix-snapshot-cache-clear-for-state!
         (& context.prefix-cache))
       (load.compiler-load-session-state-dotted-path-cache-reset!
-        (owned_view.compiler-owned-reference-shared-view (& context.load-state)))
+        (& context.load-state))
       (load.compiler-load-session-state-release-stdlib-proofs!
         (& context.load-state))
       (load.compiler-load-session-state-embedded-provenance-reset!
