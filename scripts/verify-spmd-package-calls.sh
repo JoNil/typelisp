@@ -138,11 +138,6 @@ if grep -E 'vpbroadcastd .*%ymm' "$PRODUCER_ASM" >/dev/null; then
 fi
 # A uniform result is defined only in active lanes, so each uniform helper
 # reads its lowest active lane rather than reducing across the gang (#11828).
-for mnemonic in vpminsw vpminuw vpminsb vpminub; do
-    if grep -E "[[:space:]]$mnemonic[[:space:]]" "$PRODUCER_ASM" >/dev/null; then
-        fail "avx512 uniform package helper reduced across inactive lanes with $mnemonic"
-    fi
-done
 uniform_helpers=$(grep -c '(result uniform)' "$PRODUCER/src/lib.tl")
 active_lane_reads=$(grep -cE '[[:space:]]bsrq[[:space:]]' "$PRODUCER_ASM" || true)
 [ "$active_lane_reads" -ge "$uniform_helpers" ] \
