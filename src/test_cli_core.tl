@@ -5787,7 +5787,7 @@
               source)))
         1])))
 
-;; A `(test` form that opens a line, after any indentation.
+;; A `(test` marker followed by a delimiter.
 (define (tltest-inline-marker-at?
   [source : (& source str)]
   [idx : i64]
@@ -5803,15 +5803,17 @@
 (define (tltest-text-has-inline-tests? [text : (& str)]) : bool
   (let
     [n : i64 (string.string-length text)]
-    [open : bool true]
-    (for [i (iterator.range 0 n)]
+    [i : i64 0]
+    (while (< i n)
       (let
         [c : char (string.string-ref text i)]
         (cond
-          [(or (= c '\n') (= c '\r')) (set! open true)]
-          [(and open (or (= c ' ') (= c '\t'))) unit]
-          [(and open (tltest-inline-marker-at? text i n)) (return true)]
-          [else (set! open false)])))
+          [(= c ';') (set! i (source_text.source-text-skip-line text i n))]
+          [(= c '"') (set! i (source_text.source-text-skip-string text i n))]
+          [(= c '\'')
+            (set! i (source_text.source-text-skip-char-literal text i n))]
+          [(and (= c '(') (tltest-inline-marker-at? text i n)) (return true)]
+          [else (+= i 1)])))
     false))
 
 (defenum TltestInlineDiscovery
