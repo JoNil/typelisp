@@ -109701,10 +109701,10 @@ i0.cont:
     [loop-label : i64 (ir.compiler-ir-label "loop")]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out.func))]
     (test.assert-true
-      (!= out.licm-noop-storage 0)
+      (!= out.memos.licm-noop-storage 0)
       "early licm (late?=false) must record its no-op memo on bitcast-only loop")
     (test.assert-true
-      (= out.post-lftr-licm-noop-storage 0)
+      (= out.memos.post-lftr-licm-noop-storage 0)
       "post_lftr_licm (late?=true) must rewrite and leave its no-op memo unset")
     (test.assert-true
       (> (opt-test-count-bitcast-in-label (& blocks) entry-label) 0)
@@ -109887,8 +109887,8 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.licm-noop-storage before-storage)
-      (set! state.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-storage before-storage)
+      (set! state.memos.licm-noop-frame before-frame)
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
@@ -109911,8 +109911,8 @@ i0.cont:
           (not
             (opt.opt-pass-same-body?
               (& after.func)
-              after.licm-noop-storage
-              after.licm-noop-frame))
+              after.memos.licm-noop-storage
+              after.memos.licm-noop-frame))
           "copy_fwd edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -109961,8 +109961,8 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.licm-noop-storage before-storage)
-      (set! state.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-storage before-storage)
+      (set! state.memos.licm-noop-frame before-frame)
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
@@ -109987,8 +109987,8 @@ i0.cont:
           (not
             (opt.opt-pass-same-body?
               (& after.func)
-              after.licm-noop-storage
-              after.licm-noop-frame))
+              after.memos.licm-noop-storage
+              after.memos.licm-noop-frame))
           "nrvo edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -110030,8 +110030,8 @@ i0.cont:
       [before-gen : i64 state.body-gen]
       [before-storage : u64 (opt.opt-pass-body-storage (& state.func))]
       [before-frame : i64 (opt.opt-pass-frame state)]
-      (set! state.licm-noop-storage before-storage)
-      (set! state.licm-noop-frame before-frame)
+      (set! state.memos.licm-noop-storage before-storage)
+      (set! state.memos.licm-noop-frame before-frame)
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
@@ -110054,8 +110054,8 @@ i0.cont:
           (not
             (opt.opt-pass-same-body?
               (& after.func)
-              after.licm-noop-storage
-              after.licm-noop-frame))
+              after.memos.licm-noop-storage
+              after.memos.licm-noop-frame))
           "slot_fwd join edit must invalidate prior LICM no-op memo")
         (test.assert-true
           (opt-test-ctx-blocks-match-func? type-segment-bases (& after))
@@ -110782,9 +110782,10 @@ i0.cont:
       "TotalEnumSwitch with known trap-label must be accepted")))
 
 (test
-  c342-pr1-opt-round-state-and-def-index-invariants
+  c342-pr1-opt-round-state-invariants
   ;; Verify OptAnalysisCache boxing + OptCfgIndex deduplication sizes, zero-copy
-  ;; opt-pass-ctx-ref borrowing, packed u64 label table, and O(1) OptDefIdx.
+  ;; opt-pass-ctx-ref borrowing, read-only empty-context sentinel, observe? flag,
+  ;; and packed u64 label table.
   (test.assert-i64-eq
     (comptime (size-of (type opt.OptAnalysisCache)))
     16
@@ -110825,11 +110826,16 @@ i0.cont:
       (opt.opt-cfg-index-block-count (& empty-ctx.doms.index))
       0
       "opt-pass-ctx-ref on Empty analysis must borrow empty singleton")
+    (test.assert-i64-eq
+      empty-ctx.arena
+      -1
+      "empty OptCfgContext must use arena=-1 so tl_arena_current()==0 never mutates it")
+    (test.assert-false
+      empty-state.observe?
+      "OptPassState.observe? must be false when trace/dump flags are off")
     (let
       [ready : opt.OptPassState (opt.opt-pass-ensure-context empty-state)]
       [live-ctx (opt.opt-pass-ctx-ref ready)]
-      [live-blocks (opt.opt-function-blocks (& ready.func))]
-      [defs (opt.opt-def-idx-build (& live-blocks))]
       [lbl : i64 (ir.compiler-ir-label "c342_pr1_lbl")]
       [gen1 : i64 (opt.opt-cfg-label-table-begin!)]
       (test.assert-i64-eq
@@ -110846,13 +110852,4 @@ i0.cont:
         (test.assert-i64-eq
           (opt.opt-cfg-label-table-get lbl gen2)
           -1
-          "packed u64 label table must reject stale generation"))
-      (test.assert-i64-eq
-        (opt.opt-def-idx-resolve (& defs) 1 16)
-        (opt.opt-bce-mb-resolve (& live-blocks) 1 16)
-        "OptDefIdx resolve must match opt-bce-mb-resolve")
-      (test.assert-true
-        (match (opt.opt-def-idx-find (& defs) 2)
-          [(Some (BinOp 2 _ _ _ _)) true]
-          [_ false])
-        "OptDefIdx find must locate var 2 definition in O(1)"))))
+          "packed u64 label table must reject stale generation")))))

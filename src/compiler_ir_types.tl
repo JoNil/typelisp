@@ -2205,35 +2205,43 @@
     [(Varying) (Vector)]
     [(Mask) (Mask)]))
 
-;: The var `instr` defines, or `none` when it defines none. Uses contiguous tag
-;: bands (0..26 inline +8, 27..43 none, 44..54 Box +8 -> +0, 55 SpmdCall).
+;: The var `instr` defines, or `none` when it defines none. One of the
+;: hottest primitives of an optimized self-compile.
 (define (compiler-ir-instr-dst-or
   [instr : (& instr CompilerIrInstr)]
   [none : i64]) : i64
-  (let
-    [words : (Ptr u64)
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of instr) : (Ptr (Ptr u64)))))]
-    [tag : u64
-      (unsafe
-        (ptr-read words))]
-    (cond
-      [(<= tag 26)
-        (unsafe
-          (cast (ptr-read (ptr-offset words 1)) : i64))]
-      [(<= tag 43) none]
-      [(<= tag 54)
-        (unsafe
-          (cast
-            (ptr-read (int->ptr (ptr-read (ptr-offset words 1)) : (Ptr u64)))
-            : i64))]
-      [else
-        (match instr
-          [(SpmdCall payload)
-            (match (& payload.result)
-              [(Unit) none]
-              [(Value dst _ _) dst])]
-          [_ none])])))
+  (match instr
+    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Gep dst _ _ _)
+         (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
+         (UnOp dst _ _ _) (Pack dst _ _) (Word dst _ _ _) (Call dst _ _ _)
+         (Syscall dst _) (Phi dst _ _) (EntryArgc dst) (EntryArgv dst)
+         (EntryEnvp dst) (CpuId dst _ _ _) (Xgetbv dst _) (Splat dst _ _ _)
+         (VectorLoad dst _ _ _ _) (VectorReduce dst _ _ _ _) (LaneId dst _ _)
+         (TailMask dst _ _ _) (MaskNot dst _ _) (MaskBinOp dst _ _ _ _)
+         (MaskReduce dst _ _ _))
+      dst]
+    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
+         (BoundsCheck _ _ _) (VectorStore _) (PredicatedStore _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+         (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
+         (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+      none]
+    [(VectorBinOp payload) payload.dst]
+    [(VectorUnOp payload) payload.dst]
+    [(VectorPrefix payload) payload.dst]
+    [(VectorCompare payload) payload.dst]
+    [(Select payload) payload.dst]
+    [(FloatMulAdd payload) payload.dst]
+    [(PredicatedLoad payload) payload.dst]
+    [(GatherLoad payload) payload.dst]
+    [(VectorShuffle payload) payload.dst]
+    [(CallIndirect payload) payload.dst]
+    [(CallIndirectC payload) payload.dst]
+    [(SpmdCall payload)
+      (match (& payload.result)
+        [(Unit) none]
+        [(Value dst _ _) dst])]))
 
 ;: The var `instr` defines, or -1. Var ids are nonnegative.
 (define (compiler-ir-instr-dst [instr : (& instr CompilerIrInstr)]) : i64
