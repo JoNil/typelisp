@@ -2949,30 +2949,27 @@
   [cell : (MutPtr AstExprNodePoolState)]
   [id : i64]
   [node : (& AstExpr)]) : unit
+  ;; Keep `base-arena`, `respan-records`, and `pool-len` lazy in the macro
+  ;; expansion so the 99% fresh-`Spanned` path avoids 3 cold loads.
   (let
     [seg-bases : i64
       (unsafe
         (deref cell).segment-bases)]
-    [base-arena : i64
-      (unsafe
-        (deref cell).base-arena)]
     [span-slots : i64
       (unsafe
         (deref cell).span-slot-segment-bases)]
     [canonical-records : i64
       (unsafe
         (deref cell).canonical-span-records)]
-    [respan-records : i64
-      (unsafe
-        (deref cell).respan-records)]
-    [pool-len : i64 (ast-expr-pool-cursor-count seg-bases)]
     (ast-expr-span-note-impl!
       seg-bases
-      base-arena
+      (unsafe
+        (deref cell).base-arena)
       span-slots
       canonical-records
-      respan-records
-      pool-len
+      (unsafe
+        (deref cell).respan-records)
+      (ast-expr-pool-cursor-count seg-bases)
       id
       node)))
 

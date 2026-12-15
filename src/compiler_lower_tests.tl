@@ -15261,9 +15261,29 @@
             (= (lower_i64_i64_map.len (& after)) 0)
             (= (lower.lower-alias-overlay-logical-id-or state 31 -1) -1))]
         (lower.lower-alias-overlay-record! state 31 2031)
-        (and
-          empty
-          (= (lower.lower-alias-overlay-logical-id-or state 31 -1) 2031))))))
+        (lower.lower-alias-overlay-record! state 0 2000)
+        (lower.lower-alias-overlay-record! state 31 2032)
+        (let
+          [before-sparse : bool
+            (and
+              (= (lower.lower-alias-overlay-logical-id-or state 31 -1) 2032)
+              (= (lower.lower-alias-overlay-logical-id-or state 0 -1) 2000))]
+          (lower.lower-alias-overlay-reset! state)
+          (let
+            [sparse-after : lower_i64_i64_map.Map
+              (lower.compiler-lower-state-alias-overlay-ids state)]
+            [slots-zero? : bool true]
+            (for [i (iterator.range 0 (array-length sparse-after.slots))]
+              (when
+                (!= (array-ref sparse-after.slots i).key 0)
+                (set! slots-zero? false)))
+            (and
+              empty
+              before-sparse
+              slots-zero?
+              (= (lower_i64_i64_map.len (& sparse-after)) 0)
+              (= (lower.lower-alias-overlay-logical-id-or state 31 -1) -1)
+              (= (lower.lower-alias-overlay-logical-id-or state 0 -1) -1))))))))
 
 (test
   compiler-lower-alias-overlay-map-reuse
