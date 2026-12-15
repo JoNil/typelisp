@@ -6012,6 +6012,11 @@ module can export it; it is reached only by a qualified call such as
 `byte_buf.set!`. Prelude macros such as `when` and `and` are not built-in forms.
 A program may declare the name, but only a `defmacro` replaces the prelude
 macro: a bare call still expands the macro when the name is a function.
+Top-level declaration keywords (`define`, `test`, `defstruct`, ...) are
+reserved for macros: a `defmacro` with one of those names is an error, because
+a bare top-level use is that declaration and never expands. A function,
+parameter or other binding may use the name, since an expression-position call
+is not a declaration.
 
 ### 5.4 Arithmetic and logical operators
 

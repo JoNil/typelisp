@@ -378,7 +378,7 @@
       (Ok
         (try
           (tlci_core.tlci-emit-native-package-image
-            (& metadata)
+            metadata
             build-hash
             host-platform
             (&

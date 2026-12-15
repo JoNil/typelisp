@@ -1231,7 +1231,7 @@
                       (& paths))
                     decls
                     paths
-                    (cli_svec.clone-vec (& roots))
+                    roots
                     (tltest.tltest-cfgs (Linux) (& (tltest.tltest-invocation)))
                     (string.copy (& source))
                     (& (tltest.tltest-invocation))

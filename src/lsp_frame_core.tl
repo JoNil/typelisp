@@ -8295,9 +8295,7 @@
     (for [index (iterator.range 0 cache.len)]
       (let
         [entry : lvf.LspWorkspaceSemanticCacheEntry
-          (owned_view.compiler-owned-array-element-shared-view
-            cache.slots
-            index)]
+          (owned_view.compiler-owned-element-view cache.slots index)]
         ;; Move the independent owner; old state destruction never walks
         ;; stale cache rows.
         (unsafe
@@ -9201,7 +9199,7 @@
   [index : i64])
   (:cold) : lvf.LspWorkspaceSemanticFact
   (if (and (>= index 0) (< index facts.len))
-    (owned_view.compiler-owned-array-element-shared-view facts.slots index)
+    (owned_view.compiler-owned-element-view facts.slots index)
     (lsp-workspace-semantic-fact-fallback)))
 
 (define (lsp-workspace-semantic-facts-contain?
@@ -10407,7 +10405,9 @@
   (match result
     [(Continue next-documents)
       (match (lsp-file-uri-to-path uri)
-        [(Err _) (Continue state)]
+        [(Err _)
+          (set! state.documents next-documents)
+          (Continue state)]
         [(Ok path)
           (let
             [previous : i64 (arena.tl_arena_current)]
@@ -10618,13 +10618,18 @@
   (:cold) : unit
   (unless
     (>= (lsp-workspace-roots-find-uri (& workspace.roots) (& root.uri)) 0)
-    (lsp-workspace-roots-push!
-      (&mut workspace.roots)
-      (owned_view.compiler-owned-shared-view root))
-    (lsp-workspace-index-adopt-rootless-overlays! workspace docs root)
-    ;; Discover only the added root. URI de-duplication preserves the first
-    ;; root in client order when roots overlap.
-    (lsp-workspace-index-build-root! workspace docs root)))
+    (lsp-workspace-roots-push! (&mut workspace.roots) root)
+    (let
+      [root-index : i64 (- (lsp-workspace-roots-len (& workspace.roots)) 1)]
+      [added-root : lvf.LspWorkspaceRoot
+        (lsp-workspace-roots-get (& workspace.roots) root-index)]
+      (lsp-workspace-index-adopt-rootless-overlays!
+        workspace
+        docs
+        (& added-root))
+      ;; Discover only the added root. URI de-duplication preserves the first
+      ;; root in client order when roots overlap.
+      (lsp-workspace-index-build-root! workspace docs added-root))))
 
 (define (lsp-workspace-folders-remove-items!
   [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
@@ -14207,42 +14212,41 @@
           (lsp-analysis-config resolved (& state.workspace.options))]
         [floor : compiler_load.CompilerLoadReaderFloor
           (compiler_load.compiler-load-session-reader-floor)]
-        [result : LspHandleResult
-          (cond
-            [(string.eq method "textDocument/didOpen")
-              (lsp-server-state-refresh-document-result
-                (owned_view.compiler-owned-shared-view state)
+        [document-result : LspDocumentHandleResult
+          (let
+            [docs : lsp_document_vec.Vec
+              (replace!
+                state.documents
+                (lsp_document_vec.Vec (__tl_make-array lvf.LspDocument 0) 0))]
+            (cond
+              [(string.eq method "textDocument/didOpen")
                 (lsp-did-open
                   params
-                  state.documents
+                  docs
                   analysis.stdlib-bindings
                   analysis.cfgs
                   (& analysis.project)
                   (& analysis.lint)
-                  analysis.error-limit)
-                uri
-                false)]
-            [(string.eq method "textDocument/didChange")
-              (lsp-server-state-refresh-document-result
-                (owned_view.compiler-owned-shared-view state)
+                  analysis.error-limit)]
+              [(string.eq method "textDocument/didChange")
                 (lsp-did-change
                   params
-                  state.documents
+                  docs
                   analysis.stdlib-bindings
                   analysis.cfgs
                   (& analysis.project)
                   (& analysis.lint)
-                  analysis.error-limit)
-                uri
-                false)]
-            [else
-              ;; Closing an overlay reloads the current disk file when it remains
-              ;; eligible; a preceding watched delete therefore removes the row.
-              (lsp-server-state-refresh-document-result
-                (owned_view.compiler-owned-shared-view state)
-                (lsp-did-close params state.documents)
-                uri
-                false)])]
+                  analysis.error-limit)]
+              [else
+                ;; Closing an overlay reloads the current disk file when it remains
+                ;; eligible; a preceding watched delete therefore removes the row.
+                (lsp-did-close params docs)]))]
+        [result : LspHandleResult
+          (lsp-server-state-refresh-document-result
+            state
+            document-result
+            uri
+            false)]
         (when
           (compiler_load.compiler-load-session-cache-enabled?)
           (compiler_load.compiler-load-session-reset-pools-to-reader-floor!
@@ -15325,6 +15329,10 @@
         [else
           (let
             [uri : String (lsp-message-document-uri (& message))]
+            [stashed-docs : lsp_document_vec.Vec
+              (replace!
+                state.documents
+                (lsp_document_vec.Vec (__tl_make-array lvf.LspDocument 0) 0))]
             [document-result : LspDocumentHandleResult
               (match (lsp-resolve-uri-compiler-config
                 (& state.workspace)
@@ -15338,8 +15346,7 @@
                         -32602
                         (cdiag.compiler-diagnostic-message (deref error)))]
                     [(Missing) unit])
-                  (Continue
-                    (owned_view.compiler-owned-shared-view state.documents))]
+                  (Continue stashed-docs)]
                 [(Ok resolved project lint-source)
                   (let
                     [stdlib-bindings : lsp_svec.Vec
@@ -15348,7 +15355,7 @@
                       (lsp-resolved-cfgs (& resolved.values))]
                     (lsp-handle-document-message
                       message
-                      (owned_view.compiler-owned-shared-view state.documents)
+                      stashed-docs
                       stdlib-bindings
                       job-state
                       cfgs
@@ -15363,8 +15370,12 @@
             (if (lsp-tool-method-mutates-document? method)
               (lsp-server-state-copy-document-result state document-result true)
               (match document-result
-                [(Continue _) (Continue state)]
-                [(Exit _) (Exit state)])))])]))
+                [(Continue next-documents)
+                  (set! state.documents next-documents)
+                  (Continue state)]
+                [(Exit next-documents)
+                  (set! state.documents next-documents)
+                  (Exit state)])))])]))
 
 (define (lsp-known-tool-method? [method : (& method str)])
   (:cold) : bool
