@@ -17691,13 +17691,31 @@
       (lower-register-word-sse-type? (& (ast.ty-node-get inner)))]
     [_ false]))
 
+;; A global operand carries only its symbol. Give the load an explicit f64
+;; definition so Pack and one-word struct users see the same SSE class.
+(define (lower-materialize-sse-global
+  [state : LowerState]
+  [name : i64]
+  [ty : ast.AstType]) : LowerExpr
+  (match (lower-state-alloc-var state)
+    [(Alloc allocated var-id)
+      (Expr
+        (lower-state-emit allocated (Mov var-id (Global name) (F64)))
+        (Var var-id)
+        ty)]))
+
 (define (lower-materialize-register-word
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [from-ty : ast.AstType]
   [word-ty : ast.AstType]) : LowerExpr
   (if (lower-type-eq-borrowed (& from-ty) (& word-ty))
-    (Expr state value word-ty)
+    (match (& value)
+      [(Global name)
+        (if (lower-register-word-sse-type? (& word-ty))
+          (lower-materialize-sse-global state name word-ty)
+          (Expr state value word-ty))]
+      [_ (Expr state value word-ty)])
     (if (lower-register-word-sse-type? (& word-ty))
       (lower-bitcast-value state value (U64) word-ty)
       (Expr state value word-ty))))
@@ -29363,15 +29381,7 @@
                   (= words 1)
                   (lower-register-word-sse-type?
                     (& (lower-register-word-type ctx (& t) 0))))
-                (match (lower-state-alloc-var s)
-                  [(Alloc allocated var-id)
-                    (Ok
-                      (Expr
-                        (lower-state-emit
-                          allocated
-                          (Mov var-id (Global name) (F64)))
-                        (Var var-id)
-                        t))])]
+                (Ok (lower-materialize-sse-global s name t))]
               [else (Ok (Expr s (Global name) t))]))]
         [_ (Ok (Expr s v t))])]))
 
