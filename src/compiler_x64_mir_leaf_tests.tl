@@ -1722,8 +1722,8 @@
                         "framed/calling/phi/alloc/tailcall functions must route through -O1 MIR")
                       (test.assert-i64-eq
                         fn-cnt
-                        5
-                        "-O2 routes exactly the cold functions through MIR"))
+                        6
+                        "-O2 routes the cold and loop-free functions through MIR"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1807,8 +1807,8 @@
                     (test.assert-true
                       (if (= opt-lvl 1)
                         (>= win-cnt 6)
-                        (= win-cnt 5))
-                      "Win64 -O2 routes exactly the cold functions through MIR")
+                        (= win-cnt 6))
+                      "Win64 -O2 routes the cold and loop-free functions through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -7873,3 +7873,205 @@ entry:
       (unit-fn-op-count (& u) "ew_whole" mir_obj.mir-op-push-r)
       2
       "a string used whole keeps both words")))
+
+;; At -O2 a warm function that calls uses MIR when it has no loop, which may be
+;; a block that branches to itself, and no switch.
+(test
+  mir-loop-free-warm-functions-use-framed-mir
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "extern @g symbol \"g\" : (-> i64 i64) abi c
+function @straight(x=%0 : i64) -> i64 vars 2 {
+entry:
+  %1 = call g(%0) : i64
+  return %1
+}
+function @joined(x=%0 : i64) -> i64 vars 5 {
+entry:
+  %1 = eq %0, 0 : i64
+  branch %1, left, right
+left:
+  %2 = call g(1) : i64
+  jump join
+right:
+  %3 = call g(%0) : i64
+  jump join
+join:
+  %4 = phi [%2, left], [%3, right] : i64
+  return %4
+}
+function @looped(x=%0 : i64) -> i64 vars 4 {
+entry:
+  jump head
+head:
+  %1 = phi [%0, entry], [%2, body] : i64
+  %3 = eq %1, 0 : i64
+  branch %3, out, body
+body:
+  %2 = call g(%1) : i64
+  jump head
+out:
+  return %1
+}
+function @selfish(x=%0 : i64) -> i64 vars 4 {
+entry:
+  jump head
+head:
+  %1 = phi [%0, entry], [%2, head] : i64
+  %2 = call g(%1) : i64
+  %3 = eq %2, 0 : i64
+  branch %3, out, head
+out:
+  return %2
+}"]
+    [src
+      "(define (warm_pick [k : i64] [n : i64]) : i64
+  (match k [1 5] [2 (* n 7)] [3 (+ 1 (warm_pick (- n 1) k))] [4 (bit-xor n 13)] [5 17] [6 (* n n)] [_ 1]))
+(define (cold_pick [k : i64] [n : i64]) (:cold) : i64
+  (match k [1 5] [2 (* n 7)] [3 (+ 1 (cold_pick (- n 1) k))] [4 (bit-xor n 13)] [5 17] [6 (* n n)] [_ 1]))
+(define (main) : i64 (bit-and (+ (warm_pick 3 5) (cold_pick 3 6)) 127))
+"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [o2 (ir-unit (& text) target 2 true)]
+        [o1 (ir-unit (& text) target 1 true)]
+        [sw (src-unit (& src) target 2)]
+        (test.assert-i64-eq
+          (unit-fn-frame (& sw) "warm_pick")
+          -1
+          "a switch keeps the legacy path")
+        (test.assert-true
+          (>= (unit-fn-frame (& sw) "cold_pick") 0)
+          "a cold switch uses MIR")
+        (for [name (array "straight" "joined")]
+          (test.assert-true
+            (>= (unit-fn-frame (& o2) name) 0)
+            "a loop-free function uses MIR"))
+        (for [name (array "looped" "selfish")]
+          (test.assert-i64-eq
+            (unit-fn-frame (& o2) name)
+            -1
+            "a loop keeps the legacy path")
+          (test.assert-true (>= (unit-fn-frame (& o1) name) 0) "-O1 uses MIR"))))))
+
+;; A pair that a function makes only to return takes no register of its own.
+(test
+  mir-returned-pack-is-built-in-the-return-registers
+  (let
+    [src
+      "(defstruct Pair (a i64) (b i64))
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (+ (* seen 3) k)) seen)
+(define (swapped [x : i64] [y : i64]) (:cold) : Pair (Pair y x))
+(define (noted [x : i64] [y : i64]) (:cold) : Pair
+  (let [k : i64 (note x)] (Pair (+ y k) 7)))
+(define (main) : i64
+  (let [p : Pair (swapped 3 5)] [q : Pair (noted p.a p.b)]
+    (bit-and (+ (* 10 p.a) (+ p.b (* 3 (+ q.a q.b)))) 127)))
+"]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) lvl)]
+        (test.assert-i64-eq
+          (unit-fn-width-count (& u) "swapped" mir_obj.mir-op-mov-rr 8)
+          2
+          "each word moves once")))
+    (assert-runs-like-legacy (& src) "98|")))
+
+;; The packed clobber summary of @probe, the only function of `text`.
+(define (probe-clobber [text : (& str)]) : i64
+  (let
+    [target (be_state.CompilerBackendTarget.Linux)]
+    [prog (irt.program (string.copy text))]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [scratch (arena.make)]
+    [out : i64 -1]
+    (mir_obj.mir-data-sink-attach! st target)
+    (be_state.compiler-backend-state-set-opt-level! st 2)
+    (be_state.compiler-backend-state-set-emission-target-policy!
+      st
+      (be_state.compiler-backend-target-policy-new target))
+    (match (ir.compiler-ir-clone-program-shell
+      (ast.ast-node-pool-reader-context-current)
+      (& prog))
+      [(Program _ fns exts _)
+        (let
+          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [plan
+            (match (data.compiler-backend-runtime-plan-with-backend-state
+              st
+              prog)
+              [(Ok p) p]
+              [(Err _) (io.panic "probe plan")])]
+          [pi
+            (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+              st
+              bases
+              (& (ir.compiler-ir-global-seq-empty))
+              fns
+              exts
+              (profile_state.compiler-profile-state-new))]
+          [idx
+            (be_state.compiler-backend-source-span-index-build-with-backend-state
+              st
+              (ir.compiler-source-spans-empty))]
+          (match (mir_leaf.mir-try-emit-leaf-function!
+            bases
+            target
+            plan
+            pi
+            (& func)
+            (arena.raw-handle scratch)
+            0
+            -1
+            (& (ir.compiler-source-spans-empty))
+            (& idx))
+            [(Some c) (set! out c)]
+            [(None) unit]))])
+    (arena.destroy-safe! scratch)
+    out))
+
+;; Callers see nothing of what a runtime abort writes, as it never returns. An
+;; unknown callee that returns may write every caller-saved register.
+(test
+  mir-abort-call-clobbers-nothing-for-callers
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [head
+      "extern @die symbol \"tl_oob_abort\" : (-> unit) abi c
+function @probe(x=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = lt %0, 8 : i64
+  branch %1, good, bad
+bad:
+  "]
+    [tail "
+good:
+  return %0
+}"]
+    [aborts
+      (probe-clobber
+        (&
+          (string.concat3-borrowed
+            head
+            "%2 = call die() : unit
+  return 0"
+            tail)))]
+    [calls
+      (probe-clobber
+        (&
+          (string.concat3-borrowed
+            head
+            "%2 = call other() : unit
+  return 0"
+            tail)))]
+    (test.assert-true (>= aborts 0) "the abort path uses MIR")
+    (test.assert-i64-eq (shr aborts 16) 0 "no %xmm register is written")
+    (test.assert-i64-eq (shr calls 32) 1 "an unknown callee may write any")))
