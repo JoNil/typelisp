@@ -1088,6 +1088,7 @@
   ;; `(Array T N)`.
   (FixedMakeArray i64 i64)
   (MakeArray i64 i64)
+  (MakeArrayUninit i64 i64)
   (ArrayRef i64 i64)
   (ArraySet i64 i64 i64)
   ;; Private checked move-out from private dynamic-buffer storage. The
@@ -8220,7 +8221,8 @@
       [(AstExpr.TupleRef a _) (ast-fold-1 ,c ,s ,e a ,@x)]
       [(or (AstExpr.Array items) (AstExpr.DynArray items))
         (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(or (AstExpr.FixedMakeArray t a) (AstExpr.MakeArray t a))
+      [(or (AstExpr.FixedMakeArray t a) (AstExpr.MakeArray t a)
+           (AstExpr.MakeArrayUninit t a))
         (ast-fold-1 ,c (ast-fold-1 ,c ,s ,ti t ,@x) ,e a ,@x)]
       [(AstExpr.ArrayRef a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
       [(or (AstExpr.ArraySet a b d) (AstExpr.ArrayTake a b d))
@@ -8568,6 +8570,8 @@
       [(AstExpr.FixedMakeArray t a)
         (AstExpr.FixedMakeArray (,ti ,@x t) (,e ,@x a))]
       [(AstExpr.MakeArray t a) (AstExpr.MakeArray (,ti ,@x t) (,e ,@x a))]
+      [(AstExpr.MakeArrayUninit t a)
+        (AstExpr.MakeArrayUninit (,ti ,@x t) (,e ,@x a))]
       [(AstExpr.ArrayRef a b) (AstExpr.ArrayRef (,e ,@x a) (,e ,@x b))]
       [(AstExpr.ArraySet a b d)
         (AstExpr.ArraySet (,e ,@x a) (,e ,@x b) (,e ,@x d))]
@@ -8820,6 +8824,7 @@
     [(AstExpr.DynArray _) "dyn-array"]
     [(AstExpr.FixedMakeArray _ _) "make-array"]
     [(AstExpr.MakeArray _ _) "__tl_make-array"]
+    [(AstExpr.MakeArrayUninit _ _) "__tl_make-array-uninit"]
     [(AstExpr.ArrayRef _ _) "array-ref"]
     [(AstExpr.ArraySet _ _ _) "array-set!"]
     [(AstExpr.ArrayTake _ _ _) "array-take"]
@@ -9343,6 +9348,10 @@
       [(AstExpr.MakeArray t0 a0)
         (match ,r
           [(AstExpr.MakeArray t1 b0) (and (,ti ,@x t0 t1) (,e ,@x a0 b0))]
+          [_ false])]
+      [(AstExpr.MakeArrayUninit t0 a0)
+        (match ,r
+          [(AstExpr.MakeArrayUninit t1 b0) (and (,ti ,@x t0 t1) (,e ,@x a0 b0))]
           [_ false])]
       [(AstExpr.ArrayRef a0 a1)
         (match ,r
