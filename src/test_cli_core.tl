@@ -35,6 +35,7 @@
 (import package_dep_core)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
+(import lex as lexer)
 (import compiler_parse_core as parser)
 (import compiler_check_core)
 (import compiler_diagnostic as cdiag)
@@ -5788,32 +5789,252 @@
               source)))
         1])))
 
-;; A `(test` form that opens a line, after any indentation.
-(define (tltest-inline-marker-at?
-  [source : (& source str)]
-  [idx : i64]
-  [n : i64]) : bool
-  (and
-    (compiler_load.compiler-load-string-prefix-at? source "(test" idx)
-    (or
-      (>= (+ idx 5) n)
+;; Walk top-level declaration positions, skipping trivia with the lexer's
+;; whitespace/comment rules and validating every skipped token through the
+;; lexer's own string, character, number and symbol scanners. A lexer error or
+;; unbalanced/malformed declaration form returns true so the parser reports it.
+(define (tltest-inline-trivia-end [text : (& text str)] [start : i64] [n : i64]) : i64
+  (let
+    [j : i64 start]
+    [more : bool true]
+    (while (and more (< j n))
       (let
-        [c : char (string.string-ref source (+ idx 5))]
-        (or (= c ' ') (= c '\t') (= c '\n') (= c '\r') (= c ')'))))))
+        [c : char (string.string-ref text j)]
+        (cond
+          [(lexer.is-space c) (+= j 1)]
+          [(= c ';') (set! j (lexer.scan-comment-end text (+ j 1) n))]
+          [else (set! more false)])))
+    j))
+
+;; End of one ordinary token (or -1 on a lexer error). Mirrors the lexer's
+;; dispatch for strings, numbers, colons and symbols; delimiters, character
+;; literals and quote prefixes are handled by `tltest-inline-skip-form`.
+(define (tltest-inline-token-end
+  [text : (& text str)]
+  [i : i64]
+  [n : i64]
+  [list-head? : bool]) : i64
+  (let
+    [c : char (string.string-ref text i)]
+    (cond
+      [(= c '"')
+        (match (lexer.scan-str-end-result text (+ i 1) n)
+          [(Err _) -1]
+          [(Ok end)
+            (match (lexer.string-literal-result text (+ i 1) end)
+              [(Ok _) (+ end 1)]
+              [(Err _ _) -1])])]
+      [(= c ':') (lexer.colon-token-end text i n list-head?)]
+      [(or (lexer.is-digit c) (lexer.negative-number-start? text i n))
+        (match (lexer.scan-number-end-result text i n)
+          [(Ok end) end]
+          [(Err _) -1])]
+      [(lexer.is-symbol-char c) (lexer.scan-symbol-end-in-bounds text i n)]
+      [else -1])))
+
+(define (tltest-inline-skip-list
+  [text : (& text str)]
+  [start : i64]
+  [n : i64]
+  [close : char]) : i64
+  (let
+    [j : i64 start]
+    [head? : bool (= close ')')]
+    (while true
+      (set! j (tltest-inline-trivia-end text j n))
+      (if (>= j n)
+        (return -1)
+        (let
+          [c : char (string.string-ref text j)]
+          (cond
+            [(= c close) (return (+ j 1))]
+            [(or (= c '(') (= c '['))
+              (set!
+                j
+                (tltest-inline-skip-list
+                  text
+                  (+ j 1)
+                  n
+                  (if (= c '(')
+                    ')'
+                    ']')))]
+            [(or (= c ')') (= c ']')) (return -1)]
+            [else (set! j (tltest-inline-skip-form text j n head?))])
+          (when (< j 0) (return -1))
+          (set! head? false))))
+    -1))
+
+(define (tltest-inline-skip-after-prefix
+  [text : (& text str)]
+  [after : i64]
+  [n : i64]) : i64
+  (let
+    [next : i64 (tltest-inline-trivia-end text after n)]
+    (if (>= next n)
+      -1
+      (tltest-inline-skip-form text next n false))))
+
+(define (tltest-inline-skip-form
+  [text : (& text str)]
+  [start : i64]
+  [n : i64]
+  [list-head? : bool]) : i64
+  (if (>= start n)
+    -1
+    (let
+      [c : char (string.string-ref text start)]
+      (cond
+        [(= c '(') (tltest-inline-skip-list text (+ start 1) n ')')]
+        [(= c '[') (tltest-inline-skip-list text (+ start 1) n ']')]
+        [(= c '\'')
+          (match (lexer.apostrophe-char-literal-result text start n)
+            [(Ok _ end) end]
+            [(Err _ _) -1]
+            [(No) (tltest-inline-skip-after-prefix text (+ start 1) n)])]
+        [(or (= c ')') (= c ']')) -1]
+        [(= c '`') (tltest-inline-skip-after-prefix text (+ start 1) n)]
+        [(= c ',')
+          (tltest-inline-skip-after-prefix
+            text
+            (if (and
+              (< (+ start 1) n)
+              (= (string.string-ref text (+ start 1)) '@'))
+              (+ start 2)
+              (+ start 1))
+            n)]
+        [else (tltest-inline-token-end text start n list-head?)]))))
+
+(define (tltest-inline-symbol-token-end
+  [text : (& text str)]
+  [start : i64]
+  [n : i64]
+  [list-head? : bool]) : i64
+  (let
+    [c : char (string.string-ref text start)]
+    (cond
+      [(or (lexer.is-digit c) (lexer.negative-number-start? text start n)) -1]
+      [(= c ':') (lexer.colon-token-end text start n list-head?)]
+      [(lexer.is-symbol-char c) (lexer.scan-symbol-end-in-bounds text start n)]
+      [else -1])))
+
+;; Declaration wrappers from the parser:
+;;   cfg    - parse-ast-decl-maybe-with-pools (compiler_parse_core.tl:11470)
+;;   module - parse-ast-module/parse-ast-module-body-forms-into-vec
+;;            (compiler_parse_core.tl:10480, 10577)
+;;   unsafe - parse-ast-unsafe-decl (compiler_parse_core.tl:11362); only
+;;            define/extern are valid inside it, but descend so a test there
+;;            still reaches the parser's rejection.
+;; Result: -1 unscannable, 0 test found, or the index after the form.
+(define (tltest-inline-walk-wrapper
+  [text : (& text str)]
+  [after : i64]
+  [n : i64]
+  [predicate? : bool]) : i64
+  (let
+    [start : i64 (tltest-inline-trivia-end text after n)]
+    (if (>= start n)
+      -1
+      (let
+        [decl-start : i64
+          (if (not predicate?)
+            start
+            (let
+              [pred-end : i64 (tltest-inline-skip-form text start n false)]
+              (if (< pred-end 0)
+                -1
+                (tltest-inline-trivia-end text pred-end n))))]
+        (if (or
+          (< decl-start 0)
+          (>= decl-start n)
+          (= (string.string-ref text decl-start) ')'))
+          -1
+          (let
+            [end : i64 (tltest-inline-walk-form text decl-start n)]
+            (cond
+              [(< end 0) -1]
+              [(= end 0) 0]
+              [else
+                (let
+                  [close : i64 (tltest-inline-trivia-end text end n)]
+                  (if (and (< close n) (= (string.string-ref text close) ')'))
+                    (+ close 1)
+                    -1))])))))))
+
+(define (tltest-inline-walk-decls
+  [text : (& text str)]
+  [start : i64]
+  [n : i64]
+  [close : char]) : i64
+  (let
+    [j : i64 start]
+    (while true
+      (set! j (tltest-inline-trivia-end text j n))
+      (if (>= j n)
+        (if (= close '\0')
+          (return (+ j 1))
+          (return -1))
+        (let
+          [c : char (string.string-ref text j)]
+          (cond
+            [(and (!= close '\0') (= c close)) (return (+ j 1))]
+            [(or (= c ')') (= c ']')) (return -1)]
+            [else
+              (let
+                [end : i64 (tltest-inline-walk-form text j n)]
+                (cond
+                  [(< end 0) (return -1)]
+                  [(= end 0) (return 0)]
+                  [else (set! j end)]))]))))
+    -1))
+
+(define (tltest-inline-walk-module
+  [text : (& text str)]
+  [after-head : i64]
+  [n : i64]) : i64
+  (let
+    [name-start : i64 (tltest-inline-trivia-end text after-head n)]
+    (if (>= name-start n)
+      -1
+      (let
+        [name-end : i64
+          (tltest-inline-symbol-token-end text name-start n false)]
+        (if (< name-end 0)
+          -1
+          (tltest-inline-walk-decls text name-end n ')'))))))
+
+(define (tltest-inline-walk-form [text : (& text str)] [start : i64] [n : i64]) : i64
+  (if (!= (string.string-ref text start) '(')
+    -1
+    (let
+      [head-start : i64 (tltest-inline-trivia-end text (+ start 1) n)]
+      (if (>= head-start n)
+        -1
+        (let
+          [c : char (string.string-ref text head-start)]
+          (cond
+            [(or
+                (lexer.is-digit c)
+                (lexer.negative-number-start? text head-start n))
+              -1]
+            [(lexer.is-symbol-char c)
+              (let
+                [head-end : i64
+                  (tltest-inline-symbol-token-end text head-start n true)]
+                (cond
+                  [(lexer.symbol-slice-eq? text head-start head-end "test") 0]
+                  [(lexer.symbol-slice-eq? text head-start head-end "cfg")
+                    (tltest-inline-walk-wrapper text head-end n true)]
+                  [(lexer.symbol-slice-eq? text head-start head-end "module")
+                    (tltest-inline-walk-module text head-end n)]
+                  [(lexer.symbol-slice-eq? text head-start head-end "unsafe")
+                    (tltest-inline-walk-wrapper text head-end n false)]
+                  [else (tltest-inline-skip-list text (+ start 1) n ')')]))]
+            [else -1]))))))
 
 (define (tltest-text-has-inline-tests? [text : (& str)]) : bool
   (let
     [n : i64 (string.string-length text)]
-    [open : bool true]
-    (for [i (iterator.range 0 n)]
-      (let
-        [c : char (string.string-ref text i)]
-        (cond
-          [(or (= c '\n') (= c '\r')) (set! open true)]
-          [(and open (or (= c ' ') (= c '\t'))) unit]
-          [(and open (tltest-inline-marker-at? text i n)) (return true)]
-          [else (set! open false)])))
-    false))
+    (<= (tltest-inline-walk-decls text 0 n '\0') 0)))
 
 (defenum TltestInlineDiscovery
   (Readable bool)
