@@ -18,6 +18,9 @@ stderr empty
 run run "{{root}}/tests/integration/dotted_pattern/binding_clause.tl" --opt-level s
 exit 42
 stderr empty
+run run "{{root}}/tests/integration/dotted_pattern/output.tl" --opt-level s
+exit 42
+stderr empty
 
 # A dotted name that is no variant, or not one of the payload's enum, is an
 # error, never a binder. These diagnostics carry no specific code yet, so they
@@ -186,3 +189,29 @@ run expand --manifest-path typelisp.pkg --at 3:4 --dependency-macros-from-source
 stderr empty
 stdout contains route: source-ctfe
 stdout contains (P a.b0 a.b1)
+
+# The integration fixture's macros, run from a dependency's native image.
+case dotted-pattern-native-output
+file dep/typelisp.pkg
+(package (name "dep") (version "1.0.0") (kind "lib"))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (dep "../dep")))
+end-file
+sh mkdir -p "{{dir}}/dep/src" "{{dir}}/app/src" && cp "{{root}}/tests/integration/dotted_pattern/output_lib.tl" "{{dir}}/dep/src/lib.tl"
+sh sed 's/(import output_lib as lib)/(import dep.src.lib as lib)/' "{{root}}/tests/integration/dotted_pattern/output.tl" > "{{dir}}/app/src/main.tl"
+cwd {{dir}}/app
+run run --manifest-path typelisp.pkg
+exit 42
+run run --manifest-path typelisp.pkg --opt-level 2
+exit 42
+run expand --manifest-path typelisp.pkg
+stderr empty
+stdout contains (native-tlci)
+# A lambda and spliced operand clauses always send their macro to source CTFE.
+sh test "$(grep '(source-ctfe)' "{{stdout}}" | sed 's/ at .*//' | sort -u | tr -d ' \n')" = dep.src.lib/operand-armsdep.src.lib/written-lambda
+run expand --manifest-path typelisp.pkg --dependency-macros-from-source
+stderr empty
+stdout contains (source-ctfe)
+stdout not-contains (native-tlci)

@@ -6411,7 +6411,7 @@
               s
               CompilerParseSemanticOriginKind.BindingDefinition)
             ;; `macro-pattern-to-spanned-sexpr` marks a computed dotted binder
-            ;; with a negative end column, and it stays a binder.
+            ;; by complementing its end column, and it stays a binder.
             (Ok
               (if (and
                 (parse-ast-dotted-pattern-name? name-id)
@@ -8520,16 +8520,17 @@
               [parsed-pattern (try (parse-ast-pattern dispatch pools pattern))]
               (compiler-parse-semantic-pattern-origins! dispatch pattern)
               (let
+                [at : token.SourceSpan (reader.spanned-sexpr-span pattern)]
                 [parsed-body
                   (try (parse-ast-match-arm-body dispatch pools body-tail))]
+                (when (< at.end-col 0) (set! at.end-col (bit-not at.end-col)))
                 (Ok
                   (ast.ast-match-arm
                     parsed-pattern
                     (ast.ast-expr-spanned-with-pools
                       pools
                       parsed-body
-                      (ast-source-span-from-source-span
-                        (reader.spanned-sexpr-span pattern)))))))]
+                      (ast-source-span-from-source-span at))))))]
           [_
             (Err
               (parse-kind-message (MalformedForm) "parse: malformed match arm"))]))]

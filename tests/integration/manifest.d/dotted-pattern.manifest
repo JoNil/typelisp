@@ -5,3 +5,4 @@ dotted_pattern_first_arm|all|0,1,2|tests/integration/dotted_pattern/first_arm.tl
 dotted_pattern_nullary|all|0,1,2|tests/integration/dotted_pattern/nullary.tl|42|-|-|gen.tl|-
 dotted_pattern_owned|all|0,1,2|tests/integration/dotted_pattern/owned.tl|42|-|-|-|-
 dotted_pattern_binding_clause|all|0,1,2|tests/integration/dotted_pattern/binding_clause.tl|42|-|-|-|-
+dotted_pattern_output|all|0,1,2|tests/integration/dotted_pattern/output.tl|42|-|-|output_lib.tl|-

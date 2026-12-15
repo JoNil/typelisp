@@ -119643,7 +119643,9 @@
         [id : i64
           (macro-output-source-identity-id-at session name "pattern-binding")]
         [at : token.SourceSpan span]
-        (when (parser.parse-ast-dotted-pattern-name? id) (set! at.end-col -1))
+        (when
+          (parser.parse-ast-dotted-pattern-name? id)
+          (set! at.end-col (bit-not at.end-col)))
         (Ok (macro-spanned-symbol-id id at)))]
     [(Wildcard)
       (Ok (macro-spanned-symbol-id (cbi.compiler-builtin-ctfe "_") span))]
