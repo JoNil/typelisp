@@ -855,8 +855,8 @@
     [(Nil) (compiler-live-set-empty)]
     [(One value) (compiler-live-value-vars (& value))]
     [(Two pair) (compiler-live-values2-vars (& pair.first) (& pair.second))]
-    [(or (Array values) (Sret values _))
-      (compiler-live-call-args-array-vars (& values) 0)]))
+    [(Array values) (compiler-live-call-args-array-vars values 0)]
+    [(Sret sret) (compiler-live-call-args-array-vars (& sret.values) 0)]))
 
 (define (compiler-live-spmd-call-args-seq-vars
   [seq : (& ir.CompilerIrSpmdCallArgSeq)]
@@ -892,7 +892,7 @@
       (let
         [short : ir.CompilerIrShortVarUses
           (ir.compiler-ir-instr-short-var-uses instr)]
-        (if short.fits?
+        (if (>= short.second -2)
           (compiler-live-set-insert
             (compiler-live-set-insert (compiler-live-set-empty) short.first)
             short.second)
@@ -1006,17 +1006,20 @@
           (match (& pair.second)
             [(Var id) id]
             [_ -1]))]
-      [(or (Array values) (Sret values _))
-        (let
-          [count : i64 (array-length values)]
-          [n : i64 0]
-          (for [index (iterator.range 0 count)]
-            (match (& (array-ref values index))
-              [(Var id)
-                (set! n (compiler-live-use-ids-push! out n id))
-                (when (< n 0) (return -1))]
-              [_ unit]))
-          n)])))
+      [(or (Array _) (Sret _))
+        (match (ir.compiler-ir-call-args-slice args)
+          [(Some values)
+            (let
+              [count : i64 (array-length values)]
+              [n : i64 0]
+              (for [index (iterator.range 0 count)]
+                (match (& (array-ref values index))
+                  [(Var id)
+                    (set! n (compiler-live-use-ids-push! out n id))
+                    (when (< n 0) (return -1))]
+                  [_ unit]))
+              n)]
+          [(None) 0])])))
 
 ;; Out-of-line slow path for variable-arity and rare instructions so the hot
 ;; 0/1/2-operand path in `compiler-live-instr-use-ids-into!` stays a leaf
@@ -1042,8 +1045,8 @@
           n)]
       [(Phi _ inputs _)
         (let
-          [start : i64 inputs.start]
-          [end : i64 (+ start inputs.len)]
+          [start : i64 (cast inputs.start : i64)]
+          [end : i64 (+ start (cast inputs.len : i64))]
           [n : i64 0]
           (for [index (iterator.range start end)]
             (match (& (array-ref inputs.slots index).value)
@@ -2063,8 +2066,8 @@
   [phi-out : (&mut (__tl_dyn-array CompilerLiveI64Set))]
   [phi-out-starts : (&mut (__tl_dyn-array i64))]) : unit
   (let
-    [start : i64 inputs.start]
-    [end : i64 (+ start inputs.len)]
+    [start : i64 (cast inputs.start : i64)]
+    [end : i64 (+ start (cast inputs.len : i64))]
     [phi-len : i64 (array-length phi-out)]
     (for [idx (iterator.range start end)]
       (match (& (array-ref inputs.slots idx).value)

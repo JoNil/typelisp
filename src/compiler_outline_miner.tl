@@ -41,6 +41,8 @@
   (helper-len outline_i64s.Vec)
   (helper-stdlib outline_i64s.Vec)
   (fn-xdata outline_i64s.Vec)
+  (site-bytes i64)
+  (min-run i64)
   (tail-base i64)
   (tails i64)
   (size i64))
@@ -79,6 +81,8 @@
     (outline_i64s.with-capacity 64)
     (outline_i64s.with-capacity 64)
     (outline_i64s.with-capacity 256)
+    5
+    2
     0
     0
     0))
@@ -130,14 +134,16 @@
   (outline_i64s.push-ref! (&mut lv.off) 0))
 
 (define (compiler-backend-outline-benefit
+  [st : (& CompilerBackendOutline)]
   [n : i64]
   [bytes : i64]
   [helper : i64]) : i64
-  (- (* n (- bytes 5)) (+ helper 1)))
+  (- (* n (- bytes st.site-bytes)) (+ helper 1)))
 
 ;; Groups raw groups `raw` of the pairs (group, position) with two or more
 ;; members into `next`, recording each profitable n-gram of `len` tokens.
 (define (compiler-backend-outline-regroup!
+  [st : (& CompilerBackendOutline)]
   [pair-g : (& outline_i64s.Vec)]
   [pair-p : (& outline_i64s.Vec)]
   [raw-bytes : (& outline_i64s.Vec)]
@@ -192,7 +198,7 @@
               (compiler-backend-outline-at pair-p i))
             (outline_i64s.set-ref! (&mut cursor) g (+ at 1))))))
     (when
-      (>= len 2)
+      (>= len st.min-run)
       (for [g (iterator.range 0 next.bytes.len)]
         (let
           [lo : i64 (compiler-backend-outline-at (& next.off) g)]
@@ -200,9 +206,7 @@
           [bytes : i64 (compiler-backend-outline-at (& next.bytes) g)]
           [helper : i64 (compiler-backend-outline-at (& next.helper) g)]
           (when
-            (and
-              (> bytes 5)
-              (> (compiler-backend-outline-benefit (- hi lo) bytes helper) 0))
+            (> (compiler-backend-outline-benefit st (- hi lo) bytes helper) 0)
             (outline_i64s.push-ref! (&mut cands.off) cands.occ.len)
             (outline_i64s.push-ref! (&mut cands.count) (- hi lo))
             (outline_i64s.push-ref! (&mut cands.len) len)
@@ -262,6 +266,7 @@
           (outline_i64s.push-ref! (&mut pair-g) tok)
           (outline_i64s.push-ref! (&mut pair-p) p))))
     (compiler-backend-outline-regroup!
+      st
       (& pair-g)
       (& pair-p)
       (& raw-bytes)
@@ -310,6 +315,7 @@
                 (outline_i64s.push-ref! (&mut pair-p) p))))))
       (+= len 1)
       (compiler-backend-outline-regroup!
+        st
         (& pair-g)
         (& pair-p)
         (& raw-bytes)
@@ -450,6 +456,7 @@
         (+
           (*
             (compiler-backend-outline-benefit
+              st
               (compiler-backend-outline-at (& cands.count) c)
               (compiler-backend-outline-at (& cands.bytes) c)
               (compiler-backend-outline-at (& cands.helper) c))
@@ -464,6 +471,7 @@
           (compiler-backend-outline-claim! st (& cands) (&mut used) c false 0)]
         [ben : i64
           (compiler-backend-outline-benefit
+            st
             n
             (compiler-backend-outline-at (& cands.bytes) c)
             (compiler-backend-outline-at (& cands.helper) c))]

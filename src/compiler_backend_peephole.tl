@@ -23339,33 +23339,28 @@
 
 (import (vector.vector CompilerBackendArgEntryEvent core) as arg_entry_events)
 
-(define (compiler-backend-arg-entry-enabled?
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [emit-entry : bool]) : bool
-  (and
-    emit-entry
-    (be_state.compiler-backend-target-elf? target)
-    (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)
-    (not
-      (be_state.compiler-backend-state-shared-object-code-model? backend-state))
-    (not (be_state.compiler-backend-state-debug-info? backend-state))))
-
 (define (compiler-backend-arg-entry-prepare!
   [index : be_state.CompilerBackendProgramIndex]
   [target : be_state.CompilerBackendTarget]
   [emit-entry : bool]
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : unit
   (let
-    [stream : be_state.CompilerBackendStreamState
-      (be_state.compiler-backend-state-stream-state index.backend-state)]
+    [state index.backend-state]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    [coff? (be_state.compiler-backend-target-coff? target)]
     (when
       (and
-        (compiler-backend-arg-entry-enabled?
-          index.backend-state
-          target
-          emit-entry)
-        (be_facts.compiler-backend-assembly-stream-active? stream))
+        emit-entry
+        (be_facts.compiler-backend-assembly-stream-active? stream)
+        (be_state.compiler-backend-state-scalar-registers-enabled? state)
+        (not (be_state.compiler-backend-state-shared-object-code-model? state))
+        (not (be_state.compiler-backend-state-debug-info? state))
+        (or
+          (be_state.compiler-backend-target-elf? target)
+          (and
+            coff?
+            (be_state.compiler-backend-state-closed-executable? state)
+            (= (be_state.compiler-backend-state-mir-data-sink-address state) 0))))
       (let
         [symbols : backend_string_i64_map.Map
           (backend_string_i64_map.with-capacity functions.len)]
@@ -23373,11 +23368,27 @@
           (match (compiler_ir_types.compiler-ir-function-seq-borrow
             functions
             slot)
-            [(Function name _ _ _ _ _ _)
-              (backend_string_i64_map.insert!
-                symbols
-                (be_operand.compiler-backend-function-symbol-index index name)
-                slot)]))
+            [(Function name params _ _ _ abi _)
+              (unless
+                (and
+                  coff?
+                  (or
+                    (be_operand.compiler-backend-index-extern-provided?
+                      index
+                      name)
+                    (not
+                      (compiler_ir_types.compiler-ir-function-abi-ordinary? abi))
+                    ;; Preserve direct calls to the packed IPA entry.
+                    (and
+                      (> params.len 0)
+                      (match (compiler_ir_types.compiler-ir-param-seq-borrow
+                        params
+                        0)
+                        [(Param arg _ _) (string.eq arg "$__ipa_ctx")]))))
+                (backend_string_i64_map.insert!
+                  symbols
+                  (be_operand.compiler-backend-function-symbol-index index name)
+                  slot))]))
         (let
           [metadata : (Box be_state.CompilerBackendArgEntries)
             (box (be_state.CompilerBackendArgEntries symbols functions.len))]
@@ -23523,6 +23534,7 @@
 (define (compiler-backend-arg-entry-splice
   [out : text_buf.TextBuf]
   [asm : String]
+  [target : be_state.CompilerBackendTarget]
   [counts : (& counts (__tl_dyn-array u16))]
   [best : (& best (__tl_dyn-array i64))]
   [defined : (& defined (__tl_dyn-array bool))]
@@ -23540,7 +23552,13 @@
           (and
             (array-ref defined event.callee)
             (>= (array-ref counts (+ (* event.callee 30) pair)) 2)
-            (or (< event.pair 0) (= event.pair pair)))
+            (or (< event.pair 0) (= event.pair pair))
+            ;; Outside .pdata even Internal's extra Win64 arguments in
+            ;; rsi/rdi must stay intact. Never substitute a different pair.
+            (compiler_abi.compiler-abi-caller-saved-gp-register?
+              (be_state.compiler-backend-target-abi target)
+              (Platform)
+              (mir_shrink.arg-entry-destination pair)))
           (let
             [entry : String (mir_shrink.arg-entry-symbol event.callee)]
             (set!
@@ -23555,11 +23573,11 @@
                 (text_buf.append!
                   result
                   (str_cat.str-cat
-                    "    .local "
-                    entry
-                    "\n"
+                    (if (be_state.compiler-backend-target-elf? target)
+                      (str_cat.str-cat "    .local " entry "\n")
+                      "")
                     (be_operand.compiler-backend-emit-function-type-directive
-                      (Linux)
+                      target
                       entry)
                     entry
                     ":\n    movq "
@@ -23570,7 +23588,7 @@
                       (mir_shrink.arg-entry-destination pair))
                     "\n"
                     (be_operand.compiler-backend-emit-function-size-directive
-                      (Linux)
+                      target
                       entry)))
                 (set! copied event.move-start))
               (begin
@@ -23595,6 +23613,7 @@
 
 (define (compiler-backend-arg-entry-scan-chunk!
   [asm : String]
+  [coff? : bool]
   [symbols : (& symbols backend_string_i64_map.Map)]
   [counts : (&mut counts (__tl_dyn-array u16))]
   [best : (&mut best (__tl_dyn-array i64))]
@@ -23607,40 +23626,11 @@
     [end : i64 (string.string-length asm)]
     [inside-function : bool false]
     [start : i64 0]
-    [pos : i64 0]
-    [lim : i64 (- end 8)]
     (while (< start end)
       (let
-        [stop : i64 end]
-        [found-nl? : bool false]
-        (set! pos start)
-        (while (and (not found-nl?) (<= pos lim))
-          (let
-            [x : i64 (bit-xor (asm-i64 data pos) 723401728380766730)]
-            [hits : i64
-              (bit-and
-                (bit-and (- x 72340172838076673) (bit-not x))
-                -9187201950435737472)]
-            (if (!= hits 0)
-              (begin
-                (set!
-                  stop
-                  (+
-                    pos
-                    (shr
-                      (*
-                        (bit-and
-                          (shr (bit-and hits (- 0 hits)) 7)
-                          144115188075855871)
-                        283686952306183)
-                      56)))
-                (set! found-nl? true))
-              (+= pos 8))))
-        (when
-          (not found-nl?)
-          (while (and (< pos end) (not (asm-byte-is? data pos 10)))
-            (+= pos 1))
-          (set! stop pos))
+        [stop : i64
+          (peephole-scan-byte-swar data start end 10 723401728380766730)]
+        (when (and coff? (= start stop)) (set! inside-function false))
         (when
           (>= (- stop start) 9)
           (let
@@ -23663,53 +23653,77 @@
                       best
                       events)]
                   [(LookupMissing) unit])]
-              [(and
-                (= w 8104636745886212128)
-                (>= (- stop start) 10)
-                (= (asm-u16 data (+ start 8)) 8293))
+              ;; On COFF require a lowered prologue or a leaf. A remaining
+              ;; .seh_proc between .globl and the label is not eligible.
+              ;; The copy falls through outside the original .pdata range.
+              [(if coff?
+                (asm-prefix? data start stop ".globl ")
+                (asm-prefix? data start stop "    .type "))
                 (set! inside-function false)
                 (let
-                  [name-start : i64 (+ start 10)]
-                  [name-end : i64 (- stop 10)]
+                  [name-start : i64
+                    (if coff?
+                      (+ start 7)
+                      (+ start 10))]
+                  [name-end : i64
+                    (if coff?
+                      stop
+                      (- stop 10))]
+                  [name-len : i64 (- name-end name-start)]
                   [label : i64 (+ stop 1)]
-                  [label-end : i64 (+ label (- name-end name-start))]
+                  [label-end : i64 (+ label name-len)]
                   (when
                     (and
-                      (> name-end name-start)
+                      (> name-len 0)
                       (< (+ label-end 1) end)
-                      (asm-eq? data name-end stop ",@function")
+                      (if coff?
+                        (not
+                          (or
+                            (compiler-backend-outline-excluded-name?
+                              data
+                              name-start
+                              name-end)
+                            (asm-any?
+                              asm-prefix?
+                              data
+                              name-start
+                              name-end
+                              "_tl_stdlib_runtime_"
+                              "_tl_crypto_")))
+                        (asm-eq? data name-end stop ",@function"))
                       (asm-byte-is? data label-end 58)
-                      (asm-byte-is? data (+ label-end 1) 10)
-                      (be_operand.compiler-backend-peephole-ranges-eq?
-                        data
-                        name-start
-                        name-end
-                        data
-                        label
-                        label-end))
-                    (match (backend_string_i64_map.get-borrowed
-                      symbols
-                      (string.slice-view
-                        (& asm)
-                        name-start
-                        (- name-end name-start)))
-                      [(LookupFound slot)
-                        (set! inside-function true)
-                        (set! (array-ref defined slot) true)
-                        (arg_entry_events.push-ref!
-                          events
-                          (CompilerBackendArgEntryEvent slot -1 label 0 0 0))]
-                      [(LookupMissing) unit])))]
-              [(and
-                  (= w 8820707987126493216)
-                  (>= (- stop start) 10)
-                  (= (asm-u16 data (+ start 8)) 8293))
+                      (asm-byte-is? data (+ label-end 1) 10))
+                    (let
+                      [name (string.slice-view (& asm) name-start name-len)]
+                      (when
+                        (asm-eq? data label label-end name)
+                        (match (backend_string_i64_map.get-borrowed
+                          symbols
+                          name)
+                          [(LookupFound slot)
+                            (set! inside-function true)
+                            (set! (array-ref defined slot) true)
+                            (arg_entry_events.push-ref!
+                              events
+                              (CompilerBackendArgEntryEvent slot -1 label 0 0 0))]
+                          [(LookupMissing) unit])))))]
+              [(if coff?
+                  (asm-any?
+                    asm-prefix?
+                    data
+                    start
+                    stop
+                    ".L_tl_seh_end_"
+                    ".seh_proc "
+                    ".section ")
+                  (asm-prefix? data start stop "    .size "))
                 (set! inside-function false)]
               [else unit])))
         (set! start (+ stop 1))))))
 
-(define (compiler-backend-arg-entry-optimize-with-ranges
+(define (compiler-backend-arg-entry-optimize
   [final : text_buf.TextBuf]
+  [target : be_state.CompilerBackendTarget]
   [sink-address : i64]
   [metadata : be_state.CompilerBackendArgEntries]
   [home : arena.Arena]
@@ -23736,6 +23750,7 @@
     (for [i (iterator.range 0 chunk-count)]
       (compiler-backend-arg-entry-scan-chunk!
         (be_state.compiler-backend-global-array-element-shared-view items i)
+        (be_state.compiler-backend-target-coff? target)
         (& metadata.symbols)
         (&mut counts)
         (&mut best)
@@ -23770,6 +23785,7 @@
                   (be_state.compiler-backend-global-array-element-shared-view
                     items
                     i)
+                  target
                   (& counts)
                   (& best)
                   (& defined)
@@ -23782,26 +23798,6 @@
                 (+= r 1))
               (set! start end)))
           out)))))
-
-(define (compiler-backend-arg-entry-optimize
-  [final : text_buf.TextBuf]
-  [sink-address : i64]
-  [metadata : be_state.CompilerBackendArgEntries]
-  [home : arena.Arena]) : text_buf.TextBuf
-  (let
-    [empty : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (compiler-backend-arg-entry-optimize-with-ranges
-      final
-      sink-address
-      metadata
-      home
-      0
-      (& empty)
-      (& empty)
-      (&mut starts)
-      (&mut ends))))
 
 (cfg test (import stdlib.test))
 

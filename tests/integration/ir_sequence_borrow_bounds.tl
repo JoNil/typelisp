@@ -17,7 +17,7 @@
       [1
         (let
           [seq : ir.CompilerIrPhiInputSeq
-            (ir.CompilerIrPhiInputSeq
+            (ir.compiler-ir-phi-input-seq-of
               (__tl_make-array
                 (ir.CompilerIrPhiInput (I64 7) 11)
                 (ir.CompilerIrPhiInput (I64 9) 42))
