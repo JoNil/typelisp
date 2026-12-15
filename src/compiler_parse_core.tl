@@ -2483,8 +2483,6 @@
   7)
 (define compiler-parse-state-control-binding-origins : i64
   9)
-(define compiler-parse-state-control-macro-output : i64
-  10)
 (define compiler-parse-state-marker-id : i64
   -2)
 (define compiler-parse-invocation-marker-id : i64
@@ -2529,7 +2527,6 @@
     (set! (array-ref control compiler-parse-state-control-marker-id) -1)
     (set! (array-ref control compiler-parse-state-control-ready) 0)
     (set! (array-ref control compiler-parse-state-control-binding-origins) 0)
-    (set! (array-ref control compiler-parse-state-control-macro-output) 0)
     (set! (array-ref control 8) (compiler-parse-array-data-addr origins))
     (set! (array-ref origins 12) (compiler-parse-array-data-addr control))
     (set! (array-ref origins 13) -1)
@@ -6380,6 +6377,17 @@
             (InvalidPattern)
             "parse: slice pattern `&` must be followed by exactly one rest binding or `_`"))))))
 
+;; A dotted name written in a pattern is never a binder: `E.B` is the nullary
+;; variant pattern `(E.B)` (SPEC 3.5.1). The name may carry a hygiene identity.
+;; Slash-qualified names are not handled here (#11808).
+(define (parse-ast-dotted-pattern-name? [name-id : i64]) : bool
+  (let
+    [written : i64
+      (ci.intern-active-syntax-source-name-id-or name-id true name-id)]
+    (and
+      (>= (ci.intern-first-dot written) 0)
+      (<= (ci.intern-qualified-last-slash written) 0))))
+
 (define (parse-ast-pattern
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -6402,23 +6410,14 @@
               dispatch
               s
               CompilerParseSemanticOriginKind.BindingDefinition)
-            ;; A dotted name written in a pattern is never a binder: `E.B` is the
-            ;; nullary variant pattern `(E.B)` (SPEC 3.5.1). Macro output spells
-            ;; a variant `(E.B)`, so a bare name there is a computed binder.
-            ;; Slash-qualified names are not handled here (#11808).
+            ;; `macro-pattern-to-spanned-sexpr` marks a computed dotted binder
+            ;; with a negative end column, and it stays a binder.
             (Ok
-              (if (or
-                (< (ci.intern-first-dot name-id) 0)
-                (> (ci.intern-qualified-last-slash name-id) 0)
-                (!=
-                  (compiler-parse-raw-i64-ref
-                    (compiler-parse-control-from-cfg dispatch)
-                    compiler-parse-state-control-macro-output)
-                  0))
-                (ast.ast-pat-binding-id name-id)
-                (ast.ast-pat-variant-id
-                  name-id
-                  (ast.ast-pattern-list-with-capacity 0))))]))]
+              (if (and
+                (parse-ast-dotted-pattern-name? name-id)
+                (>= (reader.spanned-sexpr-span s).end-col 0))
+                (ast.ast-pat-variant-id name-id (ast.ast-pattern-list-new))
+                (ast.ast-pat-binding-id name-id)))]))]
     [(List (slice (Sym name _) & args))
       (let
         [name-id : i64 (ci.intern-syntax-id-value name)]
@@ -11534,22 +11533,6 @@
           (Err
             (parse-kind-message (MalformedForm) "parse: malformed declaration"))])]
     (parse-ast-error-span-note-decl dispatch s result)))
-
-;; Parse a declaration a macro returned, where `parse-ast-pattern` reads a bare
-;; dotted name as a binder.
-(define (parse-ast-macro-output-decl-with-pools
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [s : reader.SpannedSexpr]) : ResultAstMaybeDecl
-  (let
-    [control : i64 (compiler-parse-control-from-cfg dispatch)]
-    [option : i64 compiler-parse-state-control-macro-output]
-    (compiler-parse-raw-i64-set! control option 1)
-    (let
-      [result : ResultAstMaybeDecl
-        (parse-ast-decl-maybe-with-pools dispatch pools s)]
-      (compiler-parse-raw-i64-set! control option 0)
-      result)))
 
 (define (parse-ast-decl-maybe-with-pools
   [dispatch : sym_i64_env.SymI64Env]

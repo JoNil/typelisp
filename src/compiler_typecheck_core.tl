@@ -119639,10 +119639,12 @@
   [origin : (& ast.AstExpr)]) : ResultMacroSexpr
   (match pattern
     [(Binding name)
-      (Ok
-        (macro-spanned-symbol-id
-          (macro-output-source-identity-id-at session name "pattern-binding")
-          span))]
+      (let
+        [id : i64
+          (macro-output-source-identity-id-at session name "pattern-binding")]
+        [at : token.SourceSpan span]
+        (when (parser.parse-ast-dotted-pattern-name? id) (set! at.end-col -1))
+        (Ok (macro-spanned-symbol-id id at)))]
     [(Wildcard)
       (Ok (macro-spanned-symbol-id (cbi.compiler-builtin-ctfe "_") span))]
     [(Literal lit) (Ok (macro-literal-to-spanned-sexpr lit span))]
@@ -120868,7 +120870,7 @@
           [pools : ast.AstNodePoolContext
             (ast.ast-node-pool-context-capture-active)]
           [result : parser.ResultAstMaybeDecl
-            (parser.parse-ast-macro-output-decl-with-pools dispatch pools form)]
+            (parser.parse-ast-decl-maybe-with-pools dispatch pools form)]
           (tc-install-pools! pools)
           (reader.sp-node-pool-truncate! mark)
           (match result
