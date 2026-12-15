@@ -49173,6 +49173,8 @@
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-acc-id state))]
     [end-name-id : i64
       (cis.intern-lower-private-identity-raw (lower-spmd-scan-end-id state))]
+    [start-name-id : i64
+      (cis.intern-lower-private-identity-raw (lower-spmd-reduce-start-id state))]
     [zero-id : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     [one-id : i64
@@ -49235,12 +49237,19 @@
             (array
               (ast.ast-expr-if-with-pools pools keep-id selected-id unit-id)
               (lower-spmd-inc-index-expr pools index-id))))
+        ;; Start, end and seed are evaluated in source order in the enclosing
+        ;; scope, as for `spmd-reduce` and `spmd-scan`; the index is bound
+        ;; last so an index spelled like an outer local cannot capture them.
         (lower-spmd-bindings
           (&
             (array
-              (ast.ast-let-binding-id index-id (Some (I64)) start-id)
+              (ast.ast-let-binding-id start-name-id (Some (I64)) start-id)
               (ast.ast-let-binding-id end-name-id (Some (I64)) end-id)
-              (ast.ast-let-binding-id cursor-id (Some (I64)) init-id))))
+              (ast.ast-let-binding-id cursor-id (Some (I64)) init-id)
+              (ast.ast-let-binding-id
+                index-id
+                (Some (I64))
+                (lower-spmd-var-expr pools start-name-id)))))
         (lower-spmd-var-expr pools cursor-id))]
     (lower-expr-id (LowerExprScope ctx env type-env) state root-id)))
 
