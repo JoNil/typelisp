@@ -1,0 +1,371 @@
+# A C export with a bool parameter or a `(:repr c)` struct parameter or result
+# has a C entry that converts the values. An importer calls the function itself,
+# C calls the entry (#11901), and the importer still sees a C export: the arena
+# check and the duplicate-name check hold. Each main returns 0, or the number of
+# its first wrong check.
+do none
+target -
+opt 0 1 2 s
+
+case package-c-export-abi
+file provider/typelisp.pkg
+(package (name "cexports") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file provider/src/shapes.tl
+(defstruct Pair (:repr c) (a i32) (b f32))
+end-file
+file provider/src/lib.tl
+(module cexports.src.lib)
+(import shapes as shapes)
+
+(defstruct Wide (:repr c) (a i64) (b i64) (c i64))
+
+(define (pair [a : i32] [b : f32]) : shapes.Pair
+  (shapes.Pair a b))
+
+(define (wide-sum [x : i64] [w : Wide] [y : i64])
+  (:export-symbol "cexports_wide_sum") : i64
+  (+ (* y 10000) (+ (* x 1000) (+ (* w.a 100) (+ (* w.b 10) w.c)))))
+
+(define (wide-make [x : i64]) (:export-symbol "cexports_wide_make") : Wide
+  (Wide x (+ x 1) (+ x 2)))
+
+(define (pair-swap [p : shapes.Pair] [x : i64])
+  (:export-symbol "cexports_pair_swap") : shapes.Pair
+  (shapes.Pair (+ (cast p.b : i32) (cast x : i32)) (cast p.a : f32)))
+
+(define (pick [left : bool] [x : i64] [right : bool] [y : i64])
+  (:export-symbol "cexports_pick") : i64
+  (+ (if left x 0) (if right y 0)))
+
+(define (plain [x : i64] [y : i64]) (:export-symbol "cexports_plain") : i64
+  (- x y))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cexports "../provider")))
+end-file
+file app/src/main.tl
+(import cexports.src.lib as dep)
+(import foreign as foreign)
+
+(define held : (-> bool i64 bool i64 i64) dep.pick)
+
+(define (apply-sum [f : (-> i64 dep.Wide i64 i64)]) : i64
+  (f 4 (dep.Wide 1 2 3) 5))
+
+(define (apply-make [f : (-> i64 dep.Wide)]) : i64
+  (let [made (f 7)] (+ (* 100 made.a) (+ (* 10 made.b) made.c))))
+
+(define (apply-pick [f : (-> bool i64 bool i64 i64)]) : i64
+  (f true 5 false 9))
+
+(define (main) : i64
+  (let
+    [made (dep.wide-make 7)]
+    [pair (dep.pair-swap (dep.pair 3 8.0) 4)]
+    (cond
+      [(!= (dep.wide-sum 4 (dep.Wide 1 2 3) 5) 54123) 1]
+      [(!= (+ (* 100 made.a) (+ (* 10 made.b) made.c)) 789) 2]
+      [(or (!= pair.a 12) (!= pair.b 3.0)) 3]
+      [(!= (dep.pick true 5 false 9) 5) 4]
+      [(!= (dep.pick false 5 true 9) 9) 5]
+      [(!= (dep.plain 9 4) 5) 6]
+      [(!= (apply-sum dep.wide-sum) 54123) 7]
+      [(!= (apply-make dep.wide-make) 789) 8]
+      [(!= (apply-pick dep.pick) 5) 9]
+      [(!= (held false 5 true 9) 9) 14]
+      [else (foreign.calls)])))
+end-file
+file app/src/foreign.tl
+(import cexports.src.lib as dep)
+(import cexports.src.shapes as forms)
+
+(extern (wide-sum [x : i64] [w : dep.Wide] [y : i64]) : i64 (:symbol "cexports_wide_sum"))
+(extern (wide-make [x : i64]) : dep.Wide (:symbol "cexports_wide_make"))
+(extern (pair-swap [p : forms.Pair] [x : i64]) : forms.Pair (:symbol "cexports_pair_swap"))
+(extern (plain [x : i64] [y : i64]) : i64 (:symbol "cexports_plain"))
+
+(define (calls) : i64
+  (let
+    [made (wide-make 7)]
+    [pair (pair-swap (dep.pair 3 8.0) 4)]
+    (cond
+      [(!= (wide-sum 4 (dep.Wide 1 2 3) 5) 54123) 10]
+      [(!= (+ (* 100 made.a) (+ (* 10 made.b) made.c)) 789) 11]
+      [(or (!= pair.a 12) (!= pair.b 3.0)) 12]
+      [(!= (plain 9 4) 5) 13]
+      [else 0])))
+end-file
+step run
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+
+# C compiled by a C compiler calls the entries, in a program that also imports
+# the functions.
+case package-c-export-c-caller
+file provider/typelisp.pkg
+(package (name "ccaller") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file provider/src/lib.tl
+(module ccaller.src.lib)
+
+(defstruct Wide (:repr c) (a i64) (b i64) (c i64))
+
+(define (wide-sum [x : i64] [w : Wide]) (:export-symbol "ccaller_wide_sum") : i64
+  (+ (* x 1000) (+ (* w.a 100) (+ (* w.b 10) w.c))))
+
+(define (wide-make [x : i64]) (:export-symbol "ccaller_wide_make") : Wide
+  (Wide x (+ x 1) (+ x 2)))
+
+(define (pick [left : bool] [x : i64] [y : i64]) (:export-symbol "ccaller_pick") : i64
+  (if left x y))
+end-file
+file caller.c
+#include <stdbool.h>
+typedef struct { long long a, b, c; } wide;
+long long ccaller_wide_sum(long long x, wide w);
+wide ccaller_wide_make(long long x);
+long long ccaller_pick(bool left, long long x, long long y);
+long long c_calls(void) {
+    wide made = ccaller_wide_make(7);
+    if (made.a != 7 || made.b != 8 || made.c != 9) return 3;
+    if (ccaller_wide_sum(4, (wide){1, 2, 3}) != 4123) return 4;
+    if (ccaller_pick(true, 5, 6) != 5 || ccaller_pick(false, 5, 6) != 6) return 5;
+    return 0;
+}
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (ccaller "../provider")))
+end-file
+file app/src/main.tl
+(import ccaller.src.lib as dep)
+
+(extern (c_calls) : i64 (:link-arg "@DIR@/caller.o"))
+
+(define (main) : i64
+  (cond
+    [(!= (dep.wide-sum 4 (dep.wide-make 1)) 4123) 1]
+    [(!= (dep.pick false 5 6) 6) 2]
+    [else (unsafe (c_calls))]))
+end-file
+step check
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+exit 0
+if-host linux
+sh cc -c -O1 -ffreestanding -fno-pie "{{dir}}/caller.c" -o "{{dir}}/caller.o"
+sh sed -i "s|@DIR@|{{dir}}|" "{{dir}}/app/src/main.tl"
+step run
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+end-if
+
+# C code can call a hydrated export, so a callback that the export runs may
+# store an arena allocation into a global.
+case package-c-export-arena-store
+opt -
+file provider/typelisp.pkg
+(package (name "prov") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file provider/src/lib.tl
+(module prov.src.lib)
+
+(defenum Hook
+  (Off)
+  (On (-> i64 i64)))
+
+(defstruct Table
+  (hook Hook))
+
+(define table : Table
+  (Table (Hook.Off)))
+
+;; The table lives for the whole program.
+(define (slot) : (&mut program Table)
+  (let
+    [a : u64
+      (unsafe
+        (ptr->int (ptr-addr-of table)))]
+    (unsafe
+      (ptr-read
+        (ptr-cast (ptr-addr-of a) : (Ptr (&mut program Table)))))))
+
+(define (fire [on : bool])
+  (:export-symbol "prov_fire") : i64
+  (if on
+    (match table.hook
+      [(Hook.Off) 0]
+      [(Hook.On f) (f 7)])
+    0))
+
+(extern sym-fire (:symbol "prov_fire") : u8)
+
+(define (entry) : (CFunc non-null (-> bool i64))
+  (let
+    [a : u64
+      (unsafe
+        (ptr->int (ptr-addr-of sym-fire)))]
+    (unsafe
+      (ptr-read
+        (ptr-cast (ptr-addr-of a) : (Ptr (CFunc non-null (-> bool i64))))))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (prov "../provider")))
+end-file
+file app/src/main.tl
+(import prov.src.lib as prov)
+(import stdlib.string)
+
+(define leaked : String
+  "")
+
+(define (leak [x : i64]) : i64
+  (set! leaked (string.append "leak-" "callback"))
+  x)
+
+(define (go [fire : (CFunc non-null (-> bool i64))]) : i64
+  (fire true))
+
+(define (stash [table : (&mut program prov.Table)]) : unit
+  (set! table.hook (prov.Hook.On leak)))
+
+(define (main) : i64
+  (stash (prov.slot))
+  (let
+    [fire : (CFunc non-null (-> bool i64)) (prov.entry)]
+    (with-scratch (go fire)))
+  (with-scratch
+    (let
+      [junk : String (string.append "XXXXXXXXXXXXXX" "YYYYYYYY")]
+      (string.string-length (& junk))))
+  (if (string.eq leaked "leak-callback") 42 1))
+end-file
+step reject
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+
+# Two owners of one C symbol are an error, whether or not a wrapper defines it
+# and whether or not the program calls both.
+case package-c-export-duplicate
+opt 0 2
+file wrapa/typelisp.pkg
+(package (name "wrapa") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file wrapa/src/lib.tl
+(module wrapa.src.lib)
+(defstruct S (:repr c) (a i64) (b i64) (c i64))
+(define (get [s : S]) (:export-symbol "dup_export") : i64 s.a)
+(define (call) : i64 (get (S 1 2 3)))
+(define (other) : i64 2)
+end-file
+file wrapb/typelisp.pkg
+(package (name "wrapb") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file wrapb/src/lib.tl
+(module wrapb.src.lib)
+(defstruct S (:repr c) (a i64) (b i64) (c i64))
+(define (get [s : S]) (:export-symbol "dup_export") : i64 s.a)
+(define (call) : i64 (get (S 1 2 3)))
+(define (other) : i64 2)
+end-file
+file plaina/typelisp.pkg
+(package (name "plaina") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file plaina/src/lib.tl
+(module plaina.src.lib)
+(define (get [s : i64]) (:export-symbol "dup_export") : i64 s)
+(define (call) : i64 (get 1))
+(define (other) : i64 2)
+end-file
+file plainb/typelisp.pkg
+(package (name "plainb") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file plainb/src/lib.tl
+(module plainb.src.lib)
+(define (get [s : i64]) (:export-symbol "dup_export") : i64 s)
+(define (call) : i64 (get 1))
+(define (other) : i64 2)
+end-file
+file wrapa-wrapb/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (wrapa "../wrapa") (wrapb "../wrapb")))
+end-file
+file wrapa-wrapb/src/main.tl
+(import wrapa.src.lib as a)
+(import wrapb.src.lib as b)
+(define (main) : i64 (+ (a.call) (b.other)))
+end-file
+file wrapa-plaina/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (wrapa "../wrapa") (plaina "../plaina")))
+end-file
+file wrapa-plaina/src/main.tl
+(import wrapa.src.lib as a)
+(import plaina.src.lib as b)
+(define (main) : i64 (+ (a.call) (b.other)))
+end-file
+file plaina-wrapa/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (plaina "../plaina") (wrapa "../wrapa")))
+end-file
+file plaina-wrapa/src/main.tl
+(import plaina.src.lib as a)
+(import wrapa.src.lib as b)
+(define (main) : i64 (+ (a.call) (b.other)))
+end-file
+file plaina-plainb/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (plaina "../plaina") (plainb "../plainb")))
+end-file
+file plaina-plainb/src/main.tl
+(import plaina.src.lib as a)
+(import plainb.src.lib as b)
+(define (main) : i64 (+ (a.call) (b.other)))
+end-file
+file own-wrapa/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (wrapa "../wrapa")))
+end-file
+file own-wrapa/src/main.tl
+(import wrapa.src.lib as a)
+(define (mine [on : bool]) (:export-symbol "dup_export") : i64 (if on 1 0))
+(define (main) : i64 (+ (a.other) (mine true)))
+end-file
+file own-plaina/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (plaina "../plaina")))
+end-file
+file own-plaina/src/main.tl
+(import plaina.src.lib as a)
+(define (mine [on : bool]) (:export-symbol "dup_export") : i64 (if on 1 0))
+(define (main) : i64 (+ (a.other) (mine true)))
+end-file
+step wrapa-wrapb
+run build --manifest-path "{{dir}}/wrapa-wrapb/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: duplicate extern symbol dup_export
+step wrapa-plaina
+run build --manifest-path "{{dir}}/wrapa-plaina/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: duplicate extern symbol dup_export
+step plaina-wrapa
+run build --manifest-path "{{dir}}/plaina-wrapa/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: duplicate extern symbol dup_export
+step plaina-plainb
+run build --manifest-path "{{dir}}/plaina-plainb/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: duplicate extern symbol dup_export
+step own-wrapa
+run build --manifest-path "{{dir}}/own-wrapa/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: extern symbol collides with emitted symbol dup_export
+step own-plaina
+run build --manifest-path "{{dir}}/own-plaina/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: extern symbol collides with emitted symbol dup_export

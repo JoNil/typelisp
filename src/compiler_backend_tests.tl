@@ -57903,7 +57903,9 @@ entry:
           fn-ty))
       (ir.CompilerIrReturnStorageAuthority.None))))
 
-(define (compiler-backend-test-dup-archive-program) : ir.CompilerIrProgram
+(define (compiler-backend-test-dup-archive-program
+  [first : String]
+  [second : String]) : ir.CompilerIrProgram
   (let
     [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
     (Program
@@ -57913,13 +57915,13 @@ entry:
         (compiler-backend-test-extern-row
           "pkg_a/exp"
           (ast.AstExternAbi.TypeLisp)
-          "dup_pkg_sym$typelisp"
+          first
           false
           fn-ty)
         (compiler-backend-test-extern-row
           "pkg_b/exp"
           (ast.AstExternAbi.TypeLisp)
-          "dup_pkg_sym$typelisp"
+          second
           false
           fn-ty))
       (ir.CompilerIrReturnStorageAuthority.None))))
@@ -58037,6 +58039,27 @@ entry:
           "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"))
       (not (cabi.compiler-abi-c-export-body-symbol? "entry$typelisp_more")))
     "compiler-abi-c-export-body-symbol? matches non-empty $typelisp export body symbols only")
+  (let
+    [wrapped : String
+      (cabi.compiler-abi-wrapped-c-export-body-symbol "_tl_p_$f" "p_f")]
+    (test.assert-true
+      (and
+        (string.eq (& (cabi.compiler-abi-c-export-symbol (& wrapped))) "p_f")
+        (string.eq (& (cabi.compiler-abi-c-export-symbol "p_f$typelisp")) "p_f")
+        (string.eq (& (cabi.compiler-abi-c-export-symbol "_tl_p_f")) "")
+        (string.eq
+          (&
+            (cabi.compiler-abi-internal-link-symbol
+              (Linux)
+              (string.copy (& wrapped))))
+          "_tl_p_$f")
+        (string.eq
+          (&
+            (cabi.compiler-abi-internal-link-symbol
+              (Windows)
+              (string.copy (& wrapped))))
+          "_tl_p_$f"))
+      "a wrapped export's link text names its C symbol and resolves to its body"))
   (test.assert-true
     (compiler-backend-test-native-symbol-error-contains?
       (backend.compiler-backend-emit-program-for-target
@@ -58051,20 +58074,35 @@ entry:
         (be_state.CompilerBackendTarget.Windows))
       "backend: extern symbol collides with emitted symbol tl_oob_abort$typelisp")
     "Windows rejects provided export colliding with hydrated TypeLisp-ABI archive extern")
-  (test.assert-true
-    (compiler-backend-test-native-symbol-error-contains?
-      (backend.compiler-backend-emit-program-for-target
-        (compiler-backend-test-dup-archive-program)
-        (be_state.CompilerBackendTarget.Linux))
-      "backend: duplicate extern symbol dup_pkg_sym")
-    "Linux rejects distinct TypeLisp-ABI archive externs sharing a resolved $typelisp link symbol")
-  (test.assert-true
-    (compiler-backend-test-native-symbol-error-contains?
-      (backend.compiler-backend-emit-program-for-target
-        (compiler-backend-test-dup-archive-program)
-        (be_state.CompilerBackendTarget.Windows))
-      "backend: duplicate extern symbol dup_pkg_sym$typelisp")
-    "Windows rejects distinct TypeLisp-ABI archive externs sharing a resolved $typelisp link symbol")
+  ;; Plain and wrapped exports of one C symbol, in each order.
+  (for [pair (iterator.range 0 4)]
+    (let
+      [first : String
+        (if (< pair 2)
+          "dup_pkg_sym$typelisp"
+          "_tl_pkg_a_exp$dup_pkg_sym$typelisp")]
+      [second : String
+        (if (= (% pair 2) 0)
+          "dup_pkg_sym$typelisp"
+          "_tl_pkg_b_exp$dup_pkg_sym$typelisp")]
+      (test.assert-true
+        (compiler-backend-test-native-symbol-error-contains?
+          (backend.compiler-backend-emit-program-for-target
+            (compiler-backend-test-dup-archive-program
+              (string.copy (& first))
+              (string.copy (& second)))
+            (be_state.CompilerBackendTarget.Linux))
+          "backend: duplicate extern symbol dup_pkg_sym")
+        "Linux rejects two archive exports of one C symbol")
+      (test.assert-true
+        (compiler-backend-test-native-symbol-error-contains?
+          (backend.compiler-backend-emit-program-for-target
+            (compiler-backend-test-dup-archive-program
+              (string.copy (& first))
+              (string.copy (& second)))
+            (be_state.CompilerBackendTarget.Windows))
+          "backend: duplicate extern symbol dup_pkg_sym$typelisp")
+        "Windows rejects two archive exports of one C symbol")))
   (test.assert-true
     (match (backend.compiler-backend-emit-program-for-target
       (compiler-backend-test-shared-non-export-archive-program)
