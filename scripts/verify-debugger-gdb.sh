@@ -65,6 +65,31 @@ for level in 1 2; do
         stop == 2 && /^#1 .*_tl_start / { resumed = 1 }
         END { exit !(pick && caller && root && returning && resumed) }
     ' "$exe.gdb" || fail "O$level lost a frame at pick entry or caller ret"
+    # At -O2 `pick` returns early without its frame. Stop at its late prologue,
+    # at the call behind it and at the bare ret: every frame stays in sight.
+    [ "$level" = 2 ] || continue
+    gdb -nx -q -batch -ex 'disassemble _tl_retstack_pick' "$exe" > "$exe.pick"
+    awk '
+        $1 ~ /^0x/ {
+            if (!late && $3 ~ /^pushq?$/ && $4 == "%rbp") { if ($2 == "<+0>:") exit; late=$1 }
+            if (!call && $3 ~ /^callq?$/) call=$1
+            if (!bare && $3 ~ /^retq?$/ && last !~ /^(pop|leave)/) bare=$1
+            last=$3
+        }
+        END { print late, call, bare }
+    ' "$exe.pick" > "$exe.stops"
+    read -r late call bare < "$exe.stops" && [ -n "$bare" ] ||
+        fail "O$level pick has no late prologue"
+    gdb -nx -q -batch -ex "tbreak *$late" -ex "tbreak *$call" -ex "tbreak *$bare" \
+        -ex run -ex 'bt 4' -ex continue -ex 'bt 4' -ex continue -ex 'bt 4' "$exe" > "$exe.late" 2>&1
+    awk '
+        /^#0 / { stop++ }
+        /^#0 .*_tl_retstack_pick / { pick++ }
+        /^#1 .*_tl_retstack_caller / && stop < 3 { called++ }
+        /^#1 .*_tl_retstack_pick / && stop == 3 { again=1 }
+        /^#2 .*_tl_retstack_caller / && stop == 3 { outer=1 }
+        END { exit !(stop == 3 && pick == 3 && called == 2 && again && outer) }
+    ' "$exe.late" || fail "O$level lost a frame around the late prologue of pick"
 done
 
 # A package entry's logical owner is empty. Its line table must still use
