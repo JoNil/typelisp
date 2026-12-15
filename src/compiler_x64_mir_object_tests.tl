@@ -21,12 +21,15 @@
 (import stdlib.byte_buf_core as buf_core)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as arg_symbols)
+(import (hashmap.hashmap i64 i64) as tokens)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.text_buf)
+(import stdlib.vector)
+(import (vector.vector i64 core) as reps)
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res
@@ -2027,6 +2030,91 @@ fb:
             "two disjoint triples"))
         (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))
         unit))))
+
+;; The first two leaves save just one byte by outlining. The resulting
+;; pushq %rbx hashes like the movabs in the other two leaves' shared tail.
+(define (collision-sink [outline? : bool]) : mir_obj.MirDataSinkHandle
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [names (array "fa" "fb" "fc" "fd")]
+    (for [i (iterator.range 0 4)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [n (+ 1 (% i 2))]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (if (< i 2)
+          (begin
+            (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 0 10)
+            (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 11)
+            (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 8 12)
+            (tail-test-push! (&mut b) mir_obj.mir-op-alu-ri 0 n))
+          (begin
+            (tail-test-push! (&mut b) mir_obj.mir-op-mov-ri 1 n)
+            (tail-test-push!
+              (&mut b)
+              mir_obj.mir-op-mov-ri
+              0
+              0x6000000519000000)
+            (mir_leaf.alu!
+              (&mut b)
+              mir_obj.mir-op-alu-rr
+              8
+              mir_obj.mir-alu-add
+              0
+              1
+              0)))
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (array-ref names i))
+          false
+          false
+          1
+          (& b))))
+    (mir_shrink.merge-tails! sink.address true)
+    (when outline? (mir_shrink.outline-runs! sink.address true))
+    sink))
+
+(test
+  mir-shrink-interns-distinct-colliding-instructions
+  (let
+    [sink (collision-sink true)]
+    [view (mir_shrink.shrink-view (mir_obj.mir-data-sink-ptr sink))]
+    [first (reps.new)]
+    [ids (tokens.new)]
+    [indices : (Array i64 4) (array 0 11 5 15)]
+    (for [i (iterator.range 0 4)]
+      (let
+        [k (array-ref indices i)]
+        (test.assert-i64-eq
+          (mir_shrink.token-hash (& view.syms) (array-ref view.instrs.slots k))
+          0x624808a97b000000
+          "push and movabs collide")
+        (test.assert-i64-eq
+          (mir_shrink.tail-token! (& view) (&mut first) (&mut ids) k)
+          (% i 2)
+          "each exact instruction reuses its own token")))))
+
+(test
+  mir-shrink-size-keeps-colliding-tail-after-outlining
+  (for [i (iterator.range 0 2)]
+    (let
+      [sink (collision-sink (= i 1))]
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [parser (reader.new-reader)]
+      (test.assert-i64-eq u.fn-units.len (+ 4 i) "one new helper")
+      (match (mir_obj.mir-object-populate-reader! (&mut parser) (& u))
+        [(Ok _) unit]
+        [(Err reason) (io.panic reason)])
+      (unwrap-object
+        (linux_asm.assemble-image (&mut parser.image) (& parser.debug) false))
+      (test.assert-i64-eq
+        (array-ref parser.image.items.slots 0).size
+        (- 68 i)
+        "the helper still saves one byte with the 14-byte tail shared")
+      (test.assert-i64-eq u.fn-tail.len u.fn-instrs.len "tail plan retained")
+      (test.assert-i64-eq (array-ref u.fn-tail.slots 11) 1 "movabs anchor")
+      (test.assert-i64-eq (array-ref u.fn-tail.slots 15) -13 "jump to movabs"))))
 
 ;; Two different prefixes end in a profitable repeated run. Even a
 ;; profitable run belongs to the tail if its first instruction is an anchor.

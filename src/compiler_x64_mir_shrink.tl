@@ -356,8 +356,31 @@
   [y : mir_obj.MirInstr]) : bool
   (and (= (instr-key x) (instr-key y)) (mir_obj.mir-same-imm? syms (& x) (& y))))
 
-;; The token of instruction `k`: equal instructions (their symbols by name)
-;; share one; a hash collision with another instruction stops the tail (-1).
+;; On a collision descend one byte of the exact key per edge. An immediate
+;; can cost at most 16 edges, regardless of how many hashes coincide. Only
+;; symbols need more, by name (not index), with 256 marking end of name.
+(define (token-byte
+  [syms : (& mir_strings.Vec)]
+  [ins : mir_obj.MirInstr]
+  [depth : i64]) : i64
+  (if (< depth 16)
+    (let
+      [word
+        (if (< depth 8)
+          (instr-key ins)
+          (mir_obj.mir-instr-number (& ins)))]
+      (bit-and (shr word (- 56 (* 8 (% depth 8)))) 255))
+    (let
+      [sym (mir_obj.mir-instr-sym (& ins))]
+      [i (- depth 16)]
+      (if (and
+        (>= sym 0)
+        (< i (string.string-length (& (array-ref syms.slots sym)))))
+        (cast (string.string-ref (& (array-ref syms.slots sym)) i) : i64)
+        256))))
+
+;; Dense token ids double as nodes. Nonnegative keys select bucket roots,
+;; negative keys a (32-bit parent token, 9-bit edge) pair in the same map.
 (define (tail-token!
   [view : (& MirShrinkView)]
   [reps : (&mut mir_i64s.Vec)]
@@ -365,19 +388,24 @@
   [k : i64]) : i64
   (let
     [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
-    [h : i64 (token-hash (& view.syms) ins)]
+    [h : i64 (bit-and (token-hash (& view.syms) ins) 0x7fffffffffffffff)]
     [found : i64 (shrink_map.get-value-or tokens h -1)]
-    (cond
-      [(< found 0)
-        (shrink_map.insert-ref! tokens h reps.len)
-        (mir_i64s.push-ref! reps k)
-        (- reps.len 1)]
-      [(same-token?
+    [depth : i64 0]
+    (while (>= found 0)
+      (when
+        (same-token?
           (& view.syms)
           (array-ref view.instrs.slots (array-ref reps.slots found))
           ins)
-        found]
-      [else -1])))
+        (return found))
+      (set!
+        h
+        (bit-not (bit-or (shl found 9) (token-byte (& view.syms) ins depth))))
+      (set! found (shrink_map.get-value-or tokens h -1))
+      (+= depth 1))
+    (shrink_map.insert-ref! tokens h reps.len)
+    (mir_i64s.push-ref! reps k)
+    (- reps.len 1)))
 
 ;; Trie roots of suffixes only their own function may share, above every node.
 (define tail-local-root : i64
@@ -526,16 +554,16 @@
                   (let
                     [ins (array-ref view.instrs.slots k)]
                     [op : i64 (cast ins.op : i64)]
-                    [tok : i64
-                      (tail-token! (& view) (&mut reps) (&mut tokens) k)]
                     [size : i64 (tail-bytes (&mut code) ins)]
-                    (when (or (< tok 0) (< size 0)) (break))
+                    (when (< size 0) (break))
                     (when
                       (or
                         (= op mir_obj.mir-op-call-sym)
                         (= op mir_obj.mir-op-jmp-sym))
                       (set! share? true))
                     (let
+                      [tok : i64
+                        (tail-token! (& view) (&mut reps) (&mut tokens) k)]
                       [key : i64 (bit-or (shl node 32) tok)]
                       [child : i64 (shrink_map.get-value-or (& trie) key 0)]
                       (+= depth 1)
@@ -816,13 +844,11 @@
                   (if (or size? (outlinable? ins))
                     (tail-bytes (&mut code) ins)
                     -1)]
-                [tok : i64
-                  (if (> size 0)
-                    (tail-token! (& view) (&mut reps) (&mut tokens) k)
-                    -1)]
-                (if (< tok 0)
+                (if (<= size 0)
                   (miner.compiler-backend-outline-separate! (&mut st))
-                  (begin
+                  (let
+                    [tok : i64
+                      (tail-token! (& view) (&mut reps) (&mut tokens) k)]
                     (when
                       (= tok st.token-bytes.len)
                       (mir_i64s.push-ref! (&mut st.token-line) k)
