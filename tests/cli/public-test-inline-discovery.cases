@@ -119,3 +119,82 @@ step file-check
 run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 stdout contains TypeLisp test typecheck passed: 1 test(s)
 stderr empty
+
+case package-inline-test-semicolon-delimiter
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (test;comment
+ bad (missing) unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-quote-delimiter
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (test"bad-name" unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+stdout not-contains passed:
+
+case package-inline-test-paren-delimiter
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (test(bad-name) unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+stdout not-contains passed:

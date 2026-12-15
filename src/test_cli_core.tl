@@ -36,6 +36,7 @@
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_parse_core as parser)
+(import lex as lexer)
 (import compiler_check_core)
 (import compiler_diagnostic as cdiag)
 (import compiler_driver_core as driver)
@@ -5787,7 +5788,8 @@
               source)))
         1])))
 
-;; A `(test` marker followed by a delimiter.
+;; A `(test` marker followed by the end of text or a character that cannot
+;; continue the symbol.
 (define (tltest-inline-marker-at?
   [source : (& source str)]
   [idx : i64]
@@ -5796,9 +5798,7 @@
     (compiler_load.compiler-load-string-prefix-at? source "(test" idx)
     (or
       (>= (+ idx 5) n)
-      (let
-        [c : char (string.string-ref source (+ idx 5))]
-        (or (= c ' ') (= c '\t') (= c '\n') (= c '\r') (= c ')'))))))
+      (not (lexer.is-symbol-char (string.string-ref source (+ idx 5)))))))
 
 (define (tltest-text-has-inline-tests? [text : (& str)]) : bool
   (let
