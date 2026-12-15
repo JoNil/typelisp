@@ -65964,7 +65964,7 @@
 (define (tc-constructor-source-name-id? [ctx : TcContext] [name-id : i64]) : bool
   ;; A visible value is no constructor, whatever variant shares its spelling.
   (let
-    [symbol : i64 (tc-move-value-symbol-handle-id ctx name-id)]
+    [symbol : i64 (tc-visible-value-symbol-handle ctx name-id)]
     [kind : i64 (csym.compiler-symbol-handle-kind symbol)]
     (when
       (and
@@ -92085,7 +92085,7 @@
       [(not (csym.compiler-symbols-handle-found? handle)) (Ok name-id)]
       [(or
           (let
-            [symbol : i64 (tc-move-value-symbol-handle-id ctx name-id)]
+            [symbol : i64 (tc-visible-value-symbol-handle ctx name-id)]
             (and
               (csym.compiler-symbols-handle-found? symbol)
               (!=
@@ -101478,7 +101478,7 @@
   [name-id : i64]
   [enum-id : i64]) : i64
   (let
-    [symbol : i64 (tc-move-value-symbol-handle-id ctx name-id)]
+    [symbol : i64 (tc-visible-value-symbol-handle ctx name-id)]
     [session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
     (cond
@@ -101568,26 +101568,31 @@
               (csym.compiler-symbols-missing-handle))))
         (let
           [module-id : i64 (tc-context-module-id ctx)]
-          [handle : i64
-            (csym.compiler-symbols-lookup-value-in-module-id-or
-              (tc-context-symbols ctx)
-              module-id
-              lookup-id
-              (csym.compiler-symbols-missing-handle))]
-          ;; In the entry module a bare key also holds another module's
-          ;; declaration, which only an unqualified import makes visible.
-          (if (and
-            (csym.compiler-symbols-handle-found? handle)
-            (csym.compiler-symbol-root-module-id? module-id)
-            (not
-              (csym.compiler-symbol-root-module-id?
-                (csym.compiler-symbols-owner-module-id-at-index-or
-                  (tc-context-symbols ctx)
-                  (csym.compiler-symbols-handle-decl-index handle)
-                  -1)))
-            (not (tc-entry-hidden-contains? lookup-id)))
-            (csym.compiler-symbols-missing-handle)
-            handle))))))
+          (csym.compiler-symbols-lookup-value-in-module-id-or
+            (tc-context-symbols ctx)
+            module-id
+            lookup-id
+            (csym.compiler-symbols-missing-handle)))))))
+
+;; `tc-move-value-symbol-handle-id`, but only a value that `name-id` can name
+;; here. In the entry module a bare key also holds another module's
+;; declaration, which only an unqualified import makes visible.
+(define (tc-visible-value-symbol-handle [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [handle : i64 (tc-move-value-symbol-handle-id ctx name-id)]
+    (if (and
+      (csym.compiler-symbols-handle-found? handle)
+      (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx))
+      (tc-bare-variant-name-id? name-id)
+      (not
+        (csym.compiler-symbol-root-module-id?
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            (tc-context-symbols ctx)
+            (csym.compiler-symbols-handle-decl-index handle)
+            -1)))
+      (not (tc-entry-hidden-contains? name-id)))
+      (csym.compiler-symbols-missing-handle)
+      handle)))
 
 (define (tc-move-global-source-name [name-id : i64]) : String
   (tc-hygiene-global-symbol-name (tc-hygiene-name-text-id name-id)))
