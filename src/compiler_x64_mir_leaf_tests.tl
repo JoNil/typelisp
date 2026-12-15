@@ -472,7 +472,23 @@
           1024
           (bit-or 3 (shl (shl 15 4) 8))
           (bit-or 1 (shl (shl 3 4) 8)))]
-      (assert-unwind (& got) (& want) 8 "Win64 __chkstk unwind codes"))))
+      (assert-unwind (& got) (& want) 8 "Win64 __chkstk unwind codes"))
+    (set! (array-ref saved 2) abi.compiler-reg-id-rbp)
+    ;; push rbx (1) / push r15 (2) / push rbp (1) / sub $40,%rsp (4): a
+    ;; planned %rbp is a nonvolatile push like the others.
+    (let
+      [got (win64-prologue-unwind (& saved) 3 40)]
+      [want : (__tl_dyn-array i64)
+        (__tl_make-array
+          1
+          8
+          4
+          0
+          (bit-or 8 (shl (bit-or 2 (shl 4 4)) 8))
+          (bit-or 4 (shl (shl 5 4) 8))
+          (bit-or 3 (shl (shl 15 4) 8))
+          (bit-or 1 (shl (shl 3 4) 8)))]
+      (assert-unwind (& got) (& want) 8 "Win64 %rbp push unwind codes"))))
 
 (test
   mir-leaf-entry-arg-move-cycles
@@ -3827,7 +3843,7 @@
     (let
       [ends (mir_leaf.tail-ends-new)]
       [ds (mir_leaf.DseSlots 16 cand)]
-      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends)))
+      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends) false))
     (test.assert-i64-eq b.instrs.len 9 "only the two unread stores go")
     (for [d (iterator.range 0 4)]
       (test.assert-i64-eq
@@ -3854,7 +3870,7 @@
   mir-dead-spill-stores-go-beside-xmm-registers
   ;; The zero register %xmm4 shares its number with %rsp. A 16-byte access
   ;; keeps both words it covers; the store to word 2 goes.
-  (for [k (iterator.range 0 4)]
+  (for [k (iterator.range 0 5)]
     (let
       [b (mir_obj.mir-fn-builder-new)]
       [cand : (__tl_dyn-array bool) (__tl_make-array bool 3)]
@@ -3869,8 +3885,8 @@
       (cond
         [(= k 0) (push-ins! (&mut b) mir_obj.mir-op-store-xmm 16 none rsp 4 0)]
         [(= k 1) (push-ins! (&mut b) mir_obj.mir-op-load-xmm 16 4 rsp none 0)]
-        ;; Setting a frame's %rbp reads no word.
-        [(= k 3)
+        ;; Setting a frame's %rbp reads no word; a value homed there reads one.
+        [(>= k 3)
           (push-ins!
             (&mut b)
             mir_obj.mir-op-lea-idx
@@ -3886,11 +3902,15 @@
       (let
         [ends (mir_leaf.tail-ends-new)]
         [ds (mir_leaf.DseSlots 0 cand)]
-        (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends)))
+        (mir_leaf.drop-dead-spill-stores!
+          (&mut b)
+          (&mut ds)
+          (&mut ends)
+          (= k 3)))
       (for [w (iterator.range 0 3)]
         (test.assert-i64-eq
           (rsp-stores-at (& b) (* w 8))
-          (if (or (= k 3) (and (= w 2) (< k 2)))
+          (if (or (= k 3) (and (= w 2) (< k 2)) (and (= k 4) (> w 0)))
             0
             1)
           "only the unread word's store goes")))))
@@ -4086,7 +4106,7 @@
     (let
       [ends (tail-ends-of (& b))]
       [ds (mir_leaf.DseSlots 0 cand)]
-      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends))
+      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends) false)
       (mir_leaf.merge-tails! (&mut b) (& ends)))
     (test.assert-i64-eq
       (count-ops (& b) mir_obj.mir-op-ret)
@@ -4179,7 +4199,7 @@
       (set! (array-ref cand 0) true)
       (let
         [ds (mir_leaf.DseSlots 0 cand)]
-        (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends)))
+        (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends) false))
       (test.assert-i64-eq (rsp-stores-at (& b) 0) 0 "the dead stores go")
       (mir_leaf.merge-tails! (&mut b) (& ends))
       (test.assert-i64-eq
@@ -4252,7 +4272,7 @@
       "the prologue probes its pages in a loop")
     (let
       [ds (mir_leaf.DseSlots 0 cand)]
-      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends)))
+      (mir_leaf.drop-dead-spill-stores! (&mut b) (&mut ds) (&mut ends) false))
     (test.assert-i64-eq (rsp-stores-at (& b) 8) 0 "the dead stores go")
     (mir_leaf.merge-tails! (&mut b) (& ends))
     (test.assert-i64-eq
@@ -7749,6 +7769,86 @@ out:
           0
           "one prologue cannot serve both calling arms")))
     (assert-runs-like-legacy (& src) "37|")))
+
+(test
+  mir-warm-frames-home-a-value-in-rbp
+  ;; `busy` keeps more values across its calls than there are other
+  ;; callee-saved registers: one lives in %rbp, saved once like them and read
+  ;; after a call. Its early exit still runs before the prologue. `light`
+  ;; reads its sixth value twice: cheaper in a slot than a push and a pop.
+  (let
+    [src
+      "(define seen : i64 0)
+(define (note [k : i64]) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (busy [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64
+  (if (< a -5)
+    b
+    (let [t : i64 (if (> a 0) (busy (- a 1) (+ b 1) c d e f) (note b))]
+      (let [u : i64 (if (> b 3) (busy (- a 2) (- b 1) d c f e) (note c))]
+        (+ (* a 3) (+ (* b 5) (+ (* c 7) (+ (* d 11) (+ (* e 13) (+ (* f 17) (+ t u)))))))))))
+(define (light [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64
+  (if (< a 0) f (let [t : i64 (pong a b c d e)] (+ t (light (- a 1) b c d e f)))))
+(define (pong [a : i64] [b : i64] [c : i64] [d : i64] [e : i64]) : i64
+  (if (> a 2) (light (- a 2) e d c b a) (note (+ a (* b (+ c (* d e)))))))
+(define (main) : i64 (bit-and (+ (busy 3 2 3 4 5 6) (+ (busy -9 2 3 4 5 6) (+ (light 5 2 3 4 5 6) seen))) 127))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        [rbp : i64 mir_leaf.r-rbp]
+        [pushes : i64 0]
+        [saved : i64 0]
+        [reads : i64 0]
+        [light : i64 0]
+        [called? : bool false]
+        (test.assert-i64-eq
+          (late-prologues (& u) "busy")
+          1
+          "the early exit runs without the frame")
+        (for [fu (& u.fn-units)]
+          (when
+            (string.contains (& fu.symbol) "light")
+            (for [i
+              (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+              (when
+                (= (cast (array-ref u.fn-instrs.slots i).src1 : i64) rbp)
+                (+= light 1))))
+          (when
+            (string.contains (& fu.symbol) "busy")
+            (for [i
+              (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+              (let
+                [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                [op : i64 (cast ins.op : i64)]
+                (cond
+                  [(= op mir_obj.mir-op-push-r)
+                    (+= pushes 1)
+                    (when (= (cast ins.src1 : i64) rbp) (+= saved 1))]
+                  [(= op mir_obj.mir-op-call-sym) (set! called? true)]
+                  [(and
+                      called?
+                      (!= op mir_obj.mir-op-pop-r)
+                      (or
+                        (= (cast ins.src1 : i64) rbp)
+                        (= (cast ins.src2 : i64) rbp)))
+                    (+= reads 1)]
+                  [else unit])))
+            (when
+              (= k 1)
+              (test.assert-i64-eq
+                fu.seh-push-count
+                pushes
+                "Win64 describes every push"))))
+        (test.assert-i64-eq saved 1 "%rbp is saved once")
+        (test.assert-true (> reads 0) "%rbp holds a value across a call")
+        (test.assert-i64-eq light 0 "a value read twice keeps its slot")))
+    (assert-runs-like-legacy (& src) "42|")))
 
 ;; Walk `needle` in order, with the %rsp offset of the frame address each
 ;; register and slot holds. `call seeD` must get the address of word D of the
