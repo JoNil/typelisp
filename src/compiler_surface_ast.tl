@@ -74,6 +74,8 @@
 (define surface-ast-magic : i64
   3544386045472754772)
 (define surface-ast-schema-version : i64
+  ;; 24: AstExpr tag 91 adds private MakeArrayUninit (`__tl_make-array-uninit`).
+  ;;
   ;; 23: identity references use surface-identity schema 3, which adds
   ;; validated RuntimePrivateIntrinsic macro-global role code 2 (3*N^2 lane).
   ;;
@@ -143,7 +145,7 @@
   ;; requires TlciProducerIdentityAdmission.ExactMatch and degrades to re-parse),
   ;; so this is a deployment invariant rather than a format-compatibility one --
   ;; but the version still moves whenever the encoding shape does.
-  23)
+  24)
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

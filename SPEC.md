@@ -9622,7 +9622,8 @@ implicit conversion from text, arrays, or raw pointers to byte buffers;
 binary APIs use explicit borrow/copy helpers.
 
 **Private dynamic buffers.** `__tl_dyn-array`,
-`__tl_make-array`, `__tl_array-push!`, and `__tl_array-data` are a private
+`__tl_make-array`, `__tl_make-array-uninit`, `__tl_array-push!`, and
+`__tl_array-data` are a private
 compiler/runtime surface, not a public growable-collection API. The former bare
 `(Array T)`, `make-array`, `array-push!`, and `array-data` aliases are rejected.
 Public growable collections route through `stdlib.vector`, take `&` / `&mut`
@@ -9637,6 +9638,16 @@ runtime contracts:
   zero payload bytes. A literal zero length uses the all-zero descriptor
   directly. For a positive length the buffer contains `n` elements of ZII
   type `T` in bulk-zeroed storage.
+- `(__tl_make-array-uninit T n)` is the `unsafe`-only uninitialized counterpart
+  of `(__tl_make-array T n)` for compiler/runtime builders that overwrite every
+  slot before reading. It is rejected outside `(unsafe ...)` and in pure
+  `comptime`, rejected for any non-ZII element type `T` or any type reaching a
+  custom cleanup hook, and carries the same active-arena ownership and escape
+  rules as `(__tl_make-array T n)`. At runtime it evaluates `n` once, traps
+  through `tl_oob_abort` on `n < 0` or `n * sizeof(T)` overflow, returns an
+  all-zero empty descriptor with zero allocation for literal or runtime `0`,
+  and allocates `n * sizeof(T)` uninitialized bytes via `tl_alloc` (without
+  zero-filling) for positive `n`.
 - `(__tl_make-array value ...)` is the explicit-value form. It evaluates
   each operand once in source order and stores one element per operand using
   the ordinary array literal ownership rules. The two-operand form selects
