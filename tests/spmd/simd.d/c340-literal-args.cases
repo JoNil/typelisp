@@ -1,0 +1,458 @@
+# A literal argument keeps its parameter type, and a constant result its declared
+# type, when a foreach inlines the helper (#11789). Scalar mode had the same
+# wrong values, so each row compares with the direct call outside foreach, on an
+# argument read from memory.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+# The issue's program: both calls are 0.
+file issue_11789.tl
+(import stdlib.io)
+(define (h [x : u32] [y : u32]) : u32 (if (< x 5) (+ y 7) y))
+(define (run [out : (&mut (__tl_dyn-array u32))]) (:cold) : unit
+  (foreach ([i : i64 0 4]) (set! (array-ref out i) (h 4294967295 0))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array u32) (__tl_make-array u32 4)]
+    (run (&mut out))
+    (io.print "{} {}\n" (array-ref out 1) (h 4294967295 0))
+    0))
+end-file
+
+file literal_args.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+(define (pick [c : bool] [a : i64] [b : i64]) : i64 (if c a b))
+(define (double-of [a : i64] [y : i32]) : i64
+  (let [v (if (> y 9) a 3)] (+ v v)))
+(define (narrow [a : i64] [y : i32]) : i32 (if (> a 4) (cast a : i32) y))
+(define (two-hundred) : u8 200)
+(define (no-count [x : i32] [y : i32]) : i32 (let [w : i32 (bit-xor x x)] 0))
+(define (same [x : i64] [y : f32]) : i64 x)
+
+;; Print how many elements HELPER, with the literal LIT, maps differently under
+;; a mask in a foreach and in a direct call. The trip count leaves a partial
+;; gang at every lane width.
+(defmacro (check
+  [name : Expr]
+  [T : type]
+  [E : type]
+  [helper : Expr]
+  [lit : Expr]) : Decls
+  `(define (,name) (:cold) : unit
+    (let
+      [xs : (__tl_dyn-array ,T) (__tl_make-array ,T 1)]
+      [a : (__tl_dyn-array ,E) (__tl_make-array ,E 67)]
+      [out : (__tl_dyn-array ,E) (__tl_make-array ,E 67)]
+      [bad : i64 0]
+      (set! (array-ref xs 0) ,lit)
+      (for [i (iterator.range 0 67)]
+        (set! (array-ref a i) (cast (% (* i 7) 23) : ,E)))
+      (foreach ([i : i64 0 67])
+        (set! (array-ref out i)
+          (if (> i 2) (,helper ,lit (array-ref a i)) (array-ref a i))))
+      (for [i (iterator.range 3 67)]
+        (when
+          (!= (array-ref out i) (,helper (array-ref xs 0) (array-ref a i)))
+          (+= bad 1)))
+      (io.print "{}" bad))))
+
+;; The same without a mask.
+(defmacro (check-map
+  [name : Expr]
+  [T : type]
+  [E : type]
+  [helper : Expr]
+  [lit : Expr]) : Decls
+  `(define (,name) (:cold) : unit
+    (let
+      [xs : (__tl_dyn-array ,T) (__tl_make-array ,T 1)]
+      [a : (__tl_dyn-array ,E) (__tl_make-array ,E 67)]
+      [out : (__tl_dyn-array ,E) (__tl_make-array ,E 67)]
+      [bad : i64 0]
+      (set! (array-ref xs 0) ,lit)
+      (for [i (iterator.range 0 67)]
+        (set! (array-ref a i) (cast (% (* i 7) 23) : ,E)))
+      (foreach ([i : i64 0 67])
+        (set! (array-ref out i) (,helper ,lit (array-ref a i))))
+      (for [i (iterator.range 0 67)]
+        (when
+          (!= (array-ref out i) (,helper (array-ref xs 0) (array-ref a i)))
+          (+= bad 1)))
+      (io.print "{}" bad))))
+
+(define (below-u32 [x : u32] [y : u32]) : u32
+  (if (< x 5) (+ y 7) y))
+(check masked-below-u32 u32 u32 below-u32 4294967295)
+(define (wrap-u32 [x : u32] [y : u32]) : u32
+  (if (> (- x 5) 3) 7 y))
+(check masked-wrap-u32 u32 u32 wrap-u32 1)
+(define (wrap-u8 [x : u8] [y : i32]) : i32
+  (if (> (+ x 100) 50) y 3))
+(check masked-wrap-u8 u8 i32 wrap-u8 200)
+(define (wrap-i8 [x : i8] [y : i64]) : i64
+  (if (> (+ x 100) 50) y 3))
+(check masked-wrap-i8 i8 i64 wrap-i8 100)
+(define (f32-cast [x : f32] [y : f64]) : f64
+  (* y (cast x : f64)))
+(check masked-f32-cast f32 f64 f32-cast 0.1)
+(check-map map-f32-cast f32 f64 f32-cast 0.1)
+(define (f32-sum [x : f32] [y : f64]) : f64
+  (+ y (cast (+ x 0.2) : f64)))
+(check masked-f32-sum f32 f64 f32-sum 0.1)
+(check-map map-f32-sum f32 f64 f32-sum 0.1)
+(define (f32-overflow [x : f32] [y : f64]) : f64
+  (if (> (* x x) 5.0) (+ y 7.0) y))
+(check masked-f32-overflow f32 f64 f32-overflow 1e30)
+(define (int-to-float [x : i64] [y : f32]) : f32
+  (+ y (cast x : f32)))
+(check masked-int-to-float i64 f32 int-to-float 16777217)
+(check-map map-int-to-float i64 f32 int-to-float 16777217)
+(define (cast-wrap [x : i64] [y : i32]) : i32
+  (+ y (cast (- x 300) : i32)))
+(check masked-cast-wrap i64 i32 cast-wrap 5)
+(check-map map-cast-wrap i64 i32 cast-wrap 5)
+(define (choice [x : i64] [y : i32]) : i32
+  (cast (cond [(> y 9) x] [(> y 4) 1] [else 2]) : i32))
+(check masked-choice i64 i32 choice 5)
+(check-map map-choice i64 i32 choice 5)
+(define (choice-let [x : i64] [y : i32]) : i32
+  (let [w (if (> y 9) x 3)] (+ y (cast w : i32))))
+(check masked-choice-let i64 i32 choice-let 5)
+(check-map map-choice-let i64 i32 choice-let 5)
+(define (choice-let-compare [x : u32] [y : i32]) : i32
+  (let [w (if (> y 9) x 3)] (if (> w 4294967290) y 7)))
+(check masked-choice-let-compare u32 i32 choice-let-compare 4294967295)
+(check-map map-choice-let-compare u32 i32 choice-let-compare 4294967295)
+(define (choice-sum [x : i64] [y : i32]) : i32
+  (+ y (cast (+ (if (> y 9) x 3) 1) : i32)))
+(check masked-choice-sum i64 i32 choice-sum 5)
+(check-map map-choice-sum i64 i32 choice-sum 5)
+(define (choice-helper [x : i64] [y : i32]) : i32
+  (+ y (cast (pick (> y 9) x 3) : i32)))
+(check masked-choice-helper i64 i32 choice-helper 5)
+(check-map map-choice-helper i64 i32 choice-helper 5)
+(define (choice-result [x : i64] [y : i32]) : i32
+  (cast (double-of x y) : i32))
+(check masked-choice-result i64 i32 choice-result 5)
+(check-map map-choice-result i64 i32 choice-result 5)
+(define (choice-parameter [x : i64] [y : i32]) : i32
+  (narrow (if (> y 9) x 3) y))
+(check masked-choice-parameter i64 i32 choice-parameter 5)
+(check-map map-choice-parameter i64 i32 choice-parameter 5)
+(define (let-chain [x : i64] [y : i32]) : i32
+  (let [w (+ x 1)] [v (* w 2)] (+ y (cast v : i32))))
+(check masked-let-chain i64 i32 let-chain 5)
+(check-map map-let-chain i64 i32 let-chain 5)
+(define (result-type [x : u8] [y : i32]) : i32
+  (if (> (+ (two-hundred) x) 100) y 3))
+(check masked-result-type u8 i32 result-type 100)
+(define (discarded [x : i16] [y : i32]) : i32
+  (+ y (begin x 4)))
+(check masked-discarded i16 i32 discarded 9)
+(define (count [x : i64] [y : i32]) : i32
+  (shl y x))
+(check masked-count i64 i32 count 3)
+(check-map map-count i64 i32 count 3)
+(define (count-idle [x : i64] [y : i32]) : i32
+  (if (< x 32) (shl y x) 0))
+(check masked-count-idle i64 i32 count-idle 64)
+(define (count-idle-negative [x : i64] [y : i32]) : i32
+  (if (> y 100) (shl y x) y))
+(check masked-count-idle-negative i64 i32 count-idle-negative -1)
+(check-map map-count-idle-negative i64 i32 count-idle-negative -1)
+(define (shift-by-u8 [x : u8] [y : i32]) : i32
+  (+ y (bit-and 255 (cast (shr (bit-not 0) x) : i32))))
+(check masked-shift-by-u8 u8 i32 shift-by-u8 3)
+(define (shift-by-u32 [x : u32] [y : i64]) : i64
+  (if (< (shr (- 0 8) x) 0) 1 y))
+(check masked-shift-by-u32 u32 i64 shift-by-u32 2)
+(define (shift-literal [x : i64] [y : i32]) : i32
+  (+ y (cast (shl 1 x) : i32)))
+(check masked-shift-literal i64 i32 shift-literal 12)
+(check-map map-shift-literal i64 i32 shift-literal 12)
+(define (shift-compare [x : i16] [y : f64]) : f64
+  (if (> (shl 1 x) 5) y 9.0))
+(check masked-shift-compare i16 f64 shift-compare 15)
+(define (shift-idle [x : u16] [y : i32]) : i32
+  (if (> y 100) (cast (shl 1 x) : i32) y))
+(check masked-shift-idle u16 i32 shift-idle 63)
+(check-map map-shift-idle u16 i32 shift-idle 63)
+(define (shift-idle-quotient [x : i64] [y : i32]) : i32
+  (if (> y 100) (cast (/ 100 (shl 1 x)) : i32) y))
+(check masked-shift-idle-quotient i64 i32 shift-idle-quotient 40)
+(check-map map-shift-idle-quotient i64 i32 shift-idle-quotient 40)
+(define (shift-idle-condition [x : u32] [y : i32]) : i32
+  (if (> y 100) (if (> (shl 1 x) 5) 7 1) y))
+(check masked-shift-idle-condition u32 i32 shift-idle-condition 64)
+(check-map map-shift-idle-condition u32 i32 shift-idle-condition 64)
+(define (shift-bound [x : u32] [y : i64]) : i64
+  (let [w (shl x 3)] (+ y (cast w : i64))))
+(check masked-shift-bound u32 i64 shift-bound 4294967295)
+(check-map map-shift-bound u32 i64 shift-bound 4294967295)
+(define (shift-u64 [x : i8] [y : u64]) : u64 (+ y (shl 1 x)))
+(check masked-shift-u64 i8 u64 shift-u64 3)
+(check-map map-shift-u64 i8 u64 shift-u64 3)
+(define (unused-shift [x : i32] [y : i32]) : i32
+  (let [w (shl -5 (no-count x y))] 5))
+(check masked-unused-shift i32 i32 unused-shift 5)
+(check-map map-unused-shift i32 i32 unused-shift 5)
+(define (unused-begin [x : i64] [y : f32]) : f32
+  (let [w (begin (same x y) x)] 4.5))
+(check masked-unused-begin i64 f32 unused-begin 9223372036854775807)
+(check-map map-unused-begin i64 f32 unused-begin 9223372036854775807)
+(define (constant-condition [x : f32] [y : u32]) : u32
+  (if (> (let [w : f32 x] (let [v : f32 0.5] v)) 0.5) y 7))
+(check masked-constant-condition f32 u32 constant-condition 0.1)
+(check-map map-constant-condition f32 u32 constant-condition 0.1)
+(define (peer-u8 [x : i8] [y : i32]) : i32
+  (if (> x (shr (+ 100 100) 1)) 1 y))
+(check masked-peer-u8 i8 i32 peer-u8 50)
+
+(define (main) : i64
+  (begin
+    (masked-below-u32)
+    (masked-wrap-u32)
+    (masked-wrap-u8)
+    (masked-wrap-i8)
+    (masked-f32-cast)
+    (map-f32-cast)
+    (masked-f32-sum)
+    (map-f32-sum)
+    (masked-f32-overflow)
+    (masked-int-to-float)
+    (map-int-to-float)
+    (masked-cast-wrap)
+    (map-cast-wrap)
+    (masked-choice)
+    (map-choice)
+    (masked-choice-let)
+    (map-choice-let)
+    (masked-choice-let-compare)
+    (map-choice-let-compare)
+    (masked-choice-sum)
+    (map-choice-sum)
+    (masked-choice-helper)
+    (map-choice-helper)
+    (masked-choice-result)
+    (map-choice-result)
+    (masked-choice-parameter)
+    (map-choice-parameter)
+    (masked-let-chain)
+    (map-let-chain)
+    (masked-result-type)
+    (masked-discarded)
+    (masked-count)
+    (map-count)
+    (masked-count-idle)
+    (masked-count-idle-negative)
+    (map-count-idle-negative)
+    (masked-shift-by-u8)
+    (masked-shift-by-u32)
+    (masked-shift-literal)
+    (map-shift-literal)
+    (masked-shift-compare)
+    (masked-shift-idle)
+    (map-shift-idle)
+    (masked-shift-idle-quotient)
+    (map-shift-idle-quotient)
+    (masked-shift-idle-condition)
+    (map-shift-idle-condition)
+    (masked-shift-bound)
+    (map-shift-bound)
+    (masked-shift-u64)
+    (map-shift-u64)
+    (masked-unused-shift)
+    (map-unused-shift)
+    (masked-unused-begin)
+    (map-unused-begin)
+    (masked-constant-condition)
+    (map-constant-condition)
+    (masked-peer-u8)
+    0))
+end-file
+
+# An unused value that traps still does.
+file unused_trap.tl
+(define (far [x : i32]) : i32 (shl 5 64))
+(define (h [x : i32] [y : i32]) : i32 (let [w y] (let [v : i32 (far x)] 2)))
+(define (run [a : (& (__tl_dyn-array i32))] [out : (&mut (__tl_dyn-array i32))]) (:cold) : unit
+  (foreach ([i : i64 0 19]) (set! (array-ref out i) (h 5 (array-ref a i)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    (run (& a) (&mut out))
+    0))
+end-file
+
+# Each effect next to a constant of another lane width runs once, in order.
+file effects.tl
+(import stdlib.io)
+(import stdlib.iterator)
+
+;; Append the digit D to the trace of element I.
+(defmacro (mark [c : Expr] [i : Expr] [d : Expr]) : Expr
+  `(set! (array-ref ,c ,i) (+ (* (array-ref ,c ,i) 8) ,d)))
+
+(defmacro (discarded [c : Expr] [i : Expr] [y : Expr]) : Expr
+  `(begin (begin (mark ,c ,i 1) (ann 5 : i64)) (+ ,y 1)))
+(defmacro (discarded-choice [c : Expr] [i : Expr] [y : Expr]) : Expr
+  `(begin
+    (if (begin (mark ,c ,i 1) (> ,y 9)) (begin (mark ,c ,i 2) (ann 5 : i64)) 3)
+    ,y))
+(defmacro (converted [c : Expr] [i : Expr] [y : Expr]) : Expr
+  `(cast
+    (+ (begin (mark ,c ,i 1) (ann 5 : i64))
+      (if (begin (mark ,c ,i 2) (> ,y 9)) 1 (begin (mark ,c ,i 3) 2))) : i32))
+(defmacro (bound [c : Expr] [i : Expr] [y : Expr]) : Expr
+  `(let
+    [w (if (begin (mark ,c ,i 1) (> ,y 9)) (ann 5 : i64) 3)]
+    [v (begin (mark ,c ,i 2) (+ w 1))]
+    (+ (cast v : i32) (if (> w 4) (cast w : i32) ,y))))
+(defmacro (unused [c : Expr] [i : Expr] [y : Expr]) : Expr
+  `(let [w (begin (mark ,c ,i 1) (ann 5 : i64))]
+    (if (> ,y 3) (begin (mark ,c ,i 2) ,y) 1)))
+(defmacro (counted [c : Expr] [i : Expr] [y : Expr]) : Expr
+  `(if (> ,y 3)
+    (shl (begin (mark ,c ,i 1) ,y) (begin (mark ,c ,i 2) (ann 2 : i64)))
+    1))
+(defmacro (compared [c : Expr] [i : Expr] [y : Expr]) : Expr
+  `(if (> ,y 3)
+    (if (> (begin (mark ,c ,i 1) (ann 5 : i64)) 3) ,y (begin (mark ,c ,i 2) 1))
+    0))
+
+(defmacro (check-effects [name : Expr] [body : Expr]) : Decls
+  `(define (,name) (:cold) : unit
+    (let
+      [a : (__tl_dyn-array i32) (__tl_make-array i32 67)]
+      [c : (__tl_dyn-array i32) (__tl_make-array i32 67)]
+      [d : (__tl_dyn-array i32) (__tl_make-array i32 67)]
+      [out : (__tl_dyn-array i32) (__tl_make-array i32 67)]
+      [direct : (__tl_dyn-array i32) (__tl_make-array i32 67)]
+      [bad : i64 0]
+      (for [i (iterator.range 0 67)]
+        (set! (array-ref a i) (cast (% (* i 7) 23) : i32)))
+      (foreach ([i : i64 0 67])
+        (set! (array-ref out i)
+          (if (> i 2) (,body c i (array-ref a i)) (array-ref a i))))
+      (for [i (iterator.range 0 67)]
+        (set! (array-ref direct i)
+          (if (> i 2) (,body d i (array-ref a i)) (array-ref a i))))
+      (for [i (iterator.range 0 67)]
+        (when
+          (or
+            (!= (array-ref out i) (array-ref direct i))
+            (!= (array-ref c i) (array-ref d i)))
+          (+= bad 1)))
+      (io.print "{}" bad))))
+
+(check-effects check-discarded discarded)
+(check-effects check-discarded-choice discarded-choice)
+(check-effects check-converted converted)
+(check-effects check-bound bound)
+(check-effects check-unused unused)
+(check-effects check-counted counted)
+(check-effects check-compared compared)
+
+(define (main) : i64
+  (begin
+    (check-discarded)
+    (check-discarded-choice)
+    (check-converted)
+    (check-bound)
+    (check-unused)
+    (check-counted)
+    (check-compared)
+    0))
+end-file
+
+# A helper call that writes, in a count of another type than the value.
+file effect_count.tl
+(import stdlib.io)
+(define (note [c : (&mut (__tl_dyn-array i32))] [i : i64] [d : i32]) : unit
+  (set! (array-ref c i) (+ (* (array-ref c i) 8) d)))
+(define (later [c : (&mut (__tl_dyn-array i32))] [i : i64] [x : i64] [y : i32]) : i32
+  (shr y (begin (note c i 2) x)))
+(define (run
+  [a : (& (__tl_dyn-array i32))]
+  [c : (&mut (__tl_dyn-array i32))]
+  [out : (&mut (__tl_dyn-array i32))]) (:cold) : unit
+  (foreach ([i : i64 0 19]) (set! (array-ref out i) (later c i 1 (array-ref a i)))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    [c : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    (set! (array-ref a 18) 6)
+    (run (& a) (&mut c) (&mut out))
+    (io.print "{} {} {}\n" (array-ref out 18) (array-ref c 0) (array-ref c 18))
+    0))
+end-file
+
+# SSE2 runs an unused choice of another lane width, with an effect, in scalar code.
+file effect_choice.tl
+(import stdlib.io)
+(define (run
+  [a : (& (__tl_dyn-array i16))]
+  [c : (&mut (__tl_dyn-array i16))]
+  [out : (&mut (__tl_dyn-array i16))]) (:cold) : unit
+  (foreach ([i : i64 0 19])
+    (set! (array-ref out i)
+      (let [y : i16 (array-ref a i)]
+        (let [unused (if (= y 9) (ann 2.0 : f32) (begin (set! (array-ref c i) 5) (ann 2.0 : f32)))]
+          (cast
+            (if (= y 4) (begin (set! (array-ref c i) (+ (* (array-ref c i) 8) 3)) (ann 100 : i16)) 7)
+            : i16))))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i16) (__tl_make-array i16 19)]
+    [c : (__tl_dyn-array i16) (__tl_make-array i16 19)]
+    [out : (__tl_dyn-array i16) (__tl_make-array i16 19)]
+    (set! (array-ref a 17) 9)
+    (set! (array-ref a 18) 4)
+    (run (& a) (&mut c) (&mut out))
+    (io.print "{} {} {} " (array-ref out 0) (array-ref out 17) (array-ref out 18))
+    (io.print "{} {} {}\n" (array-ref c 0) (array-ref c 17) (array-ref c 18))
+    0))
+end-file
+
+case c340-literal-args-unused-trap
+source {{work}}/unused_trap.tl
+do link-run
+exit 129
+
+case c340-literal-args-effects
+source {{work}}/effects.tl
+do link-run
+exit 0
+in stdout
+match ^0{7}$
+
+case c340-literal-args-effect-count
+mode scalar sse2
+source {{work}}/effect_count.tl
+do link-run
+exit 0
+in stdout
+match ^3 2 2$
+
+case c340-literal-args-effect-choice
+mode scalar sse2
+source {{work}}/effect_choice.tl
+do link-run
+exit 0
+in stdout
+match ^7 7 100 5 0 43$
+
+case c340-literal-args-issue
+source {{work}}/issue_11789.tl
+do link-run
+exit 0
+in stdout
+match ^0 0$
+
+case c340-literal-args
+source {{work}}/literal_args.tl
+do link-run
+exit 0
+in stdout
+match ^0{58}$
