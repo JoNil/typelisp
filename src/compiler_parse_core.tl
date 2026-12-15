@@ -3072,13 +3072,6 @@
   (let
     [decls : Expr `(begin)]
     [bindings : Expr `out]
-    [tag-checks : Expr `false]
-    [function-name : String
-      (match function
-        [(Expr.Var value) value]
-        [_ (comptime-error "define-parse-dispatch: function must be a name")])]
-    [tag-predicate : Expr
-      (comptime.expr-var (comptime.string-append function-name "-tag?"))]
     [index : i64 (comptime.expr-list-length rows)]
     (while (> index 0)
       (set! index (- index 1))
@@ -3096,7 +3089,6 @@
                     (define (,tag) : i64
                       ,value)
                     ,decls))))
-            (set! tag-checks `(or (= tag (,tag)) ,tag-checks))
             (set!
               bindings
               `(begin
@@ -3108,9 +3100,7 @@
     `(begin
       ,decls
       (define (,function [out : sym_i64_env.SymI64Env] [control : i64]) : sym_i64_env.SymI64Env
-        ,bindings)
-      (define (,tag-predicate [tag : i64]) : bool
-        ,tag-checks))))
+        ,bindings))))
 
 (define-parse-dispatch
   compiler-parse-dispatch-binops
@@ -3817,10 +3807,10 @@
     ;; A name in macro output carries its hygiene identity.
     [raw : i64 (ci.intern-syntax-id-value name)]
     [name-id : i64 (ci.intern-active-syntax-source-name-id-or raw true raw)]
+    [decls : sym_i64_env.SymI64Env
+      (compiler-parse-dispatch-decls (sym_i64_env.sym-i64-empty) 0)]
     (when
-      (not
-        (compiler-parse-dispatch-decls-tag?
-          (compiler-parse-dispatch-tag dispatch name-id)))
+      (not (sym_i64_env.sym-i64-contains-id (& decls) name-id))
       (return (Ok)))
     (parse-ast-error-span-note! dispatch span)
     (Err
