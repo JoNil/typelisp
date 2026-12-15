@@ -9063,3 +9063,100 @@ good:
     (test.assert-true (>= aborts 0) "the abort path uses MIR")
     (test.assert-i64-eq (shr aborts 16) 0 "no %xmm register is written")
     (test.assert-i64-eq (shr calls 32) 1 "an unknown callee may write any")))
+
+;; One abort stub block: copy `src` to %rsi, then call `sym`, with a row at
+;; source column `loc` when `loc >= 0` (else `ud2`), and an optional --debug
+;; line row at its start; returns the block `share-abort-stub!` picks.
+(define (abort-stub-block!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [seen : (&mut lmap.Map)]
+  [src : i64]
+  [sym : (& str)]
+  [loc : i64]
+  [line? : bool]) : i64
+  (let
+    [row : i64 b.rows.len]
+    (mir_obj.mir-fn-builder-begin-block! b)
+    (when line? (mir_obj.mir-fn-builder-note-loc! b (+ 70 b.block-starts.len)))
+    (mir_obj.mir-fn-builder-push-instr!
+      b
+      mir_obj.mir-op-mov-rr
+      8
+      0
+      6
+      src
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      b
+      mir_obj.mir-op-call-sym
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      (mir_obj.mir-fn-builder-intern-sym! b sym))
+    (if (>= loc 0)
+      (mir_obj.mir-fn-builder-add-abort-row! b 1 loc "p.tl" "p.tl")
+      (mir_obj.mir-fn-builder-push-instr! b mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0))
+    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row)))
+
+(test
+  mir-identical-abort-stubs-share-their-block
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [seen (lmap.with-capacity 4)]
+    [oob "tl_oob_abort"]
+    [div "tl_div_abort"]
+    [at "tl_oob_abort_at"]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; Unlocated: the second oob stub shares the first; a div stub does not.
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
+      1
+      "first stub")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
+      1
+      "same stub")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 div -1 false)
+      3
+      "other call")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
+      1
+      "still shared")
+    (test.assert-i64-eq b.instrs.len 6 "a shared stub leaves no code")
+    ;; Located: equal rows share; another row, or other staging, does not.
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 at 5 false)
+      5
+      "row 5")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 at 5 false)
+      5
+      "row 5 again")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 at 9 false)
+      7
+      "row 9")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 1 at 5 false)
+      8
+      "other staging")
+    (test.assert-i64-eq b.rows.len 3 "a shared stub leaves no row")
+    ;; A stub that holds a --debug line row keeps its own code.
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 at 9 true)
+      9
+      "line row")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 true)
+      10
+      "line row")
+    (test.assert-i64-eq b.rows.len 4 "rows kept")))

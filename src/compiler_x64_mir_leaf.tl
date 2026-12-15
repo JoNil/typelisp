@@ -22,6 +22,7 @@
 (import compiler_x64_mir_debug as mir_dbg)
 (import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_mir_object as mo)
+(import compiler_x64_mir_shrink as shrink)
 (import compiler_x64_mir_wrap as wrap)
 (import stdlib.arena)
 (import stdlib.hashmap)
@@ -4977,6 +4978,51 @@
         (emit-abort-call! b pi site kind)
         true)]))
 
+;; Stub `blk` (row at `row`, if any), or the first of the same code and row
+;; (`seen` by first instruction and row: `row << 32 | blk`), as this one's go;
+;; checks sit in the framed body, where %rsp is fixed. Line rows stay unshared.
+(define (share-abort-stub!
+  [b : (&mut mo.MirFnBuilder)]
+  [seen : (&mut lmap.Map)]
+  [blk : i64]
+  [row : i64]) : i64
+  (let
+    [at : i64 (array-ref b.block-starts.slots blk)]
+    [n : i64 (- b.instrs.len at)]
+    [h : i64
+      (shrink.mix
+        (shrink.token-hash (& b.syms) (array-ref b.instrs.slots at))
+        (if (< row b.rows.len)
+          (array-ref b.rows.slots row).loc
+          0))]
+    [v : i64 (lmap.lookup-value-or (lmap.get-borrowed seen h) -1)]
+    (when
+      (and (>= b.locs.len 2) (>= (array-ref b.locs.slots (- b.locs.len 2)) at))
+      (return blk))
+    (when
+      (lmap.insert-if-absent-ref! seen h (bit-or (shl row 32) blk))
+      (return blk))
+    (let
+      [j : i64 (bit-and v 0xffffffff)]
+      [y : i64 (array-ref b.block-starts.slots j)]
+      (unless
+        (and
+          (= (array-ref b.block-starts.slots (+ j 1)) (+ y n))
+          (all? [k (it.range 0 n)]
+            (shrink.same-token?
+              (& b.syms)
+              (array-ref b.instrs.slots (+ y k))
+              (array-ref b.instrs.slots (+ at k))))
+          (or
+            (= row b.rows.len)
+            (shrink.same-row?
+              (& (array-ref b.rows.slots (shr v 32)))
+              (& (array-ref b.rows.slots row)))))
+        (return blk))
+      (set! b.instrs.len at)
+      (set! b.rows.len row)
+      j)))
+
 ;; Jump to a new cold abort stub for instruction `ii` when `cc` fails.
 (define (jcc-abort!
   [b : (&mut mo.MirFnBuilder)]
@@ -8228,6 +8274,7 @@
     [bare : Homes bare-in]
     [bare? : bool false]
     [tramps : phi_tramps.Vec (phi_tramps.new)]
+    [seen : lmap.Map (lmap.with-capacity 4)]
     [tails : TailEnds (tail-ends-new)]
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
     [ret-gp : i64 0]
@@ -8345,6 +8392,7 @@
       (let
         [tr : PhiTramp (array-ref tramps.slots ti)]
         [t0 : i64 b.instrs.len]
+        [r0 : i64 b.rows.len]
         (mo.mir-fn-builder-begin-block! b)
         (let
           [tstart : i64 b.instrs.len]
@@ -8355,13 +8403,25 @@
               (emit-edge! b (& ctx) pi seq tr.from-lbl tr.dst-bi -1))
             (return (None)))
           (compact-block! b tstart ctx.framed? (&mut tails))
-          (unless
-            tr.abort?
+          (if tr.abort?
+            (set!
+              (array-ref tramps.slots ti).mir-blk
+              (share-abort-stub! b (&mut seen) tr.mir-blk r0))
             (set!
               ret-gp
               (bit-or
                 ret-gp
                 (mo.mir-fn-builder-clobber-gp-in b t0 b.instrs.len)))))))
+    ;; Checks jump to their tramp's stub; an emptied block has no label or bytes.
+    (for [i (it.range 0 b.instrs.len)]
+      (let
+        [x : mo.MirInstr (array-ref b.instrs.slots i)]
+        [t : i64 (- x.imm (+ seq.len ctx.boff))]
+        (when
+          (and (= (cast x.op : i64) mo.mir-op-jcc) (>= t 0) (< t tramps.len))
+          (set!
+            (array-ref b.instrs.slots i).imm
+            (array-ref tramps.slots t).mir-blk))))
     ;; Keep `.word` case offsets of a compact table within 16 bits.
     (when (and ctx.compact? (> b.instrs.len 2000)) (return (None)))
     ;; The function is final: register its new copy thunks, in the order
