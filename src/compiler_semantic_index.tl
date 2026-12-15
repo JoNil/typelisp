@@ -2481,10 +2481,15 @@
     [ctx : tc.TcContext (walk-context state)]
     [owner-handle : i64 (csym.compiler-registry-variant-owner-handle handle)]
     [display-name : String (variant-display-name ctx lookup-id handle)]
+    ;; A dotted variant keeps its own spelling, which the environment may not
+    ;; bind; its type is then the constructor's, as the checker types it.
     [type-text : String
       (match (tc.tc-lookup-visible-id ctx (walk-env state) lookup-id)
         [(Ok ty) (tc.tc-type-render ty)]
-        [(Err _) ""])]
+        [(Err _)
+          (match (tc.tc-variant-constructor-type-of-handle ctx handle)
+            [(Ok ty) (tc.tc-type-render ty)]
+            [(Err _) ""])])]
     [symbol : CompilerSemanticSymbolId (member-symbol ctx owner-handle handle)]
     (when (not (member-visible? ctx owner-handle -1)) (return unit))
     (compiler-semantic-record-vec-push!

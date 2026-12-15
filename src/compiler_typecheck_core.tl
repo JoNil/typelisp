@@ -87555,6 +87555,12 @@
           ctx
           (TcTypeEnv 0 -1 0)
           (ResolvedMember handle)))]
+    (tc-variant-constructor-type-of-handle ctx handle)))
+
+;; The constructor type of the variant at `handle`, without telling a semantic
+;; observer that the variant was resolved.
+(define (tc-variant-constructor-type-of-handle [ctx : TcContext] [handle : i64]) : ResultTcType
+  (let
     [owner-id : i64 (tc-variant-owner-id-or ctx handle -1)]
     [fields
       (try
