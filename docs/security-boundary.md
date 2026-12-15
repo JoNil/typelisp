@@ -452,6 +452,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `extern:stdlib.byte_buf/tl_bytes_view_from_str_parts` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7466.
 
+- `extern:stdlib.checked_size/size-abort-words` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
+
 - `extern:stdlib.crypto_random/windows-compare-paths` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
 
 - `extern:stdlib.crypto_random/windows-free-library` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
@@ -475,10 +477,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `extern:stdlib.env/env-win-get-environment-strings` (safe-wrapper, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
 
 - `extern:stdlib.env/env-win-set-environment-variable` (safe-wrapper, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
-
-- `extern:stdlib.format/format-runtime-abort-string` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
-
-- `extern:stdlib.format_writer_core/format-writer-registry-abort` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `extern:stdlib.fs/fs-win-are-file-apis-ansi` (safe-wrapper, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
 
