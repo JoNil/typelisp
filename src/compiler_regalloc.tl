@@ -24,6 +24,10 @@
 (import compiler_abi as cabi)
 (import compiler_liveness as live)
 (import compiler_ir_types as ir)
+
+(defmacro (ir-ty [t : Expr]) : Expr
+  `(ir.ir-type-unpack ,t))
+
 (import compiler_ir_return_storage as return_storage)
 (import compiler_owned_view as owned_view)
 (import compiler_profile_state as profile_state)
@@ -1706,7 +1710,7 @@
   [moves : (&mut moves CompilerRegMoveBuilder)]
   [strict-pairs : bool]) : unit
   (let
-    [index : i64 (- inputs.len 1)]
+    [index : i64 (- (cast inputs.len : i64) 1)]
     (while (>= index 0)
       (let
         [input (ir.compiler-ir-phi-input-seq-ref inputs index)]
@@ -1783,31 +1787,42 @@
 ;; so those pairs are not same-valued at the 64-bit register level.
 ;; Pack bit(0..5), mask(6..11), width(12..14), signed(15); ext stores mask<<1, bit 0 = bad.
 (define (compiler-reg-ext-info [ty : (& ast.AstType)]) : i64
-  (match ty
-    [(or (U8) (Bool) (Char)) 7617]
-    [(U16) 10626]
-    [(U32) 12548]
-    [(I8) 40456]
-    [(I16) 44048]
-    [(I32) 47136]
-    [(U64) 16384]
-    [(I64) 49152]
+  (compiler-reg-ext-info-ir (ir.ir-type-pack-ref ty)))
+
+(define (compiler-reg-ext-info-ir [ty : ir.CompilerIrType]) : i64
+  (match ty.bits
+    [(or 15 21 23) 7617]
+    [13 10626]
+    [11 12548]
+    [7 40456]
+    [5 44048]
+    [3 47136]
+    [9 16384]
+    [(or 0 1) 49152]
     [_ 0]))
 
 (define (compiler-reg-int-width-64? [ty : (& ast.AstType)]) : bool
   (= (bit-and (shr (compiler-reg-ext-info ty) 12) 7) 4))
 
-(define (compiler-reg-ext-widens? [f : (& ast.AstType)] [t : (& ast.AstType)]) : bool
+(define (compiler-reg-ext-widens?
+  [f : ir.CompilerIrType]
+  [t : ir.CompilerIrType]) : bool
   (let
-    [fw : i64 (bit-and (shr (compiler-reg-ext-info f) 12) 7)]
-    (and (> fw 0) (< fw (bit-and (shr (compiler-reg-ext-info t) 12) 7)))))
+    [fw : i64 (bit-and (shr (compiler-reg-ext-info-ir f) 12) 7)]
+    (and (> fw 0) (< fw (bit-and (shr (compiler-reg-ext-info-ir t) 12) 7)))))
 
 (define (compiler-reg-ext-ok?
   [e : (& (__tl_dyn-array i64))]
   [v : i64]
   [t : (& ast.AstType)]) : bool
+  (compiler-reg-ext-ok-ir? e v (ir.ir-type-pack-ref t)))
+
+(define (compiler-reg-ext-ok-ir?
+  [e : (& (__tl_dyn-array i64))]
+  [v : i64]
+  [t : ir.CompilerIrType]) : bool
   (let
-    [b : i64 (shl (bit-and (compiler-reg-ext-info t) 63) 1)]
+    [b : i64 (shl (bit-and (compiler-reg-ext-info-ir t) 63) 1)]
     (and
       (> b 0)
       (>= v 0)
@@ -1820,10 +1835,15 @@
   (match ins
     [(Load _ _ t) (bit-and (shr (compiler-reg-ext-info (& t)) 6) 63)]
     [(Cast _ _ f t)
-      (if (compiler-reg-ext-widens? (& f) (& t))
-        (bit-and (shr (compiler-reg-ext-info (& f)) 6) 63)
+      (if (compiler-reg-ext-widens? f t)
+        (bit-and (shr (compiler-reg-ext-info-ir f) 6) 63)
         0)]
-    [(Bitcast _ _ (F32) (or (I32) (U32) (I64) (U64))) 4]
+    [(Bitcast _ _ f t)
+      (if (and
+        (= f.bits 19)
+        (or (= t.bits 3) (= t.bits 11) (<= t.bits 1) (= t.bits 9)))
+        4
+        0)]
     [(BinOp _ op l r ty)
       (when (ir.compiler-ir-binop-compare? (& op)) (return 55))
       (let
@@ -1834,10 +1854,10 @@
                 [(Var lv)
                   (match (compiler-reg-var-types-lookup types lv)
                     [(Some lt) (compiler-reg-ext-info (& lt))]
-                    [(No) (compiler-reg-ext-info (& ty))])]
+                    [(No) (compiler-reg-ext-info-ir ty)])]
                 [(I64 _) 49152]
                 [_ 0])]
-            [_ (compiler-reg-ext-info (& ty))])]
+            [_ (compiler-reg-ext-info-ir ty)])]
         [w : i64 (bit-and (shr oi 12) 7)]
         [k : i64
           (match (& r)
@@ -1900,8 +1920,10 @@
                         [else 1])))))]))])
     e))
 
-(define (compiler-reg-cast-copy-64? [f : (& ast.AstType)] [t : (& ast.AstType)]) : bool
-  (and (compiler-reg-int-width-64? f) (compiler-reg-int-width-64? t)))
+(define (compiler-reg-cast-copy-64?
+  [f : ir.CompilerIrType]
+  [t : ir.CompilerIrType]) : bool
+  (and (ir.ir-type-i64-or-u64? f) (ir.ir-type-i64-or-u64? t)))
 
 ;; Scalar operations whose backend lowering can destructively reuse an operand
 ;; home for the result. Comparisons produce a fresh boolean through cmp/setcc;
@@ -1999,11 +2021,11 @@
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]
+  [ty : ir.CompilerIrType]
   [use-counts : (& use-counts (__tl_dyn-array i64))]) : bool
   (and
     (compiler-reg-alu-mem-fold-commutative? op)
-    (compiler-reg-int-width-64? ty)
+    (ir.ir-type-i64-or-u64? ty)
     (match lhs
       [(Var lhs-var)
         (match rhs
@@ -2047,7 +2069,7 @@
               (& op)
               (& lhs)
               (& rhs)
-              (& ty)
+              ty
               use-counts)
             (if (and (>= dst 0) (< dst (array-length flags)))
               (set! (array-ref flags dst) 1)
@@ -2595,12 +2617,12 @@
                       [(Cast d (Var v) f t)
                         (when
                           (or
-                            (compiler-reg-cast-copy-64? (& f) (& t))
+                            (compiler-reg-cast-copy-64? f t)
                             (and
                               (compiler-reg-alu-prefer-rhs? eligible v)
                               (compiler-reg-alu-prefer-rhs? eligible d)
-                              (compiler-reg-ext-widens? (& f) (& t))
-                              (compiler-reg-ext-ok? (& ext) v (& f))))
+                              (compiler-reg-ext-widens? f t)
+                              (compiler-reg-ext-ok-ir? (& ext) v f)))
                           (compiler-reg-move-list-add! (&mut b) v d false false))]
                       [_ unit]))]))])
         (compiler-reg-function-destructive-tie-moves!
@@ -5369,7 +5391,7 @@
 (define (compiler-reg-phi-touched-add-inputs!
   [inputs : (& ir.CompilerIrPhiInputSeq)]
   [mask : (&mut (__tl_dyn-array i64))]) : unit
-  (for [i (iterator.range 0 inputs.len)]
+  (for [i (iterator.range 0 (cast inputs.len : i64))]
     (match (ir.compiler-ir-phi-input-seq-borrow inputs i).value
       [(Var v) (compiler-reg-mark-phi-def! mask v)]
       [_ unit])))
@@ -5535,7 +5557,7 @@
   [live-out : (& live-out live.CompilerLiveI64Set)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [block-label : i64]) : bool
-  (all? [i (iterator.range 0 inputs.len)]
+  (all? [i (iterator.range 0 (cast inputs.len : i64))]
     (let
       [input (ir.compiler-ir-phi-input-seq-borrow inputs i)]
       (match input.value
@@ -6167,7 +6189,7 @@
     [(Switch _ _ cases default-label)
       (compiler-reg-block-intervals-push-succ! idmap default-label succ-ids)
       (for [ci (iterator.range 0 cases.len)]
-        (match (array-ref cases.slots ci)
+        (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
           [(Case _ clabel)
             (compiler-reg-block-intervals-push-succ! idmap clabel succ-ids)]))]
     [(TotalEnumSwitch _ _ cases default-label trap-label)
@@ -6176,7 +6198,7 @@
         (!= trap-label (ir.compiler-ir-label-none))
         (compiler-reg-block-intervals-push-succ! idmap trap-label succ-ids))
       (for [ci (iterator.range 0 cases.len)]
-        (match (array-ref cases.slots ci)
+        (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
           [(Case _ clabel)
             (compiler-reg-block-intervals-push-succ! idmap clabel succ-ids)]))]
     [_ unit]))
@@ -7637,12 +7659,15 @@
           type-segment-bases
           (& pair.second)
           types))]
-    [(or (Array values) (Sret values _))
-      (compiler-reg-call-args-array-gp-class?
-        type-segment-bases
-        (& values)
-        types
-        (array-length values))]))
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (compiler-reg-call-args-array-gp-class?
+            type-segment-bases
+            values
+            types
+            (array-length values))]
+        [(None) false])]))
 
 ;; A call whose args are ALL single-GP-register passed (and within the per-ABI
 ;; arg-register arity from its starting ABI slot) is marshalled by the backend
@@ -7749,11 +7774,14 @@
       (or
         (compiler-reg-call-arg-group? type-segment-bases (& pair.first) types)
         (compiler-reg-call-arg-group? type-segment-bases (& pair.second) types))]
-    [(or (Array values) (Sret values _))
-      (compiler-reg-call-args-array-has-group?
-        type-segment-bases
-        (& values)
-        types)]))
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (compiler-reg-call-args-array-has-group?
+            type-segment-bases
+            values
+            types)]
+        [(None) false])]))
 
 ;; The backend's current float marshaller is ordered rather than a parallel-move
 ;; solver. A register-passed float may nevertheless enter the greedy: after
@@ -7872,17 +7900,20 @@
             1
             0)
           (+ start 1)))]
-    [(or (Array values) (Sret values _))
-      (compiler-reg-call-arg-vars-selective-array
-        out
-        (& values)
-        types
-        target-abi
-        convention
-        0
-        start
-        0
-        start)]))
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (compiler-reg-call-arg-vars-selective-array
+            out
+            values
+            types
+            target-abi
+            convention
+            0
+            start
+            0
+            start)]
+        [(None) out])]))
 
 ;; A direct Internal call with a register-group argument is marshalled by the
 ;; backend's group call plan (compiler-backend-group-call-plan): one parallel move over
@@ -7925,7 +7956,7 @@
           types)
         (& pair.second)
         types)]
-    [(Sret _ _)
+    [(Sret _)
       (live.compiler-live-set-union
         out
         (live.compiler-live-call-args-vars args))]
@@ -9597,10 +9628,10 @@
                       [(Mov _ (Var v) _) v]
                       [(Cast _ (Var v) f t)
                         (if (or
-                          (compiler-reg-cast-copy-64? (& f) (& t))
+                          (compiler-reg-cast-copy-64? f t)
                           (and
-                            (compiler-reg-ext-widens? (& f) (& t))
-                            (compiler-reg-ext-ok? ext v (& f))))
+                            (compiler-reg-ext-widens? f t)
+                            (compiler-reg-ext-ok-ir? ext v f)))
                           v
                           -1)]
                       [_ -1])]
@@ -10029,7 +10060,8 @@
                                     (when
                                       (and in-free? (>= dst 0) (< dst n))
                                       (set! (array-ref call-free-loop dst) 1))
-                                    (for [k (iterator.range 0 inputs.len)]
+                                    (for [k
+                                      (iterator.range 0 (cast inputs.len : i64))]
                                       (let
                                         [inp : ir.CompilerIrPhiInput
                                           (ir.compiler-ir-phi-input-seq-ref
@@ -10203,7 +10235,7 @@
                             (when
                               (and (>= pdst 0) (< pdst limit))
                               (set! (array-ref phi-var pdst) 1))
-                            (for [k (iterator.range 0 inputs.len)]
+                            (for [k (iterator.range 0 (cast inputs.len : i64))]
                               (let
                                 [inp : ir.CompilerIrPhiInput
                                   (ir.compiler-ir-phi-input-seq-ref inputs k)]
@@ -11842,7 +11874,7 @@
     [(BinOp _ op _ rhs ty)
       (or
         (compiler-reg-clobber-binop-div? op)
-        (compiler-reg-clobber-binop-shift? (& op) (& rhs) (& ty)))]
+        (compiler-reg-clobber-binop-shift? (& op) (& rhs) ty))]
     [_ (compiler-reg-backend-caller-clobber-instr? instr)]))
 
 ;; Per-register clobber model (15c). The merged caller-clobber set above is too
@@ -11873,13 +11905,10 @@
 ;; depend on the backend (cf. compiler-abi-gp-arg-register). The two predicates
 ;; must agree: a misclassified count that actually uses %cl would clobber a live
 ;; value homed in %rcx.
-(define (compiler-reg-clobber-shift-width [ty : (& ast.AstType)]) : i64
-  (match ty
-    [(or (I64) (U64)) 64]
-    [(or (I32) (U32)) 32]
-    [(or (I16) (U16)) 16]
-    [(or (I8) (U8)) 8]
-    [_ 0]))
+(define (compiler-reg-clobber-shift-width [ty : ir.CompilerIrType]) : i64
+  (if (ir.ir-type-integer? ty)
+    (ir.ir-type-int-width ty)
+    0))
 
 ;; True when rhs is a constant shift count the backend emits as an immediate
 ;; `$imm` (no %rcx use). Mirrors compiler-backend-immediate-operand restricted to
@@ -11889,7 +11918,7 @@
 (define (compiler-reg-shift-const-in-range?
   [rhs : (& ir.CompilerIrValue)]
   [count-ty : (& ast.AstType)]
-  [lhs-ty : (& ast.AstType)]) : bool
+  [lhs-ty : ir.CompilerIrType]) : bool
   (match rhs
     [(I64 n)
       (if (match count-ty
@@ -11907,7 +11936,7 @@
 (define (compiler-reg-clobber-binop-shift?
   [op : (& ir.CompilerIrBinOp)]
   [rhs : (& ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]) : bool
+  [ty : ir.CompilerIrType]) : bool
   (cond
     [(ir.compiler-ir-binop-shift? op)
       (let
@@ -11930,7 +11959,7 @@
     [(BinOp _ op _ rhs ty)
       (cond
         [(= kind 1) (compiler-reg-clobber-binop-div? op)]
-        [(= kind 2) (compiler-reg-clobber-binop-shift? (& op) (& rhs) (& ty))]
+        [(= kind 2) (compiler-reg-clobber-binop-shift? (& op) (& rhs) ty)]
         [else false])]
     ;; AVX-512 dynamic tail-mask shifts the mask builder by `%cl`, clobbering `%rcx`.
     [(TailMask _ _ _ _) (= kind 2)]
@@ -12261,9 +12290,9 @@
     [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
     [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 0]
     [(Call _ _ _ ty)
-      (match ty
-        [(ast.AstType.Never) 0]
-        [_ 1])]
+      (if (ir.ir-type-never? ty)
+        0
+        1)]
     [(CallIndirect payload)
       (match (& payload.ty)
         [(ast.AstType.Never) 0]
@@ -12272,9 +12301,8 @@
       (match (& payload.ty)
         [(ast.AstType.Never) 0]
         [_ 1])]
-    [(Switch _ _ cases _) (+ 1 (ir.compiler-ir-switch-case-seq-count cases))]
-    [(TotalEnumSwitch _ _ cases _ _)
-      (+ 2 (ir.compiler-ir-switch-case-seq-count cases))]
+    [(Switch _ _ cases _) (+ 1 cases.len)]
+    [(TotalEnumSwitch _ _ cases _ _) (+ 2 cases.len)]
     ;; Not a terminator: one unnamed fall-through edge.
     [_ 1]))
 
@@ -12382,13 +12410,12 @@
                   [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _))
                     unit]
                   [(Call _ _ _ ty)
-                    (match ty
-                      [(ast.AstType.Never) unit]
-                      [_
-                        (when
-                          (< (+ index 1) count)
-                          (set! (array-ref targets write) (+ index 1))
-                          (+= write 1))])]
+                    (unless
+                      (ir.ir-type-never? ty)
+                      (when
+                        (< (+ index 1) count)
+                        (set! (array-ref targets write) (+ index 1))
+                        (+= write 1)))]
                   [(CallIndirect payload)
                     (match (& payload.ty)
                       [(ast.AstType.Never) unit]
@@ -15167,7 +15194,7 @@
               ;; The shrink-wrap prefix renderer currently uses the integer
               ;; compare emitter.  XMM-homed operands would reach its GP-only
               ;; register sizing path, so floating guards are not admissible.
-              (not (compiler-reg-float-type? ty))
+              (not (or (= ty.bits 17) (= ty.bits 19)))
               (compiler-reg-early-exit-value-safe? params (& lhs))
               (compiler-reg-early-exit-value-safe? params (& rhs))
               (match (ir.compiler-ir-instr-scalar-fact
@@ -16560,7 +16587,7 @@
                   do-max?
                   (match ins
                     [(Phi dv inputs _)
-                      (for [pi (iterator.range 0 inputs.len)]
+                      (for [pi (iterator.range 0 (cast inputs.len : i64))]
                         (let
                           [inp (ir.compiler-ir-phi-input-seq-ref inputs pi)]
                           (match inp.value
@@ -17909,14 +17936,17 @@
         [m : i64 (bit-or (reg-ch-arg-bit abi 0) (reg-ch-arg-bit abi 1))]
         (reg-ch-mark-arg! ch abi (& pair.first) 0 m)
         (reg-ch-mark-arg! ch abi (& pair.second) 1 m))]
-    [(or (Array vals) (Sret vals _))
-      (let
-        [m : i64 0]
-        [n : i64 (array-length vals)]
-        (for [ai (iterator.range 0 n)]
-          (set! m (bit-or m (reg-ch-arg-bit abi ai))))
-        (for [ai (iterator.range 0 n)]
-          (reg-ch-mark-arg! ch abi (& (array-ref vals ai)) ai m)))]))
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some vals)
+          (let
+            [m : i64 0]
+            [n : i64 (array-length vals)]
+            (for [ai (iterator.range 0 n)]
+              (set! m (bit-or m (reg-ch-arg-bit abi ai))))
+            (for [ai (iterator.range 0 n)]
+              (reg-ch-mark-arg! ch abi (& (array-ref vals ai)) ai m)))]
+        [(None) unit])]))
 
 (define (reg-ch-edge!
   [ch : (&mut ch CompilerRegCallHoleOcc)]
@@ -18947,7 +18977,7 @@
                      (Bitcast d (Var s) _ _) (Word d (Var s) _ _))
                   (reg-ch-edge! ch s d)]
                 [(Phi d inputs _)
-                  (for [pi (iterator.range 0 inputs.len)]
+                  (for [pi (iterator.range 0 (cast inputs.len : i64))]
                     (match (ir.compiler-ir-phi-input-seq-ref inputs pi).value
                       [(Var sv) (reg-ch-edge! ch sv d)]
                       [_ unit]))]
@@ -19857,7 +19887,7 @@
   [from-label : i64]
   [var : i64]) : bool
   (let
-    [count : i64 inputs.len]
+    [count : i64 (cast inputs.len : i64)]
     (for [index (iterator.range 0 count)]
       (let
         [input (ir.compiler-ir-phi-input-seq-ref inputs index)]
@@ -20118,7 +20148,7 @@
   [entry-label : i64]
   [var : i64]) : bool
   (let
-    [count : i64 inputs.len]
+    [count : i64 (cast inputs.len : i64)]
     (for [index (iterator.range 0 count)]
       (let
         [input (ir.compiler-ir-phi-input-seq-ref inputs index)]
@@ -20296,10 +20326,9 @@
   [cases : (& cases ir.CompilerIrSwitchCaseSeq)]
   [target-label : i64]) : bool
   (let
-    [slots (& cases.slots)]
     [count : i64 cases.len]
     (for [index (iterator.range 0 count)]
-      (match (array-ref slots index)
+      (match (ir.compiler-ir-switch-case-seq-borrow cases index)
         [(Case _ label) (when (= label target-label) (return true))]))
     false))
 
@@ -20572,7 +20601,7 @@
       (match (& (array-ref slots i))
         [(Phi dst inputs _)
           (when (= dst var) (return true))
-          (for [k (iterator.range 0 inputs.len)]
+          (for [k (iterator.range 0 (cast inputs.len : i64))]
             (match (ir.compiler-ir-phi-input-seq-ref inputs k).value
               [(Var v) (when (= v var) (return true))]
               [_ unit]))]
@@ -20976,7 +21005,7 @@
               n))]
         [(or (Switch _ _ cases _) (TotalEnumSwitch _ _ cases _ _))
           (let
-            [n : i64 (+ (ir.compiler-ir-switch-case-seq-count cases) 1)]
+            [n : i64 (+ cases.len 1)]
             (if (< n 1)
               1
               n))]
@@ -21142,7 +21171,7 @@
             (match instr
               [(Phi dst inputs _)
                 (reg-lr-credit-save! st dst gen w)
-                (for [k (iterator.range 0 inputs.len)]
+                (for [k (iterator.range 0 (cast inputs.len : i64))]
                   (let
                     [inp (ir.compiler-ir-phi-input-seq-ref inputs k)]
                     (unless
@@ -24978,7 +25007,7 @@
 (define (compiler-reg-phi-inputs-any-in-set?
   [set : (& live.CompilerLiveI64Set)]
   [inputs : (& ir.CompilerIrPhiInputSeq)]) : bool
-  (any? [i (iterator.range 0 inputs.len)]
+  (any? [i (iterator.range 0 (cast inputs.len : i64))]
     (match (ir.compiler-ir-phi-input-seq-borrow inputs i).value
       [(Var v) (live.compiler-live-set-contains? set v)]
       [_ false])))
@@ -24986,7 +25015,7 @@
 (define (compiler-reg-phi-inputs-insert-all
   [set : live.CompilerLiveI64Set]
   [inputs : (& ir.CompilerIrPhiInputSeq)]) : live.CompilerLiveI64Set
-  (for [i (iterator.range 0 inputs.len)]
+  (for [i (iterator.range 0 (cast inputs.len : i64))]
     (match (ir.compiler-ir-phi-input-seq-borrow inputs i).value
       [(Var v) (set! set (live.compiler-live-set-insert set v))]
       [_ unit]))
@@ -25243,7 +25272,7 @@
     [(Phi dst inputs _)
       (let
         [bits : i64 0]
-        (for [i (iterator.range 0 inputs.len)]
+        (for [i (iterator.range 0 (cast inputs.len : i64))]
           (let
             [entry (ir.compiler-ir-phi-input-seq-ref inputs i)]
             (set!
@@ -25263,14 +25292,14 @@
         (compiler-reg-nocapture-add-origin! origin payload.dst bits))]
     [(Call dst _ args _)
       (match args
-        [(Sret items sret-index)
-          (if (and (>= sret-index 0) (< sret-index (array-length items)))
+        [(Sret sret)
+          (if (and (>= sret.index 0) (< sret.index (array-length sret.values)))
             (compiler-reg-nocapture-add-origin!
               origin
               dst
               (compiler-reg-nocapture-value-origin
                 (& origin)
-                (& (array-ref items sret-index))))
+                (& (array-ref sret.values sret.index))))
             false)]
         [_ false])]
     [_ false]))
@@ -25329,20 +25358,23 @@
             (if (compiler-reg-color-nocapture-arg? runtime-mask 1)
               0
               (compiler-reg-nocapture-value-origin origin (& pair.second))))]
-        [(or (Array items) (Sret items _))
-          (let
-            [captured : i64 0]
-            (for [i (iterator.range 0 (array-length items))]
-              (unless
-                (compiler-reg-color-nocapture-arg? runtime-mask i)
-                (set!
-                  captured
-                  (bit-or
-                    captured
-                    (compiler-reg-nocapture-value-origin
-                      origin
-                      (& (array-ref items i)))))))
-            captured)])
+        [(or (Array _) (Sret _))
+          (match (ir.compiler-ir-call-args-slice args)
+            [(Some items)
+              (let
+                [captured : i64 0]
+                (for [i (iterator.range 0 (array-length items))]
+                  (unless
+                    (compiler-reg-color-nocapture-arg? runtime-mask i)
+                    (set!
+                      captured
+                      (bit-or
+                        captured
+                        (compiler-reg-nocapture-value-origin
+                          origin
+                          (& (array-ref items i)))))))
+                captured)]
+            [(None) 0])])
       (let
         [arg-count : i64 (ir.compiler-ir-call-args-count args)]
         [raw-idx : i64
@@ -25386,26 +25418,29 @@
                 edge-bits
                 edge-callee
                 edge-arg))]
-          [(or (Array items) (Sret items _))
-            (let
-              [captured : i64 0]
-              (for [i (iterator.range 0 (array-length items))]
-                (set!
-                  captured
-                  (bit-or
-                    captured
-                    (compiler-reg-nocapture-capture-call-arg!
-                      caller-idx
-                      callee-idx
-                      i
-                      (compiler-reg-nocapture-value-origin
-                        origin
-                        (& (array-ref items i)))
-                      edge-caller
-                      edge-bits
-                      edge-callee
-                      edge-arg))))
-              captured)])))))
+          [(or (Array _) (Sret _))
+            (match (ir.compiler-ir-call-args-slice args)
+              [(Some items)
+                (let
+                  [captured : i64 0]
+                  (for [i (iterator.range 0 (array-length items))]
+                    (set!
+                      captured
+                      (bit-or
+                        captured
+                        (compiler-reg-nocapture-capture-call-arg!
+                          caller-idx
+                          callee-idx
+                          i
+                          (compiler-reg-nocapture-value-origin
+                            origin
+                            (& (array-ref items i)))
+                          edge-caller
+                          edge-bits
+                          edge-callee
+                          edge-arg))))
+                  captured)]
+              [(None) 0])])))))
 
 (define (compiler-reg-nocapture-scan-instr!
   [caller-idx : i64]
@@ -25477,7 +25512,7 @@
       (let
         [short : ir.CompilerIrShortVarUses
           (ir.compiler-ir-instr-short-var-uses instr)]
-        (if short.fits?
+        (if (>= short.second -2)
           (bit-or
             (compiler-reg-nocapture-var-origin origin short.first)
             (compiler-reg-nocapture-var-origin origin short.second))
@@ -29280,24 +29315,27 @@
               record?
               log)]
           unit))]
-    [(or (Array values) (Sret values _))
-      (let
-        [i : i64 0]
-        (while (and
-          (< i (array-length values))
-          (compiler-reg-arg-pref-one!
-            target-abi
-            type-segment-bases
-            types
-            convention
-            pool
-            (& (array-ref values i))
-            (+ start i)
-            prefs
-            parents
-            record?
-            log))
-          (+= i 1)))]))
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (let
+            [i : i64 0]
+            (while (and
+              (< i (array-length values))
+              (compiler-reg-arg-pref-one!
+                target-abi
+                type-segment-bases
+                types
+                convention
+                pool
+                (& (array-ref values i))
+                (+ start i)
+                prefs
+                parents
+                record?
+                log))
+              (+= i 1)))]
+        [(None) unit])]))
 
 (define (compiler-reg-arg-pref-args!
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -29472,7 +29510,7 @@
   [log : (&mut log reg_ids.Vec)]) : unit
   (match instr
     [(Call dst _ _ ty)
-      (if (compiler-reg-float-type? ty)
+      (if (or (= ty.bits 17) (= ty.bits 19))
         unit
         (compiler-reg-result-pref-var! dst rax-idx prefs parents record? log))]
     [(CallIndirect payload)
@@ -29781,17 +29819,20 @@
           (+ position 1)
           prefs
           parents))]
-    [(or (Array values) (Sret values _))
-      (compiler-reg-float-arg-pref-array!
-        target-abi
-        convention
-        pool
-        (& values)
-        types
-        0
-        position
-        prefs
-        parents)]))
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (compiler-reg-float-arg-pref-array!
+            target-abi
+            convention
+            pool
+            values
+            types
+            0
+            position
+            prefs
+            parents)]
+        [(None) unit])]))
 
 (define (compiler-reg-float-arg-pref-instr!
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -30043,16 +30084,19 @@
           (+ position 1)
           parents
           assignments))]
-    [(or (Array values) (Sret values _))
-      (compiler-reg-float-arg-demote-array!
-        target-abi
-        convention
-        (& values)
-        types
-        0
-        position
-        parents
-        assignments)]))
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some values)
+          (compiler-reg-float-arg-demote-array!
+            target-abi
+            convention
+            values
+            types
+            0
+            position
+            parents
+            assignments)]
+        [(None) unit])]))
 
 (define (compiler-reg-float-arg-demote-instr!
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -30535,15 +30579,20 @@
       (compiler-reg-group-pair-add-value-var
         (compiler-reg-group-pair-add-value-var set (& pair.first))
         (& pair.second))]
-    [(or (Array arr) (Sret arr _))
-      (let
-        [n : i64 (array-length arr)]
-        [acc : live.CompilerLiveI64Set set]
-        (for [i (iterator.range 0 n)]
-          (set!
-            acc
-            (compiler-reg-group-pair-add-value-var acc (& (array-ref arr i)))))
-        acc)]))
+    [(or (Array _) (Sret _))
+      (match (ir.compiler-ir-call-args-slice args)
+        [(Some arr)
+          (let
+            [n : i64 (array-length arr)]
+            [acc : live.CompilerLiveI64Set set]
+            (for [i (iterator.range 0 n)]
+              (set!
+                acc
+                (compiler-reg-group-pair-add-value-var
+                  acc
+                  (& (array-ref arr i)))))
+            acc)]
+        [(None) set])]))
 
 ;; #4740 barred a group passed to a call from caller-saved pairs (and from its
 ;; incoming-register pin) because the ordinary marshaller moves group words one
@@ -30563,7 +30612,7 @@
       (if (and
         (cabi.compiler-abi-internal? (compiler-reg-call-instr-convention instr))
         (match args
-          [(Sret _ _) false]
+          [(Sret _) false]
           [_ true]))
         set
         (compiler-reg-group-pair-add-call-args set (& args)))]
@@ -32677,7 +32726,7 @@
                                 (compiler-reg-clobber-binop-shift?
                                   (& op)
                                   (& rhs)
-                                  (& ty))
+                                  ty)
                                 (compiler-reg-bit-builder-set!
                                   (&mut shift-buf)
                                   pt-words
@@ -32734,7 +32783,7 @@
                                         target-abi
                                         name
                                         (& args)
-                                        (& ty))]
+                                        (& (ir-ty ty)))]
                                     [gp : i64
                                       (if ignore-single-cold-call?
                                         0
@@ -35129,9 +35178,10 @@
   [instr : (& ir.CompilerIrInstr)]
   [words : (&mut words (__tl_dyn-array i64))]) : unit
   (match instr
-    [(or (LaneId dst lanes elem-ty) (Splat dst _ lanes elem-ty)
-         (VectorLoad dst _ _ lanes elem-ty))
+    [(or (LaneId dst lanes elem-ty) (Splat dst _ lanes elem-ty))
       (compiler-reg-vector-stack-words-set! words dst lanes elem-ty)]
+    [(VectorLoad dst _ _ lanes elem-ty)
+      (compiler-reg-vector-stack-words-set! words dst lanes (& (ir-ty elem-ty)))]
     [(VectorBinOp payload)
       (compiler-reg-vector-stack-words-set!
         words
@@ -35435,7 +35485,7 @@
                         (compiler-reg-color-phi-block-merge
                           (array-ref var-phi-dst-block dst)
                           bi)))
-                    (for [k (iterator.range 0 inputs.len)]
+                    (for [k (iterator.range 0 (cast inputs.len : i64))]
                       (match (ir.compiler-ir-phi-input-seq-borrow (& inputs) k).value
                         [(Var src)
                           (when
@@ -35894,7 +35944,7 @@
   [inputs : (& ir.CompilerIrPhiInputSeq)]) : i64
   (let
     [root : i64 -1]
-    (for [i (iterator.range 0 inputs.len)]
+    (for [i (iterator.range 0 (cast inputs.len : i64))]
       (let
         [input (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         (set!
@@ -35963,7 +36013,7 @@
           dst
           (compiler-reg-color-value-root roots (& base))))]
     [(Cast dst src from-ty to-ty)
-      (if (ir.compiler-ir-storage-address-cast? (& from-ty) (& to-ty))
+      (if (ir.compiler-ir-storage-address-cast? from-ty to-ty)
         (compiler-reg-color-propagate-root-code
           (compiler-reg-color-set-root!
             roots
@@ -35991,44 +36041,50 @@
               false))))]
     [(Call dst _ args _)
       (match args
-        [(Sret values index)
+        [(Sret sret)
           (compiler-reg-color-propagate-root-code
-            (if (and (>= index 0) (< index (array-length values)))
+            (if (and
+              (>= sret.index 0)
+              (< sret.index (array-length sret.values)))
               (compiler-reg-color-set-root!
                 roots
                 invalid
                 dst
                 (compiler-reg-color-value-root
                   roots
-                  (& (array-ref values index))))
+                  (& (array-ref sret.values sret.index))))
               false))]
         [_ 0])]
     [(CallIndirect payload)
       (match (& payload.args)
-        [(Sret values index)
+        [(Sret sret)
           (compiler-reg-color-propagate-root-code
-            (if (and (>= index 0) (< index (array-length values)))
+            (if (and
+              (>= sret.index 0)
+              (< sret.index (array-length sret.values)))
               (compiler-reg-color-set-root!
                 roots
                 invalid
                 payload.dst
                 (compiler-reg-color-value-root
                   roots
-                  (& (array-ref values index))))
+                  (& (array-ref sret.values sret.index))))
               false))]
         [_ 0])]
     [(CallIndirectC payload)
       (match (& payload.args)
-        [(Sret values index)
+        [(Sret sret)
           (compiler-reg-color-propagate-root-code
-            (if (and (>= index 0) (< index (array-length values)))
+            (if (and
+              (>= sret.index 0)
+              (< sret.index (array-length sret.values)))
               (compiler-reg-color-set-root!
                 roots
                 invalid
                 payload.dst
                 (compiler-reg-color-value-root
                   roots
-                  (& (array-ref values index))))
+                  (& (array-ref sret.values sret.index))))
               false))]
         [_ 0])]
     [_ 0]))
@@ -36267,8 +36323,10 @@
               roots
               invalid
               (& (array-ref items i))))))]
-    [(Sret items sret-index)
+    [(Sret sret)
       (let
+        [items (& sret.values)]
+        [sret-index : i64 sret.index]
         [len : i64 (array-length items)]
         (for [i (iterator.range 0 len)]
           (unless
@@ -36299,7 +36357,7 @@
   [invalid : (&mut (__tl_dyn-array bool))]
   [dst-root : i64]
   [inputs : (& ir.CompilerIrPhiInputSeq)]) : unit
-  (for [i (iterator.range 0 inputs.len)]
+  (for [i (iterator.range 0 (cast inputs.len : i64))]
     (let
       [input (ir.compiler-ir-phi-input-seq-borrow inputs i)]
       [root : i64 (compiler-reg-color-value-root roots (& input.value))]
@@ -36327,7 +36385,7 @@
     [(or (StorePtr _ src _) (StoreOwned _ src _))
       (compiler-reg-color-invalidate-value! roots invalid src)]
     [(Cast _ src from-ty to-ty)
-      (if (ir.compiler-ir-storage-address-cast? (& from-ty) (& to-ty))
+      (if (ir.compiler-ir-storage-address-cast? from-ty to-ty)
         unit
         (compiler-reg-color-invalidate-value! roots invalid src))]
     [(Select payload)
@@ -36412,7 +36470,7 @@
       (let
         [short : ir.CompilerIrShortVarUses
           (ir.compiler-ir-instr-short-var-uses instr)]
-        (if short.fits?
+        (if (>= short.second -2)
           (begin
             (compiler-reg-color-invalidate-root!
               invalid
@@ -36518,7 +36576,7 @@
       (let
         [short : ir.CompilerIrShortVarUses
           (ir.compiler-ir-instr-short-var-uses instr)]
-        (if short.fits?
+        (if (>= short.second -2)
           (begin
             (when
               (and (>= short.first 0) (< short.first vars))
@@ -37705,7 +37763,7 @@
     (let
       [short : ir.CompilerIrShortVarUses
         (ir.compiler-ir-instr-short-var-uses instr)]
-      (if short.fits?
+      (if (>= short.second -2)
         (begin
           (when
             (and (>= short.first 0) (< short.first vars))
@@ -38464,7 +38522,7 @@
   [phi-pass : bool]
   [dst : i64]
   [inputs : (& ir.CompilerIrPhiInputSeq)]) : unit
-  (for [i (iterator.range 0 inputs.len)]
+  (for [i (iterator.range 0 (cast inputs.len : i64))]
     (match (ir.compiler-ir-phi-input-seq-borrow inputs i).value
       [(Var src)
         (let
@@ -38848,7 +38906,7 @@
   [eligible : (& (__tl_dyn-array bool))]
   [dst : i64]
   [inputs : (& ir.CompilerIrPhiInputSeq)]) : bool
-  (any? [i (iterator.range 0 inputs.len)]
+  (any? [i (iterator.range 0 (cast inputs.len : i64))]
     (match (ir.compiler-ir-phi-input-seq-borrow inputs i).value
       [(Var src)
         (and
@@ -40745,7 +40803,7 @@
   (match instr
     [(BinOp _ op _ rhs ty)
       (and
-        (not (compiler-reg-float-type? ty))
+        (not (or (= ty.bits 17) (= ty.bits 19)))
         (match op
           [(or (SafeDiv) (SafeMod)) true]
           [_ false])
@@ -40756,7 +40814,7 @@
   (match instr
     [(BinOp _ op _ rhs ty)
       (if (and
-        (not (compiler-reg-float-type? ty))
+        (not (or (= ty.bits 17) (= ty.bits 19)))
         (match op
           [(or (SafeDiv) (SafeMod)) true]
           [_ false])
@@ -41449,19 +41507,18 @@
   [b : i64]
   [cases : (& cases ir.CompilerIrSwitchCaseSeq)]) : ir.CompilerIrSwitchCaseSeq
   (let
-    [slots (& cases.slots)]
     [count : i64 cases.len]
     [out : (__tl_dyn-array ir.CompilerIrSwitchCase)
       (__tl_make-array ir.CompilerIrSwitchCase count)]
     (for [index (iterator.range 0 count)]
-      (match (array-ref slots index)
+      (match (ir.compiler-ir-switch-case-seq-borrow cases index)
         [(Case tag label)
           (set!
             (array-ref out index)
             (ir.CompilerIrSwitchCase.Case
               tag
               (compiler-reg-loop-edit-subst-label le seq b label)))]))
-    (ir.CompilerIrSwitchCaseSeq out count)))
+    (ir.compiler-ir-switch-case-seq-of out count)))
 
 (define (compiler-reg-loop-edit-redirect-instr
   [le : (& le CompilerRegLoopEdit)]
@@ -41538,7 +41595,7 @@
       (match instr
         [(Phi dst inputs ty)
           (let
-            [count : i64 inputs.len]
+            [count : i64 (cast inputs.len : i64)]
             [out : (__tl_dyn-array ir.CompilerIrPhiInput)
               (__tl_make-array ir.CompilerIrPhiInput count)]
             (for [index (iterator.range 0 count)]
@@ -41549,7 +41606,7 @@
                   (ir.CompilerIrPhiInput
                     input.value
                     (compiler-reg-loop-edit-rekey-label le seq t input.label)))))
-            (Phi dst (ir.CompilerIrPhiInputSeq out 0 count) ty))]
+            (Phi dst (ir.compiler-ir-phi-input-seq-of out 0 count) ty))]
         [_ (io.panic "regalloc: unreachable rekey instr")]))))
 
 (define (compiler-reg-loop-edit-entry-input?
@@ -41586,7 +41643,7 @@
   (match (& instr)
     [(Phi dst inputs ty)
       (let
-        [count : i64 inputs.len]
+        [count : i64 (cast inputs.len : i64)]
         [out : (__tl_dyn-array ir.CompilerIrPhiInput)
           (__tl_make-array ir.CompilerIrPhiInput count)]
         (for [k (iterator.range 0 count)]

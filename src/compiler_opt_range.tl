@@ -13,6 +13,10 @@
 (import compiler_ast_types as ast)
 (import compiler_backend_div_magic as be_div)
 (import compiler_ir_types as ir)
+
+(defmacro (ir-ty [t : Expr]) : Expr
+  `(ir.ir-type-unpack ,t))
+
 (import stdlib.arena)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as opt_i64_i64_map)
@@ -356,6 +360,11 @@
         (= (bit-and sup.ko (bit-not sub.ko)) (cast 0 : u64)))]))
 
 ;; --- Type classification helpers ---------------------------------------------
+(define (opt-range-ir-int-width [ty : ir.CompilerIrType]) : i64
+  (if (ir.ir-type-bool? ty)
+    1
+    (ir.ir-type-int-width ty)))
+
 (define (opt-range-type-signed? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (I64) (I32) (I16) (I8)) true]
@@ -1302,52 +1311,57 @@
                       (match (& (array-ref cfg.block-dense db))
                         [(Block _ instrs)
                           (match (ir.compiler-ir-instr-seq-borrow instrs dp)
-                            [(BinOp _ cop cl cr cty)
-                              (if (and
-                                (opt-range-type-signed? (& cty))
-                                (opt-range-type-signed? ty)
-                                (=
-                                  (opt-range-type-int-width (& cty))
-                                  (opt-range-type-int-width ty))
-                                (opt-range-val-matches-type? st on-true (& cty))
-                                (opt-range-val-matches-type?
-                                  st
-                                  on-false
-                                  (& cty))
-                                (!= tr.kind opt-range-kind-bottom)
-                                (!= fr.kind opt-range-kind-bottom))
-                                (let
-                                  [is-lt? : bool
-                                    (match (& cop)
-                                      [(or (Lt) (Le)) true]
-                                      [_ false])]
-                                  [is-gt? : bool
-                                    (match (& cop)
-                                      [(or (Gt) (Ge)) true]
-                                      [_ false])]
-                                  [same-dir? : bool
-                                    (and
-                                      (opt-range-val-same? st (& cl) on-true)
-                                      (opt-range-val-same? st (& cr) on-false))]
-                                  [swap-dir? : bool
-                                    (and
-                                      (opt-range-val-same? st (& cl) on-false)
-                                      (opt-range-val-same? st (& cr) on-true))]
-                                  (cond
-                                    [(or
-                                        (and is-lt? same-dir?)
-                                        (and is-gt? swap-dir?))
-                                      (opt-range-interval
-                                        (opt-range-min-i64 tr.lo fr.lo)
-                                        (opt-range-min-i64 tr.hi fr.hi))]
-                                    [(or
-                                        (and is-gt? same-dir?)
-                                        (and is-lt? swap-dir?))
-                                      (opt-range-interval
-                                        (opt-range-max-i64 tr.lo fr.lo)
-                                        (opt-range-max-i64 tr.hi fr.hi))]
-                                    [else special]))
-                                special)]
+                            [(BinOp _ cop cl cr raw-cty)
+                              (let
+                                [cty : ast.AstType (ir-ty raw-cty)]
+                                (if (and
+                                  (opt-range-type-signed? (& cty))
+                                  (opt-range-type-signed? ty)
+                                  (=
+                                    (opt-range-type-int-width (& cty))
+                                    (opt-range-type-int-width ty))
+                                  (opt-range-val-matches-type?
+                                    st
+                                    on-true
+                                    (& cty))
+                                  (opt-range-val-matches-type?
+                                    st
+                                    on-false
+                                    (& cty))
+                                  (!= tr.kind opt-range-kind-bottom)
+                                  (!= fr.kind opt-range-kind-bottom))
+                                  (let
+                                    [is-lt? : bool
+                                      (match (& cop)
+                                        [(or (Lt) (Le)) true]
+                                        [_ false])]
+                                    [is-gt? : bool
+                                      (match (& cop)
+                                        [(or (Gt) (Ge)) true]
+                                        [_ false])]
+                                    [same-dir? : bool
+                                      (and
+                                        (opt-range-val-same? st (& cl) on-true)
+                                        (opt-range-val-same? st (& cr) on-false))]
+                                    [swap-dir? : bool
+                                      (and
+                                        (opt-range-val-same? st (& cl) on-false)
+                                        (opt-range-val-same? st (& cr) on-true))]
+                                    (cond
+                                      [(or
+                                          (and is-lt? same-dir?)
+                                          (and is-gt? swap-dir?))
+                                        (opt-range-interval
+                                          (opt-range-min-i64 tr.lo fr.lo)
+                                          (opt-range-min-i64 tr.hi fr.hi))]
+                                      [(or
+                                          (and is-gt? same-dir?)
+                                          (and is-lt? swap-dir?))
+                                        (opt-range-interval
+                                          (opt-range-max-i64 tr.lo fr.lo)
+                                          (opt-range-max-i64 tr.hi fr.hi))]
+                                      [else special]))
+                                  special))]
                             [_ special])]))
                     special))]
               [_ special]))])]
@@ -1365,7 +1379,9 @@
     [(Cast _ src from-ty to-ty)
       (let
         [r : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& src))]
-        (opt-range-eval-cast (& r) (& from-ty) (& to-ty)))]
+        [f-ast : ast.AstType (ir-ty from-ty)]
+        [t-ast : ast.AstType (ir-ty to-ty)]
+        (opt-range-eval-cast (& r) (& f-ast) (& t-ast)))]
     [(Word _ src idx ty)
       (if (and
         (= idx 1)
@@ -1403,104 +1419,118 @@
               (opt-range-range-for-type (& ty)))]
           [(BitLength) (opt-range-interval 0 64)]
           [_ (opt-range-range-for-type (& ty))]))]
-    [(BinOp _ op lhs rhs ty)
-      (if (ir.compiler-ir-binop-compare? (& op))
-        (let
-          [cmp : i64
-            (opt-range-eval-compare
-              st
-              cfg.nonneg-globals
-              (& op)
-              (& lhs)
-              (& rhs)
-              (& ty))]
-          (cond
-            [(= cmp 1) (opt-range-const 1)]
-            [(= cmp 0) (opt-range-const 0)]
-            [else (opt-range-interval 0 1)]))
-        (let
-          [a : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& lhs))]
-          [b : OptRangeVal (opt-range-value-get st cfg.nonneg-globals (& rhs))]
-          [tr : OptRangeVal (opt-range-range-for-type (& ty))]
-          (match (& op)
-            [(or (Add) (Sub) (Mul))
-              (if (or
-                (opt-range-type-is-i64? (& ty))
-                (opt-range-type-is-u64? (& ty)))
-                (match (& op)
-                  [(Add) (opt-range-eval-add (& a) (& b))]
-                  [(Sub) (opt-range-eval-sub (& a) (& b))]
-                  [_ (opt-range-eval-mul (& a) (& b))])
-                tr)]
-            [(or (Div) (SafeDiv))
+    [(BinOp _ op lhs rhs raw-ty)
+      (cond
+        [(and
+            (ir.ir-type-i64-or-u64? raw-ty)
+            (match (& op)
+              [(or (Add) (Sub) (Mul)) true]
+              [_ false]))
+          (let
+            [a : OptRangeVal
+              (opt-range-value-get st cfg.nonneg-globals (& lhs))]
+            [b : OptRangeVal
+              (opt-range-value-get st cfg.nonneg-globals (& rhs))]
+            (match (& op)
+              [(Add) (opt-range-eval-add (& a) (& b))]
+              [(Sub) (opt-range-eval-sub (& a) (& b))]
+              [_ (opt-range-eval-mul (& a) (& b))]))]
+        [else
+          (let
+            [ty : ast.AstType (ir-ty raw-ty)]
+            (if (ir.compiler-ir-binop-compare? (& op))
               (let
-                [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
-                [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
-                (opt-range-eval-div (& ca) (& cb) (& ty)))]
-            [(or (Mod) (SafeMod))
-              (let
-                [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
-                [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
-                (opt-range-eval-mod (& ca) (& cb) (& ty)))]
-            [(or (BitAnd) (BitOr) (BitXor))
-              (let
-                [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
-                [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
-                [r : OptRangeVal
-                  (match (& op)
-                    [(BitAnd) (opt-range-eval-bitand (& ca) (& cb))]
-                    [(BitOr) (opt-range-eval-bitor (& ca) (& cb))]
-                    [_ (opt-range-eval-bitxor (& ca) (& cb))])]
-                (opt-range-clamp-to-type (& r) (& ty)))]
-            [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32)
-                 (ShlU64) (ShlOther))
-              (let
-                [count-ty : ast.AstType
-                  (ir.compiler-ir-binop-shift-count-type (& op))]
-                [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
-                [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& count-ty))]
-                (opt-range-eval-shl (& ca) (& cb) (& ty)))]
-            [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32)
-                 (ShrU64) (ShrOther))
-              (let
-                [count-ty : ast.AstType
-                  (ir.compiler-ir-binop-shift-count-type (& op))]
-                [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
-                [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& count-ty))]
-                (opt-range-eval-shr (& ca) (& cb) (& ty)))]
-            [(or (And) (Or))
-              (let
-                [is-and? : bool
-                  (match (& op)
-                    [(And) true]
-                    [_ false])]
-                [ac : bool (opt-range-is-const? (& a))]
-                [bc : bool (opt-range-is-const? (& b))]
-                [a-abs : bool
-                  (and
-                    ac
-                    (if is-and?
-                      (= a.lo 0)
-                      (!= a.lo 0)))]
-                [b-abs : bool
-                  (and
-                    bc
-                    (if is-and?
-                      (= b.lo 0)
-                      (!= b.lo 0)))]
+                [cmp : i64
+                  (opt-range-eval-compare
+                    st
+                    cfg.nonneg-globals
+                    (& op)
+                    (& lhs)
+                    (& rhs)
+                    (& ty))]
                 (cond
-                  [(or a-abs b-abs)
-                    (opt-range-const
-                      (if is-and?
-                        0
-                        1))]
-                  [(and ac bc)
-                    (opt-range-const
-                      (if is-and?
-                        1
-                        0))]
-                  [else (opt-range-interval 0 1)]))]
-            [_ tr])))]
+                  [(= cmp 1) (opt-range-const 1)]
+                  [(= cmp 0) (opt-range-const 0)]
+                  [else (opt-range-interval 0 1)]))
+              (let
+                [a : OptRangeVal
+                  (opt-range-value-get st cfg.nonneg-globals (& lhs))]
+                [b : OptRangeVal
+                  (opt-range-value-get st cfg.nonneg-globals (& rhs))]
+                [tr : OptRangeVal (opt-range-range-for-type (& ty))]
+                (match (& op)
+                  [(or (Add) (Sub) (Mul)) tr]
+                  [(or (Div) (SafeDiv))
+                    (let
+                      [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
+                      [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
+                      (opt-range-eval-div (& ca) (& cb) (& ty)))]
+                  [(or (Mod) (SafeMod))
+                    (let
+                      [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
+                      [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
+                      (opt-range-eval-mod (& ca) (& cb) (& ty)))]
+                  [(or (BitAnd) (BitOr) (BitXor))
+                    (let
+                      [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
+                      [cb : OptRangeVal (opt-range-clamp-to-type (& b) (& ty))]
+                      [r : OptRangeVal
+                        (match (& op)
+                          [(BitAnd) (opt-range-eval-bitand (& ca) (& cb))]
+                          [(BitOr) (opt-range-eval-bitor (& ca) (& cb))]
+                          [_ (opt-range-eval-bitxor (& ca) (& cb))])]
+                      (opt-range-clamp-to-type (& r) (& ty)))]
+                  [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16)
+                       (ShlU32) (ShlU64) (ShlOther))
+                    (let
+                      [count-ty : ast.AstType
+                        (ir.compiler-ir-binop-shift-count-type (& op))]
+                      [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
+                      [cb : OptRangeVal
+                        (opt-range-clamp-to-type (& b) (& count-ty))]
+                      (opt-range-eval-shl (& ca) (& cb) (& ty)))]
+                  [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16)
+                       (ShrU32) (ShrU64) (ShrOther))
+                    (let
+                      [count-ty : ast.AstType
+                        (ir.compiler-ir-binop-shift-count-type (& op))]
+                      [ca : OptRangeVal (opt-range-clamp-to-type (& a) (& ty))]
+                      [cb : OptRangeVal
+                        (opt-range-clamp-to-type (& b) (& count-ty))]
+                      (opt-range-eval-shr (& ca) (& cb) (& ty)))]
+                  [(or (And) (Or))
+                    (let
+                      [is-and? : bool
+                        (match (& op)
+                          [(And) true]
+                          [_ false])]
+                      [ac : bool (opt-range-is-const? (& a))]
+                      [bc : bool (opt-range-is-const? (& b))]
+                      [a-abs : bool
+                        (and
+                          ac
+                          (if is-and?
+                            (= a.lo 0)
+                            (!= a.lo 0)))]
+                      [b-abs : bool
+                        (and
+                          bc
+                          (if is-and?
+                            (= b.lo 0)
+                            (!= b.lo 0)))]
+                      (cond
+                        [(or a-abs b-abs)
+                          (opt-range-const
+                            (if is-and?
+                              0
+                              1))]
+                        [(and ac bc)
+                          (opt-range-const
+                            (if is-and?
+                              1
+                              0))]
+                        [else (opt-range-interval 0 1)]))]
+                  [_ tr]))))])]
     [(Select payload)
       (if (= payload.lanes 0)
         (opt-range-eval-select
@@ -1551,14 +1581,14 @@
                   [(Cast _ src from-ty to-ty)
                     (when
                       (and
-                        (= (opt-range-type-int-width (& from-ty)) 64)
-                        (= (opt-range-type-int-width (& to-ty)) 64))
+                        (= (opt-range-ir-int-width from-ty) 64)
+                        (= (opt-range-ir-int-width to-ty) 64))
                       (match (& src)
                         [(Var sv) (opt-range-refine-var-both! st sv (& rv))]
                         [_ unit]))]
                   [(BinOp _ op lhs rhs ty)
                     (when
-                      (opt-range-type-is-i64? (& ty))
+                      (ir.ir-type-i64? ty)
                       (match (& op)
                         [(or (Div) (SafeDiv))
                           (when
@@ -1881,23 +1911,24 @@
                                   (if taken
                                     (opt-range-flip-cmp (& fop))
                                     fop)]
+                                [ty-ast : ast.AstType (ir-ty ty)]
                                 (cond
-                                  [(opt-range-type-signed? (& ty))
+                                  [(opt-range-type-signed? (& ty-ast))
                                     (opt-range-refine-cmp-signed!
                                       st
                                       cfg
                                       (& eff)
                                       (& lhs)
                                       (& rhs)
-                                      (& ty))]
-                                  [(opt-range-type-unsigned? (& ty))
+                                      (& ty-ast))]
+                                  [(opt-range-type-unsigned? (& ty-ast))
                                     (opt-range-refine-cmp-unsigned!
                                       st
                                       cfg
                                       (& eff)
                                       (& lhs)
                                       (& rhs)
-                                      (& ty))]
+                                      (& ty-ast))]
                                   [else unit]))]
                             [(or (BitTestEq) (BitTestNe))
                               (let
@@ -1905,13 +1936,17 @@
                                   (match (& op)
                                     [(BitTestEq) taken]
                                     [_ (not taken)])]
+                                [ty-ast : ast.AstType (ir-ty ty)]
                                 [wmask : u64
                                   (opt-range-u64-low-mask
-                                    (opt-range-type-int-width (& ty)))]
+                                    (opt-range-type-int-width (& ty-ast)))]
                                 (match (& lhs)
                                   [(Var lv)
                                     (when
-                                      (opt-range-var-matches-type? st lv (& ty))
+                                      (opt-range-var-matches-type?
+                                        st
+                                        lv
+                                        (& ty-ast))
                                       (match (& rhs)
                                         [(I64 m)
                                           (let
@@ -2105,7 +2140,7 @@
                 (match (ir.compiler-ir-instr-seq-borrow instrs dp)
                   [(BinOp _ (Add) lhs rhs ty)
                     (when
-                      (opt-range-type-is-i64? (& ty))
+                      (ir.ir-type-i64? ty)
                       (match (& lhs)
                         [(Var bv)
                           (match (& rhs)
@@ -2167,16 +2202,16 @@
                         (let
                           [b-r (opt-range-value-get st nonneg-globals rhs)]
                           (and (= b-r.kind opt-range-kind-known) (>= b-r.lo 1)))
-                        (match ty
-                          [(or (U64) (U32) (U16) (U8)) true]
-                          [(or (I64) (I32) (I16) (I8))
+                        (cond
+                          [(ir.ir-type-unsigned-int? ty) true]
+                          [(ir.ir-type-signed-int? ty)
                             (let
                               [a-r (opt-range-value-get st nonneg-globals lhs)]
                               (and
                                 (not (opt-range-value-addr-taken? st lhs))
                                 (= a-r.kind opt-range-kind-known)
                                 (>= a-r.lo 0)))]
-                          [_ false]))]
+                          [else false]))]
                     [_ false])]))
             false))]
       [_ false])))
@@ -2292,23 +2327,25 @@
     (match (& (array-ref bd (array-ref st.def-block v)))
       [(Block _ is)
         (match (ir.compiler-ir-instr-seq-borrow is (array-ref st.def-pos v))
-          [(BinOp _ op (Var x) (I64 k) (or (I64) (U64)))
-            (let
-              [rx : i64 (opt-range-resolve-copy st x)]
-              [lo : i64
-                (if (= rx phi)
-                  plo
-                  (opt-range-var-get st rx).lo)]
-              (match op
-                [(Sub)
-                  (if (and (>= k 1) (>= lo k))
-                    rx
-                    -1)]
-                [(or (Div) (SafeDiv))
-                  (if (and (>= k 2) (or (>= phi 0) (>= lo 0)))
-                    rx
-                    -1)]
-                [_ -1]))]
+          [(BinOp _ op (Var x) (I64 k) ty)
+            (if (not (or (<= ty.bits 1) (= ty.bits 9)))
+              -1
+              (let
+                [rx : i64 (opt-range-resolve-copy st x)]
+                [lo : i64
+                  (if (= rx phi)
+                    plo
+                    (opt-range-var-get st rx).lo)]
+                (match op
+                  [(Sub)
+                    (if (and (>= k 1) (>= lo k))
+                      rx
+                      -1)]
+                  [(or (Div) (SafeDiv))
+                    (if (and (>= k 2) (or (>= phi 0) (>= lo 0)))
+                      rx
+                      -1)]
+                  [_ -1])))]
           [_ -1])])))
 
 (define (opt-range-dec-rel-holds?
@@ -2757,10 +2794,7 @@
               ;; A u64 counter qualifies too: every bound derived from the
               ;; step is a non-negative i64, the same bits in either reading.
               [(BinOp _ (Add) lhs rhs ty)
-                (if (not
-                  (or
-                    (opt-range-type-is-i64? (& ty))
-                    (opt-range-type-is-u64? (& ty))))
+                (if (not (or (<= ty.bits 1) (= ty.bits 9)))
                   0
                   (cond
                     [(and
@@ -3239,7 +3273,7 @@
                       (& op)
                       (& lhs)
                       (& rhs)
-                      (& ty))
+                      (& (ir-ty ty)))
                     -1)]
                 [_ -1])])
           -1))]
@@ -3317,7 +3351,7 @@
                         (& idx)
                         (& len)
                         (& lr-v))]))]
-              [(BinOp dst op lhs rhs ty)
+              [(BinOp dst op lhs rhs raw-ty)
                 (let
                   [r : OptRangeVal
                     (opt-range-eval-instr
@@ -3326,12 +3360,14 @@
                       (ir.compiler-ir-instr-seq-borrow instrs pos))]
                   (opt-range-var-set! st dst (& r))
                   (cond
-                    [(opt-range-shift-count-maskable?
-                      st
-                      cfg
-                      (& op)
-                      (& rhs)
-                      (& ty))
+                    [(and
+                      (ir.compiler-ir-binop-shift? (& op))
+                      (opt-range-shift-count-maskable?
+                        st
+                        cfg
+                        (& op)
+                        (& rhs)
+                        (& (ir-ty raw-ty))))
                       (set! (array-ref actions pos) 14)
                       (set! changed? true)]
                     [(ir.compiler-ir-binop-compare? (& op))
@@ -3353,7 +3389,7 @@
                           (opt-range-value-get st cfg.nonneg-globals (& lhs))]
                         [retype? : bool
                           (and
-                            (opt-range-type-is-i64? (& ty))
+                            (ir.ir-type-i64? raw-ty)
                             (>= lr.lo 0)
                             (match (& rhs)
                               [(I64 divisor)
@@ -3377,7 +3413,7 @@
                                   cfg.nonneg-globals
                                   (& rhs)))
                               (& rhs)
-                              (& ty)))]
+                              (& (ir-ty raw-ty))))]
                         (when
                           (or retype? safe?)
                           (set!
@@ -3402,8 +3438,12 @@
                         [br : OptRangeVal
                           (opt-range-value-get st cfg.nonneg-globals (& rhs))]
                         [mk : i64
-                          (opt-range-mask-fold-kind (& op) (& ar) (& br) (& ty))]
-                        [tw : i64 (opt-range-type-int-width (& ty))]
+                          (opt-range-mask-fold-kind
+                            (& op)
+                            (& ar)
+                            (& br)
+                            (& (ir-ty raw-ty)))]
+                        [tw : i64 (opt-range-ir-int-width raw-ty)]
                         ;; Preserve operand width: never replace a widening
                         ;; `bit_and %bool, 255 : u64` with `mov %bool : u64`,
                         ;; which would let copy-prop feed a 1-byte var into a
@@ -3601,11 +3641,11 @@
       (let
         [masked : i64 st.next-var]
         [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type (& op))]
-        [width : i64 (opt-range-type-int-width ty)]
+        [width : i64 (opt-range-ir-int-width ty)]
         (set! st.next-var (+ masked 1))
         (ir.compiler-ir-instr-builder-push!
           builder
-          (BinOp masked (BitAnd) rhs (I64 (- width 1)) count-ty))
+          (ir.ir-binop masked (BitAnd) rhs (I64 (- width 1)) count-ty))
         (ir.compiler-ir-instr-builder-push!
           builder
           (BinOp dst op lhs (Var masked) ty)))]
@@ -3620,10 +3660,10 @@
       (cond
         [(= act 2) (ir.CompilerIrInstr.Mov dst (Bool true) (Bool))]
         [(= act 3) (ir.CompilerIrInstr.Mov dst (Bool false) (Bool))]
-        [(= act 8) (ir.CompilerIrInstr.Mov dst lhs ty)]
-        [(= act 9) (ir.CompilerIrInstr.Mov dst rhs ty)]
-        [(= act 10) (ir.CompilerIrInstr.Mov dst (I64 0) ty)]
-        [(= act 11) (ir.CompilerIrInstr.BinOp dst op lhs rhs (U64))]
+        [(= act 8) (ir.CompilerIrInstr.Mov dst lhs (ir-ty ty))]
+        [(= act 9) (ir.CompilerIrInstr.Mov dst rhs (ir-ty ty))]
+        [(= act 10) (ir.CompilerIrInstr.Mov dst (I64 0) (ir-ty ty))]
+        [(= act 11) (ir.ir-binop dst op lhs rhs (U64))]
         [(or (= act 12) (= act 13))
           (ir.CompilerIrInstr.BinOp
             dst
@@ -3634,7 +3674,7 @@
             lhs
             rhs
             (if (= act 13)
-              (U64)
+              (ir.CompilerIrType 9)
               ty))]
         [else (ir.CompilerIrInstr.BinOp dst op lhs rhs ty)])]
     [(Branch c t f)
@@ -3699,13 +3739,34 @@
             (-= j 1))
           (set! (array-ref st.dom-child-ids (+ j 1)) key))))))
 
+(define (opt-range-prescan-set-ir-int-meta!
+  [st : (&mut OptRangeState)]
+  [dst : i64]
+  [ty : ir.CompilerIrType]) : unit
+  (set! (array-ref st.var-width dst) (opt-range-ir-int-width ty))
+  (when (ir.ir-type-signed-int? ty) (opt-range-flag-set! st dst 32))
+  (when
+    (or (ir.ir-type-unsigned-int? ty) (ir.ir-type-bool? ty) (= ty.bits 23))
+    (opt-range-flag-set! st dst 64)))
+
+(define (opt-range-prescan-def-ir-ty!
+  [st : (&mut OptRangeState)]
+  [dst : i64]
+  [ty : ir.CompilerIrType]) : unit
+  (opt-range-prescan-set-ir-int-meta! st dst ty)
+  (when
+    (cond
+      [(or (= ty.bits 25) (= ty.bits 27) (= ty.bits 29)) true]
+      [(ir.ir-type-primitive? ty) false]
+      [else
+        (opt-range-descriptor-handle-type? st.type-segment-bases (& (ir-ty ty)))])
+    (opt-range-flag-set! st dst 1)))
+
 (define (opt-range-prescan-set-int-meta!
   [st : (&mut OptRangeState)]
   [dst : i64]
   [ty : (& ast.AstType)]) : unit
-  (set! (array-ref st.var-width dst) (opt-range-type-int-width ty))
-  (when (opt-range-type-signed? ty) (opt-range-flag-set! st dst 32))
-  (when (opt-range-type-unsigned? ty) (opt-range-flag-set! st dst 64)))
+  (opt-range-prescan-set-ir-int-meta! st dst (ir.ir-type-pack-ref ty)))
 
 (define (opt-range-prescan-def-ty!
   [st : (&mut OptRangeState)]
@@ -3766,7 +3827,7 @@
                         (begin
                           (set! (array-ref st.var-width dst) 1)
                           (opt-range-flag-set! st dst 64))
-                        (opt-range-prescan-set-int-meta! st dst (& ty)))
+                        (opt-range-prescan-set-ir-int-meta! st dst ty))
                       (when
                         (ir.compiler-ir-binop-shift? (& op))
                         (match (& rhs)
@@ -3782,11 +3843,11 @@
                     [(Cast _ src from-ty to-ty)
                       (set! (array-ref st.def-kind dst) 4)
                       (let
-                        [tw : i64 (opt-range-type-int-width (& to-ty))]
-                        (opt-range-prescan-set-int-meta! st dst (& to-ty))
+                        [tw : i64 (opt-range-ir-int-width to-ty)]
+                        (opt-range-prescan-set-ir-int-meta! st dst to-ty)
                         (when
                           (and
-                            (= (opt-range-type-int-width (& from-ty)) 64)
+                            (= (opt-range-ir-int-width from-ty) 64)
                             (= tw 64))
                           (match (& src)
                             [(Var sv) (set! (array-ref st.copy-src dst) sv)]
@@ -3803,8 +3864,7 @@
                     [(Gep _ _ _ _) (set! (array-ref st.def-kind dst) 9)]
                     [(Pack _ _ ty)
                       (opt-range-prescan-def-ty! st dst 0 (& ty) false)]
-                    [(Call _ _ _ ty)
-                      (opt-range-prescan-def-ty! st dst 0 (& ty) true)]
+                    [(Call _ _ _ ty) (opt-range-prescan-def-ir-ty! st dst ty)]
                     [(CallIndirect payload)
                       (opt-range-prescan-def-ty! st dst 0 (& payload.ty) true)]
                     [_ unit])))))])))
@@ -3860,14 +3920,10 @@
                           (or
                             (and
                               (= k 1)
-                              (or
-                                (opt-range-type-is-i64? (& elem-ty))
-                                (opt-range-type-is-u64? (& elem-ty))))
+                              (or (<= elem-ty.bits 1) (= elem-ty.bits 9)))
                             (and
                               (= k 8)
-                              (match (& elem-ty)
-                                [(or (I8) (U8)) true]
-                                [_ false])))]
+                              (or (= elem-ty.bits 7) (= elem-ty.bits 15))))]
                         [_ false]))
                     (opt-range-flag-set! st dst 2))]
                 [_ unit])]

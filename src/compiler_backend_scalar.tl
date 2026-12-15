@@ -1660,7 +1660,7 @@
                                 op
                                 lhs
                                 rhs
-                                ty
+                                (compiler_ir_types.ir-type-unpack ty)
                                 on-true
                                 on-false
                                 (if flip?
@@ -8012,7 +8012,11 @@
     [(BinOp _ op _ rhs ty)
       (and
         (compiler-backend-const-hoist-wide-binop-op? op)
-        (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8)
+        (=
+          (be_operand.compiler-backend-type-size
+            type-segment-bases
+            (& (compiler_ir_types.ir-type-unpack ty)))
+          8)
         (match rhs
           [(I64 n) (not (be_operand.compiler-backend-imm32? n))]
           [_ false]))]
@@ -8027,37 +8031,41 @@
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [skip-divmod-magic? : bool]) : i64
   (match instr
-    [(BinOp _ op _ rhs ty)
-      (if (compiler-backend-const-hoist-divmod-op? op)
-        (if skip-divmod-magic?
-          0
-          (match (be_operand.compiler-backend-value-as-i64 rhs)
-            [(Some n)
-              (if (and
-                (=
-                  (be_operand.compiler-backend-type-size type-segment-bases ty)
-                  8)
-                (compiler-backend-divmod-safe-literal-i64?
-                  type-segment-bases
-                  n
-                  ty))
-                (if (be_facts.compiler-backend-type-signed?
-                  type-segment-bases
-                  ty)
-                  (compiler-backend-const-hoist-signed-magic n)
-                  (compiler-backend-const-hoist-unsigned-magic (cast n : u64)))
-                0)]
-            [(None) 0]))
-        (if (and
-          (compiler-backend-const-hoist-wide-binop-op? op)
-          (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8))
-          (match rhs
-            [(I64 n)
-              (if (be_operand.compiler-backend-imm32? n)
-                0
-                n)]
-            [_ 0])
-          0))]
+    [(BinOp _ op _ rhs raw-ty)
+      (let
+        [ty (compiler_ir_types.ir-type-unpack raw-ty)]
+        (if (compiler-backend-const-hoist-divmod-op? op)
+          (if skip-divmod-magic?
+            0
+            (match (be_operand.compiler-backend-value-as-i64 rhs)
+              [(Some n)
+                (if (and
+                  (=
+                    (be_operand.compiler-backend-type-size
+                      type-segment-bases
+                      ty)
+                    8)
+                  (compiler-backend-divmod-safe-literal-i64?
+                    type-segment-bases
+                    n
+                    ty))
+                  (if (be_facts.compiler-backend-type-signed?
+                    type-segment-bases
+                    ty)
+                    (compiler-backend-const-hoist-signed-magic n)
+                    (compiler-backend-const-hoist-unsigned-magic (cast n : u64)))
+                  0)]
+              [(None) 0]))
+          (if (and
+            (compiler-backend-const-hoist-wide-binop-op? op)
+            (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8))
+            (match rhs
+              [(I64 n)
+                (if (be_operand.compiler-backend-imm32? n)
+                  0
+                  n)]
+              [_ 0])
+            0)))]
     [_ 0]))
 
 ;; Any block outside [h..le] branching to a block strictly inside (h..le]?
@@ -10353,10 +10361,15 @@
   (match instr
     [(Cast _ (Var src) from-ty to-ty)
       (let
-        [width : i64 (compiler-backend-shift-count-mask-width from-ty)]
+        [width : i64
+          (compiler-backend-shift-count-mask-width
+            (& (compiler_ir_types.ir-type-unpack from-ty)))]
         (if (and
           (> width 0)
-          (= width (compiler-backend-shift-count-mask-width to-ty)))
+          (=
+            width
+            (compiler-backend-shift-count-mask-width
+              (& (compiler_ir_types.ir-type-unpack to-ty)))))
           src
           -1))]
     [_ -1]))
@@ -10516,7 +10529,8 @@
                           (if (> (array-ref cast-src count) 0)
                             (array-ref masks (- (array-ref cast-src count) 1))
                             (array-ref masks count))
-                          (compiler-backend-shift-count-mask-width ty))
+                          (compiler-backend-shift-count-mask-width
+                            (& (compiler_ir_types.ir-type-unpack ty))))
                           (set!
                             (array-ref reads count)
                             (+ (array-ref reads count) 1))
@@ -13956,7 +13970,7 @@
           (compiler_regalloc.compiler-reg-clobber-binop-shift?
             (& op)
             (& rhs)
-            (& operand-ty))
+            (compiler_ir_types.ir-type-pack-ref (& operand-ty)))
           (not
             (compiler-backend-binop-rcx-shift?
               backend-state

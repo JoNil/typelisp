@@ -2349,7 +2349,7 @@
     [instrs : ir.CompilerIrInstrSeq
       (if flags
         (compiler-backend-test-instr-seq-prepend
-          (BinOp 1 (Eq) (Var 0) (I64 1) (I64))
+          (ir.ir-binop 1 (Eq) (Var 0) (I64 1) (I64))
           tail)
         tail)]
     [blocks : ir.CompilerIrBlockList
@@ -4507,7 +4507,7 @@
     (set!
       instrs
       (compiler-backend-test-instr-seq-prepend
-        (Call 7 (ci.intern "side_effect") (Nil) (Unit))
+        (ir.ir-call 7 (ci.intern "side_effect") (Nil) (Unit))
         instrs))
     (set!
       instrs
@@ -9364,7 +9364,7 @@ entry:
                                           (& (Var 11))
                                           kind)
                                         (compiler-backend-test-instr-seq-prepend
-                                          (Call
+                                          (ir.ir-call
                                             13
                                             (ci.intern
                                               "descriptor_pair_consume")
@@ -9958,7 +9958,7 @@ entry:
     (let
       [instrs : ir.CompilerIrInstrSeq
         (compiler-backend-test-instr-seq-prepend
-          (Call
+          (ir.ir-call
             0
             (ci.intern "direct")
             (ir.compiler-ir-call-args-two
@@ -12830,16 +12830,16 @@ g:
 
 (define (compiler-backend-call-arg-rax-forward-direct-instrs) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (Call 0 (ci.intern "producer") (Nil) (I64))
+    (ir.ir-call 0 (ci.intern "producer") (Nil) (I64))
     (compiler-backend-test-instr-seq-prepend
-      (Call 1 (ci.intern "consume") (One (Var 0)) (I64))
+      (ir.ir-call 1 (ci.intern "consume") (One (Var 0)) (I64))
       (compiler-backend-test-instr-seq-prepend
         (Return (Some (Var 1)))
         (ir.compiler-ir-instr-seq-empty)))))
 
 (define (compiler-backend-call-arg-rax-forward-indirect-instrs) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (Call 0 (ci.intern "producer") (Nil) (I64))
+    (ir.ir-call 0 (ci.intern "producer") (Nil) (I64))
     (compiler-backend-test-instr-seq-prepend
       (ir.ir-instr-call-indirect
         1
@@ -12853,9 +12853,9 @@ g:
 
 (define (compiler-backend-call-arg-rax-nonleading-instrs) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (Call 0 (ci.intern "producer") (Nil) (I64))
+    (ir.ir-call 0 (ci.intern "producer") (Nil) (I64))
     (compiler-backend-test-instr-seq-prepend
-      (Call
+      (ir.ir-call
         1
         (ci.intern "consume2")
         (ir.compiler-ir-call-args-two (I64 7) (Var 0))
@@ -12866,9 +12866,9 @@ g:
 
 (define (compiler-backend-call-arg-rax-group-consumer-instrs) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (Call 0 (ci.intern "producer") (Nil) (I64))
+    (ir.ir-call 0 (ci.intern "producer") (Nil) (I64))
     (compiler-backend-test-instr-seq-prepend
-      (Call 1 (ci.intern "consume_group") (One (Var 0)) (I64))
+      (ir.ir-call 1 (ci.intern "consume_group") (One (Var 0)) (I64))
       (compiler-backend-test-instr-seq-prepend
         (Return (Some (Var 1)))
         (ir.compiler-ir-instr-seq-empty)))))
@@ -13259,7 +13259,7 @@ g:
       (compiler-backend-test-reg-assignment-table-from regs 0)]
     [instrs : ir.CompilerIrInstrSeq
       (compiler-backend-test-instr-seq-prepend
-        (BinOp 2 op (Var 0) (Var 1) (I64))
+        (ir.ir-binop 2 op (Var 0) (Var 1) (I64))
         (compiler-backend-bounds-direct-pressure-tail 1 count))]
     [result : be_state.ResultCompilerBackend
       (compiler-backend-emit-test-instrs-target-with-backend-state
@@ -15125,7 +15125,7 @@ f:
   [elem-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (Gep 3 (Var 1) (Var 2) elem-ty)
+      (ir.ir-gep 3 (Var 1) (Var 2) elem-ty)
       (ir.compiler-ir-instr-seq-empty))
     assignments
     4))
@@ -15141,7 +15141,7 @@ f:
 (define (compiler-backend-gep-rbp-base-load-asm [elem-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (Gep 3 (Var 1) (Var 2) (deref (& elem-ty)))
+      (ir.ir-gep 3 (Var 1) (Var 2) (deref (& elem-ty)))
       (compiler-backend-test-instr-seq-prepend
         (Load 4 (Var 3) elem-ty)
         (ir.compiler-ir-instr-seq-empty)))
@@ -15284,7 +15284,7 @@ f:
   [ty : ast.AstType]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (BinOp 3 (Lt) (Var 0) (Var 1) (deref (& ty)))
+    (ir.ir-binop 3 (Lt) (Var 0) (Var 1) (deref (& ty)))
     (compiler-backend-test-instr-seq-prepend
       (ir.ir-instr-select 4 (Var 3) (Var 0) (Var 1) 0 ty)
       tail)))
@@ -15544,7 +15544,7 @@ f:
                 (ir.CompilerIrBlock.Block
                   (ir.compiler-ir-label "entry")
                   (compiler-backend-test-instr-seq-prepend
-                    (Call 0 (ci.intern "callee") (Nil) (I64))
+                    (ir.ir-call 0 (ci.intern "callee") (Nil) (I64))
                     (compiler-backend-test-instr-seq-prepend
                       (Return (Some (Var 0)))
                       (ir.compiler-ir-instr-seq-empty)))))
@@ -19147,7 +19147,7 @@ f:
   (Block
     (ir.compiler-ir-label "match_total_trap")
     (compiler-backend-test-instr-seq-prepend
-      (Call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+      (ir.ir-call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
       (compiler-backend-test-instr-seq-prepend
         (Jump (ir.compiler-ir-label "match_total_trap"))
         (ir.compiler-ir-instr-seq-empty)))))
@@ -19235,7 +19235,11 @@ f:
                   (ir.CompilerIrBlock.Block
                     (ir.compiler-ir-label "plain_abort")
                     (compiler-backend-test-instr-seq-prepend
-                      (Call 1 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+                      (ir.ir-call
+                        1
+                        cbi.compiler-builtin-id-tl-oob-abort
+                        (Nil)
+                        (Unit))
                       (compiler-backend-test-instr-seq-prepend
                         (Jump (ir.compiler-ir-label "plain_abort"))
                         (ir.compiler-ir-instr-seq-empty)))))))))))
@@ -20073,7 +20077,7 @@ f:
       21
       7)
     (compiler-backend-instr-diagnostic-case-ok?
-      (BinOp
+      (ir.ir-binop
         1
         (Mod)
         (F64 (compiler-backend-test-f64-bits "1.0"))
@@ -22016,13 +22020,13 @@ f:
 (define (compiler-backend-i64-reduce-call-instrs
   [op : ir.CompilerIrVectorReduceOp]) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (Call 3 (ci.intern "side_effect") Nil (I64))
+    (ir.ir-call 3 (ci.intern "side_effect") Nil (I64))
     (compiler-backend-test-instr-seq-prepend
-      (VectorReduce 1 op (Var 0) 4 (I64))
+      (ir.ir-vector-reduce 1 op (Var 0) 4 (I64))
       (compiler-backend-test-instr-seq-prepend
-        (Call 4 (ci.intern "side_effect") Nil (I64))
+        (ir.ir-call 4 (ci.intern "side_effect") Nil (I64))
         (compiler-backend-test-instr-seq-prepend
-          (VectorReduce 2 (Sum) (Var 0) 4 (I64))
+          (ir.ir-vector-reduce 2 (Sum) (Var 0) 4 (I64))
           (ir.compiler-ir-instr-seq-empty))))))
 
 (define (compiler-backend-i64-reduce-call-assignments [index : i64]) : regalloc.CompilerRegAssignmentTable
@@ -22646,7 +22650,7 @@ entry:
         (compiler-backend-test-instr-seq-prepend
           (irt.instr "%0 = vector_load 0, 0 lanes 4 : i64")
           (compiler-backend-test-instr-seq-prepend
-            (Call 1 (ci.intern "side_effect") (Nil) (Unit))
+            (ir.ir-call 1 (ci.intern "side_effect") (Nil) (Unit))
             (compiler-backend-test-instr-seq-prepend
               (ir.ir-instr-vector-bin-op 2 (Add) (Var 0) (Var 0) 4 (I64))
               (irt.instrs "return"))))))
@@ -25974,7 +25978,7 @@ entry:
               (ir.CompilerIrBlock.Block
                 (ir.compiler-ir-label "entry")
                 (compiler-backend-test-instr-seq-prepend
-                  (Call
+                  (ir.ir-call
                     0
                     cbi.compiler-builtin-id-tl-alloc-aligned
                     (ir.compiler-ir-call-args-two (I64 17) (I64 64))
@@ -26079,7 +26083,7 @@ entry:
               (ir.CompilerIrBlock.Block
                 (ir.compiler-ir-label "entry")
                 (compiler-backend-test-instr-seq-prepend
-                  (Call 0 local-debug-id (One (I64 1)) (Unit))
+                  (ir.ir-call 0 local-debug-id (One (I64 1)) (Unit))
                   (compiler-backend-test-instr-seq-prepend
                     (Return No)
                     (ir.compiler-ir-instr-seq-empty)))))
@@ -27352,7 +27356,7 @@ entry:
   (asm-ok?
     (compiler-backend-emit-test-instrs
       (compiler-backend-test-instr-seq-prepend
-        (Gep 3 (Var 0) offset elem-ty)
+        (ir.ir-gep 3 (Var 0) offset elem-ty)
         (irt.instrs "store_ptr %3, %1 : i64"))
       (compiler-backend-gep-store-fold-test-assignments)
       5)
@@ -28665,7 +28669,7 @@ entry:
       (compiler-backend-test-instr-seq-prepend
         (Load 3 (Var 2) (I64))
         (compiler-backend-test-instr-seq-prepend
-          (BinOp
+          (ir.ir-binop
             5
             op
             (if mem-on-lhs?
@@ -28735,7 +28739,7 @@ entry:
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (compiler-backend-test-instr-seq-prepend
-        (BinOp 2 op (Var 1) (I64 k) (I64))
+        (ir.ir-binop 2 op (Var 1) (I64 k) (I64))
         (compiler-backend-test-instr-seq-prepend
           (irt.instr "%3 = gep %0, %2 : i64")
           (compiler-backend-test-instr-seq-prepend
@@ -29146,7 +29150,7 @@ entry:
                 (compiler-backend-test-instr-seq-prepend
                   (irt.instr "%6 = load %5 : i64")
                   (compiler-backend-test-instr-seq-prepend
-                    (Call 7 (ci.intern "side_effect") (Nil) (Unit))
+                    (ir.ir-call 7 (ci.intern "side_effect") (Nil) (Unit))
                     (irt.instrs "%8 = mov %2 : i64")))))))))
     10))
 
@@ -29223,13 +29227,13 @@ entry:
   [literal : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (Gep 2 (Var 0) (Var 1) elem-ty)
+      (ir.ir-gep 2 (Var 0) (Var 1) elem-ty)
       (compiler-backend-test-instr-seq-prepend
         (Load 3 (Var 2) (deref (& load-ty)))
         (compiler-backend-test-instr-seq-prepend
-          (Cast 6 (Var 3) load-ty (I64))
+          (ir.ir-cast 6 (Var 3) load-ty (I64))
           (compiler-backend-test-instr-seq-prepend
-            (BinOp 5 op (Var 6) (I64 literal) (I64))
+            (ir.ir-binop 5 op (Var 6) (I64 literal) (I64))
             (irt.instrs "branch %5, hit, miss")))))
     (compiler-backend-cmp-mem-fold-assignments)
     8))
@@ -29292,11 +29296,11 @@ entry:
   [rhs : ir.CompilerIrValue]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (Gep 2 (Var 0) (Var 1) (deref (& ty)))
+      (ir.ir-gep 2 (Var 0) (Var 1) (deref (& ty)))
       (compiler-backend-test-instr-seq-prepend
         (Load 3 (Var 2) (deref (& ty)))
         (compiler-backend-test-instr-seq-prepend
-          (BinOp 5 op lhs rhs ty)
+          (ir.ir-binop 5 op lhs rhs ty)
           (irt.instrs "branch %5, hit, miss"))))
     (compiler-backend-cmp-mem-fold-assignments)
     8))
@@ -29427,7 +29431,7 @@ entry:
 ;; destination one.
 (define (compiler-backend-cmp-mem-wide-tail [mem-on-rhs? : bool]) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (BinOp
+    (ir.ir-binop
       5
       (Lt)
       (if mem-on-rhs?
@@ -29647,7 +29651,7 @@ entry:
   [op : ir.CompilerIrBinOp]
   [mem-on-rhs? : bool]) : ir.CompilerIrInstrSeq
   (ir.compiler-ir-instr-seq2
-    (BinOp
+    (ir.ir-binop
       5
       op
       (if mem-on-rhs?
@@ -29798,7 +29802,7 @@ entry:
 (define (compiler-backend-mul-pow2-test-asm [factor : i64] [dst-reg : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (BinOp 1 (Mul) (Var 0) (I64 factor) (I64))
+      (ir.ir-binop 1 (Mul) (Var 0) (I64 factor) (I64))
       (irt.instrs "%2 = mov %1 : i64"))
     (regalloc.compiler-reg-assignments-prepend
       (& (regalloc.CompilerRegAssignment 0 (Register cabi.compiler-reg-id-r12)))
@@ -29862,24 +29866,24 @@ entry:
     ;; x*3 + 2: the product and the displacement in one SIB form.
     (asm-ok?
       (compiler-backend-lea-pair-test-asm
-        (BinOp 1 (Mul) (Var 0) (I64 3) (I64))
-        (BinOp 2 (Add) (Var 1) (I64 2) (I64))
+        (ir.ir-binop 1 (Mul) (Var 0) (I64 3) (I64))
+        (ir.ir-binop 2 (Add) (Var 1) (I64 2) (I64))
         (irt.instrs "%3 = mov %2 : i64"))
       (has "    leaq 2(%r12,%r12,2), %rcx\n")
       (lacks "addq" "%rdx"))
     ;; y + (x - 48): the immediate add's index plus the other operand.
     (asm-ok?
       (compiler-backend-lea-pair-test-asm
-        (BinOp 1 (Sub) (Var 0) (I64 48) (I64))
-        (BinOp 2 (Add) (Var 4) (Var 1) (I64))
+        (ir.ir-binop 1 (Sub) (Var 0) (I64 48) (I64))
+        (ir.ir-binop 2 (Add) (Var 4) (Var 1) (I64))
         (irt.instrs "%3 = mov %2 : i64"))
       (has "    leaq -48(%rbx,%r12), %rcx\n")
       (lacks "addq" "%rdx"))
     ;; y + x*4: a 2/4/8 product leaves the base slot free.
     (asm-ok?
       (compiler-backend-lea-pair-test-asm
-        (BinOp 1 (Mul) (Var 0) (I64 4) (I64))
-        (BinOp 2 (Add) (Var 1) (Var 4) (I64))
+        (ir.ir-binop 1 (Mul) (Var 0) (I64 4) (I64))
+        (ir.ir-binop 2 (Add) (Var 1) (Var 4) (I64))
         (irt.instrs "%3 = mov %2 : i64"))
       (has "    leaq (%rbx,%r12,4), %rcx\n")
       (lacks "%rdx"))
@@ -29887,8 +29891,8 @@ entry:
     ;; add (the `testq` drop), so the pair stays two instructions.
     (asm-ok?
       (compiler-backend-lea-pair-test-asm
-        (BinOp 1 (Mul) (Var 0) (I64 3) (I64))
-        (BinOp 2 (Add) (Var 1) (I64 2) (I64))
+        (ir.ir-binop 1 (Mul) (Var 0) (I64 3) (I64))
+        (ir.ir-binop 2 (Add) (Var 1) (I64 2) (I64))
         (irt.instrs
           "%5 = eq %2, 0 : i64
                      %3 = mov %5 : bool"))
@@ -29897,8 +29901,8 @@ entry:
     ;; x*3 + y: a 3/5/9 product fills both SIB roles, so nothing fuses.
     (asm-ok?
       (compiler-backend-lea-pair-test-asm
-        (BinOp 1 (Mul) (Var 0) (I64 3) (I64))
-        (BinOp 2 (Add) (Var 1) (Var 4) (I64))
+        (ir.ir-binop 1 (Mul) (Var 0) (I64 3) (I64))
+        (ir.ir-binop 2 (Add) (Var 1) (Var 4) (I64))
         (irt.instrs "%3 = mov %2 : i64"))
       (has "    leaq (%r12,%r12,2), %rdx\n"))
     ;; y + x*8 with `y` a forwarded addr-of: its allocator home never receives
@@ -33819,7 +33823,7 @@ entry:
           (irt.instrs "%7 = mov %2 : i64")
           (ir.compiler-ir-instr-seq-empty)))]
     (compiler-backend-test-instr-seq-prepend
-      (BinOp
+      (ir.ir-binop
         2
         (Add)
         (Var 0)
@@ -34827,7 +34831,7 @@ entry:
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
               (compiler-backend-test-instr-seq-prepend
-                (BinOp
+                (ir.ir-binop
                   0
                   (Ge)
                   (Global (ci.intern "g_next"))
@@ -36205,7 +36209,7 @@ entry:
         (& (ast.AstType.I64)))]
     [tail : ir.CompilerIrInstr
       (if (= route 2)
-        (ir.CompilerIrInstr.TailCallIndirect
+        (ir.ir-tail-call-indirect
           (ir.CompilerIrValue.Var 0)
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.Var 4))
           (ast.AstType.I64))
@@ -37285,7 +37289,11 @@ entry:
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "entry")
               (ir.compiler-ir-instr-seq2
-                (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
+                (ir.ir-call
+                  0
+                  cbi.compiler-builtin-id-tl-alloc
+                  (One (I64 16))
+                  (U64))
                 (irt.instr "jump header")))
             (irt.block
               "header:
@@ -37294,7 +37302,11 @@ entry:
             (ir.CompilerIrBlock.Block
               (ir.compiler-ir-label "body")
               (compiler-backend-test-instr-seq-prepend
-                (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 24)) (U64))
+                (ir.ir-call
+                  2
+                  cbi.compiler-builtin-id-tl-alloc
+                  (One (I64 24))
+                  (U64))
                 (irt.instrs
                   "%3 = add %1, 1 : i64
                          jump header")))
@@ -37328,7 +37340,7 @@ entry:
   (asm-ok?
     (compiler-backend-emit-alloc-instrs-for-target
       (ir.compiler-ir-instr-seq1
-        (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64)))
+        (ir.ir-call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64)))
       (be_state.CompilerBackendTarget.Windows)
       true
       false)
@@ -37357,7 +37369,7 @@ entry:
     (asm-ok?
       (compiler-backend-emit-alloc-instrs-for-target
         (compiler-backend-test-instr-seq-prepend
-          (Call 0 (ci.intern "tl_alloc_global") (One (I64 16)) (U64))
+          (ir.ir-call 0 (ci.intern "tl_alloc_global") (One (I64 16)) (U64))
           (ir.compiler-ir-instr-seq-empty))
         target
         false
@@ -37375,8 +37387,12 @@ entry:
   (asm-ok?
     (compiler-backend-emit-alloc-instrs-for-target
       (ir.compiler-ir-instr-seq2
-        (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
-        (Call 0 cbi.compiler-builtin-id-tl-alloc-global (One (I64 24)) (U64)))
+        (ir.ir-call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
+        (ir.ir-call
+          0
+          cbi.compiler-builtin-id-tl-alloc-global
+          (One (I64 24))
+          (U64)))
       target
       true
       true)
@@ -37445,9 +37461,9 @@ entry:
 
 (define (compiler-backend-inline-fast-alloc-reused-vreg-instrs) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (Call 0 (ci.intern "tl_alloc") (One (I64 8)) (U64))
+    (ir.ir-call 0 (ci.intern "tl_alloc") (One (I64 8)) (U64))
     (compiler-backend-test-instr-seq-prepend
-      (Call 0 (ci.intern "tl_alloc") (One (I64 8)) (U64))
+      (ir.ir-call 0 (ci.intern "tl_alloc") (One (I64 8)) (U64))
       (ir.compiler-ir-instr-seq-empty))))
 
 ;; Optimizer cloning may retain a destination vreg. Exercise that shape
@@ -37719,7 +37735,7 @@ entry:
           instrs))
       (-= v 1))
     (compiler-backend-test-instr-seq-prepend
-      (Call 20 (ci.intern "tl_alloc") (One (I64 8)) (U64))
+      (ir.ir-call 20 (ci.intern "tl_alloc") (One (I64 8)) (U64))
       instrs)))
 
 (define (compiler-backend-inline-fast-alloc-emergency-asm) : be_state.ResultCompilerBackend
@@ -43665,7 +43681,7 @@ b_keep:
                 (ir.compiler-ir-label "latch")
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
           (I64))
-        (BinOp cond-var (Lt) (Var phi-var) (Var bound-var) (I64))
+        (ir.ir-binop cond-var (Lt) (Var phi-var) (Var bound-var) (I64))
         (Branch
           (Var cond-var)
           (ir.compiler-ir-label "latch")
@@ -43673,7 +43689,7 @@ b_keep:
     (compiler-backend-placement-test-block
       "latch"
       (ir.compiler-ir-instr-seq2
-        (BinOp step-var (Add) (Var phi-var) (I64 1) (I64))
+        (ir.ir-binop step-var (Add) (Var phi-var) (I64 1) (I64))
         (Jump (ir.compiler-ir-label "header"))))
     (compiler-backend-placement-test-block
       "exit"
@@ -44185,7 +44201,7 @@ b_keep:
       (compiler-backend-placement-test-block
         "entry"
         (ir.compiler-ir-instr-seq2
-          (Call 0 (ci.intern "placement_loop") (One (I64 4)) (I64))
+          (ir.ir-call 0 (ci.intern "placement_loop") (One (I64 4)) (I64))
           (Return (Some (Var 0))))))
     Ordinary
     false))
@@ -46855,7 +46871,7 @@ entry:
                 (ir.CompilerIrBlock.Block
                   (ir.compiler-ir-label "entry")
                   (ir.compiler-ir-instr-seq2
-                    (Call
+                    (ir.ir-call
                       0
                       (compiler-backend-test-symbol "tl_alloc")
                       (Nil)
@@ -46901,12 +46917,12 @@ entry:
                 (ir.CompilerIrBlock.Block
                   (ir.compiler-ir-label "entry")
                   (ir.compiler-ir-instr-seq3
-                    (Call
+                    (ir.ir-call
                       0
                       (compiler-backend-test-symbol "tl_alloc")
                       (Nil)
                       (I64))
-                    (Call
+                    (ir.ir-call
                       1
                       cbi.compiler-builtin-id-tl-substring
                       (ir.compiler-ir-call-args-from-seq
@@ -46969,7 +46985,7 @@ entry:
                 (ir.CompilerIrBlock.Block
                   (ir.compiler-ir-label "entry")
                   (ir.compiler-ir-instr-seq2
-                    (Call
+                    (ir.ir-call
                       0
                       (compiler-backend-test-symbol "lib.tl::helper")
                       (Nil)
@@ -48739,7 +48755,7 @@ user_fn:
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "entry")
             (ir.compiler-ir-instr-seq2
-              (Call
+              (ir.ir-call
                 0
                 (irt.ir-text-symbol "observe")
                 (ir.compiler-ir-call-args-two (GlobalAddr name) (Global name))
@@ -49478,7 +49494,11 @@ entry:
                 (and (= kind 4) (= alias 0))
                 (and (= kind 5) (= alias 2)))]
             [call : ir.CompilerIrInstr
-              (Call 0 name (compiler-backend-i64-immediate-call-args8) (I64))]
+              (ir.ir-call
+                0
+                name
+                (compiler-backend-i64-immediate-call-args8)
+                (I64))]
             [tail : ir.CompilerIrInstr
               (TailCall name (compiler-backend-i64-immediate-call-args8) (I64))]
             (test.assert-true
@@ -49954,7 +49974,7 @@ entry:
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
           (compiler-backend-test-instr-seq-prepend
-            (Call
+            (ir.ir-call
               1
               callee
               (ir.compiler-ir-call-args-from-seq
@@ -52906,7 +52926,7 @@ entry:
   [externs : ir.CompilerIrExternSeq]) : ir.CompilerIrProgram
   (compiler-backend-archive-object-test-main-program
     (compiler-backend-test-instr-seq-prepend
-      (Call 0 callee-id (One (I64 42)) (I64))
+      (ir.ir-call 0 callee-id (One (I64 42)) (I64))
       (compiler-backend-test-instr-seq-prepend
         (Return (Some (Var 0)))
         (ir.compiler-ir-instr-seq-empty)))
@@ -55180,14 +55200,14 @@ entry:
     [zext-byte : be_state.ResultCompilerBackend
       (compiler-backend-emit-test-instrs
         (compiler-backend-test-instr-seq-prepend
-          (BinOp 1 (BitAnd) (Var 0) (I64 255) (I64))
+          (ir.ir-binop 1 (BitAnd) (Var 0) (I64 255) (I64))
           (irt.instrs "%2 = mov %1 : i64"))
         (reg-homes "%0=%r12 %1=%r14 %2=%rax")
         3)]
     [zext-word : be_state.ResultCompilerBackend
       (compiler-backend-emit-test-instrs
         (compiler-backend-test-instr-seq-prepend
-          (BinOp 1 (BitAnd) (Var 0) (I64 65535) (I64))
+          (ir.ir-binop 1 (BitAnd) (Var 0) (I64 65535) (I64))
           (irt.instrs "%2 = mov %1 : i64"))
         (reg-homes "%0=%r12 %1=%r14 %2=%rax")
         3)]
@@ -55264,7 +55284,7 @@ entry:
           (compiler-backend-test-instr-seq-prepend
             (Load 3 (Var 2) (F64))
             (compiler-backend-test-instr-seq-prepend
-              (BinOp 5 (Add) (Var 4) (Var 3) (F64))
+              (ir.ir-binop 5 (Add) (Var 4) (Var 3) (F64))
               (irt.instrs "%6 = mov %5 : f64"))))
         (reg-homes "%0=%r12 %1=%r8 %4=%xmm2 %5=%xmm2 %6=%xmm0")
         7)]
@@ -55275,7 +55295,7 @@ entry:
           (compiler-backend-test-instr-seq-prepend
             (Load 3 (Var 2) (F64))
             (compiler-backend-test-instr-seq-prepend
-              (BinOp 5 (Sub) (Var 4) (Var 3) (F64))
+              (ir.ir-binop 5 (Sub) (Var 4) (Var 3) (F64))
               (irt.instrs "%6 = mov %5 : f64"))))
         (reg-homes "%0=%r12 %1=%r8 %4=%xmm2 %5=%xmm2 %6=%xmm0")
         7)]
@@ -55286,7 +55306,7 @@ entry:
           (compiler-backend-test-instr-seq-prepend
             (Load 3 (Var 2) (F32))
             (compiler-backend-test-instr-seq-prepend
-              (BinOp 5 (Mul) (Var 4) (Var 3) (F32))
+              (ir.ir-binop 5 (Mul) (Var 4) (Var 3) (F32))
               (irt.instrs "%6 = mov %5 : f32"))))
         (reg-homes "%0=%r12 %1=%r8 %4=%xmm2 %5=%xmm2 %6=%xmm0")
         7)]
@@ -55297,7 +55317,7 @@ entry:
           (compiler-backend-test-instr-seq-prepend
             (Load 3 (Var 2) (F64))
             (compiler-backend-test-instr-seq-prepend
-              (BinOp 5 (Add) (Var 3) (Var 4) (F64))
+              (ir.ir-binop 5 (Add) (Var 3) (Var 4) (F64))
               (irt.instrs "%6 = mov %5 : f64"))))
         (reg-homes "%0=%r12 %1=%r8 %3=%xmm3 %4=%xmm2 %5=%xmm2 %6=%xmm0")
         7)]
@@ -55308,7 +55328,7 @@ entry:
           (compiler-backend-test-instr-seq-prepend
             (Load 3 (Var 2) (F64))
             (compiler-backend-test-instr-seq-prepend
-              (BinOp 5 (Mul) (Var 3) (Var 4) (F64))
+              (ir.ir-binop 5 (Mul) (Var 3) (Var 4) (F64))
               (irt.instrs "%6 = mov %5 : f64"))))
         (reg-homes "%0=%r12 %1=%r8 %3=%xmm3 %4=%xmm2 %5=%xmm2 %6=%xmm0")
         7)]

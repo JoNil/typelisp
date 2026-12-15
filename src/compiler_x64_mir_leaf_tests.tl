@@ -1069,7 +1069,7 @@
           (ast.AstType.U8)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib1a)
-        (ir.CompilerIrInstr.Cast
+        (ir.ir-cast
           2
           (ir.CompilerIrValue.Var 1)
           (ast.AstType.U8)
@@ -1096,7 +1096,7 @@
         (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib1c)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib2)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           0
           (ir.CompilerIrBinOp.Eq)
           (ir.CompilerIrValue.I64 256)
@@ -1126,7 +1126,7 @@
         (ir.CompilerIrParam.Param "b" (ast.AstType.I64) 1))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib3)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           2
           (ir.CompilerIrBinOp.Sub)
           (ir.CompilerIrValue.Var 1)
@@ -1143,21 +1143,21 @@
         (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib3)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.Call
+        (ir.ir-call
           0
           f-cast-name
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.I64 255))
           (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.Call
+        (ir.ir-call
           1
           f-cast-name
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.I64 254))
           (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           2
           (ir.CompilerIrBinOp.Mul)
           (ir.CompilerIrValue.Var 1)
@@ -1165,14 +1165,10 @@
           (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.Call
-          3
-          f-cmp-name
-          (ir.CompilerIrCallArgs.Nil)
-          (ast.AstType.I64)))
+        (ir.ir-call 3 f-cmp-name (ir.CompilerIrCallArgs.Nil) (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           4
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 0)
@@ -1180,7 +1176,7 @@
           (ast.AstType.I64)))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           5
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 4)
@@ -2425,14 +2421,14 @@
       (set! (array-ref da v) (mir_leaf.no-addr)))
     (let
       [narrow
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           2
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 1)
           (ir.CompilerIrValue.I64 1)
           (ast.AstType.U32))]
       [wide
-        (ir.CompilerIrInstr.BinOp
+        (ir.ir-binop
           2
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 1)
@@ -3440,7 +3436,7 @@
     (ir.compiler-ir-instr-builder-push!
       (&mut ib3)
       (if die?
-        (ir.CompilerIrInstr.Call
+        (ir.ir-call
           1
           0
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.Var 0))
@@ -3668,7 +3664,7 @@
         (ir.CompilerIrParam.Param "i" (ast.AstType.I64) 1))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib0)
-        (ir.CompilerIrInstr.Gep
+        (ir.ir-gep
           2
           (ir.CompilerIrValue.Var 0)
           (ir.CompilerIrValue.Var 1)

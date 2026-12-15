@@ -77,14 +77,12 @@
           (reg.compiler-reg-assignments-prepend
             (& (reg.CompilerRegAssignment i (Register (array-ref homes i))))
             assignments))))
-    (set!
-      (array-ref slots 0)
-      (ir.CompilerIrInstr.BinOp 2 (Mul) (Var 0) rhs (deref (& ty))))
+    (set! (array-ref slots 0) (ir.ir-binop 2 (Mul) (Var 0) rhs (deref (& ty))))
     (set!
       (array-ref slots 1)
       (if (= mode 14)
         (ir.CompilerIrInstr.Mov 3 (Var 2) (I64))
-        (ir.CompilerIrInstr.Gep
+        (ir.ir-gep
           3
           (Var 1)
           (Var

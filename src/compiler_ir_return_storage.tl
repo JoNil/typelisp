@@ -353,7 +353,7 @@
                         (let
                           [short : ir.CompilerIrShortVarUses
                             (ir.compiler-ir-instr-short-var-uses instr)]
-                          (if short.fits?
+                          (if (>= short.second -2)
                             (begin
                               (when
                                 (>= short.first 0)
@@ -498,9 +498,7 @@
                       [(ir.CompilerIrInstr.Mov _ source _)
                         (range-with-globals facts globals source budget)]
                       [(ir.CompilerIrInstr.Cast _ source from to)
-                        (if (ir.compiler-ir-storage-address-cast?
-                          (& from)
-                          (& to))
+                        (if (ir.compiler-ir-storage-address-cast? from to)
                           (range-with-globals facts globals source budget)
                           (StorageRange.Unknown))]
                       [(ir.CompilerIrInstr.Gep _ base offset _)
@@ -510,35 +508,37 @@
                           (range-with-globals facts globals base budget)
                           (StorageRange.Unknown))]
                       [(ir.CompilerIrInstr.Phi _ inputs _)
-                        (if (<= inputs.len 0)
-                          (StorageRange.Unknown)
-                          (let
-                            [first : ir.CompilerIrPhiInput
-                              (ir.compiler-ir-phi-input-seq-ref inputs 0)]
-                            [found : StorageRange
-                              (range-with-globals
-                                facts
-                                globals
-                                first.value
-                                budget)]
-                            [i : i64 1]
-                            (while (and (< i inputs.len) (> (deref budget) 0))
-                              (let
-                                [input : ir.CompilerIrPhiInput
-                                  (ir.compiler-ir-phi-input-seq-ref inputs i)]
-                                (set!
-                                  found
-                                  (range-join
+                        (let
+                          [count : i64 (cast inputs.len : i64)]
+                          (if (<= count 0)
+                            (StorageRange.Unknown)
+                            (let
+                              [first : ir.CompilerIrPhiInput
+                                (ir.compiler-ir-phi-input-seq-ref inputs 0)]
+                              [found : StorageRange
+                                (range-with-globals
+                                  facts
+                                  globals
+                                  first.value
+                                  budget)]
+                              [i : i64 1]
+                              (while (and (< i count) (> (deref budget) 0))
+                                (let
+                                  [input : ir.CompilerIrPhiInput
+                                    (ir.compiler-ir-phi-input-seq-ref inputs i)]
+                                  (set!
                                     found
-                                    (range-with-globals
-                                      facts
-                                      globals
-                                      input.value
-                                      budget)))
-                                (set! i (+ i 1))))
-                            (if (= i inputs.len)
-                              found
-                              (StorageRange.Unknown))))]
+                                    (range-join
+                                      found
+                                      (range-with-globals
+                                        facts
+                                        globals
+                                        input.value
+                                        budget)))
+                                  (set! i (+ i 1))))
+                              (if (= i count)
+                                found
+                                (StorageRange.Unknown)))))]
                       [(ir.CompilerIrInstr.Select
                           (box (fields on-true on-false)))
                         (range-join
@@ -576,15 +576,14 @@
     [abi : ir.CompilerIrReturnStorageAbi
       (ir.compiler-ir-box-shared-view declaration)]
     (match args
-      [(ir.CompilerIrCallArgs.Sret values index)
+      [(ir.CompilerIrCallArgs.Sret sret)
         (cond
-          [(not (= index abi.index))
+          [(!= sret.index abi.index)
             (ReturnStorageProof.Invalid
               "sret argument position differs from callee ABI")]
-          [(not
-              (=
-                (array-length values)
-                (ast.ast-type-list-len abi.physical-params)))
+          [(!=
+              (array-length sret.values)
+              (ast.ast-type-list-len abi.physical-params))
             (ReturnStorageProof.Invalid
               "sret physical argument count differs from callee ABI")]
           [(not
@@ -868,7 +867,7 @@
         (owned_view.compiler-owned-reference-shared-view instr)]
       (match instr
         [(ir.CompilerIrInstr.Call _ name args result)
-          (direct bases catalog name -1 args result)]
+          (direct bases catalog name -1 args (ir.ir-type-unpack result))]
         [(ir.CompilerIrInstr.CallIndirect (box (fields callee args ty)))
           (indirect bases catalog facts callee false args ty)]
         [(ir.CompilerIrInstr.CallIndirectC (box (fields callee args ty)))
@@ -886,7 +885,7 @@
         [(ir.CompilerIrInstr.CallIndirectC (box (fields args))) args]
         [_ (ir.CompilerIrCallArgs.Nil)])]
     (match args
-      [(ir.CompilerIrCallArgs.Sret values index)
+      [(ir.CompilerIrCallArgs.Sret (box (fields values index)))
         (if (and (>= index 0) (< index (array-length values)))
           (ir.CompilerIrMaybeValue.Some (array-ref values index))
           (ir.CompilerIrMaybeValue.No))]
