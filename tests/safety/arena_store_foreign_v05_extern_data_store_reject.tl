@@ -13,18 +13,12 @@
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
 (defstruct Hooks
-  (on-step (MutPtr (-> i64 i64))))
+  (on-step (Box (-> i64 i64))))
 
 (extern hooks (:symbol "probe_hooks") : Hooks)
 
 (define (go2 [f : (CFunc non-null (-> i32 i32))] [e : (-> i64 i64)]) : i32
-  (let
-    [slot : (-> i64 i64) e]
-    (set!
-      hooks
-      (Hooks
-        (unsafe
-          (ptr-addr-of slot)))))
+  (set! hooks (Hooks (box e)))
   (f (cast 1 : i32)))
 
 (define (main) : i64

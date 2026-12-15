@@ -131,6 +131,116 @@ stdout empty
 stderr contains typecheck: raw C function pointer requires an explicit CFunc type
 stderr contains {{each}}.tl:
 
+# Plain function types inside enum payloads are not a C contract either, in
+# (:repr c) fields, C exports, extern data, nested aggregates, and recursion.
+case enum-plain-func-reject
+file struct-field.tl
+(defenum E (Nn) (Cb (-> i64 i64)))
+(defstruct S (:repr c) (e E))
+end-file
+file export-result.tl
+(defenum E (Nn) (Cb (-> i64 i64)))
+(define (f) (:export-symbol "f") : E (E.Nn))
+end-file
+file export-param.tl
+(defenum E (Nn) (Cb (-> i64 i64)))
+(define (f [e : E]) (:export-symbol "f") : i64 0)
+end-file
+file extern-data.tl
+(defenum E (Nn) (Cb (-> i64 i64)))
+(extern slot (:symbol "slot") : E)
+end-file
+file nested-struct.tl
+(defenum E (Nn) (Cb (-> i64 i64)))
+(defstruct Inner (e E))
+(defstruct S (:repr c) (inner Inner))
+end-file
+file nested-array.tl
+(defenum E (Nn) (Cb (-> i64 i64)))
+(defstruct S (:repr c) (es (Array E 2)))
+end-file
+file payload-nested.tl
+(defstruct Inner (f (-> i64 i64)))
+(defenum E (Cb Inner))
+(defstruct S (:repr c) (e E))
+end-file
+file payload-array.tl
+(defenum E (Cb (Array (-> i64 i64) 2)))
+(defstruct S (:repr c) (e E))
+end-file
+file recursive.tl
+(defenum Rec (Leaf i64) (Node (Box Rec)) (Link (Ptr Rec)) (Cb (-> i64 i64)))
+(defstruct S (:repr c) (r Rec))
+end-file
+each struct-field export-result export-param extern-data nested-struct nested-array payload-nested payload-array recursive
+run check "{{dir}}/{{each}}.tl"
+exit 1
+stdout empty
+stderr contains typecheck: raw C function pointer requires an explicit CFunc type
+stderr contains {{each}}.tl:
+
+# Enums whose payloads carry a CFunc, pointer, Box, or recursive indirect edge
+# keep the C forms that already accepted them.
+case enum-function-types-accept
+file enum-accept.tl
+(defenum CbE (Nn) (Cb (CFunc non-null (-> i64 i64))))
+(defenum PtrE (Nn) (P (Ptr i64)))
+(defenum BoxE (Nn) (B (Box i64)))
+(defenum RecE (Leaf i64) (Node (Box RecE)) (Link (Ptr RecE)))
+(defstruct EnumStruct (:repr c) (c CbE) (p PtrE) (b BoxE))
+(define (export-cb [e : CbE]) (:export-symbol "export_cb") : CbE e)
+(define (export-ptr [e : PtrE]) (:export-symbol "export_ptr") : PtrE e)
+(define (export-box [e : BoxE]) (:export-symbol "export_box") : BoxE e)
+(extern cb-enum-data (:symbol "cb_enum_data") : CbE)
+(extern ptr-enum-data (:symbol "ptr_enum_data") : PtrE)
+(extern box-enum-data (:symbol "box_enum_data") : BoxE)
+(extern (takes-cb [e : CbE]) : CbE (:abi c))
+(define (main) : i64 0)
+end-file
+run check "{{dir}}/enum-accept.tl"
+stdout contains Type checking passed!
+stderr empty
+
+# A tuple or array extern value reports unsupported even when it contains a
+# plain function type.
+case extern-tuple-plain-func-message
+file param.tl
+(extern (f [x : (Tuple i64 (-> i64 i64))]) : i64)
+end-file
+file result.tl
+(extern (f) : (Tuple i64 (-> i64 i64)))
+end-file
+file param-c.tl
+(extern (f [x : (Tuple i64 (-> i64 i64))]) : i64 (:abi c))
+end-file
+file result-c.tl
+(extern (f) : (Tuple i64 (-> i64 i64)) (:abi c))
+end-file
+each param result param-c result-c
+run check "{{dir}}/{{each}}.tl"
+exit 1
+stdout empty
+stderr contains typecheck: extern ABI c does not support
+stderr contains (Tuple i64 (-> i64 i64))
+stderr not-contains raw C function pointer
+stderr contains {{each}}.tl:
+
+case extern-array-plain-func-message
+file param.tl
+(extern (f [xs : (Array (-> i64 i64) 2)]) : i64)
+end-file
+file result.tl
+(extern (f) : (Array (-> i64 i64) 2))
+end-file
+each param result
+run check "{{dir}}/{{each}}.tl"
+exit 1
+stdout empty
+stderr contains typecheck: extern ABI c does not support
+stderr contains (Array (-> i64 i64) 2)
+stderr not-contains raw C function pointer
+stderr contains {{each}}.tl:
+
 # CFunc code pointers, pointers to a struct with a function field, and plain
 # TypeLisp structs used only inside TypeLisp stay valid.
 case c-export-function-types-accept

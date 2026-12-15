@@ -99150,19 +99150,25 @@
 (define (tc-expr [ctx : TcContext] [env : TcTypeEnv] [expr : (& ast.AstExpr)]) : ResultTcType
   (tc-expr-with-id ctx env -1 expr))
 
-(define (tc-raw-c-function-pointer-type-message) : String
-  "typecheck: raw C function pointer requires an explicit CFunc type")
-
-;; Whether by-value TY contains a plain `(-> ...)` at any inline depth. A
-;; TypeLisp function value is a closure descriptor, not a C contract. Pointers,
-;; references, Box, DynArray and CFunc carry it indirectly or explicitly and
-;; stop the walk. Struct fields are walked with their instantiation's lifetime
-;; arguments substituted, and each instantiation is visited once so recursive
-;; declarations terminate.
+;; Whether by-value TY contains a plain `(-> ...)` inline; pointers, references,
+;; Box, DynArray and CFunc stop the walk, while struct fields and enum payloads recurse.
 (define (tc-type-contains-plain-func?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
   (tc-type-contains-plain-func-at? ctx ty Nil))
+
+(define (tc-type-list-contains-plain-func?
+  [ctx : TcContext]
+  [types : i64]
+  [seen : (& seen TcNameIdList)]) : bool
+  (for [i (iterator.range 0 (ast.ty-node-list-len types))]
+    (when
+      (tc-type-contains-plain-func-at?
+        ctx
+        (& (tc-context-type-get ctx (ast.ty-node-list-get types i)))
+        (tc-clone-name-id-list seen))
+      (return true)))
+  false)
 
 (define (tc-type-contains-plain-func-at?
   [ctx : TcContext]
@@ -99172,55 +99178,56 @@
     [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
     (match (& resolved)
       [(Func _ _) true]
-      [(Tuple elems)
-        (for [i (iterator.range 0 (ast.ty-node-list-len elems))]
-          (let
-            [item : ast.AstType
-              (tc-context-type-get ctx (ast.ty-node-list-get elems i))]
-            (when
-              (tc-type-contains-plain-func-at? ctx (& item) seen)
-              (return true))))
-        false]
+      [(Tuple elems) (tc-type-list-contains-plain-func? ctx elems (& seen))]
       [(Array elem _)
-        (let
-          [item : ast.AstType (tc-context-type-get ctx elem)]
-          (tc-type-contains-plain-func-at? ctx (& item) seen))]
-      [(or (Struct name) (StructArgs name _))
-        (let
-          [args : ast.AstLifetimeList
-            (match (& resolved)
-              [(StructArgs _ lifetimes) (ast.ty-node-lifetimes lifetimes)]
-              [_ (ast.ast-lifetime-list-new)])]
-          (if (tc-nominal-inst-seen-contains? seen name (& args))
-            false
-            (let
-              [next-seen : TcNameIdList
-                (tc-nominal-inst-seen-push seen name (& args))]
-              [field-ctx : TcContext (tc-nominal-field-context ctx name)]
-              [subst : TcLifetimeSubst
-                (tc-nominal-lifetime-subst-or-nil ctx name (& args))]
-              (match (tc-struct-decl-id field-ctx name)
-                [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
-                  (for [i (iterator.range 0 fields.len)]
-                    (match (ast.ast-field-def-list-get
-                      (& fields)
-                      i
-                      (ast.ast-field-def-fallback))
-                      [(Def _ field-ty _ _)
-                        (let
-                          [field-inst : ast.AstType
-                            (tc-lifetime-subst-type
-                              subst
-                              (tc-resolve-type field-ctx field-ty))]
+        (tc-type-contains-plain-func-at?
+          ctx
+          (& (tc-context-type-get ctx elem))
+          seen)]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+          false
+          (let
+            [next-seen : TcNameIdList
+              (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
+            [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+            (match (tc-struct-decl-id field-ctx name)
+              [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
+                (for [i (iterator.range 0 fields.len)]
+                  (match (ast.ast-field-def-list-get
+                    (& fields)
+                    i
+                    (ast.ast-field-def-fallback))
+                    [(Def _ field-ty _ _)
+                      (when
+                        (tc-type-contains-plain-func-at?
+                          field-ctx
+                          (& field-ty)
+                          (tc-clone-name-id-list (& next-seen)))
+                        (return true))]))
+                false]
+              [(ResultTcStructDecl.Err _)
+                (match (tc-enum-decl-id field-ctx name)
+                  [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
+                    (for [i (iterator.range 0 variants.len)]
+                      (match (& (array-ref variants.slots i))
+                        [(ast.AstVariantDef.Def _ payloads _)
                           (when
-                            (tc-type-contains-plain-func-at?
+                            (tc-type-list-contains-plain-func?
                               field-ctx
-                              (& field-inst)
-                              next-seen)
-                            (return true)))]))
-                  false]
-                [(ResultTcStructDecl.Err _) false]))))]
+                              (ast.ty-node-list-intern
+                                (& payloads.slots)
+                                payloads.len)
+                              (& next-seen))
+                            (return true))]))
+                    false]
+                  [(ResultTcEnumDecl.Err _) false])])))]
       [_ false])))
+
+(define (tc-reject-plain-func-type [ctx : TcContext] [ty : (& ty ast.AstType)]) : ResultTcUnit
+  (if (tc-type-contains-plain-func? ctx ty)
+    (Err "typecheck: raw C function pointer requires an explicit CFunc type")
+    Ok))
 
 (define (tc-extern-abi-value-type-ok?
   [ctx : TcContext]
@@ -99238,20 +99245,16 @@
         true)
         [(Ok) true]
         [(Err _) false])]
-    [(or (Enum _) (EnumArgs _ _))
-      (match (tc-type-without-regions-ref ty)
-        [(or (Enum name) (EnumArgs name _))
-          (match (tc-inline-aggregate-layout-for-with-stack
-            ctx
-            (tc-nominal-name-id-display name)
-            name
-            Nil)
-            [(Ok layout)
-              (match layout
-                [(Enum _ _ _) true]
-                [_ false])]
-            [(Err _) false])]
-        [_ false])]
+    [(or (Enum name) (EnumArgs name _))
+      (and
+        (not (tc-type-contains-plain-func? ctx ty))
+        (match (tc-inline-aggregate-layout-for-with-stack
+          ctx
+          (tc-nominal-name-id-display name)
+          name
+          Nil)
+          [(Ok (Enum _ _ _)) true]
+          [_ false]))]
     [_ false]))
 
 ;; A TypeLisp function value is a descriptor called with the internal
@@ -99261,8 +99264,10 @@
   [position : String]
   [ty : (& ty ast.AstType)])
   (:cold) : String
-  (if (tc-type-contains-plain-func? ctx ty)
-    (tc-raw-c-function-pointer-type-message)
+  (if (match (tc-type-without-regions-ref ty)
+    [(or (Tuple _) (Array _ _)) false]
+    [_ (tc-type-contains-plain-func? ctx ty)])
+    "typecheck: raw C function pointer requires an explicit CFunc type"
     (match (tc-type-without-regions-ref ty)
       [(or (Enum _) (EnumArgs _ _))
         (str_cat.str-cat
@@ -99314,7 +99319,8 @@
       [_
         (cond
           [(tc-type-contains-plain-func? ctx (& resolved))
-            (Err (tc-raw-c-function-pointer-type-message))]
+            (Err
+              "typecheck: raw C function pointer requires an explicit CFunc type")]
           [(tc-extern-native-slice-ref-type? ctx resolved)
             (tc-err-unit
               (TypeMismatch)
@@ -150866,19 +150872,14 @@
             (tc-elide-function-signature (tc-context-type-bases ctx) params ret))]
         (match metadata
           [(Export _)
-            (when
-              (tc-type-contains-plain-func? ctx (& signature.ret))
-              (return (Err (tc-raw-c-function-pointer-type-message))))
+            (try (tc-reject-plain-func-type ctx (& signature.ret)))
             (for [i
               (iterator.range 0 (ast.ast-param-list-len (& signature.params)))]
               (match (ast.ast-param-list-get
                 (& signature.params)
                 i
                 (ast.ast-param-fallback))
-                [(Param _ ty _)
-                  (when
-                    (tc-type-contains-plain-func? ctx (& ty))
-                    (return (Err (tc-raw-c-function-pointer-type-message))))]))]
+                [(Param _ ty _) (try (tc-reject-plain-func-type ctx (& ty)))]))]
           [_ unit])
         (tc-check-fn-decl-scoped
           ctx
@@ -151067,10 +151068,7 @@
               (& fields)
               i
               (ast.ast-field-def-fallback))
-              [(Def _ ty _ _)
-                (when
-                  (tc-type-contains-plain-func? ctx (& ty))
-                  (return (Err (tc-raw-c-function-pointer-type-message))))])))
+              [(Def _ ty _ _) (try (tc-reject-plain-func-type ctx (& ty)))])))
         (tc-check-cleanup-struct-fields-at
           ctx
           env

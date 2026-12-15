@@ -15,11 +15,8 @@
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
 (define (get-cb)
-  (:export-symbol "tl_probe_get_cb") : (MutPtr (-> i64 i64))
-  (let
-    [slot : (-> i64 i64) leak]
-    (unsafe
-      (ptr-addr-of slot))))
+  (:export-symbol "tl_probe_get_cb") : (Box (-> i64 i64))
+  (box leak))
 
 (define (main) : i64
   (with-scratch (go (mkf)))
