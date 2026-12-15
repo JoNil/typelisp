@@ -7808,6 +7808,7 @@
   (fallthrough be_state.CompilerBackendMaybeLabel))
 
 (defenum ResultCompilerBackendBranchEdges
+  (:must-use)
   (Ok CompilerBackendBranchEdges)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 

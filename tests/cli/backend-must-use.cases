@@ -1,0 +1,311 @@
+# Backend planning and emission carriers (#7604): every marked carrier is
+# flagged when discarded, accepted with an underscore binding or match, and
+# the 18 optional CompilerBackendMaybe* probes stay discardable. A present
+# ResultCompilerBackend inside a nested Maybe wrapper is still checked.
+# compiler-backend-must-use-inventory in src/compiler_backend_must_use_tests.tl
+# checks the marks themselves.
+do none
+target -
+opt -
+
+case backend-must-use-carriers
+file discarded.tl
+(import compiler_backend as backend)
+(import compiler_backend_calls as be_calls)
+(import compiler_backend_program_data as be_data)
+(import compiler_backend_simd as be_simd)
+(import compiler_backend_state as be_state)
+(import compiler_x64_mir_object as mir_obj)
+
+(define (discard-state-carriers
+  [f0 : (-> be_state.ResultBackendReg)]
+  [f1 : (-> be_state.ResultBackendRegId)]
+  [f2 : (-> be_state.ResultBackendValue)]
+  [f3 : (-> be_state.ResultBackendPhiCopies)]
+  [f4 : (-> be_state.ResultBackendPhiReturnMatch)]
+  [f5 : (-> be_state.ResultBackendVectorUse)]
+  [f6 : (-> be_state.ResultBackendGatherAdjust)]
+  [f7 : (-> be_state.ResultBackendMaskUse)]
+  [f8 : (-> be_state.ResultCompilerBackend)]
+  [f9 : (-> be_state.ResultCompilerBackendAddressBase)]
+  [f10 : (-> be_state.ResultCompilerBackendSimdIndexedAddress)]
+  [f11 : (-> be_state.ResultCompilerBackendPic)]
+  [f12 : (-> be_state.ResultCompilerBackendBuffer)]
+  [f13 : (-> be_state.ResultCompilerBackendSymbolValidation)]
+  [f14 : (-> be_state.ResultBackendRuntimePlan)]) : unit
+  (f0)
+  (f1)
+  (f2)
+  (f3)
+  (f4)
+  (f5)
+  (f6)
+  (f7)
+  (f8)
+  (f9)
+  (f10)
+  (f11)
+  (f12)
+  (f13)
+  (f14)
+  unit)
+
+(define (discard-emission-carriers
+  [f0 : (-> backend.ResultCompilerBackendPicSlots)]
+  [f1 : (-> backend.ResultCompilerBackendPicPatches)]
+  [f2 : (-> be_calls.ResultCompilerBackendBranchEdges)]
+  [f3 : (-> be_data.ResultCompilerBackendGlobals)]
+  [f4 : (-> be_data.CompilerBackendSharedObjectLine)]
+  [f5 : (-> be_simd.SimdBinaryOperands)]) : unit
+  (f0)
+  (f1)
+  (f2)
+  (f3)
+  (f4)
+  (f5)
+  unit)
+
+(define (discard-mir-object-carriers
+  [f0 : (-> mir_obj.ResultMirObjectUnit)]
+  [f1 : (-> mir_obj.ResultMirObjectEmit)]
+  [f2 : (-> mir_obj.ResultMirObjectWrite)]) : unit
+  (f0)
+  (f1)
+  (f2)
+  unit)
+end-file
+file handled.tl
+(import compiler_backend as backend)
+(import compiler_backend_calls as be_calls)
+(import compiler_backend_program_data as be_data)
+(import compiler_backend_simd as be_simd)
+(import compiler_backend_state as be_state)
+(import compiler_x64_mir_object as mir_obj)
+
+(define (acknowledge-state-carriers
+  [f0 : (-> be_state.ResultBackendReg)]
+  [f1 : (-> be_state.ResultBackendRegId)]
+  [f2 : (-> be_state.ResultBackendValue)]
+  [f3 : (-> be_state.ResultBackendPhiCopies)]
+  [f4 : (-> be_state.ResultBackendPhiReturnMatch)]
+  [f5 : (-> be_state.ResultBackendVectorUse)]
+  [f6 : (-> be_state.ResultBackendGatherAdjust)]
+  [f7 : (-> be_state.ResultBackendMaskUse)]
+  [f8 : (-> be_state.ResultCompilerBackend)]
+  [f9 : (-> be_state.ResultCompilerBackendAddressBase)]
+  [f10 : (-> be_state.ResultCompilerBackendSimdIndexedAddress)]
+  [f11 : (-> be_state.ResultCompilerBackendPic)]
+  [f12 : (-> be_state.ResultCompilerBackendBuffer)]
+  [f13 : (-> be_state.ResultCompilerBackendSymbolValidation)]
+  [f14 : (-> be_state.ResultBackendRuntimePlan)]) : unit
+  (let
+    [_r0 (f0)]
+    [_r1 (f1)]
+    [_r2 (f2)]
+    [_r3 (f3)]
+    [_r4 (f4)]
+    [_r5 (f5)]
+    [_r6 (f6)]
+    [_r7 (f7)]
+    [_r8 (f8)]
+    [_r9 (f9)]
+    [_r10 (f10)]
+    [_r11 (f11)]
+    [_r12 (f12)]
+    [_r13 (f13)]
+    [_r14 (f14)]
+    unit))
+
+(define (handle-state-carriers
+  [f0 : (-> be_state.ResultBackendReg)]
+  [f1 : (-> be_state.ResultBackendRegId)]
+  [f2 : (-> be_state.ResultBackendValue)]
+  [f3 : (-> be_state.ResultBackendPhiCopies)]
+  [f4 : (-> be_state.ResultBackendPhiReturnMatch)]
+  [f5 : (-> be_state.ResultBackendVectorUse)]
+  [f6 : (-> be_state.ResultBackendGatherAdjust)]
+  [f7 : (-> be_state.ResultBackendMaskUse)]
+  [f8 : (-> be_state.ResultCompilerBackend)]
+  [f9 : (-> be_state.ResultCompilerBackendAddressBase)]
+  [f10 : (-> be_state.ResultCompilerBackendSimdIndexedAddress)]
+  [f11 : (-> be_state.ResultCompilerBackendPic)]
+  [f12 : (-> be_state.ResultCompilerBackendBuffer)]
+  [f13 : (-> be_state.ResultCompilerBackendSymbolValidation)]
+  [f14 : (-> be_state.ResultBackendRuntimePlan)]) : unit
+  (let
+    [_m0 (match (f0) [(Ok _) 1] [(Err _) -1])]
+    [_m1 (match (f1) [(Ok _) 1] [(Err _) -1])]
+    [_m2 (match (f2) [(Ok _) 1] [(Err _) -1])]
+    [_m3 (match (f3) [(Ok _) 1] [(Err _) -1])]
+    [_m4 (match (f4) [(Ok _) 1] [(Err _) -1])]
+    [_m5 (match (f5) [(Ok _) 1] [(Err _) -1])]
+    [_m6 (match (f6) [(Ok _) 1] [(Err _) -1])]
+    [_m7 (match (f7) [(Ok _) 1] [(Err _) -1])]
+    [_m8 (match (f8) [(Ok _) 1] [(Err _) -1])]
+    [_m9 (match (f9) [(Ok _) 1] [(Err _) -1])]
+    [_m10 (match (f10) [(Ok _) 1] [(Err _) -1])]
+    [_m11 (match (f11) [(Ok _) 1] [(Err _) -1])]
+    [_m12 (match (f12) [(Ok _) 1] [(Err _) -1])]
+    [_m13 (match (f13) [(Ok _) 1] [(Err _) -1])]
+    [_m14 (match (f14) [(Ok _) 1] [(Err _) -1])]
+    unit))
+
+(define (acknowledge-emission-carriers
+  [f0 : (-> backend.ResultCompilerBackendPicSlots)]
+  [f1 : (-> backend.ResultCompilerBackendPicPatches)]
+  [f2 : (-> be_calls.ResultCompilerBackendBranchEdges)]
+  [f3 : (-> be_data.ResultCompilerBackendGlobals)]
+  [f4 : (-> be_data.CompilerBackendSharedObjectLine)]
+  [f5 : (-> be_simd.SimdBinaryOperands)]) : unit
+  (let
+    [_r0 (f0)]
+    [_r1 (f1)]
+    [_r2 (f2)]
+    [_r3 (f3)]
+    [_r4 (f4)]
+    [_r5 (f5)]
+    unit))
+
+(define (handle-emission-carriers
+  [f0 : (-> backend.ResultCompilerBackendPicSlots)]
+  [f1 : (-> backend.ResultCompilerBackendPicPatches)]
+  [f2 : (-> be_calls.ResultCompilerBackendBranchEdges)]
+  [f3 : (-> be_data.ResultCompilerBackendGlobals)]
+  [f4 : (-> be_data.CompilerBackendSharedObjectLine)]
+  [f5 : (-> be_simd.SimdBinaryOperands)]) : unit
+  (let
+    [_m0 (match (f0) [(Ok _ _) 1] [(Err _) -1])]
+    [_m1 (match (f1) [(Ok _ _) 1] [(ExternalSymbol) 0] [(Err _) -1])]
+    [_m2 (match (f2) [(Ok _) 1] [(Err _) -1])]
+    [_m3 (match (f3) [(Ok _) 1] [(Err _) -1])]
+    [_m4 (match (f4) [(Ok _) 1] [(Err _) -1])]
+    [_m5 (match (f5) [(Ok _ _ _ _ _) 1] [(Err _) -1])]
+    unit))
+
+(define (acknowledge-mir-object-carriers
+  [f0 : (-> mir_obj.ResultMirObjectUnit)]
+  [f1 : (-> mir_obj.ResultMirObjectEmit)]
+  [f2 : (-> mir_obj.ResultMirObjectWrite)]) : unit
+  (let
+    [_r0 (f0)]
+    [_r1 (f1)]
+    [_r2 (f2)]
+    unit))
+
+(define (handle-mir-object-carriers
+  [f0 : (-> mir_obj.ResultMirObjectUnit)]
+  [f1 : (-> mir_obj.ResultMirObjectEmit)]
+  [f2 : (-> mir_obj.ResultMirObjectWrite)]) : unit
+  (let
+    [_m0 (match (f0) [(Ok _) 1] [(Err _) -1])]
+    [_m1 (match (f1) [(Ok _) 1] [(Err _) -1])]
+    [_m2 (match (f2) [(Ok) 1] [(Err _) -1])]
+    unit))
+
+(define (discard-unmarked-maybe-probes) : unit
+  (be_state.CompilerBackendMaybePhiCopy.No)
+  (be_state.CompilerBackendMaybeImmediate.No)
+  (be_state.CompilerBackendMaybeAsm.No)
+  (be_state.CompilerBackendMaybeStackOperand.No)
+  (be_state.CompilerBackendMaybeLabel.No)
+  (be_state.CompilerBackendMaybeSignature.No)
+  (backend.CompilerBackendMaybeGepLoadPairAluDivmodEmission.No)
+  (backend.CompilerBackendMaybeGepLoadPairAluDivmodStore.No)
+  (backend.CompilerBackendMaybeGepLoadPairAluEmission.No)
+  (backend.CompilerBackendMaybeGepLoadCmpEmission.No)
+  (backend.CompilerBackendMaybeGepRmwEmission.No)
+  (backend.CompilerBackendMaybeDivmodPolish.No)
+  (backend.CompilerBackendMaybeBitTest.No)
+  (backend.CompilerBackendMaybeFlagsBranch.No)
+  (backend.CompilerBackendMaybeSpmdMaskEntryMove.NoSpmdMaskEntryMove)
+  (backend.CompilerBackendMaybeVarImm.No)
+  (backend.CompilerBackendMaybePlacement.No)
+  (be_calls.CompilerBackendMaybeArgMove.BackendNoArgMove)
+  unit)
+end-file
+file nested-discard.tl
+(import compiler_backend as backend)
+(import compiler_backend_state as be_state)
+
+(define (discard-outer-probe
+  [probe : (-> backend.CompilerBackendMaybeGepLoadPairAluEmission)]) : unit
+  (probe)
+  unit)
+
+(define (discard-inner-result) : unit
+  (match (backend.CompilerBackendMaybeGepLoadPairAluEmission.Some
+    (be_state.ResultCompilerBackend.Ok ""))
+    [(Some result)
+      result
+      unit]
+    [(No) unit]))
+end-file
+file nested-handled.tl
+(import compiler_backend as backend)
+(import compiler_backend_state as be_state)
+
+(define (consume-inner-result) : i64
+  (match (backend.CompilerBackendMaybeGepLoadPairAluEmission.Some
+    (be_state.ResultCompilerBackend.Ok ""))
+    [(Some result)
+      (match result
+        [(Ok _) 1]
+        [(Err _) -1])]
+    [(No) 0]))
+
+(define (discard-outer-probe
+  [probe : (-> backend.CompilerBackendMaybeGepLoadPairAluEmission)]) : unit
+  (probe)
+  unit)
+end-file
+step lint-discarded
+run lint "{{dir}}/discarded.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 24 finding(s)
+stdout count-fixed = 24 unused must-use value of type
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendReg
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendRegId
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendValue
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendPhiCopies
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendPhiReturnMatch
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendVectorUse
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendGatherAdjust
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendMaskUse
+stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackend
+stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendAddressBase
+stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendSimdIndexedAddress
+stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendPic
+stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendBuffer
+stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackendSymbolValidation
+stdout contains unused must-use value of type compiler_backend_state/ResultBackendRuntimePlan
+stdout contains unused must-use value of type compiler_backend/ResultCompilerBackendPicSlots
+stdout contains unused must-use value of type compiler_backend/ResultCompilerBackendPicPatches
+stdout contains unused must-use value of type compiler_backend_calls/ResultCompilerBackendBranchEdges
+stdout contains unused must-use value of type compiler_backend_program_data/ResultCompilerBackendGlobals
+stdout contains unused must-use value of type compiler_backend_program_data/CompilerBackendSharedObjectLine
+stdout contains unused must-use value of type compiler_backend_simd/SimdBinaryOperands
+stdout contains unused must-use value of type compiler_x64_mir_object/ResultMirObjectUnit
+stdout contains unused must-use value of type compiler_x64_mir_object/ResultMirObjectEmit
+stdout contains unused must-use value of type compiler_x64_mir_object/ResultMirObjectWrite
+
+step handled-check
+run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+
+step nested-discard-check
+run lint "{{dir}}/nested-discard.tl" --format flat --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr empty
+stdout contains lint: 2 finding(s)
+stdout count-fixed = 1 unused must-use value of type
+stdout contains unused must-use value of type compiler_backend_state/ResultCompilerBackend
+stdout not-contains unused must-use value of type compiler_backend/CompilerBackendMaybe
+
+step nested-handled-check
+run lint "{{dir}}/nested-handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
