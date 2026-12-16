@@ -2465,44 +2465,6 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (compile-cli-emit-tli-filter-generated-sources
-    [load-state : (& load.CompilerLoadSessionState)]
-    [pre-count : i64]
-    [raw-all : (& (__tl_dyn-array tli_extract.TliSource))])
-    (:cold) : (__tl_dyn-array tli_extract.TliSource)
-    (let
-      [total : i64 (array-length (deref raw-all))]
-      [keep : (__tl_dyn-array bool) (__tl_make-array bool total)]
-      [kept : i64 0]
-      (for [i (iterator.range 0 total)]
-        (let
-          [ok : bool
-            (or
-              (< i pre-count)
-              (not
-                (load.compiler-load-session-state-tli-has-module?
-                  load-state
-                  (& (array-ref (deref raw-all) i).module-name))))]
-          (set! (array-ref keep i) ok)
-          (when ok (+= kept 1))))
-      (let
-        [out : (__tl_dyn-array tli_extract.TliSource)
-          (__tl_make-array tli_extract.TliSource kept)]
-        [dst : i64 0]
-        (for [i (iterator.range 0 total)]
-          (when
-            (array-ref keep i)
-            (set!
-              (array-ref out dst)
-              (tli_extract.TliSource
-                (string.copy (& (array-ref (deref raw-all) i).module-name))
-                (string.copy (& (array-ref (deref raw-all) i).path))
-                (array-ref (deref raw-all) i).digest))
-            (+= dst 1)))
-        out))))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (compile-cli-emit-tli-snapshot-external-imports!
     [bundle : (&mut tli_types.TliBundle)]
     [load-state : (& load.CompilerLoadSessionState)])
@@ -2629,16 +2591,11 @@
                         1]
                       [(Ok _ ctx env checked-paths)
                         (let
-                          [raw-all : (__tl_dyn-array tli_extract.TliSource)
+                          [all-sources : (__tl_dyn-array tli_extract.TliSource)
                             (tli_extract.tli-extract-add-generated-sources
                               ctx
                               (& checked-paths)
                               (& pre-sources))]
-                          [all-sources : (__tl_dyn-array tli_extract.TliSource)
-                            (compile-cli-emit-tli-filter-generated-sources
-                              (& load-state)
-                              (array-length pre-sources)
-                              (& raw-all))]
                           [all-records : (__tl_dyn-array
                             tli_extract.TliExtractModule)
                             (tli_extract.tli-extract-extend-records
@@ -2655,6 +2612,12 @@
                               0
                               producer
                               target-triple)]
+                          [_prune : unit
+                            (tli_extract.tli-extract-prune-attached-generated-modules!
+                              (&mut bundle)
+                              (& load-state)
+                              (array-length pre-sources)
+                              (& all-sources))]
                           (compile-cli-emit-tli-snapshot-external-imports!
                             (&mut bundle)
                             (& load-state))

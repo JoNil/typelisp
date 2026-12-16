@@ -48223,6 +48223,7 @@
 (define (tc-source-slash-qualified-message [name : String])
   (:cold) : String
   (str_cat.str-cat
+    (cdiag.compiler-diagnostic-typecheck-tag (UnboundName))
     "typecheck: slash-qualified name "
     (string.copy (& name))
     " is no longer supported; use "
@@ -91087,6 +91088,37 @@
           args))]
     [_ (Err "typecheck: unsupported enum match pattern")]))
 
+;; No pattern takes a slash-qualified name (SPEC 4.4.3), whatever its position.
+(define (tc-pattern-slash-source-id
+  [session : cis.InternStructuralSessionHandle]
+  [name-id : i64]) : i64
+  (let
+    [source-id : i64
+      (macro-hygiene-global-source-name-id-or session name-id name-id)]
+    (tc-hygiene-template-source-id-or session source-id source-id)))
+
+(define (tc-pattern-slash-check
+  [session : cis.InternStructuralSessionHandle]
+  [pattern : (& pattern ast.AstPattern)]) : ResultTcUnit
+  (match pattern
+    [(or (Variant name _) (Binding name) (Var name _) (Field name _))
+      (let
+        [source-id : i64 (tc-pattern-slash-source-id session name)]
+        (when
+          (and
+            (tc-env-key-has-name-id? source-id)
+            (> (ci.intern-qualified-last-slash source-id) 0))
+          (return
+            (Err (tc-source-slash-qualified-message (ci.intern-str source-id))))))]
+    [_ unit])
+  (match pattern
+    [(or (Variant _ items) (Tuple items) (Array items) (Slice items _)
+         (Or items) (Fields items) (Field _ items))
+      (for [index (iterator.range 0 items.len)]
+        (try (tc-pattern-slash-check session (& (array-ref items.slots index)))))
+      Ok]
+    [_ Ok]))
+
 ;; A pattern on a `(& T)` scrutinee whose referent no other borrowed arm takes.
 ;; For a struct referent (#8583) a constructor-shaped pattern binds each field
 ;; through the borrow, as a borrowed tuple element does
@@ -91098,6 +91130,7 @@
   [env : TcTypeEnv]
   [scrut-ty : ast.AstType]
   [pattern : (& ast.AstPattern)]) : ResultTcEnv
+  (try (tc-pattern-slash-check (tc-context-structural-session ctx) pattern))
   (match pattern
     [(Var name maybe-ty)
       (let
@@ -125673,14 +125706,22 @@
                   (Pattern (ast.ast-pat-binding-id renamed-id) next-env)])])))]
     [(Variant name args-box)
       (let
+        [source-name-id : i64
+          (tc-hygiene-template-source-id-or
+            (macro-hygiene-env-structural-session env)
+            name
+            name)]
+        [head-id : i64
+          (if (and
+            (>= source-name-id 0)
+            (< source-name-id (ci.intern-capacity))
+            (> (ci.intern-qualified-last-slash source-name-id) 0))
+            source-name-id
+            (macro-hygiene-rename-var-id env macro-name -1 name))]
         [args : ast.AstPatternList (deref args-box)]
         (match (macro-hygiene-pattern-list args env macro-name depth)
           [(PatternList nargs next-env)
-            (Pattern
-              (ast.ast-pat-variant-id
-                (macro-hygiene-rename-var-id env macro-name -1 name)
-                nargs)
-              next-env)]))]
+            (Pattern (ast.ast-pat-variant-id head-id nargs) next-env)]))]
     [(ast.AstPattern.Literal lit)
       (MacroHygienePattern.Pattern (ast.AstPattern.Literal lit) env)]
     ;; A binder's renamed id depends only on its template name and depth, so

@@ -6,7 +6,7 @@ opt -
 
 # A foreach call to a stdlib wrapper whose compact body calls a non-inlinable
 # same-module helper must report E0214 ("foreach calls with varying arguments
-# are not supported"), never E0200 ("slash-qualified name ...").
+# are not supported"), never E0201 ("slash-qualified name ...").
 case prebuilt-spmd-non-inlinable-e0214
 file repro.tl
 (import stdlib.math as math)
