@@ -3395,6 +3395,9 @@
 ;; A variable count shifts through %rcx. Unless `ctx.sb` proves it below the
 ;; operand width, one unsigned compare at the count's own width sends it to a
 ;; cold abort stub (a negative count is above every width), the legacy guard.
+;; Another value homed in %rcx waits in a free register from the shifted
+;; operand's load to the shift, the guard between; a result homed there ends
+;; it. The register of the result (`dr` if it can), else -1.
 (define (emit-shift!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -3408,8 +3411,10 @@
   [t : i64]
   [dr : i64]
   [rl : (& c ir.CompilerIrValue)]
-  [rr : (& c ir.CompilerIrValue)]) : bool
+  [rr : (& c ir.CompilerIrValue)]) : i64
   (let
+    [rcx : i64 abi.compiler-reg-id-rcx]
+    [sc : i64 (pick (!= ctx.s1 rcx) ctx.s1 ctx.s2)]
     [kind : i64
       (cond
         [(ir.compiler-ir-binop-shl? op) mo.mir-shift-shl]
@@ -3430,10 +3435,14 @@
                 c
                 (ir.compiler-ir-binop-shift-count-type op)
                 ty)))
-          (return false))
-        (unless (load! b ctx pi lhs t dr) (return false))
-        (when (or (!= c 0) (= w 4)) (alu! b mo.mir-op-shift-imm w kind dr 0 c))
-        true]
+          (return -1))
+        (let
+          [tr : i64 (pick (>= dr 0) dr sc)]
+          (unless (and (>= tr 0) (load! b ctx pi lhs t tr)) (return -1))
+          (when
+            (or (!= c 0) (= w 4))
+            (alu! b mo.mir-op-shift-imm w kind tr 0 c))
+          tr)]
       [(or (Var _) (Global _))
         (let
           [cid : i64
@@ -3445,26 +3454,36 @@
             (if (>= cid 0)
               (array-ref ctx.regs cid)
               no-reg)]
-          [rcx : i64 abi.compiler-reg-id-rcx]
           [cnt-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
           [ct : i64 (ty-of ctx.bases pi (& cnt-ty) false)]
+          [ev? : bool (and (!= cr rcx) (!= (bit-and ctx.used (shl 1 rcx)) 0))]
+          [tr : i64
+            (if (and (>= dr 0) (!= dr rcx) (not (and ev? (= dr cr))))
+              dr
+              sc)]
+          [sv : i64 (pick (= ctx.s1 tr) ctx.s2 ctx.s1)]
           (when
             (or
               (= kind mo.mir-shift-ror)
               (= ct 0)
               (not (or proven? ctx.framed?))
-              (= dr rcx)
-              (and (!= cr rcx) (!= (bit-and ctx.used (shl 1 rcx)) 0)))
-            (return false))
-          (unless (load! b ctx pi rhs ct rcx) (return false))
+              (< tr 0)
+              (and ev? (!= dr rcx) (< sv 0)))
+            (return -1))
+          (when
+            ev?
+            (unless (load! b ctx pi lhs t tr) (return -1))
+            (when (!= dr rcx) (rr! b sv rcx)))
+          (unless (load! b ctx pi rhs ct rcx) (return -1))
           (unless
             proven?
             (cmp! b mo.mir-op-cmp-ri (ty-w ct) rcx 0 (* w 8))
             (jcc-abort! b ctx seq tramps 3 cur ii 0))
-          (unless (load! b ctx pi lhs t dr) (return false))
-          (alu! b mo.mir-op-shift-cl w kind dr 0 0)
-          true)]
-      [_ false])))
+          (unless (or ev? (load! b ctx pi lhs t tr)) (return -1))
+          (alu! b mo.mir-op-shift-cl w kind tr 0 0)
+          (when (and ev? (!= dr rcx)) (rr! b rcx sv))
+          tr)]
+      [_ -1])))
 
 (define (emit-test-var!
   [b : (&mut mo.MirFnBuilder)]
@@ -5618,7 +5637,7 @@
     [m : i64 0]
     [sh : i64 0]
     [fix? : bool false]
-    (when (or (< s1 0) (< ctx.s2 0)) (return -1))
+    (when (< s1 0) (return -1))
     (when
       (= ad 1)
       (if rem?
@@ -5701,7 +5720,7 @@
             [(not keep?) r-rax]
             [(and (>= dr 0) (!= dr r-rax) (!= dr 2)) dr]
             [else ctx.s2]))
-        (unless (load-ext! b ctx pi v t x) (return -1)))
+        (unless (and (>= x 0) (load-ext! b ctx pi v t x)) (return -1)))
       (when (and down? (!= x r-rax)) (rr! b r-rax x))
       (when (or down? (= x r-rax)) (set! mr s1))
       (mov! b mo.mir-op-mov-ri 8 mr 0 0 m)
@@ -5754,7 +5773,7 @@
     [rl : (& c ir.CompilerIrValue) (resolve-val ctx lhs)]
     [rr : (& c ir.CompilerIrValue) (resolve-val ctx rhs)]
     [scr : i64 (pick (>= ctx.s2 0) ctx.s2 ctx.s1)]
-    (when (or (< scr 0) (= w 0)) (return false))
+    (when (= w 0) (return false))
     (match (const-val rr)
       [(Some raw)
         (let
@@ -5782,7 +5801,7 @@
           vr
           scr)]
       (when
-        (and (= dvr scr) (not (load-ext! b ctx pi rr t scr)))
+        (and (= dvr scr) (or (< scr 0) (not (load-ext! b ctx pi rr t scr))))
         (return false))
       (unless (load-ext! b ctx pi rl t r-rax) (return false))
       (when
@@ -6070,15 +6089,10 @@
                 [_ false]))
             (let
               [treg : i64
-                (if (>= dr 0)
-                  dr
-                  (if (!= ctx.s1 abi.compiler-reg-id-rcx)
-                    ctx.s1
-                    ctx.s2))]
-              (when (or (< treg 0) (= t 0)) (return -1))
-              (unless
-                (emit-shift! b ctx pi seq tramps cur ii op ty t treg lhs rhs)
-                (return -1))
+                (if (= t 0)
+                  -1
+                  (emit-shift! b ctx pi seq tramps cur ii op ty t dr lhs rhs))]
+              (when (< treg 0) (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]
           [else
             (let
@@ -8214,6 +8228,11 @@
 (define fuse-span : i64
   5)
 
+;; Where the code of `lower-ins!` at `ii` ends at the latest: a division or
+;; shift takes itself alone, so it sees only what is busy there.
+(define (span-end [ins : (& ir.CompilerIrInstrSeq)] [ii : i64]) : i64
+  (+ ii (pick (= (fixed-regs (& (array-ref ins.slots ii))) 0) fuse-span 1)))
+
 (define (reg-bit [r : i64]) : i64
   (if (and (>= r 0) (< r 16))
     (shl 1 r)
@@ -8469,7 +8488,7 @@
                     (& (array-ref instrs.slots ii)))))
               (when
                 (and per-ins? (not bare?))
-                (scratch-at! (&mut ctx) busy bi ii (+ ii fuse-span)))
+                (scratch-at! (&mut ctx) busy bi ii (span-end instrs ii)))
               (let
                 [nxt : i64
                   (lower-ins!
@@ -8486,7 +8505,7 @@
                     ii
                     cur)]
                 (when
-                  (or (< nxt 0) (and per-ins? (> nxt (+ ii fuse-span))))
+                  (or (< nxt 0) (and per-ins? (> nxt (span-end instrs ii))))
                   (return (None)))
                 (set! ii nxt)))
             (compact-block! b blk-start ctx.framed? (&mut tails))

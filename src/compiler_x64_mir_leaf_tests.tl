@@ -2826,14 +2826,25 @@
         b.instrs.len
         3
         "a dividend in %rax is multiplied there"))
-    (let
-      [ctx (division-ctx 3 3)]
-      [b (mir_obj.mir-fn-builder-new)]
-      (set! ctx.s2 -1)
-      (test.assert-i64-eq
-        (mir_leaf.emit-const-divmod! (&mut b) (& ctx) pi (& v) 24 3 true 10)
-        -1
-        "no division without both scratch registers"))))
+    (for [r (iterator.range 0 2)]
+      (let
+        [ctx (division-ctx (* r 3) (* r 3))]
+        [b (mir_obj.mir-fn-builder-new)]
+        (set! ctx.s2 -1)
+        (test.assert-i64-eq
+          (mir_leaf.emit-const-divmod!
+            (&mut b)
+            (& ctx)
+            pi
+            (& v)
+            24
+            (* r 3)
+            true
+            10)
+          (if (= r 0)
+            -1
+            3)
+          "only a dividend that moves out of %rax needs the second scratch")))))
 
 ;; Lower + optimize `src`, then emit it through the MIR object unit (`mir?`) or
 ;; the legacy asm pipeline. Returns the object bytes; `fn-cnt` gets the number
@@ -7667,6 +7678,65 @@ out:
         0)
       "dvsh is on MIR")
     (assert-runs-like-legacy (& src) "1|")))
+
+;; `shb` homes the value of `d` in %rcx while it shifts by `b`: %rcx waits in
+;; a free register around the shift, before the division. `shc` gives the count
+;; and the result one -O2 home in %rcx: the result ends what it held.
+(test
+  mir-scratch-moves-a-value-out-of-rcx-for-a-shift
+  (let
+    [src
+      "(define (shb [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (let [x : i64 (+ d (* c 3))] [y : i64 (shl a (bit-and b 63))] [q : i64 (/ y (+ (bit-and c 7) 1))]
+    (+ x (bit-xor y q))))
+(define (shc [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (let [e : i64 (* a 7)] [f : i64 (* b 11)] [g : i64 (* c 13)] [h : i64 (* d 17)]
+       [k : i64 (bit-xor a b)] [l : i64 (bit-xor c d)] [m : i64 (+ a d)] [o : i64 (+ b c)]
+       [x : i64 (+ e (+ f (+ g (+ h (+ k (+ l (+ m (+ o 0x123456789ab))))))))]
+       [y : i64 (bit-xor e 99)]
+    (let [r : i64 (shr (+ x y) (bit-and y 31))] [p : i64 (/ x (+ (bit-and y 15) 1))]
+      (bit-xor p (+ r (+ x (+ y (+ k l))))))))
+(define (main) : i64 (bit-and (+ (shb 9 3 5 7) (shc 1 2 3 4)) 127))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        (test.assert-true (>= (unit-fn-frame (& u) "shb") 0) "shb is on MIR")
+        (test.assert-true (>= (unit-fn-frame (& u) "shc") 0) "shc is on MIR")))
+    (assert-runs-like-legacy (& src) "120|")))
+
+;; Out of range, the count of `shb` aborts from %rcx after the value there has
+;; moved out, before the shift: the stub exits with count plus width.
+(test
+  mir-scratch-shift-guard-reads-the-count-from-rcx
+  (let
+    [src
+      "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-shift-at [site : (Ptr i64)] [c : i64] [w : i64] [s : i64])
+    (:export-symbol \"tl_shift_abort_at\") : never
+    (stub-exit (+ c w))))
+(define (shb [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (let [x : i64 (+ d (* c 3))] [y : i64 (shl a b)] [q : i64 (/ y (+ (bit-and c 7) 1))]
+    (+ x (bit-xor y q))))
+(define (main) : i64 (bit-and (+ (shb 9 3 5 7) (shb 1 70 2 3)) 127))
+"]
+    (test.assert-true
+      (>=
+        (unit-fn-frame
+          (& (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2))
+          "shb")
+        0)
+      "shb is on MIR")
+    (assert-runs-like-legacy (& src) "134|")))
 
 (test
   mir-switch-in-a-loop-keeps-its-index
