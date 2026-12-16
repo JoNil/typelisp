@@ -7259,7 +7259,14 @@
 ;; slot and incoming-argument offsets and call alignment are unchanged.
 ;; Without that adjustment the saves themselves align %rsp: an odd number goes
 ;; only if nothing is called but `tl_oob_abort`, which takes any alignment, and
-;; none if the function reads arguments behind them.
+;; none if the function reads arguments behind them. A located abort realigns
+;; in `tl_abort_lookup`. With no other call and nothing addressed off %rsp, the
+;; adjustment goes too, as on the text backend.
+(define (abort-call? [sym : (& str)]) : bool
+  (or
+    (str.eq sym "tl_oob_abort")
+    (str.is-string-prefix-at sym ".L_tl_abort_" 0)))
+
 (define (drop-idle-saves! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
   (when
     (or
@@ -7273,6 +7280,19 @@
     [drop : i64 0]
     [extra : i64 0]
     [calls? : bool false]
+    [frame? : bool false]
+    (for [i (it.range 0 n)]
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (when
+          (and (mo.mir-op-mem? op) (= (cast ins.src1 : i64) r-rsp))
+          (set! frame? true))
+        (when
+          (and
+            (= op mo.mir-op-call-sym)
+            (not (abort-call? (& (array-ref b.syms.slots ins.imm)))))
+          (set! calls? true))))
     (for [ci (it.range 0 ctx.saved-cnt)]
       (let
         [r : i64 (array-ref ctx.saved-regs ci)]
@@ -7290,16 +7310,12 @@
                   (= (cast ins.src1 : i64) r)
                   (= (cast ins.src2 : i64) r)))
               (set! hit true)
-              (break))
-            (when
-              (and
-                (= op mo.mir-op-call-sym)
-                (not
-                  (str.eq (& (array-ref b.syms.slots ins.imm)) "tl_oob_abort")))
-              (set! calls? true))))
+              (break))))
         (unless hit (set! drop (bit-or drop (shl 1 r))) (+= extra 8))))
     (when
-      (or (= drop 0) (and (= ctx.sub-bytes 0) calls? (!= (bit-and extra 8) 0)))
+      (or
+        (and (= drop 0) (or calls? frame? (= ctx.sub-bytes 0)))
+        (and (= ctx.sub-bytes 0) calls? (!= (bit-and extra 8) 0)))
       (return unit))
     (let
       [wp : i64 0]
@@ -7313,24 +7329,28 @@
         (let
           [ins : mo.MirInstr (array-ref b.instrs.slots i)]
           [op : i64 (cast ins.op : i64)]
-          (unless
+          [adj? : bool
             (and
-              (or (= op mo.mir-op-push-r) (= op mo.mir-op-pop-r))
-              (!=
-                (bit-and
-                  drop
-                  (shl
-                    1
-                    (if (= op mo.mir-op-push-r)
-                      (cast ins.src1 : i64)
-                      (cast ins.dst : i64))))
-                0))
+              (= op mo.mir-op-alu-ri)
+              (= (cast ins.dst : i64) r-rsp)
+              (= ins.imm ctx.sub-bytes))]
+          (unless
+            (or
+              (and (not calls?) (not frame?) adj?)
+              (and
+                (or (= op mo.mir-op-push-r) (= op mo.mir-op-pop-r))
+                (!=
+                  (bit-and
+                    drop
+                    (shl
+                      1
+                      (if (= op mo.mir-op-push-r)
+                        (cast ins.src1 : i64)
+                        (cast ins.dst : i64))))
+                  0)))
             (set!
               (array-ref b.instrs.slots wp)
-              (if (and
-                (= op mo.mir-op-alu-ri)
-                (= (cast ins.dst : i64) r-rsp)
-                (= ins.imm ctx.sub-bytes))
+              (if adj?
                 (mo.MirInstr
                   ins.op
                   ins.width

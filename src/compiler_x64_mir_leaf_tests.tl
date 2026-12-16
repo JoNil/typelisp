@@ -8627,7 +8627,8 @@ join:
 
 ;; Without a stack area the saves align %rsp for calls. An odd number of idle
 ;; ones stays where a function is called, goes ahead of `tl_oob_abort` alone, and
-;; stays where an argument on the stack is read past them.
+;; stays where an argument on the stack is read past them. Nor is %rsp padded
+;; to align it for `tl_oob_abort` alone (`pad9`, `pad11`).
 (test
   mir-idle-saves-go-without-a-stack-area
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -8651,9 +8652,11 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
         (many-values-function "even" two 8 calls)
         (many-values-function "odd" two 10 calls)
         (many-values-function "aborts" two 10 aborts)
+        (many-values-function "pad9" two 9 aborts)
+        (many-values-function "pad11" two 11 aborts)
         (many-values-function "reads" seven 8 reads))]
     [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
-    (for [name (array "even" "odd" "aborts" "reads")]
+    (for [name (array "even" "odd" "aborts" "pad9" "pad11" "reads")]
       (test.assert-i64-eq (unit-fn-frame (& u) name) 0 "no stack area"))
     (test.assert-i64-eq (idle-saves (& u) "even") 0 "two idle saves go")
     (test.assert-i64-eq (idle-saves (& u) "odd") 1 "one would misalign a call")
