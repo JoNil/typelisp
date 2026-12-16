@@ -15941,7 +15941,6 @@
     [target : i64 (lower_i64_i64_map.get-value-or indexes label -1)]
     (or (< target 0) (array-ref reached target))))
 
-;; `block` with each phi's inputs from a dropped block removed.
 (define (lower-block-without-dropped-inputs
   [indexes : (& indexes lower_i64_i64_map.Map)]
   [reached : (& reached (__tl_dyn-array bool))]
@@ -15949,7 +15948,8 @@
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : ir.CompilerIrBlock
   (let
     [out : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr instrs.len)]
+      (unsafe
+        (__tl_make-array-uninit ir.CompilerIrInstr instrs.len))]
     [index : i64 0]
     (while (< index instrs.len)
       (set!
@@ -15981,12 +15981,15 @@
 ;; terminator, the next block (`ir.compiler-ir-instr-terminator?`). A dropped
 ;; block is never a phi's predecessor.
 (define (lower-reachable-blocks [blocks : ir.CompilerIrBlockBuilder]) : ir.CompilerIrBlockBuilder
+  (when (<= blocks.len 1) (return blocks))
   (let
     [count : i64 blocks.len]
     [indexes : lower_i64_i64_map.Map
       (lower_i64_i64_map.with-capacity (+ count 1))]
     [reached : (__tl_dyn-array bool) (__tl_make-array bool (+ count 1))]
-    [pending : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    [pending : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 (+ count 1)))]
     [top : i64 0]
     [index : i64 0]
     [kept : i64 0]
@@ -16082,25 +16085,37 @@
     (if (= kept count)
       blocks
       (let
-        [out : ir.CompilerIrBlockBuilder
-          (ir.CompilerIrBlockBuilder
-            (__tl_make-array ir.CompilerIrBlock kept)
-            0)]
-        (set! index 0)
-        (while (< index count)
+        [w : i64 0]
+        (for [i (iterator.range 0 count)]
           (when
-            (array-ref reached index)
-            (match (& (array-ref blocks.slots index))
-              [(Block label instrs)
-                (ir.compiler-ir-block-builder-push!
-                  (&mut out)
-                  (lower-block-without-dropped-inputs
-                    (& indexes)
-                    (& reached)
-                    label
-                    instrs))]))
-          (set! index (+ index 1)))
-        out))))
+            (array-ref reached i)
+            (let
+              [phi? : bool false]
+              (match (& (array-ref blocks.slots i))
+                [(Block l s)
+                  (for [k (iterator.range 0 s.len)]
+                    (match (ir.compiler-ir-instr-seq-borrow s k)
+                      [(Phi _ _ _)
+                        (set! phi? true)
+                        (break)]
+                      [_ unit]))
+                  (when
+                    phi?
+                    (set!
+                      (array-ref blocks.slots w)
+                      (lower-block-without-dropped-inputs
+                        (& indexes)
+                        (& reached)
+                        l
+                        s)))])
+              (when
+                (and (not phi?) (!= w i))
+                (unsafe
+                  (ptr-write!
+                    (ptr-offset (__tl_array-data blocks.slots) w)
+                    (ptr-read (ptr-offset (__tl_array-data blocks.slots) i))))))
+            (+= w 1)))
+        (ir.CompilerIrBlockBuilder blocks.slots w)))))
 
 (define (lower-state-build-function-blocks [state : LowerState]) : ir.CompilerIrBlockList
   (lower-state-build-blocks state))
