@@ -517,7 +517,7 @@
   (net.NetLimits (net.Deadline (+ (host.now-ms 0) ms)) never 8192))
 
 ;; Read what `from` has buffered into `chunk`: the byte count, 0 when nothing
-;; is waiting, or -1 on EOF or a transport error.
+;; is waiting, -2 on clean EOF, or -1 on a transport error.
 (define (read-some [from : (&mut net.TcpStream)] [chunk : (&mut buf.ByteBuf)]) : i64
   (let
     [capacity (buf.len chunk)]
@@ -527,10 +527,7 @@
         (match error.kind
           [(or (net.WouldBlock) (net.Interrupted)) 0]
           [_ -1])]
-      [(net.Ok)
-        (if (and r.eof? (= r.count 0))
-          -1
-          r.count)])))
+      [(net.Ok) (cond [(and r.eof? (= r.count 0)) -2] [else r.count])])))
 
 ;; Write `count` bytes of `data` from `start`, or return false.
 (define (write-all
@@ -569,64 +566,84 @@
   (let
     [chunk (buf.from-array (__tl_make-array u8 16384))]
     [pending (buf.new)]
+    [up-done? : bool false]
+    [down-done? : bool false]
     [deadline (+ (host.now-ms 0) 15000)]
     (while (< (host.now-ms 0) deadline)
       (let
-        [up (read-some client (&mut chunk))]
-        (when
-          (and (> up 0) (not (write-all server (buf.as-bytes (& chunk)) 0 up)))
-          (return 64))
-        (let
-          [down (read-some server (&mut chunk))]
-          (when
-            (> down 0)
-            (set!
-              pending
-              (buf.append-bytes-range pending (buf.as-bytes (& chunk)) 0 down)))
-          (let
-            [more? : bool true]
-            (while (and more? (>= (buf.len (& pending)) 5))
-              (let
-                [length : i64
-                  (+
-                    (* 256 (cast (buf.ref (& pending) 3) : i64))
-                    (cast (buf.ref (& pending) 4) : i64))]
-                [total : i64 (+ 5 length)]
-                [held : i64 (buf.len (& pending))]
-                (cond
-                  [(< held total) (set! more? false)]
-                  [(and
-                    (= (cast (buf.ref (& pending) 0) : i64) 23)
-                    (= length 19))
-                    (when
-                      (and
-                        forward-alert?
-                        (not
-                          (write-all client (buf.as-bytes (& pending)) 0 total)))
-                      (return 65))
-                    (let
-                      [_ (net.tcp-stream-shutdown! client (net.ShutdownWrite))]
-                      [_ (net.tcp-stream-close! client)]
-                      (return 42))]
-                  [else
-                    (unless
-                      (write-all client (buf.as-bytes (& pending)) 0 total)
-                      (return 65))
-                    (let
-                      [rest
-                        (buf.append-bytes-range
-                          (buf.new)
-                          (buf.as-bytes (& pending))
-                          total
-                          (- held total))]
-                      (set! pending rest))]))))
+        [up : i64 0]
+        [down : i64 0]
+        (unless
+          up-done?
+          (set! up (read-some client (&mut chunk)))
           (cond
-            [(< up 0) (return 66)]
-            [(< down 0) (return 67)]
-            [(and (= up 0) (= down 0))
-              (match (time.sleep-ms 1)
-                [_ unit])]
-            [else unit]))))
+            [(= up -2)
+              (set! up-done? true)
+              (set! up 0)
+              (let
+                [_ (net.tcp-stream-shutdown! server (net.ShutdownWrite))]
+                unit)]
+            [(= up -1) (return 66)]
+            [(> up 0)
+              (unless
+                (write-all server (buf.as-bytes (& chunk)) 0 up)
+                (return 64))]
+            [else unit]))
+        (unless
+          down-done?
+          (set! down (read-some server (&mut chunk)))
+          (cond
+            [(= down -2)
+              (set! down-done? true)
+              (set! down 0)
+              (let
+                [_ (net.tcp-stream-shutdown! client (net.ShutdownWrite))]
+                unit)]
+            [(= down -1) (return 67)]
+            [(> down 0)
+              (set!
+                pending
+                (buf.append-bytes-range pending (buf.as-bytes (& chunk)) 0 down))]
+            [else unit]))
+        (let
+          [more? : bool true]
+          (while (and more? (>= (buf.len (& pending)) 5))
+            (let
+              [length : i64
+                (+
+                  (* 256 (cast (buf.ref (& pending) 3) : i64))
+                  (cast (buf.ref (& pending) 4) : i64))]
+              [total : i64 (+ 5 length)]
+              [held : i64 (buf.len (& pending))]
+              (cond
+                [(< held total) (set! more? false)]
+                [(and (= (cast (buf.ref (& pending) 0) : i64) 23) (= length 19))
+                  (when
+                    (and
+                      forward-alert?
+                      (not
+                        (write-all client (buf.as-bytes (& pending)) 0 total)))
+                    (return 65))
+                  (let
+                    [_ (net.tcp-stream-shutdown! client (net.ShutdownWrite))]
+                    [_ (net.tcp-stream-close! client)]
+                    (return 42))]
+                [else
+                  (unless
+                    (write-all client (buf.as-bytes (& pending)) 0 total)
+                    (return 65))
+                  (let
+                    [rest
+                      (buf.append-bytes-range
+                        (buf.new)
+                        (buf.as-bytes (& pending))
+                        total
+                        (- held total))]
+                    (set! pending rest))]))))
+        (when
+          (and (= up 0) (= down 0))
+          (match (time.sleep-ms 1)
+            [_ unit]))))
     68))
 
 ;; The relay thread: listen on an ephemeral loopback port published in
@@ -924,6 +941,10 @@
     [(thread_i64.I64SpawnOk worker)
       (let
         [relay-port (await-relay-port 5000)]
+        [label : String
+          (if forward-alert?
+            "idle-close-notify relay"
+            "idle-close-fin relay")]
         [http-client (make-client (& root) 5000 (policy.OnlyV4))]
         [r : i64
           (if (<= relay-port 0)
@@ -940,7 +961,7 @@
               [(thread_i64.I64JoinErr _) 69])]
           (cond
             [(!= r 42) r]
-            [(!= relayed 42) (fail relayed "idle-close relay")]
+            [(!= relayed 42) (fail relayed (& label))]
             [else 42])))]))
 
 ;: An idle connection closed with close_notify and FIN.
