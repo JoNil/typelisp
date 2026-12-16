@@ -116563,6 +116563,21 @@
     (<= summary.block-count 5)
     (<= summary.instr-count 24)))
 
+;; Single-block, call-free, bounds-free, alloc-free, non-sret pure leaf
+;; (e.g. struct/IR field getters & pure hashes) eligible for pressure-guarded
+;; in-loop inlining even when shared across many call sites.
+(define (opt-inline-loop-pure-leaf-summary?
+  [summary : (& OptInlineCalleeSummary)]) : bool
+  (and
+    (opt-inline-acyclic-hot-summary? summary)
+    (= summary.block-count 1)
+    (= summary.call-count 0)
+    (not summary.has-bounds?)
+    (not summary.has-alloc?)
+    (not summary.has-sret?)
+    (<= summary.return-count 1)
+    (<= summary.instr-count 80)))
+
 ;; Hot depth-0 admission for compact programs (icache-scale < 4) and
 ;; size/freq-tiered tiny helpers on large programs (icache-scale >= 4).
 ;; On large programs, depth-0 sites inside hot recursive/acyclic walkers admit
@@ -117969,7 +117984,14 @@
             [large-scale? : bool (>= (opt-inline-static-icache-scale) 4)]
             [summary-body-cap : i64
               (if large-scale?
-                64
+                (if (and
+                  (= block-count 1)
+                  (= acc.call-count 0)
+                  (not acc.has-bounds?)
+                  (not acc.has-alloc?)
+                  (not has-sret?))
+                  80
+                  64)
                 (opt-inline-checked-max-body))]
             [static-eligible-size? : bool
               (and
@@ -119190,12 +119212,17 @@
         [(and summary.acyclic? (<= added-instrs 24) (<= summary.block-count 7))
           (or (< (opt-inline-static-icache-scale) 8) (<= refs 16))]
         [else
-          (and
-            (<= added-instrs 48)
-            (or
-              (<= refs 1)
-              (and summary.acyclic? (<= refs 4))
-              (and (>= site-depth 2) (<= refs 4))))]))))
+          (or
+            (and
+              (<= added-instrs 48)
+              (or
+                (<= refs 1)
+                (and summary.acyclic? (<= refs 4))
+                (and (>= site-depth 2) (<= refs 4))))
+            (and
+              (= opt-inline-checked-generation 1)
+              (opt-inline-loop-pure-leaf-summary? summary)
+              (or (< (opt-inline-static-icache-scale) 8) (>= frequency 512))))]))))
 
 ;; Order-independent site admission budget: bounds program-wide callee
 ;; duplication (refs * added-instrs), cold multi-ref depth-0 expansion, and
@@ -119229,7 +119256,9 @@
             (<= (* refs added-instrs) copy-cap)
             (and
               (>= site-depth 1)
-              (opt-inline-cap-exempt-leaf-summary? summary)))]
+              (or
+                (opt-inline-cap-exempt-leaf-summary? summary)
+                (opt-inline-loop-pure-leaf-summary? summary))))]
         [cold-d0-ok? : bool
           (not
             (and (= site-depth 0) (>= refs 8) (<= frequency 8) (= lit-credit 0)))]
@@ -120747,7 +120776,12 @@
                   (array-ref opt-inline-callee-summaries slot)]
                 (or
                   s.tailrec-converted?
-                  (> s.instr-count 48)
+                  (and
+                    (> s.instr-count 48)
+                    (not
+                      (and
+                        (= opt-inline-checked-generation 1)
+                        (opt-inline-loop-pure-leaf-summary? (& s)))))
                   (> s.block-count (opt-inline-checked-max-blocks))
                   (and
                     (<= s.block-count 1)
@@ -120844,6 +120878,10 @@
                                 (and
                                   (= summary.non-trap-call-count 0)
                                   (<= summary.instr-count 48))
+                                (and
+                                  (= opt-inline-checked-generation 1)
+                                  (opt-inline-loop-pure-leaf-summary?
+                                    (& summary)))
                                 (opt-inline-cold-guard-ok? (& summary) callee)
                                 (opt-inline-tiny-call-wrapper-summary?
                                   (& summary))))))
