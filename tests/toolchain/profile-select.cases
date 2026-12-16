@@ -18,7 +18,7 @@ end-file
 sh mkdir "{{native-dir}}/tools" "{{native-dir}}/xwin" && cp "{{compiler}}" "{{native-dir}}/tools/lld-link.exe" && cp "{{compiler}}" "{{native-dir}}/tools/llvm-lib.exe" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" "{{native-dir}}/xwin/vc" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" "{{native-dir}}/xwin/ucrt" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" "{{native-dir}}/xwin/um"
 # A Windows checkout may rewrite the fixture text with CRLF; write each
 # library's bytes exactly so its archive magic survives on every host.
-sh for f in "{{native-dir}}"/xwin/*/*.lib; do printf '!<arch>\nfixture %s\n' "$(basename "$f")" > "$f"; done
+sh for f in vc/libcmt.lib vc/libvcruntime.lib vc/msvcrt.lib vc/vcruntime.lib ucrt/libucrt.lib ucrt/ucrt.lib um/kernel32.lib; do printf '!<arch>\nfixture\n' > "{{native-dir}}/xwin/$f"; done
 sh CCV_poison="CC={{native-dir}}/missing-cc TYPELISP_LINUX_CC={{native-dir}}/missing-cc TYPELISP_WINDOWS_LINK={{native-dir}}/missing-link TYPELISP_WINDOWS_LIB={{native-dir}}/missing-lib LIB={{native-dir}}/missing LIBRARY_PATH={{native-dir}}/missing"
 sh CCV_cfg="XDG_CONFIG_HOME={{native-dir}}/config APPDATA={{native-dir}}/config"
 sh CCV_import="toolchain import-windows --vc-lib {{native-dir}}/xwin/vc --ucrt-lib {{native-dir}}/xwin/ucrt --um-lib {{native-dir}}/xwin/um --linker {{native-dir}}/tools/lld-link.exe --archiver {{native-dir}}/tools/llvm-lib.exe --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store"
