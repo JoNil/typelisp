@@ -12166,8 +12166,17 @@
   (No)
   ;; mask, count var, true label, false label, index after the branch,
   ;; the shift's dst (the register the literal-mask materialization may borrow),
-  ;; and whether the shift-count guard is still owed
-  (Some be_operand.CompilerBackendBitTestMask i64 i64 i64 i64 i64 bool))
+  ;; whether the shift-count guard is still owed, and the shift's own type
+  ;; (on the `(bit-and c 63)` path the matched instruction is the `and`)
+  (Some
+    be_operand.CompilerBackendBitTestMask
+    i64
+    i64
+    i64
+    i64
+    i64
+    bool
+    compiler_ast_types.AstType))
 
 (define (compiler-backend-bit-test-one?
   [value : (& compiler_ir_types.CompilerIrValue)]) : bool
@@ -12306,6 +12315,7 @@
   [mask : be_operand.CompilerBackendBitTestMask]
   [count : i64]
   [guard? : bool]
+  [shift-ty : compiler_ast_types.AstType]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : CompilerBackendMaybeBitTest
   (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
@@ -12346,7 +12356,15 @@
               ;; compare's do.
               (not
                 (string.eq (compiler-backend-bit-test-count-reg ctx count) "")))
-              (Some mask count true-label false-label (+ index 2) dst guard?)
+              (Some
+                mask
+                count
+                true-label
+                false-label
+                (+ index 2)
+                dst
+                guard?
+                shift-ty)
               (No)))]
         [_ (No)])]
     [_ (No)]))
@@ -12381,7 +12399,8 @@
           0
           0
           shift-dst
-          false)
+          false
+          (be-ir-ty ty))
         (No))]
     [_ (No)]))
 
@@ -12397,7 +12416,7 @@
       (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
       masked)
       [(No) (No)]
-      [(Some mask shift-dst _ _ _ _ _)
+      [(Some mask shift-dst _ _ _ _ _ shift-ty)
         (if (and
           (compiler-backend-bit-test-mask-known? mask)
           (be_simd.compiler-backend-var-single-use? ctx.use-counts masked)
@@ -12408,6 +12427,7 @@
             mask
             count
             false
+            shift-ty
             instrs
             (+ index 1))
           (No))])))
@@ -12418,6 +12438,7 @@
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [lhs : (& lhs compiler_ir_types.CompilerIrValue)]
   [rhs : (& rhs compiler_ir_types.CompilerIrValue)]
+  [ty : (& ty compiler_ast_types.AstType)]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : CompilerBackendMaybeBitTest
   (match op
@@ -12438,6 +12459,7 @@
                 mask
                 count
                 true
+                (deref ty)
                 instrs
                 index)
               (No)))]
@@ -12998,15 +13020,24 @@
     op
     (& lhs)
     (& rhs)
+    (& ty)
     (& instrs)
     index)
-    [(Some mask count true-label false-label after-branch base-dst guard?)
+    [(Some
+        mask
+        count
+        true-label
+        false-label
+        after-branch
+        base-dst
+        guard?
+        shift-ty)
       (compiler-backend-emit-bit-test-branch
         ctx
         fallthrough
         base-dst
         op
-        ty
+        shift-ty
         mask
         count
         true-label
