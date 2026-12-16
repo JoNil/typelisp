@@ -589,6 +589,8 @@
   (tli-write-u32! ctx (+ row.spawn-write-set 1))
   (tli-write-u32! ctx (+ row.spawn-read-set 1))
   (tli-write-u32! ctx (+ row.spawn-call-set 1))
+  (for [role (iterator.range 0 4)]
+    (tli-write-u64! ctx (array-ref row.call-flow role)))
   (tli-write-u64! ctx row.call-memory)
   (tli-write-u8! ctx (cast row.call-clean : i64))
   (tli-write-u64! ctx row.return-alias)
@@ -2528,6 +2530,19 @@
     (when (!= (array-ref digest i) (cast 0 : u8)) (return false)))
   true)
 
+(define (tli-read-call-flow!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]) : (Array i64 4)
+  (let
+    [facts : (Array i64 4) (make-array i64 4)]
+    (for [role (iterator.range 0 4)]
+      (let
+        [fact : i64 (tli-read-u64! rd)]
+        (when
+          (!= fact (bit-and fact tli.tli-call-flow-mask))
+          (tli-fail! rd tli-error-flags "TLI call flow contains reserved bits"))
+        (set! (array-ref facts role) fact)))
+    facts))
+
 (define (tli-read-summary-tail!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]
@@ -2541,6 +2556,7 @@
     [spawn-write-set : i64 (- (tli-read-u32! rd) 1)]
     [spawn-read-set : i64 (- (tli-read-u32! rd) 1)]
     [spawn-call-set : i64 (- (tli-read-u32! rd) 1)]
+    [call-flow : (Array i64 4) (tli-read-call-flow! rd)]
     [call-memory : i64 (cursor.read-u64! (&mut rd.cursor))]
     [call-clean-raw : i64 (cursor.read-u8! (&mut rd.cursor))]
     [return-alias : i64 (cursor.read-u64! (&mut rd.cursor))]
@@ -2592,6 +2608,7 @@
       spawn-write-set
       spawn-read-set
       spawn-call-set
+      call-flow
       call-memory
       (cast call-clean-raw : u8)
       return-alias
@@ -2672,7 +2689,7 @@
   (read-counted-ordered!
     rd
     tli.TliFnDecl
-    117
+    149
     (tli-read-fn-decl! rd pool directory)
     previous
     item

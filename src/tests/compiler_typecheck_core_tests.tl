@@ -17848,8 +17848,7 @@
 
 ;; A signature's arena brand (#8449): the lifetime an arena owner parameter
 ;; binds, by value or behind `&`, brands its `(in r T)` parameters. The call
-;; slice takes such a parameter as an owned value of that arena, and an
-;; argument only with exactly that brand.
+;; slice takes such a parameter as an owned value of that arena.
 (define (tc-selected-arena-branded-signature-ok?) : bool
   (let
     [_init : unit (cbi.compiler-builtin-initialize-for-parse!)]
@@ -17860,7 +17859,6 @@
     [_reader : unit (ast.ast-node-pool-reader-use! pools)]
     [ctx : tc_core.TcContext (tc-selected-test-context pools)]
     [brand : i64 (ci.intern "selected-signature-brand")]
-    [other : i64 (ci.intern "selected-signature-other")]
     [borrow : i64 (ci.intern "selected-signature-borrow")]
     [brands : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
     [_brands : unit (ast.ast-lifetime-list-push (&mut brands) brand)]
@@ -17868,8 +17866,6 @@
       (ast.ast-ty-struct-args cbi.compiler-builtin-id-arena-type brands)]
     [branded : ast.AstType
       (ast.ast-ty-region-with-pools pools brand (& (ast.AstType.String)))]
-    [foreign : ast.AstType
-      (ast.ast-ty-region-with-pools pools other (& (ast.AstType.String)))]
     [by-value : ast.AstTypeList
       (ast.ast-type-cons-with-pools
         pools
@@ -17891,17 +17887,13 @@
     [regions : (__tl_dyn-array i64)
       (tc_core.tc-selected-signature-arena-regions ctx (& by-value))]
     [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [value-marks : (__tl_dyn-array bool)
-      (tc_core.tc-selected-arena-branded-params ctx (& by-value))]
-    [reference-marks : (__tl_dyn-array bool)
-      (tc_core.tc-selected-arena-branded-params ctx (& by-reference))]
+    [referenced : (__tl_dyn-array i64)
+      (tc_core.tc-selected-signature-arena-regions ctx (& by-reference))]
     (and
       (= (array-length regions) 1)
       (= (array-ref regions 0) brand)
-      (not (array-ref value-marks 0))
-      (array-ref value-marks 1)
-      (not (array-ref reference-marks 0))
-      (array-ref reference-marks 1)
+      (= (array-length referenced) 1)
+      (= (array-ref referenced 0) brand)
       ;; Without the signature's brand the branded parameter has no graph type.
       (not
         (tc_core.tc-selected-call-param-type-ok?
@@ -17915,20 +17907,13 @@
         (tc_core.tc-selected-signature-arena-erase
           ctx
           (& regions)
-          (deref (& branded))))
-      (tc_core.tc-selected-arena-brand-exact?
-        (deref (& branded))
-        (deref (& branded)))
-      (tc_core.tc-selected-arena-brand-exact?
-        ast.AstType.String
-        (deref (& branded)))
-      (not (tc_core.tc-selected-arena-brand-exact? foreign branded)))))
+          (deref (& branded)))))))
 
 (test
   selected-arena-branded-signature
   (test.assert-true
     (tc-selected-arena-branded-signature-ok?)
-    "an arena parameter's brand makes the call's (in r T) parameters owned, with exactly that brand"))
+    "an arena parameter's brand makes the call's (in r T) parameters owned"))
 
 (test
   selected-inference-transactions
