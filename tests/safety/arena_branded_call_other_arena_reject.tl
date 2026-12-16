@@ -1,8 +1,6 @@
 ;; Typing lets a value of the earlier arena `a` flow into the brand the call
-;; binds to `b`, so `kept` names `b` alone and destroying `a` would not end it
-;; (a use of freed memory). The ownership graph sees arena values only through
-;; their brands, so it does not represent a call that coerces one arena's value
-;; into another arena's brand.
+;; binds to `b`, so `kept` names `b` alone. The ownership graph ends it with `a`
+;; by the arena's identity.
 (import stdlib.arena)
 (import stdlib.string)
 

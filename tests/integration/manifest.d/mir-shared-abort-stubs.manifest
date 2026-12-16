@@ -1,0 +1,8 @@
+# Native integration cases for typed MIR abort stubs shared within a function: every check keeps its row, operands and exit code.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+mir_shared_abort_stubs_pass|all|0,1,2|tests/integration/mir_shared_abort_stubs.tl|0|-|0|stdlib/io.tl stdlib/string.tl|-
+mir_shared_abort_stubs_oob_first|all|0,1,2|tests/integration/mir_shared_abort_stubs.tl|134|-|1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:9:16: array index out of bounds: index=7 length=4\n
+mir_shared_abort_stubs_oob_second|all|0,1,2|tests/integration/mir_shared_abort_stubs.tl|134|-|2|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:9:16: array index out of bounds: index=6 length=4\n
+mir_shared_abort_stubs_div_first|all|0,1,2|tests/integration/mir_shared_abort_stubs.tl|135|-|3|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:12:6: integer division or remainder error: dividend=10 divisor=0\n
+mir_shared_abort_stubs_div_second|all|0,1,2|tests/integration/mir_shared_abort_stubs.tl|135|-|4|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:12:6: integer division or remainder error: dividend=10 divisor=0\n

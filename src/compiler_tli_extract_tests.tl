@@ -834,4 +834,66 @@
     (test.assert-i64-eq
       (bit-and maker-lam.summary.effect-flags tli.tli-fn-has-indirect-effects)
       tli.tli-fn-has-indirect-effects
-      "unsafe in-arena indirect call in lambda sets has-indirect-effects")))
+      "unsafe in-arena indirect call in lambda sets has-indirect-effects"))) ;; What a function does with the content it is given (#11653), for callers that
+
+;; have no body to look at.
+(define (extract-assert-call-flow
+  [row : (& row tli.TliModuleRecord)]
+  [name : (& str)]
+  [expected : (Array i64 4)]) : unit
+  (let
+    [fn (extract-fixture-fn row name)]
+    (for [role (iterator.range 0 4)]
+      (test.assert-i64-eq
+        (array-ref fn.summary.call-flow role)
+        (array-ref expected role)
+        (string.copy name)))))
+
+(test
+  tli-call-flow-rows
+  (let
+    [row : tli.TliModuleRecord
+      (extract-fixture-module
+        (string.copy
+          "(module fixture)
+(import stdlib.arena)
+(import stdlib.string)
+(define kept : String \"\")
+(defstruct Hook (run (-> String unit)))
+(define (look [a : (& str)]) : i64 (string.string-length a))
+(define (take [a : i64] [b : (&mut String)]) : String (replace! (deref b) \"\"))
+(define (keep [a : String]) : unit (set! kept a))
+(define (relay [a : i64] [b : String]) : unit (keep b))
+(define (put [a : (&mut String)] [b : String]) : unit (set! (deref a) b))
+(define (fresh [a : i64]) : String (string.int->string a))
+(define (call [f : (-> String unit)] [b : String]) : unit (f b))
+(define (hook [a : (& Hook)] [b : String]) : unit (a.run b))
+(defstruct Lend (run (-> arena.Arena unit)))
+(define (lend [a : (& Lend)] [b : arena.Arena]) : unit (a.run b))
+(extern (foreign [a : i64]) : i64 (:symbol \"foreign\"))
+"))]
+    [unknown : i64 tli.tli-call-flow-unknown]
+    (extract-assert-call-flow (& row) "look" (array 0 0 0 0))
+    (extract-assert-call-flow (& row) "take" (array 0 0 2 0))
+    (extract-assert-call-flow (& row) "keep" (array 1 0 0 0))
+    (extract-assert-call-flow (& row) "relay" (array 2 0 0 0))
+    (extract-assert-call-flow (& row) "put" (array 0 2 0 0))
+    (extract-assert-call-flow
+      (& row)
+      "fresh"
+      (array 0 0 tli.tli-call-flow-own 0))
+    (extract-assert-call-flow (& row) "call" (array 0 0 0 1))
+    ;; What the stored function keeps is up to the program that reads the row,
+    ;; but for one that takes a handle.
+    (extract-assert-call-flow
+      (& row)
+      "hook"
+      (array tli.tli-call-flow-values 0 (+ tli.tli-call-flow-own 3) 0))
+    (extract-assert-call-flow
+      (& row)
+      "lend"
+      (array (+ tli.tli-call-flow-own 3) 0 (+ tli.tli-call-flow-own 3) 0))
+    (extract-assert-call-flow
+      (& row)
+      "foreign"
+      (array unknown unknown unknown unknown))))

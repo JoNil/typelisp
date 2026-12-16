@@ -211,6 +211,39 @@
           (+= index 1))))
     queue))
 
+;; The first `count` nodes, each after those that call it unless they are in a
+;; cycle.
+(define (callers-first [graph : (& graph Graph)] [count : i64]) : words.Vec
+  (let
+    [order : words.Vec (words.new)]
+    [path : words.Vec (words.new)]
+    ;; One past the link to follow next from each node; 0 before its walk.
+    [next : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [root (iterator.range 0 count)]
+      (let
+        [node : i64 root]
+        (while (or (>= node 0) (> path.len 0))
+          (when
+            (and (>= node 0) (= (array-ref next node) 0))
+            (set! (array-ref next node) (+ (array-ref graph.callers node) 1))
+            (words.push-ref! (&mut path) node))
+          (set! node -1)
+          (let
+            [top : i64 (words.get (& path) (- path.len 1) -1)]
+            (when
+              (>= top 0)
+              (let
+                [link : i64 (- (array-ref next top) 1)]
+                [edge : Edge (link-at (& graph.links) (- link 1))]
+                (cond
+                  [(= link 0)
+                    (words.push-ref! (&mut order) top)
+                    (-= path.len 1)]
+                  [else
+                    (set! (array-ref next top) (+ edge.next 1))
+                    (when (< edge.node count) (set! node edge.node))])))))))
+    order))
+
 ;; A copy the caller may keep: `summary-index!` reuses a forgotten array.
 (define (summary! [graph : (&mut graph Graph)] [global : i64]) : (__tl_dyn-array
     i64)

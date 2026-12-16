@@ -1,0 +1,17 @@
+;; #11653: twin of `call_flow_branded_global_reject`: `put` copies the content.
+(import stdlib.arena)
+(import stdlib.string)
+
+(define kept : String
+  "")
+
+(define (put [_a : (& x (arena.Arena r))] [s : (in r String)]) : unit
+  (set! kept (string.copy s)))
+
+(define (main) : i64
+  (let
+    [o (arena.make)]
+    [phase (arena.phase o)]
+    (put (& o) (in-arena o (string.append "ab" "cd")))
+    (arena.rewind-safe! phase)
+    (string.string-length kept)))
