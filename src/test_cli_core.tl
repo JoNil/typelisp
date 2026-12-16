@@ -5762,8 +5762,7 @@
   [paths : ast.AstDeclPathList]
   [roots : cli_svec.Vec]
   [target : be_state.CompilerBackendTarget]
-  [invocation : (& TestInvocation)]
-  [report-success? : bool])
+  [invocation : (& TestInvocation)])
   (:cold) : i64
   (let
     [cache-scope : String
@@ -5779,10 +5778,8 @@
       (tltest-cfgs target invocation)
       cache-scope)
       [(Ok _)
-        (when
-          report-success?
-          (cli_option.cli-tool-write-report
-            "TypeLisp test typecheck passed: 0 test(s)\n"))
+        (cli_option.cli-tool-write-report
+          "TypeLisp test typecheck passed: 0 test(s)\n")
         0]
       [(Err diag)
         (io.print-error
@@ -6296,31 +6293,19 @@
               1)
             listed))
         (if (= count 0)
-          (let
-            [checked : i64
-              (tltest-no-tests-check
-                (string.copy (& source))
-                decls
-                paths
-                (cli_svec.clone-vec (& roots))
-                backend-target
-                invocation
-                false)]
-            (if (!= checked 0)
-              (Err checked)
-              (begin
-                (if (tltest-selection-set? invocation)
-                  unit
-                  (io.print-error
-                    (cdiag.compiler-diagnostic-tool-message
-                      (TestHarness)
-                      (str_cat.str-cat
-                        "test: discovered inline test marker but no inline tests in "
-                        source
-                        "\n"))))
-                (if (tltest-selection-set? invocation)
-                  (Ok 0 0)
-                  (Err 1)))))
+          (begin
+            (if (tltest-selection-set? invocation)
+              unit
+              (io.print-error
+                (cdiag.compiler-diagnostic-tool-message
+                  (TestHarness)
+                  (str_cat.str-cat
+                    "test: discovered inline test marker but no inline tests in "
+                    source
+                    "\n"))))
+            (if (tltest-selection-set? invocation)
+              (Ok 0 0)
+              (Err 1)))
           (begin
             (unless
               invocation.staging.active
@@ -7031,8 +7016,7 @@
                 paths
                 roots
                 backend-target
-                invocation
-                true)
+                invocation)
               (tltest-check-only
                 (string.copy (& source))
                 (tltest-diagnostic-source source (& decls) (& paths))

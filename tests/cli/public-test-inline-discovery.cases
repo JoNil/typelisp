@@ -470,16 +470,14 @@ end-file
 step package-check
 run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/extra.tl:3:1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests in macro_body_marker/src/extra.tl
 stdout not-contains passed:
 step package-run
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
-stderr contains error[E0503]
-stderr contains typecheck: macro output cannot declare a test
-stderr contains src/extra.tl:3:1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests in macro_body_marker/src/extra.tl
 stdout not-contains passed:
 
 case package-inline-test-cfg-wrapper-broken
@@ -696,3 +694,59 @@ step file-check
 run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 stdout contains TypeLisp test typecheck passed: 0 test(s)
 stderr empty
+
+case package-inline-test-exact-none-skips-typecheck
+file typelisp.pkg
+(package (name "exact_none") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(test other unit)
+(define (bad) : i64 "x")
+end-file
+step package-check
+run test --check --exact tltest_nonexistent_zz --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr not-contains error[
+
+case package-inline-test-filter-skips-unselected-file
+file typelisp.pkg
+(package (name "filter_one") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(test other unit)
+(define (bad) : i64 "x")
+end-file
+file src/y.tl
+(test realone unit)
+end-file
+step package-run
+run test --filter realone --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+stderr contains 1 passed; 0 failed
+stderr not-contains error[
+
+case package-inline-test-cfg-dropped-test
+file typelisp.pkg
+(package (name "cfg_dropped") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(cfg nope
+  (test t unit))
+(define (bad) : i64 "x")
+end-file
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests
+stderr not-contains error[E0206]
