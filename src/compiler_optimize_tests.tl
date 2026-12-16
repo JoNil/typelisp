@@ -10584,6 +10584,150 @@
     42
     "the late slot retires a zero-use Mov and the chain it fed, keeps a Mov read by a return or by a phi input, folds a branch whose condition is a Mov of a bool literal into a jump and drops the arm it retired, and leaves a branch on a real comparison alone"))
 
+(define (opt-inline-address-test-cells) : opt.OptGlobalCellSummary
+  (match (irt.program
+    "global @fixed : (__tl_dyn-array i64) = runtime-init@init_fixed inline 16 8
+     global @slot : (__tl_dyn-array i64) = 0
+     function @init_fixed(out=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) cold {
+     entry:
+       return %0
+     }")
+    [(Program globals functions _ _)
+      (opt-global-cell-summary-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        globals
+        functions)]))
+
+(test
+  dce-late-inline-address-loads
+  (let
+    [cells (opt-inline-address-test-cells)]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [before
+      (opt-dce-late-test-function
+        "read"
+        (irt.blocks
+          "entry:
+             %1 = mov @fixed : (__tl_dyn-array i64)
+             %13 = gep %0, 0 : u8
+             %14 = gep %13, 0 : u8
+             jump body
+           body:
+             %2 = gep %1, 1 : i64
+             %3 = load %2 : i64
+             store_ptr @fixed, %14 : i64
+             %4 = load %1 : u64
+             %5 = gep @fixed, 0 : u8
+             %12 = gep %5, 0 : i64
+             %6 = load %12 : i64
+             %7 = gep %5, 8 : u8
+             %8 = load %7 : i64
+             %9 = add %3, %4 : i64
+             %10 = add %6, %8 : i64
+             %11 = add %9, %10 : i64
+             return %11"))]
+    [expected
+      (irt.blocks
+        "entry:
+           jump body
+         body:
+           %2 = gep @fixed, 1 : i64
+           %3 = load %2 : i64
+           store_ptr @fixed, %0 : i64
+           %4 = load @fixed : u64
+           %6 = load @fixed : i64
+           %7 = gep @fixed, 8 : u8
+           %8 = load %7 : i64
+           %9 = add %3, %4 : i64
+           %10 = add %6, %8 : i64
+           %11 = add %9, %10 : i64
+           return %11")]
+    (match (opt.opt-dce-late-final-pass-cached
+      bases
+      (& cells)
+      (& before)
+      (&mut (opt.opt-use-cache-new)))
+      [(Result (Function _ _ _ _ actual _ _) changed?)
+        (test.assert-true
+          (and changed? (opt.opt-block-list-eq bases (& actual) (& expected)))
+          "the address copies disappear, preserving both sides of the write")])))
+
+(test
+  dce-late-inline-address-refusals
+  (let
+    [cells (opt-inline-address-test-cells)]
+    [params (irt.params "a=%0:i64")]
+    [refused
+      (array
+        "%1 = mov @slot : (__tl_dyn-array i64)
+         store @slot, 0 : (__tl_dyn-array i64)"
+        "%1 = gep @slot, 0 : u8"
+        "%1 = gep @imported, 0 : u8"
+        "%1 = mov @fixed : u8"
+        "%1 = gep @fixed, 0 : u8
+         %1 = mov %0 : u64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = addr_of %1"
+        "%1 = gep @fixed, 0 : u8
+         %6 = call escape(%1) : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, %0 : i64
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 1 : i64
+         %7 = load %6 : i64
+         store_ptr %6, %0 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 1 : i64
+         %7 = load %6 : i64
+         %8 = addr_of %6"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 1 : i64
+         store_ptr @fixed, %0 : i64
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, -1 : i64
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 9 : u8
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 2305843009213693952 : i64
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = load %1 : u32"
+        "%6 = load %1 : i64
+         %1 = gep @fixed, 0 : u8"
+        "%6 = lt %0, 0 : i64
+         branch %6, take, join
+       take:
+         %1 = gep @fixed, 0 : u8
+         jump join
+       join:")]
+    (for [i (iterator.range 0 (array-length refused))]
+      (let
+        [blocks
+          (irt.blocks
+            (str_cat.str-cat
+              "entry:\n"
+              (string.copy (array-ref refused i))
+              "\n%2 = gep %1, 1 : i64
+               %3 = load %2 : i64
+               %4 = load %1 : u64
+               %5 = add %3, %4 : i64
+               return %5"))]
+        (test.assert-true
+          (match (opt.opt-zero-gep-elim-compute-blocks
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& cells)
+            (&mut (opt.opt-use-cache-new))
+            (& params)
+            9
+            (& blocks))
+            [(NoChange) true]
+            [_ false])
+          (string.copy (array-ref refused i)))))))
+
 ;; --- DCE-LATE: the decided join and its pre-copy -----------------------------
 ;;
 ;; The `found`/`done` shape, spelled the way `cfg_straighten` hands it to the
@@ -105538,6 +105682,7 @@ i0.cont:
   [func : (& ir.CompilerIrFunction)]) : opt.OptFunctionPassResult
   (opt.opt-dce-late-final-pass-cached
     type-segment-bases
+    (& (opt.opt-global-cell-summary-empty))
     func
     (&mut (opt.opt-use-cache-new))))
 
