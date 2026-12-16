@@ -12870,6 +12870,44 @@
         [(Param _ _ id) (when (= id var) (set! found true))]))
     found))
 
+;; At -Os, keep a local slot address when another call precedes its
+;; first use. A spilled AddrOf can be formed again at the use, whereas
+;; keeping the returned pointer across that call can cost a spill and
+;; reload. Count the next call's arguments before its clobbers. Stopping
+;; there also keeps the scans from successive fills disjoint.
+(define (compiler-backend-sret-delayed-local?
+  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]
+  [def : i64]
+  [at : i64]
+  [slot : i64]) : bool
+  (let
+    [stride : i64 compiler-backend-sret-reuse-block-stride]
+    (match (compiler_ir_types.compiler-ir-block-seq-borrow seq (/ at stride))
+      [(Block _ instrs)
+        (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+          instrs
+          (% def stride))
+          [(AddrOf _ _ _)
+            (for [j (iterator.range (+ (% at stride) 1) instrs.len)]
+              (let
+                [instr
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs j)]
+                [count : i64
+                  (compiler_liveness.compiler-live-instr-use-ids-nophi! instr)]
+                [ids : (__tl_dyn-array i64)
+                  (compiler_liveness.compiler-live-instr-ids)]
+                (when
+                  (or
+                    (< count 0)
+                    (any? [k (iterator.range 0 count)]
+                      (= (array-ref ids k) slot)))
+                  (return false))
+                (when
+                  (compiler_regalloc.compiler-reg-call-instr? instr)
+                  (return true))))]
+          [_ unit])])
+    false))
+
 ;; One walk records definitions and fills; then the calls that admit their
 ;; slot. A parameter's entry value reaches every block, so no instruction is
 ;; its one definition and it is never admitted.
@@ -12886,6 +12924,9 @@
     [site : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [seen : i64 0]
     [admitted : i64 0]
+    [size? : bool
+      (be_state.compiler-backend-state-optimize-for-size?
+        program-index.backend-state)]
     (for [b
       (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
       (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
@@ -12945,7 +12986,8 @@
             (/ def compiler-backend-sret-reuse-block-stride)
             (/ at compiler-backend-sret-reuse-block-stride))
           (< def at)
-          (not (compiler-backend-sret-reuse-param? params s)))
+          (not (compiler-backend-sret-reuse-param? params s))
+          (not (and size? (compiler-backend-sret-delayed-local? seq def at s))))
           (begin
             (set! (array-ref slot admitted) s)
             (set! (array-ref dst admitted) r)
