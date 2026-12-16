@@ -457,13 +457,13 @@
   (match decl
     [(Import decl-meta (Spec kind _ _ alias _))
       (match kind
-        [(Macro call-id _)
+        [(Macro info)
           (doc_macro_import_example_vec.push-ref!
             examples
             (DocMacroImportExample
               (string.copy owner)
               (doc-import-alias-string ctx alias)
-              (doc-macro-import-form ctx call-id alias)))]
+              (doc-macro-import-form ctx info.call alias)))]
         [_ unit])]
     [(Unsafe inner-box)
       (doc-macro-import-examples-from-decl ctx inner-box owner examples)]

@@ -5234,9 +5234,18 @@
 (define (opt-dce-copy-used [source : (& source (__tl_dyn-array i32))]) : (__tl_dyn-array
     i32)
   (let
-    [out : (__tl_dyn-array i32) (__tl_make-array i32 (array-length source))]
-    (for [index (iterator.range 0 (array-length source))]
-      (set! (array-ref out index) (array-ref source index)))
+    [len : i64 (array-length source)]
+    ;; Full-write: all `len` i32 slots are copied below before returning.
+    [out : (__tl_dyn-array i32)
+      (unsafe
+        (__tl_make-array-uninit i32 len))]
+    (when
+      (> len 0)
+      (unsafe
+        (string.string-runtime-copy-bytes!
+          (ptr-cast (__tl_array-data out) : (MutPtr u8))
+          (ptr-cast (__tl_array-data (deref source)) : (Ptr u8))
+          (* len 4))))
     out))
 
 (define (opt-dce-blocks-array-have-dead!
@@ -10595,7 +10604,10 @@
 (define (opt-cfg-edges-grow [edges : (& (__tl_dyn-array i64))] [used : i64]) : (__tl_dyn-array
     i64)
   (let
-    [grown : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 (+ used 4)))]
+    ;; Full-write: `0..used` copied below; reads are bounded by `end`.
+    [grown : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 (* 2 (+ used 4))))]
     (for [i (iterator.range 0 used)]
       (set! (array-ref grown i) (array-ref edges i)))
     grown))
@@ -10621,8 +10633,13 @@
   [generation : i64]
   [tail-only? : bool]) : OptCfgCsrRows
   (let
-    [succ-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-    [edges : (__tl_dyn-array i64) (__tl_make-array i64 (+ (* 2 count) 4))]
+    ;; Full-write: `succ-offsets[0..count]` written; `edges` reads bounded by `end`.
+    [succ-offsets : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 (+ count 1)))]
+    [edges : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 (+ (* 2 count) 4)))]
     [end : i64 0]
     [known : bool true]
     [post-terminator-block : i64 (ir.compiler-ir-label-none)]
@@ -10789,8 +10806,11 @@
                         (set! end (opt-cfg-row-push! (&mut edges) start end id))))))))])))
     (set! (array-ref succ-offsets count) end)
     (let
+      ;; `pred-offsets` stays zeroed (incremented); `pred-edges[0..end]` written below.
       [pred-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
-      [pred-edges : (__tl_dyn-array i64) (__tl_make-array i64 end)]
+      [pred-edges : (__tl_dyn-array i64)
+        (unsafe
+          (__tl_make-array-uninit i64 end))]
       (for [e (iterator.range 0 end)]
         (let
           [slot : i64 (+ (array-ref edges e) 1)]
@@ -10948,9 +10968,13 @@
   [build-id-map? : bool]) : OptCfgIndex
   (let
     [count : i64 (ir.compiler-ir-block-list-count blocks)]
-    [labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    ;; Full-write: `opt-cfg-index-fill-labels!` writes `0..count` of both.
+    [labels : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 count))]
     [dense-blocks : (__tl_dyn-array ir.CompilerIrBlock)
-      (__tl_make-array ir.CompilerIrBlock count)]
+      (unsafe
+        (__tl_make-array-uninit ir.CompilerIrBlock count))]
     [generation : i64 (opt-cfg-label-table-begin!)]
     [labels-unique : bool
       (opt-cfg-index-fill-labels!
@@ -10966,8 +10990,13 @@
           (opt-cfg-index-id-map-capacity count)
           0))]
     [reachable : (__tl_dyn-array bool) (__tl_make-array bool count)]
-    [rpo : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [rpo-num : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    ;; Full-write: `rpo` bounded by `reach-count`; `rpo-num` filled with `-1` below.
+    [rpo : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 count))]
+    [rpo-num : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 count))]
     [reach-count : i64 0]
     [targets-known : bool true]
     [post-terminator-state : (__tl_dyn-array i64)
@@ -11028,6 +11057,13 @@
 
 (define (opt-cfg-index-build-transient [blocks : (& ir.CompilerIrBlockList)]) : OptCfgIndex
   (opt-cfg-index-build-with-mode blocks false false))
+
+(define (opt-cfg-index-build-tail-only [blocks : (& ir.CompilerIrBlockList)]) : OptCfgIndex
+  (opt-cfg-index-build-with-mode blocks true true))
+
+(define (opt-cfg-index-build-transient-tail-only
+  [blocks : (& ir.CompilerIrBlockList)]) : OptCfgIndex
+  (opt-cfg-index-build-with-mode blocks true false))
 
 (define (opt-cfg-index-block-count [index : (& index OptCfgIndex)]) : i64
   (array-length index.labels))
@@ -46960,7 +46996,7 @@
     (Result blocks false)
     (let
       [work : ir.CompilerIrBlockList (opt-bool-branch-clone-blocks blocks)]
-      [index : OptCfgIndex (opt-cfg-index-build-transient (& work))]
+      [index : OptCfgIndex (opt-cfg-index-build-transient-tail-only (& work))]
       (if (not (opt-cfg-index-labels-unique? index))
         (Result blocks false)
         (let
@@ -47844,7 +47880,7 @@
           (or (< count 3) (not (opt-bm-blocks-have-length-collision? seq)))
           (return (Result (ir.compiler-ir-block-list-empty) false)))
         (let
-          [index : OptCfgIndex (opt-cfg-index-build blocks)]
+          [index : OptCfgIndex (opt-cfg-index-build-tail-only blocks)]
           (when
             (or
               (not (opt-cfg-index-labels-unique? (& index)))
@@ -48467,7 +48503,7 @@
   (match (opt-bool-branch-clone-blocks blocks)
     [(Array seq)
       (let
-        [index : OptCfgIndex (opt-cfg-index-build-transient blocks)]
+        [index : OptCfgIndex (opt-cfg-index-build-transient-tail-only blocks)]
         [uses (opt-use-cache-counts cache frame blocks)]
         [changed : bool false]
         [next-frame : i64 frame]
@@ -50706,7 +50742,9 @@
         [_frame : unit (set! (array-ref frame-cell 0) frame)]
         [used-counts : (__tl_dyn-array i32)
           (opt-collect-blocks-uses-array frame blocks)]
-        [occupied : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+        [occupied : (__tl_dyn-array i64)
+          (unsafe
+            (__tl_make-array-uninit i64 frame))]
         [_copy-occ : unit
           (for [vi (iterator.range 0 frame)]
             (set!
@@ -51462,7 +51500,7 @@
             [owned : OptMaybeCfgIndex
               (if ctx-valid?
                 (No)
-                (Some (opt-cfg-index-build blocks)))]
+                (Some (opt-cfg-index-build-tail-only blocks)))]
             [index (opt-cfg-index-pick (& owned) ctx)]
             [defs : OptVarDefsIndex
               (if (and ctx-valid? (> eq-lone 0))
@@ -53378,7 +53416,7 @@
           [owned : OptMaybeCfgIndex
             (if ctx-valid?
               (No)
-              (Some (opt-cfg-index-build blocks)))]
+              (Some (opt-cfg-index-build-tail-only blocks)))]
           [index (opt-cfg-index-pick (& owned) ctx)]
           [facts : OptBitTestCompareFacts
             (opt-bit-test-facts-build frame blocks)]
@@ -89883,20 +89921,11 @@
     (while (and (not done) (> remaining 0))
       (let
         [census : OptGepOffsetCensus
-          (if (not changed)
-            (opt-gep-offset-build-census
-              type-segment-bases
-              (& blocks)
-              frame
-              (opt-use-cache-counts uses-cache frame (& blocks)))
-            (let
-              [fallback-uses : (__tl_dyn-array i32)
-                (opt-collect-blocks-uses-array frame (& blocks))]
-              (opt-gep-offset-build-census
-                type-segment-bases
-                (& blocks)
-                frame
-                (& fallback-uses))))]
+          (opt-gep-offset-build-census
+            type-segment-bases
+            (& blocks)
+            frame
+            (opt-use-cache-counts uses-cache frame (& blocks)))]
         [natural-loops
           (opt-cfg-natural-loops-with-context (& blocks) (& context))]
         (opt-loop-taint-install-for-loops!
@@ -89916,6 +89945,7 @@
                 (set! blocks next)
                 (set! frame next-frame)
                 (set! changed true)
+                (opt-use-cache-bump! uses-cache)
                 (-= remaining 1))
               (begin
                 (set! blocks next)
@@ -90619,35 +90649,26 @@
                   staged-context
                   staged-frame
                   preheader-changed?)
-                (match (if preheader-changed?
-                  (let
-                    [fallback-uses : (__tl_dyn-array i32)
-                      (opt-collect-blocks-uses-array
-                        staged-frame
-                        (& staged-blocks))]
+                (let
+                  [cached-uses
+                    (opt-use-cache-counts
+                      uses-cache
+                      staged-frame
+                      (& staged-blocks))]
+                  [res
                     (opt-gep-offset-blocks-result
                       type-segment-bases
                       staged-blocks
                       (& staged-context)
                       staged-frame
-                      (& fallback-uses)))
-                  (let
-                    [cached-uses
-                      (opt-use-cache-counts
-                        uses-cache
-                        staged-frame
-                        (& staged-blocks))]
-                    (opt-gep-offset-blocks-result
-                      type-segment-bases
-                      staged-blocks
-                      (& staged-context)
-                      staged-frame
-                      cached-uses)))
-                  [(Result next-blocks next-frame changed)
-                    (OptBlockRewriteResult.Result
-                      next-blocks
-                      next-frame
-                      changed)])])))])))
+                      cached-uses)]
+                  (when preheader-changed? (opt-use-cache-bump! uses-cache))
+                  (match res
+                    [(Result next-blocks next-frame changed)
+                      (OptBlockRewriteResult.Result
+                        next-blocks
+                        next-frame
+                        changed)]))])))])))
 
 ;; --- phi-translated GEP/Load PRE, loop-address phi reuse, stride-add GEP ----
 ;;
@@ -104042,7 +104063,7 @@
             (No)
             (let
               [_taint : unit (opt-loop-taint-install! frame blocks)]
-              [index : OptCfgIndex (opt-cfg-index-build blocks)]
+              [index : OptCfgIndex (opt-cfg-index-build-tail-only blocks)]
               (opt-bounds-narrow-find-site
                 type-segment-bases
                 blocks
@@ -104686,11 +104707,17 @@
 (define (opt-bg-analysis-build
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [frame : i64]
-  [width : i64]) : OptBgAnalysis
+  [width : i64]
+  [uses-cache : (&mut OptUseCache)]) : OptBgAnalysis
   (let
-    [add-base : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    ;; Full-write: `add-base` and `def-block` filled with `-1` below.
+    [add-base : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 frame))]
     [add-k : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [def-block : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [def-block : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 frame))]
     (opt-gep-offset-fill! (&mut def-block) (- 0 1))
     (opt-def-block-blocks!
       (ir.compiler-ir-block-list-view blocks)
@@ -104707,7 +104734,7 @@
       add-base
       add-k
       def-block
-      (opt-collect-blocks-uses-array frame blocks)
+      (opt-dce-copy-used (opt-use-cache-counts uses-cache frame blocks))
       (OptBgScratch
         (__tl_make-array i64 width)
         (__tl_make-array ir.CompilerIrValue width)
@@ -105526,7 +105553,8 @@
   [blocks : ir.CompilerIrBlockList]
   [context : OptCfgContext]
   [frame : i64]
-  [remaining : i64]) : OptBgPreheaderResult
+  [remaining : i64]
+  [uses-cache : (&mut OptUseCache)]) : OptBgPreheaderResult
   (let
     [cur-blocks : ir.CompilerIrBlockList blocks]
     [cur-context : OptCfgContext context]
@@ -105546,7 +105574,7 @@
           (set! left 0)
           (let
             [analysis : OptBgAnalysis
-              (opt-bg-analysis-build (& cur-blocks) cur-frame width)]
+              (opt-bg-analysis-build (& cur-blocks) cur-frame width uses-cache)]
             (match (opt-bg-synthesize-first-candidate
               (& loops)
               (& cur-blocks)
@@ -105556,10 +105584,11 @@
               [(OptLoopPreheadersSynthResult.Result next next-frame synthesized)
                 (if synthesized
                   (begin
-                    (set! cur-context (opt-cfg-context-build-borrowed next))
+                    (set! cur-context (opt-cfg-context-build-tail-only next))
                     (set! cur-blocks next)
                     (set! cur-frame next-frame)
                     (set! changed true)
+                    (opt-use-cache-bump! uses-cache)
                     (-= left 1))
                   (set! left 0))])))))
     (Result cur-blocks cur-context cur-frame changed)))
@@ -105567,7 +105596,8 @@
 (define (opt-bg-blocks-result
   [blocks : ir.CompilerIrBlockList]
   [context : (& context OptCfgContext)]
-  [frame : i64]) : OptBgBlocksResult
+  [frame : i64]
+  [uses-cache : (&mut OptUseCache)]) : OptBgBlocksResult
   (let
     [width : i64
       (opt-bg-max-instr-count (ir.compiler-ir-block-list-view (& blocks)))]
@@ -105581,7 +105611,7 @@
         [_marks : unit
           (opt-bg-loop-marks! (opt_natural_loop_vec.view loops) (&mut marks))]
         [analysis : OptBgAnalysis
-          (opt-bg-analysis-build (& blocks) frame width)]
+          (opt-bg-analysis-build (& blocks) frame width uses-cache)]
         [widest : opt_natural_loop_vec.Vec
           (opt-bg-loops-widest-first (opt_natural_loop_vec.view loops))]
         [empty-body : OptLoopBody
@@ -105629,20 +105659,27 @@
         context
         verified?
         (opt-bg-blocks-have-candidate? (ir.compiler-ir-block-list-view blocks))
-        (match (opt-bg-prepare-preheaders
-          (compiler-opt-global-shared-view blocks)
-          (owned_view.compiler-owned-reference-shared-view context)
-          frame
-          (+ 1 (ir.compiler-ir-block-list-count blocks)))
-          [(Result staged staged-context staged-frame _)
-            (match (opt-bg-blocks-result staged (& staged-context) staged-frame)
-              [(Result next-blocks next-frame changed)
-                (OptBlockRewriteResult.Result
-                  (if changed
-                    (opt-cfg-reachable-block-order (& next-blocks))
-                    next-blocks)
-                  next-frame
-                  changed)])]))]))
+        (let
+          [uses-cache : OptUseCache (opt-use-cache-new)]
+          (match (opt-bg-prepare-preheaders
+            (compiler-opt-global-shared-view blocks)
+            (owned_view.compiler-owned-reference-shared-view context)
+            frame
+            (+ 1 (ir.compiler-ir-block-list-count blocks))
+            (&mut uses-cache))
+            [(Result staged staged-context staged-frame _)
+              (match (opt-bg-blocks-result
+                staged
+                (& staged-context)
+                staged-frame
+                (&mut uses-cache))
+                [(Result next-blocks next-frame changed)
+                  (OptBlockRewriteResult.Result
+                    (if changed
+                      (opt-cfg-reachable-block-order (& next-blocks))
+                      next-blocks)
+                    next-frame
+                    changed)])])))]))
 
 (define (opt-bg-function
   [type-segment-bases : i64]
@@ -108595,6 +108632,7 @@
 (define (opt-arg-global-final-sweep
   [type-segment-bases : i64]
   [summaries : (& OptProgramSummaries)]
+  [cache : (&mut OptUseCache)]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (if (= (opt_i64_i64_map.len (& summaries.global-cell.arg-global)) 0)
     func
@@ -108604,13 +108642,15 @@
           summaries.global-cell.arg-global
           (ir.compiler-ir-symbol-id name)
           params)
-          (opt-len-eq-late-sweep
+          (opt-len-eq-late-sweep-verified
             type-segment-bases
             (& summaries.global-cell.len-eq)
             summaries.global-cell.len-eq-clean
             (& summaries.global-cell.nonneg)
             (& summaries.global-cell.arg-global)
             (& (opt-cfg-context-build-borrowed blocks))
+            false
+            cache
             func)
           func)])))
 
@@ -108937,6 +108977,7 @@
                     (opt-function-with-frame-blocks func frame rewritten)]
                   (match (& folded)
                     [(Function _ _ _ _ nb _ _)
+                      (opt-use-cache-bump! cache)
                       (match (opt-thread-const-branch-function-with-context-result
                         type-segment-bases
                         (&
@@ -108946,7 +108987,7 @@
                             (opt-cfg-context-build-borrowed nb)
                             (opt-cfg-context-empty)))
                         false
-                        (&mut (opt-use-cache-new))
+                        cache
                         (& folded))
                         [(Result next _ _) (Result next true)])]))
                 (match (opt-thread-const-branch-function-with-context-result
@@ -109179,7 +109220,7 @@
     [facts : OptGlobalFactTable (opt-global-fact-table 0 fact-list)]
     [pack-word-facts : OptGlobalFactTable
       (opt-global-fact-table 0 (& (opt-global-facts-new)))]
-    [index : OptCfgIndex (opt-cfg-index-build-transient blocks)]
+    [index : OptCfgIndex (opt-cfg-index-build-transient-tail-only blocks)]
     [doms : OptDomInfo
       (opt-cfg-dominators-with index (opt-cfg-entry-label blocks))]
     [uses (opt-use-cache-counts cache frame blocks)]
@@ -109230,11 +109271,12 @@
                 (opt-verify-function (& forwarded)))
                 [(Err _) (Result func false)]
                 [(Ok)
+                  (opt-use-cache-bump! cache)
                   (match (opt-thread-const-branch-function-with-context-result
                     type-segment-bases
                     (& (opt-cfg-context-empty))
                     true
-                    (&mut (opt-use-cache-new))
+                    cache
                     (& forwarded))
                     [(Result threaded _ _) (Result threaded true)])])))))]))
 
@@ -109556,6 +109598,7 @@
             (opt-arg-global-final-sweep
               type-segment-bases
               (& summaries)
+              (&mut s.uses)
               (opt-pass-func s))
             s)]
         [_arg-global-cvp : unit
@@ -122697,6 +122740,7 @@
             (if (and plan.had-alloc? (>= sret-var 0))
               (opt-slot-fwd-function-blocks frame sret-var (&mut cache) b1)
               b1)]
+          [b2-storage : u64 (opt-pass-block-storage (& b2))]
           [f-split : ir.CompilerIrFunction
             (if plan.had-alloc?
               (opt-aggregate-split-function
@@ -122725,12 +122769,21 @@
                       [(No) b3])
                     b3)]
                 [b4 : ir.CompilerIrBlockList
-                  (opt-dce-block-list-array-fixpoint
-                    fr2
-                    (& b3m)
-                    (if (or plan.had-alloc? split-changed?)
-                      2
-                      1))]
+                  (begin
+                    (when
+                      (or
+                        split-changed?
+                        plan.const-fold?
+                        (!= (opt-pass-block-storage (& b3m)) b2-storage))
+                      (opt-use-cache-bump! (&mut cache)))
+                    (match (opt-dce-cached-sweep
+                      fr2
+                      (& b3m)
+                      (if (or plan.had-alloc? split-changed?)
+                        2
+                        1)
+                      (&mut cache))
+                      [(Result swept _) swept]))]
                 [new-block-count : i64 (ir.compiler-ir-block-list-count (& b4))]
                 [new-instr-count : i64
                   (opt-inline-multiblock-cost-instrs (& b4))]
@@ -134002,7 +134055,7 @@
 ;; back edges in block order.
 (define (opt-global-loop-refs [blocks : (& ir.CompilerIrBlockList)]) : OptGlobalCellScan
   (let
-    [index : OptCfgIndex (opt-cfg-index-build blocks)]
+    [index : OptCfgIndex (opt-cfg-index-build-transient blocks)]
     [count : i64 (opt-cfg-index-block-count index)]
     [csr (& index.succs)]
     [open : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
@@ -134037,7 +134090,7 @@
 ;; itself). An untrusted CFG or an exhausted walk budget marks every store.
 (define (opt-global-observed-stores [blocks : (& ir.CompilerIrBlockList)]) : opt_i64_i64_map.Map
   (let
-    [index : OptCfgIndex (opt-cfg-index-build blocks)]
+    [index : OptCfgIndex (opt-cfg-index-build-transient blocks)]
     [count : i64 (opt-cfg-index-block-count index)]
     [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]

@@ -881,20 +881,22 @@
           (surface_ast.surface-ast-read-struct-repr! (&mut reader))
           (begin
             (surface_ast.surface-ast-read-declared-align! (&mut reader))
-            ast.AstStructRepr.Default))
+            (ast.ast-struct-repr-default)))
         (not (codec.surface-ast-reader-valid? (& reader)))))))
 
 (cfg
   compiler-surface-selftest
   (define (surface-ast-declared-align-tests-ok?) : bool
     (and
-      (surface-ast-struct-repr-roundtrip-ok? Default)
+      (surface-ast-struct-repr-roundtrip-ok? (ast.ast-struct-repr-default))
       (surface-ast-struct-repr-roundtrip-ok? (ast.ast-struct-repr-c))
-      (surface-ast-struct-repr-roundtrip-ok? (C 1 (ast.ast-no-field-aligns)))
-      (surface-ast-struct-repr-roundtrip-ok? (C 4096 (ast.ast-no-field-aligns)))
+      (surface-ast-struct-repr-roundtrip-ok?
+        (ast.ast-struct-repr-c-with 1 (ast.ast-no-field-aligns)))
+      (surface-ast-struct-repr-roundtrip-ok?
+        (ast.ast-struct-repr-c-with 4096 (ast.ast-no-field-aligns)))
       (surface-ast-struct-repr-roundtrip-ok?
         (ast.ast-struct-repr-with-field-align
-          (C 32 (ast.ast-no-field-aligns))
+          (ast.ast-struct-repr-c-with 32 (ast.ast-no-field-aligns))
           2
           16))
       (surface-ast-declared-align-rejected? 1 24 0 0)
@@ -1485,7 +1487,7 @@
           (ast.ast-decl-def-struct-id
             struct-id
             (ast.ast-struct-repr-with-field-align
-              (C 16 (ast.ast-no-field-aligns))
+              (ast.ast-struct-repr-c-with 16 (ast.ast-no-field-aligns))
               0
               8)
             No

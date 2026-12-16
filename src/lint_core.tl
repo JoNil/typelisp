@@ -2917,10 +2917,10 @@
       (lint-field-def-list-names
         fields
         (lint-struct-cleanup-names cleanup names))]
-    [(or (Import _ (Spec (Macro call-expr _) _ _ _ _))
-         (Import _ (Spec (MacroDecls call-expr _) _ _ _ _))
-         (Test _ call-expr _ _))
-      (lint-expr-names call-expr names)]
+    [(or (Import _ (Spec (Macro info) _ _ _ _))
+         (Import _ (Spec (MacroDecls info) _ _ _ _)))
+      (lint-expr-names info.call names)]
+    [(Test _ call-expr _ _) (lint-expr-names call-expr names)]
     [(Import _ _) names]
     [(DefDispatch _ _ variants)
       (lint-dispatch-variant-list-names-from variants names 0)]
@@ -3241,11 +3241,11 @@
 ;; importing file alone does not say which of its bare names those are, so
 ;; the unused-import rule cannot attribute a use to it.
 (define (lint-import-kind-lintable?
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [_ : ast.AstMaybeModuleName]) : bool
   (match kind
     [(or (Module) (ModuleItem _)) true]
-    [(or (ModuleAll) (Macro _ _) (MacroDecls _ _)) false]))
+    [(or (ModuleAll) (Macro _) (MacroDecls _)) false]))
 
 (define (lint-stdlib-string-module-name? [module-name : String]) : bool
   (or
@@ -3928,9 +3928,10 @@
           [scan : LintUnsafeScan
             (match decl
               [(ModuleBody _ body) (lint-unsafe-scan-decl-list body)]
-              [(or (Def _ _ _ body) (Import _ (Spec (Macro body _) _ _ _ _))
-                   (Import _ (Spec (MacroDecls body _) _ _ _ _))
-                   (Test _ body _ _))
+              [(or (Import _ (Spec (Macro info) _ _ _ _))
+                   (Import _ (Spec (MacroDecls info) _ _ _ _)))
+                (lint-unsafe-scan-node info.call scope)]
+              [(or (Def _ _ _ body) (Test _ body _ _))
                 (lint-unsafe-scan-node body scope)]
               [(DefFn _ _ params _ body _)
                 (lint-param-list-add-locals! params (&mut scope.shadowed))

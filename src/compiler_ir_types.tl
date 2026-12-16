@@ -1986,7 +1986,10 @@
             (let
               [_ (& (array-ref builder.slots len))]
               unit))]
-        [slots : (__tl_dyn-array ,T) (__tl_make-array ,T len)]
+        ;; Full-write: `0..len` overwritten by `string-runtime-copy-bytes!` below.
+        [slots : (__tl_dyn-array ,T)
+          (unsafe
+            (__tl_make-array-uninit ,T len))]
         (unsafe
           (string.string-runtime-copy-bytes!
             (ptr-cast (__tl_array-data slots) : (MutPtr u8))
@@ -2021,8 +2024,10 @@
             [_ (expr-list-empty)])])]
     `(begin
       (define (,with-capacity-name [capacity : i64]) : ,builder-type
+        ;; Full-write: `len` starts at 0 and bounds all reads; `push!` writes `0..len`.
         (,builder
-          (__tl_make-array ,T (compiler-ir-builder-capacity capacity))
+          (unsafe
+            (__tl_make-array-uninit ,T (compiler-ir-builder-capacity capacity)))
           0))
       (define (,copy-range-name
         [dst : (&mut dst (__tl_dyn-array ,T))]
@@ -2061,7 +2066,10 @@
             (if (< old-cap 1)
               1
               (* old-cap 2))]
-          [bigger : (__tl_dyn-array ,T) (__tl_make-array ,T new-cap)]
+          ;; Full-write: `0..builder.len` copied below; `>= builder.len` written by `push!`.
+          [bigger : (__tl_dyn-array ,T)
+            (unsafe
+              (__tl_make-array-uninit ,T new-cap))]
           (,copy-range-name (&mut bigger) (& builder.slots) builder.len)
           (set! builder.slots bigger)))
       (define (,push-name [builder : (&mut builder ,builder-type)] [item : ,T]) : unit
@@ -2088,7 +2096,8 @@
   [extra : CompilerIrSpmdCallArg]) : CompilerIrSpmdCallArgSeq
   (let
     [slots : (__tl_dyn-array CompilerIrSpmdCallArg)
-      (__tl_make-array CompilerIrSpmdCallArg (+ args.len 1))]
+      (unsafe
+        (__tl_make-array-uninit CompilerIrSpmdCallArg (+ args.len 1)))]
     (compiler-ir-spmd-call-arg-builder-copy-range!
       (&mut slots)
       (& args.slots)
