@@ -5444,8 +5444,14 @@
     (match displacement
       [(Some disp)
         (let
-          ;; gep-disp is 0 here in practice (only Var-index geps carry a
-          ;; folded displacement); merged for totality.
+          [rip
+            (be_scalar.compiler-backend-inline-aggregate-gep-operand
+              backend-state
+              type-segment-bases
+              base
+              offset
+              elem-ty
+              gep-disp)]
           [base-home : String
             (be_facts.compiler-backend-address-base-filter-direct
               (be_operand.compiler-backend-value-scalar-register
@@ -5453,7 +5459,7 @@
                 assignments
                 base))]
           [base-reg : String
-            (if (string.eq base-home "")
+            (if (and (string.eq rip "") (string.eq base-home ""))
               (be_operand.compiler-backend-scavenge-reg
                 alu-dst
                 (be_operand.compiler-backend-two-exclude dst-home x-home)
@@ -5462,14 +5468,18 @@
                 backend-state)
               base-home)]
           [addr : String
-            (be_scalar.compiler-backend-base-address disp base-reg)]
+            (if (string.eq base-reg "")
+              rip
+              (be_scalar.compiler-backend-base-address disp base-reg))]
           [base-asm
             (try
-              (be_operand.compiler-backend-emit-load-value
-                assignments
-                base
-                base-reg
-                backend-state))]
+              (if (string.eq base-reg "")
+                (be_state.ResultCompilerBackend.Ok "")
+                (be_operand.compiler-backend-emit-load-value
+                  assignments
+                  base
+                  base-reg
+                  backend-state)))]
           [x-asm
             (try
               (if float?
@@ -7372,6 +7382,10 @@
         offset
         (& elem-ty)
         gep-fold-disp)]
+    [inline-base? : bool
+      (match (& base)
+        [(Global _) (not (string.eq direct-addr ""))]
+        [_ false])]
     [home-staged-base : String
       (compiler-backend-gep-load-cmp-staged-base (& ctx) load-dst)]
     ;; M6-H: only a spilled load destination reaches the scavenged staging
@@ -7486,6 +7500,7 @@
       [(No) unit])
     (compiler-backend-emit-fused-gep-load-plain-rest
       ctx
+      inline-base?
       gep-fold-disp
       base
       offset
@@ -8041,6 +8056,7 @@
 
 (define (compiler-backend-emit-fused-gep-load-plain-rest
   [ctx : be_state.CompilerBackendEmissionContext]
+  [inline-base? : bool]
   [gep-fold-disp : i64]
   [base : compiler_ir_types.CompilerIrValue]
   [offset : compiler_ir_types.CompilerIrValue]
@@ -8051,11 +8067,12 @@
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   ;; Emit the single load only after pair fusion declines. Its base-register
-  ;; scavenge can add a pending emergency restore.
+  ;; scavenge can add a pending emergency restore. A RIP-relative load needs
+  ;; no base register, so sharing a scavenged one would add a LEA.
   (match (be_operand.compiler-backend-value-as-i64 offset)
     [(Some n)
       (when
-        (< index instrs.len)
+        (and (not inline-base?) (< index instrs.len))
         (let
           [maybe-gep (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)]
           [after-gep : i64 (+ index 1)]
@@ -10542,7 +10559,18 @@
   (when
     (and
       (compiler-backend-load-compare-type? ctx.type-segment-bases load-ty)
-      (be_simd.compiler-backend-var-single-use? ctx.use-counts load-dst))
+      (be_simd.compiler-backend-var-single-use? ctx.use-counts load-dst)
+      ;; The pointer-chase and compare special cases stage the pointer in a
+      ;; register. Let the zero-offset GEP path consume an inline base directly.
+      (match (& ptr)
+        [(Global g)
+          (let
+            [state ctx.backend-state]
+            (not
+              (and
+                (be_state.compiler-backend-inline-aggregate-global? state g)
+                (be_operand.compiler-backend-remat-load-foldable? state g))))]
+        [_ true]))
     (when
       (< index instrs.len)
       (let

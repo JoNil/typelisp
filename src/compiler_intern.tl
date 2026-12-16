@@ -3733,9 +3733,7 @@
       [persistent-name : String (intern-core-persistent-copy core name)]
       [macro-class : u8 (intern-private-macro-prefix-class (& persistent-name))]
       [last-slash : i32
-        (if qualified
-          (cast (intern-private-last-slash (& persistent-name)) : i32)
-          (cast -1 : i32))]
+        (cast (intern-private-last-slash (& persistent-name)) : i32)]
       [gen-idx : i64 (- (- (intern-capacity) 1) next-id)]
       [seg : (&mut core InternGeneratedSegment)
         (&mut
@@ -4930,11 +4928,9 @@
           (set!
             (array-ref seg.macro-prefix-class-slots off)
             (intern-private-macro-prefix-class (& rendered)))
-          (when
-            (array-ref seg.qualified-slots off)
-            (set!
-              (array-ref seg.last-slash-slots off)
-              (cast (intern-private-last-slash (& rendered)) : i32)))))
+          (set!
+            (array-ref seg.last-slash-slots off)
+            (cast (intern-private-last-slash (& rendered)) : i32))))
       rendered)))
 
 (define (intern-compat-state-generated-role-key

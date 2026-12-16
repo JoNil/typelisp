@@ -1,0 +1,21 @@
+# No pattern takes a slash-qualified name (SPEC 4.4.3), at every position and
+# through templates and generated names (#11808). A plain or dotted struct
+# pattern still matches.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+slash_pattern_struct_reject|check-fail|tests/safety/slash_pattern/struct_reject.tl|tests/safety/slash_pattern/struct_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/S is no longer supported; use gen.S
+slash_pattern_template_struct_reject|check-fail|tests/safety/slash_pattern/template_struct_reject.tl|tests/safety/slash_pattern/gen.tl:16:6|error[E0201]: typecheck: slash-qualified name gen/S is no longer supported; use gen.S
+slash_pattern_template_variant_reject|check-fail|tests/safety/slash_pattern/template_variant_reject.tl|tests/safety/slash_pattern/gen.tl:20:6|error[E0201]: typecheck: slash-qualified name gen/K.P is no longer supported; use gen.K.P
+slash_pattern_template_binding_reject|check-fail|tests/safety/slash_pattern/template_binding_reject.tl|tests/safety/slash_pattern/gen.tl:25:6|error[E0201]: typecheck: slash-qualified name gen/K.P is no longer supported; use gen.K.P
+slash_pattern_computed_binding_reject|check-fail|tests/safety/slash_pattern/computed_binding_reject.tl|tests/safety/slash_pattern/computed_binding_reject.tl:20:3|error[E0201]: typecheck: slash-qualified name gen/B is no longer supported; use gen.B
+slash_pattern_computed_typed_reject|check-fail|tests/safety/slash_pattern/computed_typed_reject.tl|tests/safety/slash_pattern/computed_typed_reject.tl:22:3|error[E0201]: typecheck: slash-qualified name gen/B is no longer supported; use gen.B
+slash_pattern_bare_reject|check-fail|tests/safety/slash_pattern/bare_reject.tl|tests/safety/slash_pattern/bare_reject.tl:3:6|error[E0201]: typecheck: slash-qualified name a/b is no longer supported; use a.b
+slash_pattern_variant_reject|check-fail|tests/safety/slash_pattern/variant_reject.tl|tests/safety/slash_pattern/variant_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/E.A is no longer supported; use gen.E.A
+slash_pattern_nested_struct_reject|check-fail|tests/safety/slash_pattern/nested_struct_reject.tl|tests/safety/slash_pattern/nested_struct_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/S is no longer supported; use gen.S
+slash_pattern_borrowed_struct_reject|check-fail|tests/safety/slash_pattern/borrowed_struct_reject.tl|tests/safety/slash_pattern/borrowed_struct_reject.tl:7:8|error[E0201]: typecheck: slash-qualified name gen/S is no longer supported; use gen.S
+slash_pattern_box_struct_reject|check-fail|tests/safety/slash_pattern/box_struct_reject.tl|tests/safety/slash_pattern/box_struct_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/S is no longer supported; use gen.S
+slash_pattern_slice_rest_reject|check-fail|tests/safety/slash_pattern/slice_rest_reject.tl|tests/safety/slash_pattern/slice_rest_reject.tl:3:6|error[E0201]: typecheck: slash-qualified name x/y is no longer supported; use x.y
+slash_pattern_fields_reject|check-fail|tests/safety/slash_pattern/fields_reject.tl|tests/safety/slash_pattern/fields_reject.tl:7:6|error[E0201]: typecheck: slash-qualified name x/y is no longer supported; use x.y
+slash_pattern_or_reject|check-fail|tests/safety/slash_pattern/or_reject.tl|tests/safety/slash_pattern/or_reject.tl:5:6|error[E0201]: typecheck: slash-qualified name gen/B is no longer supported; use gen.B
+slash_pattern_typed_binder_reject|check-fail|tests/safety/slash_pattern/typed_binder_reject.tl|tests/safety/slash_pattern/typed_binder_reject.tl:13:3|error[E0201]: typecheck: slash-qualified name a/b is no longer supported; use a.b
+slash_pattern_plain_struct_ok|run-exit|tests/safety/slash_pattern/plain_struct_ok.tl|42|-

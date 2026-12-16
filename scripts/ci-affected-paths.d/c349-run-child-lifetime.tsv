@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/selfhost-run-child-lifetime.cases	stage2-cli-build-run-and-chooser-smoke	@corpus	Native typelisp run terminates its executable child when the compiler is terminated (#11935).

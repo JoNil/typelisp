@@ -2826,14 +2826,25 @@
         b.instrs.len
         3
         "a dividend in %rax is multiplied there"))
-    (let
-      [ctx (division-ctx 3 3)]
-      [b (mir_obj.mir-fn-builder-new)]
-      (set! ctx.s2 -1)
-      (test.assert-i64-eq
-        (mir_leaf.emit-const-divmod! (&mut b) (& ctx) pi (& v) 24 3 true 10)
-        -1
-        "no division without both scratch registers"))))
+    (for [r (iterator.range 0 2)]
+      (let
+        [ctx (division-ctx (* r 3) (* r 3))]
+        [b (mir_obj.mir-fn-builder-new)]
+        (set! ctx.s2 -1)
+        (test.assert-i64-eq
+          (mir_leaf.emit-const-divmod!
+            (&mut b)
+            (& ctx)
+            pi
+            (& v)
+            24
+            (* r 3)
+            true
+            10)
+          (if (= r 0)
+            -1
+            3)
+          "only a dividend that moves out of %rax needs the second scratch")))))
 
 ;; Lower + optimize `src`, then emit it through the MIR object unit (`mir?`) or
 ;; the legacy asm pipeline. Returns the object bytes; `fn-cnt` gets the number
@@ -7668,6 +7679,65 @@ out:
       "dvsh is on MIR")
     (assert-runs-like-legacy (& src) "1|")))
 
+;; `shb` homes the value of `d` in %rcx while it shifts by `b`: %rcx waits in
+;; a free register around the shift, before the division. `shc` gives the count
+;; and the result one -O2 home in %rcx: the result ends what it held.
+(test
+  mir-scratch-moves-a-value-out-of-rcx-for-a-shift
+  (let
+    [src
+      "(define (shb [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (let [x : i64 (+ d (* c 3))] [y : i64 (shl a (bit-and b 63))] [q : i64 (/ y (+ (bit-and c 7) 1))]
+    (+ x (bit-xor y q))))
+(define (shc [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (let [e : i64 (* a 7)] [f : i64 (* b 11)] [g : i64 (* c 13)] [h : i64 (* d 17)]
+       [k : i64 (bit-xor a b)] [l : i64 (bit-xor c d)] [m : i64 (+ a d)] [o : i64 (+ b c)]
+       [x : i64 (+ e (+ f (+ g (+ h (+ k (+ l (+ m (+ o 0x123456789ab))))))))]
+       [y : i64 (bit-xor e 99)]
+    (let [r : i64 (shr (+ x y) (bit-and y 31))] [p : i64 (/ x (+ (bit-and y 15) 1))]
+      (bit-xor p (+ r (+ x (+ y (+ k l))))))))
+(define (main) : i64 (bit-and (+ (shb 9 3 5 7) (shc 1 2 3 4)) 127))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        (test.assert-true (>= (unit-fn-frame (& u) "shb") 0) "shb is on MIR")
+        (test.assert-true (>= (unit-fn-frame (& u) "shc") 0) "shc is on MIR")))
+    (assert-runs-like-legacy (& src) "120|")))
+
+;; Out of range, the count of `shb` aborts from %rcx after the value there has
+;; moved out, before the shift: the stub exits with count plus width.
+(test
+  mir-scratch-shift-guard-reads-the-count-from-rcx
+  (let
+    [src
+      "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-shift-at [site : (Ptr i64)] [c : i64] [w : i64] [s : i64])
+    (:export-symbol \"tl_shift_abort_at\") : never
+    (stub-exit (+ c w))))
+(define (shb [a : i64] [b : i64] [c : i64] [d : i64]) (:cold) : i64
+  (let [x : i64 (+ d (* c 3))] [y : i64 (shl a b)] [q : i64 (/ y (+ (bit-and c 7) 1))]
+    (+ x (bit-xor y q))))
+(define (main) : i64 (bit-and (+ (shb 9 3 5 7) (shb 1 70 2 3)) 127))
+"]
+    (test.assert-true
+      (>=
+        (unit-fn-frame
+          (& (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2))
+          "shb")
+        0)
+      "shb is on MIR")
+    (assert-runs-like-legacy (& src) "134|")))
+
 (test
   mir-switch-in-a-loop-keeps-its-index
   ;; `outer` and `tagged` compute the index before the loop: its one use runs
@@ -8557,7 +8627,8 @@ join:
 
 ;; Without a stack area the saves align %rsp for calls. An odd number of idle
 ;; ones stays where a function is called, goes ahead of `tl_oob_abort` alone, and
-;; stays where an argument on the stack is read past them.
+;; stays where an argument on the stack is read past them. Nor is %rsp padded
+;; to align it for `tl_oob_abort` alone (`pad9`, `pad11`).
 (test
   mir-idle-saves-go-without-a-stack-area
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -8581,9 +8652,11 @@ extern @g symbol \"g\" : (-> i64 i64) abi c
         (many-values-function "even" two 8 calls)
         (many-values-function "odd" two 10 calls)
         (many-values-function "aborts" two 10 aborts)
+        (many-values-function "pad9" two 9 aborts)
+        (many-values-function "pad11" two 11 aborts)
         (many-values-function "reads" seven 8 reads))]
     [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
-    (for [name (array "even" "odd" "aborts" "reads")]
+    (for [name (array "even" "odd" "aborts" "pad9" "pad11" "reads")]
       (test.assert-i64-eq (unit-fn-frame (& u) name) 0 "no stack area"))
     (test.assert-i64-eq (idle-saves (& u) "even") 0 "two idle saves go")
     (test.assert-i64-eq (idle-saves (& u) "odd") 1 "one would misalign a call")
@@ -9106,3 +9179,100 @@ good:
     (test.assert-true (>= aborts 0) "the abort path uses MIR")
     (test.assert-i64-eq (shr aborts 16) 0 "no %xmm register is written")
     (test.assert-i64-eq (shr calls 32) 1 "an unknown callee may write any")))
+
+;; One abort stub block: copy `src` to %rsi, then call `sym`, with a row at
+;; source column `loc` when `loc >= 0` (else `ud2`), and an optional --debug
+;; line row at its start; returns the block `share-abort-stub!` picks.
+(define (abort-stub-block!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [seen : (&mut lmap.Map)]
+  [src : i64]
+  [sym : (& str)]
+  [loc : i64]
+  [line? : bool]) : i64
+  (let
+    [row : i64 b.rows.len]
+    (mir_obj.mir-fn-builder-begin-block! b)
+    (when line? (mir_obj.mir-fn-builder-note-loc! b (+ 70 b.block-starts.len)))
+    (mir_obj.mir-fn-builder-push-instr!
+      b
+      mir_obj.mir-op-mov-rr
+      8
+      0
+      6
+      src
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-push-instr!
+      b
+      mir_obj.mir-op-call-sym
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      (mir_obj.mir-fn-builder-intern-sym! b sym))
+    (if (>= loc 0)
+      (mir_obj.mir-fn-builder-add-abort-row! b 1 loc "p.tl" "p.tl")
+      (mir_obj.mir-fn-builder-push-instr! b mir_obj.mir-op-ud2 0 0 0 0 0 0 0 0))
+    (mir_leaf.share-abort-stub! b seen (- b.block-starts.len 1) row)))
+
+(test
+  mir-identical-abort-stubs-share-their-block
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [seen (lmap.with-capacity 4)]
+    [oob "tl_oob_abort"]
+    [div "tl_div_abort"]
+    [at "tl_oob_abort_at"]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; Unlocated: the second oob stub shares the first; a div stub does not.
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
+      1
+      "first stub")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
+      1
+      "same stub")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 div -1 false)
+      3
+      "other call")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 false)
+      1
+      "still shared")
+    (test.assert-i64-eq b.instrs.len 6 "a shared stub leaves no code")
+    ;; Located: equal rows share; another row, or other staging, does not.
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 at 5 false)
+      5
+      "row 5")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 at 5 false)
+      5
+      "row 5 again")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 at 9 false)
+      7
+      "row 9")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 1 at 5 false)
+      8
+      "other staging")
+    (test.assert-i64-eq b.rows.len 3 "a shared stub leaves no row")
+    ;; A stub that holds a --debug line row keeps its own code.
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 at 9 true)
+      9
+      "line row")
+    (test.assert-i64-eq
+      (abort-stub-block! (&mut b) (&mut seen) 0 oob -1 true)
+      10
+      "line row")
+    (test.assert-i64-eq b.rows.len 4 "rows kept")))

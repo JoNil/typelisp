@@ -44569,6 +44569,60 @@ b_keep:
           (asm-lacks? asm "    movq %rax, _tl_cell(%rip)\n")))]
     [(Err _) false]))
 
+(test
+  backend-inline-global-load-pair
+  (for [abi (iterator.range 0 2)]
+    (let
+      [program
+        (irt.program
+          "global @pair : PairStorage = runtime-init@init_pair inline 24 8
+           function @init_pair(out=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 24 align 8 output PairStorage result u64 params (u64) source (-> PairStorage) cold {
+           entry:
+             return %0
+           }
+           function @fields() -> i64 vars 4 {
+           entry:
+             %0 = load @pair : u64
+             %1 = gep @pair, 1 : i64
+             %2 = load %1 : i64
+             %3 = add %0, %2 : i64
+             return %3
+           }
+           function @follow() -> i64 vars 2 {
+           entry:
+             %0 = load @pair : u64
+             %1 = load %0 : i64
+             return %1
+           }")]
+      [state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [target : be_state.CompilerBackendTarget
+        (if (= abi 0)
+          (Linux)
+          (Windows))]
+      (be_state.compiler-backend-state-set-scalar-registers-enabled! state true)
+      (match (compiler-backend-test-emit-program-with-state
+        state
+        target
+        (& program)
+        (& (ir.compiler-source-spans-empty))
+        false)
+        [(Ok asm)
+          (let
+            [body (compiler-backend-asm-function-body asm "_tl_fields")]
+            [follow (compiler-backend-asm-function-body asm "_tl_follow")]
+            (test.assert-true
+              (and
+                (asm-has? body "_tl_pair(%rip)" "_tl_pair+8(%rip)")
+                (asm-lacks? body "leaq _tl_pair")
+                (asm-has? follow "movq _tl_pair(%rip)")
+                (asm-lacks? follow "leaq _tl_pair"))
+              "field reads and the pointer chase use RIP-relative operands without staging the base"))]
+        [(Err diag)
+          (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])
+      (backend.compiler-backend-state-release-final-arenas! state))))
+
 ;; (iv) Windows keeps its own `.comm` alignment convention; every other inline
 ;; aggregate shape is target-independent.
 (define (compiler-backend-inline-aggregate-global-windows-shape-ok?) : bool

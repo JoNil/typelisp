@@ -10584,6 +10584,150 @@
     42
     "the late slot retires a zero-use Mov and the chain it fed, keeps a Mov read by a return or by a phi input, folds a branch whose condition is a Mov of a bool literal into a jump and drops the arm it retired, and leaves a branch on a real comparison alone"))
 
+(define (opt-inline-address-test-cells) : opt.OptGlobalCellSummary
+  (match (irt.program
+    "global @fixed : (__tl_dyn-array i64) = runtime-init@init_fixed inline 16 8
+     global @slot : (__tl_dyn-array i64) = 0
+     function @init_fixed(out=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 16 align 8 output (__tl_dyn-array i64) result u64 params (u64) source (-> (__tl_dyn-array i64)) cold {
+     entry:
+       return %0
+     }")
+    [(Program globals functions _ _)
+      (opt-global-cell-summary-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        globals
+        functions)]))
+
+(test
+  dce-late-inline-address-loads
+  (let
+    [cells (opt-inline-address-test-cells)]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [before
+      (opt-dce-late-test-function
+        "read"
+        (irt.blocks
+          "entry:
+             %1 = mov @fixed : (__tl_dyn-array i64)
+             %13 = gep %0, 0 : u8
+             %14 = gep %13, 0 : u8
+             jump body
+           body:
+             %2 = gep %1, 1 : i64
+             %3 = load %2 : i64
+             store_ptr @fixed, %14 : i64
+             %4 = load %1 : u64
+             %5 = gep @fixed, 0 : u8
+             %12 = gep %5, 0 : i64
+             %6 = load %12 : i64
+             %7 = gep %5, 8 : u8
+             %8 = load %7 : i64
+             %9 = add %3, %4 : i64
+             %10 = add %6, %8 : i64
+             %11 = add %9, %10 : i64
+             return %11"))]
+    [expected
+      (irt.blocks
+        "entry:
+           jump body
+         body:
+           %2 = gep @fixed, 1 : i64
+           %3 = load %2 : i64
+           store_ptr @fixed, %0 : i64
+           %4 = load @fixed : u64
+           %6 = load @fixed : i64
+           %7 = gep @fixed, 8 : u8
+           %8 = load %7 : i64
+           %9 = add %3, %4 : i64
+           %10 = add %6, %8 : i64
+           %11 = add %9, %10 : i64
+           return %11")]
+    (match (opt.opt-dce-late-final-pass-cached
+      bases
+      (& cells)
+      (& before)
+      (&mut (opt.opt-use-cache-new)))
+      [(Result (Function _ _ _ _ actual _ _) changed?)
+        (test.assert-true
+          (and changed? (opt.opt-block-list-eq bases (& actual) (& expected)))
+          "the address copies disappear, preserving both sides of the write")])))
+
+(test
+  dce-late-inline-address-refusals
+  (let
+    [cells (opt-inline-address-test-cells)]
+    [params (irt.params "a=%0:i64")]
+    [refused
+      (array
+        "%1 = mov @slot : (__tl_dyn-array i64)
+         store @slot, 0 : (__tl_dyn-array i64)"
+        "%1 = gep @slot, 0 : u8"
+        "%1 = gep @imported, 0 : u8"
+        "%1 = mov @fixed : u8"
+        "%1 = gep @fixed, 0 : u8
+         %1 = mov %0 : u64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = addr_of %1"
+        "%1 = gep @fixed, 0 : u8
+         %6 = call escape(%1) : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, %0 : i64
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 1 : i64
+         %7 = load %6 : i64
+         store_ptr %6, %0 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 1 : i64
+         %7 = load %6 : i64
+         %8 = addr_of %6"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 1 : i64
+         store_ptr @fixed, %0 : i64
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, -1 : i64
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 9 : u8
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = gep %1, 2305843009213693952 : i64
+         %7 = load %6 : i64"
+        "%1 = gep @fixed, 0 : u8
+         %6 = load %1 : u32"
+        "%6 = load %1 : i64
+         %1 = gep @fixed, 0 : u8"
+        "%6 = lt %0, 0 : i64
+         branch %6, take, join
+       take:
+         %1 = gep @fixed, 0 : u8
+         jump join
+       join:")]
+    (for [i (iterator.range 0 (array-length refused))]
+      (let
+        [blocks
+          (irt.blocks
+            (str_cat.str-cat
+              "entry:\n"
+              (string.copy (array-ref refused i))
+              "\n%2 = gep %1, 1 : i64
+               %3 = load %2 : i64
+               %4 = load %1 : u64
+               %5 = add %3, %4 : i64
+               return %5"))]
+        (test.assert-true
+          (match (opt.opt-zero-gep-elim-compute-blocks
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& cells)
+            (&mut (opt.opt-use-cache-new))
+            (& params)
+            9
+            (& blocks))
+            [(NoChange) true]
+            [_ false])
+          (string.copy (array-ref refused i)))))))
+
 ;; --- DCE-LATE: the decided join and its pre-copy -----------------------------
 ;;
 ;; The `found`/`done` shape, spelled the way `cfg_straighten` hands it to the
@@ -73432,7 +73576,7 @@ done:
               abort)))))
     (ir.compiler-ir-function-builder-to-seq builder)))
 
-(define (opt-le-raw-test-cells [writer : String]) : opt.OptGlobalCellSummary
+(define (opt-le-raw-test-checks [writer : String] [reader : String]) : i64
   (match (irt.program
     (str_cat.str-cat
       "global @raw-a : (__tl_dyn-array i64) = runtime-init@init-a
@@ -73457,9 +73601,10 @@ done:
          store_ptr %3, 8 : i64
          return %1
        }
-       function @read-raw(i=%0:i64) -> i64 vars 1 {
-       entry:
-         return %0
+       function @read-raw(i=%0:i64) -> i64 vars 64 {
+       "
+      reader
+      "
        }
        "
       writer))
@@ -73469,21 +73614,24 @@ done:
         [functions (opt-le-raw-test-functions (& functions))]
         [facts (opt.opt-program-facts-build functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
-        (opt.opt-global-cell-summary-build-with-call-memory
-          type-segment-bases
-          (& globals)
-          functions
-          facts
-          call-memory))]))
-
-(define (opt-le-raw-test-checks [writer : String] [checks : String]) : i64
-  (let
-    [cells (opt-le-raw-test-cells writer)]
-    (opt-le-check-count
-      (opt-le-bounds-dom
-        (& cells)
-        (opt-test-symbol "read-raw")
-        (irt.blocks checks)))))
+        [cells
+          (opt.opt-global-cell-summary-build-with-call-memory
+            type-segment-bases
+            (& globals)
+            functions
+            facts
+            call-memory)]
+        (match (opt-function-seq-find functions "read-raw")
+          [(No) -1]
+          [(Some func)
+            (test.assert-true
+              (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+              "valid input to bounds_dom")
+            (opt-le-check-count
+              (opt-le-bounds-dom
+                (& cells)
+                (opt.opt-function-name (& func))
+                (opt.opt-function-blocks (& func))))]))]))
 
 (test
   len-eq-raw-reset-families
@@ -73615,6 +73763,137 @@ done:
            return %0")
       1
       "index 8 is out of bounds at length 8")))
+
+(test
+  len-eq-mutated-local
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = gep @raw-a, 1 : i64
+         %2 = load %1 : i64
+         %3 = addr_of %2
+         store_ptr %3, 0 : i64
+         bounds_check 7, %2 message \"must-trap\"
+         return %0")
+    1
+    "store_ptr changed the local length to zero"))
+
+(test
+  len-eq-mutated-address
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = gep @raw-a, 1 : i64
+         %2 = addr_of %1
+         %3 = addr_of %0
+         store_ptr %2, %3 : u64
+         %4 = load %1 : i64
+         bounds_check 7, %4 message \"check-argument\"
+         return %0")
+    1
+    "the load now reads the argument instead of the descriptor length"))
+
+(test
+  len-eq-mutated-handle
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = mov @raw-a : (__tl_dyn-array i64)
+         %2 = addr_of %1
+         %3 = call tl_alloc(16) : u64
+         %4 = gep %3, 8 : u8
+         store_ptr %4, 0 : i64
+         store_ptr %2, %3 : u64
+         %5 = gep %1, 1 : i64
+         %6 = load %5 : i64
+         bounds_check 7, %6 message \"empty\"
+         return %0")
+    1
+    "the local handle now points to a zero-length descriptor"))
+
+(test
+  len-eq-stable-local
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = mov @raw-a : (__tl_dyn-array i64)
+         %2 = gep %1, 1 : i64
+         %3 = load %2 : i64
+         %4 = mov %3 : i64
+         bounds_check 7, %4 message \"in-range\"
+         return %0")
+    0
+    "a stable descriptor and a copy of its length retain the constant bound"))
+
+;; le_a can be reset to different lengths. Only the guard on its Vec.len
+;; field proves that index 7 fits the slots length loaded into %6.
+(define (opt-le-field-cast-checks [tail : String]) : i64
+  (let
+    [symbols (opt-le-test-symbols)]
+    [cells (opt-le-test-cells symbols)]
+    [blocks
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             %1 = gep @le_a, 8 : u8
+             %2 = load %1 : i64
+             %9 = lt 7, %2 : i64
+             branch %9, guarded, exit
+           guarded:
+             %3 = gep @le_a, 0 : u8
+             %4 = load %3 : (__tl_dyn-array i64)
+             %5 = gep %4, 1 : i64
+             %6 = load %5 : i64
+             "
+          tail
+          "
+             jump exit
+           exit:
+             return %0"))]
+    [func (opt-le-blocks-function symbols.reader blocks)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "valid field guard input to bounds_dom")
+    (opt-le-check-count
+      (opt-le-bounds-dom
+        (& cells)
+        symbols.reader
+        (opt.opt-function-blocks (& func))))))
+
+(test
+  len-eq-mutated-cast-destination
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = cast %6 : i64 to u64
+       %8 = addr_of %7
+       store_ptr %8, 0 : u64
+       bounds_check 7, %7 message \"must-trap\"")
+    1
+    "the field guard cannot cover a cast result overwritten with zero"))
+
+(test
+  len-eq-mutated-cast-operand
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = addr_of %6
+       store_ptr %7, 0 : i64
+       %8 = cast %6 : i64 to u64
+       bounds_check 7, %8 message \"must-trap\"")
+    1
+    "the cast reads zero after the store to the loaded length"))
+
+(test
+  len-eq-stable-cast
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = cast %6 : i64 to u64
+       bounds_check 7, %7 message \"in-range\"")
+    0
+    "the field guard covers a stable reinterpret cast of the slots length"))
 
 ;; Two boxed cells reset from hidden result slots filled by the same
 ;; constructor at one length. `between` runs after the second cell's slot is
@@ -73769,6 +74048,7 @@ done:
         (& cells.arg-global)
         (& (opt-le-params 1)))]
     [copies (opt.OptBoundsDomVarRows (__tl_make-array i64 0))]
+    [sources (opt.opt-bounds-dom-sources 64 (& (opt-le-params 1)) (& blocks))]
     [cmp-facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
     (opt.opt-dom-cmp-facts-push!
       (&mut cmp-facts)
@@ -73776,6 +74056,7 @@ done:
     (opt.opt-len-eq-field-guarded?
       type-segment-bases
       use
+      sources
       copies
       (& cmp-facts)
       0
@@ -76747,6 +77028,15 @@ return 0" true)
     [orphan : opt_i64_i64_map.Map (opt-ag-facts symbols cells false)]
     [slots : (__tl_dyn-array i64)
       (opt.opt-arg-global-slots facts symbols.helper (& (opt-ag-params)) 64)]
+    [sources
+      (opt.opt-bounds-dom-sources
+        64
+        (& (opt-ag-params))
+        (&
+          (irt.blocks
+            "entry:
+             %6 = mov 0 : i64
+             return %6")))]
     [retired : i64
       (opt-ag-swept-checks
         cells
@@ -76800,11 +77090,11 @@ return 0" true)
       [(not (= (opt-ag-fact facts symbols.cabi 2) 0)) 17]
       [(not (= (opt-ag-fact facts symbols.drift 2) (+ 1 le.b))) 11]
       ;; --- the per-var slot table the LE lookups read ---
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 1))) le.a)) 12]
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 2))) le.b)) 13]
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 0))) (- 0 1))) 14]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 1))) le.a) 12]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 2))) le.b) 13]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 0))) -1) 14]
       ;; no var the body defines inherits it
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 6))) (- 0 1))) 15]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 6))) -1) 15]
       ;; --- the decision the class moves ---
       ;; both checks reach their lengths through parameters; with the facts the
       ;; second is retired on the first exactly as if the globals were named
@@ -105538,6 +105828,7 @@ i0.cont:
   [func : (& ir.CompilerIrFunction)]) : opt.OptFunctionPassResult
   (opt.opt-dce-late-final-pass-cached
     type-segment-bases
+    (& (opt.opt-global-cell-summary-empty))
     func
     (&mut (opt.opt-use-cache-new))))
 

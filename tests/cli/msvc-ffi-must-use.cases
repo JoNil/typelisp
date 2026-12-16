@@ -69,13 +69,13 @@ file process-windows-must-use.tl
 (import stdlib.process_runtime as runtime)
 
 (define (discard) : unit
-  (runtime.ProcessWindowsSpawn 0 0 0 0 0 0)
+  (runtime.ProcessWindowsSpawn 0 0 0 0 0 0 0)
   (runtime.ProcessWindowsFailure "" 0 false "" 0)
   unit)
 
 (define (acknowledge) : unit
   (let
-    [_spawn (runtime.ProcessWindowsSpawn 0 0 0 0 0 0)]
+    [_spawn (runtime.ProcessWindowsSpawn 0 0 0 0 0 0 0)]
     [_failure (runtime.ProcessWindowsFailure "" 0 false "" 0)]
     unit))
 end-file
