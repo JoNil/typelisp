@@ -4418,24 +4418,13 @@
           (if (= carry 2)
             (be_operand.compiler-backend-compare-swapped-op op)
             op)]
-        [true-jcc : String
-          (be_scalar.compiler-backend-compare-true-jcc
-            ctx.type-segment-bases
-            (& carry-op)
-            (& operand-ty))]
-        [false-jcc : String
-          (be_scalar.compiler-backend-compare-false-jcc
-            ctx.type-segment-bases
-            (& carry-op)
-            (& operand-ty))]
         (compiler-backend-emit-flags-reuse-branch-rest
           ctx
           fallthrough
-          (Var dst)
           true-label
           false-label
-          true-jcc
-          false-jcc
+          (& carry-op)
+          (& operand-ty)
           instrs
           index
           out)))))
@@ -6919,11 +6908,7 @@
                       (be_operand.compiler-backend-branch-uses-var? lhs cmp-var)))]
                 (if (and
                   (be_facts.compiler-backend-compare-op? op)
-                  (or
-                    (be_simd.compiler-backend-var-single-use?
-                      ctx.use-counts
-                      cmp-dst)
-                    (compiler-backend-var-fuse-safe? backend-state cmp-dst))
+                  (compiler-backend-fuse-ok? ctx cmp-dst)
                   (or mem-is-lhs? mem-is-rhs?)
                   ;; The wide arm renders `cmpq`, so the comparison itself must be
                   ;; at full word width; the narrow arms carry their own width tables.
@@ -13039,31 +13024,36 @@
 ;; exchanged labels. Admitted only when the negation never materializes
 ;; (single-use or fuse-safe), because otherwise its `xorq $1` would land between
 ;; the comparison and the jumps and clobber the flags being reused.
+(define (compiler-backend-fuse-ok?
+  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
+  [var : i64]) : bool
+  (match ctx
+    [(fields backend-state)
+      (or
+        (be_simd.compiler-backend-var-single-use? ctx.use-counts var)
+        (compiler-backend-var-fuse-safe? backend-state var))]))
+
 (define (compiler-backend-flags-not-branch-match
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [dst : i64]
   [next : compiler_ir_types.CompilerIrInstr]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : CompilerBackendMaybeFlagsBranch
-  (match ctx
-    [(fields backend-state)
-      (match next
-        [(UnOp not-dst (Not) not-src (Bool))
-          (if (and
-            (be_operand.compiler-backend-branch-uses-var? not-src dst)
-            (or
-              (be_simd.compiler-backend-var-single-use? ctx.use-counts not-dst)
-              (compiler-backend-var-fuse-safe? backend-state not-dst))
-            (< index instrs.len))
-            (match (compiler_ir_types.compiler-ir-instr-scalar-fact
-              (compiler_ir_types.compiler-ir-instr-seq-ref instrs index))
-              [(Branch cond true-label false-label)
-                (if (be_operand.compiler-backend-branch-uses-var? cond not-dst)
-                  (Some cond false-label true-label (+ index 1))
-                  (No))]
-              [_ (No)])
-            (No))]
-        [_ (No)])]))
+  (match next
+    [(UnOp not-dst (Not) not-src (Bool))
+      (if (and
+        (be_operand.compiler-backend-branch-uses-var? not-src dst)
+        (compiler-backend-fuse-ok? ctx not-dst)
+        (< index instrs.len))
+        (match (compiler_ir_types.compiler-ir-instr-scalar-fact
+          (compiler_ir_types.compiler-ir-instr-seq-ref instrs index))
+          [(Branch cond true-label false-label)
+            (if (be_operand.compiler-backend-branch-uses-var? cond not-dst)
+              (Some cond false-label true-label (+ index 1))
+              (No))]
+          [_ (No)])
+        (No))]
+    [_ (No)]))
 
 ;; The branch that may consume a materialized comparison's own flags: it must be
 ;; the instruction right after the comparison and must read exactly the boolean
@@ -13099,31 +13089,31 @@
 (define (compiler-backend-emit-flags-reuse-branch-rest
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
-  [cond : compiler_ir_types.CompilerIrValue]
   [true-label : i64]
   [false-label : i64]
-  [true-jcc : String]
-  [false-jcc : String]
+  [op : (& compiler_ir_types.CompilerIrBinOp)]
+  [operand-ty : (& compiler_ast_types.AstType)]
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
   (let
+    [b ctx.type-segment-bases]
     [head
       (try
         (be_calls.compiler-backend-emit-branch-with-phi-copies
-          ctx.type-segment-bases
+          b
           ctx.assignments
           ctx.function
           ctx.blocks
           ctx.current-label
-          cond
+          (& (Unit))
           true-label
           false-label
           (compiler-backend-fused-compare-fallthrough instrs index fallthrough)
           ctx.program-index
           ctx.vars
-          true-jcc
-          false-jcc))]
+          (be_scalar.compiler-backend-compare-true-jcc b op operand-ty)
+          (be_scalar.compiler-backend-compare-false-jcc b op operand-ty)))]
     (be_state.compiler-backend-asm-append
       out
       (be_scalar.compiler-backend-emergency-wrap head ctx.backend-state))
@@ -13351,48 +13341,61 @@
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
-  (match (if (be_facts.compiler-backend-compare-op? op)
-    (compiler-backend-flags-branch-match (& ctx) dst (& instrs) index)
-    (CompilerBackendMaybeFlagsBranch.No))
-    [(No)
-      (compiler-backend-emit-instrs-normal
-        ctx
-        fallthrough
-        instr
-        instrs
-        index
-        out)]
-    [(Some cond true-label false-label after)
-      (let
-        [operand-ty : compiler_ast_types.AstType
-          (be_scalar.compiler-backend-binop-operand-ty ctx.types op lhs rhs ty)]
-        [setcc : String
-          (be_scalar.compiler-backend-compare-setcc
-            ctx.type-segment-bases
-            op
-            operand-ty)]
-        [true-jcc : String
-          (be_scalar.compiler-backend-compare-true-jcc
-            ctx.type-segment-bases
-            op
-            operand-ty)]
-        [false-jcc : String
-          (be_scalar.compiler-backend-compare-false-jcc
-            ctx.type-segment-bases
-            op
-            operand-ty)]
-        (if (or
-          (string.eq setcc "")
-          (string.eq true-jcc "")
-          (string.eq false-jcc "")
-          (be_scalar.compiler-backend-binop-f64? ctx.types lhs rhs ty))
-          (compiler-backend-emit-instrs-normal
-            ctx
-            fallthrough
-            instr
-            instrs
-            index
-            out)
+  (let
+    [bases ctx.type-segment-bases]
+    [cmp? (be_facts.compiler-backend-compare-op? op)]
+    [eff-op op]
+    [op-ty
+      (if cmp?
+        (be_scalar.compiler-backend-binop-operand-ty ctx.types op lhs rhs ty)
+        (deref ty))]
+    [matched
+      (if cmp?
+        (compiler-backend-flags-branch-match (& ctx) dst (& instrs) index)
+        (CompilerBackendMaybeFlagsBranch.No))]
+    (match (& op)
+      [(Sub)
+        (when
+          (< index instrs.len)
+          (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
+            [(BinOp cdst cop (Var c) (Var d) cty)
+              (let
+                [a (compiler-backend-edge-flags-var-id lhs)]
+                [b (compiler-backend-edge-flags-var-id rhs)]
+                [swap? (and (= a d) (= b c))]
+                (when
+                  (and
+                    (>= a 0)
+                    (>= b 0)
+                    (!= dst a)
+                    (!= dst b)
+                    (or (and (= a c) (= b d)) swap?)
+                    (= (be_operand.compiler-backend-type-size bases ty) 8)
+                    (compiler-backend-fuse-ok? (& ctx) cdst)
+                    (match (& cop)
+                      [(or (Eq) (Ne))
+                        (compiler_ir_types.ir-type-i64-or-u64? cty)]
+                      [(or (Lt) (Le) (Gt) (Ge)) (= cty.bits 9)]
+                      [_ false]))
+                  (set!
+                    eff-op
+                    (if swap?
+                      (be_operand.compiler-backend-compare-swapped-op cop)
+                      cop))
+                  (set! op-ty (be-ir-ty cty))
+                  (set!
+                    matched
+                    (compiler-backend-flags-branch-match
+                      (& ctx)
+                      cdst
+                      (& instrs)
+                      (+ index 1)))))]
+            [_ unit]))]
+      [_ unit])
+    (match matched
+      [(Some _ tl fl after)
+        (unless
+          (be_scalar.compiler-backend-binop-f64? ctx.types lhs rhs ty)
           (let
             [head
               (try
@@ -13400,35 +13403,34 @@
                   (be_state.compiler-backend-global-shared-view ctx)
                   (No)
                   (be_state.compiler-backend-global-shared-view instr)))]
-            (if (compiler-backend-asm-tail-setcc-materializes? head setcc)
-              (begin
-                (let
-                  [location : String
-                    (be_scalar.compiler-backend-debug-instr-location ctx instr)]
-                  (if (> (string.string-length location) 0)
-                    (be_state.compiler-backend-asm-append out location)
-                    unit))
-                (be_scalar.compiler-backend-emergency-append
-                  out
+            [ok?
+              (or
+                (not cmp?)
+                (compiler-backend-asm-tail-setcc-materializes?
                   head
-                  ctx.backend-state)
-                (compiler-backend-emit-flags-reuse-branch-rest
-                  ctx
-                  fallthrough
-                  cond
-                  true-label
-                  false-label
-                  true-jcc
-                  false-jcc
-                  instrs
-                  after
-                  out))
+                  (be_scalar.compiler-backend-compare-setcc bases eff-op op-ty)))]
+            (try
               (compiler-backend-emit-instrs-after-emitted
-                ctx
+                (& ctx)
                 instr
                 index
                 head
-                out)))))]))
+                out))
+            (return
+              (if ok?
+                (compiler-backend-emit-flags-reuse-branch-rest
+                  ctx
+                  fallthrough
+                  tl
+                  fl
+                  (& eff-op)
+                  (& op-ty)
+                  instrs
+                  after
+                  out)
+                (Ok "")))))]
+      [(No) unit])
+    (compiler-backend-emit-instrs-normal ctx fallthrough instr instrs index out)))
 
 (define (compiler-backend-emit-binop-step-general
   [ctx : be_state.CompilerBackendEmissionContext]
@@ -13481,9 +13483,7 @@
           index)))
     (if (and
       (be_facts.compiler-backend-compare-op? op)
-      (or
-        (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)
-        (compiler-backend-var-fuse-safe? ctx.backend-state dst)))
+      (compiler-backend-fuse-ok? (& ctx) dst))
       (when
         (< index instrs.len)
         (let
@@ -13830,9 +13830,7 @@
                 out))))]
       [(UnOp dst (Not) src (Bool))
         (when
-          (or
-            (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)
-            (compiler-backend-var-fuse-safe? ctx.backend-state dst))
+          (compiler-backend-fuse-ok? (& ctx) dst)
           (when
             (< rest instrs.len)
             (let
@@ -24267,7 +24265,18 @@
         ;; text that comes out.
         ;; Exit and return-arm sinking are full-speed only (not -O1, not -Os),
         ;; and never move the prefix the early-exit shrink-wrap renders by
-        ;; index. Scalar registers are on exactly at the full levels.
+        ;; index. The saving block that carries the shrink-wrapped prologue is
+        ;; pinned too: if cold sinking moved it behind framed blocks, those
+        ;; blocks would run (and unwind) before the prologue spliced at it.
+        ;; Scalar registers are on exactly at the full levels.
+        [placement-pin : i64
+          (let
+            [prefix : i64
+              (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)]
+            (if (compiler_ir_types.compiler-ir-label-some?
+              (compiler_regalloc.compiler-reg-early-exit-saving-label-current))
+              (+ prefix 1)
+              prefix))]
         [emit-blocks-list : compiler_ir_types.CompilerIrBlockList
           (if (and
             compiler-backend-program-has-cold?
@@ -24284,7 +24293,7 @@
                 assignments
                 colored-blocks
                 true
-                (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
+                placement-pin
                 (be_operand.compiler-backend-plan-uses-callee-regs?
                   assignments
                   backend-state)
@@ -24301,7 +24310,7 @@
                     (be_state.compiler-backend-state-optimize-for-size?
                       backend-state)
                     cold?)))
-              (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
+              placement-pin
               (be_operand.compiler-backend-plan-uses-callee-regs?
                 assignments
                 backend-state)
