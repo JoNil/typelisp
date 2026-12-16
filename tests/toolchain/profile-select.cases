@@ -2,7 +2,8 @@
 # select`, `--store --select <mode>` and `--toolchain-profile <id>` resolve
 # one stored import, check its target and every sealed file before any tool
 # runs, and take the build's tools from it alone. The fake xwin tree is
-# imported with copies of the compiler as its tools, so they are real host
+# imported with copies of the compiler as its tools (`.exe` names, which
+# every host admits and Windows needs to spawn them), so they are real host
 # executables (ELF on Linux, PE on Windows). Ambient tool settings are
 # poisoned throughout: none may be consulted under a selection.
 do none
@@ -14,10 +15,13 @@ file hello.tl
 (define (main) : i64
   7)
 end-file
-sh mkdir "{{native-dir}}/tools" "{{native-dir}}/xwin" && cp "{{compiler}}" "{{native-dir}}/tools/lld-link" && cp "{{compiler}}" "{{native-dir}}/tools/llvm-lib" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" "{{native-dir}}/xwin/vc" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" "{{native-dir}}/xwin/ucrt" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" "{{native-dir}}/xwin/um"
+sh mkdir "{{native-dir}}/tools" "{{native-dir}}/xwin" && cp "{{compiler}}" "{{native-dir}}/tools/lld-link.exe" && cp "{{compiler}}" "{{native-dir}}/tools/llvm-lib.exe" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" "{{native-dir}}/xwin/vc" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" "{{native-dir}}/xwin/ucrt" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" "{{native-dir}}/xwin/um"
+# A Windows checkout may rewrite the fixture text with CRLF; write each
+# library's bytes exactly so its archive magic survives on every host.
+sh for f in "{{native-dir}}"/xwin/*/*.lib; do printf '!<arch>\nfixture %s\n' "$(basename "$f")" > "$f"; done
 sh CCV_poison="CC={{native-dir}}/missing-cc TYPELISP_LINUX_CC={{native-dir}}/missing-cc TYPELISP_WINDOWS_LINK={{native-dir}}/missing-link TYPELISP_WINDOWS_LIB={{native-dir}}/missing-lib LIB={{native-dir}}/missing LIBRARY_PATH={{native-dir}}/missing"
 sh CCV_cfg="XDG_CONFIG_HOME={{native-dir}}/config APPDATA={{native-dir}}/config"
-sh CCV_import="toolchain import-windows --vc-lib {{native-dir}}/xwin/vc --ucrt-lib {{native-dir}}/xwin/ucrt --um-lib {{native-dir}}/xwin/um --linker {{native-dir}}/tools/lld-link --archiver {{native-dir}}/tools/llvm-lib --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store"
+sh CCV_import="toolchain import-windows --vc-lib {{native-dir}}/xwin/vc --ucrt-lib {{native-dir}}/xwin/ucrt --um-lib {{native-dir}}/xwin/um --linker {{native-dir}}/tools/lld-link.exe --archiver {{native-dir}}/tools/llvm-lib.exe --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store"
 # Ids that cannot name a record, a missing record, a duplicate flag.
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib" --toolchain-profile xwin
 exit nonzero
@@ -53,7 +57,7 @@ stdout contains "key":"linker","value":"<redacted>","origin":"cli","reason":"too
 # never TYPELISP_WINDOWS_LINK or PATH.
 exec env {{cfg}} {{poison}} PATH="{{native-dir}}/missing" "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib" --link-lib kernel32
 exit nonzero
-stderr contains lld-link' exited with status
+stderr contains lld-link.exe' exited with status
 stderr not-contains missing-link
 # The explicit flag targets Windows only.
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello" --target linux-x86_64 --stdlib-root "{{native-root}}/stdlib" --toolchain-profile xwin.md.console
@@ -61,7 +65,7 @@ exit nonzero
 stderr contains --toolchain-profile xwin.md.console selects a Windows profile; this build targets Linux
 # A reimport with changed tool bytes replaces the record the selection
 # pinned: refused until it is selected again.
-sh printf 'x' >> "{{native-dir}}/tools/llvm-lib"
+sh printf 'x' >> "{{native-dir}}/tools/llvm-lib.exe"
 exec env {{cfg}} "{{compiler}}" {{import}}
 exit 0
 stdout contains stored xwin.md.console md.console
@@ -73,15 +77,15 @@ exit 0
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib"
 exit 0
 # A sealed tool changed after import: rejected by digest before any link.
-sh printf 'x' >> "{{native-dir}}/tools/lld-link"
+sh printf 'x' >> "{{native-dir}}/tools/lld-link.exe"
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib"
 exit nonzero
 stderr contains toolchain profile xwin.md.console (toolchain select): sealed file changed: row
-stderr contains tool-linker/lld-link: wrong-size; reimport the toolchain with --store --select
+stderr contains tool-linker/lld-link.exe: wrong-size; reimport the toolchain with --store --select
 exec env {{cfg}} "{{compiler}}" toolchain select xwin.md.console
 exit 1
 stderr contains cannot select xwin.md.console: sealed file changed: row
-stderr contains tool-linker/lld-link: wrong-size
+stderr contains tool-linker/lld-link.exe: wrong-size
 exec env {{cfg}} "{{compiler}}" {{import}} --select md.console
 exit 0
 stdout contains selected xwin.md.console

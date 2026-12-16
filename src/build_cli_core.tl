@@ -1214,8 +1214,9 @@
           (match options.target
             [(Linux) (set! options.paths.native-tools.linux tools)]
             [(Windows) (set! options.paths.native-tools.windows tools)]))
-        ;; The parent resolved the selection once; this process loads that
-        ;; same generation and revalidates it before its first tool use.
+        ;; The parent resolved the selection once. A worker whose package
+        ;; links an artifact loads that same generation and revalidates it
+        ;; before its first tool use; a library worker runs no tool.
         (unless
           (string.eq (& selected.id) "")
           (let
@@ -1223,7 +1224,8 @@
               (native_tools.select-worker!
                 (&mut options.paths.native-tools)
                 (target_cfg.clone-compiler-target-cfg (& options.target))
-                selected)]
+                selected
+                (build-package-kind-entry? manifest.kind))]
             (unless (string.eq (& why) "") (return (Err why)))))
         (set! options.paths.sysroot sysroot)
         (set! options.paths.extra-tli-paths extra-tli)
@@ -5830,13 +5832,19 @@
     ;; A selected profile's record generation pins its tools, files and roots.
     (match (& tools.selection)
       [(ProfileSealed sealed)
-        (build-package-transcript-field
-          "toolchain-profile"
-          (str_cat.str-cat
-            (string.copy (& sealed.source.id))
-            " "
-            (string.copy (& sealed.source.generation))))]
+        (build-package-selection-transcript (& sealed.source))]
+      [(ProfilePending source) (build-package-selection-transcript source)]
       [_ (string.copy "")])))
+
+(define (build-package-selection-transcript
+  [source : (& native_tools.SelectionSource)])
+  (:cold) : String
+  (build-package-transcript-field
+    "toolchain-profile"
+    (str_cat.str-cat
+      (string.copy (& source.id))
+      " "
+      (string.copy (& source.generation)))))
 
 (define (build-package-link-path-transcript [path : String])
   (:cold) : ResultBuildString

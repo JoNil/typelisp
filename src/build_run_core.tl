@@ -1894,6 +1894,10 @@
   [pdb-name : String])
   (:cold) : ResultSourceToolCommand
   (let
+    [scratch : String
+      (native_tools.compiler-invocation-path
+        (& (fs.dirname (& obj-path)))
+        (& tools.cwd))]
     [args : process.ProcessStringList
       (source-tool-windows-linker-args
         obj-path
@@ -1901,16 +1905,24 @@
         link-inputs
         debug?
         pdb-name)]
-    ;; A selected profile names its library roots; LIB is never read.
     (match (& tools.selection)
+      ;; A selected profile names its library roots; LIB is never read. The
+      ;; linker's exact environment holds only TMP and TEMP, set to the
+      ;; object's own directory (link.exe stages its CVTRES conversion there),
+      ;; never an inherited value.
       [(ProfileSealed sealed)
-        (set!
-          args
-          (process.args-append
-            (source-tool-windows-profile-libpaths sealed)
-            args))]
-      [_ unit])
-    (Ok (source-tool-bind-command (& tools.linker) args))))
+        (Ok
+          (process.command-with-exact-env-list
+            (process.command
+              (process.command-executable (& tools.linker))
+              (process.args-append
+                (source-tool-windows-profile-libpaths sealed)
+                args))
+            (process.env-cons
+              "TMP"
+              (string.copy (& scratch))
+              (process.env-cons "TEMP" scratch (process.env-empty)))))]
+      [_ (Ok (source-tool-bind-command (& tools.linker) args))])))
 
 ;; `/LIBPATH:` for each bound root a selected profile's library files lie
 ;; beneath, in profile root order.

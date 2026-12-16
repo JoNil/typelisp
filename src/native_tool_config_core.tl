@@ -628,13 +628,15 @@
           "")]
       [_ (selection-problem (& slot))])))
 
-;: Seal the selection `source` a package worker received for `target`: the
-;: parent's generation, revalidated again in this process; the rejection, or
-;: "".
+;: Install the selection `source` a package worker received for `target`:
+;: the parent's generation. A worker that will run a tool (`seal?`) loads and
+;: revalidates it in this process; any other keeps it pending, so it never
+;: hashes the profile and any tool use is refused. The rejection, or "".
 (define (select-worker!
   [tools : (&mut InvocationNativeTools)]
   [target : target_cfg.CompilerTargetCfg]
-  [source : SelectionSource]) : String
+  [source : SelectionSource]
+  [seal? : bool]) : String
   (let
     [cwd : String
       (match target
@@ -644,7 +646,9 @@
     (match target
       [(Linux) (set! tools.linux pending)]
       [(Windows) (set! tools.windows pending)])
-    (resolve! tools target)))
+    (if seal?
+      (resolve! tools target)
+      "")))
 
 ;: Why `tools` must run no tool: a rejected or unresolved selection; "".
 (define (selection-problem [tools : (& SourceToolBindings)]) : String
