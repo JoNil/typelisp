@@ -8813,9 +8813,6 @@
                   (build-package-clean-stage (& stage))
                   (io.print-error message)
                   (return 1)])
-              (build-package-lib-snapshot-external-imports!
-                (&mut bundle)
-                (& scope.state.load-session))
               (tc_core.tc-global-call-effects-finish! job)
               (let
                 [code : BuildPackageLibCode
@@ -8834,6 +8831,19 @@
                       target
                       mode
                       request))]
+                ;; Lowering above emits the full bundle's generated objects into
+                ;; the archive; the published interface omits modules an attached
+                ;; upstream bundle owns and pins their imports to its digests.
+                [_prune : unit
+                  (begin
+                    (tli_extract.tli-extract-prune-attached-generated-modules!
+                      (&mut bundle)
+                      (& scope.state.load-session)
+                      (array-length pre-sources)
+                      (& all-sources))
+                    (build-package-lib-snapshot-external-imports!
+                      (&mut bundle)
+                      (& scope.state.load-session)))]
                 ;; The extracted bundle still names package-runtime strings: encode it
                 ;; while the runtime is live, so finishing reads only owned bytes.
                 [interface : ResultBuildPackageLibInterface
