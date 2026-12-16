@@ -1,0 +1,22 @@
+# Safety corpus cases: arguments whose parameter type names an arena, `:invalidate`
+# calls and cleanups that store through `&mut` (#11653, #11921).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+call_flow_branded_global_reject|check-fail|tests/safety/call_flow_branded_global_reject.tl|-|error[E0205]: typecheck: arena `phase` ends here while a value allocated in it is used later
+call_flow_branded_global_ok|run-exit|tests/safety/call_flow_branded_global_ok.tl|4|-
+call_flow_branded_store_reject|check-fail|tests/safety/call_flow_branded_store_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_branded_store_ok|run-exit|tests/safety/call_flow_branded_store_ok.tl|4|-
+call_flow_branded_result_reject|check-fail|tests/safety/call_flow_branded_result_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_branded_result_ok|run-exit|tests/safety/call_flow_branded_result_ok.tl|4|-
+call_flow_branded_invalidate_reject|check-fail|tests/safety/call_flow_branded_invalidate_reject.tl|-|error[E0205]: typecheck: arena `phase` ends here while a value allocated in it is used later
+call_flow_branded_invalidate_ok|run-exit|tests/safety/call_flow_branded_invalidate_ok.tl|4|-
+call_flow_branded_handle_reject|check-fail|tests/safety/call_flow_branded_handle_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_branded_handle_ok|run-exit|tests/safety/call_flow_branded_handle_ok.tl|4|-
+call_flow_invalidate_writer_reject|check-fail|tests/safety/call_flow_invalidate_writer_reject.tl|-|error[E0212]: typecheck: an :invalidate call cannot pass a value tied to the arena it destroys
+call_flow_invalidate_writer_ok|run-exit|tests/safety/call_flow_invalidate_writer_ok.tl|4|-
+call_flow_invalidate_function_value_reject|check-fail|tests/safety/call_flow_invalidate_function_value_reject.tl|-|error[E0212]: typecheck: an :invalidate call cannot pass a value tied to the arena it destroys
+call_flow_cleanup_writer_reject|check-fail|tests/safety/call_flow_cleanup_writer_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_cleanup_writer_ok|run-exit|tests/safety/call_flow_cleanup_writer_ok.tl|4|-
+call_flow_cleanup_writer_callee_reject|check-fail|tests/safety/call_flow_cleanup_writer_callee_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_invalidate_wide_reject|check-fail|tests/safety/call_flow_invalidate_wide_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_invalidate_wide_ok|run-exit|tests/safety/call_flow_invalidate_wide_ok.tl|4|-

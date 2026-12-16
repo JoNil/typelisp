@@ -78,6 +78,8 @@ cli_transcripts_files() {
                 tests/cli/public-package-comptime-templates.cases \
                 tests/cli/public-package-dep-globals.cases \
                 tests/cli/public-package-c-export-abi.cases \
+                tests/cli/public-c327-package-call-flow.cases \
+                tests/cli/public-c345-package-branded.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
@@ -150,6 +152,7 @@ cli_transcripts_files() {
                 tests/cli/public-cold-generated-import.cases \
                 tests/cli/public-generated-importer-local-shadow.cases \
                 tests/cli/public-macro-import-scope.cases \
+                tests/cli/public-flat-import-overlaps.cases \
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-extra-tli-macro-alias.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
