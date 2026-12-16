@@ -484,6 +484,7 @@
   (generated-symbol-handles (__tl_dyn-array InternSlotId))
   (map-slots (__tl_dyn-array u32))
   (pair-fast-cache (__tl_dyn-array i64))
+  (triple-fast-cache (__tl_dyn-array i64))
   (len i64)
   (records-arena i64)
   (map-arena i64)
@@ -540,11 +541,19 @@
       (comptime (size-of (type String)))
       (comptime (size-of (type InternSlotId))))))
 
+;; 1024 sets x 2 ways x 32 B = 64 KiB (one cache line per set).
 (define (intern-structural-pair-fast-cache-capacity) : i64
-  8192)
+  2048)
 
 (define (intern-structural-pair-fast-cache-words) : i64
   (* (intern-structural-pair-fast-cache-capacity) 4))
+
+;; 1024 slots x 32 B = 32 KiB.
+(define (intern-structural-triple-fast-cache-capacity) : i64
+  1024)
+
+(define (intern-structural-triple-fast-cache-words) : i64
+  (* (intern-structural-triple-fast-cache-capacity) 4))
 
 (define (intern-structural-map-max-entries) : i64
   16777215)
@@ -566,6 +575,7 @@
     (__tl_make-array String 256)
     (__tl_make-array InternSlotId 256)
     (__tl_make-array u32 512)
+    (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     0
     0
@@ -634,6 +644,7 @@
   ;; Hot read/probe fields packed at front for L1 locality & compact disp8 loads.
   (pool-count i64)
   (active-structural-pair-fast-cache-address u64)
+  (active-structural-triple-fast-cache-address u64)
   (active-structural-first-raw i64)
   (active-structural-len i64)
   (table-id i64)
@@ -717,6 +728,7 @@
       (array-ref core-cell 0)
       (CompilerInternCore
         0
+        (cast 0 : u64)
         (cast 0 : u64)
         first-raw
         0
@@ -825,14 +837,22 @@
   [owner : i64]
   [len : i64]
   [entries-addr : u64]
-  [fast-addr : u64]) : unit
+  [fast-addr : u64]
+  [triple-fast-addr : u64]) : unit
   (set!
     core.active-structural-first-raw
     (intern-structural-raw-for-index owner 0))
   (set! core.active-structural-len len)
   (set! core.active-structural-pair-fast-cache-address fast-addr)
+  (set! core.active-structural-triple-fast-cache-address triple-fast-addr)
   (set! intern-active-structural-owner owner)
   (set! intern-active-structural-entries-address entries-addr))
+
+(define (intern-structural-cache-address
+  [cache : (& cache (__tl_dyn-array i64))]) : u64
+  (if (> (array-length cache) 0)
+    (intern-i64-array-address (deref cache))
+    (cast 0 : u64)))
 
 (define (intern-core-sync-active-structural!
   [core : (&mut core CompilerInternCore)]) : unit
@@ -851,15 +871,14 @@
       (intern-i64-array-address
         (unsafe
           (deref table).entries))
-      (if (>
-        (array-length
+      (intern-structural-cache-address
+        (&
           (unsafe
-            (deref table).pair-fast-cache))
-        0)
-        (intern-i64-array-address
+            (deref table).pair-fast-cache)))
+      (intern-structural-cache-address
+        (&
           (unsafe
-            (deref table).pair-fast-cache))
-        (cast 0 : u64)))))
+            (deref table).triple-fast-cache))))))
 
 (define (intern-active-structural-sync-slow!
   [cell : (& cell (__tl_dyn-array InternStructuralTable))]) : unit
@@ -870,9 +889,8 @@
       table.owner
       table.len
       (intern-i64-array-address table.entries)
-      (if (> (array-length table.pair-fast-cache) 0)
-        (intern-i64-array-address table.pair-fast-cache)
-        (cast 0 : u64)))))
+      (intern-structural-cache-address (& table.pair-fast-cache))
+      (intern-structural-cache-address (& table.triple-fast-cache)))))
 
 (define (intern-active-structural-sync!
   [cell : (& cell (__tl_dyn-array InternStructuralTable))]) : unit
@@ -901,28 +919,42 @@
 (defmacro (intern-structural-pair-hash [left : Expr] [right : Expr]) : i64
   `(bit-xor ,right (* ,left 6364136223846793005)))
 
-(defmacro (intern-structural-pair-fast-cache-base [left : Expr] [right : Expr]) : i64
-  `(shl (bit-and (intern-structural-pair-hash ,left ,right) 8191) 2))
+(defmacro (intern-structural-fast-cache-slot [mix : Expr]) : i64
+  `(cast (shr (cast (* ,mix -7046029254386353131) : u64) 54) : i64))
 
-(define (intern-structural-ensure-pair-fast-cache!
-  [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]) : unit
-  (let
-    [table : (&mut cell InternStructuralTable) (&mut (array-ref cell 0))]
-    (when
-      (= (array-length table.pair-fast-cache) 0)
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle table.owning-arena))
-        (set!
-          table.pair-fast-cache
-          (__tl_make-array i64 (intern-structural-pair-fast-cache-words))))
-      (+= table.cache-alloc-gen 1)
+(defmacro (intern-structural-pair-fast-cache-base [left : Expr] [right : Expr]) : i64
+  `(shl
+    (intern-structural-fast-cache-slot
+      (intern-structural-pair-hash ,left ,right))
+    3))
+
+(defmacro (intern-structural-triple-fast-cache-base
+  [left : Expr]
+  [middle : Expr]
+  [right : Expr]) : i64
+  `(shl
+    (intern-structural-fast-cache-slot
+      (bit-xor
+        (intern-structural-pair-hash ,left ,middle)
+        (bit-xor ,right (* ,middle 1442695040888963407))))
+    2))
+
+(defmacro (intern-structural-ensure-fast-cache!
+  [cell : Expr]
+  [field : Expr]
+  [words : Expr]) : Expr
+  `(let
+    [cell-ref ,cell]
+    (let
+      [table (&mut (array-ref cell-ref 0))]
       (when
-        (= table.owner intern-active-structural-owner)
-        (unsafe
-          (set!
-            (deref (intern-active-core-mut-ptr)).active-structural-pair-fast-cache-address
-            (intern-i64-array-address table.pair-fast-cache)))))))
+        (= (array-length (__tl-project-field table ,field)) 0)
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle table.owning-arena))
+          (__tl-project-set-field table ,field (__tl_make-array i64 ,words)))
+        (+= table.cache-alloc-gen 1))
+      (intern-i64-array-address (__tl-project-field table ,field)))))
 
 (define (intern-composite-pair-id [left-id : i64] [right-id : i64]) : i64
   (let
@@ -933,13 +965,17 @@
     (unless
       (= fast-addr (cast 0 : u64))
       (let
-        [fast-raw : i64 (intern-active-i64-ref fast-addr (+ fast-base 2))]
-        (when
-          (and
-            (> fast-raw 0)
-            (= (intern-active-i64-ref fast-addr fast-base) left-id)
-            (= (intern-active-i64-ref fast-addr (+ fast-base 1)) right-id))
-          (return fast-raw))))
+        [way : i64 fast-base]
+        (while (< way (+ fast-base 8))
+          (let
+            [fast-raw : i64 (intern-active-i64-ref fast-addr (+ way 2))]
+            (when
+              (and
+                (> fast-raw 0)
+                (= (intern-active-i64-ref fast-addr way) left-id)
+                (= (intern-active-i64-ref fast-addr (+ way 1)) right-id))
+              (return fast-raw)))
+          (+= way 4))))
     (intern-composite-pair-id-slow left-id right-id fast-base)))
 
 (defmacro (intern-active-structural-entry-ptr [address : Expr] [index : Expr]) : (Ptr
@@ -964,15 +1000,27 @@
         (deref (intern-active-core-ptr)).active-structural-pair-fast-cache-address)]
     (when
       (= fast-addr (cast 0 : u64))
-      (intern-structural-ensure-pair-fast-cache!
-        (&mut (array-ref intern-active-core 0).structural-table-cell))
       (set!
         fast-addr
-        (unsafe
-          (deref (intern-active-core-ptr)).active-structural-pair-fast-cache-address)))
-    (intern-active-i64-set! fast-addr fast-base left-id)
-    (intern-active-i64-set! fast-addr (+ fast-base 1) right-id)
-    (intern-active-i64-set! fast-addr (+ fast-base 2) raw)
+        (intern-structural-ensure-fast-cache!
+          (&mut (array-ref intern-active-core 0).structural-table-cell)
+          pair-fast-cache
+          (intern-structural-pair-fast-cache-words)))
+      (unsafe
+        (set!
+          (deref (intern-active-core-mut-ptr)).active-structural-pair-fast-cache-address
+          fast-addr)))
+    ;; Fill the empty way, else evict way 0 for the new entry.
+    (let
+      [way : i64
+        (if (and
+          (!= (intern-active-i64-ref fast-addr (+ fast-base 2)) 0)
+          (= (intern-active-i64-ref fast-addr (+ fast-base 6)) 0))
+          (+ fast-base 4)
+          fast-base)]
+      (intern-active-i64-set! fast-addr way left-id)
+      (intern-active-i64-set! fast-addr (+ way 1) right-id)
+      (intern-active-i64-set! fast-addr (+ way 2) raw))
     raw))
 
 (defmacro (intern-composite-pair-id? [id : Expr]) : bool
@@ -1025,12 +1073,48 @@
   [left-id : i64]
   [middle-id : i64]
   [right-id : i64]) : i64
-  (intern-structural-table-intern
-    (&mut (array-ref intern-active-core 0).structural-table-cell)
-    (intern-structural-kind-triple)
-    left-id
-    middle-id
-    right-id))
+  (let
+    [fast-base : i64
+      (intern-structural-triple-fast-cache-base left-id middle-id right-id)]
+    [fast-addr : u64
+      (unsafe
+        (deref (intern-active-core-ptr)).active-structural-triple-fast-cache-address)]
+    (when
+      (!= fast-addr (cast 0 : u64))
+      (let
+        [fast-raw : i64 (intern-active-i64-ref fast-addr (+ fast-base 3))]
+        (when
+          (and
+            (> fast-raw 0)
+            (= (intern-active-i64-ref fast-addr fast-base) left-id)
+            (= (intern-active-i64-ref fast-addr (+ fast-base 1)) middle-id)
+            (= (intern-active-i64-ref fast-addr (+ fast-base 2)) right-id))
+          (return fast-raw))))
+    (let
+      [raw : i64
+        (intern-structural-table-intern
+          (&mut (array-ref intern-active-core 0).structural-table-cell)
+          (intern-structural-kind-triple)
+          left-id
+          middle-id
+          right-id)]
+      (when
+        (= fast-addr (cast 0 : u64))
+        (set!
+          fast-addr
+          (intern-structural-ensure-fast-cache!
+            (&mut (array-ref intern-active-core 0).structural-table-cell)
+            triple-fast-cache
+            (intern-structural-triple-fast-cache-words)))
+        (unsafe
+          (set!
+            (deref (intern-active-core-mut-ptr)).active-structural-triple-fast-cache-address
+            fast-addr)))
+      (intern-active-i64-set! fast-addr fast-base left-id)
+      (intern-active-i64-set! fast-addr (+ fast-base 1) middle-id)
+      (intern-active-i64-set! fast-addr (+ fast-base 2) right-id)
+      (intern-active-i64-set! fast-addr (+ fast-base 3) raw)
+      raw)))
 
 (defmacro (intern-composite-triple-id? [id : Expr]) : bool
   `(let
@@ -1519,11 +1603,16 @@
   [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]) : unit
   (let
     [table : (&mut cell InternStructuralTable) (&mut (array-ref cell 0))]
-    [fast-len : i64 (array-length table.pair-fast-cache)]
+    [pair-fast-len : i64 (array-length table.pair-fast-cache)]
+    [triple-fast-len : i64 (array-length table.triple-fast-cache)]
     [fast-entries : i64
-      (if (> fast-len 0)
-        (intern-structural-pair-fast-cache-capacity)
-        0)]
+      (+
+        (if (> pair-fast-len 0)
+          (intern-structural-pair-fast-cache-capacity)
+          0)
+        (if (> triple-fast-len 0)
+          (intern-structural-triple-fast-cache-capacity)
+          0))]
     [by-record? : bool
       (< (* table.len 8) (+ (array-length table.map-slots) fast-entries))]
     [index : i64 0]
@@ -1532,41 +1621,20 @@
       (while (< index (array-length table.map-slots))
         (set! (array-ref table.map-slots index) (cast 0 : u32))
         (+= index 1))
-      (set! index 2)
-      (while (< index fast-len)
-        (set! (array-ref table.pair-fast-cache index) 0)
-        (+= index 4))
       (set! index 0))
+    ;; Always clear both fast caches: stale raw ids name the old owner.
+    (let
+      [cache-index : i64 2]
+      (while (< cache-index pair-fast-len)
+        (set! (array-ref table.pair-fast-cache cache-index) 0)
+        (+= cache-index 4)))
+    (let
+      [cache-index : i64 3]
+      (while (< cache-index triple-fast-len)
+        (set! (array-ref table.triple-fast-cache cache-index) 0)
+        (+= cache-index 4)))
     (while (< index table.len)
-      (when
-        by-record?
-        (let
-          [entry-ptr : (Ptr InternStructuralEntry)
-            (unsafe
-              (ptr-offset
-                (ptr-cast
-                  (__tl_array-data table.entries)
-                  : (Ptr InternStructuralEntry))
-                index))]
-          [kind : i64
-            (cast
-              (unsafe
-                (deref entry-ptr).kind)
-              : i64)]
-          (intern-structural-table-map-clear-index! table index)
-          (when
-            (and (= kind (intern-structural-kind-pair)) (> fast-entries 0))
-            (set!
-              (array-ref
-                table.pair-fast-cache
-                (+
-                  (intern-structural-pair-fast-cache-base
-                    (unsafe
-                      (deref entry-ptr).left)
-                    (unsafe
-                      (deref entry-ptr).right))
-                  2))
-              0))))
+      (when by-record? (intern-structural-table-map-clear-index! table index))
       (set! (array-ref table.rendered-names index) "")
       (set!
         (array-ref table.generated-symbol-handles index)
@@ -1591,24 +1659,15 @@
       (let
         [owner : i64 (array-ref cell 0).owner]
         [floor-cache-gen : i64 (array-ref cell 0).floor-cache-alloc-gen]
-        [saved-cache-gen : i64 (array-ref cell 0).cache-alloc-gen]
-        [saved-fast : (__tl_dyn-array i64)
-          (if grew-cache?
-            (__tl_make-array i64 0)
-            (owned_view.compiler-owned-reference-shared-view
-              (& (array-ref cell 0).pair-fast-cache)))]
         (intern-structural-table-release-generations! cell)
         (set!
           (array-ref cell 0)
           (owned_view.compiler-owned-element-view cell 1))
         (set! (array-ref cell 0).owner owner)
         (set! (array-ref cell 0).floor-cache-alloc-gen floor-cache-gen)
-        (set! (array-ref cell 0).pair-fast-cache saved-fast)
-        (set!
-          (array-ref cell 0).cache-alloc-gen
-          (if grew-cache?
-            floor-cache-gen
-            saved-cache-gen))
+        (set! (array-ref cell 0).pair-fast-cache (__tl_make-array i64 0))
+        (set! (array-ref cell 0).triple-fast-cache (__tl_make-array i64 0))
+        (set! (array-ref cell 0).cache-alloc-gen floor-cache-gen)
         (when
           grew-map?
           (for [i
@@ -1622,6 +1681,7 @@
     (when
       (and grew-cache? (not (or grew-records? grew-map?)))
       (set! (array-ref cell 0).pair-fast-cache (__tl_make-array i64 0))
+      (set! (array-ref cell 0).triple-fast-cache (__tl_make-array i64 0))
       (set!
         (array-ref cell 0).cache-alloc-gen
         (array-ref cell 0).floor-cache-alloc-gen))))
@@ -4059,6 +4119,7 @@
     (__tl_make-array
       (CompilerInternCore
         0
+        (cast 0 : u64)
         (cast 0 : u64)
         0
         0

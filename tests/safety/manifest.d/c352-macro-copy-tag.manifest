@@ -1,0 +1,6 @@
+# Safety corpus cases: an exemption that typing gives a store holds only when every
+# macro copy of it has it (#11732).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_copy_region_tag_reject|check-fail|tests/safety/macro_copy_region_tag_reject.tl|-|error[E0205]: typecheck: cannot call `f` here: it allocates in the active arena and may store an allocation through this argument
+macro_copy_region_tag_ok|run-exit|tests/safety/macro_copy_region_tag_ok.tl|0|-

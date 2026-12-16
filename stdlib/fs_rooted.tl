@@ -1,4 +1,4 @@
-;# Exclusive staging creation through retained directory owners on Linux and Windows.
+;# Rooted staging and read-only access through retained directories on Linux and Windows.
 ;# Bind each acquisition with its declared cleanup and inspect its status before use.
 ;#
 ;# ```typelisp
@@ -11,10 +11,10 @@
 ;#       1)))
 ;# ```
 (import stdlib.fs)
-(cfg linux (import stdlib.byte_buf))
-(cfg linux (import stdlib.fs_rooted_linux as native))
-(cfg linux (import stdlib.string))
-(cfg linux (import stdlib.string_utf8))
+(cfg (not windows) (import stdlib.byte_buf))
+(cfg (not windows) (import stdlib.fs_rooted_linux as native))
+(cfg (not windows) (import stdlib.string))
+(cfg (not windows) (import stdlib.string_utf8))
 (cfg windows (import stdlib.fs_rooted_windows as native))
 (cfg test (import stdlib.test))
 
@@ -53,7 +53,7 @@
 
 ;: A move-only owner of one native directory in the active arena.
 (cfg
-  linux
+  (not windows)
   (defstruct Directory
     (:cleanup drop-directory)
     (owner native.FsLinuxRootedDirectory (:opaque) (:owned))
@@ -68,7 +68,7 @@
 
 ;: A move-only owner of one exclusively created file in the active arena.
 (cfg
-  linux
+  (not windows)
   (defstruct File
     (:cleanup drop-file)
     (owner native.FsLinuxRootedFile (:opaque) (:owned))
@@ -97,7 +97,7 @@
 
 ;: Translate Linux creation outcomes into the portable taxonomy.
 (cfg
-  linux
+  (not windows)
   (define (linux-outcome [outcome : native.FsLinuxRootedResult]) : Outcome
     (match outcome
       [(LinuxRootedOk) Ok]
@@ -204,7 +204,7 @@
 
 ;: Extend the Linux leaf's byte-shape checks with the shared UTF-8 decoder and colon rejection.
 (cfg
-  linux
+  (not windows)
   (define (linux-component-outcome [name : (& str)]) : Outcome
     (cond
       [(>
@@ -294,7 +294,7 @@
 ;: Pin one created inode until publication. Keeping the reader live prevents
 ;: an unlink and recreate from recycling the same device and inode numbers.
 (cfg
-  linux
+  (not windows)
   (defstruct FileIdentity
     (:cleanup drop-file-identity)
     (pin native.FsLinuxRootedReadFile (:opaque) (:owned))))
@@ -397,23 +397,196 @@
       Closed)
     (linux-outcome (native.linux-rooted-read-file-close! (&mut identity.pin)))))
 
+;: Open a standalone read-only query's root with the same final-component
+;: policy as open-root, without requiring a cancellation source.
+(define (inspect-root [path : (& str)]) : Directory
+  (cfg
+    windows
+    (Directory (native.inspect-root path))
+    (let
+      [len (string.string-length path)]
+      (Directory
+        (if (and (> len 1) (= (string.char-at path (- len 1)) '/'))
+          (native.linux-rooted-failed-directory
+            native.LinuxRootedInvalidComponent)
+          (native.linux-rooted-inspect-root path))
+        Ok))))
+
+;: Poll for a non-interruptible read-only walk.
+(define (continue-read [_step : fs.RootedReadStep]) : bool
+  false)
+
 ;: Open an existing physical directory relative to the retained parent.
 (define (reopen-directory [parent : (& Directory)] [name : (& str)]) : Directory
   (cfg
     windows
-    (Directory
-      (native.reopen-directory (& parent.owner) name 255 never-cancelled))
+    (Directory (native.inspect-directory (& parent.owner) name 255))
     (let
       [validation : Outcome (linux-component-outcome name)]
       (Directory
         (if (ok? validation)
-          (native.linux-rooted-reopen-directory
-            (& parent.owner)
-            name
-            never-cancelled)
+          (native.linux-rooted-inspect-directory (& parent.owner) name)
           (native.linux-rooted-failed-directory
             native.LinuxRootedInvalidComponent))
         validation))))
+
+;: Each scan uses a fresh read-only cursor, independent of the retained owner.
+;: NUL-separated names keep embedded newlines and exact Git spelling intact.
+(defstruct Listing
+  (status Status)
+  (names String)
+  (count i64))
+
+;: Limit the listing's total bytes (including terminators) and number of
+;: names. Check both outcomes before consuming names in the active arena.
+(define (list-directory
+  [dir : (& Directory)]
+  [byte-limit : i64]
+  [name-limit : i64]
+  [cancel : (-> fs.RootedReadStep bool)]) : Listing
+  (when
+    (or (< byte-limit 0) (< name-limit 0))
+    (return (Listing (Status LengthMismatch Closed) "" 0)))
+  (let
+    [result
+      (cfg
+        windows
+        (native.list-directory (& dir.owner) byte-limit name-limit cancel)
+        (native.linux-rooted-list-directory
+          (& dir.owner)
+          byte-limit
+          name-limit
+          cancel))]
+    [status
+      (cfg
+        windows
+        (windows-status (tuple-ref result 0))
+        (let
+          [scan (tuple-ref result 0)]
+          (Status (linux-outcome scan.operation) (linux-outcome scan.close))))]
+    (Listing status (tuple-ref result 1) (tuple-ref result 2))))
+
+;: A move-only read cursor for one existing physical regular file.
+(cfg
+  (not windows)
+  (defstruct Reader
+    (:cleanup drop-reader)
+    (owner native.FsLinuxRootedReadFile (:opaque) (:owned))
+    (local-error Outcome (:opaque))))
+
+(cfg
+  windows
+  (defstruct Reader
+    (:cleanup drop-reader)
+    (owner native.Reader (:opaque) (:owned))))
+
+;: Open one UTF-8 component without following links. Bind with drop-reader.
+(define (open-reader
+  [parent : (& Directory)]
+  [name : (& str)]
+  [cancel : (-> fs.RootedReadStep bool)]) : Reader
+  (cfg
+    windows
+    (Reader
+      (native.inspect-reader (& parent.owner) name 255 (cancel fs.OpenReader)))
+    (let
+      [validation (linux-component-outcome name)]
+      (Reader
+        (if (ok? validation)
+          (if (cancel fs.OpenReader)
+            (native.linux-rooted-failed-read-file native.LinuxRootedCancelled)
+            (native.linux-rooted-inspect-file (& parent.owner) name))
+          (native.linux-rooted-failed-read-file
+            native.LinuxRootedInvalidComponent))
+        validation))))
+
+;: Inspect acquisition and any close after a failed kind check.
+(define (reader-status [reader : (& Reader)]) : Status
+  (cfg
+    windows
+    (windows-status (native.reader-status (& reader.owner)))
+    (Status
+      (match reader.local-error
+        [(InvalidUtf8 offset) (InvalidUtf8 offset)]
+        [(NameTooLong) NameTooLong]
+        [_
+          (linux-outcome
+            (native.linux-rooted-read-file-result (& reader.owner)))])
+      (linux-outcome
+        (native.linux-rooted-read-file-close-result (& reader.owner))))))
+
+;: Match the size and, on Linux, owner execute bit through the read cursor.
+(define (check-reader
+  [reader : (& Reader)]
+  [length : i64]
+  [_executable : bool]
+  [cancel : (-> fs.RootedReadStep bool)]) : Outcome
+  (when (cancel fs.CheckReader) (return Cancelled))
+  (cfg
+    windows
+    (let
+      [result (native.reader-info (& reader.owner))]
+      [info (tuple-ref result 1)]
+      [operation (native.reader-info-outcome (tuple-ref result 0) (& info))]
+      (cond
+        [(not (native.ok-outcome? operation)) (windows-outcome operation)]
+        [(!= length info.length) LengthMismatch]
+        [else Ok]))
+    (let
+      [info (native.linux-rooted-inspect-metadata (& reader.owner))]
+      (cond
+        [(not (native.linux-rooted-result-ok? info.result))
+          (linux-outcome info.result)]
+        [(!= length info.length) LengthMismatch]
+        [(!= _executable info.executable) ModeFailure]
+        [else Ok]))))
+
+;: A positive request returns progress or zero at EOF. Storage is caller-owned.
+(defenum ReadResult
+  (:must-use)
+  (Ok i64)
+  (Err Outcome))
+
+;: Read up to one MiB into initialized storage. A short read is progress.
+(define (read-into!
+  [reader : (&mut Reader)]
+  [storage : (&mut bytes)]
+  [count : i64]
+  [cancel : (-> fs.RootedReadStep bool)]) : ReadResult
+  (when (or (<= count 0) (> count 1048576)) (return (Err LengthMismatch)))
+  (cfg
+    windows
+    (match (native.read-once!
+      (&mut reader.owner)
+      storage
+      count
+      (cancel fs.ReadBytes))
+      [(Progress n) (Ok n)]
+      [(EndOfFile) (Ok 0)]
+      [(ZeroRequest) (Err LengthMismatch)]
+      [(ReadError reason) (Err (windows-outcome reason))])
+    (begin
+      (while (not (cancel fs.ReadBytes))
+        (match (native.linux-rooted-read-once!
+          (&mut reader.owner)
+          storage
+          count)
+          [(Interrupted) unit]
+          [(Complete result)
+            (return
+              (if (native.linux-rooted-read-into-ok? (& result))
+                (Ok (native.linux-rooted-read-into-count (& result)))
+                (Err
+                  (linux-outcome
+                    (native.linux-rooted-read-into-operation (& result))))))]))
+      (Err Cancelled))))
+
+;: Release a reader once. A second call returns Closed.
+(define (close-reader! [reader : (&mut Reader)]) : Outcome
+  (cfg
+    windows
+    (windows-outcome (native.close-reader! (&mut reader.owner)))
+    (linux-outcome (native.linux-rooted-read-file-close! (&mut reader.owner)))))
 
 ;: Linux name mutations require a directory controlled by the effective user.
 ;: Windows callers choose a cache root with a trusted ACL.

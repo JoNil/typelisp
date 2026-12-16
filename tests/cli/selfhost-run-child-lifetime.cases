@@ -23,8 +23,8 @@ direct_child() {
     parent=$1
     for children in /proc/"$parent"/task/*/children; do
         [ -r "$children" ] || continue
-        for pid in $(cat "$children"); do
-            first=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | head -n 1 || true)
+        for pid in $(cat "$children" 2>/dev/null); do
+            first=$({ tr '\0' '\n' < "/proc/$pid/cmdline"; } 2>/dev/null | head -n 1 || true)
             case "$first" in
                 /tmp/typelisp-run-*/main) printf '%s\n' "$pid"; return 0 ;;
             esac
@@ -76,7 +76,7 @@ check_signal() {
     fi
     for proc in /proc/[0-9]*; do
         [ -d "$proc" ] || continue
-        first=$(tr '\0' '\n' < "$proc/cmdline" 2>/dev/null | head -n 1 || true)
+        first=$({ tr '\0' '\n' < "$proc/cmdline"; } 2>/dev/null | head -n 1 || true)
         case "$first" in
             /tmp/typelisp-run-"$parent"-*/main)
                 echo "leaked child ${proc#/proc/}: $first" >&2

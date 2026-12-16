@@ -3,6 +3,7 @@
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 (cfg linux (import stdlib.fs_rooted_linux as native))
 (cfg windows (import stdlib.fs_rooted_windows as native))
@@ -272,6 +273,326 @@
     0
     25))
 
+(define (cancel-scan [step : fs.RootedReadStep]) : bool
+  (match step
+    [(ReadPage) true]
+    [_ false]))
+
+(define pages : i64
+  0)
+(define names-checked : i64
+  0)
+
+(define (scan-until
+  [dir : (& rooted.Directory)]
+  [limit : i64]
+  [page : i64]
+  [name : i64]) : rooted.Listing
+  (set! pages 0)
+  (set! names-checked 0)
+  (rooted.list-directory
+    dir
+    65536
+    limit
+    (lambda ([step : fs.RootedReadStep]) : bool
+      (match step
+        [(ReadPage)
+          (+= pages 1)
+          (= pages page)]
+        [(CheckName)
+          (+= names-checked 1)
+          (= names-checked name)]
+        [_ false]))))
+
+(define (stopped? [scan : (& rooted.Listing)] [cancelled : bool]) : bool
+  (and
+    (match scan.status.operation
+      [(Cancelled) cancelled]
+      [(LengthMismatch) (not cancelled)]
+      [_ false])
+    (match scan.status.close
+      [(Ok) true]
+      [_ false])
+    (= scan.count 0)
+    (string.eq (& scan.names) "")))
+
+;; The names alone exceed one 32 KiB page on both hosts. A zero budget
+;; must stop at the first real name, before the next page can cancel.
+(define (page-tests [parent : (& rooted.Directory)]) : i64
+  (with
+    ([dir
+        (rooted.create-directory parent "pages" rooted.never-cancelled)
+        rooted.drop-directory])
+    (let
+      [empty (scan-until (& dir) 0 0 1)]
+      (unless
+        (and
+          (rooted.ok? empty.status.operation)
+          (rooted.ok? empty.status.close)
+          (= empty.count 0)
+          (= names-checked 0))
+        (return 83)))
+    (for [i (iterator.range 0 192)]
+      (let
+        [part "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"]
+        [name
+          (string.concat4-borrowed
+            (& part)
+            (& part)
+            (& part)
+            (& (string.int->string i)))]
+        (with
+          ([file
+              (rooted.create-file (& dir) (& name) rooted.never-cancelled)
+              rooted.drop-file])
+          (unless
+            (and
+              (rooted.ok? (rooted.file-status (& file)).operation)
+              (rooted.ok? (rooted.close-file! (&mut file))))
+            (return 84)))))
+    (unless
+      (and
+        (stopped? (& (scan-until (& dir) 0 2 0)) false)
+        (= pages 1)
+        (= names-checked 1))
+      (return 85))
+    (unless
+      (and
+        (stopped? (& (scan-until (& dir) 192 2 0)) true)
+        (= pages 2)
+        (> names-checked 0)
+        (< names-checked 192))
+      (return 86))
+    (unless
+      (and
+        (stopped? (& (scan-until (& dir) 192 0 2)) true)
+        (= names-checked 2)
+        (= pages 1))
+      (return 87))
+    (unless
+      (and
+        (stopped? (& (scan-until (& dir) 191 0 0)) false)
+        (> pages 1)
+        (= names-checked 192))
+      (return 88))
+    (for [_i (iterator.range 0 2)]
+      (let
+        [all (scan-until (& dir) 192 0 0)]
+        (unless
+          (and
+            (rooted.ok? all.status.operation)
+            (rooted.ok? all.status.close)
+            (= all.count 192)
+            (= names-checked 192)
+            (> pages 1))
+          (return 89))))
+    (let
+      [removed (rooted.remove-owned-tree! parent "pages" (&mut dir))]
+      (if (and (rooted.ok? removed.operation) (rooted.ok? removed.close))
+        0
+        90))))
+
+;; The retained directory has moved twice. Reading it must neither visit the
+;; replacement nor advance the next scan (including after a failed scan).
+(define (listing-tests [dir : (& rooted.Directory)]) : i64
+  (let
+    [before (close-count)]
+    [limited (rooted.list-directory dir 15 1 rooted.continue-read)]
+    (unless
+      (and
+        (match limited.status.operation
+          [(LengthMismatch) true]
+          [_ false])
+        (rooted.ok? limited.status.close))
+      (return 71))
+    (cfg
+      windows
+      (native.inject! native.FlushAndClose)
+      (native.linux-rooted-test-fail-on!
+        native.fs-linux-rooted-syscall-kind-close
+        (+ (close-count) 1)
+        5))
+    (let
+      [stopped (rooted.list-directory dir 15 2 cancel-scan)]
+      (cfg windows (native.inject! native.Normal))
+      (unless
+        (and
+          (match stopped.status.operation
+            [(Cancelled) true]
+            [_ false])
+          (match stopped.status.close
+            [(CloseFailure) true]
+            [_ false]))
+        (return 72)))
+    (let
+      [short (rooted.list-directory dir 14 2 rooted.continue-read)]
+      (unless
+        (and
+          (match short.status.operation
+            [(LengthMismatch) true]
+            [_ false])
+          (rooted.ok? short.status.close))
+        (return 73)))
+    (let
+      [i : i64 0]
+      (while (< i 2)
+        (let
+          [scan (rooted.list-directory dir 15 2 rooted.continue-read)]
+          [names (fs.read-dir-split scan.names (cast 0 : char))]
+          [a (fs.string-vector-get (& names) 0 "")]
+          [b (fs.string-vector-get (& names) 1 "")]
+          (unless
+            (and
+              (rooted.ok? scan.status.operation)
+              (rooted.ok? scan.status.close)
+              (= scan.count 2)
+              (or
+                (and (string.eq (& a) "regular") (string.eq (& b) "é😀"))
+                (and (string.eq (& b) "regular") (string.eq (& a) "é😀"))))
+            (return 74)))
+        (+= i 1)))
+    (if (= (close-count) (+ before 5))
+      0
+      75)))
+
+(cfg
+  linux
+  (define (fail-next! [kind : i64] [code : i64]) : unit
+    (native.linux-rooted-test-fail-on!
+      kind
+      (+ (native.linux-rooted-test-call-count kind) 1)
+      code)))
+
+;; The inventory cannot infer corruption from a transient open or stat.
+;; Resolution conflicts and an actual non-file remain physical mismatches.
+(cfg
+  linux
+  (define (inspection-errors
+    [parent : (& rooted.Directory)]
+    [dir : (& rooted.Directory)]) : i64
+    (fail-next! native.fs-linux-rooted-syscall-kind-openat 11)
+    (with
+      ([root (rooted.inspect-root ".") rooted.drop-directory])
+      (match (rooted.directory-status (& root)).operation
+        [(IoFailure) unit]
+        [_ (return 91)]))
+    (fail-next! native.fs-linux-rooted-syscall-kind-reopen-directory 11)
+    (with
+      ([child (rooted.reopen-directory parent "moved") rooted.drop-directory])
+      (match (rooted.directory-status (& child)).operation
+        [(IoFailure) unit]
+        [_ (return 92)]))
+    (let
+      [errors : (Array i64 4) (array 11 18 40 6)]
+      (for [item (& errors)]
+        (let
+          [code (deref item)]
+          (fail-next! native.fs-linux-rooted-syscall-kind-reopen code)
+          (with
+            ([reader
+                (rooted.open-reader dir "regular" rooted.continue-read)
+                rooted.drop-reader])
+            (let
+              [status (rooted.reader-status (& reader))]
+              (unless
+                (and
+                  (closed? status.close)
+                  (match status.operation
+                    [(IoFailure) (= code 11)]
+                    [(UnsafeResolution) (or (= code 18) (= code 40))]
+                    [(WrongKind) (= code 6)]
+                    [_ false]))
+                (return 93)))))))
+    (fail-next! native.fs-linux-rooted-syscall-kind-fstat 11)
+    (with
+      ([reader
+          (rooted.open-reader dir "regular" rooted.continue-read)
+          rooted.drop-reader])
+      (let
+        [status (rooted.reader-status (& reader))]
+        (unless
+          (and
+            (match status.operation
+              [(IoFailure) true]
+              [_ false])
+            (rooted.ok? status.close))
+          (return 94))))
+    0))
+
+;; Change the name after acquisition. Both metadata and bytes must describe
+;; the original reader, and a cancelled read must not consume any bytes.
+(define (reader-tests [dir : (& rooted.Directory)]) : i64
+  (let
+    [before (close-count)]
+    (with
+      ([reader
+          (rooted.open-reader dir "regular" rooted.continue-read)
+          rooted.drop-reader])
+      (unless
+        (rooted.ok? (rooted.reader-status (& reader)).operation)
+        (return 76))
+      (when
+        (!= (fs.rename-status "claim/moved/regular" "claim/moved/original") 0)
+        (return 77))
+      (when
+        (!= (fs.rename-status "claim/second/regular" "claim/moved/regular") 0)
+        (return 78))
+      (let
+        [storage (byte_buf.from-array (__tl_make-array u8 8))]
+        (unless
+          (and
+            (rooted.ok?
+              (rooted.check-reader (& reader) 7 false rooted.continue-read))
+            (not
+              (rooted.ok?
+                (rooted.check-reader (& reader) 12 false rooted.continue-read)))
+            (=
+              (rooted.ok?
+                (rooted.check-reader (& reader) 7 true rooted.continue-read))
+              (cfg windows true false))
+            (match (rooted.read-into!
+              (&mut reader)
+              (byte_buf.as-mut-bytes (&mut storage))
+              8
+              (lambda ([_step : fs.RootedReadStep]) : bool
+                true))
+              [(Err (Cancelled)) true]
+              [_ false])
+            (match (rooted.read-into!
+              (&mut reader)
+              (byte_buf.as-mut-bytes (&mut storage))
+              8
+              rooted.continue-read)
+              [(Ok count) (= count 7)]
+              [_ false])
+            (string.eq
+              (&
+                (byte_buf.bytes-to-string
+                  (byte_buf.bytes-slice-view
+                    (byte_buf.as-bytes (& storage))
+                    0
+                    7)))
+              "payload")
+            (match (rooted.read-into!
+              (&mut reader)
+              (byte_buf.as-mut-bytes (&mut storage))
+              1
+              rooted.continue-read)
+              [(Ok count) (= count 0)]
+              [_ false])
+            (rooted.ok? (rooted.close-reader! (&mut reader)))
+            (closed? (rooted.close-reader! (&mut reader))))
+          (return 79))))
+    (when
+      (!= (fs.rename-status "claim/moved/regular" "claim/second/regular") 0)
+      (return 80))
+    (when
+      (!= (fs.rename-status "claim/moved/original" "claim/moved/regular") 0)
+      (return 81))
+    (if (= (close-count) (+ before 1))
+      0
+      82)))
+
 (define (materialize
   [claim : (& rooted.Directory)]
   [dir : (& rooted.Directory)]) : i64
@@ -296,6 +617,14 @@
         (native.linux-rooted-test-set-write-max! 0))
       (unless (and (rooted.finished? r) r.executable) (return 5))))
   (let
+    [list-code (listing-tests dir)]
+    [_ (unless (= list-code 0) (return list-code))]
+    [page-code (page-tests dir)]
+    [_ (unless (= page-code 0) (return page-code))]
+    [inspection-code : i64 (cfg linux (inspection-errors claim dir) 0)]
+    [_ (unless (= inspection-code 0) (return inspection-code))]
+    [read-code (reader-tests dir)]
+    [_ (unless (= read-code 0) (return read-code))]
     [component-code : i64 (component-tests dir)]
     (unless (= component-code 0) (return component-code)))
   (finish-tests dir))

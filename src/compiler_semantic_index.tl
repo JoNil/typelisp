@@ -2481,10 +2481,15 @@
     [ctx : tc.TcContext (walk-context state)]
     [owner-handle : i64 (csym.compiler-registry-variant-owner-handle handle)]
     [display-name : String (variant-display-name ctx lookup-id handle)]
+    ;; A dotted variant keeps its own spelling, which the environment may not
+    ;; bind; its type is then the constructor's, as the checker types it.
     [type-text : String
       (match (tc.tc-lookup-visible-id ctx (walk-env state) lookup-id)
         [(Ok ty) (tc.tc-type-render ty)]
-        [(Err _) ""])]
+        [(Err _)
+          (match (tc.tc-variant-constructor-type-of-handle ctx handle)
+            [(Ok ty) (tc.tc-type-render ty)]
+            [(Err _) ""])])]
     [symbol : CompilerSemanticSymbolId (member-symbol ctx owner-handle handle)]
     (when (not (member-visible? ctx owner-handle -1)) (return unit))
     (compiler-semantic-record-vec-push!
@@ -5418,15 +5423,16 @@
   [map : (& map csym.CompilerSymbolMap)]
   [module-id : i64])
   (:cold) : bool
-  (for [slot (iterator.range 0 (array-length map.keys))]
+  (for [slot (iterator.range 0 (shr (array-length map.slots) 1))]
     (let
-      [stored-key : i64 (array-ref map.keys slot)]
+      [at : i64 (shl slot 1)]
+      [stored-key : i64 (array-ref map.slots at)]
       (when
         (and
           (> stored-key 0)
           (>= (map-key-name-for-module (- stored-key 1) module-id) 0)
           (=
-            (csym.compiler-symbol-handle-kind (array-ref map.values slot))
+            (csym.compiler-symbol-handle-kind (array-ref map.slots (+ at 1)))
             (csym.compiler-symbol-kind-defmacro)))
         (return true))))
   false)
@@ -5537,13 +5543,14 @@
   [labels : (&mut labels (__tl_dyn-array String))]
   [count-only : bool])
   (:cold) : unit
-  (for [slot (iterator.range 0 (array-length map.keys))]
+  (for [slot (iterator.range 0 (shr (array-length map.slots) 1))]
     (let
-      [stored-key : i64 (array-ref map.keys slot)]
+      [at : i64 (shl slot 1)]
+      [stored-key : i64 (array-ref map.slots at)]
       (if (> stored-key 0)
         (let
           [key-id : i64 (- stored-key 1)]
-          [handle : i64 (array-ref map.values slot)]
+          [handle : i64 (array-ref map.slots (+ at 1))]
           [kind : i64 (csym.compiler-symbol-handle-kind handle)]
           [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
           [owner-module-id : i64
@@ -5611,14 +5618,15 @@
   [labels : (&mut labels (__tl_dyn-array String))]
   [count-only : bool])
   (:cold) : unit
-  (for [slot (iterator.range 0 (array-length macros.keys))]
+  (for [slot (iterator.range 0 (shr (array-length macros.slots) 1))]
     (let
-      [stored-key : i64 (array-ref macros.keys slot)]
+      [at : i64 (shl slot 1)]
+      [stored-key : i64 (array-ref macros.slots at)]
       (if (> stored-key 0)
         (let
           [key-id : i64 (- stored-key 1)]
           [name-id : i64 (map-key-name-for-module key-id core-module-id)]
-          [handle : i64 (array-ref macros.values slot)]
+          [handle : i64 (array-ref macros.slots (+ at 1))]
           [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
           (if (and
             (>= name-id 0)

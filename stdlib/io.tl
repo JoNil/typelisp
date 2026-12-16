@@ -308,8 +308,6 @@
         (let
           [codepage : u32 (windows-file-api-codepage)]
           [no-wide : (MutPtr u16) (int->ptr (cast 0 : u64) : (MutPtr u16))]
-          [no-part : (MutPtr (Ptr u16))
-            (int->ptr (cast 0 : u64) : (MutPtr (Ptr u16)))]
           ;; MB_ERR_INVALID_CHARS rejects malformed input; -1 counts the NUL.
           [units : i64
             (cast
@@ -340,65 +338,79 @@
                   : i64)
                 units)
               (return (__tl_make-array u16 0)))
-            (when
-              (or (= units 1) (windows-device-path? (& wide) (- units 1)))
-              (return wide))
+            (windows-extended-wide-path wide)))))))
+
+;: Resolve an already validated, NUL-terminated UTF-16 path without a
+;: round trip through the host code page. The caller includes the NUL
+;: in the array length and bounds it by windows-extended-path-max-units.
+(cfg
+  windows
+  (unsafe
+    (define (windows-extended-wide-path [wide : (__tl_dyn-array u16)]) : (__tl_dyn-array
+        u16)
+      (unsafe
+        (let
+          [units (array-length wide)]
+          [no-wide : (MutPtr u16) (int->ptr (cast 0 : u64) : (MutPtr u16))]
+          [no-part : (MutPtr (Ptr u16))
+            (int->ptr (cast 0 : u64) : (MutPtr (Ptr u16)))]
+          (when
+            (or (= units 1) (windows-device-path? (& wide) (- units 1)))
+            (return wide))
+          (let
+            [source : (Ptr u16) (ptr-cast (__tl_array-data wide) : (Ptr u16))]
+            [capacity : i64
+              (cast (io-win-get-full-path-name source 0 no-wide no-part) : i64)]
+            (when (= capacity 0) (return (__tl_make-array u16 0)))
             (let
-              [source : (Ptr u16) (ptr-cast (__tl_array-data wide) : (Ptr u16))]
-              [capacity : i64
+              [full : (__tl_dyn-array u16) (__tl_make-array u16 capacity)]
+              [full-units : i64
                 (cast
-                  (io-win-get-full-path-name source 0 no-wide no-part)
+                  (io-win-get-full-path-name
+                    source
+                    (cast capacity : u32)
+                    (__tl_array-data full)
+                    no-part)
                   : i64)]
-              (when (= capacity 0) (return (__tl_make-array u16 0)))
+              (when (= full-units 0) (return (__tl_make-array u16 0)))
+              ;; The current directory can change between the two calls.
+              (when
+                (>= full-units capacity)
+                (return (windows-extended-path-error (cast 206 : i32))))
+              ;; A resolved `\\?\` or `\\.\` path keeps its text; the copy below
+              ;; still trims `full` to its NUL-terminated length.
               (let
-                [full : (__tl_dyn-array u16) (__tl_make-array u16 capacity)]
-                [full-units : i64
-                  (cast
-                    (io-win-get-full-path-name
-                      source
-                      (cast capacity : u32)
-                      (__tl_array-data full)
-                      no-part)
-                    : i64)]
-                (when (= full-units 0) (return (__tl_make-array u16 0)))
-                ;; The current directory can change between the two calls.
+                [device : bool (windows-device-path? (& full) full-units)]
+                [unc : bool
+                  (and
+                    (not device)
+                    (>= full-units 2)
+                    (= (array-ref full 0) (cast 92 : u16))
+                    (= (array-ref full 1) (cast 92 : u16)))]
+                [prefix : (Array u16 8) (array 92 92 63 92 85 78 67 92)]
+                [prefix-units : i64 (cond [device 0] [unc 8] [else 4])]
+                [skip : i64
+                  (if unc
+                    2
+                    0)]
+                [total : i64 (+ prefix-units (- full-units skip) 1)]
                 (when
-                  (>= full-units capacity)
+                  (> total windows-extended-path-max-units)
                   (return (windows-extended-path-error (cast 206 : i32))))
-                ;; A resolved `\\?\` or `\\.\` path keeps its text; the copy below
-                ;; still trims `full` to its NUL-terminated length.
                 (let
-                  [device : bool (windows-device-path? (& full) full-units)]
-                  [unc : bool
-                    (and
-                      (not device)
-                      (>= full-units 2)
-                      (= (array-ref full 0) (cast 92 : u16))
-                      (= (array-ref full 1) (cast 92 : u16)))]
-                  [prefix : (Array u16 8) (array 92 92 63 92 85 78 67 92)]
-                  [prefix-units : i64 (cond [device 0] [unc 8] [else 4])]
-                  [skip : i64
-                    (if unc
-                      2
-                      0)]
-                  [total : i64 (+ prefix-units (- full-units skip) 1)]
-                  (when
-                    (> total windows-extended-path-max-units)
-                    (return (windows-extended-path-error (cast 206 : i32))))
-                  (let
-                    [out : (__tl_dyn-array u16) (__tl_make-array u16 total)]
-                    [i : i64 0]
-                    (while (< i prefix-units)
-                      (set! (array-ref out i) (array-ref prefix i))
-                      (+= i 1))
-                    (set! i skip)
-                    (while (< i full-units)
-                      (set!
-                        (array-ref out (- (+ prefix-units i) skip))
-                        (array-ref full i))
-                      (+= i 1))
-                    (set! (array-ref out (- total 1)) (cast 0 : u16))
-                    out))))))))))
+                  [out : (__tl_dyn-array u16) (__tl_make-array u16 total)]
+                  [i : i64 0]
+                  (while (< i prefix-units)
+                    (set! (array-ref out i) (array-ref prefix i))
+                    (+= i 1))
+                  (set! i skip)
+                  (while (< i full-units)
+                    (set!
+                      (array-ref out (- (+ prefix-units i) skip))
+                      (array-ref full i))
+                    (+= i 1))
+                  (set! (array-ref out (- total 1)) (cast 0 : u16))
+                  out)))))))))
 
 ;: CreateFileW on the extended-length form of the narrow `path`. Returns
 ;: INVALID_HANDLE_VALUE (-1) with the last-error code set on failure.

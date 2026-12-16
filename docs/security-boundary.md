@@ -1519,7 +1519,7 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.fs/read-dir` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.fs/read-dir-append-bounded-entry!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.fs/read-dir-append-bounded-entry!` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.fs/read-dir-bytes-string` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 

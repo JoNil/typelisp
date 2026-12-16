@@ -1197,6 +1197,26 @@ test "$status" -eq 42
 mv dep offline
 rm -rf "$project/target/dev" "$entry/target"
 export GIT_TRACE="$base/offline-git.trace"
+verify() {
+    "$compiler" cache verify --manifest-path "$project/typelisp.pkg" --message-format json > "$1"
+    jq -es '[.[] | select(.kind == "cache-reference") | [.dependency,.state]] == [["remote","verified"]] and
+        all(.[]; .kind != "git-invocation") and .[-1].exit_code == 0' "$1"
+}
+verify verify.json
+if [ "$variant" = limit185 ]; then
+    # Restore verifies the even longer pruned generation by its own path.
+    cp "$project/typelisp.lock" active.lock
+    sed "s/$rev/$(printf '%064d' 1)/g" active.lock > "$project/typelisp.lock"
+    "$compiler" cache prune --apply --manifest-path "$project/typelisp.pkg" --message-format json > prune.json
+    token=$(jq -ers '.[] | select(.kind == "cache-prune" and .action == "pruned") | .detail' prune.json)
+    test ! -e "$entry"
+    test -d "$entry.pruned.$token"
+    "$compiler" cache restore "$token" --manifest-path "$project/typelisp.pkg" --message-format json > restore.json
+    jq -es --arg token "$token" 'any(.[]; .kind == "cache-prune" and .action == "restored" and .detail == $token) and
+        .[-1].exit_code == 0' restore.json
+    cp active.lock "$project/typelisp.lock"
+    verify restored.json
+fi
 build --locked > warm.json
 jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["hit"] and all(.[]; .kind != "git-invocation") and .[-1].exit_code == 0' warm.json
 test ! -e offline-git.trace

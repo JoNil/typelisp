@@ -21796,6 +21796,458 @@
       "compact scale<4 budget remains untouched after reset")))
 
 (test
+  inline-static-loop-pure-leaf-pressure-and-budgets
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [s-pure56 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 56 1 0 true)]
+    [s-pure77 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 77 1 0 true)]
+    [s-pure81 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 81 1 0 true)]
+    [s-multiblk : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 56 2 0 true)]
+    [s-call : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 56 1 1 true)]
+    [s-trap : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        12
+        40
+        1
+        1
+        1
+        0
+        false
+        false
+        true
+        0
+        0
+        0
+        false
+        false
+        false
+        0
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    [s-bounds : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        12
+        40
+        1
+        1
+        0
+        0
+        false
+        true
+        true
+        0
+        0
+        0
+        false
+        false
+        false
+        0
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    [s-alloc : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        12
+        40
+        1
+        1
+        0
+        0
+        false
+        false
+        true
+        0
+        0
+        0
+        false
+        false
+        false
+        0
+        true
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    [s-sret : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        12
+        40
+        1
+        1
+        0
+        0
+        false
+        false
+        true
+        0
+        0
+        0
+        false
+        false
+        true
+        4
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-true
+      (opt.opt-inline-loop-pure-leaf-summary? (& s-pure56))
+      "56i single-block call-free pure leaf qualifies")
+    (test.assert-true
+      (opt.opt-inline-loop-pure-leaf-summary? (& s-pure77))
+      "77i single-block call-free pure leaf qualifies")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-pure81)))
+      "81i single-block body exceeds 80i pure-leaf cap")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-multiblk)))
+      "multi-block body is rejected by single-block pure-leaf rule")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-call)))
+      "call-carrying body is rejected")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-trap)))
+      "trap-call-carrying body is rejected (call-count > 0)")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-bounds)))
+      "bounds-bearing body is rejected")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-alloc)))
+      "alloc-bearing body is rejected")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-sret)))
+      "sret body is rejected")
+    ;; Compact scale<4: admits high-ref in-loop pure leaf, refuses depth-0 cold & non-pure bodies
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 400 1 64 0 56)
+      "compact scale admits high-ref in-loop single-block pure leaf")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 400 0 8 0 56))
+      "compact scale refuses depth-0 cold multi-ref pure leaf")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-multiblk) 400 1 64 0 56))
+      "compact scale refuses high-ref multi-block body in-loop")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-call) 400 1 64 0 56))
+      "compact scale refuses high-ref call-carrying body in-loop")
+    ;; Mid scale (4..7): admits gen-1 in-loop pure leaf with high refs, refuses depth-0, non-pure, gen-2
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56)
+      "mid-scale admits 56i pure leaf in-loop with 500 refs in gen 1")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-pure77) 692 1 64 0 77)
+      "mid-scale admits 77i pure leaf in-loop with 692 refs in gen 1")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 0 8 0 56))
+      "mid-scale refuses depth-0 cold multi-ref pure leaf")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 0 1024 0 56))
+      "mid-scale refuses depth-0 multi-ref 56i pure leaf even at freq=1024")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-multiblk) 500 1 64 0 56))
+      "mid-scale refuses multi-block 56i body in-loop")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-call) 500 1 64 0 56))
+      "mid-scale refuses call-carrying 56i body in-loop")
+    (opt.opt-inline-static-generation-begin!)
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56))
+      "mid-scale refuses high-ref 56i pure leaf in rescan gen 2")
+    ;; Large scale (>=8): refuses modest freq=64, admits hot inner loop freq>=512 in gen 1
+    (opt.opt-inline-static-caller-begin!)
+    (opt.opt-inline-static-set-program-instrs! 524288)
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56))
+      "large-scale refuses 56i pure leaf at freq=64")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 512 0 56)
+      "large-scale admits 56i pure leaf at hot inner loop freq>=512 in gen 1")
+    ;; Live-pressure cap in selection refuses high-pressure callers (>24) while admitting low-pressure ones
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (opt.opt-inline-static-caller-begin!)
+    (let
+      [c-ok : opt.OptInlineStaticCandidate
+        (opt-inline-static-test-candidate a 0 1 500 2 56 15)]
+      [c-hi : opt.OptInlineStaticCandidate
+        (opt-inline-static-test-candidate a 1 2 500 2 56 25)]
+      [cands : (__tl_dyn-array opt.OptInlineStaticCandidate)
+        (__tl_make-array opt.OptInlineStaticCandidate 2)]
+      (set! (array-ref cands 0) c-ok)
+      (set! (array-ref cands 1) c-hi)
+      (test.assert-i64-eq
+        (opt.opt-inline-static-select-candidates! (&mut cands) 2 10 0)
+        1
+        "only the low-pressure pure-leaf site is selected")
+      (test.assert-true
+        (opt.opt-inline-static-selected? a 100 1)
+        "low-pressure site (live=15<=24) is admitted")
+      (test.assert-true
+        (not (opt.opt-inline-static-selected? a 101 2))
+        "high-pressure site (live=25>24) is refused"))
+    ;; Pressure penalty prices combined-live=24 negative for a 1-param pure leaf (boundary=7, pen=8)
+    (let
+      [pen : i64
+        (opt.opt-inline-static-pressure-penalty
+          (& s-pure56)
+          10
+          120
+          false
+          20
+          1
+          64
+          0
+          false)]
+      (test.assert-true
+        (>= pen 8)
+        "live overflow at combined-live=24 penalizes pure leaf past its 1-param boundary"))
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)))
+
+(define (opt-test-pure-leaf-chain-ir [name : (& str)] [steps : i64]) : ir.CompilerIrFunction
+  (let
+    [buf
+      (byte_buf.append-string
+        (byte_buf.new)
+        (str_cat.str-cat
+          "function @"
+          name
+          "(x=%0:i64) -> i64 vars "
+          (string.int->string (+ steps 4))
+          " {\nentry:\n"))]
+    (for [i (iterator.range 1 (+ steps 1))]
+      (let
+        [prev : String (string.int->string (- i 1))]
+        [cur : String (string.int->string i)]
+        (set!
+          buf
+          (byte_buf.append-string
+            buf
+            (str_cat.str-cat
+              "  %"
+              cur
+              " = add %"
+              prev
+              ", "
+              (string.int->string (+ i 1))
+              " : i64\n")))))
+    (irt.func
+      (byte_buf.to-string
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat "  return %" (string.int->string steps) "\n}"))))))
+
+(define (opt-test-cold-calls-ir
+  [name : (& str)]
+  [callee : (& str)]
+  [count : i64]) : ir.CompilerIrFunction
+  (let
+    [buf
+      (byte_buf.append-string
+        (byte_buf.new)
+        (str_cat.str-cat
+          "function @"
+          name
+          "(x=%0:i64) -> i64 vars "
+          (string.int->string (+ count 4))
+          " {\nentry:\n"))]
+    (for [i (iterator.range 1 (+ count 1))]
+      (set!
+        buf
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat
+            "  %"
+            (string.int->string i)
+            " = call "
+            callee
+            "(%"
+            (string.int->string (- i 1))
+            ") : i64\n"))))
+    (irt.func
+      (byte_buf.to-string
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat "  return %" (string.int->string count) "\n}"))))))
+
+(define (opt-test-hi-pressure-loop-ir
+  [name : (& str)]
+  [callee : (& str)]
+  [live : i64]) : ir.CompilerIrFunction
+  (let
+    [buf
+      (byte_buf.append-string
+        (byte_buf.new)
+        (str_cat.str-cat
+          "function @"
+          name
+          "(n=%0:i64) -> i64 vars "
+          (string.int->string (+ (* live 2) 16))
+          " {\nentry:\n  %1 = mov 0 : i64\n  jump head\nhead:\n"
+          "  %2 = phi [%1, entry], [%6, body] : i64\n"
+          "  %3 = phi [%1, entry], [%5, body] : i64\n"
+          "  %4 = lt %2, %0 : bool\n  branch %4, body, done\nbody:\n"))]
+    (for [i (iterator.range 0 live)]
+      (set!
+        buf
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat
+            "  %"
+            (string.int->string (+ 10 i))
+            " = add %2, "
+            (string.int->string (+ i 1))
+            " : i64\n"))))
+    (let
+      [call-v : i64 (+ 10 live)]
+      (set!
+        buf
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat
+            "  %"
+            (string.int->string call-v)
+            " = call "
+            callee
+            "(%2) : i64\n")))
+      (for [i (iterator.range 0 live)]
+        (let
+          [dst : i64 (+ call-v (+ i 1))]
+          (set!
+            buf
+            (byte_buf.append-string
+              buf
+              (str_cat.str-cat
+                "  %"
+                (string.int->string dst)
+                " = add %"
+                (string.int->string (- dst 1))
+                ", %"
+                (string.int->string (+ 10 i))
+                " : i64\n")))))
+      (irt.func
+        (byte_buf.to-string
+          (byte_buf.append-string
+            buf
+            (str_cat.str-cat
+              "  %5 = add %3, %"
+              (string.int->string (+ call-v live))
+              " : i64\n  %6 = add %2, 1 : i64\n  jump head\ndone:\n  return %3\n}")))))))
+
+(test
+  inline-static-loop-pure-leaf-e2e
+  (let
+    [pure-leaf : ir.CompilerIrFunction
+      (opt-test-pure-leaf-chain-ir "pure_leaf_66" 66)]
+    [loop-caller : ir.CompilerIrFunction
+      (irt.func
+        "function @pl_loop_caller(n=%0:i64) -> i64 vars 10 {
+         entry:
+           %1 = mov 0 : i64
+           jump head
+         head:
+           %2 = phi [%1, entry], [%6, body] : i64
+           %3 = phi [%1, entry], [%5, body] : i64
+           %4 = lt %2, %0 : bool
+           branch %4, body, done
+         body:
+           %7 = call pure_leaf_66(%2) : i64
+           %5 = add %3, %7 : i64
+           %6 = add %2, 1 : i64
+           jump head
+         done:
+           return %3
+         }")]
+    [cold-caller : ir.CompilerIrFunction
+      (opt-test-cold-calls-ir "pl_cold_caller" "pure_leaf_66" 32)]
+    [hi-loop-caller : ir.CompilerIrFunction
+      (opt-test-hi-pressure-loop-ir "pl_hi_pressure_loop" "pure_leaf_66" 20)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; Verify summary live-pressure is computed (not 0) for 66i pure leaf at scale>=4.
+    [_scale4 : unit (opt.opt-inline-static-set-program-instrs! 262144)]
+    [s-at-4 : opt.OptInlineCalleeSummary
+      (opt.opt-inline-callee-summary-compute (& pure-leaf) false 0)]
+    [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
+    [fns : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& hi-loop-caller)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& cold-caller)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& loop-caller)
+                (&
+                  (ir.compiler-ir-function-seq-prepend
+                    (& pure-leaf)
+                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+    [_arm : unit (opt.opt-inline-checked-set-active! true)]
+    [out : ir.CompilerIrFunctionSeq
+      (opt-test-inline-program-functions bases fns 2)]
+    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
+    (test.assert-true
+      (> s-at-4.live-pressure 0)
+      "scale>=4 summary computes nonzero live-pressure for 66i single-block pure leaf")
+    (test.assert-i64-eq
+      (opt-count-direct-call-name-function-seq
+        out
+        "pl_loop_caller"
+        "pure_leaf_66")
+      0
+      "low-pressure in-loop caller inlines high-ref 66i single-block pure leaf")
+    (test.assert-i64-eq
+      (opt-count-direct-call-name-function-seq
+        out
+        "pl_cold_caller"
+        "pure_leaf_66")
+      32
+      "depth-0 cold caller keeps all 32 high-ref calls uninlined")
+    (test.assert-i64-eq
+      (opt-count-direct-call-name-function-seq
+        out
+        "pl_hi_pressure_loop"
+        "pure_leaf_66")
+      1
+      "high-pressure loop caller refuses 66i pure leaf to avoid spills")))
+
+(test
   icache-scale-bce-and-unroll-caps
   (let
     [empty-summaries : opt.OptProgramSummaries
@@ -73576,7 +74028,10 @@ done:
               abort)))))
     (ir.compiler-ir-function-builder-to-seq builder)))
 
-(define (opt-le-raw-test-checks [writer : String] [reader : String]) : i64
+(define (opt-le-raw-test-cells
+  [writer : String]
+  [reader : String]
+  [length : i64]) : opt.OptGlobalCellSummary
   (match (irt.program
     (str_cat.str-cat
       "global @raw-a : (__tl_dyn-array i64) = runtime-init@init-a
@@ -73588,7 +74043,9 @@ done:
          %2 = gep %1, 0 : u8
          store_ptr %2, %0 : u64
          %3 = gep %1, 8 : u8
-         store_ptr %3, 8 : i64
+         store_ptr %3, "
+      (string.int->string length)
+      " : i64
          return %1
        }
        function @init-b() -> (__tl_dyn-array i64) vars 4 {
@@ -73622,16 +74079,21 @@ done:
             facts
             call-memory)]
         (match (opt-function-seq-find functions "read-raw")
-          [(No) -1]
+          [(No) (test.assert-true false "missing read-raw fixture")]
           [(Some func)
             (test.assert-true
               (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
-              "valid input to bounds_dom")
-            (opt-le-check-count
-              (opt-le-bounds-dom
-                (& cells)
-                (opt.opt-function-name (& func))
-                (opt.opt-function-blocks (& func))))]))]))
+              "valid input to bounds_dom")])
+        cells)]))
+
+(define (opt-le-raw-test-checks [writer : String] [checks : String]) : i64
+  (let
+    [cells (opt-le-raw-test-cells writer (string.copy (& checks)) 8)]
+    (opt-le-check-count
+      (opt-le-bounds-dom
+        (& cells)
+        (opt-test-symbol "read-raw")
+        (irt.blocks checks)))))
 
 (test
   len-eq-raw-reset-families
@@ -73895,6 +74357,205 @@ done:
     0
     "the field guard covers a stable reinterpret cast of the slots length"))
 
+;; The first checked word is deliberately interior. The next block reads the
+;; same length again through a descriptor copy and a byte-offset GEP.
+(define (opt-le-record-text [scale : i64] [first : i64] [second : i64]) : String
+  (str_cat.str-cat
+    "entry:
+       %1 = gep @raw-a, 1 : i64
+       %2 = load %1 : i64
+       %3 = mul %0, "
+    (string.int->string scale)
+    " : i64
+       %4 = add %3, "
+    (string.int->string first)
+    " : i64
+       bounds_check %4, %2 message \"first\"
+       jump next
+     next:
+       %5 = mov @raw-a : (__tl_dyn-array i64)
+       %6 = gep %5, 8 : u8
+       %7 = load %6 : i64
+       %8 = cast %7 : i64 to u64
+       %9 = add %3, "
+    (string.int->string second)
+    " : i64
+       bounds_check %9, %8 message \"second\"
+       return %0"))
+
+(define (opt-le-record-result [text : String] [length : i64] [writer : String]) : String
+  (let
+    [cells (opt-le-raw-test-cells writer (string.copy (& text)) length)]
+    (irt.blocks-text
+      (opt-le-bounds-dom
+        (& cells)
+        (opt-test-symbol "read-raw")
+        (irt.blocks text)))))
+
+(define (opt-le-record-kept [text : String] [length : i64] [writer : String]) : unit
+  (test.assert-true
+    (string.eq
+      (opt-le-record-result (string.copy (& text)) length writer)
+      (irt.blocks-text (irt.blocks (string.copy (& text)))))
+    text))
+
+(test
+  len-eq-stride-record
+  (let
+    [run (opt-le-record-text 4 2 3)]
+    (test.assert-true
+      (string.eq
+        (opt-le-record-result (string.copy (& run)) 8 "")
+        (irt.blocks-text
+          (irt.blocks
+            (string.replace
+              (string.copy (& run))
+              "bounds_check %9, %8 message \"second\""
+              ""))))
+      "a passed word covers the next word, preserving the first trap even for a wrapped product")
+    ;; 3 * 6148914691236517205 wraps to -1. Word 1 passes, word 0 fails.
+    (opt-le-record-kept (opt-le-record-text 3 1 0) 6 "")
+    (opt-le-record-kept (opt-le-record-text 4 0 3) 6 "")
+    (opt-le-record-kept (opt-le-record-text 4 2 4) 8 "")
+    (opt-le-record-kept (opt-le-record-text 4 4 0) 8 "")
+    (opt-le-record-kept (opt-le-record-text 4 0 -1) 8 "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "return %0"
+        "%10 = addr_of %3
+       return %0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "return %0"
+        "%10 = addr_of %9
+       return %0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace (string.copy (& run)) "gep @raw-a" "gep @raw-b")
+      4
+      "")
+    (opt-le-record-kept
+      (string.replace (string.copy (& run)) "load %1 : i64" "load %1 : u8")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace (string.copy (& run)) "gep %5, 8" "gep %5, 0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "jump next"
+        "%10 = addr_of %2
+       jump next")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "return %0"
+        "%10 = addr_of %6
+       return %0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "return %0"
+        "%10 = addr_of %8
+       return %0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "jump next"
+        "%10 = call unknown() : unit
+       jump next")
+      8
+      "")
+    (opt-le-record-kept
+      (string.copy (& run))
+      8
+      "function @escape() -> unit vars 1 {
+       entry:
+         %0 = call unknown(@raw-a) : unit
+         return
+       }")
+    (opt-le-record-kept
+      (string.copy (& run))
+      8
+      "function @reset() -> unit vars 4 {
+       entry:
+         %0 = call tl_alloc(24) : u64
+         %1 = call tl_alloc(16) : (__tl_dyn-array i64)
+         %2 = gep %1, 0 : u8
+         store_ptr %2, %0 : u64
+         %3 = gep %1, 8 : u8
+         store_ptr %3, 3 : i64
+         store @raw-a, %1 : (__tl_dyn-array i64)
+         return
+       }")
+    (opt-le-record-kept
+      run
+      8
+      "function @shrink() -> unit vars 1 {
+       entry:
+         %0 = gep @raw-a, 1 : i64
+         store_ptr %0, 3 : i64
+         return
+       }")))
+
+(test
+  len-eq-stride-dominance
+  (let
+    [loop
+      "entry:
+             %1 = gep @raw-a, 1 : i64
+             %2 = load %1 : i64
+             %3 = mul %0, 4 : i64
+             bounds_check %3, %2 message \"outside\"
+             jump body
+           body:
+             %4 = add %3, 1 : i64
+             bounds_check %4, %2 message \"inside\"
+             %5 = lt %0, %2 : i64
+             branch %5, body, exit
+           exit:
+             return %0"]
+    [cells (opt-le-raw-test-cells "" (string.copy (& loop)) 8)]
+    [name (opt-test-symbol "read-raw")]
+    (test.assert-i64-eq
+      (opt-le-check-count
+        (opt-le-bounds-dom (& cells) name (irt.blocks (string.copy (& loop)))))
+      2
+      "early stride facts stay out of loops")
+    (test.assert-i64-eq
+      (opt-le-check-count (opt-le-late-sweep (& cells) name (irt.blocks loop)))
+      1
+      "the late sweep can use the dominating word")
+    (opt-le-record-kept
+      "entry:
+         %1 = gep @raw-a, 1 : i64
+         %2 = load %1 : i64
+         %3 = mul %0, 4 : i64
+         %4 = lt %0, 3 : i64
+         branch %4, left, right
+       left:
+         bounds_check %3, %2 message \"left\"
+         return %0
+       right:
+         %5 = add %3, 1 : i64
+         bounds_check %5, %2 message \"right\"
+         return %0"
+      8
+      "")))
+
 ;; Two boxed cells reset from hidden result slots filled by the same
 ;; constructor at one length. `between` runs after the second cell's slot is
 ;; filled and before it is copied into its box: the slot only keeps the
@@ -74059,9 +74720,13 @@ done:
       sources
       copies
       (& cmp-facts)
-      0
       (& (Var 0))
-      (& (Var 6)))))
+      (opt.opt-len-eq-slots-global
+        type-segment-bases
+        use
+        sources
+        copies
+        (& (Var 6))))))
 
 ;; --- IAG-2: the per-function global-STORAGE write table ----------------------
 ;;
@@ -77503,7 +78168,12 @@ return 0" true)
   (match (let
     [body-blocks (opt-pe-loop-blocks back)]
     [defs (opt-pe-loop-defs 2)]
-    (opt.opt-bce-mb-self-phi-value body-blocks defs 1))
+    (opt.opt-bce-mb-self-phi-value
+      body-blocks
+      defs
+      1
+      (ir.compiler-ir-label "preheader")
+      (ir.compiler-ir-label-none)))
     [(No) (- 0 1)]
     [(Some value)
       (match value
@@ -79194,6 +79864,214 @@ done:
                     (= then-label (ir.compiler-ir-label then-text))
                     (= else-label (ir.compiler-ir-label else-text)))]
                 [_ false])))])]))
+
+;; A rotated scan with a zero-trip bypass and an early exit. Keep the compare
+;; copy separate from the latch input so changing the latter really changes
+;; the bound on the next trip, even if it is another external value.
+(define (opt-bce-limit-phi-text) : String
+  "function @scan(n=%0:i64, len=%1:i64, stop=%2:i64) -> i64 vars 16 {
+   entry:
+     %3 = lt 0, %0 : i64
+     branch %3, land, empty
+   land:
+     jump header
+   header:
+     %4 = phi [%0, land], [%9, latch] : i64
+     %5 = phi [0, land], [%8, latch] : i64
+     jump read
+   read:
+     %6 = cast %5 : i64 to u64
+     %7 = cast %1 : i64 to u64
+     bounds_check %6, %7 message \"first\"
+     %10 = eq %5, %2 : i64
+     branch %10, found, latch
+   latch:
+     %8 = add %5, 1 : i64
+     %11 = mov %4 : i64
+     %9 = mov %11 : i64
+     %12 = lt %8, %11 : i64
+     branch %12, header, done
+   empty:
+     return -1
+   found:
+     return 1
+   done:
+     return 0
+   }")
+
+(define (opt-bce-limit-block
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label : String]) : String
+  (irt.instrs-text
+    (opt.opt-bce-mb-find-block-seq
+      (ir.compiler-ir-block-list-view blocks)
+      (ir.compiler-ir-label label))))
+
+(test
+  bce-version-mb-carried-limit
+  (let
+    [func
+      (irt.func
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "%10 = eq"
+          "bounds_check %5, %0 message \"second\"
+     %10 = eq"))]
+    [before (opt.opt-function-blocks (& func))]
+    [out (opt.opt-bce-version-function (& func))]
+    [blocks (opt.opt-function-blocks (& out))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "valid rotated loop")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "valid guard and clones")
+    (test.assert-true
+      (string.eq
+        (opt-bce-limit-block (& before) "entry")
+        (opt-bce-limit-block (& blocks) "entry"))
+      "zero trips bypass both loops")
+    (test.assert-true
+      (opt-bce-lp-branch-is?
+        (& blocks)
+        "header__bce_guard"
+        "header__bce_fast"
+        "header")
+      "guard failure selects the original loop")
+    (test.assert-true
+      (string.contains
+        (& (opt-bce-limit-block (& blocks) "header__bce_guard"))
+        "le %0, %1")
+      "the guard compares the external limit seed with the independent length")
+    (test.assert-i64-eq
+      (opt-bce-version-test-block-checks
+        (& blocks)
+        (ir.compiler-ir-label "read__bce_fast"))
+      0
+      "the fast scan is check-free")
+    (test.assert-true
+      (opt-bce-lp-branch-is?
+        (& blocks)
+        "read__bce_fast"
+        "found"
+        "latch__bce_fast")
+      "the fast scan can still break")
+    (test.assert-true
+      (string.eq
+        (opt-bce-limit-block (& before) "read")
+        (opt-bce-limit-block (& blocks) "read"))
+      "the checked path retains both original diagnostics in order")))
+
+(test
+  bce-version-mb-limit-edges
+  (let
+    [top
+      (irt.func
+        "function @top(n=%0:i64, len=%1:i64) -> i64 vars 10 {
+       entry:
+         jump header
+       header:
+         %2 = phi [%8, latch], [%0, entry] : i64
+         %3 = phi [0, entry], [%7, latch] : i64
+         %4 = lt %3, %2 : i64
+         branch %4, read, done
+       read:
+         bounds_check %3, %1 message \"read\"
+         jump latch
+       latch:
+         %6 = cast %2 : i64 to u64
+         %7 = add %3, 1 : i64
+         %8 = cast %6 : u64 to i64
+         jump header
+       done:
+         return 0
+       }")]
+    [join
+      (irt.func
+        "function @join(n=%0:i64, len=%1:i64) -> i64 vars 10 {
+       entry:
+         jump header
+       header:
+         %3 = phi [0, entry], [%7, latch] : i64
+         bounds_check %3, %1 message \"read\"
+         %4 = eq %3, 1 : i64
+         branch %4, left, right
+       left:
+         jump latch
+       right:
+         jump latch
+       latch:
+         %6 = phi [%0, left], [%0, right] : i64
+         %7 = add %3, 1 : i64
+         %8 = lt %7, %6 : i64
+         branch %8, header, done
+       done:
+         return 0
+       }")]
+    (test.assert-i64-eq
+      (opt-bce-lp-fast-checks (& top) "read__bce_fast")
+      0
+      "the top test uses the same seed through bit-preserving casts")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& join))))
+      "valid internal join")
+    (test.assert-i64-eq
+      (opt-bce-lp-reason (& join))
+      (opt.opt-bce-reason-not-a-counter)
+      "equal inputs on internal edges do not establish a preheader seed")))
+
+(test
+  bce-version-mb-carried-limit-refusals
+  (let
+    [cases
+      (array
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "mov %11 : i64"
+          "add %11, 1 : i64")
+        (string.replace (opt-bce-limit-phi-text) "mov %11 : i64" "mov %2 : i64")
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "%9 = mov %11 : i64"
+          "%13 = cast %11 : i64 to u32
+     %9 = cast %13 : u32 to i64")
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "%11 = mov %4 : i64"
+          "%13 = cast %4 : i64 to i32
+     %11 = cast %13 : i32 to i64")
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "lt %8, %11 : i64"
+          "lt %8, %11 : u64")
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "jump header"
+          "%13 = addr_of %0
+     jump header"))]
+    (test.assert-i64-eq
+      (opt-bce-lp-fast-checks
+        (& (irt.func (opt-bce-limit-phi-text)))
+        "read__bce_fast")
+      0
+      "the unmodified single-check control versions")
+    (for [i (iterator.range 0 (array-length cases))]
+      (let
+        [func (irt.func (string.copy (& (array-ref cases i))))]
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+          "valid refusal fixture")
+        (test.assert-i64-eq
+          (opt-bce-lp-reason (& func))
+          (if (= i (- (array-length cases) 1))
+            (opt.opt-bce-reason-addr-taken)
+            (opt.opt-bce-reason-not-a-counter))
+          (string.copy (& (array-ref cases i))))
+        (test.assert-true
+          (string.eq
+            (irt.blocks-text (opt.opt-function-blocks (& func)))
+            (irt.blocks-text (opt-bce-lp-versioned (& func))))
+          "changing, unequal, narrowing, unsigned and address-exposed limits retain the checked loop")))))
 
 (define (compiler-optimize-bce-latch-polarity-self-test) : i64
   (let

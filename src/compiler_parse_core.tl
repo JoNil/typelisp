@@ -3104,24 +3104,41 @@
 
 ;; Add a tag-membership predicate to one dispatch table. Parsing needs to test
 ;; whether a name belongs to the declaration table without consulting the
-;; active interner during an owner-isolated parse.
+;; active interner during an owner-isolated parse. The spelling predicate asks
+;; the same of a source slice, for textual scans that run before any parse.
 (defmacro (define-parse-dispatch-with-tag-predicate
   [function : Expr]
   [tag-predicate : Expr]
+  [spelling-predicate : Expr]
   [rows : Expr ...]) : Decls
   (let
     [tag-checks : Expr `false]
+    [spelling-checks : Expr `false]
     [index : i64 (comptime.expr-list-length rows)]
     (while (> index 0)
       (set! index (- index 1))
       (match (comptime.expr-list-nth rows index)
         [(Expr.Call tag fields)
-          (set! tag-checks `(or (= tag (,tag)) ,tag-checks))]
+          (set! tag-checks `(or (= tag (,tag)) ,tag-checks))
+          (set!
+            spelling-checks
+            `(or
+              (lexer.symbol-slice-eq?
+                text
+                start
+                end
+                ,(comptime.expr-list-nth fields 0))
+              ,spelling-checks))]
         [_ (comptime-error "expected (tag spelling [value])")]))
     `(begin
       (define-parse-dispatch ,function ,@rows)
       (define (,tag-predicate [tag : i64]) : bool
-        ,tag-checks))))
+        ,tag-checks)
+      (define (,spelling-predicate
+        [text : (& text str)]
+        [start : i64]
+        [end : i64]) : bool
+        ,spelling-checks))))
 
 (define-parse-dispatch
   compiler-parse-dispatch-binops
@@ -3276,6 +3293,7 @@
 (define-parse-dispatch-with-tag-predicate
   compiler-parse-dispatch-decls
   compiler-parse-dispatch-decls-tag?
+  compiler-parse-decl-keyword-slice?
   (compiler-parse-tag-decl-define "define" 400)
   (compiler-parse-tag-decl-extern "extern" 401)
   (compiler-parse-tag-decl-defenum "defenum" 402)
@@ -3774,6 +3792,11 @@
       name-id)
       name-id
       -1)))
+
+(define (compiler-parse-declaration-name? [name : i64]) : bool
+  (compiler-parse-dispatch-decls-tag?
+    (compiler-parse-default-dispatch-tag-id
+      (ci.intern-active-syntax-source-name-id-or name true name))))
 
 (define (compiler-parse-callable-type? [ty : (& ast.AstType)]) : bool
   (match ty

@@ -1,0 +1,801 @@
+# Package and file inline-test discovery must find a reachable `(test ...)`
+# after another form on the same line, and ignore lookalikes (#11605).
+do none
+target -
+opt -
+
+case package-inline-test-same-line-error
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (test bad (missing) unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-same-line-valid
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import stdlib.test)
+(define (f) : i64 1) (test good (test.assert-i64-eq (f) 1 "f") unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+stderr empty
+
+case package-inline-test-multiline-closing-paren
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import stdlib.test)
+(define (f) : i64
+  (+ 1
+     2)) (test multiline (test.assert-i64-eq (f) 3 "f") unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+stderr empty
+
+case package-inline-test-false-markers
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define text : String "(test fake unit)")
+; (test comment fake unit)
+(define (tester) : i64 1)
+(define (test-helper) : i64 2)
+(define (f) : i64 (+ (tester) (test-helper)))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 0 test(s)
+stderr empty
+
+case package-inline-test-own-line-control
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import stdlib.test)
+(define (f) : i64 1)
+(test control (test.assert-i64-eq (f) 1 "f") unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+stderr empty
+
+case package-inline-test-semicolon-delimiter
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (test;comment
+ bad (missing) unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-quote-delimiter
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (test"bad-name" unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+stdout not-contains passed:
+
+case package-inline-test-paren-delimiter
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (test(bad-name) unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains test name must be a symbol
+stdout not-contains passed:
+
+case package-inline-test-colon-symbol-broken
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (test: (missing) unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-colon-symbol-valid
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import stdlib.test)
+(define (f) : i64 1) (test: (test.assert-i64-eq (f) 1 "f") unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+stderr empty
+
+case package-inline-test-space-after-paren-broken
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) ( test bad (missing) unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-comment-inside-paren-broken
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (;c
+test bad (missing) unit)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-quoted-macro-same-line
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(defmacro (m) : Expr (quote (test hidden unit))) (define (f) : i64 1)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 0 test(s)
+stderr empty
+
+case package-inline-test-quoted-macro-own-line
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(defmacro (m) : Expr (quote (test hidden unit)))
+(define (f) : i64 1)
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 0 test(s)
+stderr empty
+
+case package-inline-test-bracket-not-inline-test
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) [test bad (missing) unit]
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stdout not-contains passed:
+
+case package-inline-test-unimported-lexer-error
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1)
+end-file
+file src/bad.tl
+(define s : String "oops
+(test bad (missing) unit)
+end-file
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]
+stdout not-contains passed:
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/bad.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]
+stdout not-contains passed:
+
+case package-inline-test-unimported-colon-number-error
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1)
+end-file
+file src/bad.tl
+(define (f) : i64 (begin
+(test fake unit)
+:1e 1))
+end-file
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]
+stdout not-contains passed:
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/bad.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0102]
+stdout not-contains passed:
+
+case package-inline-test-quoted-macro-cfg-import
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1)
+(defmacro (m) : Expr (quote (test hidden unit)))
+(cfg test (import nonexistent.module))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains Type checking passed!
+stderr empty
+step file-check
+run check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains Type checking passed!
+stderr empty
+
+case package-inline-test-decls-macro-body-marker
+file typelisp.pkg
+(package (name "macro_body_marker") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/extra.tl
+(defmacro (m) : Decls (quote
+  (test hidden (missing) unit)))
+(m)
+(define (extra) : i64 0)
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests in macro_body_marker/src/extra.tl
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests in macro_body_marker/src/extra.tl
+stdout not-contains passed:
+
+case package-inline-test-cfg-wrapper-broken
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (cfg test (test bad (missing) unit))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-cfg-wrapper-valid
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import stdlib.test as t)
+(define (f) : i64 1) (cfg test (test good (t.assert-i64-eq (f) 1 "f") unit))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+stderr empty
+
+case package-inline-test-module-wrapper-broken
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (module m (test bad (missing) unit))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-module-wrapper-valid
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (module m (test good unit))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+stderr empty
+
+case package-inline-test-nested-wrapper-broken
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (cfg test (module outer (test bad (missing) unit)))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-nested-module-cfg-broken
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (module inner (cfg test (test bad (missing) unit)))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0201]
+stderr contains missing
+stdout not-contains passed:
+
+case package-inline-test-nested-wrapper-valid
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1)
+(cfg test (module outer (test nested-a unit)))
+(module inner (cfg test (test nested-b unit)))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 2 test(s) in 1 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 2 test(s)
+stderr empty
+
+case package-inline-test-unsafe-wrapper-rejected
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (f) : i64 1) (unsafe (test bad (missing) unit))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stdout not-contains passed:
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stdout not-contains passed:
+
+case package-inline-test-function-named-test
+file typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (test [x : i64]) : i64 (+ x 1))
+(define (f) : i64 (test 41))
+end-file
+step cold-build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+step package-check
+sh rm -rf "{{dir}}/target"
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package test typecheck passed: 0 test(s) in 0 file(s)
+stderr empty
+step package-list
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package tests listed: 0 test(s) in 0 file(s)
+stderr empty
+step file-check
+run test --check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 0 test(s)
+stderr empty
+
+case package-inline-test-exact-none-skips-typecheck
+file typelisp.pkg
+(package (name "exact_none") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(test other unit)
+(define (bad) : i64 "x")
+end-file
+step package-check
+run test --check --exact tltest_nonexistent_zz --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr not-contains error[
+
+case package-inline-test-filter-skips-unselected-file
+file typelisp.pkg
+(package (name "filter_one") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(test other unit)
+(define (bad) : i64 "x")
+end-file
+file src/y.tl
+(test realone unit)
+end-file
+step package-run
+run test --filter realone --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+stderr contains 1 passed; 0 failed
+stderr not-contains error[
+
+case package-inline-test-cfg-dropped-test
+file typelisp.pkg
+(package (name "cfg_dropped") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(cfg nope
+  (test t unit))
+(define (bad) : i64 "x")
+end-file
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests
+stderr not-contains error[E0206]
+
+case package-inline-test-decls-macro-call-operand
+file typelisp.pkg
+(package (name "wrap_pkg") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(defmacro (wrap [d : Expr]) : Decls d)
+(wrap
+  (test t unit))
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests in wrap_pkg/src/x.tl
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests in wrap_pkg/src/x.tl
+stdout not-contains passed:
+
+case package-inline-test-begin-operand
+file typelisp.pkg
+(package (name "begin_pkg") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(begin
+  (test t (missing) unit))
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains parse: expected declaration
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains parse: expected declaration
+stdout not-contains passed:
