@@ -1911,10 +1911,10 @@
               (tli-hydrate-decl-meta comptime-only struct-markers)]
             [repr : ast.AstStructRepr
               (if (= row.repr-kind 1)
-                (ast.AstStructRepr.C
+                (ast.ast-struct-repr-c-with
                   row.repr-align
                   (tli-hydrate-field-aligns fields))
-                (ast.AstStructRepr.Default))]
+                (ast.ast-struct-repr-default))]
             [cleanup : ast.AstStructCleanup
               (tli-hydrate-struct-cleanup (& row.cleanup))]
             [flist : ast.AstFieldDefList (ast.AstFieldDefList fslots fcount)]

@@ -54,6 +54,7 @@ cli_transcripts_files() {
                 tests/cli/public-test-entry-identity.cases \
                 tests/cli/public-test-path-deps.cases \
                 tests/cli/public-test-inline-discovery.cases \
+                tests/cli/public-macro-generated-test.cases \
                 tests/cli/public-inline-isolation.cases \
                 tests/cli/public-arena-early-exits.cases \
                 tests/cli/public-arena-end-operator.cases \

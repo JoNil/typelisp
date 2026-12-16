@@ -5609,10 +5609,7 @@
   (cond
     [(= align 0) (Ok repr)]
     [(ast.ast-struct-repr-c? (& repr))
-      (Ok
-        (match repr
-          [(C _ fields) (C align fields)]
-          [(Default) Default]))]
+      (Ok (ast.ast-struct-repr-with-align repr align))]
     [else (Err (parse-ast-defstruct-align-needs-repr-c))]))
 
 (define (parse-ast-defstruct-items
@@ -10480,7 +10477,7 @@
           pools
           fields
           (ast.ast-lifetime-list-new)
-          (Default)
+          (ast.ast-struct-repr-default)
           (No)
           0
           0
@@ -10724,12 +10721,22 @@
       [(Call _ _)
         (match (reader.spanned-sexpr-view tail)
           [(List (slice) _)
-            (parse-ast-import-spec (Macro call-expr No) "" No No span)]
+            (parse-ast-import-spec
+              (ast.ast-import-kind-macro call-expr No)
+              ""
+              No
+              No
+              span)]
           [(List (slice (Sym head _) & _) _)
             (if (=
               (ci.intern-syntax-id-value head)
               (cbi.compiler-builtin-ctfe "as"))
-              (parse-ast-import-alias (Macro call-expr No) "" No tail span)
+              (parse-ast-import-alias
+                (ast.ast-import-kind-macro call-expr No)
+                ""
+                No
+                tail
+                span)
               (Err
                 (parse-kind-message (MalformedForm) "parse: malformed import")))]
           [_
@@ -11466,7 +11473,7 @@
       (& (ast.ast-node-pool-context-expr-get pools call-expr)))
       [(Call _ _)
         (parse-ast-import-spec
-          (MacroDecls call-expr No)
+          (ast.ast-import-kind-macro-decls call-expr No)
           ""
           No
           No
@@ -12030,7 +12037,7 @@
 
 (define (parse-ast-repl-module-macro-call-decl? [decl : (& ast.AstDecl)]) : bool
   (match decl
-    [(Import decl-meta (Spec (MacroDecls _ _) path (No) (No) _))
+    [(Import decl-meta (Spec (MacroDecls _) path (No) (No) _))
       (string.eq path "")]
     [_ false]))
 

@@ -2639,6 +2639,7 @@
           index
           lanes
           (be-ir-ty elem-ty)
+          (Move)
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(VectorStore (box (fields base index value lanes [elem-ty ty])))
@@ -11007,8 +11008,73 @@
     (< cursor instrs.len)
     (let
       [next (compiler_ir_types.compiler-ir-instr-seq-ref instrs cursor)]
-      [after-binop : i64 (+ cursor 1)]
+      [after-next : i64 (+ cursor 1)]
       (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs cursor)
+        [(VectorUnOp (box (fields dst op src mask [unop-lanes lanes] ty)))
+          ;; Same-block adjacency fixes the reaching definition and keeps the
+          ;; read at the load's scratch point. SSE would require alignment.
+          (let
+            [mode (be_operand.compiler-backend-vector-mode (& elem-ty) lanes)]
+            [mnemonic
+              (be_simd.compiler-backend-vector-unop-mnemonic
+                mode
+                (& op)
+                (& elem-ty))]
+            (when
+              (and
+                (> (string.string-length mnemonic) 0)
+                (not (be_state.compiler-backend-mode-sse2? mode))
+                (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
+                (= unop-lanes lanes)
+                (be_operand.compiler-backend-branch-uses-var? src load-dst)
+                (be_simd.compiler-backend-var-single-use?
+                  ctx.use-counts
+                  load-dst)
+                (match (& mask)
+                  [(No) true]
+                  [_ false])
+                (compiler_optimize.opt-type-eq
+                  ctx.type-segment-bases
+                  elem-ty
+                  (& ty))
+                (match (& index)
+                  [(Var _) true]
+                  [(I64 n)
+                    (and
+                      (be_operand.compiler-backend-imm32? n)
+                      (be_operand.compiler-backend-imm32?
+                        (*
+                          n
+                          (be_operand.compiler-backend-type-size
+                            ctx.type-segment-bases
+                            elem-ty))))]
+                  [_ false]))
+              (match (be_simd.simd-output-register
+                mode
+                ctx.assignments
+                dst
+                "unop dst"
+                ctx.backend-state)
+                [(Err _) unit] ; let ordinary emission report the failing instruction
+                [(Ok reg)
+                  (return
+                    (compiler-backend-emit-fused-result-rest
+                      ctx.function-state
+                      ctx.backend-state
+                      (be_simd.compiler-backend-emit-vector-load
+                        mode
+                        ctx.type-segment-bases
+                        ctx.assignments
+                        load-dst
+                        base
+                        index
+                        lanes
+                        elem-ty
+                        (Unary dst reg mnemonic)
+                        (compiler-backend-emission-instr-diagnostic ctx instr)
+                        ctx.backend-state)
+                      after-next
+                      out))])))]
         [(VectorLoad load2-dst base2 index2 lanes2 elem-ty2)
           (match (if (and
             (< (+ cursor 2) instrs.len)
@@ -11093,7 +11159,7 @@
                   (compiler-backend-vector-sign-bit-mode-at
                     ctx.backend-state
                     (& instrs)
-                    after-binop)
+                    after-next)
                   0)))
               (be_simd.compiler-backend-vector-load-binop-fold-value
                 ctx.backend-state
@@ -11128,7 +11194,7 @@
                       bin-elem-ty
                       (compiler-backend-emission-instr-diagnostic ctx next)
                       ctx.backend-state)
-                    after-binop
+                    after-next
                     out))]
               [(LoadLhs reg-value)
                 (return
@@ -11149,7 +11215,7 @@
                       bin-elem-ty
                       (compiler-backend-emission-instr-diagnostic ctx next)
                       ctx.backend-state)
-                    after-binop
+                    after-next
                     out))]
               [(No) unit]))]
         [_ unit])))
