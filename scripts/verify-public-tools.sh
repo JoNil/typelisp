@@ -82,6 +82,7 @@ cli_transcripts_files() {
                 tests/cli/public-c345-package-branded.cases \
                 tests/cli/public-c350-dup-tli-generated.cases \
                 tests/cli/public-c352-dep-fnvalue-assumptions.cases \
+                tests/cli/public-c352-dep-param-forwarding.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \

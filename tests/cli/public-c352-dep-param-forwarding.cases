@@ -1,0 +1,185 @@
+# A dependency or the prebuilt standard library passes its function
+# parameter on to a function that calls it inside an arena of its own: as
+# is (from a body that does nothing else, too), in a lambda of another
+# type, or to a helper called inside its arena (#12001, #12005). The app's
+# function that may store an allocation is rejected at the call, as one
+# package does; one that stores a literal or a scalar is not. Each rejected
+# program would read freed memory.
+do none
+target -
+opt -
+
+case dep-param-forwarding
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+
+(define (scoped [g : (-> unit)]) : unit (with-arena z (g)))
+
+(define (run [f : (-> i64 unit)]) : unit (scoped (lambda () : unit (f 3))))
+
+(define (h [f : (-> unit)]) : unit (f))
+
+(define (run2 [f : (-> unit)]) : unit (with-arena z (h f)))
+
+(define (fw [f : (-> unit)]) : unit (scoped f))
+end-file
+file wrap/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file wrap/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define (keep [n : i64]) : unit (set! kk.text (string.append "safe" "-text")))
+
+(define (main) : i64 (L.run keep) (string.string-length (& kk.text)))
+end-file
+file helper/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file helper/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+
+(define (main) : i64 (L.run2 keep) (string.string-length (& kk.text)))
+end-file
+file pure/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file pure/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+
+(define (main) : i64 (L.fw keep) (string.string-length (& kk.text)))
+end-file
+file ok/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file ok/src/main.tl
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define (num [n : i64]) : unit (set! kk.n n))
+
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (main) : i64 (L.run num) (L.run2 lit) (L.fw lit) kk.n)
+end-file
+file std/main.tl
+(import stdlib.io)
+(import stdlib.string)
+(import stdlib.net.resolver_config as c)
+(import stdlib.net.resolver_config_linux as l)
+
+(defstruct S (s String))
+
+(define g : S (S ""))
+
+(define (rd [h : (& io.FileHandle)] [n : i64]) : io.ResultIoRead
+  (set! g.s (string.append "safe" "-text"))
+  (io.file-read-chunk h n))
+
+(define (cl [h : io.FileHandle]) : io.ResultIoUnit (io.file-close h))
+
+(define (main) : i64
+  (match (io.file-open "/dev/null" io.OpenRead)
+    [(OkIoFile h)
+      (match (l.read-open-source (c.ConfigHosts) h rd cl)
+        [(l.ConfigBytesOk _) (if (string.eq (& g.s) "safe-text") 3 99)]
+        [_ 7])]
+    [(ErrIoFile _) 5]))
+end-file
+file std-ok/main.tl
+(import stdlib.io)
+(import stdlib.net.resolver_config as c)
+(import stdlib.net.resolver_config_linux as l)
+
+(define n : i64 0)
+
+(define (rd [h : (& io.FileHandle)] [k : i64]) : io.ResultIoRead
+  (set! n 3)
+  (io.file-read-chunk h k))
+
+(define (cl [h : io.FileHandle]) : io.ResultIoUnit (io.file-close h))
+
+(define (main) : i64
+  (match (io.file-open "/dev/null" io.OpenRead)
+    [(OkIoFile h)
+      (match (l.read-open-source (c.ConfigHosts) h rd cl)
+        [(l.ConfigBytesOk _) n]
+        [_ 7])]
+    [(ErrIoFile _) 5]))
+end-file
+
+step wrap
+run build --manifest-path "{{dir}}/wrap/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `run`: it calls the function inside an arena scope
+step wrap-src
+run build --manifest-path "{{dir}}/wrap/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `run`: it calls the function inside an arena scope
+step helper
+run build --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `run2`: it calls the function inside an arena scope
+step helper-src
+run build --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `run2`: it calls the function inside an arena scope
+step pure
+run build --manifest-path "{{dir}}/pure/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `fw`: it calls the function inside an arena scope
+step pure-src
+run build --manifest-path "{{dir}}/pure/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `fw`: it calls the function inside an arena scope
+step ok
+run run --manifest-path "{{dir}}/ok/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-src
+run run --manifest-path "{{dir}}/ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step std
+run build "{{dir}}/std/main.tl" -o "{{dir}}/std/main{{exe}}"
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `rd` to `read-open-source`: it calls the function inside an arena scope
+step std-src
+run build "{{dir}}/std/main.tl" --no-prebuilt-stdlib -o "{{dir}}/std/source{{exe}}"
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `rd` to `read-open-source`: it calls the function inside an arena scope
+step std-ok
+run run "{{dir}}/std-ok/main.tl"
+exit 3
+step std-ok-src
+run run "{{dir}}/std-ok/main.tl" --no-prebuilt-stdlib --opt-level 0
+exit 3

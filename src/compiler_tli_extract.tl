@@ -3919,9 +3919,7 @@
             (string.copy (& (array-ref paths-out slot)))
             cfg-digest
             package-archive
-            ;; The standard library names none: checking them again would
-            ;; collect every program's whole arena-store graph.
-            (if (or is-stdlib (= (indices.len (& assumed)) 0))
+            (if (= (indices.len (& assumed)) 0)
               -1
               (tli-extract-call-set!
                 (&mut (array-ref records slot))

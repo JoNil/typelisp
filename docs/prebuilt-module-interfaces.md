@@ -322,8 +322,9 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    is the `TypeLisp` convention of
    [#8485](https://github.com/JoNil-Botta/typelisp/issues/8485), and
    `arena_arg_store_*` records which of the function's own parameters it calls
-   inside an arena scope, as described in
-   [#8681](https://github.com/JoNil-Botta/typelisp/issues/8681).
+   inside an arena scope, itself or through the functions it passes them on to
+   ([#12001](https://github.com/JoNil-Botta/typelisp/issues/12001)), as
+   described in [#8681](https://github.com/JoNil-Botta/typelisp/issues/8681).
    A call through a function value of known parameter types reaches only the
    arena-store bucket of those types, the callbacks of that signature. The
    consumer recomputes each `arena_call_types` bucket from its own resolution

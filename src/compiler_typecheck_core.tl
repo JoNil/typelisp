@@ -103012,6 +103012,8 @@
   ;; values the checks took to store nothing where it would outlive an arena
   ;; (`tc-arena-store-assume!`).
   (arena-assumed effect_words.Vec)
+  ;; `tc-arena-store-invokes` answers by (callee, parameter).
+  (arena-invokes arena_store_nodes.Map)
   ;; The address of its `TcCallFlow`.
   (call-flow i64))
 
@@ -105109,6 +105111,22 @@
       [(Var _) semantic]
       [_ -1])))
 
+;; Whether binding `found` is a function parameter of the declaration scanned.
+(define (tc-arena-store-function-parameter?
+  [ctx : TcContext]
+  [collector : (& collector TcGlobalEffectCollector)]
+  [found : i64]) : bool
+  (and
+    (< collector.foreign 0)
+    (>= found 0)
+    (< found collector.params)
+    (match (tc-global-effect-binding collector found)
+      [(Binding _ (Some ty) _)
+        (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
+          [(Func _ _) true]
+          [_ false])]
+      [_ true])))
+
 ;; Record a call through `func`: of a parameter of the declaration being
 ;; scanned, found by its innermost binding, made inside an arena-scoping form,
 ;; or of a local a query names. A C function pointer parameter is a plain
@@ -105133,15 +105151,7 @@
         (tc-global-effect-binding-index collector name collector.bindings.len)]
       (if (and
         (> collector.scoped 0)
-        (< collector.foreign 0)
-        (>= found 0)
-        (< found collector.params)
-        (match (tc-global-effect-binding collector found)
-          [(Binding _ (Some ty) _)
-            (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
-              [(CFunc _ _) false]
-              [_ true])]
-          [_ true]))
+        (tc-arena-store-function-parameter? ctx collector found))
         (begin
           (global_effects.add-write!
             (&mut collector.graph)
@@ -106705,6 +106715,11 @@
                       -1
                       callee)
                     func)
+                  (tc-arena-store-forward!
+                    (deref ctx)
+                    collector
+                    callee
+                    (& args))
                   (when
                     collector.prefix-only
                     (for [index (iterator.range 0 args.len)]
@@ -108761,6 +108776,7 @@
               (__tl_make-array TcGlobalEffectScan count)
               (effect_words.new)
               (effect_words.new)
+              (arena_store_nodes.with-capacity 0)
               (tc-call-flow-new storage count)))
           (set!
             address
@@ -110329,47 +110345,161 @@
         (set! prev-synthetic synthetic)))
     chain))
 
-;; Whether `callee` itself calls its parameter `index` inside an arena scope,
-;; from a scan of its own body alone; `known` holds earlier answers.
-(define (tc-arena-store-invokes?
+;; Whether `callee` writes arena-store key `key`, from a scan of its own body
+;; and of those it passes its parameters on to (`tc-arena-store-forward!`).
+;; Inside a cycle of such calls, passing one on to where it is asked adds
+;; nothing; any other unfinished answer is taken as yes.
+(define (tc-arena-store-invokes
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
-  [known : (&mut known arena_store_nodes.Map)]
   [callee : i64]
-  [index : i64]) : bool
+  [key : i64]) : bool
   (let
     [count : i64
       (unsafe
         (deref state).count)]
-    [key : (Tuple i64 i64) (tuple callee index)]
-    [answer : i64 (arena_store_nodes.get-value-or known key 0)]
-    (when
-      (= answer 0)
-      (set!
-        answer
-        (with-scratch
-          (let
-            [collector : TcGlobalEffectCollector
-              (tc-global-effect-collector
-                (global_effects.new-with-extra
-                  count
-                  (tc-arena-store-union-nodes state))
-                (unsafe
-                  (deref state).typed-temporaries)
-                (__tl_make-array i64 (+ count 1))
-                (unsafe
-                  (deref state).tagged)
-                true)]
+    [known : arena_store_nodes.Map
+      (unsafe
+        (deref state).arena-invokes)]
+    ;; Key (-1, 0) holds how many are unfinished; the nth is -2 - n.
+    [answer : i64
+      (arena_store_nodes.get-value-or (& known) (tuple callee key) -1)]
+    [depth : i64 (arena_store_nodes.get-value-or (& known) (tuple -1 0) 0)]
+    (when (>= answer 0) (return (= answer 1)))
+    (when (< answer -1) (return (!= answer (- -2 depth))))
+    (tc-arena-store-invokes-put! state (tuple callee key) (- -3 depth))
+    (tc-arena-store-invokes-put! state (tuple -1 0) (+ depth 1))
+    (set!
+      answer
+      (with-scratch
+        (let
+          [collector : TcGlobalEffectCollector
+            (tc-global-effect-collector
+              (global_effects.new-with-extra
+                count
+                (tc-arena-store-union-nodes state))
+              (unsafe
+                (deref state).typed-temporaries)
+              (__tl_make-array i64 (+ count 1))
+              (unsafe
+                (deref state).tagged)
+              true)]
+          [collecting : bool
             (unsafe
-              (tc-global-effect-scan-declaration! ctx (&mut collector) callee))
-            (if (global_effects.direct-writer?
-              (& collector.graph)
-              callee
-              (tc-arena-store-parameter-key count index))
-              2
-              1))))
-      (arena_store_nodes.insert-ref! known key answer))
-    (= answer 2)))
+              (deref state).arena-in-collect)]
+          ;; As a scan outside any collection, which it may be inside.
+          (unsafe
+            (set! (deref state).arena-in-collect false)
+            (tc-global-effect-scan-declaration! ctx (&mut collector) callee)
+            (set! (deref state).arena-in-collect collecting))
+          (if (global_effects.direct-writer? (& collector.graph) callee key)
+            1
+            0))))
+    (tc-arena-store-invokes-put! state (tuple -1 0) depth)
+    (tc-arena-store-invokes-put! state (tuple callee key) answer)
+    (= answer 1)))
+
+;; The key a declaration writes that passes its own parameter as argument
+;; `id` to a function that calls it inside an arena scope: its callers check
+;; the value (`tc-arena-store-forward!`), so it is no value to assume.
+(define (tc-arena-store-forwarded-key [id : i64]) : i64
+  (- tc-arena-store-foreign-key (+ id 1)))
+
+(define (tc-arena-store-invokes-put!
+  [state : (MutPtr TcGlobalCallEffects)]
+  [key : (Tuple i64 i64)]
+  [value : i64]) : unit
+  (let
+    [known : arena_store_nodes.Map
+      (unsafe
+        (deref state).arena-invokes)]
+    [enclosing : i64 (arena.tl_arena_current)]
+    (unsafe
+      (arena.tl_arena_set (deref state).arena))
+    (arena_store_nodes.insert-ref! (&mut known) key value)
+    (unsafe
+      (set! (deref state).arena-invokes known)
+      (arena.tl_arena_set enclosing))))
+
+;; A call of `callee` passing the scanned declaration's own function parameter
+;; `p`, or a lambda that names it, at `i`: the declaration calls `p` inside an
+;; arena scope where the callee does so with its parameter `i`, or where the
+;; call is inside one, as its callers check (#12001, #12005).
+(define (tc-arena-store-forward!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [callee : i64]
+  [args : (& args ast.AstExprList)]) : unit
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    [indirect : i64 collector.graph.indirect]
+    [asks : bool
+      (and collector.arena (= collector.flowing 0) (= collector.spawn-state 0))]
+    (unless
+      (and (> collector.params 0) (>= callee 0) (< callee indirect))
+      (return unit))
+    (for [i (iterator.range 0 args.len)]
+      (let
+        [at : i64
+          (tc-global-effect-unwrapped-id
+            collector.expr-bases
+            (ast.ast-expr-list-get args i 0))]
+        [arg : ast.AstExpr (tc-context-expr-get ctx at)]
+        ;; A lambda already keeps the body from replaying.
+        [named : i64
+          (match arg
+            [(Var name)
+              (tc-global-effect-binding-index
+                collector
+                name
+                collector.bindings.len)]
+            [(Lambda _)
+              (if asks
+                -2
+                -1)]
+            [_ -1])]
+        (for [p
+          (cond
+            [(>= named 0) (iterator.range named (+ named 1))]
+            [(= named -2) (iterator.range 0 collector.params)]
+            [else (iterator.range 0 0)])]
+          (when
+            (and
+              (tc-arena-store-function-parameter? ctx collector p)
+              (or
+                (>= named 0)
+                (match (tc-global-effect-binding collector p)
+                  [(Binding name _ _)
+                    (tc-expr-uses-free-key?
+                      session
+                      collector.expr-bases
+                      (& arg)
+                      (tc-env-name-key-id session name)
+                      (& (ast.ast-param-list-new)))])))
+            ;; An arena pass must scan, not replay, this body.
+            (set! collector.arena-pure false)
+            (when
+              asks
+              (let
+                [calls : bool
+                  (tc-arena-store-invokes
+                    ctx
+                    (tc-global-call-effects-ensure! ctx)
+                    callee
+                    (tc-arena-store-parameter-key indirect i))]
+                (when
+                  (or calls (> collector.scoped 0))
+                  (global_effects.add-write!
+                    (&mut collector.graph)
+                    collector.declaration
+                    (tc-arena-store-parameter-key indirect p)))
+                (when
+                  (and calls (>= named 0))
+                  (global_effects.add-write!
+                    (&mut collector.graph)
+                    collector.declaration
+                    (tc-arena-store-forwarded-key at)))))))))))
 
 ;; --- arena-store flow (#11706), call flow (#11653) ---------------------------
 ;; The arena-store summary records that a function may store an allocation, not
@@ -111802,7 +111932,6 @@
     [queued : tc_i64_i64_map.Map
       (unsafe
         (deref state).arena-queued)]
-    [invokes : arena_store_nodes.Map (arena_store_nodes.with-capacity 0)]
     [asked : effect_words.Vec (effect_words.new)]
     [flow : TcGlobalEffectCollector
       (tc-global-effect-collector
@@ -111820,12 +111949,11 @@
         (when
           (or
             (!= query.kind 2)
-            (tc-arena-store-invokes?
+            (tc-arena-store-invokes
               ctx
               state
-              (&mut invokes)
               query.callee
-              query.index))
+              (tc-arena-store-parameter-key indirect query.index)))
           (effect_words.push-ref! (&mut asked) head)
           (tc-global-call-effects-collect!
             ctx
@@ -111918,13 +112046,25 @@
                     (cdiag.compiler-diagnostic-with-fallback-path
                       (tc-diag-at-start located)
                       query.source-path)))))
-            ;; A module interface names what passed (#11694).
+            ;; A module interface names what passed (#11694), but for the
+            ;; function's own parameter, which its callers check.
             (unless
-              (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1)
+              (or
+                (= (tc_i64_i64_map.get-value-or (& queued) key 0) -1)
+                (and
+                  (= query.kind 2)
+                  (>= query.head 0)
+                  (tc-arena-store-invokes
+                    ctx
+                    state
+                    query.owner
+                    (tc-arena-store-forwarded-key query.head))))
               (tc-arena-store-assume! state node))))))
     (tc-arena-store-assumed-diagnostics! ctx state (&mut out))
     ;; Each query is answered once, by the check that queued it.
     (tc-cache-map-clear! (&mut queued))
+    (unsafe
+      (set! (deref state).arena-invokes (arena_store_nodes.with-capacity 0)))
     (unsafe
       (set! (deref state).arena-pending 0)
       (set! (deref state).arena-queued queued))
@@ -112019,8 +112159,8 @@
               marker)]
           [found : i64
             (effect_words.get (& path) (- (effect_words.len (& path)) 1) -1)]
-          (if (< found 0)
-            (tc-arena-store-assume! state (effect_words.get (& buckets) at 0))
+          (when
+            (>= found 0)
             (let
               [message : String
                 (tc-kind-message
