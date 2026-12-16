@@ -9,6 +9,7 @@
 ;; reached for that target.
 (import native_link_manifest_types as n)
 (import toolchain_profile_host as host)
+(import toolchain_profile_revalidate as rv)
 (import toolchain_profile_store as store)
 (import stdlib.clone as clone_gen)
 (import stdlib.env)
@@ -124,18 +125,20 @@
 
 (clone_gen.gen-clone SelectionSource)
 
-;: A loaded, revalidated profile and the bindings of its logical roots;
-;: `source.generation` is the generation loaded.
+;: A selection whose record this process loaded and revalidated, at
+;: `source.generation`, with the `/LIBPATH:` arguments of a Windows profile's
+;: bound library roots. The profile itself is not carried: these bindings sit
+;: in every invocation's paths, and a consumer that needs it (the Linux
+;: C-runtime link) reloads that exact generation.
 (defstruct SealedSelection
   (source SelectionSource)
-  (profile n.NativeToolchainProfile)
-  (roots (__tl_dyn-array n.NativeRootBinding)))
+  (libpaths process.ProcessStringList))
 
 (clone_gen.gen-clone SealedSelection)
 
 (defenum ToolchainSelection
   (AmbientTools)
-  (AmbientDeferred AmbientEnv)
+  (AmbientDeferred)
   (ProfilePending SelectionSource)
   (ProfileRejected String)
   (ProfileSealed SealedSelection))
@@ -299,7 +302,8 @@
   (linux SourceToolBindings)
   (windows SourceToolBindings)
   (git String)
-  (cwd String))
+  (cwd String)
+  (ambient AmbientEnv))
 
 (clone_gen.gen-clone InvocationNativeTools)
 
@@ -307,7 +311,12 @@
   (placeholder "" (AmbientTools)))
 
 (define (empty) : InvocationNativeTools
-  (InvocationNativeTools (empty-bindings) (empty-bindings) "" ""))
+  (InvocationNativeTools
+    (empty-bindings)
+    (empty-bindings)
+    ""
+    ""
+    (AmbientEnv "" "" "" "" false "" (process.env-empty))))
 
 ;: Bindings that run no tool yet: deferred ambient lookup, a pending or
 ;: rejected selection. Every role's origin names the selection.
@@ -346,16 +355,11 @@
 
 ;: The target's `toolchain select` record in `dir` as a pending selection,
 ;: or deferred ambient lookup when there is none.
-(define (recorded
-  [dir : (& str)]
-  [linux? : bool]
-  [cwd : (& str)]
-  [snapshot : (& AmbientEnv)]) : SourceToolBindings
+(define (recorded [dir : (& str)] [linux? : bool] [cwd : (& str)]) : SourceToolBindings
   (if (string.eq dir "")
-    (placeholder cwd (AmbientDeferred (clone-ambient-env snapshot)))
+    (placeholder cwd (AmbientDeferred))
     (match (store.read-selection dir linux?)
-      [(NoSelection)
-        (placeholder cwd (AmbientDeferred (clone-ambient-env snapshot)))]
+      [(NoSelection) (placeholder cwd (AmbientDeferred))]
       [(Selected id generation)
         (placeholder
           cwd
@@ -381,11 +385,12 @@
         (EnvSomeStringList (env.path-split (& snapshot.path)))
         (EnvNoStringList))]
     (InvocationNativeTools
-      (recorded (& dir) true cwd (& snapshot))
-      (recorded (& dir) false cwd (& snapshot))
+      (recorded (& dir) true cwd)
+      (recorded (& dir) false cwd)
       (process.command-executable
         (& (source-tool-captured-command "git" cwd (& path))))
-      (string.copy cwd))))
+      (string.copy cwd)
+      snapshot)))
 
 ;: Select the stored profile `id` for this invocation (`--toolchain-profile`),
 ;: replacing any `toolchain select` record. Its target's tools come from it;
@@ -545,14 +550,15 @@
                     stale
                     "; reimport the toolchain with --store --select")))))
           (let
-            [roots : (__tl_dyn-array n.NativeRootBinding)
-              (clone_gen.deep stored.bindings.roots)]
+            [bindings : rv.ToolchainRootBindings stored.bindings]
+            [roots : (& bindings (__tl_dyn-array n.NativeRootBinding))
+              (& bindings.roots)]
             (SourceToolBindings
-              (profile-tool (& stored.profile) (& roots) 2)
+              (profile-tool (& stored.profile) roots 2)
               (if linux?
-                (profile-tool (& stored.profile) (& roots) 3)
+                (profile-tool (& stored.profile) roots 3)
                 (process.command "" (process.args-empty)))
-              (profile-tool (& stored.profile) (& roots) 1)
+              (profile-tool (& stored.profile) roots 1)
               (string.copy cwd)
               (process.env-empty)
               (SourceToolOrigins
@@ -571,8 +577,33 @@
                     (string.copy (& source.origin))
                     (string.copy (& stored.generation))
                     (string.copy (& source.store)))
-                  stored.profile
-                  roots)))))])))
+                  (if linux?
+                    (process.args-empty)
+                    (library-paths (& stored.profile) roots)))))))])))
+
+;: `/LIBPATH:` for each bound root the profile's library files lie beneath,
+;: in profile root order.
+(define (library-paths
+  [profile : (& p n.NativeToolchainProfile)]
+  [roots : (& (__tl_dyn-array n.NativeRootBinding))]) : process.ProcessStringList
+  (let
+    [out : process.ProcessStringList (process.args-empty)]
+    (for [i (iterator.range 0 (array-length (& profile.roots)))]
+      (let
+        [id : (& p str) (& (array-ref profile.roots i).id)]
+        (when
+          (any? [file (& profile.files)]
+            (string.eq (& file.path.root-id) id))
+          (let
+            [host-path : String (bound-path roots id "")]
+            (unless
+              (string.eq (& host-path) "")
+              (set!
+                out
+                (process.args-append
+                  out
+                  (process.args-single (str_cat.str-cat "/LIBPATH:" host-path)))))))))
+    out))
 
 (define (linux-target? [target : (& target_cfg.CompilerTargetCfg)]) : bool
   (match target
@@ -582,19 +613,21 @@
 ;: `slot` with its deferred ambient lookup run; any other slot unchanged.
 (define (settle
   [slot : SourceToolBindings]
-  [target : target_cfg.CompilerTargetCfg]) : SourceToolBindings
+  [target : target_cfg.CompilerTargetCfg]
+  [snapshot : (& AmbientEnv)]) : SourceToolBindings
   (match (& slot.selection)
-    [(AmbientDeferred snapshot) (select-bindings target (& slot.cwd) snapshot)]
+    [(AmbientDeferred) (select-bindings target (& slot.cwd) snapshot)]
     [_ slot]))
 
 ;: `slot` with a pending selection sealed and deferred lookup run.
 (define (settle-sealed
   [slot : SourceToolBindings]
-  [target : target_cfg.CompilerTargetCfg]) : SourceToolBindings
+  [target : target_cfg.CompilerTargetCfg]
+  [snapshot : (& AmbientEnv)]) : SourceToolBindings
   (match (& slot.selection)
     [(ProfilePending source)
       (seal source (linux-target? (& target)) (& slot.cwd))]
-    [_ (settle slot target)]))
+    [_ (settle slot target snapshot)]))
 
 ;: Seal the selected profile of `target` once, before its first tool or file
 ;: use in this process, or run its deferred ambient lookup once: the
@@ -612,16 +645,18 @@
     (match (& slot.selection)
       [(ProfilePending _)
         (let
-          [sealed : SourceToolBindings (settle-sealed slot target)]
+          [sealed : SourceToolBindings
+            (settle-sealed slot target (& tools.ambient))]
           [why : String (selection-problem (& sealed))]
           (if linux?
             (set! tools.linux sealed)
             (set! tools.windows sealed))
           why)]
       ;; Look the ambient tools up once for the rest of the process.
-      [(AmbientDeferred _)
+      [(AmbientDeferred)
         (let
-          [ambient-tools : SourceToolBindings (settle slot target)]
+          [ambient-tools : SourceToolBindings
+            (settle slot target (& tools.ambient))]
           (if linux?
             (set! tools.linux ambient-tools)
             (set! tools.windows ambient-tools))
@@ -669,7 +704,7 @@
 (define (bindings
   [tools : (& InvocationNativeTools)]
   [target : target_cfg.CompilerTargetCfg]) : SourceToolBindings
-  (settle (slot tools (& target)) target))
+  (settle (slot tools (& target)) target (& tools.ambient)))
 
 ;: `bindings`, sealing a pending selection for this use only: for a caller
 ;: that takes the tools once and hands them on (a package build, its
@@ -677,7 +712,7 @@
 (define (sealed-bindings
   [tools : (& InvocationNativeTools)]
   [target : target_cfg.CompilerTargetCfg]) : SourceToolBindings
-  (settle-sealed (slot tools (& target)) target))
+  (settle-sealed (slot tools (& target)) target (& tools.ambient)))
 
 (define (slot
   [tools : (& InvocationNativeTools)]

@@ -1916,39 +1916,13 @@
             (process.command
               (process.command-executable (& tools.linker))
               (process.args-append
-                (source-tool-windows-profile-libpaths sealed)
+                (process.clone-process-string-list (& sealed.libpaths))
                 args))
             (process.env-cons
               "TMP"
               (string.copy (& scratch))
               (process.env-cons "TEMP" scratch (process.env-empty)))))]
       [_ (Ok (source-tool-bind-command (& tools.linker) args))])))
-
-;; `/LIBPATH:` for each bound root a selected profile's library files lie
-;; beneath, in profile root order.
-(define (source-tool-windows-profile-libpaths
-  [sealed : (& s native_tools.SealedSelection)])
-  (:cold) : process.ProcessStringList
-  (let
-    [out : process.ProcessStringList (process.args-empty)]
-    (for [i (iterator.range 0 (array-length (& sealed.profile.roots)))]
-      (let
-        [id : (& s str) (& (array-ref sealed.profile.roots i).id)]
-        (when
-          (any? [file (& sealed.profile.files)]
-            (string.eq (& file.path.root-id) id))
-          (for [j (iterator.range 0 (array-length (& sealed.roots)))]
-            (when
-              (string.eq (& (array-ref sealed.roots j).root-id) id)
-              (set!
-                out
-                (source-tool-args-append
-                  out
-                  (&
-                    (str_cat.str-cat
-                      "/LIBPATH:"
-                      (string.copy (& (array-ref sealed.roots j).host-path)))))))))))
-    out))
 
 (define (source-tool-archiver-command
   [tools : (& native_tools.SourceToolBindings)]
@@ -2415,9 +2389,9 @@
   (match (match (& tools.selection)
     [(ProfileSealed selected)
       (native_dynamic.selected-profile
+        (& selected.source.store)
         (& selected.source.id)
-        (& selected.profile)
-        (& selected.roots))]
+        (& selected.source.generation))]
     [_
       (native_dynamic.acquire-profile
         (& (process.command-executable (& tools.crt-linker)))

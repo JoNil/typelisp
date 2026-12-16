@@ -245,44 +245,43 @@
               (string.int->string probes)
               " probes")))])))
 
-;: The selected stored profile (#7368), which its resolution loaded and
-;: revalidated: no driver runs and no cache is consulted. It must be a
-;: dyn-nonpie import whose input rows all name sealed files.
-(define (selected-profile
-  [id : (& str)]
-  [profile : (& p n.NativeToolchainProfile)]
-  [roots : (& r (__tl_dyn-array n.NativeRootBinding))]) : ProfileResult
-  (let
-    [dynamic? : bool
-      (and
-        (= (array-length (& profile.outputs)) 1)
-        (match (& (array-ref profile.outputs 0))
-          [(n.DynamicExecutable) true]
-          [_ false]))]
-    [sealed : SealedProfile
-      (SealedProfile
-        (n.clone-native-toolchain-profile profile)
-        (rv.ToolchainRootBindings rv.bindings-version (rv.copy-roots roots)))]
-    (cond
-      [(not dynamic?)
-        (Err
-          (cat.str-cat
-            "toolchain profile "
-            (string.copy id)
-            " is not a dyn-nonpie import; a C-runtime link needs one"))]
-      [(not (input-rows-resolve? (& sealed)))
-        (Err
-          (cat.str-cat
-            "toolchain profile "
-            (string.copy id)
-            " names an input row with no sealed file"))]
-      [else
-        (Ok
-          sealed
-          (cat.str-cat
-            "toolchain profile: selected "
-            (string.copy id)
-            ", 0 probes"))])))
+;: The selected stored profile (#7368): the record generation this process
+;: already loaded and revalidated, read again from `store` (its digest
+;: trailer pins the bytes). No driver runs and no cache is consulted. It must
+;: be a dyn-nonpie import whose input rows all name sealed files.
+(define (selected-profile [dir : (& str)] [id : (& str)] [generation : (& str)]) : ProfileResult
+  (match (store.load-selected dir id generation)
+    [(Stale why)
+      (Err (cat.str-cat "toolchain profile " (string.copy id) ": " why))]
+    [(Loaded stored)
+      (let
+        [dynamic? : bool
+          (and
+            (= (array-length (& stored.profile.outputs)) 1)
+            (match (& (array-ref stored.profile.outputs 0))
+              [(n.DynamicExecutable) true]
+              [_ false]))]
+        [sealed : SealedProfile (SealedProfile stored.profile stored.bindings)]
+        (cond
+          [(not dynamic?)
+            (Err
+              (cat.str-cat
+                "toolchain profile "
+                (string.copy id)
+                " is not a dyn-nonpie import; a C-runtime link needs one"))]
+          [(not (input-rows-resolve? (& sealed)))
+            (Err
+              (cat.str-cat
+                "toolchain profile "
+                (string.copy id)
+                " names an input row with no sealed file"))]
+          [else
+            (Ok
+              sealed
+              (cat.str-cat
+                "toolchain profile: selected "
+                (string.copy id)
+                ", 0 probes"))]))]))
 
 ;; The host path of a profile path: its root's binding joined with it.
 (define (host-path [s : (& s SealedProfile)] [path : (& n.NativePathRef)]) : String
