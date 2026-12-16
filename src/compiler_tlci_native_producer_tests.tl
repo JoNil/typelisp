@@ -421,6 +421,129 @@
 
 (test native-linux-registration-selects-platform-entry (platform-entry! false))
 
+(test
+  native-full-report-independent-shells
+  (let
+    [a (__tl_make-array producer.NativeFullReport 1)]
+    [b (__tl_make-array producer.NativeFullReport 1)]
+    [left (&mut (array-ref a 0))]
+    [right (&mut (array-ref b 0))]
+    (producer.native-capabilities-add! (&mut left.walked) "overlap")
+    (producer.native-full-report-block! right "separate")
+    (producer.native-capabilities-add! (&mut left.walked) "last")
+    (producer.native-full-report-block! left "second")
+    (producer.native-full-report-block! left "overlap")
+    (producer.native-full-report-block! left "second")
+    (producer.native-capabilities-add! (&mut left.walked) "first")
+    (producer.native-capabilities-add! (&mut left.walked) "last")
+    (test.assert-owned-string-eq
+      (producer.native-full-report-render left "a")
+      "a\tblocked\tsecond\na\tblocked\toverlap\na\twalked\tlast\na\twalked\tfirst\n"
+      "blockers take precedence and both sets retain insertion order")
+    (test.assert-i64-eq
+      left.events
+      3
+      "duplicate blockers count, walked items do not")
+    (producer.native-full-report-reset! left)
+    (test.assert-owned-string-eq
+      (producer.native-full-report-render right "b")
+      "b\tblocked\tseparate\n"
+      "reset leaves the other report untouched")
+    (producer.native-capabilities-add! (&mut left.walked) "overlap")
+    (test.assert-owned-string-eq
+      (producer.native-full-report-render left "c")
+      "c\tblocked\tunreported\nc\twalked\toverlap\n"
+      "the next shell ignores stale slots")))
+
+(test
+  native-full-report-capacity
+  (let
+    [storage (__tl_make-array producer.NativeFullReport 1)]
+    [report (&mut (array-ref storage 0))]
+    (for [i (iterator.range 0 256)]
+      (producer.native-full-report-block! report (string.int->string i))
+      (producer.native-capabilities-add!
+        (&mut report.walked)
+        (string.int->string i)))
+    (producer.native-full-report-block! report "255")
+    (producer.native-capabilities-add! (&mut report.walked) "0")
+    (test.assert-i64-eq report.events 257 "full-set duplicate is an event")
+    (test.assert-false
+      (or report.blocked.overflow report.walked.overflow)
+      "duplicates at capacity fit")
+    (producer.native-full-report-block! report "256")
+    (test.assert-true report.blocked.overflow "257th blocker overflows")
+    (test.assert-false report.walked.overflow "walked capacity is independent")
+    (producer.native-capabilities-add! (&mut report.walked) "256")
+    (producer.native-full-report-block! report "0")
+    (test.assert-i64-eq report.events 259 "overflow and later duplicates count")
+    (test.assert-i64-eq report.blocked.len 256 "blocked length is capped")
+    (test.assert-i64-eq report.walked.len 256 "walked length is capped")
+    (let
+      [lines (producer.native-full-report-render report "full")]
+      (test.assert-i64-eq
+        (occurrences
+          (& lines)
+          "full\tblocked\t255\nfull\tblocked\tdiagnostic-capacity-exceeded\nfull\twalked\tdiagnostic-capacity-exceeded\n")
+        1
+        "each set reports overflow after its retained entries"))
+    (producer.native-full-report-reset! report)
+    (test.assert-i64-eq report.events 0 "the new walk starts at event zero")
+    (test.assert-owned-string-eq
+      (producer.native-full-report-render report "empty")
+      "empty\tblocked\tunreported\n"
+      "reset clears both overflow markers")))
+
+(test
+  native-full-report-restores-walk
+  (let
+    [pools (ast.ast-node-pool-context-new-with-capacities 1 1)]
+    [body (ast.ast-node-pool-context-expr-push pools (Literal (Bool true)))]
+    [context
+      (producer.tlci-native-source-context-new
+        pools
+        (ci.intern-compat-state-new))]
+    [captures (producer.tlci-native-macro-captures-new)]
+    [enabled producer.embedded-native-full-blocker-report-enabled]
+    [saved (producer.native-diagnostic-mode-swap! true)]
+    (producer.embedded-native-full-blocker-report-set! false)
+    (producer.tlci-native-macro-captures-push!
+      (&mut captures)
+      (producer.TlciNativeMacroCapture
+        "probe"
+        (ast.ast-macro-param-list-new)
+        0
+        body))
+    (let
+      [lines
+        (producer.native-shell-report
+          (& context)
+          (& captures)
+          0
+          "probe"
+          "first-only")]
+      (test.assert-i64-eq
+        (occurrences (& lines) "probe\tblocked\tfirst-only\n")
+        1
+        "a reason unique to the emitting pass joins the diagnostic blockers"))
+    (test.assert-true
+      producer.embedded-native-full-blocker-diagnostic-active
+      "a diagnostic revisit restores an already active walk")
+    (test.assert-false
+      producer.embedded-native-full-blocker-report-enabled
+      "a revisit does not enable full reporting")
+    (test.assert-owned-string-eq
+      (producer.native-shell-report
+        (& context)
+        (& captures)
+        -1
+        "missing"
+        "stale")
+      "missing\tblocked\tunreported\n"
+      "a missing capture starts a new empty shell")
+    (producer.native-diagnostic-mode-swap! saved)
+    (producer.embedded-native-full-blocker-report-set! enabled)))
+
 (define (producer-template-source!
   [template : String]
   [expected-native : i64]
