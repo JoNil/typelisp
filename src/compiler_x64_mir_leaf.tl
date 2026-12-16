@@ -145,7 +145,9 @@
   ;; is the inverse.
   (pos (__tl_dyn-array i64))
   (order (__tl_dyn-array i64))
-  (wr wrap.Wrap))
+  (wr wrap.Wrap)
+  ;; Per block, the registers its switch may not rebase its index in.
+  (sw-out (__tl_dyn-array i64)))
 
 ;; The LeafCtx fields of these names as code without the frame sees them:
 ;; nothing saved, %rsp as the caller left it.
@@ -5643,6 +5645,88 @@
           [_ unit]))])
   false)
 
+;; The registers reading `v` reads: its home, a pair word, a deferred base
+;; or index.
+(define (home-mask [ctx : (& LeafCtx)] [v : i64]) : i64
+  (let
+    [r : i64 (array-ref ctx.regs v)]
+    [a : MirAddr (array-ref ctx.daddr v)]
+    (bit-or
+      (bit-or
+        (reg-bit r)
+        (pick a.ok (bit-or (reg-bit a.base) (reg-bit a.idx)) 0))
+      (pick
+        (and (>= r 0) (grp? (array-ref ctx.tys v)))
+        (reg-bit (array-ref ctx.regs1 v))
+        0))))
+
+;; Per block, in one backward pass, the registers read after it before they
+;; are set again (a deferred value or a Phi sets none; an edge back reads all);
+;; empty without a switch on a register `fresh-def?` does not cover.
+;; Per register, so values sharing one (a 64-bit Cast, a parameter set again)
+;; count.
+(define (busy-out [ctx : (& LeafCtx)] [seq : (& ir.CompilerIrBlockSeq)]) : (__tl_dyn-array
+    i64)
+  (let
+    [nb : i64 seq.len]
+    [busy-in : (__tl_dyn-array i64) (__tl_make-array i64 nb)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 nb)]
+    [to : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    (unless
+      (any? [k (it.range 0 nb)]
+        (let
+          [ins (blk-instrs seq k)]
+          (and
+            (> ins.len 0)
+            (match (& (array-ref ins.slots (- ins.len 1)))
+              [(or (Switch (Var id) _ _ _) (TotalEnumSwitch (Var id) _ _ _ _))
+                (and
+                  (>= (array-ref ctx.regs id) 0)
+                  (not
+                    (and (= (array-ref ctx.uses id) 1) (fresh-def? seq k id))))]
+              [_ false]))))
+      (return (__tl_make-array i64 0)))
+    (for [q (it.range 0 nb)]
+      (let
+        [k : i64 (- (- nb 1) q)]
+        [ins (blk-instrs seq k)]
+        [m : i64 0]
+        (set! to.len 0)
+        (when
+          (> ins.len 0)
+          (ir.compiler-ir-instr-labels-into!
+            (& (array-ref ins.slots (- ins.len 1)))
+            (&mut to)))
+        (for [e (it.range 0 to.len)]
+          (let
+            [t : i64 (lbl-blk ctx (array-ref to.slots e))]
+            (set!
+              m
+              (bit-or
+                m
+                (bit-or
+                  (array-ref busy-in (pick (> t k) t k))
+                  (pick (> t k) 0 -1))))))
+        (set! (array-ref out k) m)
+        (for [i (it.range 0 ins.len)]
+          (let
+            [ii : i64 (- (- ins.len 1) i)]
+            [d : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots ii)))]
+            [u : i64
+              (live.compiler-live-instr-use-ids! (& (array-ref ins.slots ii)))]
+            [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+            (when
+              (and
+                (>= d 0)
+                (>= ii (array-ref ctx.blk-phi-end k))
+                (not (array-ref ctx.daddr d).ok))
+              (set! m (bit-and m (bit-not (home-mask ctx d)))))
+            (when (< u 0) (set! m -1))
+            (for [j (it.range 0 u)]
+              (set! m (bit-or m (home-mask ctx (array-ref ids j)))))))
+        (set! (array-ref busy-in k) m)))
+    out))
+
 ;; Dense-table dispatch through the legacy prefix table
 ;; (`compiler-backend-emit-switch-tables-functions-into`): its entries name
 ;; the legacy case labels, which the MIR blocks (or Phi edge blocks) take.
@@ -5686,18 +5770,23 @@
         (switch-join-dup? ctx seq cases))
       (return false))
     (let
-      ;; A wide index that this block computes for the dispatch alone is rebased,
-      ;; indexed and jumped through in place, as the legacy dying-index form
-      ;; does. One use is not enough: the block may run again for one index.
+      ;; A wide index that this block computes for the dispatch alone, or
+      ;; whose register nothing reads after it, is rebased, indexed and jumped
+      ;; through in place, as the legacy dying-index form does. One use is not
+      ;; enough: the block may run again for one index.
+      [bi : i64 (lbl-blk ctx from-lbl)]
       [own? : bool
         (and
           (>= vr 0)
           (= (ty-w t) 8)
           (match rv
             [(Var id)
-              (and
-                (= (array-ref ctx.uses id) 1)
-                (fresh-def? seq (lbl-blk ctx from-lbl) id))]
+              (or
+                (and (= (array-ref ctx.uses id) 1) (fresh-def? seq bi id))
+                (and
+                  (>= bi 0)
+                  (< bi (array-length ctx.sw-out))
+                  (= (bit-and (array-ref ctx.sw-out bi) (reg-bit vr)) 0)))]
             [_ false]))]
       [ir : i64
         (pick (and (>= vr 0) (= (ty-w t) 8) (or own? (= base 0))) vr s1)]
@@ -8828,6 +8917,7 @@
     [hit : (__tl_dyn-array bool) (__tl_make-array bool 0)]
     [open? : bool true]
     [wrapped? : bool (> (array-length ctx.wr.group) 0)]
+    (unless wrapped? (set! ctx.sw-out (busy-out (& ctx) seq)))
     (for [p (it.range 0 seq.len)]
       (when
         (and
@@ -9352,7 +9442,8 @@
                       scan.has-calls?
                       pos
                       order
-                      wr)]
+                      wr
+                      (__tl_make-array i64 0))]
                   [busy : Busy (busy-build (& ctx) seq use-blocks use-vars)]
                   (emit-fn-body!
                     (&mut b)
