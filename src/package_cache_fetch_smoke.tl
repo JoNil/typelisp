@@ -175,14 +175,21 @@
           ""
           "9bf040b145f117feea7613d9bee21cd195f588be"
           0)]
-      (build.BuildPackageCheckout
-        (string.copy (& fixture-commit))
-        "tree 9bf040b145f117feea7613d9bee21cd195f588be\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"
+      [checkout-inventory
         (git_inventory.GitCheckoutInventory
           (Sha1)
           commit.object-id
           tree.object-id
-          entries)))))
+          entries)]
+      [encoded
+        (match (git_inventory.git-inventory-encode (& checkout-inventory))
+          [(Ok value) value]
+          [(Err message) (io.panic (& message))])]
+      (build.BuildPackageCheckout
+        (string.copy (& fixture-commit))
+        "tree 9bf040b145f117feea7613d9bee21cd195f588be\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"
+        checkout-inventory
+        encoded))))
 
 (define (fixture-fetch-with
   [root : (& str)]

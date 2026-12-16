@@ -2347,11 +2347,13 @@
         (events.finish-record! out)))))
 
 ;; A populated stage: the commit written into it, that commit's raw object,
-;; and the inventory of the tree written through the stage handle.
+;; and the inventory of the tree written through the stage handle, decoded
+;; and as the encoded bytes the proof records.
 (defstruct BuildPackageCheckout
   (commit String)
   (raw String)
-  (inventory inventory_codec.GitCheckoutInventory))
+  (inventory inventory_codec.GitCheckoutInventory)
+  (encoded String))
 
 (defenum ResultBuildPackageCheckout
   (:must-use)
@@ -2462,7 +2464,8 @@
                   (& alias)
                   (& path)))]
             (match (inventory_codec.git-inventory-decode (& encoded))
-              [(Ok inventory) (Ok (BuildPackageCheckout commit raw inventory))]
+              [(Ok inventory)
+                (Ok (BuildPackageCheckout commit raw inventory encoded))]
               [(Err reason)
                 (Err
                   (build-package-failure
@@ -2497,16 +2500,6 @@
           alias
           stage))]
     [inventory (& checkout.inventory)]
-    [encoded
-      (match (inventory_codec.git-inventory-encode inventory)
-        [(Ok value) value]
-        [(Err reason)
-          (return
-            (Err
-              (build-package-failure
-                CacheIntegrity
-                (string.copy stage)
-                (build-git-dep-error alias reason))))])]
     (match (cache_inventory.package-inventory-verify
       (& (cache_tx.stage-checkout attempt cancel cache_tx.ValidateInventory))
       (& key.commit)
@@ -2539,7 +2532,12 @@
     (let
       [_ (try (build-package-validate-fetched-manifest alias stage inventory))]
       [problem
-        (cache_tx.write-proofs! attempt key (& checkout.raw) (& encoded) cancel)]
+        (cache_tx.write-proofs!
+          attempt
+          key
+          (& checkout.raw)
+          (& checkout.encoded)
+          cancel)]
       [path (cache_tx.stage-path attempt)]
       (if (string.eq (& problem) "")
         (Ok (string.copy path))
