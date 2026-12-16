@@ -220,7 +220,9 @@ List settings repeat their key for each contributed value and have an empty
 array value when no entries are configured. With `--verbose` the document
 also includes a `shadowed` array in the same record format. Stdlib roots are
 shown as the paths the loader uses on this machine. Native tool rows identify
-the selected target default, toolchain discovery or environment override.
+the selected target default, toolchain discovery, environment override or
+[selected toolchain profile](native-link-v1.md#select-a-profile-for-builds)
+(`cli` for `--toolchain-profile`, `user` for `toolchain select`).
 The in-process Linux assembler has a `builtin` origin.
 Both formats replace executable selections, configuration values taken from
 the environment, credential-bearing URLs and raw linker arguments with
@@ -944,7 +946,7 @@ command. The relative release-file path is bound to the invocation directory.
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
 | `TYPELISP_BACKEND_CODE_MODEL` | Code model for emitted native artifacts. |
-| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. |
+| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. A [selected toolchain profile](native-link-v1.md#select-a-profile-for-builds) ignores all of these. |
 | `PATH`, `LIB`, `LIBPATH`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SDKROOT` | Native tool search and execution inputs recorded in package artifact fingerprints. |
 | `TYPELISP_DOC_OPEN_PROGRAM`, `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `WT_SESSION` | Documentation viewer and graphical session detection. |
 | `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Machine-local preference file discovery on the host. |

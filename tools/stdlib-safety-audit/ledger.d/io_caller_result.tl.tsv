@@ -54,9 +54,7 @@ reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:s
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:unsafe
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:while
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-borrowed?	surface:not
-reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:-
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:<
-reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:>
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:__tl_string_length
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:begin
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:if
@@ -158,9 +156,7 @@ reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:s
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:unsafe
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result	surface:while
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-borrowed?	surface:not
-reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:-
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:<
-reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:>
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:__tl_string_length
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:begin
 reaches-operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:if

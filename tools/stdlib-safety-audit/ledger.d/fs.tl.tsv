@@ -1158,7 +1158,6 @@ reaches-operation	function:stdlib.fs/file-identity	surface:+
 reaches-operation	function:stdlib.fs/file-identity	surface:-
 reaches-operation	function:stdlib.fs/file-identity	surface:<
 reaches-operation	function:stdlib.fs/file-identity	surface:=
-reaches-operation	function:stdlib.fs/file-identity	surface:>
 reaches-operation	function:stdlib.fs/file-identity	surface:>=
 reaches-operation	function:stdlib.fs/file-identity	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/file-identity	surface:__tl_array-set!
@@ -1183,7 +1182,6 @@ reaches-operation	function:stdlib.fs/file-identity-from-path	surface:+
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:-
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:<
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:=
-reaches-operation	function:stdlib.fs/file-identity-from-path	surface:>
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:>=
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:__tl_make-array
@@ -1248,10 +1246,8 @@ reaches-operation	function:stdlib.fs/file-kind-status-no-follow	surface:string-d
 reaches-operation	function:stdlib.fs/file-kind-status-no-follow	surface:string-length
 reaches-operation	function:stdlib.fs/file-kind-status-no-follow	surface:syscall
 reaches-operation	function:stdlib.fs/file-kind-status-no-follow	surface:unsafe
-reaches-operation	function:stdlib.fs/file-kind-status-result	surface:-
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:<
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:=
-reaches-operation	function:stdlib.fs/file-kind-status-result	surface:>
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:begin
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:if
@@ -1264,7 +1260,6 @@ reaches-operation	function:stdlib.fs/file-lock-acquire	surface:+
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:-
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:<
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:=
-reaches-operation	function:stdlib.fs/file-lock-acquire	surface:>
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:>=
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:__tl_array-set!
@@ -1287,7 +1282,6 @@ reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:+
 reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:-
 reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:<
 reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:=
-reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:>
 reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:>=
 reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/file-lock-acquire-shared	surface:__tl_array-set!
@@ -1361,7 +1355,6 @@ reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:unsafe
 reaches-operation	function:stdlib.fs/file-lock-release	surface:-
 reaches-operation	function:stdlib.fs/file-lock-release	surface:<
 reaches-operation	function:stdlib.fs/file-lock-release	surface:=
-reaches-operation	function:stdlib.fs/file-lock-release	surface:>
 reaches-operation	function:stdlib.fs/file-lock-release	surface:>=
 reaches-operation	function:stdlib.fs/file-lock-release	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/file-lock-release	surface:begin
@@ -1379,7 +1372,6 @@ reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:+
 reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:-
 reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:<
 reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:=
-reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:>
 reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:>=
 reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/file-lock-try-acquire	surface:__tl_array-set!
@@ -1402,7 +1394,6 @@ reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:+
 reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:-
 reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:<
 reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:=
-reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:>
 reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:>=
 reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/file-lock-try-acquire-mode	surface:__tl_array-set!
@@ -1832,7 +1823,6 @@ reaches-operation	function:stdlib.fs/mkdir-status	surface:+
 reaches-operation	function:stdlib.fs/mkdir-status	surface:-
 reaches-operation	function:stdlib.fs/mkdir-status	surface:<
 reaches-operation	function:stdlib.fs/mkdir-status	surface:=
-reaches-operation	function:stdlib.fs/mkdir-status	surface:>
 reaches-operation	function:stdlib.fs/mkdir-status	surface:>=
 reaches-operation	function:stdlib.fs/mkdir-status	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/mkdir-status	surface:__tl_array-set!
@@ -2080,7 +2070,6 @@ reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:=
-reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:array-ref
@@ -2102,7 +2091,6 @@ reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:=
-reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:array-ref
@@ -2350,7 +2338,6 @@ reaches-operation	function:stdlib.fs/regular-file-matches?	surface:+
 reaches-operation	function:stdlib.fs/regular-file-matches?	surface:-
 reaches-operation	function:stdlib.fs/regular-file-matches?	surface:<
 reaches-operation	function:stdlib.fs/regular-file-matches?	surface:=
-reaches-operation	function:stdlib.fs/regular-file-matches?	surface:>
 reaches-operation	function:stdlib.fs/regular-file-matches?	surface:>=
 reaches-operation	function:stdlib.fs/regular-file-matches?	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/regular-file-matches?	surface:__tl_array-set!
@@ -2376,7 +2363,6 @@ reaches-operation	function:stdlib.fs/remove-dir-status	surface:+
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:-
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:<
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:=
-reaches-operation	function:stdlib.fs/remove-dir-status	surface:>
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:>=
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:__tl_array-set!
@@ -2419,7 +2405,6 @@ reaches-operation	function:stdlib.fs/remove-file-status	surface:+
 reaches-operation	function:stdlib.fs/remove-file-status	surface:-
 reaches-operation	function:stdlib.fs/remove-file-status	surface:<
 reaches-operation	function:stdlib.fs/remove-file-status	surface:=
-reaches-operation	function:stdlib.fs/remove-file-status	surface:>
 reaches-operation	function:stdlib.fs/remove-file-status	surface:>=
 reaches-operation	function:stdlib.fs/remove-file-status	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/remove-file-status	surface:__tl_array-set!
@@ -2462,7 +2447,6 @@ reaches-operation	function:stdlib.fs/rename-status	surface:+
 reaches-operation	function:stdlib.fs/rename-status	surface:-
 reaches-operation	function:stdlib.fs/rename-status	surface:<
 reaches-operation	function:stdlib.fs/rename-status	surface:=
-reaches-operation	function:stdlib.fs/rename-status	surface:>
 reaches-operation	function:stdlib.fs/rename-status	surface:>=
 reaches-operation	function:stdlib.fs/rename-status	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/rename-status	surface:__tl_array-set!
@@ -2513,9 +2497,7 @@ reaches-operation	function:stdlib.fs/string-vector-contains?	surface:array-ref
 reaches-operation	function:stdlib.fs/string-vector-contains?	surface:begin
 reaches-operation	function:stdlib.fs/string-vector-contains?	surface:if
 reaches-operation	function:stdlib.fs/string-vector-contains?	surface:while
-reaches-operation	function:stdlib.fs/string-vector-get	surface:-
 reaches-operation	function:stdlib.fs/string-vector-get	surface:<
-reaches-operation	function:stdlib.fs/string-vector-get	surface:>
 reaches-operation	function:stdlib.fs/string-vector-get	surface:>=
 reaches-operation	function:stdlib.fs/string-vector-get	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/string-vector-get	surface:array-ref
@@ -2574,7 +2556,6 @@ reaches-operation	function:stdlib.fs/temp-root	surface:-
 reaches-operation	function:stdlib.fs/temp-root	surface:<
 reaches-operation	function:stdlib.fs/temp-root	surface:<=
 reaches-operation	function:stdlib.fs/temp-root	surface:=
-reaches-operation	function:stdlib.fs/temp-root	surface:>
 reaches-operation	function:stdlib.fs/temp-root	surface:>=
 reaches-operation	function:stdlib.fs/temp-root	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/temp-root	surface:__tl_array-set!
@@ -2730,7 +2711,6 @@ reaches-operation	function:stdlib.fs/try-file-kind	surface:+
 reaches-operation	function:stdlib.fs/try-file-kind	surface:-
 reaches-operation	function:stdlib.fs/try-file-kind	surface:<
 reaches-operation	function:stdlib.fs/try-file-kind	surface:=
-reaches-operation	function:stdlib.fs/try-file-kind	surface:>
 reaches-operation	function:stdlib.fs/try-file-kind	surface:>=
 reaches-operation	function:stdlib.fs/try-file-kind	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-file-kind	surface:__tl_array-set!
@@ -2756,7 +2736,6 @@ reaches-operation	function:stdlib.fs/try-file-kind-no-follow	surface:+
 reaches-operation	function:stdlib.fs/try-file-kind-no-follow	surface:-
 reaches-operation	function:stdlib.fs/try-file-kind-no-follow	surface:<
 reaches-operation	function:stdlib.fs/try-file-kind-no-follow	surface:=
-reaches-operation	function:stdlib.fs/try-file-kind-no-follow	surface:>
 reaches-operation	function:stdlib.fs/try-file-kind-no-follow	surface:>=
 reaches-operation	function:stdlib.fs/try-file-kind-no-follow	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-file-kind-no-follow	surface:__tl_array-set!
@@ -2782,7 +2761,6 @@ reaches-operation	function:stdlib.fs/try-file-metadata	surface:+
 reaches-operation	function:stdlib.fs/try-file-metadata	surface:-
 reaches-operation	function:stdlib.fs/try-file-metadata	surface:<
 reaches-operation	function:stdlib.fs/try-file-metadata	surface:=
-reaches-operation	function:stdlib.fs/try-file-metadata	surface:>
 reaches-operation	function:stdlib.fs/try-file-metadata	surface:>=
 reaches-operation	function:stdlib.fs/try-file-metadata	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-file-metadata	surface:__tl_array-set!
@@ -2809,7 +2787,6 @@ reaches-operation	function:stdlib.fs/try-file-metadata-no-follow	surface:+
 reaches-operation	function:stdlib.fs/try-file-metadata-no-follow	surface:-
 reaches-operation	function:stdlib.fs/try-file-metadata-no-follow	surface:<
 reaches-operation	function:stdlib.fs/try-file-metadata-no-follow	surface:=
-reaches-operation	function:stdlib.fs/try-file-metadata-no-follow	surface:>
 reaches-operation	function:stdlib.fs/try-file-metadata-no-follow	surface:>=
 reaches-operation	function:stdlib.fs/try-file-metadata-no-follow	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-file-metadata-no-follow	surface:__tl_array-set!
@@ -2836,7 +2813,6 @@ reaches-operation	function:stdlib.fs/try-mkdir	surface:+
 reaches-operation	function:stdlib.fs/try-mkdir	surface:-
 reaches-operation	function:stdlib.fs/try-mkdir	surface:<
 reaches-operation	function:stdlib.fs/try-mkdir	surface:=
-reaches-operation	function:stdlib.fs/try-mkdir	surface:>
 reaches-operation	function:stdlib.fs/try-mkdir	surface:>=
 reaches-operation	function:stdlib.fs/try-mkdir	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-mkdir	surface:__tl_array-set!
@@ -2859,7 +2835,6 @@ reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:+
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:-
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:<
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:=
-reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:>
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:>=
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:__tl_array-set!
@@ -2949,7 +2924,6 @@ reaches-operation	function:stdlib.fs/try-regular-file-matches?	surface:+
 reaches-operation	function:stdlib.fs/try-regular-file-matches?	surface:-
 reaches-operation	function:stdlib.fs/try-regular-file-matches?	surface:<
 reaches-operation	function:stdlib.fs/try-regular-file-matches?	surface:=
-reaches-operation	function:stdlib.fs/try-regular-file-matches?	surface:>
 reaches-operation	function:stdlib.fs/try-regular-file-matches?	surface:>=
 reaches-operation	function:stdlib.fs/try-regular-file-matches?	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-regular-file-matches?	surface:__tl_array-set!
@@ -2975,7 +2949,6 @@ reaches-operation	function:stdlib.fs/try-remove-dir	surface:+
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:-
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:<
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:=
-reaches-operation	function:stdlib.fs/try-remove-dir	surface:>
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:>=
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:__tl_array-set!
@@ -2998,7 +2971,6 @@ reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:+
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:-
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:<
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:=
-reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:>
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:>=
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:__tl_array-set!
@@ -3021,7 +2993,6 @@ reaches-operation	function:stdlib.fs/try-remove-file	surface:+
 reaches-operation	function:stdlib.fs/try-remove-file	surface:-
 reaches-operation	function:stdlib.fs/try-remove-file	surface:<
 reaches-operation	function:stdlib.fs/try-remove-file	surface:=
-reaches-operation	function:stdlib.fs/try-remove-file	surface:>
 reaches-operation	function:stdlib.fs/try-remove-file	surface:>=
 reaches-operation	function:stdlib.fs/try-remove-file	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-remove-file	surface:__tl_array-set!
@@ -3044,7 +3015,6 @@ reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:+
 reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:-
 reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:<
 reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:=
-reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:>
 reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:>=
 reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:__tl_array-set!
@@ -3068,7 +3038,6 @@ reaches-operation	function:stdlib.fs/try-rename	surface:-
 reaches-operation	function:stdlib.fs/try-rename	surface:<
 reaches-operation	function:stdlib.fs/try-rename	surface:<=
 reaches-operation	function:stdlib.fs/try-rename	surface:=
-reaches-operation	function:stdlib.fs/try-rename	surface:>
 reaches-operation	function:stdlib.fs/try-rename	surface:>=
 reaches-operation	function:stdlib.fs/try-rename	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/try-rename	surface:__tl_array-set!
@@ -4889,10 +4858,8 @@ reaches-operation	function:stdlib.fs/file-kind-status-no-follow	surface:string-d
 reaches-operation	function:stdlib.fs/file-kind-status-no-follow	surface:string-length
 reaches-operation	function:stdlib.fs/file-kind-status-no-follow	surface:unsafe
 reaches-operation	function:stdlib.fs/file-kind-status-no-follow	surface:while
-reaches-operation	function:stdlib.fs/file-kind-status-result	surface:-
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:<
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:=
-reaches-operation	function:stdlib.fs/file-kind-status-result	surface:>
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:begin
 reaches-operation	function:stdlib.fs/file-kind-status-result	surface:if
@@ -5012,10 +4979,8 @@ reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:string-data
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:string-length
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:unsafe
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:while
-reaches-operation	function:stdlib.fs/file-lock-release	surface:-
 reaches-operation	function:stdlib.fs/file-lock-release	surface:<
 reaches-operation	function:stdlib.fs/file-lock-release	surface:=
-reaches-operation	function:stdlib.fs/file-lock-release	surface:>
 reaches-operation	function:stdlib.fs/file-lock-release	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/file-lock-release	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/file-lock-release	surface:__tl_string_length
@@ -5786,7 +5751,6 @@ reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:=
-reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:array-ref
@@ -5808,7 +5772,6 @@ reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:=
-reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:array-ref
@@ -6326,9 +6289,7 @@ reaches-operation	function:stdlib.fs/string-vector-contains?	surface:array-ref
 reaches-operation	function:stdlib.fs/string-vector-contains?	surface:begin
 reaches-operation	function:stdlib.fs/string-vector-contains?	surface:if
 reaches-operation	function:stdlib.fs/string-vector-contains?	surface:while
-reaches-operation	function:stdlib.fs/string-vector-get	surface:-
 reaches-operation	function:stdlib.fs/string-vector-get	surface:<
-reaches-operation	function:stdlib.fs/string-vector-get	surface:>
 reaches-operation	function:stdlib.fs/string-vector-get	surface:>=
 reaches-operation	function:stdlib.fs/string-vector-get	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/string-vector-get	surface:array-ref
@@ -6387,7 +6348,6 @@ reaches-operation	function:stdlib.fs/temp-root	surface:-
 reaches-operation	function:stdlib.fs/temp-root	surface:<
 reaches-operation	function:stdlib.fs/temp-root	surface:<=
 reaches-operation	function:stdlib.fs/temp-root	surface:=
-reaches-operation	function:stdlib.fs/temp-root	surface:>
 reaches-operation	function:stdlib.fs/temp-root	surface:>=
 reaches-operation	function:stdlib.fs/temp-root	surface:__tl_array-data
 reaches-operation	function:stdlib.fs/temp-root	surface:__tl_array-set!
@@ -6529,7 +6489,6 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:unsafe
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:while
 reaches-operation	function:stdlib.fs/try-current-dir	surface:*
 reaches-operation	function:stdlib.fs/try-current-dir	surface:+
-reaches-operation	function:stdlib.fs/try-current-dir	surface:-
 reaches-operation	function:stdlib.fs/try-current-dir	surface:<
 reaches-operation	function:stdlib.fs/try-current-dir	surface:=
 reaches-operation	function:stdlib.fs/try-current-dir	surface:>

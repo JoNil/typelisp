@@ -547,7 +547,7 @@ check_register_group_phi_return_opt2_shapes() {
     # slots on both targets:
     # - Linux SysV: `p` pins in place in `%rsi:%rdx` (word 1 is already in `%rdx`,
     #   so arm 0 returns via `movq %rsi, %rax; ret`), and `q` (`%rcx:%r8`) is
-    #   shrink-wrapped into `%r15:%r13` and returned in `%rax:%rdx`.
+    #   shrink-wrapped into `%r15:%r14` and returned in `%rax:%rdx`.
     # - Win64: `p` arrives in `%rdx:%r8` (`%r8` is reserved scratch), moves at
     #   entry to `%rdi:%r15`, and returns in `%rax:%rdx`; `q` pins in place in
     #   `%r9:%rsi` and returns in `%rax:%rdx`.
@@ -568,10 +568,10 @@ check_register_group_phi_return_opt2_shapes() {
                     (getline l5) > 0 && (getline l6) > 0 &&
                     (getline l7) > 0 && (getline l8) > 0 &&
                     (getline l9) > 0 &&
-                    l1 == "pushq %r13" && l2 == "pushq %r15" &&
-                    l3 == "movq %rcx, %r15" && l4 == "movq %r8, %r13" &&
-                    l5 == "movq %r15, %rax" && l6 == "movq %r13, %rdx" &&
-                    l7 == "popq %r15" && l8 == "popq %r13" && l9 == "ret") {
+                    l1 == "pushq %r14" && l2 == "pushq %r15" &&
+                    l3 == "movq %rcx, %r15" && l4 == "movq %r8, %r14" &&
+                    l5 == "movq %r15, %rax" && l6 == "movq %r14, %rdx" &&
+                    l7 == "popq %r15" && l8 == "popq %r14" && l9 == "ret") {
                 next_ok = 1
             }
         }
@@ -724,7 +724,7 @@ expected_target_asm_mismatch() {
     # RegisterGroup GP-pair param pinning + Win64 GP-pair allocation: both
     # incoming Pair params of `pick-address-taken` now stay register-resident on
     # both targets, but in different ABI register banks (SysV pins `p` in
-    # `%rsi:%rdx` and shrink-wraps `q` into `%r15:%r13`; Win64 moves `p` off
+    # `%rsi:%rdx` and shrink-wraps `q` into `%r15:%r14`; Win64 moves `p` off
     # scratch `%r8` into `%rdi:%r15` and pins `q` in `%r9:%rsi`). Both exact
     # two-word return shapes are pinned by check_register_group_phi_return_opt2_shapes.
     case "${_etm_opt}:${_etm_name}" in

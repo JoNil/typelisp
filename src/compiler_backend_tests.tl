@@ -52647,31 +52647,40 @@ entry:
 ;; parameter reassigned in a block that does not dominate its later reads has
 ;; a second, entry definition: renaming `return %0` in `done` would read the
 ;; call result on the path that skipped `fill`.
-(define (compiler-backend-sret-reuse-test-text [body : String]) : String
+(define (compiler-backend-sret-reuse-test-text [body : String] [size? : bool]) : String
   (match (irt.func body)
     [(ir.CompilerIrFunction.Function _ params _ vars blocks _ _)
-      (irt.blocks-text
-        (be_calls.compiler-backend-sret-reuse-blocks
+      (let
+        [index
           (compiler-backend-program-index-build
             (ast.ast-node-pool-reader-type-segment-bases)
             (ir.compiler-ir-function-seq-empty)
-            (ir.compiler-ir-extern-seq-empty))
-          (& params)
-          vars
-          blocks))]))
+            (ir.compiler-ir-extern-seq-empty))]
+        (be_state.compiler-backend-state-set-optimize-for-size!
+          index.backend-state
+          size?)
+        (irt.blocks-text
+          (be_calls.compiler-backend-sret-reuse-blocks
+            index
+            (& params)
+            vars
+            blocks)))]))
 
 (test
   sret-reuse-refuses-reassigned-parameter
   (let
     [fresh : String
       (compiler-backend-sret-reuse-test-text
-        "function @proof() -> u64 vars 3 {
+        "function @proof() -> u64 vars 5 {
          entry:
          %0 = alloc i64
-         %1 = addr_of %0 storage 3
-         %2 = call make([sret arg 0] %1) : u64
-         return %1
-         }")]
+         %1 = alloc i64
+         %2 = alloc i64
+         %3 = addr_of %2 storage 3
+         %4 = call make([sret arg 0] %3) : u64
+         return %3
+         }"
+        false)]
     [param : String
       (compiler-backend-sret-reuse-test-text
         "function @proof(p=%0:u64, c=%1:bool) -> u64 vars 4 {
@@ -52683,15 +52692,52 @@ entry:
          jump done
          done:
          return %0
-         }")]
+         }"
+        false)]
     (test.assert-true
-      (string.contains (& fresh) "return %2")
+      (string.contains (& fresh) "return %4")
       (str_cat.str-cat "a fresh slot's later read is the call result: " fresh))
     (test.assert-true
       (and
         (string.contains (& param) "return %0")
         (not (string.contains (& param) "return %2")))
       (str_cat.str-cat "a reassigned parameter keeps its own reads: " param))))
+
+(test
+  sret-reuse-delayed-local
+  (let
+    [body : String
+      "function @proof() -> i64 vars 12 {
+       entry:
+       %0 = alloc i64
+       %1 = alloc i64
+       %2 = alloc i64
+       %3 = addr_of %2 storage 3
+       %4 = call make([sret arg 0] %3) : u64
+       %5 = alloc i64
+       %6 = alloc i64
+       %7 = alloc i64
+       %8 = addr_of %7 storage 3
+       %9 = call make([sret arg 0] %8) : u64
+       %10 = call use(%3, %8) : i64
+       store_ptr %3, %10 : i64
+       %11 = load %8 : i64
+       return %11
+       }"]
+    [small : String
+      (compiler-backend-sret-reuse-test-text (string.copy (& body)) true)]
+    [fast : String (compiler-backend-sret-reuse-test-text body false)]
+    (test.assert-true
+      (and
+        (string.contains (& small) "(%3, %9)")
+        (string.contains (& small) "store_ptr %3, %10")
+        (string.contains (& small) "load %9"))
+      (str_cat.str-cat
+        "only the first pointer crosses a call before use: "
+        small))
+    (test.assert-true
+      (string.contains (& fast) "(%4, %9)")
+      (str_cat.str-cat "speed mode keeps both returned pointers: " fast))))
 
 (define (compiler-backend-fuse-test-builtin-id [sym : i64]) : i64
   (let
@@ -53818,10 +53864,10 @@ entry:
               (asm-has?
                 fn-plat
                 "call ext_c_touch"
-                "pushq %r13\n    .seh_pushreg %r13\n    pushq %r15\n    .seh_pushreg %r15\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue"
-                "addq $40, %rsp\n    popq %r15\n    popq %r13\n    ret"
+                "pushq %r14\n    .seh_pushreg %r14\n    pushq %r15\n    .seh_pushreg %r15\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue"
+                "addq $40, %rsp\n    popq %r15\n    popq %r14\n    ret"
                 ".seh_endproc")
-              (asm-lacks? fn-plat ".seh_pushreg %r12" ".seh_pushreg %r14"))
+              (asm-lacks? fn-plat ".seh_pushreg %r12" ".seh_pushreg %r13"))
             "Win64 Pair live across Platform extern call must keep CSR GP-pair and SEH unwind directives")
           (test.assert-true
             (and

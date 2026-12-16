@@ -13,6 +13,7 @@
 (import (vector.vector String) as cli_svec)
 (import cli_option_core as cli_option)
 (import compiler_target_cfg_core as target_cfg)
+(import native_tool_config_core as native_tools)
 (import build_run_core)
 (import compiler_driver_core as driver)
 (import tli_cli_core as tli_cli)
@@ -154,6 +155,8 @@
               (&mut args))
             unit]
           [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
+          [(cli_option.cli-toolchain-profile-option! (&mut options) (&mut args))
+            unit]
           [(build_run_core.build-link-option! (&mut link-inputs) (& args)) unit]
           ;; `--`, or the first argument that is no run option, starts the
           ;; program's own arguments.
@@ -174,8 +177,14 @@
         (let
           [resolved : load.ResolvedCompilerConfig
             (load.compiler-resolve-source-config (& options))]
+          [why : String
+            (native_tools.resolve!
+              (&mut options.paths.native-tools)
+              (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
           (set! options.paths.debug-info resolved.values.debug)
-          (Ok (Config source resolved runtime-args link-inputs options.paths)))))))
+          (if (string.eq (& why) "")
+            (Ok (Config source resolved runtime-args link-inputs options.paths))
+            (Err why)))))))
 
 (define (run-cli-run-source-with-doctests
   [source : String]

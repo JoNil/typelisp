@@ -2365,9 +2365,7 @@ reaches-operation	function:stdlib.process_runtime/child-ok	surface:ptr-write!
 reaches-operation	function:stdlib.process_runtime/child-ok	surface:replace!
 reaches-operation	function:stdlib.process_runtime/child-ok	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/child-ok	surface:while
-reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:-
 reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:<
-reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:>
 reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:begin
 reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:if
@@ -8763,9 +8761,7 @@ reaches-operation	function:stdlib.process_runtime/child-ok	surface:ptr-write!
 reaches-operation	function:stdlib.process_runtime/child-ok	surface:replace!
 reaches-operation	function:stdlib.process_runtime/child-ok	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/child-ok	surface:while
-reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:-
 reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:<
-reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:>
 reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:__tl_string_length
 reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:begin
 reaches-operation	function:stdlib.process_runtime/child-result-error-message-or	surface:if

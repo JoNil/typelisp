@@ -30593,13 +30593,13 @@
                   group-vars))]))
         out)]))
 
-;; Prefer r15 over r12 for scalar and pair homes. An unindexed address
-;; based on r12 needs a SIB byte. Frame slots retain their physical order.
+;; Prefer r15 and r14 as scalar and pair bases. At offset zero r13
+;; needs a displacement, and an unindexed r12 base needs a SIB byte.
 (define (compiler-reg-group-pair-csr [idx : i64]) : i64
   (cond
     [(= idx 0) cabi.compiler-reg-id-r15]
-    [(= idx 1) cabi.compiler-reg-id-r13]
-    [(= idx 2) cabi.compiler-reg-id-r14]
+    [(= idx 1) cabi.compiler-reg-id-r14]
+    [(= idx 2) cabi.compiler-reg-id-r13]
     [(= idx 3) cabi.compiler-reg-id-r12]
     [else cabi.compiler-reg-id-rbx]))
 

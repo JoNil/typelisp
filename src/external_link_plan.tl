@@ -968,7 +968,7 @@
             (rv.ToolchainFileSeal
               (string.copy (& row.root-id))
               (string.copy (& row.relative))
-              (rv.ElfFile)
+              (rv.HostExecutable)
               (cast row.size : i64)
               (n.ExactContent (clone.deep row.content))))
           (set! step.input-count (+ step.input-count 1))

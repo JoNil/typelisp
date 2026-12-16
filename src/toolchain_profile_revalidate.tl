@@ -54,6 +54,7 @@
 ;: nothing is read; an empty relative path names the bound root itself.
 (defenum FileShape
   (ElfFile)
+  (HostExecutable)
   (ArchiveFile)
   (AnyFile)
   (DirectoryNode))
@@ -651,25 +652,47 @@
     (all? [i (iterator.range 0 count)]
       (= (array-ref observed.head i) (array-ref magic i)))))
 
-;: ELF files start with 7f 'E' 'L' 'F'; archives with "!<arch>\n".
+;: Whether the file starts with the ELF magic 7f 'E' 'L' 'F'.
+(define (elf? [observed : (& o ToolchainFileObservation)]) : bool
+  (head-is?
+    observed
+    (&
+      (array
+        (cast 127 : u8)
+        (cast 69 : u8)
+        (cast 76 : u8)
+        (cast 70 : u8)
+        (cast 0 : u8)
+        (cast 0 : u8)
+        (cast 0 : u8)
+        (cast 0 : u8)))
+    4))
+
+;: Archives start with "!<arch>\n". A tool
+;: runs on the host, so it is a PE image ("MZ") on Windows and ELF elsewhere,
+;: whatever target its profile links for.
 (define (shape-ok?
   [shape : (& FileShape)]
   [observed : (& o ToolchainFileObservation)]) : bool
   (match shape
-    [(ElfFile)
-      (head-is?
-        observed
-        (&
-          (array
-            (cast 127 : u8)
-            (cast 69 : u8)
-            (cast 76 : u8)
-            (cast 70 : u8)
-            (cast 0 : u8)
-            (cast 0 : u8)
-            (cast 0 : u8)
-            (cast 0 : u8)))
-        4)]
+    [(ElfFile) (elf? observed)]
+    [(HostExecutable)
+      (cfg
+        windows
+        (head-is?
+          observed
+          (&
+            (array
+              (cast 77 : u8)
+              (cast 90 : u8)
+              (cast 0 : u8)
+              (cast 0 : u8)
+              (cast 0 : u8)
+              (cast 0 : u8)
+              (cast 0 : u8)
+              (cast 0 : u8)))
+          2)
+        (elf? observed))]
     [(ArchiveFile)
       (head-is?
         observed
@@ -725,9 +748,9 @@
 
 ;: The seals of every file, tool and default search row a sealed profile
 ;: names, in profile order: files, tools, then search directories. An object
-;: or shared object must be ELF and an archive an archive; every row keeps
-;: its sealed content, a tool its size; a search row must stay a real
-;: directory beneath its root.
+;: or shared object must be ELF, an archive an archive and a tool a host
+;: executable; every row keeps its sealed content, a tool its size; a search
+;: row must stay a real directory beneath its root.
 (define (profile-seals [profile : (& p n.NativeToolchainProfile)]) : (__tl_dyn-array
     ToolchainFileSeal)
   (let
@@ -761,7 +784,7 @@
           (ToolchainFileSeal
             (string.copy (& tool.root-id))
             (string.copy (& tool.relative))
-            (ElfFile)
+            (HostExecutable)
             (cast tool.size : i64)
             (n.ExactContent (clone.deep tool.content))))))
     (let

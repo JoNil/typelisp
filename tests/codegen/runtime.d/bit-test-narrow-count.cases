@@ -1,0 +1,117 @@
+# A bit test of a 32- or 16-bit shift folded into `bt` must read the bit the
+# narrow shift does: a `(bit-and n 31)` count the backend emits as a move is
+# taken modulo 32, and a `(bit-and n 63)` count keeps the shift's abort (#12029).
+# A 32-bit `(bit-and n 63)` count of a 64-bit shift still tests all 64 bits.
+target -
+opt 0 1 2 s
+
+file narrow.tl
+(define seen : i64
+  0)
+
+(define (bit32 [x : i64] [n : i64]) : i64
+  (let
+    [r : i64 0]
+    (when
+      (!= (bit-and (shr (cast x : i32) (cast (bit-and n 31) : u32)) 1) 0)
+      (set! r 1)
+      (set! seen (+ seen 1)))
+    r))
+
+(define (bitu32 [x : i64] [n : i64]) : i64
+  (let
+    [r : i64 0]
+    (when
+      (!= (bit-and (shr (cast x : u32) (cast (bit-and n 31) : u32)) 1) 0)
+      (set! r 1)
+      (set! seen (+ seen 1)))
+    r))
+
+(define (bit16 [x : i64] [n : i64]) : i64
+  (let
+    [r : i64 0]
+    (when
+      (!= (bit-and (shr (cast x : i16) (cast (bit-and n 15) : u16)) 1) 0)
+      (set! r 1)
+      (set! seen (+ seen 1)))
+    r))
+
+(define (main) : i64
+  (let
+    [acc : i64 0]
+    [i : i64 0]
+    (while (< i 80)
+      (set!
+        acc
+        (bit-and
+          (+
+            (* acc 7)
+            (bit32 -6 i)
+            (* 2 (bitu32 -1431655766 i))
+            (* 4 (bit16 -21846 i)))
+          1048575))
+      (set! i (+ i 1)))
+    (bit-and (+ acc seen) 255)))
+end-file
+
+file wide-count.tl
+(define seen : i64
+  0)
+
+(define (bit [x : i64] [n : i64]) : i64
+  (let
+    [r : i64 0]
+    (when
+      (!= (bit-and (shr (cast x : i32) (cast (bit-and n 63) : u32)) 1) 0)
+      (set! r 1)
+      (set! seen (+ seen 1)))
+    r))
+
+(define (main) : i64
+  (let
+    [acc : i64 0]
+    [i : i64 0]
+    (while (< i 40)
+      (set! acc (+ (* acc 2) (bit -6 i)))
+      (set! i (+ i 1)))
+    (bit-and (+ acc seen) 255)))
+end-file
+
+file narrow-count-wide-shift.tl
+(define (main) : i64
+  (let
+    [acc : i64 0]
+    [i : i64 0]
+    [cs : (__tl_dyn-array u32) (__tl_make-array u32 64)]
+    [x : u64 (cast -4294967296 : u64)]
+    (while (< i 64)
+      (set! (array-ref cs i) (cast i : u32))
+      (set! i (+ i 1)))
+    (set! i 0)
+    (while (< i 64)
+      (let
+        [c : u32 (array-ref cs i)]
+        (if (!= (bit-and (shr x (bit-and c 63)) 1) 0)
+          (set! acc (+ (* acc 3) 1))
+          (set! acc (* acc 3)))
+        (set! acc (bit-and (+ acc (cast c : i64)) 1048575)))
+      (set! i (+ i 1)))
+    (bit-and acc 255)))
+end-file
+
+case bit-test-narrow-count
+source {{work}}/narrow.tl
+do build-run
+exit 240
+
+case bit-test-narrow-count-abort
+source {{work}}/wide-count.tl
+do build-run
+exit nonzero
+in stderr
+contains shift count out of range: count=32 width=32
+
+case bit-test-narrow-count-wide-shift
+source {{work}}/narrow-count-wide-shift.tl
+do build-run
+exit 96

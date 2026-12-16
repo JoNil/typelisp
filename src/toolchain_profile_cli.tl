@@ -51,7 +51,8 @@
   (floor n.RuntimeVersion)
   (profile-id String)
   (out-dir String)
-  (store? bool))
+  (store? bool)
+  (select String))
 
 ;: Parsed `discover-linux` options, or the usage error.
 (defenum ToolchainConfig
@@ -64,7 +65,7 @@
     [args : cli_option.CliArgs
       (cli_option.cli-args
         "toolchain discover-linux"
-        "--driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> --profile-id <id> --out-dir <dir> --store"
+        "--driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> --profile-id <id> --out-dir <dir> --store --select <mode>"
         start
         count)]
     [driver : String ""]
@@ -74,9 +75,12 @@
     [profile-id : String ""]
     [out-dir : String ""]
     [store? : bool false]
+    [select : String ""]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
         [(string.eq args.name "--store") (set! store? true)]
+        [(string.eq args.name "--select")
+          (set! select (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--driver")
           (set! driver (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--dialect")
@@ -106,6 +110,8 @@
           "toolchain: --runtime-floor <ver> is required; the libc floor is declared, never discovered")]
       [(not (or (string.eq (& dialect) "gcc") (string.eq (& dialect) "clang")))
         (ToolchainErr "toolchain: --dialect must be gcc or clang")]
+      [(and (> (string.string-length (& select)) 0) (not store?))
+        (ToolchainErr "toolchain: --select <mode> needs --store")]
       [else
         (match (discovery_import.parse-runtime-floor (& floor))
           [(ErrRuntimeFloor message)
@@ -123,7 +129,8 @@
                   (str_cat.str-cat "linux-" dialect)
                   profile-id)
                 out-dir
-                store?))])])))
+                store?
+                select))])])))
 
 (define (fail [message : (& str)]) : i64
   (report message)
@@ -252,6 +259,11 @@
                     config.store?
                     (not (store-linux result (& planned.roots))))
                   1]
+                [(and
+                    (> (string.string-length (& config.select)) 0)
+                    (not
+                      (select-stored (& config.profile-id) (& config.select))))
+                  1]
                 [else 0])])])]))
 
 (define (say [line : String]) : bool
@@ -323,7 +335,8 @@
   (values (Array String 17))
   (prerelease bool)
   (probe-crt bool)
-  (store? bool))
+  (store? bool)
+  (select String))
 
 (define windows-flags : (Array String 17)
   (array
@@ -364,13 +377,16 @@
     [args : cli_option.CliArgs
       (cli_option.cli-args
         command
-        (str_cat.str-cat specs " --arch <x64> --prerelease --probe-crt --store")
+        (str_cat.str-cat
+          specs
+          " --arch <x64> --prerelease --probe-crt --store --select <mode>")
         start
         count)]
     [values : (Array String 17) (make-array String 17)]
     [prerelease : bool false]
     [probe-crt : bool false]
     [store? : bool false]
+    [select : String ""]
     [arch : String "x64"]
     (while (cli_option.cli-args-next! (&mut args))
       (let
@@ -392,6 +408,8 @@
           [(and discover (string.eq args.name "--probe-crt"))
             (set! probe-crt true)]
           [(string.eq args.name "--store") (set! store? true)]
+          [(string.eq args.name "--select")
+            (set! select (cli_option.cli-args-value (& args)))]
           [(cli_option.cli-flag? args.arg)
             (cli_option.cli-args-fail-arg!
               (&mut args)
@@ -401,6 +419,9 @@
               (&mut args)
               "toolchain: unexpected argument ")])))
     (when args.failed (return (WindowsErr args.error)))
+    (when
+      (and (> (string.string-length (& select)) 0) (not store?))
+      (return (WindowsErr "toolchain: --select <mode> needs --store")))
     (when
       (not (string.eq (& arch) "x64"))
       (return
@@ -461,7 +482,7 @@
         (= (string.string-length (& (array-ref values 16))) 0))
       (return
         (WindowsErr "toolchain: --vswhere and --probe-crt need --scratch <dir>")))
-    (WindowsOk (WindowsOptions values prerelease probe-crt store?))))
+    (WindowsOk (WindowsOptions values prerelease probe-crt store? select))))
 
 (define (family-of [text : (& str)] [family : (&mut f wt.WindowsToolFamily)]) : bool
   (cond
@@ -612,9 +633,14 @@
                   (let
                     [text : String (windows.render (& value))]
                     (io.stdout-write (byte_buf.str-as-bytes (& text)))
-                    (if (and options.store? (not (store-windows (& value))))
-                      1
-                      0))))])))]))
+                    (cond
+                      [(and options.store? (not (store-windows (& value)))) 1]
+                      [(and
+                          (> (string.string-length (& options.select)) 0)
+                          (not
+                            (select-stored (& profile-id) (& options.select))))
+                        1]
+                      [else 0]))))])))]))
 
 (define (store-windows [value : (& windows.WindowsImport)]) : bool
   (let
@@ -756,6 +782,89 @@
         (say (text_buf.render out)))
       status)))
 
+;: Select the stored import `id` for builds of its target after checking
+;: every file it seals; print `selected` with its id, or report why not.
+(define (select-id [id : (& str)]) : bool
+  (let
+    [dir : String (store.config-dir false)]
+    (match (store.load-selected (& dir) id "")
+      [(Stale why)
+        (report
+          (& (str_cat.str-cat "cannot select " (string.copy id) ": " why)))
+        false]
+      [(Loaded stored)
+        (let
+          [stale : String
+            (store.stale-file (& stored.profile) (& stored.bindings))]
+          (unless
+            (string.eq (& stale) "")
+            (report
+              (&
+                (str_cat.str-cat
+                  "cannot select "
+                  (string.copy id)
+                  ": sealed file changed: "
+                  stale)))
+            (return false))
+          (match (store.select! (& dir) (& stored))
+            [(SaveFailed why)
+              (report
+                (& (str_cat.str-cat "cannot select " (string.copy id) ": " why)))
+              false]
+            [_ (say (str_cat.str-cat "selected " (string.copy id) "\n"))]))])))
+
+;: `--select <mode>` after `--store`: select `<profile-id>.<mode>`.
+(define (select-stored [profile-id : (& str)] [mode : (& str)]) : bool
+  (select-id
+    (& (str_cat.str-cat (string.copy profile-id) "." (string.copy mode)))))
+
+;: `toolchain select <id>` or `toolchain select --clear <linux|windows>`.
+(define (run-select [start : i64] [count : i64])
+  (:cold) : i64
+  (let
+    [args : cli_option.CliArgs
+      (cli_option.cli-args
+        "toolchain select"
+        "--clear <linux|windows>"
+        start
+        count)]
+    [id : String ""]
+    [clear : String ""]
+    (while (cli_option.cli-args-next! (&mut args))
+      (cond
+        [(string.eq args.name "--clear")
+          (set! clear (cli_option.cli-args-value (& args)))]
+        [(cli_option.cli-flag? args.arg)
+          (cli_option.cli-args-fail-arg! (&mut args) "toolchain: unknown flag ")]
+        [(string.eq (& id) "") (set! id (string.copy (& args.arg)))]
+        [else
+          (cli_option.cli-args-fail-arg!
+            (&mut args)
+            "toolchain: unexpected argument ")]))
+    (cond
+      [args.failed (fail (& args.error))]
+      [(= (string.string-length (& clear)) 0)
+        (if (string.eq (& id) "")
+          (fail
+            "toolchain select: expected a stored profile id or --clear <linux|windows>")
+          (if (select-id (& id))
+            0
+            1))]
+      [(not (string.eq (& id) ""))
+        (fail "toolchain select: an id and --clear are exclusive")]
+      [(not (or (string.eq (& clear) "linux") (string.eq (& clear) "windows")))
+        (fail "toolchain select: --clear takes linux or windows")]
+      [else
+        (let
+          [dir : String (store.config-dir false)]
+          (if (or
+            (string.eq (& dir) "")
+            (store.clear-selection! (& dir) (string.eq (& clear) "linux")))
+            (begin
+              (say (str_cat.str-cat "cleared " clear "\n"))
+              0)
+            (fail "toolchain select: cannot remove the selection")))])))
+
 ;: Run `typelisp toolchain <subcommand>` from argv index `start`.
 (define (toolchain-run-from [start : i64] [count : i64])
   (:cold) : i64
@@ -770,9 +879,10 @@
       [(string.eq (& command) "discover-windows")
         (run-windows (+ start 1) count true)]
       [(string.eq (& command) "show") (run-show (+ start 1) count)]
+      [(string.eq (& command) "select") (run-select (+ start 1) count)]
       [(not (string.eq (& command) "discover-linux"))
         (io.print-error
-          "toolchain: expected the discover-linux, import-windows, discover-windows or show subcommand\n")
+          "toolchain: expected the discover-linux, import-windows, discover-windows, show or select subcommand\n")
         1]
       [else
         (match (discover-linux-config (+ start 1) count)

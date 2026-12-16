@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-toolchain-profile-select	0	all	stage2 toolchain profile selection	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/toolchain/profile-select.cases	linux-1	windows-2	compiler,stdlib,corpus	Selects a stored fake xwin profile (with host-executable tool copies) for builds and rejects stale, swapped, mismatched and relocated selections before any tool runs.

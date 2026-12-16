@@ -79,8 +79,10 @@
         (str_cat.str-cat "save " (string.copy (& profile.id)) ": " saved)))))
 
 ;; Break one seal at a time, including files outside the current mode's
-;; schedule. Tool identities are mandatory fields, so version zero exercises
-;; the missing identity and version two an unsupported algorithm.
+;; schedule. A missing file identity is the importer's rejection; an
+;; unsupported algorithm is the common validator's, under the path's field.
+;; Tool identities are mandatory fields, so version zero exercises the
+;; missing identity and version two an unsupported algorithm.
 (define (check-inventory
   [original : (& n.NativeToolchainProfile)]
   [bindings : (& rv.ToolchainRootBindings)]
@@ -101,7 +103,7 @@
         (& profile)
         bindings
         (string.copy mode)
-        "profile.files.content")
+        "profile.files.path")
       (set!
         (array-ref profile.files i).path.content
         (clone.deep (array-ref original.files i).path.content)))
@@ -140,7 +142,9 @@
               (& profile)
               bindings
               (string.copy mode)
-              "profile.interpreter.content"))]
+              (if (= variant 0)
+                "profile.interpreter.content"
+                "profile.interpreter")))]
         [_ unit])
       (set! profile.interpreter saved.interpreter))
     (set! profile.version (cast 0 : u32))

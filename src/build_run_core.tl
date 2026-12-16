@@ -776,12 +776,15 @@
     "--cfg <name> --stdlib-root <dir> --max-errors <n> --target <target> --opt-level <0|1|2|s> -Os
      --debug|-g|--backtrace -o <exe> --manifest-path <file> --backend-mode <mode> "
     (cli_option.cli-package-options)
-    (tli_cli.tli-sysroot-cli-options)))
+    (tli_cli.tli-sysroot-cli-options)
+    (string.copy (& cli_option.cli-toolchain-profile-spec))))
 
 ;; Native link options only source builds accept.
 (define (build-link-cli-options)
   (:cold) : String
-  "--link-lib <name> --link-search <dir> --link-arg <arg>")
+  (str_cat.str-cat
+    "--link-lib <name> --link-search <dir> --link-arg <arg>"
+    (string.copy (& cli_option.cli-toolchain-profile-spec))))
 
 (define (build-link-option!
   [inputs : (&mut SourceToolLinkInputs)]
@@ -1419,6 +1422,19 @@
         "archiver (deterministic Linux archives require rcsD support; use GNU ar or llvm-ar)"
         (string.copy (& role-name)))]
     [tool : String (process.command-executable command)]
+    [_selected : unit
+      (let
+        [why : String (native_tools.selection-problem tools)]
+        (unless (string.eq (& why) "") (return (Err why)))
+        (when
+          (and (native_tools.sealed? tools) (string.eq (& tool) ""))
+          (return
+            (Err
+              (str_cat.str-cat
+                (string.copy (& tools.origins.linker))
+                ": the profile has no "
+                (string.copy (& role-name))
+                " tool")))))]
     [command-to-run : process.ProcessCommand
       (source-tool-execution-command tools command)]
     (match (match (source-tool-run-output command-to-run cancel)
@@ -1771,15 +1787,36 @@
   [debug? : bool]
   [pdb-name : String])
   (:cold) : ResultSourceToolCommand
-  (Ok
-    (source-tool-bind-command
-      (& tools.linker)
+  (let
+    [scratch : String
+      (native_tools.compiler-invocation-path
+        (& (fs.dirname (& obj-path)))
+        (& tools.cwd))]
+    [args : process.ProcessStringList
       (source-tool-windows-linker-args
         obj-path
         bin-path
         link-inputs
         debug?
-        pdb-name))))
+        pdb-name)]
+    (match (& tools.selection)
+      ;; A selected profile names its library roots; LIB is never read. The
+      ;; linker's exact environment holds only TMP and TEMP, set to the
+      ;; object's own directory (link.exe stages its CVTRES conversion there),
+      ;; never an inherited value.
+      [(ProfileSealed sealed)
+        (Ok
+          (process.command-with-exact-env-list
+            (process.command
+              (process.command-executable (& tools.linker))
+              (process.args-append
+                (process.clone-process-string-list (& sealed.libpaths))
+                args))
+            (process.env-cons
+              "TMP"
+              (string.copy (& scratch))
+              (process.env-cons "TEMP" scratch (process.env-empty)))))]
+      [_ (Ok (source-tool-bind-command (& tools.linker) args))])))
 
 (define (source-tool-archiver-command
   [tools : (& native_tools.SourceToolBindings)]
@@ -1855,9 +1892,14 @@
 (define (source-tool-bind-command
   [binding : (& process.ProcessCommand)]
   [args : process.ProcessStringList]) : process.ProcessCommand
-  (process.command-with-env-list
-    (process.command (process.command-executable binding) args)
-    (process.command-env binding)))
+  (let
+    [command : process.ProcessCommand
+      (process.command (process.command-executable binding) args)]
+    (if (process.command-env-exact? binding)
+      (process.command-with-exact-env-list
+        command
+        (process.command-env binding))
+      (process.command-with-env-list command (process.command-env binding)))))
 
 (define (source-tool-windows-archiver-command
   [tools : (& native_tools.SourceToolBindings)]
@@ -2233,16 +2275,29 @@
   [debug? : bool]
   [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
-  (match (native_dynamic.acquire-profile
-    (& (process.command-executable (& tools.crt-linker)))
-    (&
-      (native_tools.compiler-invocation-path
-        (& (fs.dirname (& obj-path)))
-        (& tools.cwd)))
-    (&
-      (match cancel
-        [(NoCancel) (native_dynamic.no-cancel-scope)]
-        [(Cancel mask cancelled?) (native_dynamic.CancelScope mask cancelled?)])))
+  (let
+    [why : String (native_tools.selection-problem tools)]
+    (unless
+      (string.eq (& why) "")
+      (return (source-tool-dynamic-link-failed target inputs why))))
+  (match (match (& tools.selection)
+    [(ProfileSealed selected)
+      (native_dynamic.selected-profile
+        (& selected.source.store)
+        (& selected.source.id)
+        (& selected.source.generation))]
+    [_
+      (native_dynamic.acquire-profile
+        (& (process.command-executable (& tools.crt-linker)))
+        (&
+          (native_tools.compiler-invocation-path
+            (& (fs.dirname (& obj-path)))
+            (& tools.cwd)))
+        (&
+          (match cancel
+            [(NoCancel) (native_dynamic.no-cancel-scope)]
+            [(Cancel mask cancelled?)
+              (native_dynamic.CancelScope mask cancelled?)])))])
     [(Interrupted)
       (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" -1)
       (Err (string.copy (& source-tool-interrupted-message)))]
@@ -3728,6 +3783,22 @@
         (string.copy (& tools.origins.archiver)))]
     (for [i (iterator.range 0 (array-length origins))]
       (set! args (source-tool-args-append args (& (array-ref origins i))))))
+  ;; The worker reloads and revalidates the same selected generation.
+  (match (& tools.selection)
+    [(ProfileSealed sealed)
+      (set!
+        args
+        (source-tool-args-append
+          (source-tool-args-append
+            (source-tool-args-append
+              (source-tool-worker-append-option
+                args
+                "--worker-toolchain-profile"
+                (string.copy (& sealed.source.id)))
+              (& sealed.source.origin))
+            (& sealed.source.generation))
+          (& sealed.source.store)))]
+    [_ unit])
   (set!
     args
     (source-tool-worker-append-env args "inherited" (& tools.inherited-env)))

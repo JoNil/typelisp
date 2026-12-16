@@ -1,0 +1,14 @@
+# Safety corpus cases: function values read through shared references (#11691)
+# and borrowed temporaries' cleanups (#11692).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+function_value_shared_ref_reject|check-fail|tests/safety/function_value_shared_ref_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+function_value_shared_ref_callee_reject|check-fail|tests/safety/function_value_shared_ref_callee_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+function_value_shared_ref_global_reject|check-fail|tests/safety/function_value_shared_ref_global_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+function_value_shared_ref_slice_reject|check-fail|tests/safety/function_value_shared_ref_slice_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+function_value_shared_ref_ok|run-exit|tests/safety/function_value_shared_ref_ok.tl|0|-
+temporary_cleanup_global_reject|check-fail|tests/safety/temporary_cleanup_global_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+temporary_cleanup_global_callee_reject|check-fail|tests/safety/temporary_cleanup_global_callee_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+temporary_cleanup_global_phase_reject|check-fail|tests/safety/temporary_cleanup_global_phase_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+temporary_cleanup_global_scoped_reject|check-fail|tests/safety/temporary_cleanup_global_scoped_reject.tl|-|error[E0205]: typecheck: cannot call `fin` here: it allocates in the active arena and may store an allocation into a global
+temporary_cleanup_global_ok|run-exit|tests/safety/temporary_cleanup_global_ok.tl|0|-

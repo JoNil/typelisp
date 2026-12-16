@@ -457,10 +457,12 @@
 (define (config-emit-native-tool
   [output : (&mut ConfigOutput)]
   [key : String]
-  [reason : (& str)]) : unit
+  [reason : (& str)]
+  [selected : (& str)]) : unit
   (let
     [origin : String
       (cond
+        [(not (string.eq selected "")) (string.copy selected)]
         [(or
             (string.eq reason "target default")
             (string.eq reason "in-process Linux assembler")
@@ -484,15 +486,28 @@
   [package : bool]) : unit
   (let
     [tools : native_tools.SourceToolBindings
-      (native_tools.bindings (& paths.native-tools) target)]
-    (config-emit-native-tool output "assembler" (& tools.origins.assembler))
-    (config-emit-native-tool output "linker" (& tools.origins.linker))
+      (native_tools.sealed-bindings (& paths.native-tools) target)]
+    [selected : String (native_tools.selection-config-origin (& tools))]
+    (config-emit-native-tool output "assembler" (& tools.origins.assembler) "")
+    (config-emit-native-tool
+      output
+      "linker"
+      (& tools.origins.linker)
+      (& selected))
     (unless
       (string.eq (& tools.origins.crt-linker) "unused on Windows")
-      (config-emit-native-tool output "crt-linker" (& tools.origins.crt-linker)))
+      (config-emit-native-tool
+        output
+        "crt-linker"
+        (& tools.origins.crt-linker)
+        (& selected)))
     (when
       package
-      (config-emit-native-tool output "archiver" (& tools.origins.archiver))
+      (config-emit-native-tool
+        output
+        "archiver"
+        (& tools.origins.archiver)
+        (& selected))
       (config-emit
         output
         "git"
@@ -1194,6 +1209,7 @@
           unit]
         [(cli.cli-compile-option! (&mut options) (&mut args)) unit]
         [(cli.cli-package-option! (&mut options) (&mut args)) unit]
+        [(cli.cli-toolchain-profile-option! (&mut options) (&mut args)) unit]
         [(string.eq (& args.name) "--format")
           (set! format (config-set-once format (&mut args) "--format"))
           (unless
