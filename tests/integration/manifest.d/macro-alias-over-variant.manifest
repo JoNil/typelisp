@@ -1,0 +1,8 @@
+# #11891: an alias-qualified macro head beats a same-named variant imported
+# with `.*`; without that macro the variant is still built.
+macro_alias_over_variant|all|0,1,2|tests/integration/macro_alias_over_variant/main.tl|12|-|-|e.tl g.tl|-
+macro_alias_over_variant_template|all|0,1,2|tests/integration/macro_alias_over_variant/template_main.tl|12|-|-|e.tl g.tl h.tl|-
+macro_alias_over_variant_control|all|0,1,2|tests/integration/macro_alias_over_variant/control.tl|5|-|-|e.tl gp.tl|-
+macro_alias_over_variant_nonhead_val|all|0,1,2|tests/integration/macro_alias_over_variant/nonhead_val_main.tl|100|-|-|e.tl gc.tl hn.tl|-
+macro_alias_over_variant_nonhead_match|all|0,1,2|tests/integration/macro_alias_over_variant/nonhead_match_main.tl|100|-|-|e.tl gc.tl hn.tl|-
+macro_alias_over_variant_local_enum|all|0,1,2|tests/integration/macro_alias_over_variant/local_enum_main.tl|12|-|-|e.tl g.tl hl.tl|-
