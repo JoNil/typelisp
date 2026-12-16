@@ -9944,7 +9944,9 @@
 
 ;; --- passed bounds-check facts (used by bounds_dom) --------------------------
 (defenum OptBoundsFact
-  (Fact ir.CompilerIrValue ir.CompilerIrValue))
+  (Fact ir.CompilerIrValue ir.CompilerIrValue)
+  ;; Only the length-family scan reads these (record base, slots length).
+  (Stride i64 i64))
 
 (defstruct OptBoundsFacts
   (slots (__tl_dyn-array OptBoundsFact))
@@ -9981,7 +9983,8 @@
     [(Fact fact-index fact-length)
       (and
         (opt-value-eq (& fact-index) index)
-        (opt-value-eq (& fact-length) length))]))
+        (opt-value-eq (& fact-length) length))]
+    [(Stride _ _) false]))
 
 (define (opt-bounds-contains
   [facts : (& OptBoundsFacts)]
@@ -9996,14 +9999,6 @@
       (-= i 1))
     false))
 
-(define (opt-bounds-add!
-  [facts : (&mut OptBoundsFacts)]
-  [index : ir.CompilerIrValue]
-  [length : ir.CompilerIrValue]) : unit
-  (unless
-    (opt-bounds-contains facts (& index) (& length))
-    (opt-bounds-facts-push! facts (Fact index length))))
-
 ;; Has this index passed a check against ANY length? Reaching a point the check
 ;; dominates proves `0 <= index` in the signed domain.
 (define (opt-bounds-index-checked?
@@ -10014,7 +10009,8 @@
     (while (>= i 0)
       (match (& (array-ref facts.slots i))
         [(Fact fact-index _)
-          (when (opt-value-eq fact-index index) (return true))])
+          (when (opt-value-eq fact-index index) (return true))]
+        [(Stride _ _) unit])
       (-= i 1))
     false))
 
@@ -57057,6 +57053,7 @@
   [cmp-facts : (& OptDomCmpFacts)]
   [facts : (& facts OptBoundsFacts)]
   [len-eq : (& len-eq OptLenEqUse)]
+  [global : i64]
   [block-id : i64]
   [raw-idx : (& ir.CompilerIrValue)]
   [idx : (& ir.CompilerIrValue)]
@@ -57080,9 +57077,8 @@
           env.sources
           env.copies
           cmp-facts
-          block-id
           idx
-          len))
+          global))
       (or
         (opt-bounds-index-checked? facts raw-idx)
         (opt-bounds-index-checked? facts idx)
@@ -57201,7 +57197,7 @@
     [self : OptBoundsDomTerm (OptBoundsDomTerm (deref value) 0)]
     (match value
       [(Var var)
-        (match (opt-bool-branch-def env.defs var)
+        (match (opt-licm-deref-def env.defs env.sources var)
           [(No) self]
           [(Some instr _)
             (match instr
@@ -57211,6 +57207,9 @@
                   (match (opt-bounds-dom-affine-parts (& op) (& lhs) (& rhs))
                     [(No) self]
                     [(Some raw-base offset)
+                      (unless
+                        (opt-gvn-value-stable? env.sources (& raw-base))
+                        (return self))
                       (let
                         [base : ir.CompilerIrValue
                           (opt-bounds-dom-canon env (& raw-base))]
@@ -57231,6 +57230,7 @@
   [offset : i64]
   [acc : i64]) : i64
   (match fact
+    [(Stride _ _) acc]
     [(Fact fact-index fact-length)
       (if (not
         (opt-value-eq (& (opt-bounds-dom-canon env (& fact-length))) len))
@@ -57243,7 +57243,8 @@
           (if (not (opt-value-eq (& term.base) base))
             acc
             (let
-              [stride : i64 (opt-bounds-dom-stride-of env.defs base len)]
+              [stride : i64
+                (opt-bounds-dom-stride-of env.defs env.sources base len)]
               (if (and
                 (> stride 0)
                 (>= offset 0)
@@ -57275,18 +57276,19 @@
 ;;     b <= L - c, and every `b + k` with 0 <= k < c is at most L - 1.
 ;; A stride that is not a power of two proves nothing here: as a wrapped
 ;; `x * 3`, b = 2^64 - 1 is reachable, `b + 1` wraps to 0 and passes while `b`
-;; itself does not. The literal length is what makes `L - c` exact; a length
-;; word would need `L mod c = 0`, which this walk does not have.
+;; itself does not. A loaded length needs the same proof of divisibility,
+;; supplied by the length family only for a constant slots length.
 ;; The stride of `base` against `len`, or 0 when the argument does not apply.
 (define (opt-bounds-dom-stride-of
   [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
+  [sources : (& sources OptValueSources)]
   [base : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]) : i64
   (match len
     [(I64 length)
       (match base
         [(Var var)
-          (match (opt-bool-branch-def defs var)
+          (match (opt-licm-deref-def defs sources var)
             [(No) 0]
             [(Some instr _)
               (match instr
@@ -57356,10 +57358,9 @@
   [cmp-facts : (& cmp-facts OptDomCmpFacts)]
   [facts : (& OptBoundsFacts)]
   [block-id : i64]
-  [idx : (& ir.CompilerIrValue)]
+  [term : (& OptBoundsDomTerm)]
   [len : (& ir.CompilerIrValue)]) : bool
   (let
-    [term : OptBoundsDomTerm (opt-bounds-dom-term env idx)]
     [mask : i64
       (opt-bounds-dom-bracket-mask env facts (& term.base) len term.offset 0)]
     (and
@@ -58251,52 +58252,42 @@
                   (- 0 1)))]
             [(No) (- 0 1)])]))))
 
-;; Does a dominating check of the SAME index against a length-equal member's
-;; array retire this one? The fusion rule loop versioning applies at runtime
-;; under a guard, with P-B's static relation over global CELLS in place of the
-;; guard conjunct.
-(define (opt-len-eq-facts-cover?
-  [type-segment-bases : i64]
-  [use : (& use OptLenEqUse)]
-  [sources : (& OptValueSources)]
-  [copies : (& copies OptBoundsDomVarRows)]
-  [facts : (& facts OptBoundsFacts)]
-  [block-id : i64]
+;; Use the same wrapped-multiple proof for the passed word and the query.
+;; Only a complete record can supply a fact about the other words.
+(define (opt-len-eq-stride-base
+  [env : (& (OptBoundsDomEnv cfg))]
   [index : (& ir.CompilerIrValue)]
-  [length : (& ir.CompilerIrValue)]) : bool
-  (if (not (opt-len-eq-usable-at? use block-id))
-    false
+  [term : (& OptBoundsDomTerm)]
+  [constant : i64]) : i64
+  (if (or (< constant 0) (not (opt-gvn-value-stable? env.sources index)))
+    -1
     (let
-      [global : i64
-        (opt-len-eq-slots-global type-segment-bases use sources copies length)]
-      (if (< global 0)
-        false
-        (or
-          (match index
-            [(I64 i)
-              (and (>= i 0) (< i (opt-len-eq-constant use.table global)))]
-            [_ false])
-          (opt-len-eq-facts-scan?
-            type-segment-bases
-            use
-            sources
-            copies
-            facts
-            index
-            global))))))
+      [stride
+        (opt-bounds-dom-stride-of
+          env.defs
+          env.sources
+          (& term.base)
+          (& (I64 constant)))]
+      (if (and (>= term.offset 0) (< term.offset stride))
+        (ir.compiler-ir-value-var-or (deref (& term.base)) -1)
+        -1))))
 
+;; One scan for an exact index in the same family or a word of the same
+;; record at a proven constant length. Neither may be read in a disabled loop.
 (define (opt-len-eq-facts-scan?
-  [type-segment-bases : i64]
+  [env : (& (OptBoundsDomEnv cfg))]
   [use : (& use OptLenEqUse)]
-  [sources : (& OptValueSources)]
-  [copies : (& copies OptBoundsDomVarRows)]
   [facts : (& facts OptBoundsFacts)]
   [index : (& ir.CompilerIrValue)]
-  [global : i64]) : bool
+  [global : i64]
+  [constant : i64]
+  [base : i64]) : bool
   (let
     [i : i64 (- facts.len 1)]
     (while (>= i 0)
       (match (& (array-ref facts.slots i))
+        [(Stride other length)
+          (when (and (= base other) (= constant length)) (return true))]
         [(Fact fact-index fact-length)
           (when
             (and
@@ -58305,10 +58296,10 @@
                 use.table
                 global
                 (opt-len-eq-slots-global
-                  type-segment-bases
+                  env.type-segment-bases
                   use
-                  sources
-                  copies
+                  env.sources
+                  env.copies
                   fact-length)))
             (return true))])
       (-= i 1))
@@ -58325,34 +58316,10 @@
   [use : (& use OptLenEqUse)]
   [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
-  [cmp-facts : (& OptDomCmpFacts)]
-  [block-id : i64]
-  [idx : (& ir.CompilerIrValue)]
-  [len : (& ir.CompilerIrValue)]) : bool
-  (if (not (opt-len-eq-usable-at? use block-id))
-    false
-    (let
-      [global : i64
-        (opt-len-eq-slots-global type-segment-bases use sources copies len)]
-      (if (< global 0)
-        false
-        (opt-len-eq-field-scan?
-          type-segment-bases
-          use
-          sources
-          copies
-          cmp-facts
-          idx
-          global)))))
-
-(define (opt-len-eq-field-scan?
-  [type-segment-bases : i64]
-  [use : (& use OptLenEqUse)]
-  [sources : (& OptValueSources)]
-  [copies : (& copies OptBoundsDomVarRows)]
   [all : (& all OptDomCmpFacts)]
   [idx : (& ir.CompilerIrValue)]
   [global : i64]) : bool
+  (when (< global 0) (return false))
   (let
     [i : i64 (- all.len 1)]
     (while (>= i 0)
@@ -58490,23 +58457,48 @@
                   env.sources
                   env.copies
                   clen)]
+              [known? (opt-bounds-contains facts (& cidx) (& fact-len))]
+              [global : i64
+                (if (and
+                  (not known?)
+                  (opt-len-eq-usable-at? len-eq block-id)
+                  (opt-gvn-value-stable? env.sources (& cidx)))
+                  (opt-len-eq-slots-global
+                    env.type-segment-bases
+                    len-eq
+                    env.sources
+                    env.copies
+                    (& slen))
+                  -1)]
+              [constant : i64
+                (if (>= global 0)
+                  (opt-len-eq-constant len-eq.table global)
+                  -1)]
+              [term (opt-bounds-dom-term env (& sidx))]
+              [base : i64
+                (opt-len-eq-stride-base env (& sidx) (& term) constant)]
               (if (or
-                (opt-bounds-contains facts (& cidx) (& fact-len))
-                (opt-len-eq-facts-cover?
-                  env.type-segment-bases
-                  len-eq
-                  env.sources
-                  env.copies
-                  facts
-                  block-id
-                  (& cidx)
-                  (& clen))
+                known?
+                (and
+                  (>= global 0)
+                  (or
+                    (match (& cidx)
+                      [(I64 i) (and (>= i 0) (< i constant))]
+                      [_ false])
+                    (opt-len-eq-facts-scan?
+                      env
+                      len-eq
+                      facts
+                      (& cidx)
+                      global
+                      constant
+                      base)))
                 (opt-bounds-dom-run-in-range?
                   env
                   cmp-facts
                   facts
                   block-id
-                  (& sidx)
+                  (& term)
                   (& (opt-bounds-dom-slice-length-key slice-lengths (& slen))))
                 (opt-bounds-dom-symbolic-mask-in-range?
                   env
@@ -58518,6 +58510,7 @@
                   cmp-facts
                   facts
                   len-eq
+                  global
                   block-id
                   (& cidx)
                   (& sidx)
@@ -58546,7 +58539,10 @@
                     (opt-dom-cmp-facts-push!
                       cmp-facts
                       (Fact (Lt) cidx clen (I64) true block-id))
-                    (opt-bounds-add! facts cidx fact-len)))))]
+                    (opt-bounds-facts-push! facts (Fact cidx fact-len))
+                    (when
+                      (>= base 0)
+                      (opt-bounds-facts-push! facts (Stride base constant)))))))]
           [_
             (match (opt-bounds-dom-unsigned-divmod env cmp-facts block-id instr)
               [(Some replacement) (set! replaced (Some replacement))]
@@ -59232,7 +59228,8 @@
     (while (>= i 0)
       (match (& (array-ref facts.slots i))
         [(Fact _ fact-length)
-          (when (opt-value-eq fact-length length) (return true))])
+          (when (opt-value-eq fact-length length) (return true))]
+        [(Stride _ _) unit])
       (-= i 1))
     false))
 

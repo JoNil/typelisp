@@ -73576,7 +73576,10 @@ done:
               abort)))))
     (ir.compiler-ir-function-builder-to-seq builder)))
 
-(define (opt-le-raw-test-checks [writer : String] [reader : String]) : i64
+(define (opt-le-raw-test-cells
+  [writer : String]
+  [reader : String]
+  [length : i64]) : opt.OptGlobalCellSummary
   (match (irt.program
     (str_cat.str-cat
       "global @raw-a : (__tl_dyn-array i64) = runtime-init@init-a
@@ -73588,7 +73591,9 @@ done:
          %2 = gep %1, 0 : u8
          store_ptr %2, %0 : u64
          %3 = gep %1, 8 : u8
-         store_ptr %3, 8 : i64
+         store_ptr %3, "
+      (string.int->string length)
+      " : i64
          return %1
        }
        function @init-b() -> (__tl_dyn-array i64) vars 4 {
@@ -73622,16 +73627,21 @@ done:
             facts
             call-memory)]
         (match (opt-function-seq-find functions "read-raw")
-          [(No) -1]
+          [(No) (test.assert-true false "missing read-raw fixture")]
           [(Some func)
             (test.assert-true
               (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
-              "valid input to bounds_dom")
-            (opt-le-check-count
-              (opt-le-bounds-dom
-                (& cells)
-                (opt.opt-function-name (& func))
-                (opt.opt-function-blocks (& func))))]))]))
+              "valid input to bounds_dom")])
+        cells)]))
+
+(define (opt-le-raw-test-checks [writer : String] [checks : String]) : i64
+  (let
+    [cells (opt-le-raw-test-cells writer (string.copy (& checks)) 8)]
+    (opt-le-check-count
+      (opt-le-bounds-dom
+        (& cells)
+        (opt-test-symbol "read-raw")
+        (irt.blocks checks)))))
 
 (test
   len-eq-raw-reset-families
@@ -73895,6 +73905,205 @@ done:
     0
     "the field guard covers a stable reinterpret cast of the slots length"))
 
+;; The first checked word is deliberately interior. The next block reads the
+;; same length again through a descriptor copy and a byte-offset GEP.
+(define (opt-le-record-text [scale : i64] [first : i64] [second : i64]) : String
+  (str_cat.str-cat
+    "entry:
+       %1 = gep @raw-a, 1 : i64
+       %2 = load %1 : i64
+       %3 = mul %0, "
+    (string.int->string scale)
+    " : i64
+       %4 = add %3, "
+    (string.int->string first)
+    " : i64
+       bounds_check %4, %2 message \"first\"
+       jump next
+     next:
+       %5 = mov @raw-a : (__tl_dyn-array i64)
+       %6 = gep %5, 8 : u8
+       %7 = load %6 : i64
+       %8 = cast %7 : i64 to u64
+       %9 = add %3, "
+    (string.int->string second)
+    " : i64
+       bounds_check %9, %8 message \"second\"
+       return %0"))
+
+(define (opt-le-record-result [text : String] [length : i64] [writer : String]) : String
+  (let
+    [cells (opt-le-raw-test-cells writer (string.copy (& text)) length)]
+    (irt.blocks-text
+      (opt-le-bounds-dom
+        (& cells)
+        (opt-test-symbol "read-raw")
+        (irt.blocks text)))))
+
+(define (opt-le-record-kept [text : String] [length : i64] [writer : String]) : unit
+  (test.assert-true
+    (string.eq
+      (opt-le-record-result (string.copy (& text)) length writer)
+      (irt.blocks-text (irt.blocks (string.copy (& text)))))
+    text))
+
+(test
+  len-eq-stride-record
+  (let
+    [run (opt-le-record-text 4 2 3)]
+    (test.assert-true
+      (string.eq
+        (opt-le-record-result (string.copy (& run)) 8 "")
+        (irt.blocks-text
+          (irt.blocks
+            (string.replace
+              (string.copy (& run))
+              "bounds_check %9, %8 message \"second\""
+              ""))))
+      "a passed word covers the next word, preserving the first trap even for a wrapped product")
+    ;; 3 * 6148914691236517205 wraps to -1. Word 1 passes, word 0 fails.
+    (opt-le-record-kept (opt-le-record-text 3 1 0) 6 "")
+    (opt-le-record-kept (opt-le-record-text 4 0 3) 6 "")
+    (opt-le-record-kept (opt-le-record-text 4 2 4) 8 "")
+    (opt-le-record-kept (opt-le-record-text 4 4 0) 8 "")
+    (opt-le-record-kept (opt-le-record-text 4 0 -1) 8 "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "return %0"
+        "%10 = addr_of %3
+       return %0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "return %0"
+        "%10 = addr_of %9
+       return %0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace (string.copy (& run)) "gep @raw-a" "gep @raw-b")
+      4
+      "")
+    (opt-le-record-kept
+      (string.replace (string.copy (& run)) "load %1 : i64" "load %1 : u8")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace (string.copy (& run)) "gep %5, 8" "gep %5, 0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "jump next"
+        "%10 = addr_of %2
+       jump next")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "return %0"
+        "%10 = addr_of %6
+       return %0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "return %0"
+        "%10 = addr_of %8
+       return %0")
+      8
+      "")
+    (opt-le-record-kept
+      (string.replace
+        (string.copy (& run))
+        "jump next"
+        "%10 = call unknown() : unit
+       jump next")
+      8
+      "")
+    (opt-le-record-kept
+      (string.copy (& run))
+      8
+      "function @escape() -> unit vars 1 {
+       entry:
+         %0 = call unknown(@raw-a) : unit
+         return
+       }")
+    (opt-le-record-kept
+      (string.copy (& run))
+      8
+      "function @reset() -> unit vars 4 {
+       entry:
+         %0 = call tl_alloc(24) : u64
+         %1 = call tl_alloc(16) : (__tl_dyn-array i64)
+         %2 = gep %1, 0 : u8
+         store_ptr %2, %0 : u64
+         %3 = gep %1, 8 : u8
+         store_ptr %3, 3 : i64
+         store @raw-a, %1 : (__tl_dyn-array i64)
+         return
+       }")
+    (opt-le-record-kept
+      run
+      8
+      "function @shrink() -> unit vars 1 {
+       entry:
+         %0 = gep @raw-a, 1 : i64
+         store_ptr %0, 3 : i64
+         return
+       }")))
+
+(test
+  len-eq-stride-dominance
+  (let
+    [loop
+      "entry:
+             %1 = gep @raw-a, 1 : i64
+             %2 = load %1 : i64
+             %3 = mul %0, 4 : i64
+             bounds_check %3, %2 message \"outside\"
+             jump body
+           body:
+             %4 = add %3, 1 : i64
+             bounds_check %4, %2 message \"inside\"
+             %5 = lt %0, %2 : i64
+             branch %5, body, exit
+           exit:
+             return %0"]
+    [cells (opt-le-raw-test-cells "" (string.copy (& loop)) 8)]
+    [name (opt-test-symbol "read-raw")]
+    (test.assert-i64-eq
+      (opt-le-check-count
+        (opt-le-bounds-dom (& cells) name (irt.blocks (string.copy (& loop)))))
+      2
+      "early stride facts stay out of loops")
+    (test.assert-i64-eq
+      (opt-le-check-count (opt-le-late-sweep (& cells) name (irt.blocks loop)))
+      1
+      "the late sweep can use the dominating word")
+    (opt-le-record-kept
+      "entry:
+         %1 = gep @raw-a, 1 : i64
+         %2 = load %1 : i64
+         %3 = mul %0, 4 : i64
+         %4 = lt %0, 3 : i64
+         branch %4, left, right
+       left:
+         bounds_check %3, %2 message \"left\"
+         return %0
+       right:
+         %5 = add %3, 1 : i64
+         bounds_check %5, %2 message \"right\"
+         return %0"
+      8
+      "")))
+
 ;; Two boxed cells reset from hidden result slots filled by the same
 ;; constructor at one length. `between` runs after the second cell's slot is
 ;; filled and before it is copied into its box: the slot only keeps the
@@ -74059,9 +74268,13 @@ done:
       sources
       copies
       (& cmp-facts)
-      0
       (& (Var 0))
-      (& (Var 6)))))
+      (opt.opt-len-eq-slots-global
+        type-segment-bases
+        use
+        sources
+        copies
+        (& (Var 6))))))
 
 ;; --- IAG-2: the per-function global-STORAGE write table ----------------------
 ;;
