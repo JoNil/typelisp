@@ -1,0 +1,54 @@
+# An SPMD-inlined helper's `match` sees the renamed helper lets and parameters,
+# and an arm pattern binder shadows a helper let or parameter (#11947).
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file c355_inline_match.tl
+(import stdlib.iterator)
+(define x : i64 9)
+(define (f [p : i64] [z : i64]) : i64
+  (let [x : i64 (+ z 7)]
+    (match p
+      [0 (+ x 50)]
+      [1 (+ p 100)]
+      [x (+ x p)])))
+(define (h [p : i64] [z : i64]) : i64
+  (let [x : i64 (+ z 7)]
+    (match x
+      [0 (+ x 50)]
+      [1 (+ p 100)]
+      [_ (+ x p)])))
+(define (g [q : i64] [p : i64]) : i64
+  (match p
+    [1 (+ q 10)]
+    [q (+ q p)]))
+(define (run [a : (& (__tl_dyn-array i64))]
+             [out : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (foreach ([i : i64 0 n])
+    (let [y : i64 (array-ref a i)]
+      (set! (array-ref out i)
+        (+ (f y 3) (+ (h y 3) (g (+ y 5) y)))))))
+(define (ref [a : (& (__tl_dyn-array i64))]
+             [out : (&mut (__tl_dyn-array i64))] [n : i64]) (:cold) : unit
+  (for [i (iterator.range 0 n)]
+    (let [y : i64 (array-ref a i)]
+      (set! (array-ref out i)
+        (+ (f y 3) (+ (h y 3) (g (+ y 5) y)))))))
+(define (main) : i64
+  (let [a : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+       [o1 : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+       [o2 : (__tl_dyn-array i64) (__tl_make-array i64 24)]
+       [bad : i64 0]
+    (for [i (iterator.range 0 24)] (set! (array-ref a i) (% i 5)))
+    (run (& a) (&mut o1) 19)
+    (ref (& a) (&mut o2) 19)
+    (for [i (iterator.range 0 19)]
+      (when (!= (array-ref o1 i) (array-ref o2 i)) (set! bad (+ bad 1))))
+    (if (= bad 0) 42 1)))
+end-file
+
+case c355-inline-match-runtime
+source {{work}}/c355_inline_match.tl
+do link-run
+exit 42

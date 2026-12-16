@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/spmd/simd.d/c355-inline-match.cases	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Runs the helper match inline fixture in every SIMD mode and compares foreach output to the scalar loop.
