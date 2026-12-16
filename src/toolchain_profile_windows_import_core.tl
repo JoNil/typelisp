@@ -678,6 +678,85 @@
     [(= index 3) "wgui"]
     [else "dll"]))
 
+(define (profile-mode [mode : i64] [output : i64]) : String
+  (str_cat.str-cat (mode-key mode) "." (output-key output)))
+
+(define (library-roles [mode : i64]) : (Array i64 4)
+  (array mode (+ mode 4) (+ mode 8) 12))
+
+(define (library-positions) : (Array n.InputPosition 4)
+  (array (n.StartupInput) (n.RuntimeInput) (n.RuntimeInput) (n.DefaultInput)))
+
+(define (library-kind [role : i64]) : n.NativeFileKind
+  (if (or (= role 12) (and (>= role 4) (< (% role 4) 2)))
+    (n.ImportLibraryFile)
+    (n.StaticArchiveFile)))
+
+;; The family is implicit in a stored frame. One family must account for
+;; every selected leaf, even when the compiler or assembler was omitted.
+(define (stored-tools? [profile : (& n.NativeToolchainProfile)]) : bool
+  (any? [family (iterator.range 0 2)]
+    (all? [tool (& profile.tools)]
+      (let
+        [role : i64
+          (match tool.role
+            [(n.DriverRole) 13]
+            [(n.LinkerRole) 14]
+            [(n.ArchiverRole) 15]
+            [(n.AssemblerRole) 16])]
+        (leaf-names?
+          (& (admit.leaf (& tool.relative)))
+          (& (tool-stem role (= family 1)))
+          ".exe"
+          true)))))
+
+;; Layout imports use the library stems as logical file ids. Derive the
+;; mode from CrtStartup, then verify the schedule and the sealed library
+;; leaves, independent of the order of the canonical file set.
+(define (stored-crt [profile : (& p n.NativeToolchainProfile)]) : i64
+  (unless
+    (and
+      (= (array-length (& profile.inputs)) 4)
+      (= (array-length (& profile.search-roots)) 0)
+      (<= (array-length (& profile.roots)) max-roots)
+      (= profile.runtime (n.MsvcRuntime))
+      (= profile.runtime-floor.major (cast 14 : u32))
+      (= (array-length (& profile.files)) 4))
+    (return -1))
+  (match (& profile.startup)
+    [(n.CrtStartup id)
+      (for [mode (iterator.range 0 4)]
+        (when
+          (string.eq id (& (array-ref library-stems mode)))
+          (let
+            [roles (library-roles mode)]
+            [positions (library-positions)]
+            [roots : (Array String 3) (array "" "" "")]
+            (for [i (iterator.range 0 4)]
+              (let
+                [role (array-ref roles i)]
+                [root (role-root role)]
+                [stem (& (array-ref library-stems role))]
+                (unless
+                  (and
+                    (core.same-position?
+                      (& (array-ref profile.inputs i).position)
+                      (& (array-ref positions i)))
+                    (string.eq (& (array-ref profile.inputs i).file-id) stem)
+                    (any? [file (& profile.files)]
+                      (and
+                        (string.eq (& file.id) stem)
+                        (= file.path.kind (library-kind role))
+                        (admit.bind-role!
+                          (&mut roots)
+                          root
+                          (& file.path.root-id))
+                        (leaf-names? (& file.path.relative) stem ".lib" false))))
+                  (return -1))))
+            (return mode))))]
+    [_ unit])
+  -1)
+
 ;: The documented CRT entry symbol of an output.
 (define (output-entry [index : i64]) : String
   (cond
@@ -725,19 +804,39 @@
   [role : i64]) : n.ProfileFile
   (let
     [row : (& r t.WindowsImportFile) (& (array-ref request.files file))]
-    [import-library : bool
-      (or (= role 12) (and (>= role 4) (< (- role (* 4 (/ role 4))) 2)))]
     (n.ProfileFile
       (string.copy (& row.id))
       (n.NativePathRef
         (string.copy (& row.root-id))
         (string.copy (& row.relative))
-        (if import-library
-          (n.ImportLibraryFile)
-          (n.StaticArchiveFile))
+        (library-kind role)
         (n.ExactContent
           (clone.deep
             (array-ref binding.observations (array-ref observed file)).content))))))
+
+;; A stored frame must stand on its own without the import result's tool
+;; inventory. Only the four tool roles reach tool-identities.
+(define (profile-tools [tools : (& (__tl_dyn-array t.WindowsToolIdentity))]) : (__tl_dyn-array
+    n.ProfileTool)
+  (let
+    [rows (__tl_make-array n.ProfileTool (array-length tools))]
+    (for [i (iterator.range 0 (array-length tools))]
+      (let
+        [tool (& (array-ref (deref tools) i))]
+        (set!
+          (array-ref rows i)
+          (n.ProfileTool
+            (string.copy (& tool.id))
+            (match tool.role
+              [(t.CompilerTool) (n.DriverRole)]
+              [(t.LinkerTool) (n.LinkerRole)]
+              [(t.ArchiverTool) (n.ArchiverRole)]
+              [_ (n.AssemblerRole)])
+            (string.copy (& tool.root-id))
+            (string.copy (& tool.relative))
+            tool.size
+            (clone.deep tool.content)))))
+    rows))
 
 (define (mode-profile
   [request : (& r t.WindowsImportRequest)]
@@ -745,6 +844,7 @@
   [observed : (& o (__tl_dyn-array i64))]
   [slots : (& s (Array i64 17))]
   [floor : (& f n.RuntimeVersion)]
+  [tools : (& (__tl_dyn-array n.ProfileTool))]
   [mode : i64]
   [output : i64]) : n.NativeToolchainProfile
   (let
@@ -752,20 +852,19 @@
       (str_cat.str-cat
         (string.copy (& request.profile-id))
         "."
-        (mode-key mode)
-        "."
-        (output-key output))]
+        (profile-mode mode output))]
     [evidence : bool false]
-    [roles : (Array i64 4) (array mode (+ mode 4) (+ mode 8) 12)]
-    [positions : (Array n.InputPosition 4)
-      (array
-        (n.StartupInput)
-        (n.RuntimeInput)
-        (n.RuntimeInput)
-        (n.DefaultInput))]
+    [roles : (Array i64 4) (library-roles mode)]
+    [positions (library-positions)]
     [outputs : (__tl_dyn-array n.NativeOutputKind)
       (__tl_make-array n.NativeOutputKind 1)]
-    [roots : (__tl_dyn-array n.LogicalRoot) (__tl_make-array n.LogicalRoot 3)]
+    [seal-tools? (> (array-length tools) 0)]
+    [roots : (__tl_dyn-array n.LogicalRoot)
+      (__tl_make-array
+        n.LogicalRoot
+        (if seal-tools?
+          (array-length (& request.roots))
+          3))]
     [files : (__tl_dyn-array n.ProfileFile) (__tl_make-array n.ProfileFile 4)]
     [inputs : (__tl_dyn-array n.ProfileInput)
       (__tl_make-array n.ProfileInput 4)]
@@ -786,7 +885,7 @@
       (let
         [root : (& r t.WindowsImportRoot) (& (array-ref request.roots i))]
         (when
-          (< (root-role-index (& root.role)) 3)
+          (or seal-tools? (< (root-role-index (& root.role)) 3))
           (set!
             (array-ref roots next)
             (n.LogicalRoot (string.copy (& root.id)) (n.UnspecifiedContent)))
@@ -840,7 +939,7 @@
       roots
       files
       inputs
-      (__tl_make-array n.ProfileTool 0)
+      (clone.deep (deref tools))
       (__tl_make-array n.ProfileSearchRoot 0)
       identities
       (n.RuntimeEntry (output-entry output))
@@ -897,10 +996,12 @@
       tools)))
 
 ;: Validate `request` against `binding` and import one profile per CRT mode
-;: and output, or the first stable typed failure.
+;: and output, or the first stable typed failure. For storage, seal the
+;: selected tools in each profile before its one canonical admission.
 (define (import-request
   [request : (& r t.WindowsImportRequest)]
-  [binding : (& b t.WindowsImportBinding)]) : t.WindowsImportOutcome
+  [binding : (& b t.WindowsImportBinding)]
+  [seal-tools? : bool]) : t.WindowsImportOutcome
   (let
     [floor : n.RuntimeVersion
       (n.RuntimeVersion (cast 0 : u32) (cast 0 : u32) (cast 0 : u32))]
@@ -929,6 +1030,11 @@
       [(ErrCheck error) (return (t.ErrWindowsImport error))]
       [(OkCheck) unit])
     (let
+      [tools (tool-identities request binding (& observed) (& slots))]
+      [sealed
+        (if seal-tools?
+          (profile-tools (& tools))
+          (__tl_make-array n.ProfileTool 0))]
       [outcomes : (__tl_dyn-array t.WindowsProfileOutcome)
         (__tl_make-array t.WindowsProfileOutcome (* 4 output-count))]
       (for [mode (iterator.range 0 4)]
@@ -946,10 +1052,9 @@
                     (& observed)
                     (& slots)
                     (& floor)
+                    (& sealed)
                     mode
-                    output)
-                  (native-output output)
-                  "")
+                    output))
                   [(admit.AdmitRejected field detail)
                     (return
                       (t.ErrWindowsImport
@@ -957,7 +1062,4 @@
                   [(admit.Admitted profile frame identity)
                     (t.WindowsProfile profile frame identity)])
                 (t.WindowsNotSupported (declared-reason request mode)))))))
-      (t.OkWindowsImport
-        (t.WindowsImportResult
-          outcomes
-          (tool-identities request binding (& observed) (& slots)))))))
+      (t.OkWindowsImport (t.WindowsImportResult outcomes tools)))))

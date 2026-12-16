@@ -936,6 +936,11 @@
       event
       "static ELF executable cannot bind a shared-object input")))
 
+(define (supported-profile-version? [profile : (& n.NativeToolchainProfile)]) : bool
+  (and
+    (= profile.schema-version n.profile-schema-version)
+    (= profile.extension-version (cast 0 : u32))))
+
 (define (profile!
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
@@ -944,9 +949,7 @@
     [indices : (__tl_dyn-array i64)
       (__tl_make-array i64 (array-length (& p.inputs)))]
     (when
-      (or
-        (!= p.schema-version n.profile-schema-version)
-        (!= p.extension-version (cast 0 : u32)))
+      (not (supported-profile-version? p))
       (diagnose!
         v
         (InvalidVersion)
