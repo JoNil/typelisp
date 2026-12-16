@@ -7200,10 +7200,11 @@ entry:
           (>= (lowest-frame-load (& u) "stacked") (+ home args))
           "the object lies above the stack arguments")
         (lowest-frame-load (& u) "outside")
-        ;; The call argument, `%4` in one `lea` off %rsp, and `%6` off `%4`.
+        ;; The call argument and `%4` in one `lea` off %rsp each; the load
+        ;; of `%6` goes off `%4` reloaded.
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "outside" lea)
-          3
+          2
           "an offset outside the object is computed, not addressed off %rsp")
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "twice" lea)
@@ -10843,3 +10844,66 @@ out:
       (unit-fn-op-count (& u) "span_guard" mir_obj.mir-op-cmp-ri)
       1
       "the shift guard kept")))
+
+;; C359: `sum7` keeps some array pointers in the frame across `hook`, and each
+;; access reloads its pointer and indexes off it, with no `lea`. `scale`
+;; multiplies by 3, 5 and 9 with one `lea` each; `kids` forms `2i+1`, `2i+2`
+;; and `y+4i` as one `lea` each and never `2i` or `4i`; `tail` passes
+;; `p + (i+3)*8` as one `lea`.
+(test
+  mir-composes-spilled-bases-scaled-sums-and-deferred-indexes
+  (let
+    [src
+      "(define (same [k : i64]) : i64 (+ k 1))
+(define hook : (-> i64 i64) same)
+(define (note [k : i64]) (:cold) : i64 (hook k))
+(define (at [p : (Ptr i64)] [i : i64]) : i64 (unsafe (ptr-read (ptr-offset p i))))
+(define (sum7 [a : (Ptr i64)] [b : (Ptr i64)] [c : (Ptr i64)] [d : (Ptr i64)] [e : (Ptr i64)] [f : (Ptr i64)] [g : (Ptr i64)] [i : i64]) (:cold) : i64
+  (let [j : i64 (bit-and (note i) 7)]
+    (+ (at a j) (at b j) (at c j) (at d j) (at e j) (at f j) (at g j) (note j))))
+(define (scale [x : i64]) (:cold) : i64 (bit-xor (* x 3) (bit-xor (* x 5) (* x 9))))
+(define (kids [i : i64] [y : i64]) (:cold) : i64
+  (let [l : i64 (+ (* i 2) 1)] [r : i64 (+ (* i 2) 2)] (bit-xor (bit-xor l r) (+ y (* i 4)))))
+(define (see [p : (Ptr i64)]) (:cold) : i64 (if (= (note 0) 99) (see p) (unsafe (ptr-read p))))
+(define (tail [p : (Ptr i64)] [i : i64]) (:cold) : i64 (see (unsafe (ptr-offset p (+ i 3)))))
+(define (main) : i64
+  (let [p : (Array i64 8) (array 3 1 4 1 5 9 2 6)]
+       [q : (Ptr i64) (unsafe (ptr-cast (ptr-addr-of p) : (Ptr i64)))]
+    (%
+      (+
+        (sum7 q q q q q q q 8)
+        (scale (hook 6))
+        (kids (hook 2) (hook 4))
+        (tail q (hook 0)))
+      251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "sum7" mir_obj.mir-op-lea-idx)
+      0
+      "every access indexes off its base")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "scale" mir_obj.mir-op-imul-ri)
+      0
+      "3, 5 and 9 need no imul")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "scale" mir_obj.mir-op-lea-idx)
+      3
+      "one lea per factor")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-imul-ri)
+      0
+      "no product is formed")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-lea-idx)
+      3
+      "one lea per sum")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-alu-ri)
+      0
+      "no add of a constant")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_tail" mir_obj.mir-op-lea-idx)
+      1
+      "the argument is one lea")
+    (assert-runs-like-legacy (& src) "53|")))
