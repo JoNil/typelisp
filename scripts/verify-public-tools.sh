@@ -149,6 +149,7 @@ cli_transcripts_files() {
                 tests/cli/public-cold-generated-import.cases \
                 tests/cli/public-generated-importer-local-shadow.cases \
                 tests/cli/public-macro-import-scope.cases \
+                tests/cli/public-flat-import-overlaps.cases \
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-extra-tli-macro-alias.cases \
                 tests/cli/public-c285-ownership-validate-box.cases \
