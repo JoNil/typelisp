@@ -928,10 +928,7 @@
       (for [index (iterator.range 0 source-count)]
         (set!
           (array-ref remap index)
-          (ci.intern
-            (surface-identity-string-array-shared-view
-              payload.source-names
-              index))))
+          (ci.intern-borrowed (array-ref payload.source-names index))))
       (for [index (iterator.range 0 (array-length payload.generated))]
         (set!
           (array-ref remap (+ source-count index))
@@ -959,7 +956,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-identity-push-string!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
-    [text : String])
+    [text : (& str)])
     (:cold) : unit
     (byte_le.push-u64! out (binary.surface-binary-string-length text))
     (binary.surface-binary-push-string! out text)))
@@ -1118,21 +1115,14 @@
     (if (not (surface-identity-payload-valid? payload))
       (Err "surface identity: invalid package key or identity graph")
       (let
-        [key : SurfaceIdentityKey
-          (owned_view.compiler-owned-reference-shared-view (& payload.key))]
-        [source-names : (__tl_dyn-array String)
-          (owned_view.compiler-owned-reference-shared-view
-            (& payload.source-names))]
-        [generated : (__tl_dyn-array SurfaceGeneratedIdentity)
-          (owned_view.compiler-owned-reference-shared-view
-            (& payload.generated))]
+        [key (& payload.key)]
         [out : byte_buf_core.ByteBufBuilder
           (byte_buf_core.byte-buf-builder-new)]
         (byte_le.push-u64! (&mut out) surface-identity-magic)
         (byte_le.push-u64! (&mut out) surface-identity-schema-version)
         (byte_le.push-u64! (&mut out) (array-length key.modules))
-        (byte_le.push-u64! (&mut out) (array-length source-names))
-        (byte_le.push-u64! (&mut out) (array-length generated))
+        (byte_le.push-u64! (&mut out) (array-length payload.source-names))
+        (byte_le.push-u64! (&mut out) (array-length payload.generated))
         (surface-identity-push-string! (&mut out) key.package-name)
         (surface-identity-push-string! (&mut out) key.source-hash)
         (surface-identity-push-string! (&mut out) key.compiler-build)
@@ -1140,15 +1130,14 @@
         (for [index (iterator.range 0 (array-length key.modules))]
           (surface-identity-push-string!
             (&mut out)
-            (surface-identity-string-array-shared-view key.modules index)))
-        (for [index (iterator.range 0 (array-length source-names))]
+            (array-ref key.modules index)))
+        (for [index (iterator.range 0 (array-length payload.source-names))]
           (surface-identity-push-string!
             (&mut out)
-            (surface-identity-string-array-shared-view source-names index)))
-        (for [index (iterator.range 0 (array-length generated))]
+            (array-ref payload.source-names index)))
+        (for [index (iterator.range 0 (array-length payload.generated))]
           (let
-            [record : SurfaceGeneratedIdentity
-              (surface-identity-string-array-shared-view generated index)]
+            [record (& (array-ref payload.generated index))]
             [flags : i64
               (+
                 (if record.canonical

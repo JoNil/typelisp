@@ -124416,7 +124416,8 @@
   [state : TcMacroState]
   [source-name-id : i64]
   [hygiene : MacroHygieneContext]
-  [pattern? : bool]) : i64
+  [pattern? : bool]
+  [call-head? : bool]) : i64
   (let
     [definition-module-id : i64 hygiene.definition-module-id]
     [legacy? : bool (= source-name-id hygiene.macro-name-id)]
@@ -124464,7 +124465,20 @@
               hygiene
               source-name-id
               pattern?)]
-          (when (>= variant-id 0) (return variant-id))
+          (when
+            (and
+              (>= variant-id 0)
+              (not
+                (and
+                  call-head?
+                  (match (tc-context-program hygiene.use-context)
+                    [(ast.AstProgram.Program decls-box)
+                      (macro-alias-has-macro?
+                        hygiene.use-context
+                        (deref decls-box)
+                        definition-module-id
+                        source-name-id)]))))
+            (return variant-id))
           (match (tc-lazy-import-stub-target-id-for-state
             state
             lookup-module-id
@@ -124627,7 +124641,8 @@
                             env.state
                             source-name-id
                             macro-name
-                            (< reference-depth 0))]
+                            (< reference-depth 0)
+                            tc-macro-hygiene-call-head?)]
                         [resolved : i64
                           (cond
                             [(or
@@ -128492,6 +128507,31 @@
                 (No))]
             [_ surface]))))))
 
+(define (macro-alias-has-macro?
+  [ctx : TcContext]
+  [decls : (& decls ast.AstDeclList)]
+  [module-id : i64]
+  [name-id : i64]) : bool
+  (let
+    [alias-id : i64 (ci.intern-leading-dot-id name-id)]
+    [tail-id : i64 (ci.intern-dotted-tail-id name-id)]
+    (and
+      (>= alias-id 0)
+      (>= tail-id 0)
+      (match (tc-source-dotted-alias-target-id-in-context
+        ctx
+        decls
+        module-id
+        alias-id)
+        [(Some target-module-id)
+          (match (macro-unqualified-imported-target-call-decl
+            ctx
+            target-module-id
+            tail-id)
+            [(Ok (Some _ _ _ _ _ _)) true]
+            [_ false])]
+        [(No) false]))))
+
 ;; `lookup-name-id` is resolved: its qualifier is a module identity, which an
 ;; import alias with the same spelling must not capture.
 (define (macro-call-decl-from-name
@@ -128607,6 +128647,8 @@
       (when
         (and
           (>= variant 0)
+          (not
+            (macro-alias-has-macro? source-ctx decls module-id lookup-name-id))
           (not
             (and
               use-site?
@@ -150854,7 +150896,7 @@
               [param : ast.AstType
                 (ast.ty-node-get (ast.ty-node-list-get params at))]
               [parts : i64 (tc-flow-parts ctx (& param) false)]
-              [bit : i64 (shl 1 (bit-and at 63))]
+              [bit : i64 (ownership_normalize.normalize-operand-bit at)]
               (when
                 (!= (bit-and parts 16) 0)
                 (set! written (bit-or written bit)))
@@ -150865,9 +150907,9 @@
                 (!= (bit-and parts 14) 0)
                 (set! handles (bit-or handles bit)))
               (when (!= parts 0) (set! held (bit-or held bit)))
-              ;; Past 64 parameters a bit stands for several.
+              ;; From 63 on a bit stands for several, an owner among others.
               (when
-                (and (< at 64) (tc-call-flow-owner? (& param) (not construct?)))
+                (and (< at 63) (tc-call-flow-owner? (& param) (not construct?)))
                 (set! owners (bit-or owners bit)))
               ;; Anything can be allocated through a handle, or held by a function.
               (when
@@ -151049,7 +151091,7 @@
           0
           (array-ref store.occurrences node).child-count))]
       (unless
-        (= (bit-and called (shl 1 (bit-and at 63))) 0)
+        (= (bit-and called (ownership_normalize.normalize-operand-bit at)) 0)
         (let
           [child : i64
             (cast
