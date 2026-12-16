@@ -1,9 +1,34 @@
-# A match-arm binder that shadows the foreach index is not read as the index
-# in array subscripts or `%` (#11819).
+# A binder that shadows the foreach index is not the index in subscripts, `%`,
+# or calls (#11819). Scalar/SSE2 run the supported shapes; AVX2/AVX-512 reject
+# the unsupported shadowed masked forms instead of reading the shadowed name.
 target -
+
 case c355-foreach-binder-shadow-runtime
 source tests/spmd/c355_foreach_binder_shadow.tl
 opt 0 1 2 s
-mode scalar sse2 avx2 avx512
+mode scalar sse2
 do link-run
 exit 42
+
+case c355-foreach-binder-shadow-reject
+source tests/spmd/c355_foreach_binder_shadow.tl
+opt 0 1 2 s
+mode avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
+
+case c355-foreach-binder-shadow-call-runtime
+source tests/spmd/c355_foreach_binder_shadow_call.tl
+opt 0 1 2 s
+mode scalar
+do link-run
+exit 42
+
+case c355-foreach-binder-shadow-call-reject
+source tests/spmd/c355_foreach_binder_shadow_call.tl
+opt 0 1 2 s
+mode sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0711]
