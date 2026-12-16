@@ -111649,3 +111649,339 @@ i0.cont:
           (and (= d 1) (opt-gc-test-is-global-named? lhs "gc_k"))]
         [_ false])
       "second entry read of @gc_k must remain a direct global read")))
+
+(define (opt-c347-block-ends-with-sub-u64-le-branch?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [name : String]) : bool
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label name))
+    [(No) false]
+    [(Some (Block _ instrs))
+      (let
+        [n (ir.compiler-ir-instr-seq-count instrs)]
+        (and
+          (>= n 3)
+          (match (ir.compiler-ir-instr-seq-borrow instrs (- n 3))
+            [(BinOp _ (Sub) (Var x) (Var y) sty)
+              (match (ir.compiler-ir-instr-seq-borrow instrs (- n 2))
+                [(BinOp c (Le) (Var p) (Var q) cty)
+                  (and
+                    (ir.ir-type-i64-or-u64? sty)
+                    (= cty.bits 9)
+                    (= x q)
+                    (= y p)
+                    (match (ir.compiler-ir-instr-seq-borrow instrs (- n 1))
+                      [(Branch (Var cond) _ _) (= cond c)]
+                      [_ false]))]
+                [_ false])]
+            [_ false])))]))
+
+(define (opt-c347-run-bool-chain [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (let
+    [types (ast.ast-node-pool-reader-type-segment-bases)]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "c347 input IR valid")
+    (match (opt-bool-branch-chain-function-with-context-result
+      types
+      (& ctx)
+      false
+      (& func))
+      [(Result next _ changed?)
+        (test.assert-true changed? "c347 bool-branch-chain must fire")
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+          "c347 bool-branch-chain output IR valid")
+        next])))
+
+(define (opt-c347-run-successor-sink [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (let
+    [types (ast.ast-node-pool-reader-type-segment-bases)]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (match (opt.opt-successor-sink-function-pass
+      types
+      (& ctx)
+      (&mut (opt.opt-use-cache-new))
+      false
+      func)
+      [(Result next _)
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+          "c347 successor-sink output IR valid")
+        next])))
+
+(test
+  c347-sub-cf-range-normal-1fam
+  (let
+    [bce
+      (opt.opt-bce-version-function
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 34))))]
+    [split (opt-c347-run-bool-chain bce)]
+    [split-blocks (opt.opt-function-blocks split)]
+    [after-sink (opt-c347-run-successor-sink split)]
+    [sink-blocks (opt.opt-function-blocks after-sink)]
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch?
+        (& split-blocks)
+        "loop__bce_guard__bool_and.0")
+      "1-family range-normal guard must place Sub immediately before Le start,len : u64")
+    (test.assert-i64-eq
+      (opt-bce-version-test-block-binop-count
+        split-blocks
+        (ir.compiler-ir-label "loop__bce_guard__bool_and.1")
+        (Sub))
+      0
+      "1-family __bool_and.1 (Le count,room) must not hold Sub")
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch?
+        (& sink-blocks)
+        "loop__bce_guard__bool_and.0")
+      "successor-sink must preserve Sub immediately before unsigned Le + Branch")))
+
+(test
+  c347-sub-cf-two-family-sinking
+  (let
+    [func
+      (irt.func
+        "function @two_fam(s1=%0:i64, l1=%1:i64, s2=%2:i64, l2=%3:i64, n=%4:i64) -> i64 vars 16 {
+entry:
+  %5 = sub %1, %0 : i64
+  %6 = le %4, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = sub %3, %2 : i64
+  %9 = le %4, %8 : u64
+  %10 = le %2, %3 : u64
+  %11 = and %10, %9 : bool
+  %12 = and %11, %7 : bool
+  %13 = and %12, %6 : bool
+  branch %13, yes, no
+yes:
+  return 1
+no:
+  return 0
+}")]
+    [split (opt-c347-run-bool-chain func)]
+    [split-blocks (opt.opt-function-blocks split)]
+    [after-sink (opt-c347-run-successor-sink split)]
+    [sink-blocks (opt.opt-function-blocks after-sink)]
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch? (& split-blocks) "entry")
+      "2-family entry must sink room2 Sub before Le s2,l2 : u64")
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch?
+        (& split-blocks)
+        "entry__bool_and.1")
+      "2-family second guard block must sink room1 Sub before Le s1,l1 : u64")
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view split-blocks)
+        8
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "room2 stays at end of entry")
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view split-blocks)
+        5
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry__bool_and.1")
+      "room1 sinks into entry__bool_and.1")
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch? (& sink-blocks) "entry")
+      "successor-sink preserves room2 Sub in entry")
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch?
+        (& sink-blocks)
+        "entry__bool_and.1")
+      "successor-sink preserves room1 Sub in entry__bool_and.1")))
+
+(define (opt-c347-refusal-check
+  [ir-src : String]
+  [expected-label : String]
+  [msg : String]) : unit
+  (let
+    [split (opt-c347-run-bool-chain (irt.func ir-src))]
+    [blocks (opt.opt-function-blocks split)]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view blocks)
+        5
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label expected-label)
+      msg)))
+
+(test
+  c347-sub-cf-sinking-refusals
+  ;; Control: pure 1-use %5 in later moved conjunct sinks into entry__bool_and.0.
+  (opt-c347-refusal-check
+    "function @ctrl(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry__bool_and.0"
+    "control pure Sub must sink into entry__bool_and.0")
+  ;; External use in yes: %5 must remain in entry.
+  (opt-c347-refusal-check
+    "function @ext_yes(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return %5
+no:
+  return 0
+}"
+    "entry"
+    "Sub used in yes arm must not sink")
+  ;; External use in no: %5 must remain in entry.
+  (opt-c347-refusal-check
+    "function @ext_no(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return %5
+}"
+    "entry"
+    "Sub used in no arm must not sink")
+  ;; Earlier use in conjs[0]: %5 must remain in entry.
+  (opt-c347-refusal-check
+    "function @early_use(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %5 = sub %1, %0 : i64
+  %4 = lt %5, 100 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry"
+    "Sub used in earlier conjunct must not sink")
+  ;; Cloned later conjunct (%6 has an outside use): original %6 stays in entry, so %5 must stay.
+  (opt-c347-refusal-check
+    "function @cloned_conj(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %10 = mov %6 : bool
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry"
+    "Sub whose consumer conjunct is cloned must not sink")
+  ;; Constant RHS on Sub: must remain in entry.
+  (opt-c347-refusal-check
+    "function @const_rhs(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, 1 : i64
+  %6 = le %2, %5 : u64
+  %7 = le 1, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry"
+    "Sub with constant operand must not sink")
+  ;; Signed compare: must remain in entry.
+  (opt-c347-refusal-check
+    "function @signed_cmp(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : i64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry"
+    "Sub before signed Le must not sink"))
+
+(test
+  c347-sub-cf-successor-sink-preserves-unsigned-only
+  (let
+    [u64-func
+      (irt.func
+        "function @keep_u64(s=%0:i64, l=%1:i64) -> i64 vars 8 {
+entry:
+  %2 = sub %1, %0 : i64
+  %3 = le %0, %1 : u64
+  branch %3, use, other
+use:
+  return %2
+other:
+  return 0
+}")]
+    [i64-func
+      (irt.func
+        "function @sink_i64(s=%0:i64, l=%1:i64) -> i64 vars 8 {
+entry:
+  %2 = sub %1, %0 : i64
+  %3 = le %0, %1 : i64
+  branch %3, use, other
+use:
+  return %2
+other:
+  return 0
+}")]
+    [u64-res (opt-c347-run-successor-sink u64-func)]
+    [u64-out (opt.opt-function-blocks u64-res)]
+    [i64-res (opt-c347-run-successor-sink i64-func)]
+    [i64-out (opt.opt-function-blocks i64-res)]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view u64-out)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "successor-sink must preserve Sub before unsigned Le + Branch")
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view i64-out)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "use")
+      "successor-sink still sinks Sub before signed Le + Branch")))
