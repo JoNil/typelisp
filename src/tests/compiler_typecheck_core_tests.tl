@@ -4942,14 +4942,17 @@
           grown-alive?
           first-cache-alive?)))))
 
-;; Entries in STORE-HANDLE's chain index, or -1 without one.
+;; Entries in STORE-HANDLE's chain index (dense lane + map), or -1 without one.
 (define (tc-type-env-chain-index-len [store-handle : i64]) : i64
   (let
     [address : i64 (tc_core.tc-chain-state-address store-handle)]
     (if (> address 0)
       (let
         [state : tc_core.TcChainIndex (tc_core.tc-chain-state-read address)]
-        (tc_i64_i64_map.len (& state.map)))
+        [dense-count : i64 0]
+        (for [i (iterator.range 0 (array-length state.dense))]
+          (when (!= (array-ref state.dense i) 0) (+= dense-count 1)))
+        (+ (tc_i64_i64_map.len (& state.map)) dense-count))
       -1)))
 
 ;; A function-local store fork (#8375) grows its bindings, cache layers and
@@ -19663,3 +19666,315 @@
             (string.eq message "typecheck: selected body lost its capability")
             "tc-selected-close still enforces linear Capture capability")]
         [_ (test.assert-true false "tc-selected-close must reject Query sink")]))))
+
+(cfg
+  test
+  (test
+    c356-tc-chain-dense-structural-and-fork
+    (let
+      [home : i64 (arena.tl_arena_current)]
+      [owner : i64 (arena.tl_arena_make_small)]
+      [scratch : i64 (arena.tl_arena_make_small)]
+      [src-a : i64 (ci.intern "c356-chain-src-a")]
+      [src-b : i64 (ci.intern "c356-chain-src-b")]
+      [src-miss : i64 (ci.intern "c356-chain-src-miss")]
+      [src-big : i64 2050]
+      [struct-key : i64 (tc_core.tc-qualified-name-key-id src-a src-b)]
+      [neg-key : i64 -42]
+      [gen-key : i64 262140]
+      [_enter-owner : unit
+        (unsafe
+          (arena.tl_arena_set owner))]
+      [root : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id
+                (tc_core.tc-bind-id
+                  (tc_core.tc-bind-id (tc_core.tc-empty-env) src-a (I64))
+                  src-big
+                  (Bool))
+                struct-key
+                (String))
+              neg-key
+              (Char))
+            gen-key
+            (F64)))]
+      [child : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache-layer-over-explicit
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id root src-a (String))
+            struct-key
+            (I64)))]
+      [root-addr : i64 (tc_core.tc-chain-state-address root.store)]
+      [root-state : tc_core.TcChainIndex
+        (tc_core.tc-chain-state-read root-addr)]
+      ;; Source keys < 131072 bypass state.map; structural/neg/gen keys stay in map.
+      (test.assert-true
+        (> (array-length root-state.dense) src-big)
+        "dense lane grew past 1024 to cover high source key")
+      (test.assert-i64-eq
+        (tc_i64_i64_map.len (& root-state.map))
+        3
+        "only structural, negative, and generated keys land in HashMap")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id root src-a)
+          [(Ok (I64)) true]
+          [_ false])
+        "parent dense lookup keeps original version via chain-prev")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-a)
+          [(Ok (String)) true]
+          [_ false])
+        "child head-layer dense lookup sees shadow")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-big)
+          [(Ok (Bool)) true]
+          [_ false])
+        "child inherits ancestor high dense key")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id root struct-key)
+          [(Ok (String)) true]
+          [_ false])
+        "parent structural key lookup stays authoritative")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child struct-key)
+          [(Ok (I64)) true]
+          [_ false])
+        "child structural shadow resolves cleanly")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child neg-key)
+          [(Ok (Char)) true]
+          [_ false])
+        "negative key stays on HashMap fallback")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child gen-key)
+          [(Ok (F64)) true]
+          [_ false])
+        "generated key >= 131072 stays on HashMap fallback")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-miss)
+          [(Err _) true]
+          [_ false])
+        "absent source key returns Err without HashMap probe")
+      ;; Fork into scratch arena: reader shares chain; writer clones dense+map.
+      (unsafe
+        (arena.tl_arena_set scratch))
+      (let
+        [reader : tc_core.TcTypeEnv
+          (tc_core.tc-type-env-fork-function-store child)]
+        [writer : tc_core.TcTypeEnv
+          (tc_core.tc-env-with-cache-layer-over-explicit
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id
+                (tc_core.tc-bind-id
+                  (tc_core.tc-type-env-fork-function-store child)
+                  src-a
+                  (Bool))
+                src-b
+                (Char))
+              struct-key
+              (F64)))]
+        (test.assert-i64-eq
+          (tc_core.tc-chain-state-address reader.store)
+          root-addr
+          "read-only fork shares parent chain state")
+        (test.assert-true
+          (!= (tc_core.tc-chain-state-address writer.store) root-addr)
+          "mutating fork clones TcChainIndex into scratch arena")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer src-a)
+            [(Ok (Bool)) true]
+            [_ false])
+          "fork sees its own dense shadow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer src-big)
+            [(Ok (Bool)) true]
+            [_ false])
+          "fork cloned parent dense lane")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer struct-key)
+            [(Ok (F64)) true]
+            [_ false])
+          "fork sees its own structural shadow")
+        (test.assert-true
+          (match (tc_core.tc-lookup-id writer gen-key)
+            [(Ok (F64)) true]
+            [_ false])
+          "fork cloned parent HashMap fallback"))
+      (unsafe
+        (arena.tl_arena_set home)
+        (arena.tl_arena_destroy scratch))
+      ;; Parent must be intact after scratch destruction.
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-a)
+          [(Ok (String)) true]
+          [_ false])
+        "parent dense binding survives scratch destruction")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child src-b)
+          [(Err _) true]
+          [_ false])
+        "parent never saw fork's new dense binding")
+      (test.assert-true
+        (match (tc_core.tc-lookup-id child struct-key)
+          [(Ok (I64)) true]
+          [_ false])
+        "parent structural binding survives scratch destruction")
+      (unsafe
+        (arena.tl_arena_destroy owner)))))
+
+(cfg
+  test
+  (test
+    c356-macro-alias-incremental-segmented-and-stale-invalidation
+    (let
+      [state : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [macro-state : tc_core.TcMacroState
+        (tc_core.tc-job-state-macro-state state)]
+      [m1 : i64 (ci.intern "c356-seg-m1")]
+      [m2 : i64 (ci.intern "c356-seg-m2")]
+      [t1 : i64 (ci.intern "c356-seg-t1")]
+      [t2 : i64 (ci.intern "c356-seg-t2")]
+      [t3 : i64 (ci.intern "c356-seg-t3")]
+      [t4 : i64 (ci.intern "c356-seg-t4")]
+      [prefix-specs : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+      [_ps : unit
+        (begin
+          (set! (array-ref prefix-specs 0) 0)
+          (set! (array-ref prefix-specs 1) m1)
+          (set! (array-ref prefix-specs 2) 1)
+          (set! (array-ref prefix-specs 3) t1))]
+      [prefix : ast.AstDeclList (macro-segmented-event-rows (& prefix-specs))]
+      [source-specs : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+      [_ss : unit
+        (begin
+          (set! (array-ref source-specs 0) 1)
+          (set! (array-ref source-specs 1) t2)
+          (set! (array-ref source-specs 2) 0)
+          (set! (array-ref source-specs 3) m2)
+          (set! (array-ref source-specs 4) 1)
+          (set! (array-ref source-specs 5) t3)
+          (set! (array-ref source-specs 6) 3)
+          (set! (array-ref source-specs 7) 0))]
+      [source : ast.AstDeclList (macro-segmented-event-rows (& source-specs))]
+      (tc_core.macro-expand-scratch-begin! macro-state)
+      (tc_core.macro-segmented-program-begin!
+        state
+        (tc_core.macro-decl-list-reverse-into prefix (ast.ast-decl-list-new))
+        (tc_core.macro-decl-path-list-reverse-into
+          (tc_core.macro-paths-for-decls macro-state prefix (ci.intern "p"))
+          (ast.ast-decl-path-list-new))
+        (ast.clone-ast-decl-list (& source))
+        (tc_core.macro-paths-for-decls macro-state source (ci.intern "s")))
+      ;; Fresh build 1: indexes prefix [0..2), records snapshot control[15]=2, control[19]=m1.
+      (tc_core.tc-macro-import-index-control-set! macro-state 3 0)
+      (tc_core.macro-alias-cache-ensure! macro-state)
+      (tc_core.macro-alias-cache-build-segmented!
+        state
+        tc_core.IndexModuleAliases)
+      (test.assert-i64-eq
+        (tc_core.tc-macro-import-index-control macro-state 15)
+        2
+        "fresh segmented build records prefix event count")
+      (test.assert-i64-eq
+        (tc_core.tc-macro-import-index-control macro-state 19)
+        m1
+        "fresh segmented build records cur-module-id after prefix")
+      (test.assert-i64-eq
+        (tc_core.macro-alias-cache-get macro-state m1 (+ t1 1))
+        t1
+        "prefix alias t1 indexed")
+      (test.assert-i64-eq
+        (tc_core.macro-alias-cache-get macro-state m2 (+ t3 1))
+        t3
+        "segment alias t3 indexed")
+      ;; Advance all remaining rows into prefix and run a non-fresh rebuild
+      ;; (control[0] > 0). Clear t1's value to -1 to prove prefix [0..2) is NOT
+      ;; re-indexed while event 2 (t2 under m1) IS indexed via control[19]=m1.
+      (macro-segmented-events-emit! state 3)
+      (let
+        [slot : i64 (tc_core.macro-alias-cache-bucket m1 (+ t1 1))]
+        (set!
+          (array-ref
+            (tc_core.tc-macro-import-index-array macro-state alias-values)
+            slot)
+          -1))
+      (tc_core.macro-alias-cache-build-segmented!
+        state
+        tc_core.IndexModuleAliases)
+      (test.assert-i64-eq
+        (tc_core.macro-alias-cache-get macro-state m1 (+ t1 1))
+        -1
+        "non-fresh segmented build resumed at control[15] instead of re-indexing prefix 0")
+      (test.assert-i64-eq
+        (tc_core.macro-alias-cache-get macro-state m1 (+ t2 1))
+        t2
+        "resumed prefix loop kept cur-module-id from control[19]")
+      (test.assert-i64-eq
+        (tc_core.macro-alias-cache-get macro-state m2 (+ t3 1))
+        t3
+        "later prefix module switch indexed cleanly")
+      ;; Stale invalidation (control[15] = -1) while control[0] > 0 MUST fail
+      ;; closed to prefix-start = 0, restoring t1 from -1 back to t1.
+      (tc_core.macro-alias-prefix-snapshot-invalidate! macro-state)
+      (tc_core.macro-alias-cache-build-segmented!
+        state
+        tc_core.IndexModuleAliases)
+      (test.assert-i64-eq
+        (tc_core.macro-alias-cache-get macro-state m1 (+ t1 1))
+        t1
+        "invalidated snapshot fails closed to prefix-start = 0")
+      ;; View mismatch (control[20] != view-address) while control[0] > 0 also
+      ;; fails closed to prefix-start = 0.
+      (let
+        [slot : i64 (tc_core.macro-alias-cache-bucket m1 (+ t1 1))]
+        (set!
+          (array-ref
+            (tc_core.tc-macro-import-index-array macro-state alias-values)
+            slot)
+          -1))
+      (tc_core.tc-macro-import-index-control-set! macro-state 15 2)
+      (tc_core.tc-macro-import-index-control-set! macro-state 20 999)
+      (tc_core.macro-alias-cache-build-segmented!
+        state
+        tc_core.IndexModuleAliases)
+      (test.assert-i64-eq
+        (tc_core.macro-alias-cache-get macro-state m1 (+ t1 1))
+        t1
+        "view-address mismatch fails closed to prefix-start = 0")
+      ;; Clean prefix-only non-fresh rebuild updates snapshot control[15].
+      (tc_core.tc-macro-import-index-control-set! macro-state 3 0)
+      (tc_core.macro-alias-cache-ensure! macro-state)
+      (tc_core.macro-alias-cache-build-segmented!
+        state
+        tc_core.IndexModuleAliases)
+      (test.assert-i64-eq
+        (tc_core.tc-macro-import-index-control macro-state 15)
+        5
+        "clean fresh rebuild records full 5-event prefix snapshot")
+      (let
+        [extra-specs : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+        (set! (array-ref extra-specs 0) 1)
+        (set! (array-ref extra-specs 1) t4)
+        (let
+          [extra : ast.AstDeclList (macro-segmented-event-rows (& extra-specs))]
+          (tc_core.macro-segmented-program-splice-current!
+            state
+            (ast.clone-ast-decl-list (& extra))
+            (tc_core.macro-paths-for-decls macro-state extra (ci.intern "e"))
+            false)
+          (macro-segmented-events-emit! state 1)
+          (tc_core.macro-alias-cache-build-segmented!
+            state
+            tc_core.IndexModuleAliases)
+          (test.assert-i64-eq
+            (tc_core.tc-macro-import-index-control macro-state 15)
+            6
+            "clean non-fresh segmented build advances recorded prefix snapshot")
+          (test.assert-i64-eq
+            (tc_core.macro-alias-cache-get macro-state m2 (+ t4 1))
+            t4
+            "appended prefix event indexed under resumed module m2")))
+      (tc_core.macro-segmented-program-end! state)
+      (tc_core.macro-expand-scratch-release! macro-state))))
