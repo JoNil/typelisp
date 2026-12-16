@@ -59,6 +59,7 @@ cli_transcripts_files() {
                 tests/cli/public-arena-early-exits.cases \
                 tests/cli/public-arena-end-operator.cases \
                 tests/cli/public-git-refs.cases \
+                tests/cli/public-git-native-checkout.cases \
                 tests/cli/public-git.cases \
                 tests/cli/public-inline-dispatch.cases \
                 tests/cli/public-package-dispatch.cases \

@@ -1,6 +1,13 @@
-;; One inactive package pin. Discovery and ls-refs share a deadline, DNS
-;; snapshot and verified TLS session. The caller owns a scratch arena for this
-;; entire operation. Only the selected hex ID or a closed error escapes it.
+;; Native GitHub smart HTTP(S) for package pins: the ref of an inactive pin,
+;; and the verified checkout of an active one. Every connection of one
+;; operation shares a deadline, DNS snapshot and verified TLS session. The
+;; caller owns a scratch arena for the entire operation. Only hex IDs, the
+;; verified commit object, the encoded inventory or a closed error escape it.
+(import git_acquire_core as acquire)
+(import git_acquire_http_core as acquire_http)
+(import git_checkout_inventory_core as inv)
+(import git_checkout_materialize_core as materialize)
+(import git_checkout_plan_core as plan)
 (import git_http_transport_core as gh)
 (import git_object_core as git)
 (import git_protocol_core as proto)
@@ -8,6 +15,7 @@
 (import stdlib.byte_buf)
 (cfg test (import stdlib.test))
 (import stdlib.clone)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.net)
 (import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
@@ -28,6 +36,15 @@
   (Err String))
 
 (clone.gen-clone ResultCommit)
+
+;; A verified checkout: the commit ID, its raw commit object and the encoded
+;; inventory of the tree written into the caller's stage.
+(defenum ResultCheckout
+  (:must-use)
+  (Ok String String String)
+  (Err String))
+
+(clone.gen-clone ResultCheckout)
 
 ;; Lazily take one snapshot for the lock pass. The Windows adapter query
 ;; uses a dynamically loaded system function outside temporary arenas.
@@ -93,6 +110,34 @@
     [(GitHttpRemoteFailed _) "refused to list refs"]
     [_ "returned an invalid ref listing"]))
 
+(defenum Dns
+  (Ready resolver.Resolver)
+  (Unavailable))
+
+;; A named host resolves through the lock pass's system snapshot. An IP
+;; literal, such as a loopback mirror, never consults the system resolver.
+(define (open-dns [snapshot : (& SystemDns)] [repository : (& url.HttpUrl)]) : Dns
+  (let
+    [config
+      (match (& repository.host)
+        [(UrlHostName _)
+          (match snapshot
+            [(Loaded data) (resolver_config.clone-resolver-config-result data)]
+            [(Unloaded) (return (Unavailable))])]
+        [_
+          (match (resolver_config.parse-hosts (byte_buf.str-as-bytes ""))
+            [(HostsSnapshotOk hosts)
+              (resolver_config.ResolverConfigOk
+                (resolver_config.from-hosts hosts))]
+            [(HostsSnapshotErr error) (resolver_config.ResolverConfigErr error)])])]
+    (match (resolver.open config 0)
+      [(OpenFailed _) (Unavailable)]
+      [(Opened state) (Ready state)])))
+
+(define (verified-tls) : connector.HttpTlsSession
+  (connector.tls-session
+    (connector.HttpTlsVerified (connector.tls-profile-system))))
+
 (define (listing
   [snapshot : (& SystemDns)]
   [repository : (& url.HttpUrl)]
@@ -105,25 +150,11 @@
         [(Ok endpoint) endpoint]
         [(Err) (return (Err "has an invalid Git endpoint"))])]
     [origin (url.http-url-origin repository)]
-    [config
-      (match (& repository.host)
-        [(UrlHostName _)
-          (match snapshot
-            [(Loaded data) (resolver_config.clone-resolver-config-result data)]
-            [(Unloaded) (return (Err "could not load the system resolver"))])]
-        [_
-          (match (resolver_config.parse-hosts (byte_buf.str-as-bytes ""))
-            [(HostsSnapshotOk hosts)
-              (resolver_config.ResolverConfigOk
-                (resolver_config.from-hosts hosts))]
-            [(HostsSnapshotErr error) (resolver_config.ResolverConfigErr error)])])]
     [dns
-      (match (resolver.open config 0)
-        [(OpenFailed _) (return (Err "could not load the system resolver"))]
-        [(Opened state) state])]
-    [tls
-      (connector.tls-session
-        (connector.HttpTlsVerified (connector.tls-profile-system)))]
+      (match (open-dns snapshot repository)
+        [(Unavailable) (return (Err "could not load the system resolver"))]
+        [(Ready state) state])]
+    [tls (verified-tls)]
     [limits (gh.git-http-default-limits)]
     [prefixes : (__tl_dyn-array String) (__tl_make-array String 1)]
     (set! (array-ref prefixes 0) (string.copy name))
@@ -199,6 +230,40 @@
       (gh.git-http-drop-step step)
       (Err "ref listing cancelled"))))
 
+;; The repository a GitHub REMOTE names, or its path under MIRROR. The
+;; manifest loader admits only `https://github.com/` remotes here.
+(define (repository-target [remote : (& str)] [mirror : (& str)]) : String
+  (let
+    [start (- (string.string-length (& dep.package-dep-github-prefix)) 1)]
+    (cond
+      [(not
+          (string.is-string-prefix-at
+            remote
+            (& dep.package-dep-github-prefix)
+            0))
+        ""]
+      [(string.eq mirror "") (string.copy remote)]
+      [else
+        (str_cat.str-cat
+          (string.copy mirror)
+          (string.substring
+            remote
+            start
+            (- (string.string-length remote) start)))])))
+
+(define (ref-name [tag? : bool] [value : (& str)]) : String
+  (string.concat3-borrowed
+    (if tag?
+      "refs/tags/"
+      "refs/heads/")
+    value
+    ""))
+
+(define (valid-ref? [name : (& str)]) : bool
+  (and
+    (git.git-object-refname-valid? name false)
+    (proto.git-protocol-ref-prefix-valid? name)))
+
 (define (resolve
   [snapshot : (& SystemDns)]
   [remote : (& str)]
@@ -207,39 +272,214 @@
   [value : (& str)]
   [cancelled? : (-> bool)]) : ResultCommit
   (let
-    [name
-      (string.concat3-borrowed
-        (if tag?
-          "refs/tags/"
-          "refs/heads/")
-        value
-        "")]
-    [start (- (string.string-length (& dep.package-dep-github-prefix)) 1)]
+    [name (ref-name tag? value)]
+    [target (repository-target remote mirror)]
     (unless
-      (and
-        (string.is-string-prefix-at remote (& dep.package-dep-github-prefix) 0)
-        (git.git-object-refname-valid? (& name) false)
-        (proto.git-protocol-ref-prefix-valid? (& name)))
+      (and (not (string.eq (& target) "")) (valid-ref? (& name)))
       (return (Err "has an invalid GitHub ref")))
-    (let
-      [target
-        (if (string.eq mirror "")
-          (string.copy remote)
-          (str_cat.str-cat
-            (string.copy mirror)
-            (string.substring
-              remote
-              start
-              (- (string.string-length remote) start))))]
+    (match (url.parse-http-url (& target) (url.default-url-limits))
+      [(HttpUrlErr _) (Err "has an invalid GitHub URL")]
+      [(HttpUrlOk repository)
+        (listing
+          snapshot
+          (& repository)
+          (& name)
+          (connector.saturating-add-ms (sockets.now-ms 0) 60000)
+          cancelled?)])))
+
+;; --- active checkouts ---------------------------------------------------------
+(define checkout-timeout-ms : i64
+  600000)
+
+(define (fault-message [fault : (& acquire.Fault)]) : String
+  (match fault
+    [(Redirect) "refused a redirect"]
+    [(Authentication) "requires authentication"]
+    [(HttpStatus) "returned an HTTP error"]
+    [(TimedOut) "timed out fetching the checkout"]
+    [(Refused) "has an invalid Git endpoint"]
+    [_ "could not fetch from the remote"]))
+
+(define (checkout-failure [error : (& acquire.Error)]) : String
+  (match error
+    [(Unadvertised) "did not serve the requested revision"]
+    [(Remote) "refused to serve the requested revision"]
+    [(or (Unborn) (SymbolicRef)) "did not advertise the requested ref"]
+    [(InvalidPin) "has an invalid pin"]
+    [(Transport fault) (fault-message fault)]
+    [(Cancelled) "checkout cancelled"]
+    [(or (WireLimit) (RequestLimit) (Protocol (RefLimit)))
+      "exceeded the fetch limits"]
+    [(or (Plan _) (Materialize (Blob _ _)))
+      "has an unsupported or invalid tree"]
+    [(Materialize (Cancelled _)) "checkout cancelled"]
+    [(Materialize _) "could not write the checkout"]
+    [_ "returned an invalid pack"]))
+
+;; A connection failure keeps only its closed reason for the final error.
+(define (connect-failure [message : (& str)]) : i64
+  (cond
+    [(string.eq message "could not resolve the remote host") 1]
+    [(string.eq message "failed TLS certificate verification") 2]
+    [(string.eq message "failed the TLS handshake") 3]
+    [(string.eq message "timed out connecting to the remote") 4]
+    [else 5]))
+
+(define (connect-message [code : i64]) : String
+  (cond
+    [(= code 1) "could not resolve the remote host"]
+    [(= code 2) "failed TLS certificate verification"]
+    [(= code 3) "failed the TLS handshake"]
+    [(= code 4) "timed out connecting to the remote"]
+    [else "could not connect to the remote"]))
+
+;; The link's callbacks run synchronously inside `acquire_http.fetch`, before
+;; the borrows of this frame end. Only their opaque addresses cross the plain
+;; callback ABI, the same way the coordinator passes its pack store.
+(define (fetch-through
+  [dns : (&mut pool resolver.Resolver)]
+  [tls : (&mut pool connector.HttpTlsSession)]
+  [failed : (&mut pool i64)]
+  [origin : (& pool url.HttpOrigin)]
+  [repository : url.HttpUrl]
+  [request : acquire.Request]
+  [deadline : i64]
+  [cancelled? : (-> bool)]
+  [report : (&mut acquire.Report)]) : acquire.ResultVerified
+  (let
+    [origin-at : (Ptr url.HttpOrigin)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of origin) : (Ptr (Ptr url.HttpOrigin)))))]
+    [dns-at : (Ptr resolver.Resolver)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of dns) : (Ptr (Ptr resolver.Resolver)))))]
+    [tls-at : (Ptr connector.HttpTlsSession)
+      (unsafe
+        (ptr-read
+          (ptr-cast (ptr-addr-of tls) : (Ptr (Ptr connector.HttpTlsSession)))))]
+    [failed-at : (Ptr i64)
+      (unsafe
+        (ptr-read (ptr-cast (ptr-addr-of failed) : (Ptr (Ptr i64)))))]
+    [link
+      (acquire_http.Link
+        repository
+        (gh.git-http-default-limits)
+        (lambda () : acquire_http.Connection
+          (match (unsafe
+            (connect
+              (ptr-read
+                (ptr-cast
+                  (ptr-addr-of dns-at)
+                  : (Ptr (&mut pool resolver.Resolver))))
+              (ptr-read
+                (ptr-cast
+                  (ptr-addr-of tls-at)
+                  : (Ptr (&mut pool connector.HttpTlsSession))))
+              (ptr-read
+                (ptr-cast
+                  (ptr-addr-of origin-at)
+                  : (Ptr (& pool url.HttpOrigin))))
+              deadline
+              cancelled?))
+            [(Open connection) (acquire_http.Open connection)]
+            [(Failed message)
+              (unsafe
+                (set!
+                  (deref
+                    (ptr-read
+                      (ptr-cast (ptr-addr-of failed-at) : (Ptr (&mut pool i64)))))
+                  (connect-failure (& message))))
+              (acquire_http.Unavailable)]))
+        (lambda ([_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+          (cond
+            [(cancelled?) (exchange.HttpExchangeCancel)]
+            [(>= (sockets.now-ms 0) deadline) (exchange.HttpExchangeTimeout)]
+            [else (exchange.HttpExchangeContinue)]))
+        (lambda () : bool
+          (and (not (cancelled?)) (< (sockets.now-ms 0) deadline))))]
+    (acquire_http.fetch
+      link
+      request
+      report
+      (lambda ([_event : acquire.Event]) : unit
+        unit))))
+
+;; One active package pin, fetched fresh and verified natively: its commit's
+;; tree is written through STAGE, which the caller's cache transaction owns,
+;; admits and publishes. Exact IDs are requested as such: the server alone
+;; decides whether it serves one, with no retry, weaker request or fallback.
+(define (checkout!
+  [snapshot : (& SystemDns)]
+  [remote : (& str)]
+  [mirror : (& str)]
+  [kind : (& str)]
+  [value : (& str)]
+  [stage : (& rooted.Directory)]
+  [cancelled? : (-> bool)]) : ResultCheckout
+  (let
+    [target (repository-target remote mirror)]
+    [pin : git.GitRevSelector
+      (cond
+        [(string.eq kind "rev")
+          (git.GitRevSelector.ExactId (string.copy value))]
+        [(string.eq kind "tag") (git.GitRevSelector.Tag (ref-name true value))]
+        [else (git.GitRevSelector.Branch (ref-name false value))])]
+    [_
+      (unless
+        (and
+          (not (string.eq (& target) ""))
+          (match (& pin)
+            [(ExactId _) true]
+            [(or (Branch name) (Tag name)) (valid-ref? name)]))
+        (return (Err "has an invalid GitHub pin")))]
+    [repository
       (match (url.parse-http-url (& target) (url.default-url-limits))
-        [(HttpUrlErr _) (Err "has an invalid GitHub URL")]
-        [(HttpUrlOk repository)
-          (listing
-            snapshot
-            (& repository)
-            (& name)
-            (connector.saturating-add-ms (sockets.now-ms 0) 60000)
-            cancelled?)]))))
+        [(HttpUrlErr _) (return (Err "has an invalid GitHub URL"))]
+        [(HttpUrlOk repository) repository])]
+    [dns
+      (match (open-dns snapshot (& repository))
+        [(Unavailable) (return (Err "could not load the system resolver"))]
+        [(Ready state) state])]
+    [tls (verified-tls)]
+    [failed : i64 0]
+    [origin (url.http-url-origin (& repository))]
+    [report (acquire.new-report)]
+    [deadline
+      (connector.saturating-add-ms (sockets.now-ms 0) checkout-timeout-ms)]
+    [fetched
+      (fetch-through
+        (&mut dns)
+        (&mut tls)
+        (&mut failed)
+        (& origin)
+        repository
+        (acquire.Request pin (acquire.Any) (acquire.default-limits))
+        deadline
+        cancelled?
+        (&mut report))]
+    (match (acquire.fetch-checkout!
+      fetched
+      report
+      (plan.v1-limits)
+      (materialize.Options false)
+      stage
+      (lambda () : bool
+        (or (cancelled?) (>= (sockets.now-ms 0) deadline)))
+      (lambda ([_event : acquire.Event]) : unit
+        unit))
+      [(Err failure)
+        (Err
+          (match (& failure.error)
+            [(Transport (or (Io) (Refused)))
+              (if (= failed 0)
+                (checkout-failure (& failure.error))
+                (connect-message failed))]
+            [_ (checkout-failure (& failure.error))]))]
+      [(Ok acquired)
+        (match (inv.git-inventory-encode (& acquired.inventory))
+          [(Ok encoded)
+            (Ok (string.copy (& acquired.commit.hex)) acquired.raw encoded)]
+          [(Err _) (Err "returned an invalid tree")])])))
 
 (cfg
   test

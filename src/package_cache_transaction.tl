@@ -247,6 +247,9 @@
 (define (stage-path [stage : (& stage Stage)]) : (& stage str)
   (& stage.path))
 
+(define (stage-directory [stage : (& owner Stage)]) : (& owner rooted.Directory)
+  (& stage.directory))
+
 (define (stage-checkout
   [stage : (& owner Stage)]
   [cancel : (-> Checkpoint bool)]

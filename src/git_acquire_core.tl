@@ -296,9 +296,13 @@
 
 (define (exact-want-permitted? [advert : (& proto.GitAdvertisement)]) : bool
   (match (& advert.version)
-    ;; These two permissions are defined by legacy upload-pack. V2's
-    ;; ref-in-want is a different request and does not authorize an exact ID.
-    [(V2) false]
+    ;; V2 advertises no want permissions: the server decides each want and
+    ;; refuses one it does not serve with ERR, which fails as Remote with no
+    ;; retry. The pin is already a canonical full ID of the advertised
+    ;; format, and the fetched pack must still verify as exactly that commit.
+    [(V2) true]
+    ;; Legacy upload-pack defines these two permissions. allow-any alone is
+    ;; not trusted to describe what the server will serve.
     [_
       (or
         (proto.git-advertisement-has-capability?

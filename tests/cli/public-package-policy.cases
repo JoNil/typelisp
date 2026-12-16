@@ -66,13 +66,9 @@ sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "policy fixture"
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a v1 -m release && git -C "{{dir}}/d" branch side
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-file -x gitconfig
-[url "{{dir}}/d"]
-    insteadOf = https://github.com/a/core.git
-    insteadOf = https://github.com/a/tagged.git
-    insteadOf = https://github.com/a/branched.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh printf '%s\t%s\n' "a/core" "$(cc_native_path "{{dir}}/d")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "a/tagged" "$(cc_native_path "{{dir}}/d")" >> "{{dir}}/routes"
+sh printf '%s\t%s\n' "a/branched" "$(cc_native_path "{{dir}}/d")" >> "{{dir}}/routes"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file -x p/typelisp.pkg
 (package (name "policy") (version "1") (kind bin)
@@ -158,7 +154,7 @@ sh mkdir -p "{{dir}}/config/typelisp"
 sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
 sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
-exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stdout empty
 stderr empty
 sh kill "{{server}}" 2> /dev/null || :
@@ -255,11 +251,11 @@ end-file
 sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "policy fixture"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-file -x gitconfig
-[url "{{dir}}/d"]
-    insteadOf = https://github.com/a/core.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh printf '%s\t%s\n' "a/core" "$(cc_native_path "{{dir}}/d")" >> "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file -x p/typelisp.pkg
 (package (name "policy") (version "1") (kind bin)
@@ -269,7 +265,7 @@ file p/src/main.tl
 (import zcore.src.lib as remote)
 (define (main) : i64 (remote.answer))
 end-file
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --dependency-context normal
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --dependency-context normal
 stderr empty
 sh mv "{{dir}}/p/typelisp.lock" "{{dir}}/expected"
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --offline --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
@@ -290,7 +286,7 @@ exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log"
 exit 1
 stderr contains dependency `zcore` at commit {{next}}: package cache entry is missing
 same "{{dir}}/stale" "{{dir}}/p/typelisp.lock"
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg"
 stderr empty
 same "{{dir}}/fixed" "{{dir}}/p/typelisp.lock"
 sh cp "{{dir}}/stale" "{{dir}}/p/typelisp.lock"
@@ -331,6 +327,8 @@ sh sed 's/(context normal)/(context test)/' "{{dir}}/fixed" > "{{dir}}/inactive"
 same "{{dir}}/inactive" "{{dir}}/q/typelisp.lock"
 test ! -d "{{dir}}/q/target/typelisp/cache/packages"
 test ! -f "{{dir}}/git.log"
+sh kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 case pp3
 exec "{{compiler}}" fetch --frozen --offline --manifest-path "{{dir}}/missing/typelisp.pkg"

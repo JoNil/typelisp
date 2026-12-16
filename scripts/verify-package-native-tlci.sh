@@ -664,7 +664,7 @@ echo "[package-native-tlci] locked remote catalog and source verification"
 cache_fixture="$WORKDIR/r"
 cache_remote="$cache_fixture/d"
 cache_app="$cache_fixture/a"
-mkdir -p "$cache_remote/src" "$cache_app/src"
+mkdir -p "$cache_remote/src" "$cache_app/src" "$cache_fixture/config/typelisp"
 cp "$TRANSITION_MANIFEST" "$cache_remote/typelisp.pkg"
 cp "$OLD_SOURCE" "$cache_remote/src/lib.tl"
 cp "$TRANSITION_CONSUMER/src/main.tl" "$cache_app/src/main.tl"
@@ -672,9 +672,20 @@ git -C "$cache_remote" init -q
 git -C "$cache_remote" add typelisp.pkg src/lib.tl
 git -C "$cache_remote" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m 'cached macro fixture'
 cache_rev=$(git -C "$cache_remote" rev-parse HEAD)
-cache_remote_native=$(git -C "$cache_remote" rev-parse --show-toplevel)
-cache_gitconfig="$(dirname "$cache_remote_native")/gitconfig"
-git config --file "$cache_gitconfig" "url.$cache_remote_native.insteadOf" https://github.com/t/l.git
+cache_root_native=$(dirname "$(git -C "$cache_remote" rev-parse --show-toplevel)")
+cache_exe=
+case "$NL_BOOTSTRAP_TARGET" in windows*) cache_exe=.exe ;; esac
+cache_git=$(command -v git)
+case "$NL_BOOTSTRAP_TARGET" in windows*) cache_git=$(cygpath -w "$cache_git") ;; esac
+# The loopback smart HTTP fixture serves $cache_fixture/d for every remote.
+"$COMPILER" build "$ROOT/tests/fixtures/git_refs_server.tl" --opt-level 0 \
+    -o "$cache_fixture/refs$cache_exe" > /dev/null ||
+    fail "git fixture server build failed"
+"$cache_fixture/refs$cache_exe" "$cache_git" "$cache_root_native" < /dev/null \
+    > "$cache_fixture/server.log" 2>&1 &
+cache_server=$!
+trap 'kill "$cache_server" 2> /dev/null || :' EXIT
+"$cache_fixture/refs$cache_exe" "$cache_root_native" || fail "git fixture server did not start"
 cat > "$cache_app/typelisp.pkg" <<EOF_MANIFEST
 (package
   (name "rebuild_consumer")
@@ -685,7 +696,7 @@ cat > "$cache_app/typelisp.pkg" <<EOF_MANIFEST
 EOF_MANIFEST
 
 cache_build() {
-    GIT_CONFIG_GLOBAL="$cache_gitconfig" "$COMPILER" build \
+    XDG_CONFIG_HOME="$cache_root_native/config" APPDATA="$cache_root_native/config" "$COMPILER" build \
         --manifest-path "$cache_app/typelisp.pkg" \
         --target "$NL_BOOTSTRAP_TARGET" --backend-mode scalar --opt-level 0 "$@"
 }
