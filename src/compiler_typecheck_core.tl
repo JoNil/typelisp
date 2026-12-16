@@ -60853,8 +60853,8 @@
       (tc-bind-id env key ty))))
 
 ;; A bare call to a macro's name always expands the macro, so nothing callable
-;; may take it (#11747). A flat generated import is no obstacle: the module's
-;; own declarations shadow what it brings in (SPEC 4.4).
+;; may take it (#11747). The expander's own lookup already lets the module's
+;; own declarations shadow what a flat generated import brings in (SPEC 4.4).
 (define (tc-macro-name-check [ctx : TcContext] [name : i64]) : ResultTcUnit
   (let
     [symbols (tc-context-symbols ctx)]
@@ -60863,14 +60863,7 @@
         symbols
         (macro-source-module-id (tc-context-module-id ctx))
         name)]
-    (if (or
-      (not (csym.compiler-symbols-handle-found? handle))
-      (tc-flat-import-of?
-        ctx
-        (csym.compiler-symbols-owner-module-id-at-index-or
-          symbols
-          (csym.compiler-symbol-handle-index handle)
-          (csym.compiler-symbol-root-module-id))))
+    (if (not (csym.compiler-symbols-handle-found? handle))
       Ok
       (tc-err-unit
         (TypeMismatch)
@@ -60880,22 +60873,6 @@
           (if (parser.compiler-parse-declaration-name? name)
             "` is a declaration keyword and cannot name an imported macro"
             "` is a macro here and cannot be declared as a function"))))))
-
-;; Only a flat import binds a generated module's macros bare elsewhere.
-(define (tc-flat-import-of? [ctx : TcContext] [target : i64])
-  (:cold) : bool
-  (match (tc-context-program ctx)
-    [(Program decls)
-      (for [index (iterator.range 0 (ast.ast-decl-list-len (deref decls)))]
-        (match (ast.ast-decl-list-ref-borrowed (deref decls) index)
-          [(Import _ (Spec (Module) _ (Some source) (Some alias) _))
-            (when
-              (and
-                (= source target)
-                (= alias cbi.compiler-builtin-id-fix-empty))
-              (return (!= target (tc-context-module-id ctx))))]
-          [_ unit]))])
-  false)
 
 ;; The parser rejects declared names a form hides, but cannot type a value.
 (define (tc-callable-name-check
@@ -142450,12 +142427,6 @@
   [result : ResultMacroDeclsWithPaths]) : ResultMacroDeclsWithPaths
   (match (& result)
     [(Ok decls paths)
-      (set!
-        ctx
-        (tc-context-with-program
-          ctx
-          (ast.ast-program
-            (owned_view.compiler-owned-reference-shared-view decls))))
       (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
         (let
           [decl (ast.ast-decl-list-ref-borrowed decls index)]
