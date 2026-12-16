@@ -1753,7 +1753,6 @@
 (define (compiler-symbols-add-variant-value-aliases
   [symbols : CompilerSymbols]
   [alias-id : i64]
-  [enum-name-id : i64]
   [variants : (& ast.AstVariantDefList)]
   [enum-index : i64]
   [variant-index : i64]) : CompilerSymbols
@@ -1765,8 +1764,6 @@
       (ast.ast-variant-def-fallback))
       [(Def name _ _)
         (let
-          [qualified-name-id : i64
-            (compiler-enum-qualified-variant-name-id enum-name-id name)]
           [handle : i64
             (compiler-registry-make-handle
               (compiler-symbol-kind-enum-variant)
@@ -1774,16 +1771,11 @@
               variant-index)]
           (compiler-symbols-add-variant-value-aliases
             (compiler-symbols-add-value-alias-key-id
-              (compiler-symbols-add-value-alias-key-id
-                symbols
-                alias-id
-                (compiler-symbol-module-key-id-by-id alias-id name)
-                handle)
+              symbols
               alias-id
-              (compiler-symbol-module-key-id-by-id alias-id qualified-name-id)
+              (compiler-symbol-module-key-id-by-id alias-id name)
               handle)
             alias-id
-            enum-name-id
             variants
             enum-index
             (+ variant-index 1)))])))
@@ -1868,7 +1860,6 @@
             (compiler-symbol-module-key-id-by-id alias-id name)
             (compiler-symbol-make-handle (compiler-symbol-kind-defenum) index))
           alias-id
-          name
           variants
           index
           0)
