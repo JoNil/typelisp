@@ -3684,8 +3684,12 @@
     [unspanned : ast.AstExpr
       (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)]
     (match (& unspanned)
+      ;; Without a context a `comptime` integer is an i64
+      ;; (`compiler-ctfe-eval-id-in-context`).
       [(Comptime inner-box)
-        (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)]
+        (if (= (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env) 0)
+          0
+          ctfe-int-kind-i64)]
       [(Literal lit)
         (match lit
           [(Int _ _) ctfe-int-kind-untyped]
@@ -5891,8 +5895,16 @@
       (match (ctfe-eval-id-expected inner-box (& env) fuel expected)
         [(Ok value next-fuel) (Ok value next-fuel)]
         [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
-    [(or (MacroExpansion inner-box _ _) (Comptime inner-box))
+    [(MacroExpansion inner-box _ _)
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
+    ;; Without a context a `comptime` integer is evaluated and typed as an
+    ;; i64, as the checker evaluates and types it.
+    [(Comptime inner-box)
+      (match expected
+        [(No)
+          (ctfe-int-kind-reset
+            (compiler-ctfe-eval-id-in-context inner-box (& env) fuel expected))]
+        [(Some _) (ctfe-eval-id-expected inner-box (& env) fuel expected)])]
     [(Ann inner-box ty-id)
       (let
         [ty : ast.AstType (ctfe-ty-get env ty-id)]
@@ -11661,7 +11673,7 @@
 ;; unannotated binding, a scrutinee) or, without EXPECTED, as such a shift's
 ;; left operand: a shift there has its left operand's own type, so a computed
 ;; untyped left is an i32 whatever its count's type. A literal left takes the
-;; count's type, and a nested `comptime` left is typed by its value.
+;; count's type, and a nested `comptime` left is an i64.
 (define (ctfe-eval-id-alone
   [expr-id : i64]
   [env : CtfeEnv]
