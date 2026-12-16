@@ -512,9 +512,7 @@
   [cfgs : sym_i64_env.SymI64Env]) : bool
   (in-arena
     caller
-    (match (unsafe
-      ;; unsafe: interned names live in the persistent intern arena, not this one
-      (compiler-driver-load-runtime-prelude-cache-miss key roots cfgs))
+    (match (compiler-driver-load-runtime-prelude-cache-miss key roots cfgs)
       [(Ok _ paths _ _)
         (and
           (= (arena.tl_arena_current) caller-handle)
@@ -1348,24 +1346,16 @@
       [cfgs (compiler-driver-reachability-cfgs state)]
       [path : String "tests/integration/closed_reachability.tl"]
       [roots (compiler-driver-pic-smoke-roots)]
-      (match (if summary?
-        (driver.compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-          state
-          path
-          Windows
-          roots
-          2
-          Scalar
-          cfgs)
-        (driver.compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
-          state
-          path
-          Windows
-          roots
-          2
-          Scalar
-          cfgs
-          ""))
+      (match (driver.compiler-driver-state-emit-ir-file-with-target-roots-level-mode-and-cfg
+        state
+        (& path)
+        Windows
+        roots
+        2
+        Scalar
+        cfgs
+        (not summary?)
+        "")
         [(Ok output _) output]
         [(Err diag _)
           (io.panic (cdiag.compiler-diagnostic-render (deref diag)))]))))

@@ -1130,8 +1130,8 @@
     generated-module-body-file-cfg-enabled
     unit))")
         (match (driver.compiler-driver-load-file-with-runtime
-          (string.copy (& source))
-          (cli_svec.clone-vec (& roots))
+          (& source)
+          (& roots)
           (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
           [(Err _) false]
           [(Ok decls paths _ _)
@@ -1210,8 +1210,8 @@
   (if (= (probe 41) 42) unit (io.panic \"mismatch\")))
 "))
         (match (driver.compiler-driver-load-file-with-runtime
-          (string.copy (& source))
-          (cli_svec.clone-vec (& roots))
+          (& source)
+          (& roots)
           (tltest.tltest-cfgs (Linux) (& (tltest.tltest-invocation))))
           [(Err _) false]
           [(Ok decls paths _ _)
@@ -1335,8 +1335,8 @@
       21
       \"nested generated result helper should stay rooted\")))")
         (match (driver.compiler-driver-load-file-with-runtime
-          (string.copy (& source))
-          (cli_svec.clone-vec (& roots))
+          (& source)
+          (& roots)
           (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
           [(Err _) false]
           [(Ok decls paths _ _)
@@ -1433,8 +1433,8 @@
     0))
 ")
           (match (driver.compiler-driver-load-file-with-runtime
-            (string.copy (& source))
-            (cli_svec.clone-vec (& roots))
+            (& source)
+            (& roots)
             (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
             [(Err diag)
               (io.print-error

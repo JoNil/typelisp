@@ -383,12 +383,11 @@
     [nodes : build.BuildPackageGraphNodeVec
       (build.build-package-graph-node-vec-push
         graph.order
-        (&
-          (build.BuildPackageGraphNode
-            (string.copy (& query.path))
-            (load.clone-compiler-pkg-manifest (& query.manifest))
-            (build.BuildPackageSourceProvenance.Local)
-            true)))]
+        (build.BuildPackageGraphNode
+          (string.copy (& query.path))
+          (load.clone-compiler-pkg-manifest (& query.manifest))
+          (build.BuildPackageSourceProvenance.Local)
+          true))]
     (config.config-emit-values (&mut settings) resolved)
     (jvec.push-ref!
       (&mut packages)

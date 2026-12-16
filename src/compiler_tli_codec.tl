@@ -955,6 +955,7 @@
       (tli-write-u32! ctx (array-length (deref set)))
       (for [k (iterator.range 0 (array-length (deref set)))]
         (tli-write-u32! ctx (array-ref (deref set) k)))))
+  (tli-write-u32! ctx (+ row.assumed-call-set 1))
   (tli-write-u32! ctx (array-length row.global-write-sets))
   (for [index (iterator.range 0 (array-length row.global-write-sets))]
     (tli-write-global-writes! ctx (& (array-ref row.global-write-sets index))))
@@ -3595,6 +3596,7 @@
             (__tl_dyn-array i64)
             4
             (tli-read-arena-call-set! rd))
+          (- (tli-read-u32! rd) 1)
           (read-counted!
             rd
             (__tl_dyn-array tli.TliGlobalWrite)
@@ -3657,7 +3659,7 @@
   (let
     [sets : i64 (array-length record.arena-call-sets)]
     [types : i64 (array-length record.arena-call-types)]
-    [bad : bool false]
+    [bad : bool (>= record.assumed-call-set sets)]
     (for [index (iterator.range 0 (array-length record.functions))]
       (when
         (or

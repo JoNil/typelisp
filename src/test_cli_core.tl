@@ -2508,7 +2508,6 @@
     (let
       [test-cfgs : sym_i64_env.SymI64Env
         (cfg_core.compiler-cfg-enable cfgs "test")]
-      [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
       (tltest-inline-reset-load-state!)
       ;; Check against the prebuilt stdlib catalog, opened as `typelisp test`
       ;; opens it, instead of typechecking the whole stdlib from source.
@@ -2533,8 +2532,8 @@
               (compiler_check_core.compiler-check-observer-begin! job observer)]
             [result : ResultTlTestInlineCheck
               (match (driver.compiler-driver-load-file-with-runtime
-                (string.copy source)
-                legacy-roots
+                source
+                roots
                 (compiler_check_core.compiler-check-observer-cfgs
                   (& observing)
                   test-cfgs))
@@ -7140,8 +7139,8 @@
         (let
           [result : ResultTestFileCheck
             (match (driver.compiler-driver-load-file-with-runtime
-              (string.copy (& source))
-              (cli_svec.clone-vec (& source-roots))
+              (& source)
+              (& source-roots)
               test-cfgs)
               [(Ok decls paths _ _)
                 (tltest-run-file-loaded
@@ -7719,7 +7718,7 @@
     (tltest-combined-has-duplicate-paths? paths cwd)
     (return (CombinedLoadErr "duplicate batch path")))
   (match (driver.compiler-driver-load-runtime-prelude-and-profile-state
-    (cli_svec.clone-vec effective-roots)
+    effective-roots
     cfgs
     (profile_state.compiler-profile-state-new))
     [(Err _) (CombinedLoadErr "prelude load failed")]

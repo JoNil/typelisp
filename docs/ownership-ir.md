@@ -885,7 +885,8 @@ arena owner by itself, whose type is invariant, is left to the types when a
 constructor takes it, and a function value that takes one `:invalidate` is not
 taken to keep it, as each such function's own body is checked to end that arena
 (what it stores through another argument, or what a function value it is given
-keeps, is still followed, and past 64 parameters nothing is exempt). Not followed: a
+keeps, is still followed; from parameter 63 on all parameters share one bit of a
+call's masks, so none is exempt). Not followed: a
 handle of a `with-arena` scope
 (`arena.current`) that leaves in a value whose type names no arena, and what
 `unsafe` code stores.

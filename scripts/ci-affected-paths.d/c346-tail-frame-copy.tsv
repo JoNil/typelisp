@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/tail_frame_copy.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c346-tail-frame-copy assembly-shape case checks that the text backend keeps the frame of this fixture.

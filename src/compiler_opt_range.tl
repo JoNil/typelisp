@@ -86,19 +86,20 @@
 ;;   8 = Load (block = block-id, pos = instr-pos)
 ;;   9 = Gep (block = block-id, pos = instr-pos)
 ;; `var-flags` bits: 1=desc-handle 2=len-slot-ptr 4=shift-count-var 8=loop-header-phi 16=addr-taken 32=signed-int 64=unsigned-int
+(defstruct OptRangeVarMeta
+  ;; bits 0..6: flags, 8..11: def-kind, 12..19: width, 20..21: sat def-count
+  (packed u32)
+  (def-block i32)
+  (def-pos i32)
+  (copy-src-plus1 i32))
+
 (defstruct OptRangeState
   (outer-arena arena.Arena)
   (type-segment-bases i64)
   (frame i64)
   (block-count i64)
   (vals (__tl_dyn-array OptRangeVal))
-  (def-count (__tl_dyn-array i64))
-  (def-kind (__tl_dyn-array i64))
-  (def-block (__tl_dyn-array i64))
-  (def-pos (__tl_dyn-array i64))
-  (var-width (__tl_dyn-array i64))
-  (copy-src (__tl_dyn-array i64))
-  (var-flags (__tl_dyn-array i64))
+  (meta (__tl_dyn-array OptRangeVarMeta))
   (trail (__tl_dyn-array OptRangeTrailEntry))
   (trail-len i64)
   (trail-cap i64)
@@ -106,15 +107,15 @@
   (rel-len i64)
   (rel-cap i64)
   (block-dead (__tl_dyn-array bool))
-  (dom-child-off (__tl_dyn-array i64))
-  (dom-child-ids (__tl_dyn-array i64))
+  (dom-child-off (__tl_dyn-array i32))
+  (dom-child-ids (__tl_dyn-array i32))
   (out-blocks (__tl_dyn-array ir.CompilerIrBlock))
   (out-changed (__tl_dyn-array bool))
   (any-changed bool)
   ;; The next free var id: action 14 adds one var per rewritten shift.
   (next-var i64)
   ;; Reusable per-function visited marks for `opt-range-collect-loop-blocks`.
-  (loop-seen (__tl_dyn-array i64))
+  (loop-seen (__tl_dyn-array i32))
   (loop-epoch i64))
 
 ;; The function's read-only CFG view, borrowed from the caller for one pass.
@@ -122,13 +123,13 @@
   (:lifetimes c g)
   (block-dense (& c (__tl_dyn-array ir.CompilerIrBlock)))
   (block-labels (& c (__tl_dyn-array i64)))
-  (block-id-map (& c (__tl_dyn-array i64)))
+  (block-id-map (& c (__tl_dyn-array i32)))
   (reachable (& c (__tl_dyn-array bool)))
-  (rpo-num (& c (__tl_dyn-array i64)))
-  (tin (& c (__tl_dyn-array i64)))
-  (tout (& c (__tl_dyn-array i64)))
-  (pred-off (& c (__tl_dyn-array i64)))
-  (pred-edges (& c (__tl_dyn-array i64)))
+  (rpo-num (& c (__tl_dyn-array i32)))
+  (tin (& c (__tl_dyn-array i32)))
+  (tout (& c (__tl_dyn-array i32)))
+  (pred-off (& c (__tl_dyn-array i32)))
+  (pred-edges (& c (__tl_dyn-array i32)))
   (nonneg-globals (& g opt_i64_i64_map.Map)))
 
 (define (opt-range-i64-arr [n : i64]) : (__tl_dyn-array i64)
@@ -152,11 +153,40 @@
 (define (opt-range-rel-copy [rf : (& OptRangeRelFact)]) : OptRangeRelFact
   (OptRangeRelFact rf.kind rf.lhs rf.rhs rf.offset))
 
+(define (opt-r32 [a : (& (__tl_dyn-array i32))] [i : i64]) : i64
+  (cast (array-ref a i) : i64))
+
+(define (opt-rm-bits [st : (& OptRangeState)] [var : i64] [s : i64] [m : i64]) : i64
+  (bit-and (shr (cast (array-ref st.meta var).packed : i64) s) m))
+
+(define (opt-rm-set!
+  [st : (&mut OptRangeState)]
+  [var : i64]
+  [s : i64]
+  [m : i64]
+  [v : i64]) : unit
+  (let
+    [p : i64 (cast (array-ref st.meta var).packed : i64)]
+    (set!
+      (array-ref st.meta var).packed
+      (cast
+        (bit-or (bit-and p (bit-not (shl m s))) (shl (bit-and v m) s))
+        : u32))))
+
+(define (opt-rm-kind [st : (& OptRangeState)] [var : i64]) : i64
+  (opt-rm-bits st var 8 15))
+
+(define (opt-rm-blk [st : (& OptRangeState)] [var : i64]) : i64
+  (cast (array-ref st.meta var).def-block : i64))
+
+(define (opt-rm-pos [st : (& OptRangeState)] [var : i64]) : i64
+  (cast (array-ref st.meta var).def-pos : i64))
+
 (define (opt-range-flag? [st : (& OptRangeState)] [var : i64] [bit : i64]) : bool
   (and
     (>= var 0)
     (< var st.frame)
-    (!= (bit-and (array-ref st.var-flags var) bit) 0)))
+    (!= (bit-and (cast (array-ref st.meta var).packed : i64) bit) 0)))
 
 (define (opt-range-flag-set!
   [st : (&mut OptRangeState)]
@@ -165,8 +195,10 @@
   (when
     (and (>= var 0) (< var st.frame))
     (set!
-      (array-ref st.var-flags var)
-      (bit-or (array-ref st.var-flags var) bit))))
+      (array-ref st.meta var).packed
+      (cast
+        (bit-or (cast (array-ref st.meta var).packed : i64) (bit-and bit 127))
+        : u32))))
 
 ;; --- Wrapping-safe arithmetic helpers ----------------------------------------
 (define (opt-range-min-i64 [a : i64] [b : i64]) : i64
@@ -431,7 +463,7 @@
     (>= var 0)
     (< var st.frame)
     (not (opt-range-addr-taken? st var))
-    (<= (array-ref st.def-count var) 1)))
+    (<= (opt-rm-bits st var 20 3) 1)))
 
 (define (opt-range-var-get [st : (& OptRangeState)] [var : i64]) : OptRangeVal
   (if (not (opt-range-var-trackable? st var))
@@ -446,7 +478,8 @@
         64
         (* old-cap 2))]
     [nt : (__tl_dyn-array OptRangeTrailEntry)
-      (__tl_make-array OptRangeTrailEntry new-cap)]
+      (unsafe
+        (__tl_make-array-uninit OptRangeTrailEntry new-cap))]
     (for [i (iterator.range 0 st.trail-len)]
       (set! (array-ref nt i) (opt-range-trail-copy (& (array-ref st.trail i)))))
     (set! st.trail nt)
@@ -516,7 +549,8 @@
             32
             (* old-cap 2))]
         [nr : (__tl_dyn-array OptRangeRelFact)
-          (__tl_make-array OptRangeRelFact new-cap)]
+          (unsafe
+            (__tl_make-array-uninit OptRangeRelFact new-cap))]
         (for [i (iterator.range 0 st.rel-len)]
           (set! (array-ref nr i) (opt-range-rel-copy (& (array-ref st.rels i)))))
         (set! st.rels nr)
@@ -532,7 +566,7 @@
     [steps : i64 0]
     (while (and (>= cur 0) (< cur st.frame) (< steps 16))
       (let
-        [src : i64 (array-ref st.copy-src cur)]
+        [src : i64 (- (cast (array-ref st.meta cur).copy-src-plus1 : i64) 1)]
         (if (and (>= src 0) (opt-range-var-trackable? st cur))
           (begin
             (set! cur src)
@@ -612,7 +646,7 @@
       (>= var 0)
       (< var st.frame)
       (> w 0)
-      (= (array-ref st.var-width var) w)
+      (= (opt-rm-bits st var 12 255) w)
       (or
         (= w 64)
         (and
@@ -1304,10 +1338,10 @@
                   (if (and
                     (>= rmv 0)
                     (< rmv st.frame)
-                    (= (array-ref st.def-kind rmv) 2))
+                    (= (opt-rm-kind st rmv) 2))
                     (let
-                      [db : i64 (array-ref st.def-block rmv)]
-                      [dp : i64 (array-ref st.def-pos rmv)]
+                      [db : i64 (opt-rm-blk st rmv)]
+                      [dp : i64 (opt-rm-pos st rmv)]
                       (match (& (array-ref cfg.block-dense db))
                         [(Block _ instrs)
                           (match (ir.compiler-ir-instr-seq-borrow instrs dp)
@@ -1568,13 +1602,13 @@
     (when
       (and (>= rvar 0) (< rvar st.frame))
       (let
-        [dk : i64 (array-ref st.def-kind rvar)]
+        [dk : i64 (opt-rm-kind st rvar)]
         [rv : OptRangeVal (opt-range-var-get st rvar)]
         (when
           (and (= rv.kind opt-range-kind-known) (or (= dk 4) (= dk 2)))
           (let
-            [db : i64 (array-ref st.def-block rvar)]
-            [dp : i64 (array-ref st.def-pos rvar)]
+            [db : i64 (opt-rm-blk st rvar)]
+            [dp : i64 (opt-rm-pos st rvar)]
             (match (& (array-ref cfg.block-dense db))
               [(Block _ instrs)
                 (match (ir.compiler-ir-instr-seq-borrow instrs dp)
@@ -1865,12 +1899,12 @@
           (when
             (and (>= rv 0) (< rv st.frame))
             (let
-              [dk : i64 (array-ref st.def-kind rv)]
+              [dk : i64 (opt-rm-kind st rv)]
               (when
                 (or (= dk 2) (= dk 3))
                 (let
-                  [db : i64 (array-ref st.def-block rv)]
-                  [dp : i64 (array-ref st.def-pos rv)]
+                  [db : i64 (opt-rm-blk st rv)]
+                  [dp : i64 (opt-rm-pos st rv)]
                   (match (& (array-ref cfg.block-dense db))
                     [(Block _ instrs)
                       (match (ir.compiler-ir-instr-seq-borrow instrs dp)
@@ -2063,13 +2097,13 @@
   [cfg : (& (OptRangeCfg c g))]
   [bid : i64]) : i64
   (let
-    [start : i64 (array-ref cfg.pred-off bid)]
-    [end : i64 (array-ref cfg.pred-off (+ bid 1))]
+    [start : i64 (opt-r32 cfg.pred-off bid)]
+    [end : i64 (opt-r32 cfg.pred-off (+ bid 1))]
     [found : i64 -1]
     [count : i64 0]
     (for [e (iterator.range start end)]
       (let
-        [pid : i64 (array-ref cfg.pred-edges e)]
+        [pid : i64 (opt-r32 cfg.pred-edges e)]
         (when
           (and
             (array-ref cfg.reachable pid)
@@ -2131,10 +2165,10 @@
         (set! (array-ref out-base 0) v)
         (set! (array-ref out-off 0) 0)
         (when
-          (and (>= v 0) (< v st.frame) (= (array-ref st.def-kind v) 2))
+          (and (>= v 0) (< v st.frame) (= (opt-rm-kind st v) 2))
           (let
-            [db : i64 (array-ref st.def-block v)]
-            [dp : i64 (array-ref st.def-pos v)]
+            [db : i64 (opt-rm-blk st v)]
+            [dp : i64 (opt-rm-pos st v)]
             (match (& (array-ref block-dense db))
               [(Block _ instrs)
                 (match (ir.compiler-ir-instr-seq-borrow instrs dp)
@@ -2181,10 +2215,10 @@
       [(Var raw-iv)
         (let
           [iv : i64 (opt-range-resolve-copy st raw-iv)]
-          (if (and (>= iv 0) (< iv st.frame) (= (array-ref st.def-kind iv) 2))
+          (if (and (>= iv 0) (< iv st.frame) (= (opt-rm-kind st iv) 2))
             (let
-              [db : i64 (array-ref st.def-block iv)]
-              [dp : i64 (array-ref st.def-pos iv)]
+              [db : i64 (opt-rm-blk st iv)]
+              [dp : i64 (opt-rm-pos st iv)]
               (match (& (array-ref block-dense db))
                 [(Block _ instrs)
                   (match (ir.compiler-ir-instr-seq-borrow instrs dp)
@@ -2225,10 +2259,10 @@
     [(Var raw-mv)
       (let
         [mv : i64 (opt-range-resolve-copy st raw-mv)]
-        (if (and (>= mv 0) (< mv st.frame) (= (array-ref st.def-kind mv) 2))
+        (if (and (>= mv 0) (< mv st.frame) (= (opt-rm-kind st mv) 2))
           (let
-            [db : i64 (array-ref st.def-block mv)]
-            [dp : i64 (array-ref st.def-pos mv)]
+            [db : i64 (opt-rm-blk st mv)]
+            [dp : i64 (opt-rm-pos st mv)]
             (match (& (array-ref block-dense db))
               [(Block _ instrs)
                 (match (ir.compiler-ir-instr-seq-borrow instrs dp)
@@ -2322,11 +2356,11 @@
         (< v 0)
         (>= v st.frame)
         (opt-range-flag? st v 16)
-        (!= (array-ref st.def-kind v) 2))
+        (!= (opt-rm-kind st v) 2))
       (return -1))
-    (match (& (array-ref bd (array-ref st.def-block v)))
+    (match (& (array-ref bd (opt-rm-blk st v)))
       [(Block _ is)
-        (match (ir.compiler-ir-instr-seq-borrow is (array-ref st.def-pos v))
+        (match (ir.compiler-ir-instr-seq-borrow is (opt-rm-pos st v))
           [(BinOp _ op (Var x) (I64 k) ty)
             (if (not (or (<= ty.bits 1) (= ty.bits 9)))
               -1
@@ -2475,12 +2509,12 @@
   [cfg : (& (OptRangeCfg c g))]
   [bid : i64]) : bool
   (let
-    [start : i64 (array-ref cfg.pred-off bid)]
-    [end : i64 (array-ref cfg.pred-off (+ bid 1))]
+    [start : i64 (opt-r32 cfg.pred-off bid)]
+    [end : i64 (opt-r32 cfg.pred-off (+ bid 1))]
     [found : bool false]
     (for [e (iterator.range start end)]
       (let
-        [pid : i64 (array-ref cfg.pred-edges e)]
+        [pid : i64 (opt-r32 cfg.pred-edges e)]
         (when
           (and (array-ref cfg.reachable pid) (opt-range-dominates? cfg bid pid))
           (set! found true))))
@@ -2503,7 +2537,7 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find
+          (ir.compiler-ir-label-id-find-i32
             cfg.block-id-map
             cfg.block-labels
             inp.label)]
@@ -2521,16 +2555,16 @@
               (let
                 [tmark : i64 st.trail-len]
                 [rmark : i64 st.rel-len]
-                [ps : i64 (array-ref cfg.pred-off pid)]
+                [ps : i64 (opt-r32 cfg.pred-off pid)]
                 [_chain : unit
                   (if is-back?
                     (opt-range-refine-back-chain! st cfg header-id pid)
                     (when
-                      (= (- (array-ref cfg.pred-off (+ pid 1)) ps) 1)
+                      (= (- (opt-r32 cfg.pred-off (+ pid 1)) ps) 1)
                       (opt-range-refine-edge!
                         st
                         cfg
-                        (array-ref cfg.pred-edges ps)
+                        (opt-r32 cfg.pred-edges ps)
                         pid)))]
                 [_ref : unit (opt-range-refine-edge! st cfg pid header-id)]
                 [raw-v : OptRangeVal
@@ -2552,20 +2586,20 @@
   [out-ids : (&mut (__tl_dyn-array i64))]) : i64
   (when
     (< (array-length st.loop-seen) st.block-count)
-    (set! st.loop-seen (opt-range-i64-arr st.block-count)))
+    (set! st.loop-seen (__tl_make-array i32 st.block-count)))
   (+= st.loop-epoch 1)
   (let
-    [epoch : i64 st.loop-epoch]
+    [epoch : i32 (cast st.loop-epoch : i32)]
     [cnt : i64 1]
     [overflow? : bool false]
     (set! (array-ref st.loop-seen hid) epoch)
     (set! (array-ref out-ids 0) hid)
     (let
-      [ps : i64 (array-ref cfg.pred-off hid)]
-      [pe : i64 (array-ref cfg.pred-off (+ hid 1))]
+      [ps : i64 (opt-r32 cfg.pred-off hid)]
+      [pe : i64 (opt-r32 cfg.pred-off (+ hid 1))]
       (for [e (iterator.range ps pe)]
         (let
-          [pid : i64 (array-ref cfg.pred-edges e)]
+          [pid : i64 (opt-r32 cfg.pred-edges e)]
           (when
             (and
               (array-ref cfg.reachable pid)
@@ -2582,11 +2616,11 @@
       (while (and (< wi cnt) (not overflow?))
         (let
           [cur : i64 (array-ref out-ids wi)]
-          [ps : i64 (array-ref cfg.pred-off cur)]
-          [pe : i64 (array-ref cfg.pred-off (+ cur 1))]
+          [ps : i64 (opt-r32 cfg.pred-off cur)]
+          [pe : i64 (opt-r32 cfg.pred-off (+ cur 1))]
           (for [e (iterator.range ps pe)]
             (let
-              [pid : i64 (array-ref cfg.pred-edges e)]
+              [pid : i64 (opt-r32 cfg.pred-edges e)]
               (when
                 (and
                   (array-ref cfg.reachable pid)
@@ -2609,7 +2643,7 @@
             (for [i (iterator.range gap cnt)]
               (let
                 [key : i64 (array-ref out-ids i)]
-                [kr : i64 (array-ref cfg.rpo-num key)]
+                [kr : i32 (array-ref cfg.rpo-num key)]
                 [j : i64 (- i gap)]
                 (while (and
                   (>= j 0)
@@ -2690,7 +2724,7 @@
               (let
                 [te : (& st OptRangeTrailEntry) (& (array-ref st.trail ti))]
                 (when
-                  (!= (array-ref st.def-block te.var) bid)
+                  (!= (opt-rm-blk st te.var) bid)
                   (set! (array-ref st.vals te.var) (opt-range-trail-value te))))
               (-= ti 1)))
           (set! st.rel-len rmark))))))
@@ -2713,7 +2747,7 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find
+          (ir.compiler-ir-label-id-find-i32
             cfg.block-id-map
             cfg.block-labels
             inp.label)]
@@ -2765,7 +2799,7 @@
       (let
         [inp (ir.compiler-ir-phi-input-seq-borrow inputs i)]
         [pid : i64
-          (ir.compiler-ir-label-id-find
+          (ir.compiler-ir-label-id-find-i32
             cfg.block-id-map
             cfg.block-labels
             inp.label)]
@@ -2781,13 +2815,13 @@
     (if (or
       (!= back-cnt 1)
       (< back-var 0)
-      (!= (array-ref st.def-kind phi-dst) 5)
-      (!= (array-ref st.var-width phi-dst) 64)
-      (!= (array-ref st.def-kind back-var) 2))
+      (!= (opt-rm-kind st phi-dst) 5)
+      (!= (opt-rm-bits st phi-dst 12 255) 64)
+      (!= (opt-rm-kind st back-var) 2))
       0
       (let
-        [db : i64 (array-ref st.def-block back-var)]
-        [dp : i64 (array-ref st.def-pos back-var)]
+        [db : i64 (opt-rm-blk st back-var)]
+        [dp : i64 (opt-rm-pos st back-var)]
         (match (& (array-ref cfg.block-dense db))
           [(Block _ instrs)
             (match (ir.compiler-ir-instr-seq-borrow instrs dp)
@@ -2917,7 +2951,7 @@
         [i0 (ir.compiler-ir-phi-input-seq-ref inputs 0)]
         [i1 (ir.compiler-ir-phi-input-seq-ref inputs 1)]
         [p0
-          (ir.compiler-ir-label-id-find
+          (ir.compiler-ir-label-id-find-i32
             cfg.block-id-map
             cfg.block-labels
             i0.label)]
@@ -2992,10 +3026,10 @@
             [back-edge-cnt : i64 0]
             (for [e
               (iterator.range
-                (array-ref cfg.pred-off hid)
-                (array-ref cfg.pred-off (+ hid 1)))]
+                (opt-r32 cfg.pred-off hid)
+                (opt-r32 cfg.pred-off (+ hid 1)))]
               (let
-                [pid : i64 (array-ref cfg.pred-edges e)]
+                [pid : i64 (opt-r32 cfg.pred-edges e)]
                 (when
                   (and
                     (array-ref cfg.reachable pid)
@@ -3233,7 +3267,7 @@
     [(Char _) 8]
     [(Var v)
       (if (and (>= v 0) (< v st.frame))
-        (array-ref st.var-width v)
+        (opt-rm-bits st v 12 255)
         0)]
     [_ 0]))
 
@@ -3256,15 +3290,12 @@
     [(Var v)
       (let
         [root : i64 (opt-range-resolve-copy st v)]
-        (if (and
-          (>= root 0)
-          (< root st.frame)
-          (= (array-ref st.def-kind root) 2))
-          (match (& (array-ref cfg.block-dense (array-ref st.def-block root)))
+        (if (and (>= root 0) (< root st.frame) (= (opt-rm-kind st root) 2))
+          (match (& (array-ref cfg.block-dense (opt-rm-blk st root)))
             [(Block _ instrs)
               (match (ir.compiler-ir-instr-seq-borrow
                 instrs
-                (array-ref st.def-pos root))
+                (opt-rm-pos st root))
                 [(BinOp _ op lhs rhs ty)
                   (if (ir.compiler-ir-binop-compare? (& op))
                     (opt-range-eval-compare
@@ -3600,14 +3631,14 @@
   (if (and
     (>= v 0)
     (< v st.frame)
-    (= (array-ref st.def-count v) 1)
-    (= (array-ref st.def-kind v) 4)
-    (>= (array-ref st.copy-src v) 0))
+    (= (opt-rm-bits st v 20 3) 1)
+    (= (opt-rm-kind st v) 4)
+    (> (array-ref st.meta v).copy-src-plus1 (cast 0 : i32)))
     ;; A 64-bit to 64-bit cast (the prescan records its source as a copy).
     (opt-range-count-literal-masked-def?
       st
       block-dense
-      (array-ref st.copy-src v))
+      (- (cast (array-ref st.meta v).copy-src-plus1 : i64) 1))
     (opt-range-count-literal-masked-def? st block-dense v)))
 
 (define (opt-range-count-literal-masked-def?
@@ -3617,11 +3648,11 @@
   (and
     (>= v 0)
     (< v st.frame)
-    (= (array-ref st.def-count v) 1)
-    (= (array-ref st.def-kind v) 2)
-    (match (& (array-ref block-dense (array-ref st.def-block v)))
+    (= (opt-rm-bits st v 20 3) 1)
+    (= (opt-rm-kind st v) 2)
+    (match (& (array-ref block-dense (opt-rm-blk st v)))
       [(Block _ instrs)
-        (match (ir.compiler-ir-instr-seq-borrow instrs (array-ref st.def-pos v))
+        (match (ir.compiler-ir-instr-seq-borrow instrs (opt-rm-pos st v))
           [(BinOp _ (BitAnd) lhs rhs _)
             (or
               (match (& lhs)
@@ -3703,11 +3734,11 @@
   [bid : i64]) : unit
   (opt-range-process-block! st cfg bid)
   (let
-    [cs : i64 (array-ref st.dom-child-off bid)]
-    [ce : i64 (array-ref st.dom-child-off (+ bid 1))]
+    [cs : i64 (opt-r32 st.dom-child-off bid)]
+    [ce : i64 (opt-r32 st.dom-child-off (+ bid 1))]
     (for [ci (iterator.range cs ce)]
       (let
-        [cid : i64 (array-ref st.dom-child-ids ci)]
+        [cid : i64 (opt-r32 st.dom-child-ids ci)]
         [tmark : i64 st.trail-len]
         [rmark : i64 st.rel-len]
         (opt-range-apply-entry-chain! st cfg bid cid 6)
@@ -3720,19 +3751,19 @@
 ;; rpo-num so diamond arms run before their merge block.
 (define (opt-range-sort-dom-children!
   [st : (&mut OptRangeState)]
-  [rpo-num : (& (__tl_dyn-array i64))]) : unit
+  [rpo-num : (& (__tl_dyn-array i32))]) : unit
   (for [p (iterator.range 0 st.block-count)]
     (let
-      [cs : i64 (array-ref st.dom-child-off p)]
-      [ce : i64 (array-ref st.dom-child-off (+ p 1))]
+      [cs : i64 (opt-r32 st.dom-child-off p)]
+      [ce : i64 (opt-r32 st.dom-child-off (+ p 1))]
       (for [i (iterator.range (+ cs 1) ce)]
         (let
-          [key : i64 (array-ref st.dom-child-ids i)]
-          [kr : i64 (array-ref rpo-num key)]
+          [key : i32 (array-ref st.dom-child-ids i)]
+          [kr : i32 (array-ref rpo-num (cast key : i64))]
           [j : i64 (- i 1)]
           (while (and
             (>= j cs)
-            (> (array-ref rpo-num (array-ref st.dom-child-ids j)) kr))
+            (> (array-ref rpo-num (opt-r32 st.dom-child-ids j)) kr))
             (set!
               (array-ref st.dom-child-ids (+ j 1))
               (array-ref st.dom-child-ids j))
@@ -3743,7 +3774,7 @@
   [st : (&mut OptRangeState)]
   [dst : i64]
   [ty : ir.CompilerIrType]) : unit
-  (set! (array-ref st.var-width dst) (opt-range-ir-int-width ty))
+  (opt-rm-set! st dst 12 255 (opt-range-ir-int-width ty))
   (when (ir.ir-type-signed-int? ty) (opt-range-flag-set! st dst 32))
   (when
     (or (ir.ir-type-unsigned-int? ty) (ir.ir-type-bool? ty) (= ty.bits 23))
@@ -3774,7 +3805,7 @@
   [kind : i64]
   [ty : (& ast.AstType)]
   [set-width? : bool]) : unit
-  (when (> kind 0) (set! (array-ref st.def-kind dst) kind))
+  (when (> kind 0) (opt-rm-set! st dst 8 15 kind))
   (when set-width? (opt-range-prescan-set-int-meta! st dst ty))
   (when
     (opt-range-descriptor-handle-type? st.type-segment-bases ty)
@@ -3791,9 +3822,9 @@
         [(Param _ ty var)
           (when
             (and (>= var 0) (< var st.frame))
-            (set!
-              (array-ref st.def-count var)
-              (+ (array-ref st.def-count var) 1))
+            (let
+              [dc : i64 (opt-rm-bits (& (deref st)) var 20 3)]
+              (when (< dc 2) (opt-rm-set! st var 20 3 (+ dc 1))))
             (opt-range-prescan-def-ty! st var 0 (& ty) true)
             (set! (array-ref st.vals var) (opt-range-range-for-type (& ty))))])))
   (for [bid (iterator.range 0 st.block-count)]
@@ -3810,22 +3841,25 @@
                     (ir.compiler-ir-instr-seq-borrow instrs pos))]
                 (when
                   (and (>= dst 0) (< dst st.frame))
-                  (set!
-                    (array-ref st.def-count dst)
-                    (+ (array-ref st.def-count dst) 1))
-                  (set! (array-ref st.def-block dst) bid)
-                  (set! (array-ref st.def-pos dst) pos)
+                  (let
+                    [dc : i64 (opt-rm-bits (& (deref st)) dst 20 3)]
+                    (when (< dc 2) (opt-rm-set! st dst 20 3 (+ dc 1))))
+                  (set! (array-ref st.meta dst).def-block (cast bid : i32))
+                  (set! (array-ref st.meta dst).def-pos (cast pos : i32))
                   (match (ir.compiler-ir-instr-seq-borrow instrs pos)
                     [(Mov _ src ty)
                       (opt-range-prescan-def-ty! st dst 1 (& ty) true)
                       (match (& src)
-                        [(Var sv) (set! (array-ref st.copy-src dst) sv)]
+                        [(Var sv)
+                          (set!
+                            (array-ref st.meta dst).copy-src-plus1
+                            (cast (+ sv 1) : i32))]
                         [_ unit])]
                     [(BinOp _ op _ rhs ty)
-                      (set! (array-ref st.def-kind dst) 2)
+                      (opt-rm-set! st dst 8 15 2)
                       (if (ir.compiler-ir-binop-compare? (& op))
                         (begin
-                          (set! (array-ref st.var-width dst) 1)
+                          (opt-rm-set! st dst 12 255 1)
                           (opt-range-flag-set! st dst 64))
                         (opt-range-prescan-set-ir-int-meta! st dst ty))
                       (when
@@ -3834,14 +3868,14 @@
                           [(Var rv) (opt-range-flag-set! st rv 4)]
                           [_ unit]))]
                     [(UnOp _ op _ ty)
-                      (set! (array-ref st.def-kind dst) 3)
+                      (opt-rm-set! st dst 8 15 3)
                       (match (& op)
                         [(Not)
-                          (set! (array-ref st.var-width dst) 1)
+                          (opt-rm-set! st dst 12 255 1)
                           (opt-range-flag-set! st dst 64)]
                         [_ (opt-range-prescan-set-int-meta! st dst (& ty))])]
                     [(Cast _ src from-ty to-ty)
-                      (set! (array-ref st.def-kind dst) 4)
+                      (opt-rm-set! st dst 8 15 4)
                       (let
                         [tw : i64 (opt-range-ir-int-width to-ty)]
                         (opt-range-prescan-set-ir-int-meta! st dst to-ty)
@@ -3850,18 +3884,21 @@
                             (= (opt-range-ir-int-width from-ty) 64)
                             (= tw 64))
                           (match (& src)
-                            [(Var sv) (set! (array-ref st.copy-src dst) sv)]
+                            [(Var sv)
+                              (set!
+                                (array-ref st.meta dst).copy-src-plus1
+                                (cast (+ sv 1) : i32))]
                             [_ unit])))]
                     [(Phi _ _ ty)
                       (opt-range-prescan-def-ty! st dst 5 (& ty) true)]
                     [(Word _ _ _ ty)
                       (opt-range-prescan-def-ty! st dst 6 (& ty) true)]
                     [(Select payload)
-                      (set! (array-ref st.def-kind dst) 7)
+                      (opt-rm-set! st dst 8 15 7)
                       (opt-range-prescan-set-int-meta! st dst (& payload.ty))]
                     [(Load _ _ ty)
                       (opt-range-prescan-def-ty! st dst 8 (& ty) true)]
-                    [(Gep _ _ _ _) (set! (array-ref st.def-kind dst) 9)]
+                    [(Gep _ _ _ _) (opt-rm-set! st dst 8 15 9)]
                     [(Pack _ _ ty)
                       (opt-range-prescan-def-ty! st dst 0 (& ty) false)]
                     [(Call _ _ _ ty) (opt-range-prescan-def-ir-ty! st dst ty)]
@@ -3871,23 +3908,25 @@
   ;; Invalidate metadata for any multi-def or addr-taken variable.
   (for [v (iterator.range 0 st.frame)]
     (when
-      (or (> (array-ref st.def-count v) 1) (opt-range-addr-taken? st v))
-      (set! (array-ref st.def-kind v) 0)
-      (set! (array-ref st.var-width v) 0)
-      (set! (array-ref st.copy-src v) -1)
-      (set! (array-ref st.var-flags v) (bit-and (array-ref st.var-flags v) 28))))
+      (or (> (opt-rm-bits st v 20 3) 1) (opt-range-addr-taken? st v))
+      (let
+        [p : i64 (cast (array-ref st.meta v).packed : i64)]
+        (set!
+          (array-ref st.meta v).packed
+          (cast (bit-or (bit-and p (shl 3 20)) (bit-and p 28)) : u32))
+        (set! (array-ref st.meta v).copy-src-plus1 (cast 0 : i32)))))
   ;; Drop copy-src edges across mismatched integer widths or narrow signedness
   ;; so narrow Movs never alias a wider source's range or refine it backward.
   (for [v (iterator.range 0 st.frame)]
     (let
-      [sv : i64 (array-ref st.copy-src v)]
+      [sv : i64 (- (cast (array-ref st.meta v).copy-src-plus1 : i64) 1)]
       (when
         (>= sv 0)
         (let
-          [vw : i64 (array-ref st.var-width v)]
+          [vw : i64 (opt-rm-bits st v 12 255)]
           [sw : i64
             (if (< sv st.frame)
-              (array-ref st.var-width sv)
+              (opt-rm-bits st sv 12 255)
               0)]
           [ok? : bool
             (and
@@ -3899,16 +3938,16 @@
                 (and
                   (= (opt-range-flag? st v 32) (opt-range-flag? st sv 32))
                   (= (opt-range-flag? st v 64) (opt-range-flag? st sv 64)))))]
-          (unless ok? (set! (array-ref st.copy-src v) -1))))))
+          (unless
+            ok?
+            (set! (array-ref st.meta v).copy-src-plus1 (cast 0 : i32)))))))
   ;; Second pass: mark descriptor length-slot GEPs via def-block/def-pos.
   (for [v (iterator.range 0 st.frame)]
     (when
-      (= (array-ref st.def-kind v) 9)
-      (match (& (array-ref cfg.block-dense (array-ref st.def-block v)))
+      (= (opt-rm-kind st v) 9)
+      (match (& (array-ref cfg.block-dense (opt-rm-blk st v)))
         [(Block _ instrs)
-          (match (ir.compiler-ir-instr-seq-borrow
-            instrs
-            (array-ref st.def-pos v))
+          (match (ir.compiler-ir-instr-seq-borrow instrs (opt-rm-pos st v))
             [(Gep dst base offset elem-ty)
               (match (& base)
                 [(Var bv)
@@ -3930,27 +3969,63 @@
             [_ unit])]))))
 
 ;; --- Public entry point ------------------------------------------------------
-(define (opt-range-cvp-blocks-in-scratch
+(define (opt-range-cvp-blocks
   [type-segment-bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [frame : i64]
   [entry-id : i64]
   [block-count : i64]
   [block-labels : (& c (__tl_dyn-array i64))]
-  [block-id-map : (& c (__tl_dyn-array i64))]
+  [block-id-map : (& c (__tl_dyn-array i32))]
   [block-dense : (& c (__tl_dyn-array ir.CompilerIrBlock))]
   [reachable : (& c (__tl_dyn-array bool))]
-  [rpo-num : (& c (__tl_dyn-array i64))]
-  [tin : (& c (__tl_dyn-array i64))]
-  [tout : (& c (__tl_dyn-array i64))]
-  [dom-child-off : (__tl_dyn-array i64)]
-  [dom-child-ids : (__tl_dyn-array i64)]
-  [pred-off : (& c (__tl_dyn-array i64))]
-  [pred-edges : (& c (__tl_dyn-array i64))]
+  [rpo-num : (& c (__tl_dyn-array i32))]
+  [tin : (& c (__tl_dyn-array i32))]
+  [tout : (& c (__tl_dyn-array i32))]
+  [dom-child-off : (__tl_dyn-array i32)]
+  [dom-child-ids : (__tl_dyn-array i32)]
+  [pred-off : (& c (__tl_dyn-array i32))]
+  [pred-edges : (& c (__tl_dyn-array i32))]
   [addr-taken-marks : (& (__tl_dyn-array bool))]
   [nonneg-globals : (& g opt_i64_i64_map.Map)]
   [scratch-handle : i64]
   [blocks : ir.CompilerIrBlockList]) : OptRangeResult
+  (when
+    (or
+      (<= frame 0)
+      (<= block-count 0)
+      (< entry-id 0)
+      (>= entry-id block-count)
+      (not (array-ref reachable entry-id)))
+    (return (Result blocks frame)))
+  (when
+    (= scratch-handle 0)
+    (let
+      [scratch : arena.Arena (arena.make)]
+      [res : OptRangeResult
+        (opt-range-cvp-blocks
+          type-segment-bases
+          params
+          frame
+          entry-id
+          block-count
+          block-labels
+          block-id-map
+          block-dense
+          reachable
+          rpo-num
+          tin
+          tout
+          dom-child-off
+          dom-child-ids
+          pred-off
+          pred-edges
+          addr-taken-marks
+          nonneg-globals
+          (arena.raw-handle scratch)
+          blocks)]
+      (arena.destroy-safe! scratch)
+      (return res)))
   (let
     [cfg-view : (OptRangeCfg c g)
       (OptRangeCfg
@@ -3969,7 +4044,8 @@
       (unsafe
         (arena.from-raw-handle (arena.raw-handle (arena.current))))]
     [out-blocks : (__tl_dyn-array ir.CompilerIrBlock)
-      (__tl_make-array ir.CompilerIrBlock block-count)]
+      (unsafe
+        (__tl_make-array-uninit ir.CompilerIrBlock block-count))]
     [out-changed : (__tl_dyn-array bool) (opt-range-bool-arr block-count)]
     [out-frame : i64 frame]
     [any-changed : bool
@@ -3978,19 +4054,20 @@
           (arena.from-raw-handle scratch-handle))
         (let
           [scratch-mark : i64 (arena.tl_region_mark)]
-          [vals-arr : (__tl_dyn-array OptRangeVal) (opt-range-val-arr frame)]
-          [copy-arr : (__tl_dyn-array i64) (opt-range-i64-arr frame)]
-          [flags-arr : (__tl_dyn-array i64) (opt-range-i64-arr frame)]
+          [vals-arr : (__tl_dyn-array OptRangeVal)
+            (unsafe
+              (__tl_make-array-uninit OptRangeVal frame))]
+          [meta-arr : (__tl_dyn-array OptRangeVarMeta)
+            (__tl_make-array OptRangeVarMeta frame)]
           [top-v : OptRangeVal (opt-range-top)]
           [_init-vars : unit
             (for [v (iterator.range 0 frame)]
               (set! (array-ref vals-arr v) (opt-range-val-copy (& top-v)))
-              (set! (array-ref copy-arr v) -1)
               (when
                 (and
                   (< v (array-length addr-taken-marks))
                   (array-ref addr-taken-marks v))
-                (set! (array-ref flags-arr v) 16)))]
+                (set! (array-ref meta-arr v).packed (cast 16 : u32))))]
           [st : OptRangeState
             (OptRangeState
               outer
@@ -3998,17 +4075,13 @@
               frame
               block-count
               vals-arr
-              (opt-range-i64-arr frame)
-              (opt-range-i64-arr frame)
-              (opt-range-i64-arr frame)
-              (opt-range-i64-arr frame)
-              (opt-range-i64-arr frame)
-              copy-arr
-              flags-arr
-              (__tl_make-array OptRangeTrailEntry 64)
+              meta-arr
+              (unsafe
+                (__tl_make-array-uninit OptRangeTrailEntry 64))
               0
               64
-              (__tl_make-array OptRangeRelFact 32)
+              (unsafe
+                (__tl_make-array-uninit OptRangeRelFact 32))
               0
               32
               (opt-range-bool-arr block-count)
@@ -4018,7 +4091,7 @@
               out-changed
               false
               frame
-              (opt-range-i64-arr 0)
+              (__tl_make-array i32 0)
               0)]
           (opt-range-prescan! (&mut st) params cfg)
           (opt-range-sort-dom-children! (&mut st) rpo-num)
@@ -4048,7 +4121,7 @@
                   [(Block lbl _)
                     (let
                       [bid : i64
-                        (ir.compiler-ir-label-id-find
+                        (ir.compiler-ir-label-id-find-i32
                           block-id-map
                           block-labels
                           lbl)]
@@ -4061,82 +4134,3 @@
                           (replace! (array-ref out-blocks bid) blk))
                         (ir.compiler-ir-block-builder-push! (&mut builder) blk)))])))
             (Result (ir.compiler-ir-block-builder-to-list builder) out-frame))]))))
-
-(define (opt-range-cvp-blocks
-  [type-segment-bases : i64]
-  [params : (& ir.CompilerIrParamSeq)]
-  [frame : i64]
-  [entry-id : i64]
-  [block-count : i64]
-  [block-labels : (& c (__tl_dyn-array i64))]
-  [block-id-map : (& c (__tl_dyn-array i64))]
-  [block-dense : (& c (__tl_dyn-array ir.CompilerIrBlock))]
-  [reachable : (& c (__tl_dyn-array bool))]
-  [rpo-num : (& c (__tl_dyn-array i64))]
-  [tin : (& c (__tl_dyn-array i64))]
-  [tout : (& c (__tl_dyn-array i64))]
-  [dom-child-off : (__tl_dyn-array i64)]
-  [dom-child-ids : (__tl_dyn-array i64)]
-  [pred-off : (& c (__tl_dyn-array i64))]
-  [pred-edges : (& c (__tl_dyn-array i64))]
-  [addr-taken-marks : (& (__tl_dyn-array bool))]
-  [nonneg-globals : (& g opt_i64_i64_map.Map)]
-  [range-scratch-handle : i64]
-  [blocks : ir.CompilerIrBlockList]) : OptRangeResult
-  (cond
-    [(or
-        (<= frame 0)
-        (<= block-count 0)
-        (< entry-id 0)
-        (>= entry-id block-count)
-        (not (array-ref reachable entry-id)))
-      (Result blocks frame)]
-    [(= range-scratch-handle 0)
-      (let
-        [scratch : arena.Arena (arena.make)]
-        [res : OptRangeResult
-          (opt-range-cvp-blocks-in-scratch
-            type-segment-bases
-            params
-            frame
-            entry-id
-            block-count
-            block-labels
-            block-id-map
-            block-dense
-            reachable
-            rpo-num
-            tin
-            tout
-            dom-child-off
-            dom-child-ids
-            pred-off
-            pred-edges
-            addr-taken-marks
-            nonneg-globals
-            (arena.raw-handle scratch)
-            blocks)]
-        (arena.destroy-safe! scratch)
-        res)]
-    [else
-      (opt-range-cvp-blocks-in-scratch
-        type-segment-bases
-        params
-        frame
-        entry-id
-        block-count
-        block-labels
-        block-id-map
-        block-dense
-        reachable
-        rpo-num
-        tin
-        tout
-        dom-child-off
-        dom-child-ids
-        pred-off
-        pred-edges
-        addr-taken-marks
-        nonneg-globals
-        range-scratch-handle
-        blocks)]))

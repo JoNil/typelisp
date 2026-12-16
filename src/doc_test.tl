@@ -1036,9 +1036,9 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : build_run_core.ResultSourceToolString
       (match (driver.compiler-driver-load-source-with-runtime-with-pools
-        (string.copy virtual-path)
-        (string.copy code)
-        (doc_svec.clone-vec stdlib-roots)
+        virtual-path
+        code
+        stdlib-roots
         cfgs
         pools)
         [(Ok decls paths _ _)
@@ -1147,7 +1147,7 @@
             code
             target
             (driver.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
-              (string.copy path)
+              path
               (driver.compiler-driver-package-runtime-lower
                 scope
                 (string.copy (& package-run.name))

@@ -10,7 +10,7 @@
 ;; scheduler, TLCI callables, rollback and commit, and worker arguments.
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
+(cfg test (import compiler_owned_view as owned_view))
 (cfg test (import stdlib.fs))
 (cfg test (import git_checkout_inventory_core as inventory))
 (cfg test (import git_checkout_inventory_tests as inventory_tests))
@@ -333,22 +333,11 @@
     true))
 
 (define (build-package-graph-test-link-arg-target
-  [node : build.BuildPackageGraphNode]
+  [node : (& build.BuildPackageGraphNode)]
   [target : be_state.CompilerBackendTarget]) : process.ProcessStringList
   (process.args-single
     (build.build-package-runtime-artifact-path
-      (&
-        (build.build-package-graph-node-artifact-paths
-          (& node)
-          (Release)
-          target)))))
-
-(define (build-package-graph-test-link-arg
-  [node : (& node build.BuildPackageGraphNode)]) : process.ProcessStringList
-  (let
-    [node : build.BuildPackageGraphNode
-      (owned_view.compiler-owned-reference-shared-view node)]
-    (build-package-graph-test-link-arg-target node (Linux))))
+      (& (build.build-package-graph-node-artifact-paths node (Release) target)))))
 
 ;; The dependency archives of `nodes`' link inputs for `target`.
 (define (build-package-graph-test-archives
@@ -362,13 +351,6 @@
     target)
     [(Ok inputs) (build_run_core.source-tool-link-inputs-archives inputs)]
     [(Err _) (process.args-single "error")]))
-
-(define (build-package-graph-test-tlci-arg
-  [node : (& node build.BuildPackageGraphNode)]) : process.ProcessStringList
-  (let
-    [node : build.BuildPackageGraphNode
-      (owned_view.compiler-owned-reference-shared-view node)]
-    (process.args-single (build-package-graph-node-tlci-path node (Release)))))
 
 (cfg
   test
@@ -430,14 +412,32 @@
           (build-package-graph-test-node "root/second/typelisp.pkg" "second")]
         [third : build.BuildPackageGraphNode
           (build-package-graph-test-node "root/third/typelisp.pkg" "third")]
+        [expected : process.ProcessStringList
+          (process.args-append
+            (process.args-append
+              (build-package-graph-test-link-arg-target third (Linux))
+              (build-package-graph-test-link-arg-target second (Linux)))
+            (build-package-graph-test-link-arg-target first (Linux)))]
+        [expected-tlcis : process.ProcessStringList
+          (process.args-cons
+            "root/first/target/release/first.tlci"
+            (process.args-cons
+              "root/second/target/release/second.tlci"
+              (process.args-single "root/third/target/release/third.tlci")))]
+        [expected-windows : process.ProcessStringList
+          (process.args-append
+            (process.args-append
+              (build-package-graph-test-link-arg-target third (Windows))
+              (build-package-graph-test-link-arg-target second (Windows)))
+            (build-package-graph-test-link-arg-target first (Windows)))]
         [nodes : build.BuildPackageGraphNodeVec
           (build.build-package-graph-node-vec-push
             (build.build-package-graph-node-vec-push
               (build.build-package-graph-node-vec-push
                 (build.build-package-graph-node-vec-with-capacity 1)
-                (& first))
-              (& second))
-            (& third))]
+                first)
+              second)
+            third)]
         [libs : process.ProcessStringList
           (build-package-graph-test-archives (& nodes) (Linux))]
         [windows-libs : process.ProcessStringList
@@ -467,24 +467,6 @@
             (& nodes)
             "root"
             direct-catalog-deps)]
-        [expected : process.ProcessStringList
-          (process.args-append
-            (process.args-append
-              (build-package-graph-test-link-arg third)
-              (build-package-graph-test-link-arg second))
-            (build-package-graph-test-link-arg first))]
-        [expected-tlcis : process.ProcessStringList
-          (process.args-append
-            (process.args-append
-              (build-package-graph-test-tlci-arg first)
-              (build-package-graph-test-tlci-arg second))
-            (build-package-graph-test-tlci-arg third))]
-        [expected-windows : process.ProcessStringList
-          (process.args-append
-            (process.args-append
-              (build-package-graph-test-link-arg-target third (Windows))
-              (build-package-graph-test-link-arg-target second (Windows)))
-            (build-package-graph-test-link-arg-target first (Windows)))]
         (and
           (= (build.build-package-graph-node-vec-len nodes) 3)
           (string.eq
@@ -532,7 +514,7 @@
         [nodes : build.BuildPackageGraphNodeVec
           (build.build-package-graph-node-vec-push
             (build.build-package-graph-node-vec-with-capacity 4)
-            (& node))]
+            node)]
         [options : cli_option.CliCompileOptions
           (cli_option.cli-compile-options)]
         (set! options.target (target_cfg.CompilerTargetCfg.Linux))
@@ -801,8 +783,8 @@
                 (build.build-package-tlci-collect-macros-into!
                   (& (build-package-test-source-context))
                   (& decls)
-                  paths
-                  ""
+                  (& paths)
+                  -1
                   ""
                   "pkg"
                   ""
@@ -1479,7 +1461,7 @@
       [nodes : build.BuildPackageGraphNodeVec
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 1)
-          (& (build-package-graph-test-node "second/typelisp.pkg" "second")))]
+          (build-package-graph-test-node "second/typelisp.pkg" "second"))]
       ;; Reject worker two before spawning, independently of the host tools.
       (set! options.paths.executable "")
       (match (process.start
@@ -1613,12 +1595,12 @@
 (cfg
   test
   (define (build-package-graph-test-link-inputs
-    [nodes : build.BuildPackageGraphNodeVec]
+    [nodes : (& build.BuildPackageGraphNodeVec)]
     [target : be_state.CompilerBackendTarget]) : build_run_core.SourceToolLinkInputs
     (match (build.build-package-graph-link-inputs
       false
       true
-      (& nodes)
+      nodes
       (Release)
       target)
       [(Ok inputs) inputs]
@@ -1637,7 +1619,7 @@
       (&
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 1)
-          (& node)))
+          node))
       (Release)
       (Linux))
       [(Ok _) ""]
@@ -1667,16 +1649,12 @@
       (build.build-package-graph-node-vec-push
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 2)
-          (& (build-package-graph-test-wrapper "root/wa" "wa" "a1" "a1win")))
-        (& (build-package-graph-test-wrapper "root/wb" "wb" "b1" "")))]
+          (build-package-graph-test-wrapper "root/wa" "wa" "a1" "a1win"))
+        (build-package-graph-test-wrapper "root/wb" "wb" "b1" ""))]
     [linux : build_run_core.SourceToolLinkInputs
-      (build-package-graph-test-link-inputs
-        (owned_view.compiler-owned-shared-view nodes)
-        (Linux))]
+      (build-package-graph-test-link-inputs (& nodes) (Linux))]
     [windows : build_run_core.SourceToolLinkInputs
-      (build-package-graph-test-link-inputs
-        (owned_view.compiler-owned-shared-view nodes)
-        (Windows))]
+      (build-package-graph-test-link-inputs (& nodes) (Windows))]
     [origins : build_run_core.SourceToolLinkOrigins
       (build_run_core.source-tool-link-inputs-origins (& linux))]
     [expected-libs : process.ProcessStringList

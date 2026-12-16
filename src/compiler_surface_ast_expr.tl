@@ -1,9 +1,6 @@
 ;; compiler_surface_ast_expr.tl - exhaustive expression surface codec.
 (import stdlib.iterator)
 (import compiler_ast_types as ast)
-
-;; lint-allow: unused-import -- used only by cfg-gated code.
-(import compiler_owned_view as owned_view)
 (import compiler_intern as ci)
 (import compiler_surface_ast_codec_core as codec)
 
@@ -140,26 +137,14 @@
         (codec.surface-ast-write-maybe-type! out context (& maybe-ty))]
       [(Tuple items)
         (codec.surface-ast-write-i64! out 1)
-        (surface-ast-write-pattern-list!
-          out
-          context
-          (& (deref items))
-          (+ depth 1))]
+        (surface-ast-write-pattern-list! out context items (+ depth 1))]
       [(Array items)
         (codec.surface-ast-write-i64! out 6)
-        (surface-ast-write-pattern-list!
-          out
-          context
-          (& (deref items))
-          (+ depth 1))]
+        (surface-ast-write-pattern-list! out context items (+ depth 1))]
       [(Slice items has-rest)
         (codec.surface-ast-write-i64! out 7)
         (codec.surface-ast-write-bool! out has-rest)
-        (surface-ast-write-pattern-list!
-          out
-          context
-          (& (deref items))
-          (+ depth 1))]
+        (surface-ast-write-pattern-list! out context items (+ depth 1))]
       [(Wildcard) (codec.surface-ast-write-i64! out 2)]
       [(Binding name)
         (codec.surface-ast-write-i64! out 3)
@@ -167,36 +152,20 @@
       [(Variant name items)
         (codec.surface-ast-write-i64! out 4)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-pattern-list!
-          out
-          context
-          (& (deref items))
-          (+ depth 1))]
+        (surface-ast-write-pattern-list! out context items (+ depth 1))]
       [(Literal literal)
         (codec.surface-ast-write-i64! out 5)
-        (codec.surface-ast-write-literal! out context (& literal))]
+        (codec.surface-ast-write-literal! out context literal)]
       [(Or items)
         (codec.surface-ast-write-i64! out 8)
-        (surface-ast-write-pattern-list!
-          out
-          context
-          (& (deref items))
-          (+ depth 1))]
+        (surface-ast-write-pattern-list! out context items (+ depth 1))]
       [(Fields items)
         (codec.surface-ast-write-i64! out 9)
-        (surface-ast-write-pattern-list!
-          out
-          context
-          (& (deref items))
-          (+ depth 1))]
+        (surface-ast-write-pattern-list! out context items (+ depth 1))]
       [(Field name items)
         (codec.surface-ast-write-i64! out 10)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-pattern-list!
-          out
-          context
-          (& (deref items))
-          (+ depth 1))])))
+        (surface-ast-write-pattern-list! out context items (+ depth 1))])))
 
 (define (surface-ast-read-pattern-list!
   [reader : (&mut reader codec.SurfaceAstReader)]
@@ -272,7 +241,7 @@
       [count : i64 bindings.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (match (ast.ast-array-shared-view bindings.slots index)
+        (match (& (array-ref bindings.slots index))
           [(Binding name maybe-ty value)
             (codec.surface-ast-write-name! out context name)
             (codec.surface-ast-write-maybe-type! out context (& maybe-ty))
@@ -340,9 +309,9 @@
       [count : i64 arms.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (match (ast.ast-array-shared-view arms.slots index)
+        (match (& (array-ref arms.slots index))
           [(Arm pattern body)
-            (surface-ast-write-pattern! out context (& pattern) 0)
+            (surface-ast-write-pattern! out context pattern 0)
             (codec.surface-ast-write-i64! out body)])))))
 
 (define (surface-ast-read-match-arm-list!
@@ -367,14 +336,14 @@
     [context : (&mut context codec.SurfaceAstWriteContext)]
     [expr : (& ast.AstExpr)])
     (:cold) : unit
-    (match (owned_view.compiler-owned-reference-shared-view expr)
+    (match expr
       [(Spanned inner span)
         (codec.surface-ast-write-i64! out 0)
         (codec.surface-ast-write-i64! out inner)
         (codec.surface-ast-write-span! out span)]
       [(Literal literal)
         (codec.surface-ast-write-i64! out 1)
-        (codec.surface-ast-write-literal! out context (& literal))]
+        (codec.surface-ast-write-literal! out context literal)]
       [(Var name)
         (codec.surface-ast-write-i64! out 2)
         (codec.surface-ast-write-name! out context name)]
@@ -390,38 +359,38 @@
       [(Call callee args)
         (codec.surface-ast-write-i64! out 5)
         (codec.surface-ast-write-i64! out callee)
-        (surface-ast-write-expr-list! out (& args))]
+        (surface-ast-write-expr-list! out args)]
       [(If condition then-expr else-expr)
         (codec.surface-ast-write-i64! out 6)
         (codec.surface-ast-write-i64! out condition)
         (codec.surface-ast-write-i64! out then-expr)
         (codec.surface-ast-write-i64! out else-expr)]
       [(Let payload)
-        (match (deref payload)
+        (match payload
           [(Let bindings body)
             (codec.surface-ast-write-i64! out 7)
-            (surface-ast-write-let-binding-list! out context (& bindings))
+            (surface-ast-write-let-binding-list! out context bindings)
             (codec.surface-ast-write-i64! out body)])]
       [(Lambda payload)
-        (match (deref payload)
+        (match payload
           [(Lambda params ret body)
             (codec.surface-ast-write-i64! out 8)
-            (surface-ast-write-param-list! out context (& params))
+            (surface-ast-write-param-list! out context params)
             (codec.surface-ast-write-maybe-type! out context (& ret))
             (codec.surface-ast-write-i64! out body)])]
       [(Tuple items)
         (codec.surface-ast-write-i64! out 9)
-        (surface-ast-write-expr-list! out (& items))]
+        (surface-ast-write-expr-list! out items)]
       [(TupleRef target index)
         (codec.surface-ast-write-i64! out 10)
         (codec.surface-ast-write-i64! out target)
         (codec.surface-ast-write-i64! out index)]
       [(Array items)
         (codec.surface-ast-write-i64! out 11)
-        (surface-ast-write-expr-list! out (& items))]
+        (surface-ast-write-expr-list! out items)]
       [(DynArray items)
         (codec.surface-ast-write-i64! out 12)
-        (surface-ast-write-expr-list! out (& items))]
+        (surface-ast-write-expr-list! out items)]
       [(FixedMakeArray ty-id size)
         (codec.surface-ast-write-i64! out 85)
         (codec.surface-ast-write-i64! out ty-id)
@@ -463,13 +432,13 @@
       [(While condition body)
         (codec.surface-ast-write-i64! out 19)
         (codec.surface-ast-write-i64! out condition)
-        (surface-ast-write-expr-list! out (& body))]
+        (surface-ast-write-expr-list! out body)]
       [(Begin items)
         (codec.surface-ast-write-i64! out 20)
-        (surface-ast-write-expr-list! out (& items))]
+        (surface-ast-write-expr-list! out items)]
       [(Unsafe items)
         (codec.surface-ast-write-i64! out 21)
-        (surface-ast-write-expr-list! out (& items))]
+        (surface-ast-write-expr-list! out items)]
       [(Set name value)
         (codec.surface-ast-write-i64! out 22)
         (codec.surface-ast-write-name! out context name)
@@ -491,13 +460,13 @@
           (ast.ast-borrow-lifetime-from-id lifetime-id))
         (codec.surface-ast-write-i64! out inner)]
       [(Match payload)
-        (match (deref payload)
+        (match payload
           [(Match scrutinee arms)
             (codec.surface-ast-write-i64! out 26)
             (codec.surface-ast-write-i64! out scrutinee)
-            (surface-ast-write-match-arm-list! out context (& arms))])]
+            (surface-ast-write-match-arm-list! out context arms)])]
       [(Foreach payload)
-        (match (deref payload)
+        (match payload
           [(Foreach name index-ty start end body)
             (codec.surface-ast-write-i64! out 27)
             (codec.surface-ast-write-name! out context name)
@@ -526,7 +495,7 @@
             (codec.surface-ast-write-i64! out inner-end)
             (codec.surface-ast-write-i64! out body)])]
       [(SpmdReduce payload)
-        (match (deref payload)
+        (match payload
           [(Reduce op index index-ty start end init value)
             (codec.surface-ast-write-i64! out 28)
             (codec.surface-ast-write-reduce-op! out op)
@@ -537,7 +506,7 @@
             (codec.surface-ast-write-i64! out init)
             (codec.surface-ast-write-i64! out value)])]
       [(SpmdScan payload)
-        (match (deref payload)
+        (match payload
           [(Scan op index index-ty start end prefix prefix-ty init value body)
             (codec.surface-ast-write-i64! out 29)
             (codec.surface-ast-write-reduce-op! out op)
@@ -551,7 +520,7 @@
             (codec.surface-ast-write-i64! out value)
             (codec.surface-ast-write-i64! out body)])]
       [(SpmdCompact payload)
-        (match (deref payload)
+        (match payload
           [(Compact index index-ty start end slot slot-ty init keep body)
             (codec.surface-ast-write-i64! out 86)
             (codec.surface-ast-write-name! out context index)
@@ -608,24 +577,24 @@
       [(WithRegion region body)
         (codec.surface-ast-write-i64! out 36)
         (codec.surface-ast-write-name! out context region)
-        (surface-ast-write-expr-list! out (& body))]
+        (surface-ast-write-expr-list! out body)]
       [(WithEscape escape body)
         (codec.surface-ast-write-i64! out 37)
         (codec.surface-ast-write-i64! out escape)
-        (surface-ast-write-expr-list! out (& body))]
+        (surface-ast-write-expr-list! out body)]
       [(WithScratch body)
         (codec.surface-ast-write-i64! out 38)
-        (surface-ast-write-expr-list! out (& body))]
+        (surface-ast-write-expr-list! out body)]
       [(InArena arena body)
         (codec.surface-ast-write-i64! out 39)
         (codec.surface-ast-write-i64! out arena)
-        (surface-ast-write-expr-list! out (& body))]
+        (surface-ast-write-expr-list! out body)]
       [(WithResource payload)
-        (match (deref payload)
+        (match payload
           [(WithResource bindings body)
             (codec.surface-ast-write-i64! out 40)
-            (surface-ast-write-resource-binding-list! out context (& bindings))
-            (surface-ast-write-expr-list! out (& body))])]
+            (surface-ast-write-resource-binding-list! out context bindings)
+            (surface-ast-write-expr-list! out body)])]
       [(Box value)
         (codec.surface-ast-write-i64! out 41)
         (codec.surface-ast-write-i64! out value)]
@@ -659,7 +628,7 @@
         (codec.surface-ast-write-i64! out inner)]
       [(BracketClause items)
         (codec.surface-ast-write-i64! out 52)
-        (surface-ast-write-expr-list! out (& items))]
+        (surface-ast-write-expr-list! out items)]
       [(Try inner)
         (codec.surface-ast-write-i64! out 53)
         (codec.surface-ast-write-i64! out inner)]
@@ -736,41 +705,39 @@
         (codec.surface-ast-write-i64! out index)]
       [(Syscall args)
         (codec.surface-ast-write-i64! out 78)
-        (surface-ast-write-expr-list! out (& args))]
+        (surface-ast-write-expr-list! out args)]
       [(ForOwnedState payload)
         (codec.surface-ast-write-i64! out 80)
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-state-source-name (& payload)))
+          (ast.ast-for-owned-state-source-name payload))
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-state-index-name (& payload)))
+          (ast.ast-for-owned-state-index-name payload))
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-state-source (& payload)))
+          (ast.ast-for-owned-state-source payload))
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-state-body (& payload)))]
+          (ast.ast-for-owned-state-body payload))]
       [(ForOwnedStep payload)
         (codec.surface-ast-write-i64! out 81)
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-step-source-name (& payload)))
+          (ast.ast-for-owned-step-source-name payload))
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-step-index-name (& payload)))
+          (ast.ast-for-owned-step-index-name payload))
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-step-binding-name (& payload)))
+          (ast.ast-for-owned-step-binding-name payload))
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-step-expected-type (& payload)))
+          (ast.ast-for-owned-step-expected-type payload))
         (codec.surface-ast-write-i64!
           out
-          (ast.ast-for-owned-step-done-name (& payload)))
-        (codec.surface-ast-write-i64!
-          out
-          (ast.ast-for-owned-step-body (& payload)))]
+          (ast.ast-for-owned-step-done-name payload))
+        (codec.surface-ast-write-i64! out (ast.ast-for-owned-step-body payload))]
       [(MacroExpansion inner provenance-id macro-name-id)
         (codec.surface-ast-write-i64! out 82)
         (codec.surface-ast-write-i64! out inner)

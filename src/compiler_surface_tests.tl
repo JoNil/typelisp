@@ -32,12 +32,6 @@
 
 (cfg
   compiler-surface-selftest
-  (defmacro (surface-tests-shared-view [place : Expr]) : Expr
-    `(unsafe
-      (ptr-read (ptr-addr-of ,place)))))
-
-(cfg
-  compiler-surface-selftest
   (define (surface-identity-test-macro-global-id
     [session : cis.InternStructuralSessionHandle]
     [module-id : i64]
@@ -98,7 +92,7 @@
 
 (cfg
   compiler-surface-selftest
-  (define (surface-identity-test-copy-bytes [bytes : (__tl_dyn-array u8)]) : (__tl_dyn-array
+  (define (surface-identity-test-copy-bytes [bytes : (& (__tl_dyn-array u8))]) : (__tl_dyn-array
       u8)
     (let
       [out : (__tl_dyn-array u8) (__tl_make-array u8 (array-length bytes))]
@@ -123,11 +117,11 @@
 (cfg
   compiler-surface-selftest
   (define (surface-identity-remap-test-ok?
-    [hydration : surface_identity.SurfaceIdentityHydration]
+    [hydration : (& surface_identity.SurfaceIdentityHydration)]
     [source-count : i64]
     [generated-count : i64]) : bool
     (let
-      [remap : (__tl_dyn-array i64) hydration.remap]
+      [remap (& hydration.remap)]
       (and
         (= (array-length remap) (+ source-count generated-count))
         (= generated-count 4)
@@ -164,10 +158,8 @@
           dotted-source
           (ci.intern-dotted-tail-id dotted-source))]
       [_canonical : i64 (ci.intern-generated-canonical-name "canonical")]
-      [key : surface_identity.SurfaceIdentityKey (surface-identity-test-key)]
       [payload : surface_identity.SurfaceIdentityPayload
-        (surface_identity.surface-identity-capture
-          (surface-tests-shared-view key))]
+        (surface_identity.surface-identity-capture (surface-identity-test-key))]
       [source-count : i64 (array-length payload.source-names)]
       [identity-count : i64 (+ source-count (array-length payload.generated))]
       [intern-state : ci.InternCompatState
@@ -270,17 +262,17 @@
           [(Ok bytes)
             (let
               [copy : (__tl_dyn-array u8)
-                (surface-identity-test-copy-bytes
-                  (surface-tests-shared-view bytes))]
+                (surface-identity-test-copy-bytes (& bytes))]
               (ci.intern-reset!)
               (let
                 [unrelated : i64 (ci.intern "unrelated")]
-                (match (surface_identity.surface-identity-hydrate (& bytes) key)
+                (match (surface_identity.surface-identity-hydrate
+                  (& bytes)
+                  (& payload.key))
                   [(or (Err _) (KeyMismatch _)) false]
                   [(Ok hydration)
                     (let
-                      [remap : (__tl_dyn-array i64)
-                        (surface-tests-shared-view hydration.remap)]
+                      [remap (& hydration.remap)]
                       [mapped-module : i64 (array-ref remap 1)]
                       [mapped-base : i64 (array-ref remap 2)]
                       [mapped-alpha : i64 (array-ref remap 0)]
@@ -294,7 +286,7 @@
                       (and
                         (= unrelated 0)
                         (surface-identity-remap-test-ok?
-                          hydration
+                          (& hydration)
                           source-count
                           (array-length payload.generated))
                         (=
@@ -333,12 +325,20 @@
                               hydrated-session
                               7
                               mapped-alpha)))
+                        ;; Reflected spellings use the plain source id. A context
+                        ;; with the same spelling keeps its definition module.
+                        (= portable-macro-global-reflected alpha)
+                        (= portable-macro-global-declaration alpha)
                         (=
-                          portable-macro-global-reflected
-                          portable-macro-global-context-alpha)
-                        (=
-                          portable-macro-global-declaration
-                          portable-macro-global-context-alpha)
+                          (surface_identity.surface-identity-resolve-portable-id
+                            hydrated-session
+                            portable-macro-global-context-alpha
+                            remap)
+                          (surface-identity-test-macro-global-id
+                            hydrated-session
+                            mapped-alpha
+                            mapped-alpha
+                            false))
                         (=
                           (surface_identity.surface-identity-resolve-portable-id
                             hydrated-session
@@ -376,7 +376,7 @@
                           [(Ok decoded)
                             (surface_identity.surface-identity-key-eq?
                               decoded.key
-                              key)])))])))])))))
+                              payload.key)])))])))])))))
 
 (cfg
   compiler-surface-selftest
@@ -1000,8 +1000,8 @@
 (cfg
   compiler-surface-selftest
   (define (surface-ast-byte-array-eq?
-    [left : (__tl_dyn-array u8)]
-    [right : (__tl_dyn-array u8)]) : bool
+    [left : (& (__tl_dyn-array u8))]
+    [right : (& (__tl_dyn-array u8))]) : bool
     (let
       [count : i64 (array-length left)]
       [index : i64 0]
@@ -1048,9 +1048,7 @@
             source-pools
             source-count
             identity-count))]
-      (if (surface-ast-byte-array-eq?
-        (owned_view.compiler-owned-shared-view first)
-        second)
+      (if (surface-ast-byte-array-eq? (& first) (& second))
         (Ok first)
         (Err "surface ast: repeated encoding mismatch")))))
 
@@ -2323,6 +2321,7 @@
   compiler-surface-selftest
   (define (surface-ast-selftest-main) : i64
     (if (and
+      (surface-identity-tests-ok?)
       (surface-ast-decl-meta-tests-ok?)
       (surface-ast-tests-ok?)
       (surface-reader-truncation-tests-ok?)

@@ -602,7 +602,7 @@
       (& request))
     (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
       (& state)
-      (string.copy (& path))
+      (& path)
       target
       roots
       Scalar
