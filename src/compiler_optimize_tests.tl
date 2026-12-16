@@ -113873,7 +113873,7 @@ other:
         [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
         [view (ir.compiler-ir-block-list-view (& blocks))]
         [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-        (opt.opt-fwd-ensure-defs! (&mut sc) (& params) (& blocks))
+        (opt.opt-fwd-ensure-csr! (&mut sc) (& params) (& blocks))
         ;; Mark %0 (repeated short + Call + Phi) and %4 (AddrOf storage must be excluded).
         (opt.opt-mark-reset! (&mut sc.marks) frame 8)
         (opt.opt-mark-push! (&mut sc.marks) 0)
@@ -114025,3 +114025,253 @@ other:
     (test.assert-true
       (not (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0))
       "boundary invalidation rescans cleanly and clears dropped addr_of")))
+
+(test
+  c356-o1-ctor-adopt-zero-doms-lazy-csr
+  (match (irt.func
+    "function @o1_zero_doms(sret=%0:u64, src=%1:u64) -> u64 vars 12 {
+     entry:
+       %2 = alloc i64
+       %3 = alloc i64
+       %4 = addr_of %3 storage 2
+       copy_bytes %4, %1, 16
+       %5 = load %4 : i64
+       store_ptr %0, %5 : i64
+       return %0
+     }")
+    [(Function _ params _ frame blocks _ _)
+      (let
+        [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+        [cache : opt.OptUseCache (opt.opt-use-cache-new)]
+        [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty 0 -1)]
+        [empty-ctx : opt.OptCfgContext (opt.opt-cfg-context-empty)]
+        [b1 : ir.CompilerIrBlockList
+          (opt.opt-ctor-adopt-function-blocks
+            tsb
+            frame
+            (ir.clone-compiler-ir-param-seq (& params))
+            (&mut cache)
+            (& empty-ctx)
+            false
+            (&mut sc)
+            blocks)]
+        (test.assert-i64-eq
+          (array-length sc.doms)
+          0
+          "ctor_adopt with ctx-valid?=false builds CFG index only, zero doms")
+        (test.assert-i64-eq
+          (array-length sc.use-offsets)
+          0
+          "ctor_adopt does not build var->use CSR")
+        (test.assert-true
+          (not sc.ready)
+          "ctor_adopt leaves sc.ready=false so CSR stays lazy")
+        (test.assert-true
+          (> (array-length sc.defs) 0)
+          "ctor_adopt populates cheap def-counts")
+        (let
+          [b2 : ir.CompilerIrBlockList
+            (opt.opt-slot-fwd-run
+              frame
+              0
+              false
+              (& (ir.compiler-ir-param-seq-empty))
+              (& (opt_i64_i64_map.with-capacity 0))
+              (&mut cache)
+              (&mut sc)
+              b1)]
+          (test.assert-i64-eq
+            (array-length sc.doms)
+            0
+            "O1 sret-only slot_fwd keeps zero doms")
+          (test.assert-i64-eq
+            (array-length sc.use-offsets)
+            0
+            "O1 sret-only slot_fwd keeps CSR unbuilt")
+          (opt.opt-fwd-ensure-csr! (&mut sc) (& params) (& b2))
+          (test.assert-true
+            (and sc.ready (> (array-length sc.use-offsets) 0))
+            "CSR consumer builds var->use CSR lazily on demand")))]))
+
+(test
+  c356-fwd-same-round-root-and-derived-hit
+  (let
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [s-ro2 : i64 (ir.compiler-ir-symbol "c356_ro_pair")]
+    [b0 : i64 (opt.opt-direct-call-param-deref-only-bit 0)]
+    [b1 : i64 (opt.opt-direct-call-param-deref-only-bit 1)]
+    (opt_i64_i64_map.insert-ref! (&mut mem) (ir.compiler-ir-symbol-id s-ro2) 0)
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-ro2)
+      (bit-or (opt.opt-direct-call-clean-memory-bit) (bit-or b0 b1)))
+    ;; (1) opt-fwd-escape-ok?: gep %b -> %p1 followed by copy_bytes %b, %p1 and phi [%b], [%p1].
+    (match (irt.func
+      "function @escape_same_round(c=%0:bool) -> i64 vars 12 {
+       entry:
+         %1 = alloc i64
+         %2 = alloc i64
+         %3 = addr_of %2 storage 2
+         %4 = gep %3, 8 : u8
+         copy_bytes %3, %4, 8
+         branch %0, left, right
+       left:
+         jump join
+       right:
+         jump join
+       join:
+         %5 = phi [%3, left], [%4, right] : u64
+         %6 = load %5 : i64
+         return %6
+       }")
+      [(Function _ params _ frame blocks _ _)
+        (let
+          [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+          [uses (opt.opt-collect-blocks-uses-array frame (& blocks))]
+          [ctx (opt.OptFwdCtx (& blocks) (& uses) (& clean) (& mem) true)]
+          (opt.opt-fwd-ensure-csr! (&mut sc) (& params) (& blocks))
+          (opt.opt-mark-reset! (&mut sc.marks) frame 16)
+          (opt.opt-mark-push! (&mut sc.marks) 3)
+          (test.assert-true
+            (opt.opt-fwd-escape-ok? ctx (&mut sc) 0 -1 0 0)
+            "same-round gep + copy_bytes(root, derived) + phi(root, derived) must not mismatch hh"))])
+    ;; (2) opt-copy-fwd-function: gep %dst -> %p1 followed by call ro(%dst, %p1).
+    (let
+      [params (irt.params "src=%0:u64, other=%1:u64, idx=%2:i64, cond=%3:bool")]
+      [out
+        (opt-c319-run-copy-fwd
+          -1
+          true
+          params
+          (& clean)
+          (& mem)
+          (str_cat.str-cat
+            "entry:\n"
+            (opt-c319-a2)
+            "copy_bytes %6, %0, 16\n"
+            "%7 = gep %6, 8 : u8\n"
+            "%8 = call c356_ro_pair(%6, %7) : i64\n"
+            "return %8"))]
+      (test.assert-i64-eq
+        (opt-c319-copy-count (& out))
+        0
+        "copy_fwd must forward when same-round RO call uses both root %6 and derived %7"))))
+
+(test
+  c356-block-ctx-no-mid-term-dirty-clears
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [clean-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @clean_bctx(x=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = add %0, 1 : i64
+           return %1
+         }")]
+    [dirty-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @dirty_bctx(x=%0:i64) -> i64 vars 4 {
+         entry:
+           jump done
+           %1 = add %0, 1 : i64
+         done:
+           return %0
+         }")]
+    [dirty-blocks : ir.CompilerIrBlockList
+      (match (& dirty-fn)
+        [(Function _ _ _ _ bs _ _) (ir.clone-compiler-ir-block-list bs)])]
+    [dirty-ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& dirty-blocks))]
+    [s : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& clean-fn))
+          false))]
+    (test.assert-true
+      (> (array-ref dirty-ctx.doms.index.post-terminator-state 0) 0)
+      "full CFG build on dirty-blocks records post-terminator-state[0] > 0")
+    (test.assert-true
+      s.no-mid-term?
+      "starting state is clean (no-mid-term? = true)")
+    ;; Changed blocks + full-built dirty ctx must clear no-mid-term?.
+    (let
+      [next : opt.OptPassState
+        (opt.opt-pass-with-block-ctx
+          (opt.OptBlockCtxResult.Result dirty-blocks dirty-ctx true)
+          s)]
+      (test.assert-true
+        (not next.no-mid-term?)
+        "opt-pass-with-block-ctx must clear no-mid-term? when full ctx has post-terminator-state[0] > 0"))
+    ;; Same blocks with stale no-mid-term? = true + full-built dirty ctx must also clear no-mid-term?.
+    (let
+      [sd : opt.OptPassState
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          dirty-fn
+          false)]
+      (set! sd.no-mid-term? true)
+      (let
+        [same-blocks : ir.CompilerIrBlockList
+          (opt.opt-function-blocks (& sd.func))]
+        [dctx : opt.OptCfgContext
+          (opt.opt-cfg-context-build-borrowed (& same-blocks))]
+        [next : opt.OptPassState
+          (opt.opt-pass-with-block-ctx
+            (opt.OptBlockCtxResult.Result same-blocks dctx true)
+            sd)]
+        (test.assert-true
+          (not next.no-mid-term?)
+          "opt-pass-with-block-ctx clears no-mid-term? even when same? is true if ctx has post-terminator-state[0] > 0")))
+    ;; Tail-only ctx (post-terminator-state[0] == -1) preserves state.no-mid-term? faithfully.
+    (let
+      [sc-clean : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            (ir.clone-compiler-ir-function (& clean-fn))
+            false))]
+      [cblocks : ir.CompilerIrBlockList
+        (match (& sc-clean.func)
+          [(Function _ _ _ _ bs _ _) (ir.clone-compiler-ir-block-list bs)])]
+      [tail-ctx : opt.OptCfgContext
+        (opt.opt-cfg-context-build-tail-only (& cblocks))]
+      (test.assert-i64-eq
+        (array-ref tail-ctx.doms.index.post-terminator-state 0)
+        -1
+        "tail-only CFG build records post-terminator-state[0] == -1")
+      (let
+        [kept : opt.OptPassState
+          (opt.opt-pass-with-block-ctx
+            (opt.OptBlockCtxResult.Result cblocks tail-ctx true)
+            sc-clean)]
+        (test.assert-true
+          kept.no-mid-term?
+          "opt-pass-with-block-ctx preserves no-mid-term?=true across tail-only ctx"))
+      (let
+        [sc-unver : opt.OptPassState
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            clean-fn
+            false)]
+        [cblocks2 : ir.CompilerIrBlockList
+          (match (& sc-unver.func)
+            [(Function _ _ _ _ bs _ _) (ir.clone-compiler-ir-block-list bs)])]
+        [tail-ctx2 : opt.OptCfgContext
+          (opt.opt-cfg-context-build-tail-only (& cblocks2))]
+        [unkept : opt.OptPassState
+          (opt.opt-pass-with-block-ctx
+            (opt.OptBlockCtxResult.Result cblocks2 tail-ctx2 true)
+            sc-unver)]
+        (test.assert-true
+          (not unkept.no-mid-term?)
+          "opt-pass-with-block-ctx keeps no-mid-term?=false across tail-only ctx")))))
