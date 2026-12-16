@@ -1,0 +1,8 @@
+# A match-arm binder that shadows the foreach index is not read as the index
+# in array subscripts or `%` (#11819).
+case c355-foreach-binder-shadow-runtime
+source tests/spmd/c355_foreach_binder_shadow.tl
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42

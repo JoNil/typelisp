@@ -50526,17 +50526,32 @@
           -1))]
     [_ -1]))
 
-(define (lower-masked-vector-index-offset
+(define (lower-index-offset
+  [ctx : tc_core.TcContext]
+  [index : (& str)]
+  [expr : (& expr ast.AstExpr)]) : i64
+  (lower-index-offset-in
+    ctx
+    index
+    (& (lower-masked-vector-empty-lane-locals))
+    expr))
+
+(define (lower-index-offset-in
   [ctx : tc_core.TcContext]
   [index : (& index str)]
+  [bound : (& bound lower_i64_i64_map.Map)]
   [expr : (& expr ast.AstExpr)]) : i64
   (match (lower-context-unspan (& ctx) expr)
     [(or (Ann inner-box _) (Cast inner-box _))
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-masked-vector-index-offset ctx index (& inner)))]
+        (lower-index-offset-in ctx index bound (& inner)))]
     [(Var name)
-      (if (string.eq (tc_core.tc-env-key-name-text name) index)
+      (if (and
+        (or
+          (lower_i64_i64_map.contains? bound -1)
+          (not (lower_i64_i64_map.contains? bound name)))
+        (string.eq (tc_core.tc-env-key-name-text name) index))
         0
         -1)]
     [(Binary op left-box right-box)
@@ -50545,10 +50560,9 @@
           (let
             [left : ast.AstExpr (lower-context-expr-get ctx left-box)]
             [right : ast.AstExpr (lower-context-expr-get ctx right-box)]
-            [left-offset : i64
-              (lower-masked-vector-index-offset ctx index (& left))]
+            [left-offset : i64 (lower-index-offset-in ctx index bound (& left))]
             [right-offset : i64
-              (lower-masked-vector-index-offset ctx index (& right))]
+              (lower-index-offset-in ctx index bound (& right))]
             (if (= left-offset 0)
               (lower-masked-vector-index-literal-offset ctx right)
               (if (= right-offset 0)
@@ -51074,6 +51088,11 @@
                 [(Err _) (return type-env)]))])]))
   type-env)
 
+(define (lower-lane-bound? [name : i64] [index : (& str)] [lanes : i64]) : bool
+  (or
+    (> lanes 0)
+    (and (= lanes 0) (string.eq (tc_core.tc-env-key-name-text name) index))))
+
 (define (lower-masked-vector-let-bindings-lanes
   [analysis : (& LowerSpmdAnalysis)]
   [index : (& str)]
@@ -51131,10 +51150,10 @@
                   (lower-simd-lanes-for-elem-type mode (& binding-ty)))
                 varying-lanes)]
             (when
-              (> varying-lanes 0)
+              (lower-lane-bound? name index varying-lanes)
               (lower_i64_i64_map.insert-ref! body-locals name varying-lanes))
             (when
-              (> init-lanes 0)
+              (lower-lane-bound? name index init-lanes)
               (lower_i64_i64_map.insert-ref! (&mut bind-locals) name init-lanes))
             (set!
               cur-type-env
@@ -51144,27 +51163,29 @@
 
 (define (lower-masked-vector-pattern-locals!
   [pattern : ast.AstPattern]
+  [spmd-index : (& str)]
   [scrut-lanes : i64]
   [lane-locals : (&mut lower_i64_i64_map.Map)]) : unit
-  (when
-    (> scrut-lanes 0)
-    (match pattern
-      [(or (Var name _) (Binding name))
-        (lower_i64_i64_map.insert-ref! lane-locals name scrut-lanes)]
-      [(or (Tuple patterns-box) (Array patterns-box) (Slice patterns-box _)
-           (Or patterns-box) (Fields patterns-box) (Field _ patterns-box)
-           (Variant _ patterns-box))
-        (let
-          [patterns : ast.AstPatternList (deref patterns-box)]
-          (for [index (iterator.range 0 patterns.len)]
-            (lower-masked-vector-pattern-locals!
-              (ast.ast-pattern-list-get
-                (& patterns)
-                index
-                (ast.ast-pattern-fallback))
-              scrut-lanes
-              lane-locals)))]
-      [_ unit])))
+  (match pattern
+    [(or (Var name _) (Binding name))
+      (when
+        (lower-lane-bound? name spmd-index scrut-lanes)
+        (lower_i64_i64_map.insert-ref! lane-locals name scrut-lanes))]
+    [(or (Tuple patterns-box) (Array patterns-box) (Slice patterns-box _)
+         (Or patterns-box) (Fields patterns-box) (Field _ patterns-box)
+         (Variant _ patterns-box))
+      (let
+        [patterns : ast.AstPatternList (deref patterns-box)]
+        (for [index (iterator.range 0 patterns.len)]
+          (lower-masked-vector-pattern-locals!
+            (ast.ast-pattern-list-get
+              (& patterns)
+              index
+              (ast.ast-pattern-fallback))
+            spmd-index
+            scrut-lanes
+            lane-locals)))]
+    [_ unit]))
 
 (define (lower-masked-vector-match-arms-lanes-with-locals
   [analysis : (& LowerSpmdAnalysis)]
@@ -51183,17 +51204,16 @@
         [(Arm pattern body-box)
           (let
             [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
+            [body-locals : lower_i64_i64_map.Map
+              (lower_i64_i64_map.clone-map lane-locals)]
+            [_ : unit
+              (lower-masked-vector-pattern-locals!
+                pattern
+                index
+                scrut-lanes
+                (&mut body-locals))]
             [arm-lanes : i64
-              (if (> scrut-lanes 0)
-                (let
-                  [body-locals : lower_i64_i64_map.Map
-                    (lower_i64_i64_map.clone-map lane-locals)]
-                  (lower-masked-vector-pattern-locals!
-                    pattern
-                    scrut-lanes
-                    (&mut body-locals))
-                  (lower-masked-expr-lanes analysis index (& body-locals) body))
-                (lower-masked-expr-lanes analysis index lane-locals body))]
+              (lower-masked-expr-lanes analysis index (& body-locals) body)]
             (set! lanes (lower-masked-vector-lanes-merge lanes arm-lanes)))]))
     lanes))
 
@@ -51487,6 +51507,7 @@
 (define (lower-masked-array-access-elem-type
   [analysis : (& LowerSpmdAnalysis)]
   [index : (& str)]
+  [bound : (& bound lower_i64_i64_map.Map)]
   [arr-box : i64]
   [idx-box : i64]) : LowerMaybeAstType
   (let
@@ -51498,9 +51519,10 @@
     [idx : ast.AstExpr (lower-context-expr-get ctx idx-box)]
     (if (or
       (>=
-        (lower-masked-vector-index-offset
+        (lower-index-offset-in
           ctx
           index
+          bound
           (& (lower-clone-ast-expr (& idx))))
         0)
       (lower-serialized-row-index?
@@ -51638,7 +51660,7 @@
                 [(Mod) true]
                 [_ false])
               (>=
-                (lower-masked-vector-index-offset
+                (lower-index-offset
                   ctx
                   index
                   (& (lower-clone-ast-expr (& left))))
@@ -51750,6 +51772,7 @@
         (match (lower-masked-array-access-elem-type
           analysis
           index
+          lane-locals
           arr-box
           idx-box)
           [(Some elem-ty)
@@ -51761,6 +51784,7 @@
         (match (lower-masked-array-access-elem-type
           analysis
           index
+          lane-locals
           arr-box
           idx-box)
           [(Some elem-ty)
@@ -51816,6 +51840,24 @@
       unit)
     false))
 
+(define (lower-fb?
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [analysis : (& LowerSpmdAnalysis)]
+  [index : (& str)]
+  [body : ast.AstExpr]) : bool
+  (let
+    [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 8)]
+    [u : ast.AstExpr (lower-clone-ast-expr (& body))]
+    [_scan : unit (lower-spmd-array-view-scan! ctx (&mut flags) u)]
+    [bits : i64 (lower_i64_i64_map.get-value-or (& flags) id 0)]
+    [b : lower_i64_i64_map.Map (lower-masked-vector-empty-lane-locals)]
+    (lower_i64_i64_map.insert-ref! (&mut b) -1 0)
+    (and
+      (not (lower_i64_i64_map.contains? (& flags) -1))
+      (!= (bit-and bits lower-spmd-array-view-bound) 0)
+      (> (lower-masked-expr-lanes analysis index (& b) body) 0))))
+
 (define (lower-spmd-enum-type? [ty : (& ty ast.AstType)]) : bool
   (match (tc_core.tc-type-strip-region (deref ty))
     [(or (Enum _) (EnumArgs _ _)) true]
@@ -51829,7 +51871,7 @@
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx scope)]
     (and
-      (>= (lower-masked-vector-index-offset ctx index (& idx)) 0)
+      (>= (lower-index-offset ctx index (& idx)) 0)
       (match (lower-contiguous-sequence-var
         ctx
         (lower-spmd-scope-env scope)
@@ -51895,7 +51937,7 @@
   [idx : ast.AstExpr]) : bool
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx scope)]
-    (if (>= (lower-masked-vector-index-offset ctx index (& idx)) 0)
+    (if (>= (lower-index-offset ctx index (& idx)) 0)
       (match (lower-contiguous-sequence-var
         ctx
         (lower-spmd-scope-env scope)
@@ -52397,16 +52439,17 @@
         (No (LaneType))))
     (No (MapShape))))
 
-(define (lower-masked-vector-array-access-var
+(define (lower-masked-array-access-var
   [scope : (& LowerSpmdScope)]
   [index : (& str)]
+  [bound : (& bound lower_i64_i64_map.Map)]
   [arr-box : i64]
   [idx-box : i64]) : LowerArrayVarSet
   (let
     [ctx : tc_core.TcContext (lower-spmd-scope-ctx scope)]
     [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
     [idx : ast.AstExpr (lower-context-expr-get ctx idx-box)]
-    [idx-offset : i64 (lower-masked-vector-index-offset ctx index (& idx))]
+    [idx-offset : i64 (lower-index-offset-in ctx index bound (& idx))]
     (if (>= idx-offset 0)
       (match (lower-contiguous-sequence-var
         ctx
@@ -52421,6 +52464,7 @@
 (define (lower-masked-vector-array-vars
   [scope : LowerSpmdScope]
   [index : (& index str)]
+  [bound : (& lower_i64_i64_map.Map)]
   [expr : ast.AstExpr]) : LowerArrayVarSet
   (set! expr (lower-context-unspan (& scope.ctx) (& expr)))
   (if (or
@@ -52439,19 +52483,21 @@
             (lower-masked-vector-array-vars
               scope
               index
+              bound
               (lower-context-expr-get
                 scope.ctx
                 (ast.ast-expr-list-get (& children) i 0))))))
       arrays)
     (match expr
       [(ArrayRef arr-box idx-box)
-        (lower-masked-vector-array-access-var (& scope) index arr-box idx-box)]
+        (lower-masked-array-access-var (& scope) index bound arr-box idx-box)]
       [(ArraySet arr-box idx-box value-box)
         (lower-array-var-set-merge
-          (lower-masked-vector-array-access-var (& scope) index arr-box idx-box)
+          (lower-masked-array-access-var (& scope) index bound arr-box idx-box)
           (lower-masked-vector-array-vars
             scope
             index
+            bound
             (lower-context-expr-get scope.ctx value-box)))]
       [_ (lower-array-var-set-empty)])))
 
@@ -58674,7 +58720,7 @@
   (let
     [ctx : tc_core.TcContext (lower-mctx-ctx m)]
     [expr : ast.AstExpr (lower-context-expr-get ctx expr-id)]
-    [offset : i64 (lower-masked-vector-index-offset ctx (& m.index) (& expr))]
+    [offset : i64 (lower-index-offset ctx (& m.index) (& expr))]
     (if (< offset 0)
       (lower-avx512-masked-unsupported
         ctx
@@ -58802,8 +58848,7 @@
       [(Some array-var elem-ty)
         (let
           [lane-ty : ast.AstType (tc_core.tc-type-without-regions elem-ty)]
-          [offset : i64
-            (lower-masked-vector-index-offset ctx (& m.index) (& idx))]
+          [offset : i64 (lower-index-offset ctx (& m.index) (& idx))]
           (if (and
             (not (lower-type-bool? lane-ty))
             (!=
@@ -59554,8 +59599,7 @@
               (lower-clone-ast-expr (& right)))]
           [positive-divisor : i64
             (lower-masked-vector-index-literal-offset ctx right)]
-          [index-offset : i64
-            (lower-masked-vector-index-offset ctx (& m.index) (& left))]
+          [index-offset : i64 (lower-index-offset ctx (& m.index) (& left))]
           (if (and
             (or
               (lower-mode-sse2? (lower-state-mode state))
@@ -60758,7 +60802,7 @@
       [arg : ast.AstExpr
         (lower-context-expr-get ctx (ast.ast-expr-list-get args arg-index 0))]
       (when
-        (= (lower-masked-vector-index-offset ctx index-name (& arg)) 0)
+        (= (lower-index-offset ctx index-name (& arg)) 0)
         (return arg-index))))
   -1)
 
@@ -63296,6 +63340,7 @@
             (lower-masked-vector-array-vars
               (LowerSpmdScope binding.scope.ctx body-env body-type-env)
               index
+              (& (lower-masked-vector-empty-lane-locals))
               (lower-context-expr-get binding.scope.ctx body-id))]
           [(DirectMap stores _ _)
             (lower-vector-map-store-list-array-vars stores)])]
@@ -63624,12 +63669,20 @@
               index-type-env
               index
               (& body))]
+          [body-copy : ast.AstExpr (lower-clone-ast-expr (& body))]
+          [fallback?
+            (and
+              facts.varying-match
+              (lower-fb? ctx binding.index-id (& analysis) index body-copy))]
           (match (lower-masked-vector-map
             (& analysis)
             index
             (lower-clone-ast-expr (& body))
             (& facts))
             [(Some lanes)
+              (when
+                (and fallback? (not facts.varying-if))
+                (return (Scalar first-reason)))
               (if (and
                 (lower-mode-sse2? mode)
                 (or
@@ -63647,6 +63700,7 @@
                 (Scalar (NumericPolicy))
                 (NativeMasked lanes))]
             [(No _)
+              (when fallback? (return (Scalar first-reason)))
               (when
                 (or row? (lower-mode-sse2? mode) packed-sqrt?)
                 (return (Scalar first-reason)))
@@ -64005,6 +64059,11 @@
   [expr : ast.AstExpr]) : unit
   (match (& expr)
     [(Var name)
+      (when
+        (or
+          (tc_core.tc-name-qualified? (& (lower-context-intern-str ctx name)))
+          (string.contains (& (lower-context-intern-str ctx name)) "."))
+        (lower-spmd-array-view-note! flags -1 lower-spmd-array-view-other))
       (lower-spmd-array-view-note! flags name lower-spmd-array-view-other)]
     [(ArrayRef array-box index-box)
       (lower-spmd-array-view-note-base!
