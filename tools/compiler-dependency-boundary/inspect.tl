@@ -8,7 +8,6 @@
 (import compiler_ast_types as ast)
 (import compiler_diagnostic as diag)
 (import compiler_dependency_trace as trace)
-(import compiler_owned_view as owned)
 (import sym_i64_env)
 (import compiler_target_cfg_core as target_cfg)
 (import cli_option_core as cli_option)
@@ -50,8 +49,8 @@
       (load.compiler-command-session-finish
         session
         (match (driver.compiler-driver-load-file-with-runtime
-          root
-          (owned.compiler-owned-shared-view roots)
+          (& root)
+          (& roots)
           (sym_i64_env.sym-i64-shared-view (& cfgs)))
           [(load.ResultCompilerLoadWithPaths.Err error) (failure error)]
           [(load.ResultCompilerLoadWithPaths.Ok decls paths modules _)

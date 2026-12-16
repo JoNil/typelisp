@@ -4355,12 +4355,12 @@
     (ast-pool-cell-data source.type-pool)))
 
 (define (ast-node-pool-context-from-cells
-  [expr-pool : (__tl_dyn-array AstExprNodePoolState)]
-  [type-pool : (__tl_dyn-array AstTypeNodePoolState)]
+  [expr-pool : (& (__tl_dyn-array AstExprNodePoolState))]
+  [type-pool : (& (__tl_dyn-array AstTypeNodePoolState))]
   [owner-arena : i64]) : AstNodePoolContext
   (AstNodePoolContext
-    (ast-pool-cell-descriptor expr-pool)
-    (ast-pool-cell-descriptor type-pool)
+    (ast-pool-cell-descriptor (deref expr-pool))
+    (ast-pool-cell-descriptor (deref type-pool))
     owner-arena))
 
 ;; R3-P2b: these two cells are POOL STATE, not caller state. Any context that is

@@ -7463,7 +7463,7 @@
   (compiler-load-include-bin-def-with-pools
     pools
     name
-    (with-scratch (lzss.compiler-lzss-encode history contents))))
+    (lzss.compiler-lzss-encode history contents)))
 
 (define (compiler-load-include-def-with-pools
   [kind : CompilerLoadIncludeKind]

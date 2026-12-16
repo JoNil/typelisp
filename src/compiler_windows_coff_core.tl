@@ -1,6 +1,5 @@
 ;; compiler_windows_coff_core.tl - Windows COFF batch emission.
 (import compiler_backend_state as be_state)
-(import compiler_owned_view as owned_view)
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as windows_coff_svec)
@@ -162,7 +161,7 @@
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
-        (owned_view.compiler-owned-shared-view input-path)
+        (& input-path)
         target
         stdlib-roots
         mode

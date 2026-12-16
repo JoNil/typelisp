@@ -30,7 +30,17 @@
   (address i64)
   (length i64))
 
+(defstruct BranchCandidate
+  (run i64)
+  (target i64)
+  (count i64)
+  (delta i64)
+  (addend i64)
+  (width i64)
+  (forced bool))
+
 (import (vector.vector Fragment core) as fragments)
+(import (vector.vector BranchCandidate core) as branches)
 
 (defstruct Field
   (fragment i64)
@@ -248,11 +258,44 @@
 
 (define (promote-branches!
   [s : (&mut run Section)]
-  [id : i64]
-  [table : (& entry sym.Table)]) : bool
+  [candidates : (&mut candidates branches.Vec)]) : bool
   (let
     [i : i64 0]
+    [live : i64 0]
     [changed false]
+    (while (< i candidates.len)
+      (let
+        [c : BranchCandidate (array-ref candidates.slots i)]
+        [promote : bool
+          (or
+            c.forced
+            (not
+              (enc.signed-fit?
+                (-
+                  (+
+                    (+ (array-ref s.runs.slots c.target).address c.delta)
+                    c.addend)
+                  (+ (array-ref s.runs.slots c.run).address (+ c.count 2)))
+                1)))]
+        (if promote
+          (begin
+            (set! (array-ref s.runs.slots c.run).length c.width)
+            (set! changed true))
+          (begin
+            (when (< live i) (set! (array-ref candidates.slots live) c))
+            (set! live (+ live 1)))))
+      (set! i (+ i 1)))
+    (set! candidates.len live)
+    changed))
+
+(define (relax!
+  [s : (&mut run Section)]
+  [id : i64]
+  [table : (& entry sym.Table)]) : Status
+  (end-run! s (Fixed) 0)
+  (let
+    [candidates : branches.Vec (branches.new)]
+    [i : i64 0]
     (while (< i s.runs.len)
       (let
         [f (array-ref s.runs.slots i)]
@@ -263,41 +306,32 @@
               (let
                 [symbol : (& entry sym.Symbol)
                   (& (array-ref table.entries.slots target))]
-                (when
-                  (or
-                    symbol.is-alias
-                    (!= symbol.position.section id)
-                    (= symbol.binding 2)
-                    (not
-                      (enc.signed-fit?
-                        (-
-                          (+ (label-address s (& symbol.position)) addend)
-                          (+ f.address (+ f.count 2)))
-                        1)))
-                  (set!
-                    (array-ref s.runs.slots i).length
+                (branches.push-ref!
+                  (&mut candidates)
+                  (BranchCandidate
+                    i
+                    symbol.position.fragment
+                    f.count
+                    symbol.position.delta
+                    addend
                     (if (= opcode 0xeb)
                       5
-                      6))
-                  (set! changed true)))]
+                      6)
+                    (or
+                      symbol.is-alias
+                      (!= symbol.position.section id)
+                      (= symbol.binding 2)))))]
             [_ unit])))
       (+= i 1))
-    changed))
-
-(define (relax!
-  [s : (&mut run Section)]
-  [id : i64]
-  [table : (& entry sym.Table)]) : Status
-  (end-run! s (Fixed) 0)
-  ;; First widen branches that fail even without padding. Intervening
-  ;; alignments are unstable until those mandatory promotions have settled.
-  (try (assign-addresses! s false))
-  (while (promote-branches! s id table)
-    (try (assign-addresses! s false)))
-  (try (assign-addresses! s true))
-  (while (promote-branches! s id table)
-    (try (assign-addresses! s true)))
-  (Ok unit))
+    ;; First widen branches that fail even without padding. Intervening
+    ;; alignments are unstable until those mandatory promotions have settled.
+    (try (assign-addresses! s false))
+    (while (promote-branches! s (&mut candidates))
+      (try (assign-addresses! s false)))
+    (try (assign-addresses! s true))
+    (while (promote-branches! s (&mut candidates))
+      (try (assign-addresses! s true)))
+    (Ok unit)))
 
 (define (emit-le! [out : (&mut buf.ByteBufBuilder)] [value : i64] [width : i64]) : unit
   (let

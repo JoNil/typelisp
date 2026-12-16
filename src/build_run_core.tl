@@ -880,7 +880,7 @@
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
-        (string.copy source)
+        source
         target
         stdlib-roots
         mode
@@ -897,7 +897,7 @@
         [inputs : SourceToolLinkInputs
           (source-tool-link-inputs-merge-with
             (& (array-ref observed 0).inputs)
-            (& (clone-source-tool-link-inputs link-inputs))
+            link-inputs
             true)]
         (set! (deref link-inputs) inputs)))
     lowered))
