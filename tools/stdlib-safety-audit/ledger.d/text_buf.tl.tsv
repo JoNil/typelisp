@@ -471,7 +471,6 @@ reaches-operation	function:stdlib.text_buf/chunk-list-concat	surface:unsafe
 reaches-operation	function:stdlib.text_buf/chunk-list-concat	surface:while
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:-
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:<
-reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:>
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:>=
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:__tl_box-get
@@ -487,9 +486,7 @@ reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:unsafe
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:while
 reaches-operation	function:stdlib.text_buf/clear-ref!	surface:begin
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:+
-reaches-operation	function:stdlib.text_buf/clone-chunks	surface:-
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:<
-reaches-operation	function:stdlib.text_buf/clone-chunks	surface:>
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:__tl_make-array
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:__tl_string_length
@@ -505,9 +502,7 @@ reaches-operation	function:stdlib.text_buf/clone-chunks	surface:string-from-byte
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:while
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:+
-reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:-
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:<
-reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:>
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:__tl_make-array
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:__tl_string_length
@@ -1385,7 +1380,6 @@ reaches-operation	function:stdlib.text_buf/chunk-list-concat	surface:unsafe
 reaches-operation	function:stdlib.text_buf/chunk-list-concat	surface:while
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:-
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:<
-reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:>
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:>=
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:__tl_box-get
@@ -1401,9 +1395,7 @@ reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:unsafe
 reaches-operation	function:stdlib.text_buf/chunks-fill-array-rev	surface:while
 reaches-operation	function:stdlib.text_buf/clear-ref!	surface:begin
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:+
-reaches-operation	function:stdlib.text_buf/clone-chunks	surface:-
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:<
-reaches-operation	function:stdlib.text_buf/clone-chunks	surface:>
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:__tl_make-array
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:__tl_string_length
@@ -1419,9 +1411,7 @@ reaches-operation	function:stdlib.text_buf/clone-chunks	surface:string-from-byte
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/clone-chunks	surface:while
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:+
-reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:-
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:<
-reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:>
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:__tl_make-array
 reaches-operation	function:stdlib.text_buf/clone-text-buf	surface:__tl_string_length

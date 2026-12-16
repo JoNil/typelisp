@@ -502,11 +502,9 @@ reaches-operation	function:stdlib.msvc/auto-result	surface:string-ref
 reaches-operation	function:stdlib.msvc/auto-result	surface:unsafe
 reaches-operation	function:stdlib.msvc/auto-result	surface:while
 reaches-operation	function:stdlib.msvc/configured-result	surface:+
-reaches-operation	function:stdlib.msvc/configured-result	surface:-
 reaches-operation	function:stdlib.msvc/configured-result	surface:<
 reaches-operation	function:stdlib.msvc/configured-result	surface:<=
 reaches-operation	function:stdlib.msvc/configured-result	surface:=
-reaches-operation	function:stdlib.msvc/configured-result	surface:>
 reaches-operation	function:stdlib.msvc/configured-result	surface:>=
 reaches-operation	function:stdlib.msvc/configured-result	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/configured-result	surface:__tl_array-set!
@@ -567,7 +565,6 @@ reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:-
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:<
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:<=
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:=
-reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:>
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:>=
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:__tl_array-set!
@@ -595,11 +592,9 @@ reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:string-ref
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:unsafe
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:while
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:+
-reaches-operation	function:stdlib.msvc/env-or-empty	surface:-
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:<
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:<=
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:=
-reaches-operation	function:stdlib.msvc/env-or-empty	surface:>
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:>=
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:__tl_array-set!
@@ -624,11 +619,9 @@ reaches-operation	function:stdlib.msvc/env-or-empty	surface:string-ref
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:unsafe
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:while
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:+
-reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:-
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:<
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:<=
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:=
-reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:>
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:>=
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:__tl_array-set!
@@ -1061,7 +1054,6 @@ reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:+
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:-
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:<
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:=
-reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:>
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:>=
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:__tl_array-set!
@@ -1084,7 +1076,6 @@ reaches-operation	function:stdlib.msvc/path-exists?	surface:+
 reaches-operation	function:stdlib.msvc/path-exists?	surface:-
 reaches-operation	function:stdlib.msvc/path-exists?	surface:<
 reaches-operation	function:stdlib.msvc/path-exists?	surface:=
-reaches-operation	function:stdlib.msvc/path-exists?	surface:>
 reaches-operation	function:stdlib.msvc/path-exists?	surface:>=
 reaches-operation	function:stdlib.msvc/path-exists?	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/path-exists?	surface:__tl_array-set!
@@ -1361,7 +1352,6 @@ reaches-operation	function:stdlib.msvc/program-files	surface:-
 reaches-operation	function:stdlib.msvc/program-files	surface:<
 reaches-operation	function:stdlib.msvc/program-files	surface:<=
 reaches-operation	function:stdlib.msvc/program-files	surface:=
-reaches-operation	function:stdlib.msvc/program-files	surface:>
 reaches-operation	function:stdlib.msvc/program-files	surface:>=
 reaches-operation	function:stdlib.msvc/program-files	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/program-files	surface:__tl_array-set!
@@ -1393,7 +1383,6 @@ reaches-operation	function:stdlib.msvc/program-files-x86	surface:-
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:<
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:<=
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:=
-reaches-operation	function:stdlib.msvc/program-files-x86	surface:>
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:>=
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:__tl_array-set!
@@ -1993,7 +1982,6 @@ reaches-operation	function:stdlib.msvc/test-mkdir	surface:-
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:/
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:<
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:=
-reaches-operation	function:stdlib.msvc/test-mkdir	surface:>
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:>=
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:__tl_array-set!
@@ -2286,7 +2274,6 @@ reaches-operation	function:stdlib.msvc/test-write	surface:-
 reaches-operation	function:stdlib.msvc/test-write	surface:/
 reaches-operation	function:stdlib.msvc/test-write	surface:<
 reaches-operation	function:stdlib.msvc/test-write	surface:=
-reaches-operation	function:stdlib.msvc/test-write	surface:>
 reaches-operation	function:stdlib.msvc/test-write	surface:>=
 reaches-operation	function:stdlib.msvc/test-write	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/test-write	surface:__tl_array-set!
@@ -2306,9 +2293,7 @@ reaches-operation	function:stdlib.msvc/test-write	surface:string-length
 reaches-operation	function:stdlib.msvc/test-write	surface:syscall
 reaches-operation	function:stdlib.msvc/test-write	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-write	surface:while
-reaches-operation	function:stdlib.msvc/tool-executable	surface:-
 reaches-operation	function:stdlib.msvc/tool-executable	surface:<
-reaches-operation	function:stdlib.msvc/tool-executable	surface:>
 reaches-operation	function:stdlib.msvc/tool-executable	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/tool-executable	surface:begin
 reaches-operation	function:stdlib.msvc/tool-executable	surface:if
@@ -3240,11 +3225,9 @@ reaches-operation	function:stdlib.msvc/auto-result	surface:string-ref
 reaches-operation	function:stdlib.msvc/auto-result	surface:unsafe
 reaches-operation	function:stdlib.msvc/auto-result	surface:while
 reaches-operation	function:stdlib.msvc/configured-result	surface:+
-reaches-operation	function:stdlib.msvc/configured-result	surface:-
 reaches-operation	function:stdlib.msvc/configured-result	surface:<
 reaches-operation	function:stdlib.msvc/configured-result	surface:<=
 reaches-operation	function:stdlib.msvc/configured-result	surface:=
-reaches-operation	function:stdlib.msvc/configured-result	surface:>
 reaches-operation	function:stdlib.msvc/configured-result	surface:>=
 reaches-operation	function:stdlib.msvc/configured-result	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/configured-result	surface:__tl_array-set!
@@ -3306,7 +3289,6 @@ reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:-
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:<
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:<=
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:=
-reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:>
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:>=
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:__tl_array-set!
@@ -3330,11 +3312,9 @@ reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:string-ref
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:unsafe
 reaches-operation	function:stdlib.msvc/env-or-default-owned	surface:while
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:+
-reaches-operation	function:stdlib.msvc/env-or-empty	surface:-
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:<
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:<=
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:=
-reaches-operation	function:stdlib.msvc/env-or-empty	surface:>
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:>=
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:__tl_array-set!
@@ -3355,11 +3335,9 @@ reaches-operation	function:stdlib.msvc/env-or-empty	surface:string-ref
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:unsafe
 reaches-operation	function:stdlib.msvc/env-or-empty	surface:while
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:+
-reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:-
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:<
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:<=
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:=
-reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:>
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:>=
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/env-or-empty-owned	surface:__tl_array-set!
@@ -4131,7 +4109,6 @@ reaches-operation	function:stdlib.msvc/program-files	surface:-
 reaches-operation	function:stdlib.msvc/program-files	surface:<
 reaches-operation	function:stdlib.msvc/program-files	surface:<=
 reaches-operation	function:stdlib.msvc/program-files	surface:=
-reaches-operation	function:stdlib.msvc/program-files	surface:>
 reaches-operation	function:stdlib.msvc/program-files	surface:>=
 reaches-operation	function:stdlib.msvc/program-files	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/program-files	surface:__tl_array-set!
@@ -4159,7 +4136,6 @@ reaches-operation	function:stdlib.msvc/program-files-x86	surface:-
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:<
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:<=
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:=
-reaches-operation	function:stdlib.msvc/program-files-x86	surface:>
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:>=
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:__tl_array-data
 reaches-operation	function:stdlib.msvc/program-files-x86	surface:__tl_array-set!
@@ -5173,9 +5149,7 @@ reaches-operation	function:stdlib.msvc/test-write	surface:string-from-bytes
 reaches-operation	function:stdlib.msvc/test-write	surface:string-length
 reaches-operation	function:stdlib.msvc/test-write	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-write	surface:while
-reaches-operation	function:stdlib.msvc/tool-executable	surface:-
 reaches-operation	function:stdlib.msvc/tool-executable	surface:<
-reaches-operation	function:stdlib.msvc/tool-executable	surface:>
 reaches-operation	function:stdlib.msvc/tool-executable	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/tool-executable	surface:begin
 reaches-operation	function:stdlib.msvc/tool-executable	surface:if

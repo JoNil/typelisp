@@ -918,9 +918,7 @@ reaches-operation	function:stdlib.process/args-cons	surface:syscall
 reaches-operation	function:stdlib.process/args-cons	surface:unsafe
 reaches-operation	function:stdlib.process/args-cons	surface:while
 reaches-operation	function:stdlib.process/args-copy-into	surface:+
-reaches-operation	function:stdlib.process/args-copy-into	surface:-
 reaches-operation	function:stdlib.process/args-copy-into	surface:<
-reaches-operation	function:stdlib.process/args-copy-into	surface:>
 reaches-operation	function:stdlib.process/args-copy-into	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/args-copy-into	surface:__tl_string_length
 reaches-operation	function:stdlib.process/args-copy-into	surface:array-length
@@ -959,9 +957,7 @@ reaches-operation	function:stdlib.process/args-from-string-vec	surface:string-le
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:syscall
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:unsafe
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:while
-reaches-operation	function:stdlib.process/args-ref	surface:-
 reaches-operation	function:stdlib.process/args-ref	surface:<
-reaches-operation	function:stdlib.process/args-ref	surface:>
 reaches-operation	function:stdlib.process/args-ref	surface:>=
 reaches-operation	function:stdlib.process/args-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.process/args-ref	surface:array-length
@@ -1045,9 +1041,7 @@ reaches-operation	function:stdlib.process/child-from-runtime	surface:replace!
 reaches-operation	function:stdlib.process/child-result-error-message-or	surface:begin
 reaches-operation	function:stdlib.process/child-result-invalid-command?	surface:begin
 reaches-operation	function:stdlib.process/clone-process-command	surface:+
-reaches-operation	function:stdlib.process/clone-process-command	surface:-
 reaches-operation	function:stdlib.process/clone-process-command	surface:<
-reaches-operation	function:stdlib.process/clone-process-command	surface:>
 reaches-operation	function:stdlib.process/clone-process-command	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/clone-process-command	surface:__tl_box-take
 reaches-operation	function:stdlib.process/clone-process-command	surface:__tl_make-array
@@ -1063,9 +1057,7 @@ reaches-operation	function:stdlib.process/clone-process-command	surface:string-f
 reaches-operation	function:stdlib.process/clone-process-command	surface:unsafe
 reaches-operation	function:stdlib.process/clone-process-command	surface:while
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:+
-reaches-operation	function:stdlib.process/clone-process-env-list	surface:-
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:<
-reaches-operation	function:stdlib.process/clone-process-env-list	surface:>
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:__tl_make-array
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:__tl_string_length
@@ -1080,9 +1072,7 @@ reaches-operation	function:stdlib.process/clone-process-env-list	surface:string-
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:unsafe
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:while
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:+
-reaches-operation	function:stdlib.process/clone-process-env-policy	surface:-
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:<
-reaches-operation	function:stdlib.process/clone-process-env-policy	surface:>
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:__tl_make-array
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:__tl_string_length
@@ -1096,9 +1086,7 @@ reaches-operation	function:stdlib.process/clone-process-env-policy	surface:strin
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:string-from-bytes
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:unsafe
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:while
-reaches-operation	function:stdlib.process/clone-process-error	surface:-
 reaches-operation	function:stdlib.process/clone-process-error	surface:<
-reaches-operation	function:stdlib.process/clone-process-error	surface:>
 reaches-operation	function:stdlib.process/clone-process-error	surface:__tl_string_length
 reaches-operation	function:stdlib.process/clone-process-error	surface:begin
 reaches-operation	function:stdlib.process/clone-process-error	surface:if
@@ -1107,9 +1095,7 @@ reaches-operation	function:stdlib.process/clone-process-error	surface:ptr-offset
 reaches-operation	function:stdlib.process/clone-process-error	surface:string-data
 reaches-operation	function:stdlib.process/clone-process-error	surface:string-from-bytes
 reaches-operation	function:stdlib.process/clone-process-error	surface:unsafe
-reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:-
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:<
-reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:>
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:__tl_string_length
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:begin
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:if
@@ -1119,9 +1105,7 @@ reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:str
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:string-from-bytes
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:unsafe
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:+
-reaches-operation	function:stdlib.process/clone-process-string-list	surface:-
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:<
-reaches-operation	function:stdlib.process/clone-process-string-list	surface:>
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:__tl_make-array
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:__tl_string_length
@@ -1137,9 +1121,7 @@ reaches-operation	function:stdlib.process/clone-process-string-list	surface:unsa
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:while
 reaches-operation	function:stdlib.process/command	surface:__tl_make-array
 reaches-operation	function:stdlib.process/command-argv	surface:+
-reaches-operation	function:stdlib.process/command-argv	surface:-
 reaches-operation	function:stdlib.process/command-argv	surface:<
-reaches-operation	function:stdlib.process/command-argv	surface:>
 reaches-operation	function:stdlib.process/command-argv	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/command-argv	surface:__tl_make-array
 reaches-operation	function:stdlib.process/command-argv	surface:__tl_string_length
@@ -1154,9 +1136,7 @@ reaches-operation	function:stdlib.process/command-argv	surface:string-from-bytes
 reaches-operation	function:stdlib.process/command-argv	surface:unsafe
 reaches-operation	function:stdlib.process/command-argv	surface:while
 reaches-operation	function:stdlib.process/command-env	surface:+
-reaches-operation	function:stdlib.process/command-env	surface:-
 reaches-operation	function:stdlib.process/command-env	surface:<
-reaches-operation	function:stdlib.process/command-env	surface:>
 reaches-operation	function:stdlib.process/command-env	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/command-env	surface:__tl_make-array
 reaches-operation	function:stdlib.process/command-env	surface:__tl_string_length
@@ -1171,9 +1151,7 @@ reaches-operation	function:stdlib.process/command-env	surface:string-from-bytes
 reaches-operation	function:stdlib.process/command-env	surface:unsafe
 reaches-operation	function:stdlib.process/command-env	surface:while
 reaches-operation	function:stdlib.process/command-env-policy	surface:+
-reaches-operation	function:stdlib.process/command-env-policy	surface:-
 reaches-operation	function:stdlib.process/command-env-policy	surface:<
-reaches-operation	function:stdlib.process/command-env-policy	surface:>
 reaches-operation	function:stdlib.process/command-env-policy	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/command-env-policy	surface:__tl_make-array
 reaches-operation	function:stdlib.process/command-env-policy	surface:__tl_string_length
@@ -1187,9 +1165,7 @@ reaches-operation	function:stdlib.process/command-env-policy	surface:string-data
 reaches-operation	function:stdlib.process/command-env-policy	surface:string-from-bytes
 reaches-operation	function:stdlib.process/command-env-policy	surface:unsafe
 reaches-operation	function:stdlib.process/command-env-policy	surface:while
-reaches-operation	function:stdlib.process/command-executable	surface:-
 reaches-operation	function:stdlib.process/command-executable	surface:<
-reaches-operation	function:stdlib.process/command-executable	surface:>
 reaches-operation	function:stdlib.process/command-executable	surface:__tl_string_length
 reaches-operation	function:stdlib.process/command-executable	surface:begin
 reaches-operation	function:stdlib.process/command-executable	surface:if
@@ -1427,7 +1403,6 @@ reaches-operation	function:stdlib.process/command-with-env-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:<
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:<=
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:=
-reaches-operation	function:stdlib.process/command-with-env-vec	surface:>
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:>=
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:__tl_make-array
@@ -1479,7 +1454,6 @@ reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:<
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:<=
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:=
-reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:>
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:>=
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:__tl_make-array
@@ -1531,7 +1505,6 @@ reaches-operation	function:stdlib.process/env-cons	surface:while
 reaches-operation	function:stdlib.process/env-copy-into	surface:+
 reaches-operation	function:stdlib.process/env-copy-into	surface:-
 reaches-operation	function:stdlib.process/env-copy-into	surface:<
-reaches-operation	function:stdlib.process/env-copy-into	surface:>
 reaches-operation	function:stdlib.process/env-copy-into	surface:>=
 reaches-operation	function:stdlib.process/env-copy-into	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-copy-into	surface:__tl_string_length
@@ -1571,9 +1544,7 @@ reaches-operation	function:stdlib.process/env-exact-validation-error-from	surfac
 reaches-operation	function:stdlib.process/env-exact-validation-error-from	surface:string-length
 reaches-operation	function:stdlib.process/env-exact-validation-error-from	surface:unsafe
 reaches-operation	function:stdlib.process/env-exact-validation-error-from	surface:while
-reaches-operation	function:stdlib.process/env-name-ref	surface:-
 reaches-operation	function:stdlib.process/env-name-ref	surface:<
-reaches-operation	function:stdlib.process/env-name-ref	surface:>
 reaches-operation	function:stdlib.process/env-name-ref	surface:>=
 reaches-operation	function:stdlib.process/env-name-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.process/env-name-ref	surface:array-length
@@ -1650,7 +1621,6 @@ reaches-operation	function:stdlib.process/env-policy-validation-error	surface:wh
 reaches-operation	function:stdlib.process/env-step	surface:+
 reaches-operation	function:stdlib.process/env-step	surface:-
 reaches-operation	function:stdlib.process/env-step	surface:<
-reaches-operation	function:stdlib.process/env-step	surface:>
 reaches-operation	function:stdlib.process/env-step	surface:>=
 reaches-operation	function:stdlib.process/env-step	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-step	surface:__tl_make-array
@@ -1739,9 +1709,7 @@ reaches-operation	function:stdlib.process/env-validation-error-from	surface:stri
 reaches-operation	function:stdlib.process/env-validation-error-from	surface:string-ref
 reaches-operation	function:stdlib.process/env-validation-error-from	surface:unsafe
 reaches-operation	function:stdlib.process/env-validation-error-from	surface:while
-reaches-operation	function:stdlib.process/env-value-ref	surface:-
 reaches-operation	function:stdlib.process/env-value-ref	surface:<
-reaches-operation	function:stdlib.process/env-value-ref	surface:>
 reaches-operation	function:stdlib.process/env-value-ref	surface:>=
 reaches-operation	function:stdlib.process/env-value-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.process/env-value-ref	surface:array-length
@@ -1807,7 +1775,6 @@ reaches-operation	function:stdlib.process/env-vec-to-list	surface:-
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:<
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:<=
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:=
-reaches-operation	function:stdlib.process/env-vec-to-list	surface:>
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:>=
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:__tl_make-array
@@ -1829,9 +1796,7 @@ reaches-operation	function:stdlib.process/env-vec-to-list	surface:syscall
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:unsafe
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:while
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:+
-reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:-
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:<
-reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:>
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:>=
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:__tl_string_length
@@ -2145,9 +2110,7 @@ reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:stri
 reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:syscall
 reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:unsafe
 reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:while
-reaches-operation	function:stdlib.process/output-stderr	surface:-
 reaches-operation	function:stdlib.process/output-stderr	surface:<
-reaches-operation	function:stdlib.process/output-stderr	surface:>
 reaches-operation	function:stdlib.process/output-stderr	surface:__tl_string_length
 reaches-operation	function:stdlib.process/output-stderr	surface:begin
 reaches-operation	function:stdlib.process/output-stderr	surface:if
@@ -2156,9 +2119,7 @@ reaches-operation	function:stdlib.process/output-stderr	surface:ptr-offset
 reaches-operation	function:stdlib.process/output-stderr	surface:string-data
 reaches-operation	function:stdlib.process/output-stderr	surface:string-from-bytes
 reaches-operation	function:stdlib.process/output-stderr	surface:unsafe
-reaches-operation	function:stdlib.process/output-stdout	surface:-
 reaches-operation	function:stdlib.process/output-stdout	surface:<
-reaches-operation	function:stdlib.process/output-stdout	surface:>
 reaches-operation	function:stdlib.process/output-stdout	surface:__tl_string_length
 reaches-operation	function:stdlib.process/output-stdout	surface:begin
 reaches-operation	function:stdlib.process/output-stdout	surface:if
@@ -2283,7 +2244,6 @@ reaches-operation	function:stdlib.process/result-output-eq?	surface:+
 reaches-operation	function:stdlib.process/result-output-eq?	surface:-
 reaches-operation	function:stdlib.process/result-output-eq?	surface:<
 reaches-operation	function:stdlib.process/result-output-eq?	surface:=
-reaches-operation	function:stdlib.process/result-output-eq?	surface:>
 reaches-operation	function:stdlib.process/result-output-eq?	surface:>=
 reaches-operation	function:stdlib.process/result-output-eq?	surface:__tl_string_length
 reaches-operation	function:stdlib.process/result-output-eq?	surface:begin
@@ -2299,7 +2259,6 @@ reaches-operation	function:stdlib.process/result-output-eq?	surface:string-data
 reaches-operation	function:stdlib.process/result-output-eq?	surface:string-from-bytes
 reaches-operation	function:stdlib.process/result-output-eq?	surface:unsafe
 reaches-operation	function:stdlib.process/result-output-eq?	surface:while
-reaches-operation	function:stdlib.process/result-stderr-nonempty?	surface:-
 reaches-operation	function:stdlib.process/result-stderr-nonempty?	surface:<
 reaches-operation	function:stdlib.process/result-stderr-nonempty?	surface:=
 reaches-operation	function:stdlib.process/result-stderr-nonempty?	surface:>
@@ -2859,7 +2818,6 @@ reaches-operation	function:stdlib.process/string-contains-char?	surface:while
 reaches-operation	function:stdlib.process/string-step	surface:+
 reaches-operation	function:stdlib.process/string-step	surface:-
 reaches-operation	function:stdlib.process/string-step	surface:<
-reaches-operation	function:stdlib.process/string-step	surface:>
 reaches-operation	function:stdlib.process/string-step	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/string-step	surface:__tl_make-array
 reaches-operation	function:stdlib.process/string-step	surface:__tl_string_length
@@ -4422,9 +4380,7 @@ reaches-operation	function:stdlib.process/args-cons	surface:string-length
 reaches-operation	function:stdlib.process/args-cons	surface:unsafe
 reaches-operation	function:stdlib.process/args-cons	surface:while
 reaches-operation	function:stdlib.process/args-copy-into	surface:+
-reaches-operation	function:stdlib.process/args-copy-into	surface:-
 reaches-operation	function:stdlib.process/args-copy-into	surface:<
-reaches-operation	function:stdlib.process/args-copy-into	surface:>
 reaches-operation	function:stdlib.process/args-copy-into	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/args-copy-into	surface:__tl_string_length
 reaches-operation	function:stdlib.process/args-copy-into	surface:array-length
@@ -4467,9 +4423,7 @@ reaches-operation	function:stdlib.process/args-from-string-vec	surface:string-fr
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:string-length
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:unsafe
 reaches-operation	function:stdlib.process/args-from-string-vec	surface:while
-reaches-operation	function:stdlib.process/args-ref	surface:-
 reaches-operation	function:stdlib.process/args-ref	surface:<
-reaches-operation	function:stdlib.process/args-ref	surface:>
 reaches-operation	function:stdlib.process/args-ref	surface:>=
 reaches-operation	function:stdlib.process/args-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.process/args-ref	surface:array-length
@@ -4550,9 +4504,7 @@ reaches-operation	function:stdlib.process/child-from-runtime	surface:replace!
 reaches-operation	function:stdlib.process/child-result-error-message-or	surface:begin
 reaches-operation	function:stdlib.process/child-result-invalid-command?	surface:begin
 reaches-operation	function:stdlib.process/clone-process-command	surface:+
-reaches-operation	function:stdlib.process/clone-process-command	surface:-
 reaches-operation	function:stdlib.process/clone-process-command	surface:<
-reaches-operation	function:stdlib.process/clone-process-command	surface:>
 reaches-operation	function:stdlib.process/clone-process-command	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/clone-process-command	surface:__tl_box-take
 reaches-operation	function:stdlib.process/clone-process-command	surface:__tl_make-array
@@ -4568,9 +4520,7 @@ reaches-operation	function:stdlib.process/clone-process-command	surface:string-f
 reaches-operation	function:stdlib.process/clone-process-command	surface:unsafe
 reaches-operation	function:stdlib.process/clone-process-command	surface:while
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:+
-reaches-operation	function:stdlib.process/clone-process-env-list	surface:-
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:<
-reaches-operation	function:stdlib.process/clone-process-env-list	surface:>
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:__tl_make-array
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:__tl_string_length
@@ -4585,9 +4535,7 @@ reaches-operation	function:stdlib.process/clone-process-env-list	surface:string-
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:unsafe
 reaches-operation	function:stdlib.process/clone-process-env-list	surface:while
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:+
-reaches-operation	function:stdlib.process/clone-process-env-policy	surface:-
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:<
-reaches-operation	function:stdlib.process/clone-process-env-policy	surface:>
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:__tl_make-array
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:__tl_string_length
@@ -4601,9 +4549,7 @@ reaches-operation	function:stdlib.process/clone-process-env-policy	surface:strin
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:string-from-bytes
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:unsafe
 reaches-operation	function:stdlib.process/clone-process-env-policy	surface:while
-reaches-operation	function:stdlib.process/clone-process-error	surface:-
 reaches-operation	function:stdlib.process/clone-process-error	surface:<
-reaches-operation	function:stdlib.process/clone-process-error	surface:>
 reaches-operation	function:stdlib.process/clone-process-error	surface:__tl_string_length
 reaches-operation	function:stdlib.process/clone-process-error	surface:begin
 reaches-operation	function:stdlib.process/clone-process-error	surface:if
@@ -4612,9 +4558,7 @@ reaches-operation	function:stdlib.process/clone-process-error	surface:ptr-offset
 reaches-operation	function:stdlib.process/clone-process-error	surface:string-data
 reaches-operation	function:stdlib.process/clone-process-error	surface:string-from-bytes
 reaches-operation	function:stdlib.process/clone-process-error	surface:unsafe
-reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:-
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:<
-reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:>
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:__tl_string_length
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:begin
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:if
@@ -4624,9 +4568,7 @@ reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:str
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:string-from-bytes
 reaches-operation	function:stdlib.process/clone-process-maybe-string	surface:unsafe
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:+
-reaches-operation	function:stdlib.process/clone-process-string-list	surface:-
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:<
-reaches-operation	function:stdlib.process/clone-process-string-list	surface:>
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:__tl_make-array
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:__tl_string_length
@@ -4642,9 +4584,7 @@ reaches-operation	function:stdlib.process/clone-process-string-list	surface:unsa
 reaches-operation	function:stdlib.process/clone-process-string-list	surface:while
 reaches-operation	function:stdlib.process/command	surface:__tl_make-array
 reaches-operation	function:stdlib.process/command-argv	surface:+
-reaches-operation	function:stdlib.process/command-argv	surface:-
 reaches-operation	function:stdlib.process/command-argv	surface:<
-reaches-operation	function:stdlib.process/command-argv	surface:>
 reaches-operation	function:stdlib.process/command-argv	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/command-argv	surface:__tl_make-array
 reaches-operation	function:stdlib.process/command-argv	surface:__tl_string_length
@@ -4659,9 +4599,7 @@ reaches-operation	function:stdlib.process/command-argv	surface:string-from-bytes
 reaches-operation	function:stdlib.process/command-argv	surface:unsafe
 reaches-operation	function:stdlib.process/command-argv	surface:while
 reaches-operation	function:stdlib.process/command-env	surface:+
-reaches-operation	function:stdlib.process/command-env	surface:-
 reaches-operation	function:stdlib.process/command-env	surface:<
-reaches-operation	function:stdlib.process/command-env	surface:>
 reaches-operation	function:stdlib.process/command-env	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/command-env	surface:__tl_make-array
 reaches-operation	function:stdlib.process/command-env	surface:__tl_string_length
@@ -4676,9 +4614,7 @@ reaches-operation	function:stdlib.process/command-env	surface:string-from-bytes
 reaches-operation	function:stdlib.process/command-env	surface:unsafe
 reaches-operation	function:stdlib.process/command-env	surface:while
 reaches-operation	function:stdlib.process/command-env-policy	surface:+
-reaches-operation	function:stdlib.process/command-env-policy	surface:-
 reaches-operation	function:stdlib.process/command-env-policy	surface:<
-reaches-operation	function:stdlib.process/command-env-policy	surface:>
 reaches-operation	function:stdlib.process/command-env-policy	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/command-env-policy	surface:__tl_make-array
 reaches-operation	function:stdlib.process/command-env-policy	surface:__tl_string_length
@@ -4692,9 +4628,7 @@ reaches-operation	function:stdlib.process/command-env-policy	surface:string-data
 reaches-operation	function:stdlib.process/command-env-policy	surface:string-from-bytes
 reaches-operation	function:stdlib.process/command-env-policy	surface:unsafe
 reaches-operation	function:stdlib.process/command-env-policy	surface:while
-reaches-operation	function:stdlib.process/command-executable	surface:-
 reaches-operation	function:stdlib.process/command-executable	surface:<
-reaches-operation	function:stdlib.process/command-executable	surface:>
 reaches-operation	function:stdlib.process/command-executable	surface:__tl_string_length
 reaches-operation	function:stdlib.process/command-executable	surface:begin
 reaches-operation	function:stdlib.process/command-executable	surface:if
@@ -4958,7 +4892,6 @@ reaches-operation	function:stdlib.process/command-with-env-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:<
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:<=
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:=
-reaches-operation	function:stdlib.process/command-with-env-vec	surface:>
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:>=
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.process/command-with-env-vec	surface:__tl_array-set!
@@ -5017,7 +4950,6 @@ reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:-
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:<
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:<=
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:=
-reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:>
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:>=
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:__tl_array-data
 reaches-operation	function:stdlib.process/command-with-exact-env-vec	surface:__tl_array-set!
@@ -5075,7 +5007,6 @@ reaches-operation	function:stdlib.process/env-cons	surface:while
 reaches-operation	function:stdlib.process/env-copy-into	surface:+
 reaches-operation	function:stdlib.process/env-copy-into	surface:-
 reaches-operation	function:stdlib.process/env-copy-into	surface:<
-reaches-operation	function:stdlib.process/env-copy-into	surface:>
 reaches-operation	function:stdlib.process/env-copy-into	surface:>=
 reaches-operation	function:stdlib.process/env-copy-into	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-copy-into	surface:__tl_string_length
@@ -5109,9 +5040,7 @@ reaches-operation	function:stdlib.process/env-exact-validation-error-from	surfac
 reaches-operation	function:stdlib.process/env-exact-validation-error-from	surface:string-length
 reaches-operation	function:stdlib.process/env-exact-validation-error-from	surface:string-ref
 reaches-operation	function:stdlib.process/env-exact-validation-error-from	surface:while
-reaches-operation	function:stdlib.process/env-name-ref	surface:-
 reaches-operation	function:stdlib.process/env-name-ref	surface:<
-reaches-operation	function:stdlib.process/env-name-ref	surface:>
 reaches-operation	function:stdlib.process/env-name-ref	surface:>=
 reaches-operation	function:stdlib.process/env-name-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.process/env-name-ref	surface:array-length
@@ -5178,7 +5107,6 @@ reaches-operation	function:stdlib.process/env-policy-validation-error	surface:wh
 reaches-operation	function:stdlib.process/env-step	surface:+
 reaches-operation	function:stdlib.process/env-step	surface:-
 reaches-operation	function:stdlib.process/env-step	surface:<
-reaches-operation	function:stdlib.process/env-step	surface:>
 reaches-operation	function:stdlib.process/env-step	surface:>=
 reaches-operation	function:stdlib.process/env-step	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-step	surface:__tl_make-array
@@ -5267,9 +5195,7 @@ reaches-operation	function:stdlib.process/env-validation-error-from	surface:stri
 reaches-operation	function:stdlib.process/env-validation-error-from	surface:string-ref
 reaches-operation	function:stdlib.process/env-validation-error-from	surface:unsafe
 reaches-operation	function:stdlib.process/env-validation-error-from	surface:while
-reaches-operation	function:stdlib.process/env-value-ref	surface:-
 reaches-operation	function:stdlib.process/env-value-ref	surface:<
-reaches-operation	function:stdlib.process/env-value-ref	surface:>
 reaches-operation	function:stdlib.process/env-value-ref	surface:>=
 reaches-operation	function:stdlib.process/env-value-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.process/env-value-ref	surface:array-length
@@ -5345,7 +5271,6 @@ reaches-operation	function:stdlib.process/env-vec-to-list	surface:-
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:<
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:<=
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:=
-reaches-operation	function:stdlib.process/env-vec-to-list	surface:>
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:>=
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:__tl_array-data
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:__tl_array-set!
@@ -5369,9 +5294,7 @@ reaches-operation	function:stdlib.process/env-vec-to-list	surface:string-length
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:unsafe
 reaches-operation	function:stdlib.process/env-vec-to-list	surface:while
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:+
-reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:-
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:<
-reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:>
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:>=
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/env-vec-to-list-fill	surface:__tl_string_length
@@ -5651,9 +5574,7 @@ reaches-operation	function:stdlib.process/output	surface:while
 reaches-operation	function:stdlib.process/output-from-runtime	surface:-
 reaches-operation	function:stdlib.process/output-from-runtime	surface:=
 reaches-operation	function:stdlib.process/output-from-runtime	surface:if
-reaches-operation	function:stdlib.process/output-stderr	surface:-
 reaches-operation	function:stdlib.process/output-stderr	surface:<
-reaches-operation	function:stdlib.process/output-stderr	surface:>
 reaches-operation	function:stdlib.process/output-stderr	surface:__tl_string_length
 reaches-operation	function:stdlib.process/output-stderr	surface:begin
 reaches-operation	function:stdlib.process/output-stderr	surface:if
@@ -5662,9 +5583,7 @@ reaches-operation	function:stdlib.process/output-stderr	surface:ptr-offset
 reaches-operation	function:stdlib.process/output-stderr	surface:string-data
 reaches-operation	function:stdlib.process/output-stderr	surface:string-from-bytes
 reaches-operation	function:stdlib.process/output-stderr	surface:unsafe
-reaches-operation	function:stdlib.process/output-stdout	surface:-
 reaches-operation	function:stdlib.process/output-stdout	surface:<
-reaches-operation	function:stdlib.process/output-stdout	surface:>
 reaches-operation	function:stdlib.process/output-stdout	surface:__tl_string_length
 reaches-operation	function:stdlib.process/output-stdout	surface:begin
 reaches-operation	function:stdlib.process/output-stdout	surface:if
@@ -5800,7 +5719,6 @@ reaches-operation	function:stdlib.process/result-output-eq?	surface:+
 reaches-operation	function:stdlib.process/result-output-eq?	surface:-
 reaches-operation	function:stdlib.process/result-output-eq?	surface:<
 reaches-operation	function:stdlib.process/result-output-eq?	surface:=
-reaches-operation	function:stdlib.process/result-output-eq?	surface:>
 reaches-operation	function:stdlib.process/result-output-eq?	surface:>=
 reaches-operation	function:stdlib.process/result-output-eq?	surface:__tl_string_length
 reaches-operation	function:stdlib.process/result-output-eq?	surface:begin
@@ -5816,7 +5734,6 @@ reaches-operation	function:stdlib.process/result-output-eq?	surface:string-data
 reaches-operation	function:stdlib.process/result-output-eq?	surface:string-from-bytes
 reaches-operation	function:stdlib.process/result-output-eq?	surface:unsafe
 reaches-operation	function:stdlib.process/result-output-eq?	surface:while
-reaches-operation	function:stdlib.process/result-stderr-nonempty?	surface:-
 reaches-operation	function:stdlib.process/result-stderr-nonempty?	surface:<
 reaches-operation	function:stdlib.process/result-stderr-nonempty?	surface:=
 reaches-operation	function:stdlib.process/result-stderr-nonempty?	surface:>
@@ -6404,7 +6321,6 @@ reaches-operation	function:stdlib.process/string-contains-char?	surface:while
 reaches-operation	function:stdlib.process/string-step	surface:+
 reaches-operation	function:stdlib.process/string-step	surface:-
 reaches-operation	function:stdlib.process/string-step	surface:<
-reaches-operation	function:stdlib.process/string-step	surface:>
 reaches-operation	function:stdlib.process/string-step	surface:__tl_array-set!
 reaches-operation	function:stdlib.process/string-step	surface:__tl_make-array
 reaches-operation	function:stdlib.process/string-step	surface:__tl_string_length

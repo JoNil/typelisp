@@ -102,10 +102,8 @@ reaches-operation	function:stdlib.process_harness/close-parent-section	surface:u
 reaches-operation	function:stdlib.process_harness/close-section	surface:=
 reaches-operation	function:stdlib.process_harness/close-section	surface:syscall
 reaches-operation	function:stdlib.process_harness/close-section	surface:unsafe
-reaches-operation	function:stdlib.process_harness/copy-report-message	surface:-
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:<
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:=
-reaches-operation	function:stdlib.process_harness/copy-report-message	surface:>
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:__tl_string_length
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:begin
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:if
@@ -181,7 +179,6 @@ reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:-
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:<
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:<=
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:=
-reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:>
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:>=
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:__tl_make-array
@@ -347,10 +344,8 @@ reaches-operation	function:stdlib.process_harness/close-parent-section	surface:i
 reaches-operation	function:stdlib.process_harness/close-parent-section	surface:unsafe
 reaches-operation	function:stdlib.process_harness/close-section	surface:!=
 reaches-operation	function:stdlib.process_harness/close-section	surface:unsafe
-reaches-operation	function:stdlib.process_harness/copy-report-message	surface:-
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:<
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:=
-reaches-operation	function:stdlib.process_harness/copy-report-message	surface:>
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:__tl_string_length
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:begin
 reaches-operation	function:stdlib.process_harness/copy-report-message	surface:if
@@ -420,7 +415,6 @@ reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:-
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:<
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:<=
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:=
-reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:>
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:>=
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_harness/read-legacy-cases	surface:__tl_make-array

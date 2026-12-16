@@ -117,9 +117,7 @@ operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:if
 operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:quasiquote
 operation	macro:stdlib.serialize/serialize	surface:if
 operation	macro:stdlib.serialize/serialize	surface:quasiquote
-reaches-operation	function:stdlib.serialize/copy-string	surface:-
 reaches-operation	function:stdlib.serialize/copy-string	surface:<
-reaches-operation	function:stdlib.serialize/copy-string	surface:>
 reaches-operation	function:stdlib.serialize/copy-string	surface:__tl_string_length
 reaches-operation	function:stdlib.serialize/copy-string	surface:begin
 reaches-operation	function:stdlib.serialize/copy-string	surface:if
@@ -348,9 +346,7 @@ operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:if
 operation	macro:stdlib.serialize/nested-imports-for-tuple	surface:quasiquote
 operation	macro:stdlib.serialize/serialize	surface:if
 operation	macro:stdlib.serialize/serialize	surface:quasiquote
-reaches-operation	function:stdlib.serialize/copy-string	surface:-
 reaches-operation	function:stdlib.serialize/copy-string	surface:<
-reaches-operation	function:stdlib.serialize/copy-string	surface:>
 reaches-operation	function:stdlib.serialize/copy-string	surface:__tl_string_length
 reaches-operation	function:stdlib.serialize/copy-string	surface:begin
 reaches-operation	function:stdlib.serialize/copy-string	surface:if
