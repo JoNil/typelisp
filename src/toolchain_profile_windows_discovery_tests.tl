@@ -373,10 +373,11 @@
   (expect (host.parent "/opt/bin/lld-link") "/opt/bin")
   (expect (host.leaf "/opt/bin/lld-link") "lld-link")
   (expect (host.child "/" "tool") "/tool")
-  (expect (host.child "/opt" "tool") "/opt/tool")
+  (expect (host.child "/opt" "") "/opt")
   (cfg
     windows
     (begin
+      (expect (host.child "C:\\bin" "cl.exe") "C:\\bin\\cl.exe")
       (expect (host.parent "C:\\cl.exe") "C:\\")
       (expect (host.parent "D:/link.exe") "D:/")
       (expect (host.parent "C:\\bin\\cl.exe") "C:\\bin")
@@ -385,6 +386,7 @@
       (expect (host.child "D:/" "lib.exe") "D:/lib.exe"))
     (begin
       ;; A backslash is an ordinary filename byte on this host.
+      (expect (host.child "/opt" "tool") "/opt/tool")
       (expect (host.parent "/opt/tools\\lld-link") "/opt")
       (expect (host.leaf "/opt/tools\\lld-link") "tools\\lld-link")
       (expect (host.parent "/opt/tools\\/lld-link") "/opt/tools\\")

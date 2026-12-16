@@ -49,7 +49,10 @@
 (define (child [dir : (& str)] [name : (& str)]) : String
   (let
     [n (string.string-length dir)]
-    (if (or (= n 0) (= (last-separator dir) (- n 1)))
+    (if (or
+      (= n 0)
+      (= (string.string-length name) 0)
+      (= (last-separator dir) (- n 1)))
       (str_cat.str-cat dir name)
       (str_cat.str-cat dir (fs.path-separator) name))))
 
