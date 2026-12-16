@@ -5709,7 +5709,7 @@
             (array-ref cache.lanes (+ start word))
             (host-batch-word base len word)))
         (when
-          (>= (+ index 1) (array-length cache.entries.slots))
+          (>= index (array-length cache.entries.slots))
           (host-batch-cache-grow! cache))
         (let
           [slot (host-batch-cache-key-slot cache base len)]

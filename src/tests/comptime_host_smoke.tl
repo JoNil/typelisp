@@ -307,7 +307,6 @@
   (let
     [replay (host.HostBatchReplay 0 0 0 0 0 0)]
     [batches : (Array String 130) (make-array String 130)]
-    [capacity (array-length cache.slots)]
     (unless
       (and
         (= (host.host-batch-cache-find cache base len) -1)
@@ -319,9 +318,21 @@
         (host-smoke-one
           "push-operand"
           (str_cat.str-cat "0" (host-smoke-int i) "@@")))
-      (unless
-        (host-smoke-cache-record-ok? cache (& (array-ref batches i)) i)
-        (return false)))
+      ;; The original and replacement occupy two entries. Entry 128 fits
+      ;; in the last free slot, and entry 129 grows both tables.
+      (let
+        [count (+ 2 i 1)]
+        [capacity : i64
+          (if (<= count 128)
+            128
+            256)]
+        (unless
+          (and
+            (host-smoke-cache-record-ok? cache (& (array-ref batches i)) i)
+            (= cache.entries.len count)
+            (= (array-length cache.entries.slots) capacity)
+            (= (array-length cache.slots) (* 2 capacity)))
+          (return false))))
     (let
       [used (profile.compiler-allocation-profile-arena-bump-bytes cache.arena)]
       (for [i (iterator.range 0 (length batches))]
@@ -329,7 +340,6 @@
           (host-smoke-cache-record-ok? cache (& (array-ref batches i)) i)
           (return false)))
       (and
-        (> (array-length cache.slots) capacity)
         (= (host.host-batch-cache-find cache base len) 1)
         (= cache.entries.len (+ 2 (length batches)))
         (=
