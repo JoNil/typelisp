@@ -51217,37 +51217,6 @@
             (lower-context-expr-get ctx (ast.ast-expr-list-get exprs i 0))))))
     lanes))
 
-(define (lower-spmd-helper-param-locals
-  [analysis : (& LowerSpmdAnalysis)]
-  [index : (& str)]
-  [caller-locals : (& lower_i64_i64_map.Map)]
-  [params : (& ast.AstParamList)]
-  [args : (& ast.AstExprList)]) : lower_i64_i64_map.Map
-  (let
-    [ctx : tc_core.TcContext (lower-spmd-scope-ctx (& analysis.scope))]
-    [out : lower_i64_i64_map.Map (lower-masked-vector-empty-lane-locals)]
-    [param-len : i64 (ast.ast-param-list-len params)]
-    [count : i64
-      (if (< param-len args.len)
-        param-len
-        args.len)]
-    (for [arg-index (iterator.range 0 count)]
-      (match (ast.ast-param-list-get params arg-index (ast.ast-param-fallback))
-        [(Param name _ _)
-          (let
-            [arg-lanes : i64
-              (lower-masked-expr-lanes
-                analysis
-                index
-                caller-locals
-                (lower-context-expr-get
-                  ctx
-                  (ast.ast-expr-list-get args arg-index 0)))]
-            (when
-              (> arg-lanes 0)
-              (lower_i64_i64_map.insert-ref! (&mut out) name arg-lanes)))]))
-    out))
-
 (define (lower-imported-spmd-source-args-code
   [analysis : (& LowerSpmdAnalysis)]
   [index : (& str)]
@@ -51409,12 +51378,38 @@
               (match helper
                 [(Some name params _ body)
                   (let
-                    [arg-lanes : i64
-                      (lower-spmd-expr-list-lanes
-                        analysis
-                        index
-                        lane-locals
-                        args)]
+                    [arg-lanes : i64 0]
+                    [lane-locals-arg : lower_i64_i64_map.Map
+                      (lower-masked-vector-empty-lane-locals)]
+                    ;; Classify each argument once, in the caller's scope and
+                    ;; before `name` joins the helper stack: an argument that
+                    ;; calls the same helper, `(f (f i))`, is not recursion.
+                    (for [arg-index (iterator.range 0 args.len)]
+                      (let
+                        [lanes : i64
+                          (lower-masked-expr-lanes
+                            analysis
+                            index
+                            lane-locals
+                            (lower-context-expr-get
+                              ctx
+                              (ast.ast-expr-list-get args arg-index 0)))]
+                        (set!
+                          arg-lanes
+                          (lower-masked-vector-lanes-merge arg-lanes lanes))
+                        (when
+                          (and
+                            (> lanes 0)
+                            (< arg-index (ast.ast-param-list-len (& params))))
+                          (match (ast.ast-param-list-get
+                            (& params)
+                            arg-index
+                            (ast.ast-param-fallback))
+                            [(Param param-name _ _)
+                              (lower_i64_i64_map.insert-ref!
+                                (&mut lane-locals-arg)
+                                param-name
+                                lanes)]))))
                     (if (< arg-lanes 0)
                       -1
                       (let
@@ -51427,27 +51422,19 @@
                           (lower-id-set-insert-ref (& previous) name))
                         (set!
                           result
-                          (let
-                            [lane-locals-arg
-                              (lower-spmd-helper-param-locals
-                                analysis
-                                index
-                                lane-locals
-                                (& params)
-                                args)]
-                            (lower-masked-expr-lanes
-                              (&
-                                (LowerSpmdAnalysis
-                                  (lower-spmd-helper-body-scope
-                                    ctx
-                                    type-env
-                                    name
-                                    (& params))
-                                  fn-state
-                                  mode))
-                              ""
-                              (& lane-locals-arg)
-                              body)))
+                          (lower-masked-expr-lanes
+                            (&
+                              (LowerSpmdAnalysis
+                                (lower-spmd-helper-body-scope
+                                  ctx
+                                  type-env
+                                  name
+                                  (& params))
+                                fn-state
+                                mode))
+                            ""
+                            (& lane-locals-arg)
+                            body))
                         (compiler-lower-function-state-inline-helper-stack-set!
                           fn-state
                           previous)
