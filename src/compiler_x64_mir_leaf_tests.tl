@@ -5555,6 +5555,25 @@ entry:
         (return 0))))
   -1)
 
+;; Whether `needle`'s MIR frame is addressed off %rbp = %rsp + 112.
+(define (anchored-frame? [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : bool
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (let
+      [fu (& (array-ref u.fn-units.slots fi))]
+      (when
+        (string.contains (& fu.symbol) needle)
+        (for [i (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+            (when
+              (and
+                (= (cast ins.op : i64) mir_obj.mir-op-lea-idx)
+                (= (cast ins.dst : i64) mir_leaf.r-rbp)
+                (= (cast ins.src1 : i64) mir_leaf.r-rsp)
+                (= ins.imm 112))
+              (return true)))))))
+  false)
+
 ;; Source emitted as one closed executable object.
 (define (src-unit
   [src : (& str)]
@@ -5838,14 +5857,218 @@ entry:
                       (or (= anchor -1) (!= base mir_leaf.r-rsp))
                       "an anchored frame has no %rsp operand left")]
                   [else unit])))
-            (when
-              large?
-              (test.assert-true
-                (and (>= anchor 0) (> uses 0))
-                (str_cat.str-cat "frame base of " (string.copy fu.symbol))))))
+            (test.assert-true
+              (= (and (>= anchor 0) (> uses 0)) large?)
+              (str_cat.str-cat "frame base of " (string.copy fu.symbol)))))
         (test.assert-true
           (>= (unit-fn-frame (& u) "large") 80)
           "the larger frame comes from MIR")))))
+
+(define (warm-anchor-ir [name : (& str)] [words : i64]) : String
+  (let
+    [text : String
+      (str_cat.str-cat
+        "function @"
+        name
+        "(x=%0:i64) -> i64 vars "
+        (string.int->string (+ words 5))
+        " {
+entry:
+")]
+    (for [v (iterator.range 1 (+ words 1))]
+      (set!
+        text
+        (str_cat.str-cat text "  %" (string.int->string v) " = alloc i64
+")))
+    (let
+      [a : i64 (+ words 1)]
+      [c : i64 (+ words 2)]
+      [l : i64 (+ words 3)]
+      [n : i64 (+ words 4)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  %"
+          (string.int->string a)
+          " = addr_of %"
+          (string.int->string words)
+          " storage "
+          (string.int->string words)
+          "
+"))
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  store_ptr %"
+          (string.int->string a)
+          ", %0 : i64
+  %"
+          (string.int->string c)
+          " = call see(%"
+          (string.int->string a)
+          ") : i64
+  %"
+          (string.int->string l)
+          " = load %"
+          (string.int->string a)
+          " : i64
+  %"
+          (string.int->string n)
+          " = add %"
+          (string.int->string c)
+          ", %"
+          (string.int->string l)
+          " : i64
+  return %"
+          (string.int->string n)
+          "
+}
+"))
+      text)))
+
+(define (warm-rbp-ir [words : i64]) : String
+  (let
+    [text : String
+      (str_cat.str-cat
+        "function @warm_planned(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64) -> i64 vars "
+        (string.int->string (+ words 28))
+        " {
+entry:
+")]
+    (for [v (iterator.range 6 (+ words 6))]
+      (set!
+        text
+        (str_cat.str-cat text "  %" (string.int->string v) " = alloc i64
+")))
+    (let
+      [a : i64 (+ words 6)]
+      [c : i64 (+ words 7)]
+      [l : i64 (+ words 8)]
+      [r : i64 (+ words 9)]
+      (set!
+        text
+        (str_cat.str-cat
+          text
+          "  %"
+          (string.int->string a)
+          " = addr_of %"
+          (string.int->string (- a 1))
+          " storage "
+          (string.int->string words)
+          "
+  store_ptr %"
+          (string.int->string a)
+          ", %0 : i64
+  %"
+          (string.int->string c)
+          " = call see(%"
+          (string.int->string a)
+          ") : i64
+  %"
+          (string.int->string l)
+          " = load %"
+          (string.int->string a)
+          " : i64
+"))
+      (for [k (iterator.range 0 19)]
+        (let
+          [prev : i64
+            (if (= k 0)
+              c
+              (+ r (- k 1)))]
+          [src : i64
+            (if (= k 18)
+              l
+              (/ k 3))]
+          (set!
+            text
+            (str_cat.str-cat
+              text
+              "  %"
+              (string.int->string (+ r k))
+              " = add %"
+              (string.int->string prev)
+              ", %"
+              (string.int->string src)
+              " : i64
+"))))
+      (str_cat.str-cat text "  return %" (string.int->string (+ r 18)) "
+}
+"))))
+
+;; Warm frames use legacy's 1024-byte anchor threshold at -O2, never at -O1;
+;; a planned %rbp home excludes the anchor.
+(test
+  mir-warm-anchor-rule
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text : String
+      (str_cat.str-cat
+        "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
+"
+        (warm-anchor-ir "warm_anchor_big" 132)
+        (warm-anchor-ir "warm_anchor_small" 120))]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u2 (ir-unit (& text) target 2 true)]
+        (test.assert-true
+          (< (unit-fn-frame (& u2) "warm_anchor_small") 1024)
+          "the small warm frame is below 1024 B")
+        (test.assert-true
+          (>= (unit-fn-frame (& u2) "warm_anchor_big") 1024)
+          "the large warm frame is at least 1024 B")
+        (test.assert-true
+          (not (anchored-frame? (& u2) "warm_anchor_small"))
+          "a small warm frame stays on %rsp")
+        (test.assert-true
+          (anchored-frame? (& u2) "warm_anchor_big")
+          "a warm frame of at least 1024 B anchors at -O2")
+        (let
+          [u1 (ir-unit (& text) target 1 true)]
+          (test.assert-true
+            (not (anchored-frame? (& u1) "warm_anchor_big"))
+            "-O1 keeps warm frames on %rsp"))))
+    (let
+      [text : String
+        (str_cat.str-cat
+          "extern @see symbol \"see\" : (-> (Ptr i64) i64) abi c
+"
+          (warm-rbp-ir 132))]
+      (for [target
+        (array
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+        (let
+          [u (ir-unit (& text) target 2 true)]
+          [saved? : bool false]
+          (test.assert-true
+            (>= (unit-fn-frame (& u) "warm_planned") 1024)
+            "planned %rbp has a frame of at least 1024 B")
+          (for [fi (iterator.range 0 u.fn-units.len)]
+            (let
+              [fu (& (array-ref u.fn-units.slots fi))]
+              (when
+                (string.contains (& fu.symbol) "warm_planned")
+                (for [i
+                  (iterator.range
+                    fu.instr-start
+                    (+ fu.instr-start fu.instr-len))]
+                  (let
+                    [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots i)]
+                    (when
+                      (and
+                        (= (cast ins.op : i64) mir_obj.mir-op-push-r)
+                        (= (cast ins.src1 : i64) mir_leaf.r-rbp))
+                      (set! saved? true)))))))
+          (test.assert-true saved? "the plan saves %rbp")
+          (test.assert-true
+            (not (anchored-frame? (& u) "warm_planned"))
+            "a planned %rbp home excludes the anchor"))))))
 
 ;; A Linux frame over a page touches each page off %rsp before %rbp is set.
 (test
