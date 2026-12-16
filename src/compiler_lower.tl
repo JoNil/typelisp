@@ -46074,18 +46074,13 @@
                         [(No)
                           (match source
                             [(Ok ty) ty]
-                            [(Err _)
-                              (match (lower-query-with-visible-lifetimes
-                                type-env
-                                (tc_core.tc-let-binding-plain-type
-                                  ctx
-                                  type-env
-                                  maybe-ty
-                                  init))
-                                [(Ok ty) ty]
-                                [(Err message)
-                                  (return
-                                    (Err (lower-err-at-id ctx init-id message)))])])])]
+                            [(Err message)
+                              (return
+                                (Err
+                                  (lower-err-at-id
+                                    ctx
+                                    init-id
+                                    (string.copy message))))])])]
                     [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
                     (match (try
                       (lower-lambda
