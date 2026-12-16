@@ -124030,7 +124030,18 @@
               hygiene
               source-name-id
               pattern?)]
-          (when (>= variant-id 0) (return variant-id))
+          (when
+            (and
+              (>= variant-id 0)
+              (not
+                (match (tc-context-program hygiene.use-context)
+                  [(ast.AstProgram.Program decls-box)
+                    (macro-alias-has-macro?
+                      hygiene.use-context
+                      (deref decls-box)
+                      definition-module-id
+                      source-name-id)])))
+            (return variant-id))
           (match (tc-lazy-import-stub-target-id-for-state
             state
             lookup-module-id
@@ -128058,6 +128069,31 @@
                 (No))]
             [_ surface]))))))
 
+(define (macro-alias-has-macro?
+  [ctx : TcContext]
+  [decls : (& decls ast.AstDeclList)]
+  [module-id : i64]
+  [name-id : i64]) : bool
+  (let
+    [alias-id : i64 (ci.intern-leading-dot-id name-id)]
+    [tail-id : i64 (ci.intern-dotted-tail-id name-id)]
+    (and
+      (>= alias-id 0)
+      (>= tail-id 0)
+      (match (tc-source-dotted-alias-target-id-in-context
+        ctx
+        decls
+        module-id
+        alias-id)
+        [(Some target-module-id)
+          (match (macro-unqualified-imported-target-call-decl
+            ctx
+            target-module-id
+            tail-id)
+            [(Ok (Some _ _ _ _ _ _)) true]
+            [_ false])]
+        [(No) false]))))
+
 ;; `lookup-name-id` is resolved: its qualifier is a module identity, which an
 ;; import alias with the same spelling must not capture.
 (define (macro-call-decl-from-name
@@ -128173,6 +128209,8 @@
       (when
         (and
           (>= variant 0)
+          (not
+            (macro-alias-has-macro? source-ctx decls module-id lookup-name-id))
           (not
             (and
               use-site?
