@@ -1,0 +1,98 @@
+# Builds under a selected stored toolchain profile on the runner's installed
+# GCC and Clang (#7368, gate toolchain-profile-select-real-host). Each driver
+# is discovered and stored with its dyn-nonpie mode selected; a C-runtime
+# source build and run, and a four-package build, run and test where one
+# library links libm, then use that profile alone: CC, TYPELISP_LINUX_CC, PATH and
+# LIBRARY_PATH are poisoned and the driver is never probed again.
+hosts linux
+do none
+target -
+opt -
+
+case toolchain-select-real-host-gcc
+file labs.tl
+(extern (labs [x : i64]) : i64)
+(define (main) : i64
+  (labs -7))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin) (dependencies (one "../one") (two "../two") (three "../three")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import one.src.lib as o)
+(import two.src.lib as w)
+(import three.src.lib as t)
+(define (main) : i64 (+ (o.v) (+ (w.v) (t.v))))
+(test labs-selected (test.assert-i64-eq (t.v) 5 "labs"))
+end-file
+file one/typelisp.pkg
+(package (name "one") (version "0.1.0") (kind staticlib))
+end-file
+file one/src/lib.tl
+(module onem)
+(define (v) : i64 1)
+end-file
+file two/typelisp.pkg
+(package (name "two") (version "0.1.0") (kind staticlib))
+end-file
+file two/src/lib.tl
+(module twom)
+(define (v) : i64 1)
+end-file
+file three/typelisp.pkg
+(package (name "three") (version "0.1.0") (kind staticlib) (link (linux-libraries "m")))
+end-file
+file three/src/lib.tl
+(module threem)
+(extern (labs [x : i64]) : i64)
+(define (v) : i64 (labs -5))
+end-file
+sh mkdir "{{dir}}/probes"
+sh CCV_env="XDG_CONFIG_HOME={{dir}}/config CC={{dir}}/missing-cc TYPELISP_LINUX_CC={{dir}}/missing-cc LIBRARY_PATH={{dir}}/missing PATH={{dir}}/missing"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain discover-linux --driver /usr/bin/gcc --dialect gcc --scratch "{{dir}}/probes" --runtime-floor 2.17 --profile-id host-gcc --store --select dyn-nonpie
+exit 0
+stdout contains stored host-gcc.dyn-nonpie dyn-nonpie
+stdout contains selected host-gcc.dyn-nonpie
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib c --stdlib-root "{{root}}/stdlib" --link-explain "{{dir}}/labs.explain"
+exit 0
+exec "{{dir}}/labs"
+exit 7
+exec env {{env}} "{{compiler}}" run "{{dir}}/labs.tl" --link-lib c --stdlib-root "{{root}}/stdlib"
+exit 7
+exec env {{env}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 0
+exec env {{env}} "{{compiler}}" run --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 7
+exec env {{env}} "{{compiler}}" test --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
+exit 0
+stdout contains package tests passed: 1 test(s)
+exec env {{env}} "{{compiler}}" config show "{{dir}}/labs.tl" --link-lib c --stdlib-root "{{root}}/stdlib" --format json
+exit 0
+stdout contains "key":"crt-linker","value":"<redacted>","origin":"user","reason":"toolchain profile host-gcc.dyn-nonpie (toolchain select)"
+# A profile of another mode cannot link the C runtime.
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs-pie" --link-lib c --stdlib-root "{{root}}/stdlib" --toolchain-profile host-gcc.pie
+exit nonzero
+stderr contains toolchain profile host-gcc.pie is not a dyn-nonpie import
+
+case toolchain-select-real-host-clang
+file labs.tl
+(extern (labs [x : i64]) : i64)
+(define (main) : i64
+  (labs -9))
+end-file
+sh mkdir "{{dir}}/probes"
+sh CCV_env="XDG_CONFIG_HOME={{dir}}/config CC={{dir}}/missing-cc TYPELISP_LINUX_CC={{dir}}/missing-cc LIBRARY_PATH={{dir}}/missing PATH={{dir}}/missing"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain discover-linux --driver /usr/bin/clang --dialect clang --scratch "{{dir}}/probes" --runtime-floor 2.17 --profile-id host-clang --store
+exit 0
+stdout contains stored host-clang.dyn-nonpie dyn-nonpie
+stdout not-contains selected
+# No recorded selection: the flag alone selects the profile.
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib c --stdlib-root "{{root}}/stdlib" --toolchain-profile host-clang.dyn-nonpie
+exit 0
+exec "{{dir}}/labs"
+exit 9
+# Without a selection the poisoned ambient driver is used, and fails.
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib c --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains missing-cc

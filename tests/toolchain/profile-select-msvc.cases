@@ -1,0 +1,33 @@
+# A build under a selected stored MSVC profile on the Windows runner (#7368,
+# gate toolchain-profile-select-msvc). The installed x64 toolset and SDK
+# libraries found by scripts/ci-msvc-x64-link-env.sh are imported explicitly
+# with link.exe and lib.exe and selected; a program that names a native
+# library then links through the profile's link.exe and /LIBPATH roots with
+# TYPELISP_WINDOWS_LINK, LIB and PATH poisoned, and runs.
+hosts windows
+do none
+target -
+opt -
+
+case toolchain-select-msvc
+file hello.tl
+(define (main) : i64
+  7)
+end-file
+sh CCV_msvc=$("{{native-root}}/scripts/ci-msvc-x64-link-env.sh")
+sh CCV_link=$(printf '%s\n' "{{msvc}}" | sed -n 's/^TYPELISP_WINDOWS_LINK=//p')
+sh CCV_ucrt=$(printf '%s\n' "{{msvc}}" | sed -n 's/^LIB=//p' | tr ';' '\n' | tr '\\' '/' | sed 's:/*$::' | grep -i '/ucrt/x64$' | head -n 1)
+sh CCV_um=$(printf '%s' "{{ucrt}}" | sed 's:/[Uu][Cc][Rr][Tt]/x64$:/um/x64:')
+sh CCV_sdkver=$(basename "$(dirname "$(dirname "{{ucrt}}")")")
+sh CCV_tooldir=$(dirname "{{link}}"); CCV_toolset=$(basename "$(dirname "$(dirname "$(dirname "$(dirname "{{link}}")")")")")
+sh CCV_vc="$(dirname "$(dirname "$(dirname "$(dirname "{{link}}")")")")/lib/x64"
+exec env APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{ucrt}}" --um-lib "{{um}}" --linker "{{link}}" --archiver "{{tooldir}}/lib.exe" --family msvc --toolset-version "{{toolset}}" --sdk-version "{{sdkver}}" --crt-modes md --profile-id ci-msvc --store --select md.console
+exit 0
+stdout contains selected ci-msvc.md.console
+exec env APPDATA="{{native-dir}}/config" TYPELISP_WINDOWS_LINK="{{native-dir}}/missing-link.exe" LIB="{{native-dir}}/missing" "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --stdlib-root "{{native-root}}/stdlib" --link-lib user32 --link-explain "{{native-dir}}/hello.explain"
+exit 0
+exec "{{native-dir}}/hello.exe"
+exit 7
+exec env APPDATA="{{native-dir}}/config" "{{compiler}}" config show "{{native-dir}}/hello.tl" --stdlib-root "{{native-root}}/stdlib" --format json
+exit 0
+stdout contains "key":"linker","value":"<redacted>","origin":"user","reason":"toolchain profile ci-msvc.md.console (toolchain select)"

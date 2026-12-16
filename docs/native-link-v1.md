@@ -88,10 +88,59 @@ agree with the CRT startup, library schedule and entry point. Listing also
 checks the filename. It neither executes discovery nor tests whether the
 sealed files are still current.
 
-Saving a profile does not select it for builds. The separate Linux driver
-discovery cache retains its existing use-time checks. [#7368](https://github.com/JoNil/typelisp/issues/7368)
-tracks selection, use-time validation of selected imports, coordinated
-publication and recovery, capability reporting and installed-toolchain jobs.
+### Select a profile for builds
+
+Saving a profile does not select it for builds. Selection names one stored
+profile ID, mode suffix included, per target:
+
+```sh
+typelisp toolchain discover-linux --driver /usr/bin/gcc --dialect gcc \
+  --scratch "$PWD/probes" --runtime-floor 2.17 --profile-id workstation \
+  --store --select dyn-nonpie
+typelisp toolchain select workstation.dyn-nonpie    # or select an existing record
+typelisp build app.tl --link-lib m                  # uses the selection
+typelisp build app.tl --toolchain-profile other.dyn-nonpie
+typelisp toolchain select --clear linux
+```
+
+`toolchain select <id>` (or `--select <mode>` after `--store`) checks every
+file the record seals, then writes `selected-linux.selection` or
+`selected-windows.selection` in the store. The selection pins the record's
+generation (the SHA-256 trailer of its bytes). `build`, `run` and `test`
+accept `--toolchain-profile <id>` for one invocation; it replaces the
+recorded selection, and a build for the other target is refused. `config
+show` reports the selected tools with origin `cli` for the flag and `user`
+for the record.
+
+A build resolves the selection once: it loads the record, at the pinned
+generation for a recorded selection, and checks the target. Before the first
+tool or file use in each process it revalidates every sealed file, tool and
+search directory against its row. A package worker receives the parent's
+profile ID, generation and store, and revalidates them again itself. The
+tools then come from the profile alone. The linker, archiver and driver are
+the profile's tool rows, run with an exact empty environment. Windows links
+pass `/LIBPATH:` for the bound library roots. The Linux C-runtime link uses
+the profile's dyn-nonpie inventory. Under a selection, no `CC`,
+`TYPELISP_LINUX_CC`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB`, `PATH`
+search, inherited `LIB`/`LIBRARY_PATH` or MSVC discovery runs, and the Linux
+driver is never probed. Package freshness includes the profile ID and
+generation.
+
+Each of these fails the build before any tool runs, naming the selection and
+its origin: an ID with no import mode or no record, a record for the other
+target, a changed or missing sealed file, a moved or unbound root, and a
+record replaced after it was selected. A recorded selection whose record was
+reimported, or a crash between writing the record and the selection, gives
+"the stored record was replaced after it was selected". Rerun `toolchain
+select <id>` to accept the new record. After moving or changing a toolchain,
+reimport it with `--store --select <mode>`. A damaged selection file is
+refused until it is selected again or cleared. Without a selection, builds
+keep the ambient tool lookup and the Linux driver discovery cache.
+
+The record and its selection are separate files, each atomically replaced.
+[#7368](https://github.com/JoNil/typelisp/issues/7368) tracks one-lock
+publication of profile, bindings and selection with crash recovery,
+capability reporting and installed-toolchain jobs.
 
 ## Semantic and operational ownership
 

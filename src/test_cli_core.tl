@@ -31,6 +31,7 @@
 (import cli_option_core as cli_option)
 (import compiler_ir_types as ir)
 (import compiler_target_cfg_core as target_cfg)
+(import native_tool_config_core as native_tools)
 (import build_run_core)
 (import package_dep_core)
 (import compiler_ast_types as ast)
@@ -638,7 +639,8 @@
      --manifest-path <file> --batch <file> --combined --prefix-cache-stats
      --isolation <mode> --timeout-ms <ms> --suite-timeout-ms <ms> --show-output <policy> --fail-fast --jobs <auto|N> --verbose --junit <path> "
     (cli_option.cli-package-options)
-    (tli_cli.tli-sysroot-cli-options)))
+    (tli_cli.tli-sysroot-cli-options)
+    (string.copy (& cli_option.cli-toolchain-profile-spec))))
 
 (define (tltest-config-from
   [start : i64]
@@ -664,6 +666,8 @@
           unit]
         [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
+        [(cli_option.cli-toolchain-profile-option! (&mut options) (&mut args))
+          unit]
         [(tltest-execution-option! (&mut invocation.execution) (&mut args))
           unit]
         [(string.eq args.name "--check")
@@ -778,6 +782,20 @@
           [(Some _) true]
           [(No) false]))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
+    (when
+      (not
+        (or
+          args.failed
+          invocation.tool.list-only
+          (tltest-check-mode? test-mode)))
+      (let
+        [why : String
+          (native_tools.resolve!
+            (&mut invocation.compiler.paths.native-tools)
+            (target_cfg.clone-compiler-target-cfg (& options.target)))]
+        (unless
+          (string.eq (& why) "")
+          (cli_option.cli-args-fail! (&mut args) why))))
     (driver.compiler-driver-use-error-limit! options.paths.max-errors)
     (when
       (and
@@ -6844,6 +6862,18 @@
             (& source-set.manifest-path)
             (& resolved.values))
           (return 1))
+        (unless
+          (tltest-check-mode? test-mode)
+          (let
+            [why : String
+              (native_tools.resolve!
+                (&mut cli-options.paths.native-tools)
+                (target_cfg.clone-compiler-target-cfg
+                  (& resolved.values.target)))]
+            (unless
+              (string.eq (& why) "")
+              (io.print-error (& (str_cat.str-cat "test: " why "\n")))
+              (return 1))))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (compiler_load.compiler-command-session-enter-with-manifests

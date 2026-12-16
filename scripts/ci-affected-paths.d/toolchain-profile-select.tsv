@@ -1,0 +1,8 @@
+path	required	advisory	reason
+src/native_tool_config_core.tl	stage2-toolchain-profile-select,toolchain-profile-select-real-host,toolchain-profile-select-msvc	@compiler	Resolves the selected stored toolchain profile once per process and derives every native tool from it (#7368).
+tests/toolchain/profile-select.cases	stage2-toolchain-profile-select	@corpus	Fixture selection, rejection and recovery cases (#7368).
+tests/toolchain/profile-select-real-host.cases	toolchain-profile-select-real-host	@corpus	Real GCC/Clang builds under a selected profile (#7368).
+tests/toolchain/profile-select-msvc.cases	toolchain-profile-select-msvc	@corpus	Real MSVC build under a selected profile (#7368).
+scripts/ci-gates.d/stage2-toolchain-profile-select.tsv	stage2-toolchain-profile-select	@corpus	Registers the fixture selection gate.
+scripts/ci-gates.d/toolchain-profile-select-real-host.tsv	toolchain-profile-select-real-host	@corpus	Registers the real GCC/Clang selection gate.
+scripts/ci-gates.d/toolchain-profile-select-msvc.tsv	toolchain-profile-select-msvc	@corpus	Registers the real MSVC selection gate.

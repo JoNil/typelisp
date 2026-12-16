@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+toolchain-profile-select-real-host	9	linux	Linux builds under a selected stored GCC/Clang profile	bootstrap-compiler	stage2	2048	-	scripts/verify-codegen-cases.sh tests/toolchain/profile-select-real-host.cases	linux-1	-	compiler,stdlib,corpus	Discovers and selects the runner's GCC and Clang dyn-nonpie profiles, then builds, runs and tests C-runtime programs and a package graph under poisoned ambient tool settings.

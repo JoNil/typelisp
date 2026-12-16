@@ -483,6 +483,8 @@
   (root-id String)
   (host-path String))
 
+(clone.gen-clone NativeRootBinding)
+
 (defstruct NativeLinkInvocation
   (roots (__tl_dyn-array NativeRootBinding))
   (output-host-path String)
