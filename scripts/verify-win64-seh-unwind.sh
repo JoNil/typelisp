@@ -437,3 +437,29 @@ for place in late ahead; do
     [ "$status" = 42 ] || fail "$image did not unwind out of forked ($place, exit $status)"
 done
 echo "win64 unwind left the late frame and the code ahead of it"
+
+# Form (a) shrink-wrap places the saving block at the frontier. A cold frontier
+# makes that block cold; cold sinking must not move it behind framed body
+# blocks, which would put their calls and stack traffic ahead of the prologue
+# and the .pdata range start (#11985).
+"$COMPILER" compile "$FIXTURES/shrinkwrap_cold_sink.tl" \
+    --target windows-x86_64 \
+    --opt-level 2 \
+    --stdlib-root "$ROOT/stdlib" \
+    --no-prebuilt-stdlib \
+    -o "$WORK/cold-sink.s" || fail "cold-sink fixture compile failed"
+awk '
+    /^_tl_shrinkwrap_cold_sink_f:/ { infn = 1; next }
+    infn && /^\.size _tl_shrinkwrap_cold_sink_f,/ { exit }
+    infn && /__shrinkwrap_save:/ { seen = 1; next }
+    infn && !seen && (/call/ || /%rsp/) { bad = 1 }
+    infn && seen && /^    subq \$[0-9]+, %rsp$/ { pro = 1 }
+    END { exit !(seen && !bad && pro) }
+' "$WORK/cold-sink.s" \
+    || fail "cold-sink fixture has framed code before its saving block"
+"$COMPILER" assemble "$WORK/cold-sink.s" -o "$WORK/cold-sink.obj" \
+    --target windows-x86_64 || fail "cold-sink fixture assemble failed"
+llvm-readobj --unwind "$WORK/cold-sink.obj" > "$WORK/cold-sink.unwind"
+[ "$(grep -c 'StartAddress: _tl_shrinkwrap_cold_sink_f +0x' "$WORK/cold-sink.unwind")" -eq 1 ] \
+    || fail "cold-sink fixture range does not start at its saving block"
+echo "win64 unwind keeps the shrink-wrap saving block inside the prologue range"

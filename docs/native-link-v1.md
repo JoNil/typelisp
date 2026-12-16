@@ -11,6 +11,88 @@ the Windows profile's named provider map. #7421–#7424, #7368, #7099/#7103 and
 #7266 track the broader producers, adapters, consumers and cache projection.
 The contract has no dependency on `build_run_core.SourceToolLinkInputs`.
 
+## Save and inspect imported profiles
+
+Run `typelisp toolchain --help` for the full option list. Each import reports
+the supported modes and explains omissions. Add `--store` to persist each
+supported profile. Without it, the command leaves the profile store alone.
+
+On Linux, point discovery at a trusted GCC or Clang driver, give it an
+existing absolute scratch directory and declare the libc runtime floor you
+intend to support. The driver runs bounded probes in a clean environment.
+Discovery does not run the link commands printed by the driver.
+
+```sh
+mkdir -p "$PWD/probes"
+typelisp toolchain discover-linux --driver /usr/bin/gcc --dialect gcc \
+  --scratch "$PWD/probes" --runtime-floor 2.17 --profile-id workstation --store
+typelisp toolchain show
+```
+
+The optional Linux `--out-dir` writes standalone canonical frames into an
+existing directory. They contain no root bindings. A frame by itself cannot
+be copied into the store.
+
+For x64 Windows, specify the VC, UCRT and UM library directories, linker,
+archiver and exact versions to import without executing tools. For example,
+given absolute paths in PowerShell variables for a matching installation,
+
+```powershell
+typelisp toolchain import-windows --vc-lib $vc --ucrt-lib $ucrt --um-lib $um `
+  --linker $link --archiver $lib --toolset-version 14.44.35207 `
+  --sdk-version 10.0.26100.0 --crt-modes md,mt --profile-id desktop --store
+typelisp toolchain show --machine
+```
+
+Alternatively, `typelisp toolchain discover-windows --vs-root $vs --sdk-root
+$sdk --profile-id desktop --store` derives the files from one installation.
+Select exact versions when ambiguous. Only opt in to `--vswhere` or
+`--probe-crt` with trusted executables and a scratch directory. The four CRT
+choices are `md`, `mdd`, `mt` and `mtd`. Restrict them to the libraries present.
+Storage seals the selected tools in each Windows frame, so its digest can
+differ from an ordinary import that reports tool identities separately. A
+symlinked tool is rejected for storage. Supply a regular file with the
+expected tool name. Paths split and join at the separators the host honours.
+On Linux a backslash is part of a file name, so a library directory ending
+in one is read as written, and a tool whose name contains one is rejected.
+
+### Records and diagnostics
+
+The store is the `toolchain-profiles` directory beside the
+[machine-local preferences](packages.md#machine-local-preferences). Each
+record holds a canonical profile frame and separate absolute root bindings
+under one checksum. Keep these records private to the machine. Reimport
+after a move or update. The filename uses the SHA-256 of the full profile
+ID and its mode suffix. An identical record keeps its timestamp. A changed
+record is staged, flushed, closed and atomically replaced. Each mode commits
+independently, so a failed import can leave earlier modes saved.
+
+`toolchain show` lists profile IDs and modes in byte order with schema,
+target, runtime, SHA-256, files, tools, search directories and logical roots.
+`--machine` returns JSON with `version` 1 and a `profiles` array. Both views
+redact root paths by default. `--local` reveals the bindings. Each invalid
+UTF-8 byte displays as U+FFFD. The record retains the original path bytes.
+Import reports themselves include local paths.
+
+A missing store lists as empty. A directory error fails the command.
+An unreadable `.profile` produces a diagnostic on stderr and exit status 1,
+while valid records remain on stdout. Move stray backups out of the store
+and reimport damaged or unsupported records. Readers and writers share
+[record admission](../src/toolchain_profile_store.tl). They check the
+canonical round trip, supported schema and extension, root coverage and
+import identity. Every imported file, tool and interpreter must carry an
+exact SHA-256 v1 content identity. Library search directories are separate
+rows without one. Explicit imports require a linker and archiver, plus an
+assembler on Linux. Each tool role can appear only once. Windows modes must
+agree with the CRT startup, library schedule and entry point. Listing also
+checks the filename. It neither executes discovery nor tests whether the
+sealed files are still current.
+
+Saving a profile does not select it for builds. The separate Linux driver
+discovery cache retains its existing use-time checks. [#7368](https://github.com/JoNil/typelisp/issues/7368)
+tracks selection, use-time validation of selected imports, coordinated
+publication and recovery, capability reporting and installed-toolchain jobs.
+
 ## Semantic and operational ownership
 
 `NativeLinkManifest` binds a target, ABI, output kind, logical artifact,

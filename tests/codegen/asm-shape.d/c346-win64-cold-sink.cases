@@ -1,0 +1,24 @@
+# Form (a) shrink-wrap pins the saving block ahead of every framed body block.
+# A cold frontier makes the saving block cold; cold sinking must not move it
+# behind the warm loop/match blocks, which would leave their calls and stack
+# traffic ahead of the prologue and the Win64 .pdata range start (#11985).
+
+args --stdlib-root {{root}}/stdlib
+
+case win64-shrinkwrap-cold-save-order
+source tests/fixtures/win64-seh/shrinkwrap_cold_sink.tl
+target windows-x86_64
+opt 2
+in fn _tl_shrinkwrap_cold_sink_f
+contains __shrinkwrap_save:
+order __shrinkwrap_save: || while_body
+order __shrinkwrap_save: || call _tl_shrinkwrap_cold_sink_cold
+
+case linux-shrinkwrap-cold-save-order
+source tests/fixtures/win64-seh/shrinkwrap_cold_sink.tl
+target linux-x86_64
+opt 2
+in fn _tl_shrinkwrap_cold_sink_f
+contains __shrinkwrap_save:
+order __shrinkwrap_save: || while_body
+order __shrinkwrap_save: || call _tl_shrinkwrap_cold_sink_cold

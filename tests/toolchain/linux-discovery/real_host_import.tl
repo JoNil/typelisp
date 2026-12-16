@@ -9,7 +9,8 @@
 ;; re-loaded (decoded and re-encoded to the same bytes) and its files and
 ;; tools are revalidated beneath the report's machine-local root bindings
 ;; through `toolchain_profile_revalidate`, default search directories
-;; included. The driver versions and each run's metrics line (probes, bytes,
+;; included. A separate --store import must reopen through show with the same
+;; profiles and redacted roots. The driver versions and each run's metrics line (probes, bytes,
 ;; peak RSS, allocation) are printed.
 ;;
 ;; Usage: real_host_import.tl -- <typelisp compiler> <absolute work dir>
@@ -192,12 +193,12 @@
   [compiler : (& str)]
   [work : (& str)]
   [name : (& str)]
-  [run : i64]) : String
+  [run : (& str)]) : String
   (let
     [dir : String
       (fs.path-join
         work
-        (& (str_cat.str-cat (string.copy name) "-" (string.int->string run))))]
+        (& (str_cat.str-cat (string.copy name) "-" (string.copy run))))]
     [scratch : String (fs.path-join (& dir) "scratch")]
     [out : String (fs.path-join (& dir) "out")]
     [args : svec.Vec (svec.new)]
@@ -223,17 +224,19 @@
             "--out-dir"
             (string.copy (& out)))]
         (svec.push-ref! (&mut args) (string.copy (& (array-ref values i))))))
+    (when (string.eq run "store") (svec.push-ref! (&mut args) "--store"))
     (match (process.output
-      (process.command
-        (string.copy compiler)
-        (process.args-from-string-vec (& args))))
+      (process.command-with-env
+        (process.command-from-argv-vec (string.copy compiler) (& args))
+        "XDG_CONFIG_HOME"
+        (string.copy (& dir))))
       [(ErrProcessOutput _) "!the compiler could not be run"]
       [(OkProcessOutput output)
         (cond
           [(!= output.status 0)
             (str_cat.str-cat
               "!run "
-              (string.int->string run)
+              (string.copy run)
               " exited "
               (string.int->string output.status)
               ":\n"
@@ -297,14 +300,60 @@
                           (str_cat.str-cat
                             (string.copy name)
                             " run "
-                            (string.int->string run)
+                            (string.copy run)
                             " metrics "
                             (svec.get (& lines) i ""))))))
                   output.stdout]))])])))
 
+(define (check-store
+  [compiler : (& str)]
+  [work : (& str)]
+  [name : (& str)]
+  [report : (& str)]
+  [count : i64]) : i64
+  (let
+    [stored (run-once compiler work name "store")]
+    [dir (fs.path-join work (& (str_cat.str-cat (string.copy name) "-store")))]
+    (unless
+      (and
+        (string.is-string-prefix-at (& stored) report 0)
+        (= (count-lines (& stored) "stored ") count))
+      (return (fail (& (str_cat.str-cat "unexpected --store report: " stored)))))
+    (match (process.output
+      (process.command-with-env
+        (process.command
+          (string.copy compiler)
+          (process.args-cons "toolchain" (process.args-single "show")))
+        "XDG_CONFIG_HOME"
+        dir))
+      [(OkProcessOutput out)
+        (let
+          [rows (lines-with (& out.stdout) "profile ")]
+          (when
+            (and
+              (= out.status 0)
+              (= (svec.len (& rows)) count)
+              (string.contains (& out.stdout) "<redacted>"))
+            (for [row (& rows)]
+              (let
+                [start (- (string.string-length row) 64)]
+                (unless
+                  (and
+                    (>= start 0)
+                    (string.contains
+                      report
+                      (&
+                        (str_cat.str-cat
+                          "profile sha256 "
+                          (string.substring row start 64)))))
+                  (return (fail "show changed a stored Linux profile identity")))))
+            (return 0)))]
+      [_ unit])
+    (fail "cannot list all stored Linux profiles with redacted roots")))
+
 (define (check-driver [compiler : (& str)] [work : (& str)] [name : (& str)]) : i64
   (let
-    [first : String (run-once compiler work name 1)]
+    [first : String (run-once compiler work name "1")]
     (when
       (string.is-string-prefix-at (& first) "!" 0)
       (return
@@ -318,7 +367,7 @@
                 1
                 (- (string.string-length (& first)) 1)))))))
     (let
-      [second : String (run-once compiler work name 2)]
+      [second : String (run-once compiler work name "2")]
       (when
         (string.is-string-prefix-at (& second) "!" 0)
         (return
@@ -342,6 +391,9 @@
       (let
         [revalidated : i64 (revalidate-frames work name (& first))]
         (when (< revalidated 0) (return 1))
+        (when
+          (!= (check-store compiler work name (& first) revalidated) 0)
+          (return 1))
         (say
           (&
             (str_cat.str-cat

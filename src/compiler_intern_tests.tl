@@ -372,6 +372,13 @@
   [state : (& state ci.InternCompatState)]) : ci.InternStructuralTable
   (owned_view.compiler-owned-element-view state.structural-table-cell 0))
 
+(define (intern-active-structural-table) : ci.InternStructuralTable
+  (owned_view.compiler-owned-element-view
+    (__tl-project-field
+      (array-ref ci.intern-active-core 0)
+      structural-table-cell)
+    0))
+
 (define (intern-structural-generation-fill!
   [state : (&mut state ci.InternCompatState)]
   [base : i64]
@@ -412,6 +419,14 @@
           unit
           (set! clear? false))
         (+= fast-offset 4)))
+    (let
+      [fast-len : i64 (array-length table.triple-fast-cache)]
+      [fast-offset : i64 3]
+      (while (< fast-offset fast-len)
+        (if (= (array-ref table.triple-fast-cache fast-offset) 0)
+          unit
+          (set! clear? false))
+        (+= fast-offset 4)))
     clear?))
 
 ;; Pairs and triples through the composite paths, which write the cache.
@@ -436,98 +451,227 @@
       (array-length table.map-slots)
       (if (> (array-length table.pair-fast-cache) 0)
         (ci.intern-structural-pair-fast-cache-capacity)
+        0)
+      (if (> (array-length table.triple-fast-cache) 0)
+        (ci.intern-structural-triple-fast-cache-capacity)
         0))))
 
+(define (intern-structural-pair-set-mate
+  [left : i64]
+  [right : i64]
+  [start : i64]) : i64
+  (let
+    [want : i64 (ci.intern-structural-pair-fast-cache-base left right)]
+    [candidate : i64 start]
+    (while (!= (ci.intern-structural-pair-fast-cache-base left candidate) want)
+      (+= candidate 1))
+    candidate))
+
+(define (intern-structural-triple-set-mate
+  [left : i64]
+  [middle : i64]
+  [right : i64]
+  [start : i64]) : i64
+  (let
+    [want : i64 (ci.intern-structural-triple-fast-cache-base left middle right)]
+    [candidate : i64 start]
+    (while (!=
+      (ci.intern-structural-triple-fast-cache-base left middle candidate)
+      want)
+      (+= candidate 1))
+    candidate))
+
 ;; Colliding pair-fast-cache slots fall back to the fingerprinted `map-slots`
-;; table, republish into `pair-fast-cache`, preserve kind separation between
-;; pairs and triples, and clear cleanly across reset.
+;; table, share the 2-way set in one cache line, evict the older way cleanly,
+;; and the direct-mapped triple cache hits/misses/evicts independently; both
+;; clear across reset and stay owner-consistent across state switches.
 (define (intern-structural-secondary-cache-tests-ok?) : bool
   (ci.intern-reset!)
   (ci.intern-persistent-arena-reset!)
   (let
     [left : i64 112233]
+    [middle : i64 0]
     [right : i64 1000]
     [pair-other-right : i64
-      (+ right (ci.intern-structural-pair-fast-cache-capacity))]
+      (intern-structural-pair-set-mate left right (+ right 1))]
+    [pair-third-right : i64
+      (intern-structural-pair-set-mate left right (+ pair-other-right 1))]
     [triple-other-right : i64
-      (+ right (ci.intern-structural-pair-fast-cache-capacity))]
-    [pair-fast-raw-slot : i64
-      (+ (ci.intern-structural-pair-fast-cache-base left right) 2)]
+      (intern-structural-triple-set-mate left middle right (+ right 1))]
+    [pair-base : i64 (ci.intern-structural-pair-fast-cache-base left right)]
+    [triple-base : i64
+      (ci.intern-structural-triple-fast-cache-base left middle right)]
     [pair : i64 (ci.intern-composite-pair-id left right)]
     [fast-addr : u64
       (__tl-project-field
         (array-ref ci.intern-active-core 0)
         active-structural-pair-fast-cache-address)]
     [pair-other : i64 (ci.intern-composite-pair-id left pair-other-right)]
-    [triple : i64 (ci.intern-composite-triple-id left 0 right)]
+    [pair-third : i64 (ci.intern-composite-pair-id left pair-third-right)]
+    [triple : i64 (ci.intern-composite-triple-id left middle right)]
     [triple-other : i64
-      (ci.intern-composite-triple-id left 0 triple-other-right)]
+      (ci.intern-composite-triple-id left middle triple-other-right)]
+    [triple-fast-addr : u64
+      (__tl-project-field
+        (array-ref ci.intern-active-core 0)
+        active-structural-triple-fast-cache-address)]
+    [table : ci.InternStructuralTable (intern-active-structural-table)]
     [ok : bool
       (and
         (!= fast-addr (cast 0 : u64))
+        (!= triple-fast-addr (cast 0 : u64))
         (=
-          (array-length
-            (__tl-project-field
-              (array-ref
-                (__tl-project-field
-                  (array-ref ci.intern-active-core 0)
-                  structural-table-cell)
-                0)
-              pair-fast-cache))
+          (array-length table.pair-fast-cache)
           (ci.intern-structural-pair-fast-cache-words))
         (=
-          (ci.intern-structural-pair-fast-cache-base left right)
+          (array-length table.triple-fast-cache)
+          (ci.intern-structural-triple-fast-cache-words))
+        (=
+          pair-base
           (ci.intern-structural-pair-fast-cache-base left pair-other-right))
+        (=
+          pair-base
+          (ci.intern-structural-pair-fast-cache-base left pair-third-right))
+        (=
+          triple-base
+          (ci.intern-structural-triple-fast-cache-base
+            left
+            middle
+            triple-other-right))
         (!= pair pair-other)
+        (!= pair pair-third)
+        (!= pair-other pair-third)
         (!= triple triple-other)
         (!= pair triple)
-        (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair-other)
+        (= (ci.intern-active-i64-ref fast-addr (+ pair-base 2)) pair-third)
+        (= (ci.intern-active-i64-ref fast-addr (+ pair-base 6)) pair-other)
+        (=
+          (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 3))
+          triple-other)
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
             active-structural-len)
-          4))]
-    ;; Re-lookup of evicted pair hits fingerprinted `map-slots` and republishes
-    ;; into `pair-fast-cache` without allocating a duplicate entry.
+          5))]
+    ;; Re-lookup evicted pair and triple: map hit republishes into caches.
     (set!
       ok
       (and
         ok
         (= (ci.intern-composite-pair-id left right) pair)
-        (= (ci.intern-composite-triple-id left 0 right) triple)
-        (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair)
+        (= (ci.intern-active-i64-ref fast-addr (+ pair-base 2)) pair)
+        (= (ci.intern-active-i64-ref fast-addr (+ pair-base 6)) pair-other)
+        (= (ci.intern-composite-triple-id left middle right) triple)
+        (= (ci.intern-active-i64-ref triple-fast-addr (+ triple-base 3)) triple)
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
             active-structural-len)
-          4)))
-    ;; Clear fast-cache slot to require canonical `map-slots` lookup and
-    ;; republish into `pair-fast-cache`.
-    (ci.intern-active-i64-set! fast-addr pair-fast-raw-slot 0)
+          5)))
+    ;; Clear both pair ways to require canonical `map-slots` lookup and republish.
+    (ci.intern-active-i64-set! fast-addr (+ pair-base 2) 0)
+    (ci.intern-active-i64-set! fast-addr (+ pair-base 6) 0)
     (set!
       ok
       (and
         ok
         (= (ci.intern-composite-pair-id left right) pair)
-        (= (ci.intern-composite-triple-id left 0 right) triple)
-        (= (ci.intern-active-i64-ref fast-addr pair-fast-raw-slot) pair)
+        (= (ci.intern-active-i64-ref fast-addr (+ pair-base 2)) pair)
         (=
           (__tl-project-field
             (array-ref ci.intern-active-core 0)
             active-structural-len)
-          4)))
+          5)))
     (ci.intern-reset!)
-    (and
-      ok
-      (intern-structural-table-cleared?
-        (&
-          (array-ref
-            (__tl-project-field
-              (array-ref ci.intern-active-core 0)
-              structural-table-cell)
-            0)))
-      (!= (ci.intern-composite-pair-id left right) pair)
-      (!= (ci.intern-composite-triple-id left 0 right) triple))))
+    (let
+      [fresh : ci.InternStructuralTable (intern-active-structural-table)]
+      (and
+        ok
+        (intern-structural-table-cleared? (& fresh))
+        (!= (ci.intern-composite-pair-id left right) pair)
+        (!= (ci.intern-composite-triple-id left middle right) triple)))))
+
+(define (intern-structural-triple-cache-session-tests-ok?) : bool
+  (let
+    [saved : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    [state-a : ci.InternCompatState (ci.intern-compat-state-new)]
+    [state-b : ci.InternCompatState (ci.intern-compat-state-new)]
+    [left : i64 41]
+    [middle : i64 42]
+    [right : i64 43]
+    [base : i64 (ci.intern-structural-triple-fast-cache-base left middle right)]
+    [ok : bool true]
+    (ci.intern-compat-state-install! (& state-a))
+    (ci.intern-compat-state-reset! (&mut state-a))
+    (let
+      [addr-before : u64
+        (__tl-project-field
+          (array-ref ci.intern-active-core 0)
+          active-structural-triple-fast-cache-address)]
+      [id-a : i64 (ci.intern-composite-triple-id left middle right)]
+      [addr-a : u64
+        (__tl-project-field
+          (array-ref ci.intern-active-core 0)
+          active-structural-triple-fast-cache-address)]
+      [table-a : ci.InternStructuralTable (intern-active-structural-table)]
+      (when
+        (or
+          (!= addr-before (cast 0 : u64))
+          (= addr-a (cast 0 : u64))
+          (!=
+            (array-length table-a.triple-fast-cache)
+            (ci.intern-structural-triple-fast-cache-words))
+          (!= (ci.intern-active-i64-ref addr-a (+ base 3)) id-a)
+          (!= (ci.intern-composite-triple-id left middle right) id-a))
+        (set! ok false))
+      (ci.intern-compat-state-install! (& state-b))
+      (ci.intern-compat-state-reset! (&mut state-b))
+      (let
+        [addr-before-b : u64
+          (__tl-project-field
+            (array-ref ci.intern-active-core 0)
+            active-structural-triple-fast-cache-address)]
+        [id-b : i64 (ci.intern-composite-triple-id left middle right)]
+        [addr-b : u64
+          (__tl-project-field
+            (array-ref ci.intern-active-core 0)
+            active-structural-triple-fast-cache-address)]
+        [table-b : ci.InternStructuralTable (intern-active-structural-table)]
+        (when
+          (or
+            (!= addr-before-b (cast 0 : u64))
+            (= id-b id-a)
+            (= addr-b (cast 0 : u64))
+            (= addr-b addr-a)
+            (!=
+              (array-length table-b.triple-fast-cache)
+              (ci.intern-structural-triple-fast-cache-words))
+            (!= (ci.intern-active-i64-ref addr-b (+ base 3)) id-b))
+          (set! ok false))
+        (ci.intern-compat-state-install! (& state-a))
+        (when
+          (or
+            (!=
+              (__tl-project-field
+                (array-ref ci.intern-active-core 0)
+                active-structural-triple-fast-cache-address)
+              addr-a)
+            (!= (ci.intern-composite-triple-id left middle right) id-a)
+            (!= (ci.intern-active-i64-ref addr-a (+ base 3)) id-a))
+          (set! ok false))
+        (ci.intern-compat-state-install! (& state-b))
+        (when
+          (or
+            (!=
+              (__tl-project-field
+                (array-ref ci.intern-active-core 0)
+                active-structural-triple-fast-cache-address)
+              addr-b)
+            (!= (ci.intern-composite-triple-id left middle right) id-b)
+            (!= (ci.intern-active-i64-ref addr-b (+ base 3)) id-b))
+          (set! ok false))))
+    (ci.intern-compat-state-install! (& saved))
+    ok))
 
 (define (intern-structural-reset-tests-ok?) : bool
   (ci.intern-reset!)
@@ -1682,6 +1826,7 @@
       (= (array-length core.map-dirty-log) 0)
       (= (array-length core.gen-map-dirty-log) 0)
       (= (array-length table.pair-fast-cache) 0)
+      (= (array-length table.triple-fast-cache) 0)
       (= core.source-resizes 0)
       (= core.generated-resizes 0)
       (= core.map-resizes 0)
@@ -2269,6 +2414,7 @@
         (intern-compat-state-persistent-arena-growth-tests-ok?)
         (intern-structural-generation-tests-ok?)
         (intern-structural-secondary-cache-tests-ok?)
+        (intern-structural-triple-cache-session-tests-ok?)
         (intern-structural-reset-tests-ok?)
         (intern-reset-to-tests-ok?)
         (intern-map-dirty-reset-tests-ok?)

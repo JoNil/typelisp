@@ -253,7 +253,7 @@
           (for [i (iterator.range 0 (svec.len (& dirs)))]
             (let
               [candidate : String
-                (fs.path-join (& (svec.get (& dirs) i "")) reported)]
+                (host.child (& (svec.get (& dirs) i "")) reported)]
               (when
                 (host.regular-file? (& candidate))
                 (match (fs.file-identity (& candidate))
@@ -559,7 +559,7 @@
   [libraries : svec.Vec]) : ResultLinuxDiscovery
   (let
     [limits : probe.ProbeLimits (discovery-limits)]
-    [driver-dir : String (fs.dirname driver)]
+    [driver-dir : String (host.parent driver)]
     [as-name : String
       (line-or-fail
         (query-line session context "-print-prog-name=as" false)

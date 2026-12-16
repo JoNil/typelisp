@@ -254,6 +254,7 @@
     (and
       (lsp_tests.lsp-completion-provider-smoke-ok?)
       (lsp-smoke-string-vec-contains? keywords "define")
+      (not (lsp-smoke-string-vec-contains? keywords "export"))
       (lsp-smoke-string-vec-contains? builtins "deref")
       (not (lsp-smoke-string-vec-contains? builtins "make-array"))
       (not (lsp-smoke-string-vec-contains? builtins "array-push!"))

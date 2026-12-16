@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  13)
+  14)
 (define tli-header-size : i64
   144)
 
@@ -436,6 +436,10 @@
   (arena-call-types (__tl_dyn-array TliType))
   ;; Each distinct set of `arena-call-types` indices a summary reaches, once.
   (arena-call-sets (__tl_dyn-array (__tl_dyn-array i64)))
+  ;; The `arena-call-sets` row of the function values the library's arena
+  ;; checks took to store nothing where it would outlive an arena of its own,
+  ;; or -1 (#11694).
+  (assumed-call-set i64)
   ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
   (templates TliTemplatePayload))
