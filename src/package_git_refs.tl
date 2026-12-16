@@ -57,11 +57,28 @@
     [(Unloaded) (set! (deref dns) (Loaded (system_dns.load-system)))]
     [(Loaded _) unit]))
 
+;; The closed reason a connection attempt failed.
+(defenum ConnectFailure
+  (NotFailed)
+  (Unresolved)
+  (Untrusted)
+  (Handshake)
+  (ConnectTimedOut)
+  (Unreachable))
+
+(define (connect-message [failure : (& ConnectFailure)]) : String
+  (match failure
+    [(Unresolved) "could not resolve the remote host"]
+    [(Untrusted) "failed TLS certificate verification"]
+    [(Handshake) "failed the TLS handshake"]
+    [(ConnectTimedOut) "timed out connecting to the remote"]
+    [_ "could not connect to the remote"]))
+
 (defenum Connection
   (:cleanup drop-connection)
   (:must-use)
   (Open exchange.HttpExchangeConnection (:owned))
-  (Failed String))
+  (Failed ConnectFailure))
 
 (define (connect
   [dns : (&mut resolver.Resolver)]
@@ -90,13 +107,13 @@
         (Failed
           (match (& error.kind)
             [(or (DnsInvalidName) (DnsNotFound) (DnsNoData) (DnsFailed))
-              "could not resolve the remote host"]
+              (Unresolved)]
             [(or (TlsTrustUnavailable) (TlsUntrusted) (TlsIdentityMismatch)
                  (TlsCertificateInvalid))
-              "failed TLS certificate verification"]
-            [(TlsHandshakeFailed) "failed the TLS handshake"]
-            [(TimedOut) "timed out connecting to the remote"]
-            [_ "could not connect to the remote"]))])))
+              (Untrusted)]
+            [(TlsHandshakeFailed) (Handshake)]
+            [(TimedOut) (ConnectTimedOut)]
+            [_ (Unreachable)]))])))
 
 (define (failure [error : gh.GitHttpError]) : String
   (match error
@@ -167,7 +184,7 @@
           (proto.git-protocol-default-limits))]
       [step : gh.GitHttpStep
         (match (connect (&mut dns) (&mut tls) (& origin) deadline cancelled?)
-          [(Failed message) (return (Err message))]
+          [(Failed reason) (return (Err (connect-message (& reason))))]
           [(Open connection)
             (gh.git-http-start endpoint session limits connection)])]
       (while true
@@ -189,9 +206,9 @@
               (& origin)
               deadline
               cancelled?)
-              [(Failed message)
+              [(Failed reason)
                 (gh.git-http-abandon transport)
-                (return (Err message))]
+                (return (Err (connect-message (& reason))))]
               [(Open connection)
                 (set! step (gh.git-http-connect transport connection))])]
           [(GitHttpRefs refs transport)
@@ -316,22 +333,18 @@
     [(Materialize _) "could not write the checkout"]
     [_ "returned an invalid pack"]))
 
-;; A connection failure keeps only its closed reason for the final error.
-(define (connect-failure [message : (& str)]) : i64
-  (cond
-    [(string.eq message "could not resolve the remote host") 1]
-    [(string.eq message "failed TLS certificate verification") 2]
-    [(string.eq message "failed the TLS handshake") 3]
-    [(string.eq message "timed out connecting to the remote") 4]
-    [else 5]))
-
-(define (connect-message [code : i64]) : String
-  (cond
-    [(= code 1) "could not resolve the remote host"]
-    [(= code 2) "failed TLS certificate verification"]
-    [(= code 3) "failed the TLS handshake"]
-    [(= code 4) "timed out connecting to the remote"]
-    [else "could not connect to the remote"]))
+;; The deadline stops the exchange and the writer through their cancel
+;; polls, so a stop without a requested cancel past the deadline timed out.
+(define (stopped-failure
+  [error : (& acquire.Error)]
+  [requested : bool]
+  [expired : bool]) : String
+  (match error
+    [(or (Cancelled) (Materialize (Cancelled _)))
+      (if (and expired (not requested))
+        (fault-message (& (acquire.Fault.TimedOut)))
+        (checkout-failure error))]
+    [_ (checkout-failure error)]))
 
 ;; The link's callbacks run synchronously inside `acquire_http.fetch`, before
 ;; the borrows of this frame end. Only their opaque addresses cross the plain
@@ -339,7 +352,7 @@
 (define (fetch-through
   [dns : (&mut pool resolver.Resolver)]
   [tls : (&mut pool connector.HttpTlsSession)]
-  [failed : (&mut pool i64)]
+  [failed : (&mut pool ConnectFailure)]
   [origin : (& pool url.HttpOrigin)]
   [repository : url.HttpUrl]
   [request : acquire.Request]
@@ -357,9 +370,9 @@
       (unsafe
         (ptr-read
           (ptr-cast (ptr-addr-of tls) : (Ptr (Ptr connector.HttpTlsSession)))))]
-    [failed-at : (Ptr i64)
+    [failed-at : (Ptr ConnectFailure)
       (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of failed) : (Ptr (Ptr i64)))))]
+        (ptr-read (ptr-cast (ptr-addr-of failed) : (Ptr (Ptr ConnectFailure)))))]
     [link
       (acquire_http.Link
         repository
@@ -382,13 +395,15 @@
               deadline
               cancelled?))
             [(Open connection) (acquire_http.Open connection)]
-            [(Failed message)
+            [(Failed reason)
               (unsafe
                 (set!
                   (deref
                     (ptr-read
-                      (ptr-cast (ptr-addr-of failed-at) : (Ptr (&mut pool i64)))))
-                  (connect-failure (& message))))
+                      (ptr-cast
+                        (ptr-addr-of failed-at)
+                        : (Ptr (&mut pool ConnectFailure)))))
+                  reason))
               (acquire_http.Unavailable)]))
         (lambda ([_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
           (cond
@@ -443,7 +458,7 @@
         [(Unavailable) (return (Err "could not load the system resolver"))]
         [(Ready state) state])]
     [tls (verified-tls)]
-    [failed : i64 0]
+    [failed : ConnectFailure (NotFailed)]
     [origin (url.http-url-origin (& repository))]
     [report (acquire.new-report)]
     [deadline
@@ -473,10 +488,14 @@
         (Err
           (match (& failure.error)
             [(Transport (or (Io) (Refused)))
-              (if (= failed 0)
-                (checkout-failure (& failure.error))
-                (connect-message failed))]
-            [_ (checkout-failure (& failure.error))]))]
+              (match failed
+                [(NotFailed) (checkout-failure (& failure.error))]
+                [_ (connect-message (& failed))])]
+            [_
+              (stopped-failure
+                (& failure.error)
+                (cancelled?)
+                (>= (sockets.now-ms 0) deadline))]))]
       [(Ok acquired)
         (match (inv.git-inventory-encode (& acquired.inventory))
           [(Ok encoded)
@@ -529,3 +548,26 @@
       (& (package-git-refs-test-error (& snapshot) "https://example.invalid"))
       "could not load the system resolver"
       "named mirror did not report the unavailable system resolver")))
+
+(test
+  package-git-refs-checkout-deadline-stop-times-out
+  (let
+    [stopped : acquire.Error (acquire.Error.Cancelled)]
+    [writer : acquire.Error
+      (acquire.Error.Materialize (materialize.Error.Cancelled 0))]
+    (test.assert-string-eq
+      (& (stopped-failure (& stopped) false true))
+      "timed out fetching the checkout"
+      "an expired fetch reported a cancel")
+    (test.assert-string-eq
+      (& (stopped-failure (& writer) false true))
+      "timed out fetching the checkout"
+      "an expired checkout write reported a cancel")
+    (test.assert-string-eq
+      (& (stopped-failure (& writer) true true))
+      "checkout cancelled"
+      "a requested cancel reported a timeout")
+    (test.assert-string-eq
+      (& (stopped-failure (& stopped) false false))
+      "checkout cancelled"
+      "a stop before the deadline reported a timeout")))

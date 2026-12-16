@@ -430,8 +430,8 @@
         (& (str_cat.str-cat-scoped "cache proof identity " (string.copy name)))
         status))))
 
-;; Host Git still owns the checkout files. Native materialization must also
-;; bind each tracked child to its created handle before replacing that path.
+;; The checkout writer binds each tracked child to its created handle through
+;; the claimed stage directory; only the proofs are rechecked here.
 (define (proof-identity-error [stage : (& Stage)]) : String
   (let
     [dir (& stage.directory)]
@@ -458,8 +458,8 @@
       (& inventory.package-cache-complete-marker-name)
       (& stage.marker))))
 
-;; The inventory borrows the claimed directory. Host Git and proof reads
-;; still use stage.path, so check both names against that claim.
+;; The inventory borrows the claimed directory. Manifest reads still use
+;; stage.path, so check both names against that claim.
 (define (stage-identity-error
   [stage : (& Stage)]
   [staging : (& rooted.Directory)]) : String

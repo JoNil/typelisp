@@ -1,4 +1,4 @@
-;; Offline verification for host-Git package checkouts. The raw commit binds
+;; Offline verification for package checkouts. The raw commit binds
 ;; the inventory root to the lock, reconstructed Git trees bind the record IDs
 ;; to that root, and file contents are checked against their Git blob IDs.
 (import git_checkout_inventory_core as inv)
@@ -29,13 +29,14 @@
 (define (package-cache-inventory-bookkeeping? [name : (& str)])
   (:cold) : bool
   (or
-    (string.eq name ".git")
     (string.eq name (& package-cache-inventory-name))
     (string.eq name (& package-cache-commit-proof-name))
     (string.eq name (& package-cache-metadata-name))
     (string.eq name (& package-cache-complete-marker-name))))
 
 ;; Only an already published checkout can contain generated build outputs.
+;; Entries published by host Git before native checkout may hold a root
+;; `.git`; a new stage is written by TypeLisp alone and may not.
 (defenum CheckoutPolicy
   (Initial)
   (Cached))
@@ -75,6 +76,7 @@
         (string.substring normalized 0 separator))]
     (and
       (not (package-inventory-build-output? normalized))
+      (not (string.eq (& first) ".git"))
       (not (package-cache-inventory-bookkeeping? (& first))))))
 
 (define (package-inventory-commit-format [commit : (& str)])
@@ -490,7 +492,7 @@
   (:cold) : ResultPackageInventoryWalk
   (let
     [cancel checkout.cancel]
-    [outputs
+    [cached
       (match checkout.policy
         [(Initial) false]
         [(Cached) true])]
@@ -523,7 +525,11 @@
           [name (string.substring (& names) start (- end start))]
           (set! start (+ end 1))
           (unless
-            (and root (package-cache-inventory-bookkeeping? (& name)))
+            (and
+              root
+              (or
+                (package-cache-inventory-bookkeeping? (& name))
+                (and cached (string.eq (& name) ".git"))))
             (name_map.insert-ref! (&mut actual) name 1)
             (+= actual-count 1))))
       (while (< cursor (array-length inventory.entries))
@@ -547,7 +553,7 @@
                 (- (string.string-length (& entry.path)) (+ parent-length 1)))]
             [directory : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 1)]
             [target : bool
-              (and outputs root (package-inventory-build-output? name))]
+              (and cached root (package-inventory-build-output? name))]
             (unless
               (and
                 (name_map.contains-borrowed? (& actual) name)
@@ -626,7 +632,7 @@
               (string.copy (& entry.object-id))))))
       (when
         (and
-          outputs
+          cached
           root
           (not tracked-target)
           (name_map.contains-borrowed? (& actual) "target"))

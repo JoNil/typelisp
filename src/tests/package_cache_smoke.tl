@@ -848,23 +848,6 @@
           (package-cache-expect-ok
             (package-cache-write-fixture (&mut second) key)
             "write second stage: ")
-          ;; Keep the tracked proof identical and exercise ordinary deep Git data
-          ;; in the stage which will lose the slot.
-          (let
-            [path : String (fs.path-join (& second-path) ".git")]
-            [depth : i64 0]
-            (package-cache-expect-ok
-              (fs.try-mkdir (& path))
-              "create Git fixture: ")
-            (while (< depth 65)
-              (set! path (fs.path-join (& path) "d"))
-              (package-cache-expect-ok
-                (fs.try-mkdir (& path))
-                "create deep stage directory: ")
-              (+= depth 1))
-            (package-cache-expect-ok
-              (cache.package-cache-write-file (& path) "leaf" "payload")
-              "write deep leaf: "))
           (match (tx.publish!
             (&mut first)
             (& staging)
@@ -887,6 +870,13 @@
           (package-cache-expect-ok
             (cache.package-cache-write-file (& entry) "target/out" "generated")
             "create derived output: ")
+          ;; So is the root `.git` of an entry published by host Git.
+          (package-cache-expect-ok
+            (fs.try-mkdir (& (fs.path-join (& entry) ".git")))
+            "create legacy Git directory: ")
+          (package-cache-expect-ok
+            (cache.package-cache-write-file (& entry) ".git/config" "legacy")
+            "create legacy Git file: ")
           (match (tx.publish!
             (&mut second)
             (& staging)
@@ -991,6 +981,22 @@
                 [(ReusedWinner) unit]
                 [_ (io.panic "second stage did not reuse winner")])]
             [(Err reason) (io.panic (& reason))])
+          ;; The stage which lost the slot is removed with deep untracked data.
+          (let
+            [path : String (fs.path-join (& second-path) "deep")]
+            [depth : i64 0]
+            (package-cache-expect-ok
+              (fs.try-mkdir (& path))
+              "create deep fixture: ")
+            (while (< depth 65)
+              (set! path (fs.path-join (& path) "d"))
+              (package-cache-expect-ok
+                (fs.try-mkdir (& path))
+                "create deep stage directory: ")
+              (+= depth 1))
+            (package-cache-expect-ok
+              (cache.package-cache-write-file (& path) "leaf" "payload")
+              "write deep leaf: "))
           (transaction-finish (&mut second) (& staging))
           (transaction-require
             (and

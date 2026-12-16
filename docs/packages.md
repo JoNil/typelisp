@@ -303,9 +303,10 @@ locked ID, then verifies the checkout's names, file contents, and Git mode
 intent. Git line-ending or filter conversions that change committed bytes are
 rejected.
 
-The root `.git` and cache bookkeeping are outside the inventory. Before
-each publication attempt, the checkout must match the inventory even under
-the root `target/` directory. TypeLisp exclusively creates the four proof
+Cache bookkeeping is outside the inventory. Before each publication attempt,
+the checkout must match the inventory even under the root `target/`
+directory, and a root `.git` is rejected. Only a cache hit ignores a root
+`.git`, which entries published by host Git in older releases contain. TypeLisp exclusively creates the four proof
 files in the staging directory and checks their identities under the slot
 lock before publication. TypeLisp exclusively creates the tracked checkout
 files through the claimed stage directory and verifies them by name, content
