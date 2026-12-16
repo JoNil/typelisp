@@ -76828,25 +76828,27 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [var : i64]
   [fuel : i64]) : i64
+  (opt-bce-mb-copy-root blocks var fuel false))
+
+(define (opt-bce-mb-copy-root
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [var : i64]
+  [fuel : i64]
+  [integer? : bool]) : i64
   (if (<= fuel 0)
     var
     (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view blocks) var)
-      [(No) var]
-      [(Some instr)
-        (match instr
-          [(Mov _ src ty)
-            (if (not (opt-narrow-int-or-char-type? (& ty)))
-              (match src
-                [(Var src-id) (opt-bce-mb-resolve blocks src-id (- fuel 1))]
-                [_ var])
-              var)]
-          [(Cast _ src from-ty to-ty)
-            (if (opt-bounds-dom-reinterpret-cast? from-ty to-ty)
-              (match src
-                [(Var src-id) (opt-bce-mb-resolve blocks src-id (- fuel 1))]
-                [_ var])
-              var)]
-          [_ var])])))
+      [(Some (Mov _ (Var src) ty))
+        (if (if integer?
+          (opt-affine-64bit-type? (& ty))
+          (not (opt-narrow-int-or-char-type? (& ty))))
+          (opt-bce-mb-copy-root blocks src (- fuel 1) integer?)
+          var)]
+      [(Some (Cast _ (Var src) from-ty to-ty))
+        (if (opt-bounds-dom-reinterpret-cast? from-ty to-ty)
+          (opt-bce-mb-copy-root blocks src (- fuel 1) integer?)
+          var)]
+      [_ var])))
 
 ;; A loop-local index as `scale * counter + offset` (OptBceCounterAffine), over
 ;; the loop's blocks.
@@ -77502,17 +77504,25 @@
 ;; copies of a value the loop does not define (`%t = mov %n` with `%n` outside):
 ;; the copy writes `%n` on every trip, so every reading of `%t` is a reading of
 ;; `%n`, and `%n` is what the guard -- which runs before the loop -- can name.
-;; opt-bce-mb-invariant-operand is that resolution, shared with the offset
-;; recovery below.
+;; Only versioning also accepts a carried limit. Tightening still needs its
+;; original compare operand available before the loop.
 (define (opt-bce-mb-counter-compare
   [scan : (& (OptBceMbCounterScan body))]
   [defs : (& defs opt_i64_i64_map.Map)]
   [cmp-lhs : (& ir.CompilerIrValue)]
   [cmp-rhs : (& ir.CompilerIrValue)]
+  [carried? : bool]
   [descending? : bool]
   [shift : i64]
   [bottom? : bool]) : OptBceMbMaybeCounter
-  (match (opt-bce-mb-invariant-operand scan.body-blocks defs cmp-rhs)
+  (match (if carried?
+    (opt-bce-mask-invariant
+      scan.body-blocks
+      defs
+      cmp-rhs
+      scan.preheader
+      scan.latch)
+    (opt-bce-mb-invariant-operand scan.body-blocks defs cmp-rhs))
     [(No) (No)]
     [(Some bound)
       (match (opt-bce-mb-strided-peel scan.body-blocks cmp-lhs 0 8)
@@ -77721,6 +77731,7 @@
   [latch : i64]
   [preheader : i64]
   [cond-var : i64]
+  [version? : bool]
   [bottom? : bool]
   [negated? : bool]) : OptBceMbMaybeCounter
   (match (opt-bce-mb-find-def
@@ -77737,6 +77748,7 @@
             (let
               [direction : OptBceMbCounterDirection
                 (opt-bce-mb-counter-direction (& cmp-op) negated?)]
+              [carried? (and version? (ir.ir-type-i64? ty))]
               (match direction
                 [(No) (No)]
                 [(Ascending shift)
@@ -77745,6 +77757,7 @@
                     defs
                     (& cmp-lhs)
                     (& cmp-rhs)
+                    carried?
                     false
                     shift
                     bottom?)]
@@ -77754,6 +77767,7 @@
                     defs
                     (& cmp-lhs)
                     (& cmp-rhs)
+                    carried?
                     true
                     0
                     bottom?)])))]
@@ -77767,6 +77781,7 @@
   [latch : i64]
   [preheader : i64]
   [cond-var : i64]
+  [version? : bool]
   [negated? : bool]) : OptBceMbMaybeCounter
   (match (opt-bce-mb-counter-of-cond
     body-blocks
@@ -77774,6 +77789,7 @@
     latch
     preheader
     cond-var
+    version?
     true
     negated?)
     [(No)
@@ -77806,6 +77822,7 @@
     latch
     preheader
     cond-var
+    true
     false
     negated?)
     [(No)
@@ -78593,6 +78610,7 @@
                     latch
                     pred
                     cond-var
+                    true
                     negated?))
                   [(Some shape) (return (Some shape))]
                   [(No) unit])]
@@ -80286,15 +80304,12 @@
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [defs : (& defs opt_i64_i64_map.Map)]
   [value : (& value ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
-  (match value
-    [(I64 k) (Some (I64 k))]
-    [(Var raw)
-      (let
-        [id : i64 (opt-bce-mb-resolve body-blocks raw 16)]
-        (if (opt-used-contains defs id)
-          (No)
-          (Some (Var id))))]
-    [_ (No)]))
+  (opt-bce-mask-invariant
+    body-blocks
+    defs
+    value
+    (ir.compiler-ir-label-none)
+    (ir.compiler-ir-label-none)))
 
 ;; A CONDITIONALLY ADVANCING BOUNDED PHI, and why its clause stays in the guard.
 ;;
@@ -81406,91 +81421,51 @@
 ;; not the phi itself is the SAME value from outside the loop, then by induction
 ;; on iterations the phi is that value on every one of them. A second distinct
 ;; incoming value, or an incoming value the loop defines, refuses.
-(define (opt-bce-mb-self-phi-input
-  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
-  [defs : (& defs opt_i64_i64_map.Map)]
-  [phi-id : i64]
-  [value : (& ir.CompilerIrValue)]
-  [found : ir.CompilerIrMaybeValue]
-  [ok : (&mut ok (__tl_dyn-array bool))]) : ir.CompilerIrMaybeValue
-  (let
-    [incoming : ir.CompilerIrMaybeValue
-      (match value
-        [(Var raw)
-          (let
-            [id : i64 (opt-bce-mb-resolve body-blocks raw 16)]
-            (cond
-              ;; the phi's own value, carried around the cycle
-              [(= id phi-id) (No)]
-              [(opt-used-contains defs id)
-                (set! (array-ref ok 0) false)
-                (No)]
-              [else (Some (Var id))]))]
-        [(I64 k) (Some (I64 k))]
-        [_
-          (set! (array-ref ok 0) false)
-          (No)])]
-    (match incoming
-      [(No) found]
-      [(Some outside)
-        (match (& found)
-          [(No) (Some outside)]
-          [(Some seen)
-            (if (opt-value-eq (& seen) (& outside))
-              found
-              (begin
-                (set! (array-ref ok 0) false)
-                (No)))])])))
-
-(define (opt-bce-mb-self-phi-inputs
-  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
-  [defs : (& defs opt_i64_i64_map.Map)]
-  [phi-id : i64]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
-  [found : ir.CompilerIrMaybeValue]
-  [ok : (&mut ok (__tl_dyn-array bool))]) : ir.CompilerIrMaybeValue
-  (let
-    [seed : ir.CompilerIrMaybeValue found]
-    (for [index (iterator.range 0 (cast inputs.len : i64))]
-      (let
-        [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
-        (set!
-          seed
-          (opt-bce-mb-self-phi-input
-            body-blocks
-            defs
-            phi-id
-            (& input.value)
-            seed
-            ok))))
-    seed))
-
+;; For a counter limit, also require the actual preheader and latch edges.
+;; Verified SSA makes the seed available at the end of that preheader. The
+;; versioner's header-phi and loop-taint gates still run before cloning.
 (define (opt-bce-mb-self-phi-value
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [defs : (& defs opt_i64_i64_map.Map)]
-  [id : i64]) : ir.CompilerIrMaybeValue
+  [id : i64]
+  [preheader : i64]
+  [limit-latch : i64]) : ir.CompilerIrMaybeValue
   (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view body-blocks) id)
-    [(No) (No)]
-    [(Some instr)
-      (match instr
-        [(Phi _ inputs pty)
-          (if (not (opt-affine-64bit-type? pty))
-            (No)
-            (let
-              [ok : (__tl_dyn-array bool) (__tl_make-array bool 1)]
-              [_seed : unit (set! (array-ref ok 0) true)]
-              [found : ir.CompilerIrMaybeValue
-                (opt-bce-mb-self-phi-inputs
-                  body-blocks
-                  defs
-                  id
-                  inputs
-                  (No)
-                  (&mut ok))]
-              (if (array-ref ok 0)
-                found
-                (No))))]
-        [_ (No)])]))
+    [(Some (Phi _ inputs pty))
+      (unless (opt-affine-64bit-type? pty) (return (No)))
+      (when
+        (>= limit-latch 0)
+        (return
+          (match (opt-unroll-split-phi-inputs (& inputs) limit-latch)
+            [(Split seed (Var back) pred)
+              (if (and
+                (= pred preheader)
+                (opt-unroll-invariant-bound? defs (& seed))
+                (= (opt-bce-mb-copy-root body-blocks back 16 true) id))
+                (Some seed)
+                (No))]
+            [_ (No)])))
+      (let
+        [seed : ir.CompilerIrMaybeValue (No)]
+        (for [i (iterator.range 0 (cast inputs.len : i64))]
+          (let
+            [input (ir.compiler-ir-phi-input-seq-borrow (& inputs) i)]
+            [outside : ir.CompilerIrValue (Unit)]
+            (match (& input.value)
+              [(Var raw)
+                (let
+                  [root (opt-bce-mb-resolve body-blocks raw 16)]
+                  (when (= root id) (continue))
+                  (when (opt-used-contains defs root) (return (No)))
+                  (set! outside (Var root)))]
+              [(I64 k) (set! outside (I64 k))]
+              [_ (return (No))])
+            (match (& seed)
+              [(No) (set! seed (Some outside))]
+              [(Some seen)
+                (unless (opt-value-eq seen (& outside)) (return (No)))])))
+        seed)]
+    [_ (No)]))
 
 ;; The instruction of `label`'s block computing `op a b`, where the two operands
 ;; are compared as the INVARIANT values they resolve to. `capacity - 1` inside
@@ -81539,10 +81514,20 @@
   [preheader : i64]
   [a : (& a ir.CompilerIrValue)]
   [b : (& ir.CompilerIrValue)]) : bool
-  (match (opt-bce-mask-invariant body-blocks defs a preheader)
+  (match (opt-bce-mask-invariant
+    body-blocks
+    defs
+    a
+    preheader
+    (ir.compiler-ir-label-none))
     [(No) false]
     [(Some va)
-      (match (opt-bce-mask-invariant body-blocks defs b preheader)
+      (match (opt-bce-mask-invariant
+        body-blocks
+        defs
+        b
+        preheader
+        (ir.compiler-ir-label-none))
         [(No) false]
         [(Some vb) (opt-value-eq (& va) (& vb))])]))
 
@@ -81577,28 +81562,31 @@
               lhs
               rhs))])]))
 
-;; The invariant value a MASK operand names: the ordinary loop-invariance test
-;; first, then, in a multi-block loop only, P-E's two relaxations -- a header phi
-;; the loop never changes, and a pure integer expression over such values that
-;; the preheader already computed. `preheader` is what selects them; a caller
-;; without a preheader block passes `ir.compiler-ir-label-none`.
+;; Resolve copies once. Only callers with a preheader may look through a
+;; self phi. Supplying the latch requests the stricter counter-limit proof.
 (define (opt-bce-mask-invariant
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [defs : (& defs opt_i64_i64_map.Map)]
   [value : (& value ir.CompilerIrValue)]
-  [preheader : i64]) : ir.CompilerIrMaybeValue
-  (match (opt-bce-mb-invariant-operand body-blocks defs value)
-    [(Some invariant) (Some invariant)]
-    [(No)
-      (if (< preheader 0)
-        (No)
-        (match value
-          [(Var raw)
+  [preheader : i64]
+  [limit-latch : i64]) : ir.CompilerIrMaybeValue
+  (match value
+    [(I64 k) (Some (I64 k))]
+    [(Var raw)
+      (unless (opt-used-contains defs raw) (return (Some (Var raw))))
+      (let
+        [id (opt-bce-mb-copy-root body-blocks raw 16 (>= limit-latch 0))]
+        (cond
+          [(and (!= id raw) (not (opt-used-contains defs id))) (Some (Var id))]
+          [(< preheader 0) (No)]
+          [else
             (opt-bce-mb-self-phi-value
               body-blocks
               defs
-              (opt-bce-mb-resolve body-blocks raw 16))]
-          [_ (No)]))]))
+              id
+              preheader
+              limit-latch)]))]
+    [_ (No)]))
 
 (define (opt-bce-mask-operand
   [all-blocks : (& all-blocks ir.CompilerIrBlockList)]
@@ -81617,7 +81605,12 @@
   [defs : (& defs opt_i64_i64_map.Map)]
   [preheader : i64]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
-  (match (opt-bce-mask-invariant body-blocks defs value preheader)
+  (match (opt-bce-mask-invariant
+    body-blocks
+    defs
+    value
+    preheader
+    (ir.compiler-ir-label-none))
     [(Some mask) (Some mask)]
     [(No)
       ;; A mask the loop recomputes out of values it never changes: the
@@ -81705,7 +81698,12 @@
   (match (& set)
     [(No) (No)]
     [(Some _)
-      (match (opt-bce-mask-invariant body-blocks defs value preheader)
+      (match (opt-bce-mask-invariant
+        body-blocks
+        defs
+        value
+        preheader
+        (ir.compiler-ir-label-none))
         [(Some raw-bound)
           (let
             ;; Only a multi-block loop has a preheader whose own copy can be
@@ -87038,6 +87036,7 @@
     latch
     preheader
     cond-var
+    false
     false)
     [(Some iphi seed _ _ step delta _ offset interval?)
       (if (and (not interval?) (= step 1) (= delta 0) (opt-i64-zero? offset))
@@ -88942,6 +88941,7 @@
                             latch
                             pred
                             cond-var
+                            false
                             false)]
                         (opt-unroll-mb-shape-finish
                           blocks

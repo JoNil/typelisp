@@ -77716,7 +77716,12 @@ return 0" true)
   (match (let
     [body-blocks (opt-pe-loop-blocks back)]
     [defs (opt-pe-loop-defs 2)]
-    (opt.opt-bce-mb-self-phi-value body-blocks defs 1))
+    (opt.opt-bce-mb-self-phi-value
+      body-blocks
+      defs
+      1
+      (ir.compiler-ir-label "preheader")
+      (ir.compiler-ir-label-none)))
     [(No) (- 0 1)]
     [(Some value)
       (match value
@@ -79407,6 +79412,214 @@ done:
                     (= then-label (ir.compiler-ir-label then-text))
                     (= else-label (ir.compiler-ir-label else-text)))]
                 [_ false])))])]))
+
+;; A rotated scan with a zero-trip bypass and an early exit. Keep the compare
+;; copy separate from the latch input so changing the latter really changes
+;; the bound on the next trip, even if it is another external value.
+(define (opt-bce-limit-phi-text) : String
+  "function @scan(n=%0:i64, len=%1:i64, stop=%2:i64) -> i64 vars 16 {
+   entry:
+     %3 = lt 0, %0 : i64
+     branch %3, land, empty
+   land:
+     jump header
+   header:
+     %4 = phi [%0, land], [%9, latch] : i64
+     %5 = phi [0, land], [%8, latch] : i64
+     jump read
+   read:
+     %6 = cast %5 : i64 to u64
+     %7 = cast %1 : i64 to u64
+     bounds_check %6, %7 message \"first\"
+     %10 = eq %5, %2 : i64
+     branch %10, found, latch
+   latch:
+     %8 = add %5, 1 : i64
+     %11 = mov %4 : i64
+     %9 = mov %11 : i64
+     %12 = lt %8, %11 : i64
+     branch %12, header, done
+   empty:
+     return -1
+   found:
+     return 1
+   done:
+     return 0
+   }")
+
+(define (opt-bce-limit-block
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label : String]) : String
+  (irt.instrs-text
+    (opt.opt-bce-mb-find-block-seq
+      (ir.compiler-ir-block-list-view blocks)
+      (ir.compiler-ir-label label))))
+
+(test
+  bce-version-mb-carried-limit
+  (let
+    [func
+      (irt.func
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "%10 = eq"
+          "bounds_check %5, %0 message \"second\"
+     %10 = eq"))]
+    [before (opt.opt-function-blocks (& func))]
+    [out (opt.opt-bce-version-function (& func))]
+    [blocks (opt.opt-function-blocks (& out))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "valid rotated loop")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "valid guard and clones")
+    (test.assert-true
+      (string.eq
+        (opt-bce-limit-block (& before) "entry")
+        (opt-bce-limit-block (& blocks) "entry"))
+      "zero trips bypass both loops")
+    (test.assert-true
+      (opt-bce-lp-branch-is?
+        (& blocks)
+        "header__bce_guard"
+        "header__bce_fast"
+        "header")
+      "guard failure selects the original loop")
+    (test.assert-true
+      (string.contains
+        (& (opt-bce-limit-block (& blocks) "header__bce_guard"))
+        "le %0, %1")
+      "the guard compares the external limit seed with the independent length")
+    (test.assert-i64-eq
+      (opt-bce-version-test-block-checks
+        (& blocks)
+        (ir.compiler-ir-label "read__bce_fast"))
+      0
+      "the fast scan is check-free")
+    (test.assert-true
+      (opt-bce-lp-branch-is?
+        (& blocks)
+        "read__bce_fast"
+        "found"
+        "latch__bce_fast")
+      "the fast scan can still break")
+    (test.assert-true
+      (string.eq
+        (opt-bce-limit-block (& before) "read")
+        (opt-bce-limit-block (& blocks) "read"))
+      "the checked path retains both original diagnostics in order")))
+
+(test
+  bce-version-mb-limit-edges
+  (let
+    [top
+      (irt.func
+        "function @top(n=%0:i64, len=%1:i64) -> i64 vars 10 {
+       entry:
+         jump header
+       header:
+         %2 = phi [%8, latch], [%0, entry] : i64
+         %3 = phi [0, entry], [%7, latch] : i64
+         %4 = lt %3, %2 : i64
+         branch %4, read, done
+       read:
+         bounds_check %3, %1 message \"read\"
+         jump latch
+       latch:
+         %6 = cast %2 : i64 to u64
+         %7 = add %3, 1 : i64
+         %8 = cast %6 : u64 to i64
+         jump header
+       done:
+         return 0
+       }")]
+    [join
+      (irt.func
+        "function @join(n=%0:i64, len=%1:i64) -> i64 vars 10 {
+       entry:
+         jump header
+       header:
+         %3 = phi [0, entry], [%7, latch] : i64
+         bounds_check %3, %1 message \"read\"
+         %4 = eq %3, 1 : i64
+         branch %4, left, right
+       left:
+         jump latch
+       right:
+         jump latch
+       latch:
+         %6 = phi [%0, left], [%0, right] : i64
+         %7 = add %3, 1 : i64
+         %8 = lt %7, %6 : i64
+         branch %8, header, done
+       done:
+         return 0
+       }")]
+    (test.assert-i64-eq
+      (opt-bce-lp-fast-checks (& top) "read__bce_fast")
+      0
+      "the top test uses the same seed through bit-preserving casts")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& join))))
+      "valid internal join")
+    (test.assert-i64-eq
+      (opt-bce-lp-reason (& join))
+      (opt.opt-bce-reason-not-a-counter)
+      "equal inputs on internal edges do not establish a preheader seed")))
+
+(test
+  bce-version-mb-carried-limit-refusals
+  (let
+    [cases
+      (array
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "mov %11 : i64"
+          "add %11, 1 : i64")
+        (string.replace (opt-bce-limit-phi-text) "mov %11 : i64" "mov %2 : i64")
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "%9 = mov %11 : i64"
+          "%13 = cast %11 : i64 to u32
+     %9 = cast %13 : u32 to i64")
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "%11 = mov %4 : i64"
+          "%13 = cast %4 : i64 to i32
+     %11 = cast %13 : i32 to i64")
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "lt %8, %11 : i64"
+          "lt %8, %11 : u64")
+        (string.replace
+          (opt-bce-limit-phi-text)
+          "jump header"
+          "%13 = addr_of %0
+     jump header"))]
+    (test.assert-i64-eq
+      (opt-bce-lp-fast-checks
+        (& (irt.func (opt-bce-limit-phi-text)))
+        "read__bce_fast")
+      0
+      "the unmodified single-check control versions")
+    (for [i (iterator.range 0 (array-length cases))]
+      (let
+        [func (irt.func (string.copy (& (array-ref cases i))))]
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+          "valid refusal fixture")
+        (test.assert-i64-eq
+          (opt-bce-lp-reason (& func))
+          (if (= i (- (array-length cases) 1))
+            (opt.opt-bce-reason-addr-taken)
+            (opt.opt-bce-reason-not-a-counter))
+          (string.copy (& (array-ref cases i))))
+        (test.assert-true
+          (string.eq
+            (irt.blocks-text (opt.opt-function-blocks (& func)))
+            (irt.blocks-text (opt-bce-lp-versioned (& func))))
+          "changing, unequal, narrowing, unsigned and address-exposed limits retain the checked loop")))))
 
 (define (compiler-optimize-bce-latch-polarity-self-test) : i64
   (let
