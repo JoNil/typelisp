@@ -1,8 +1,8 @@
 ;; Use-time revalidation of sealed toolchain files beneath logical root
 ;; bindings on Linux (#7508): escapes, symlinks, nonregular nodes, wrong
-;; size, kind and digest are rejected by row; two safe roots holding the same
-;; bytes validate to the same inventory; the Linux importer's observations
-;; come from the same walk. No installed toolchain is needed.
+;; size, kind (a tool must be a host ELF executable) and digest are rejected
+;; by row; two safe roots holding the same bytes validate to the same
+;; inventory; the Linux importer's observations come from the same walk. No installed toolchain is needed.
 (import native_link_manifest_types as n)
 (import toolchain_profile_linux_import as linux_import)
 (import toolchain_profile_linux_import_types as t)
@@ -265,6 +265,23 @@
       "archive sealed as an ELF object"
       (& sys)
       (seal "usr/lib/libc.a" (rv.ElfFile) (libc))
+      "wrong-kind")
+    ;; A tool runs on this Linux host: an ELF executable, never a PE image.
+    (expect-row!
+      "ELF tool sealed as a host executable"
+      (& sys)
+      (seal "usr/lib/crt1.o" (rv.HostExecutable) (crt1))
+      "admitted")
+    (write!
+      (str_cat.str-cat (string.copy (& sys)) "/usr/lib/tool.exe")
+      (byte_buf.from-string "MZ PE tool image"))
+    (expect-row!
+      "PE tool on a Linux host"
+      (& sys)
+      (seal
+        "usr/lib/tool.exe"
+        (rv.HostExecutable)
+        (byte_buf.from-string "MZ PE tool image"))
       "wrong-kind")
     ;; Same length, different bytes, after the row was sealed.
     (write!

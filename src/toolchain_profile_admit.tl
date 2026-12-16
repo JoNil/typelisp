@@ -79,23 +79,20 @@
   (set! (array-ref (deref roots) role) (string.copy id))
   true)
 
-;: Whether `content` is an exact SHA-256 v1 identity.
+;: Whether `content` names an exact identity; the common validator checks
+;: that every identity is SHA-256 v1.
 (define (sealed? [content : (& n.ExpectedContent)]) : bool
   (match content
-    [(n.ExactContent identity) (= identity.algorithm-version (cast 1 : u32))]
+    [(n.ExactContent _) true]
     [_ false]))
 
-;; Every import seals each file it selects and each tool it ran. Search
-;; directories are separate rows and carry no digest.
+;; Every import seals each file it selects; a tool row always carries its
+;; identity. Search directories are separate rows and carry no digest.
 (define (content-rejection [profile : (& p n.NativeToolchainProfile)]) : String
   (for [i (iterator.range 0 (array-length (& profile.files)))]
     (unless
       (sealed? (& (array-ref profile.files i).path.content))
       (return "profile.files.content")))
-  (for [i (iterator.range 0 (array-length (& profile.tools)))]
-    (unless
-      (= (array-ref profile.tools i).content.algorithm-version (cast 1 : u32))
-      (return "profile.tools.content")))
   (match (& profile.interpreter)
     [(n.ExplicitInterpreter path)
       (unless (sealed? (& path.content)) (return "profile.interpreter.content"))]

@@ -44,13 +44,15 @@
   16777216)
 
 ;: Only an explicit import carries a checked mode. The driver cache uses
-;: its own keys and has no import mode.
+;: its own keys and has no import mode. `generation` is the hex SHA-256
+;: trailer of the record's bytes: a selection pins it.
 (defstruct StoredProfile
   (key String)
   (mode String)
   (profile n.NativeToolchainProfile)
   (frame (__tl_dyn-array u8))
-  (bindings rv.ToolchainRootBindings))
+  (bindings rv.ToolchainRootBindings)
+  (generation String))
 
 (defenum LoadResult
   (Loaded StoredProfile)
@@ -213,6 +215,15 @@
           true)]
       [_ false])))
 
+;: The hex text of a checked record's SHA-256 trailer.
+(define (trailer-hex [data : (& (__tl_dyn-array u8))]) : String
+  (let
+    [body : i64 (- (array-length data) 32)]
+    [octets : (Array u8 32) (make-array u8 32)]
+    (for [i (iterator.range 0 32)]
+      (set! (array-ref octets i) (array-ref data (+ body i))))
+    (sha.to-hex (& (sha.Sha256Digest octets)))))
+
 (define import-prefix : String
   "import profile ")
 
@@ -337,6 +348,7 @@
         (return (Stale "record magic differs"))))
     (when (not (trailer-ok? (& data))) (return (Stale "record digest differs")))
     (let
+      [generation : String (trailer-hex (& data))]
       [c : Cursor (Cursor data (- length 32) 8)]
       (when
         (!= (get-u32 (&mut c)) (cast store-version : i64))
@@ -365,7 +377,8 @@
             (match (admit-frame (& key) (& frame) (& bindings))
               [(Rejected why) (Stale why)]
               [(Admitted profile mode)
-                (Loaded (StoredProfile key mode profile frame bindings))])))))))
+                (Loaded
+                  (StoredProfile key mode profile frame bindings generation))])))))))
 
 ;; Entries on disk.
 ;: Load the record at `path` under any key.
@@ -494,35 +507,39 @@
   [key : (& str)]
   [frame : (& (__tl_dyn-array u8))]
   [bindings : (& rv.ToolchainRootBindings)]) : SaveResult
+  (match (admit-frame key frame bindings)
+    [(Rejected problem) (return (SaveFailed problem))]
+    [(Admitted _ _) unit])
+  (let
+    [record : byte_buf.ByteBuf (encode-record key frame bindings)]
+    (if (byte_buf.empty? (& record))
+      (SaveFailed "cannot encode the record")
+      (publish! path (& record)))))
+
+;: Publish `record` at `path`: unchanged when it already holds those bytes,
+;: else a create-only stage, flushed and closed, atomically renamed over it.
+(define (publish! [path : (& str)] [record : (& byte_buf.ByteBuf)]) : SaveResult
   (let
     [why : String "cannot stage the record"]
-    (match (admit-frame key frame bindings)
-      [(Rejected problem) (return (SaveFailed problem))]
-      [(Admitted _ _) unit])
-    (let
-      [record : byte_buf.ByteBuf (encode-record key frame bindings)]
-      (when
-        (byte_buf.empty? (& record))
-        (return (SaveFailed "cannot encode the record")))
-      (when (holds? path (& record)) (return (Unchanged)))
-      (remove-stale-stages! path)
-      (for [attempt (iterator.range 0 8)]
+    (when (holds? path record) (return (Unchanged)))
+    (remove-stale-stages! path)
+    (for [attempt (iterator.range 0 8)]
+      (let
+        [stage : String (stage-path path attempt)]
+        (set! why (write-stage (& stage) (byte_buf.as-bytes record)))
+        (when
+          (string.eq (& why) "")
+          (return
+            (match (fs.try-atomic-replace (& stage) path)
+              [(OkIoUnit) (Saved)]
+              [(ErrIoUnit replace-why)
+                (let
+                  [_ (fs.try-remove-file-if-exists (& stage))]
+                  (SaveFailed (io.error-message replace-why)))])))
         (let
-          [stage : String (stage-path path attempt)]
-          (set! why (write-stage (& stage) (byte_buf.as-bytes (& record))))
-          (when
-            (string.eq (& why) "")
-            (return
-              (match (fs.try-atomic-replace (& stage) path)
-                [(OkIoUnit) (Saved)]
-                [(ErrIoUnit replace-why)
-                  (let
-                    [_ (fs.try-remove-file-if-exists (& stage))]
-                    (SaveFailed (io.error-message replace-why)))])))
-          (let
-            [_ (fs.try-remove-file-if-exists (& stage))]
-            unit)))
-      (SaveFailed why))))
+          [_ (fs.try-remove-file-if-exists (& stage))]
+          unit)))
+    (SaveFailed why)))
 
 ;: Create `dir` and each missing ancestor; false when it is not a directory
 ;: afterwards. A symbolic link to a directory, as a relocated `~/.cache` is,
@@ -607,3 +624,151 @@
             (string.copy suffix)
             ".profile")))]
     [_ ""]))
+
+;; Selection (#7368). One machine-local record per target names the stored
+;; import builds use and pins the generation (record digest) it was selected
+;; at, so a record replaced since (a reimport, or a crash between the record
+;; and the selection) is refused rather than used: rerun `toolchain select`.
+;: The mode an id names by its suffix and whether it is a Linux import;
+;: mode "" when the id ends in no importer mode.
+(defstruct IdMode
+  (mode String)
+  (linux? bool))
+
+(define (id-mode [id : (& str)]) : IdMode
+  (unless (core.id? id) (return (IdMode "" false)))
+  (for [i (iterator.range 0 import_core.mode-count)]
+    (let
+      [mode (import_core.mode-key i)]
+      (when (mode-suffix? id (& mode)) (return (IdMode mode true)))))
+  (for [crt (iterator.range 0 4)]
+    (for [output (iterator.range 0 wi.output-count)]
+      (let
+        [mode (wi.profile-mode crt output)]
+        (when (mode-suffix? id (& mode)) (return (IdMode mode false))))))
+  (IdMode "" false))
+
+(define selection-magic : String
+  "typelisp toolchain selection v1\n")
+
+;: The selection record of Linux (`linux?`) or Windows builds in `dir`.
+(define (selection-path [dir : (& str)] [linux? : bool]) : String
+  (fs.path-join
+    dir
+    (if linux?
+      "selected-linux.selection"
+      "selected-windows.selection")))
+
+(defenum SelectionRead
+  (NoSelection)
+  (Selected String String)
+  (SelectionBad String))
+
+(define (hex-digest? [text : (& str)]) : bool
+  (and
+    (= (string.string-length text) 64)
+    (all? [i (iterator.range 0 64)]
+      (let
+        [c (string.string-ref text i)]
+        (or (and (>= c '0') (<= c '9')) (and (>= c 'a') (<= c 'f')))))))
+
+;: The selection in `dir` for Linux (`linux?`) or Windows builds: its id and
+;: pinned generation. A record that is not exactly one v1 selection of an
+;: id of that target is bad, never ignored.
+(define (read-selection [dir : (& str)] [linux? : bool]) : SelectionRead
+  (let
+    [path : String (selection-path dir linux?)]
+    (match (fs.try-file-metadata (& path))
+      [(ErrFsMetadata _) (NoSelection)]
+      [(OkFsMetadata metadata)
+        (unless
+          (and
+            (fs.file-kind-regular? (fs.metadata-kind metadata))
+            (<= (fs.metadata-size metadata) 4096))
+          (return (SelectionBad "selection is not a small regular file")))
+        (match (io.try-read-file (& path))
+          [(ErrIoBytes _) (SelectionBad "selection cannot be read")]
+          [(OkIoBytes bytes)
+            (let
+              [text : String
+                (byte_buf.bytes-to-string (byte_buf.as-bytes (& bytes)))]
+              [head : i64 (string.string-length (& selection-magic))]
+              [length : i64 (string.string-length (& text))]
+              (unless
+                (string.is-string-prefix-at (& text) (& selection-magic) 0)
+                (return (SelectionBad "selection version differs")))
+              (let
+                [id-end : i64 (string.index-of-byte (& text) head 10)]
+                [generation-end : i64
+                  (if (< id-end 0)
+                    -1
+                    (string.index-of-byte (& text) (+ id-end 1) 10))]
+                (unless
+                  (= generation-end (- length 1))
+                  (return (SelectionBad "selection is malformed")))
+                (let
+                  [id : String (string.substring (& text) head (- id-end head))]
+                  [generation : String
+                    (string.substring
+                      (& text)
+                      (+ id-end 1)
+                      (- generation-end (+ id-end 1)))]
+                  [mode : IdMode (id-mode (& id))]
+                  (cond
+                    [(or
+                        (string.eq (& mode.mode) "")
+                        (!= mode.linux? linux?)
+                        (not (hex-digest? (& generation))))
+                      (SelectionBad "selection is malformed")]
+                    [else (Selected id generation)]))))])])))
+
+;: Select `stored` for builds of its target in `dir`, pinning its generation.
+(define (select! [dir : (& str)] [stored : (& StoredProfile)]) : SaveResult
+  (publish!
+    (&
+      (selection-path
+        dir
+        (match stored.profile.target
+          [(n.LinuxX86_64) true]
+          [_ false])))
+    (&
+      (byte_buf.from-string
+        (cat.str-cat
+          (string.copy (& selection-magic))
+          (string.copy (& stored.profile.id))
+          "\n"
+          (string.copy (& stored.generation))
+          "\n")))))
+
+;: Remove the selection of Linux (`linux?`) or Windows builds in `dir`.
+(define (clear-selection! [dir : (& str)] [linux? : bool]) : bool
+  (match (fs.try-remove-file-if-exists (& (selection-path dir linux?)))
+    [(OkIoUnit) true]
+    [_ false]))
+
+;: The record of the stored import `id` in `dir`, at `generation` when that
+;: is not "". Revalidating its files is the caller's next step.
+(define (load-selected [dir : (& str)] [id : (& str)] [generation : (& str)]) : LoadResult
+  (let
+    [mode : IdMode (id-mode id)]
+    (when
+      (string.eq (& mode.mode) "")
+      (return (Stale "not a stored profile id (it must end in an import mode)")))
+    (when
+      (string.eq dir "")
+      (return (Stale "no configuration root holds stored profiles")))
+    (match (load
+      (& (entry-path dir id (& mode.mode)))
+      (& (import-key id (& mode.mode))))
+      [(Stale why)
+        (Stale
+          (if (string.eq (& why) "no record")
+            "no stored profile has this id (see toolchain show)"
+            why))]
+      [(Loaded stored)
+        (if (or
+          (string.eq generation "")
+          (string.eq (& stored.generation) generation))
+          (Loaded stored)
+          (Stale
+            "the stored record was replaced after it was selected; rerun toolchain select"))])))

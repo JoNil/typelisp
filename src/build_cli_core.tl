@@ -758,6 +758,8 @@
           unit]
         [(cli_option.cli-package-option! (&mut options) (&mut args)) unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
+        [(cli_option.cli-toolchain-profile-option! (&mut options) (&mut args))
+          unit]
         [(string.eq args.name "-o")
           (if has-output
             (cli_option.cli-args-fail!
@@ -823,6 +825,7 @@
             --package-link <scope> <field> <value> --worker-cache-remote <component> <public>
             --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
+            --worker-toolchain-profile <id> <origin> <generation> <store>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest> <package-policy>
             --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> --worker-lint <package> <manifest> <remap-from> <remap-to> <mode> <logical> <bound> <remapped> --worker-lint-rule <rule> <level> "
           (cli_option.cli-package-options)
@@ -871,6 +874,8 @@
     [has-tools : bool false]
     [has-invocation : bool false]
     [tools : native_tools.SourceToolBindings (native_tools.empty-bindings)]
+    [selected : native_tools.SelectionSource
+      (native_tools.SelectionSource "" "" "" "")]
     [sysroot : cli_option.TliSysrootOptions
       (cli_option.TliSysrootOptions "" false "" "" "" "")]
     [options : cli_option.CliCompileOptions
@@ -1121,8 +1126,17 @@
                 (cli_option.cli-args-value-at (& args) 5)
                 (cli_option.cli-args-value-at (& args) 6)
                 (cli_option.cli-args-value-at (& args) 7)
-                (cli_option.cli-args-value-at (& args) 8))))
+                (cli_option.cli-args-value-at (& args) 8))
+              (native_tools.AmbientTools)))
           (set! has-tools true)]
+        [(string.eq args.name "--worker-toolchain-profile")
+          (set!
+            selected
+            (native_tools.SelectionSource
+              (cli_option.cli-args-value-at (& args) 1)
+              (cli_option.cli-args-value-at (& args) 2)
+              (cli_option.cli-args-value-at (& args) 3)
+              (cli_option.cli-args-value-at (& args) 4)))]
         [(string.eq args.name "--worker-tool-env")
           (set!
             tools
@@ -1200,6 +1214,19 @@
           (match options.target
             [(Linux) (set! options.paths.native-tools.linux tools)]
             [(Windows) (set! options.paths.native-tools.windows tools)]))
+        ;; The parent resolved the selection once. A worker whose package
+        ;; links an artifact loads that same generation and revalidates it
+        ;; before its first tool use; a library worker runs no tool.
+        (unless
+          (string.eq (& selected.id) "")
+          (let
+            [why : String
+              (native_tools.select-worker!
+                (&mut options.paths.native-tools)
+                (target_cfg.clone-compiler-target-cfg (& options.target))
+                selected
+                (build-package-kind-entry? manifest.kind))]
+            (unless (string.eq (& why) "") (return (Err why)))))
         (set! options.paths.sysroot sysroot)
         (set! options.paths.extra-tli-paths extra-tli)
         (set! manifest.deps (load.compiler-pkg-deps-from-list resolved-deps))
@@ -5747,7 +5774,23 @@
       (string.copy (& tools.cwd)))
     (build-package-transcript-field
       "inherited-env-sha256"
-      (build-package-environment-digest (& tools.inherited-env)))))
+      (build-package-environment-digest (& tools.inherited-env)))
+    ;; A selected profile's record generation pins its tools, files and roots.
+    (match (& tools.selection)
+      [(ProfileSealed sealed)
+        (build-package-selection-transcript (& sealed.source))]
+      [(ProfilePending source) (build-package-selection-transcript source)]
+      [_ (string.copy "")])))
+
+(define (build-package-selection-transcript
+  [source : (& native_tools.SelectionSource)])
+  (:cold) : String
+  (build-package-transcript-field
+    "toolchain-profile"
+    (str_cat.str-cat
+      (string.copy (& source.id))
+      " "
+      (string.copy (& source.generation)))))
 
 (define (build-package-link-path-transcript [path : String])
   (:cold) : ResultBuildString
@@ -11041,7 +11084,14 @@
   (set!
     options.target
     (load.compiler-pkg-graph-target (& manifest.settings) (& options)))
-  options)
+  ;; Seal a selected toolchain profile once for the graph and its workers;
+  ;; a rejection stays in the bindings and stops the build before any tool.
+  (let
+    [_why : String
+      (native_tools.resolve!
+        (&mut options.paths.native-tools)
+        (target_cfg.clone-compiler-target-cfg (& options.target)))]
+    options))
 
 (define (build-package-graph-manifest-inputs
   [manifest-path : (& str)]
@@ -11271,6 +11321,9 @@
       (string.eq sysroot-error "")
       (events.report-error sysroot-error)
       (return 1))
+    (let
+      [why : String (native_tools.selection-problem (& tools))]
+      (unless (string.eq (& why) "") (events.report-error why) (return 1)))
     ;; The graph holds the root's test-validation view. Production emission,
     ;; catalogs, and link inputs later narrow it to the normal view.
     (match (build-package-resolve-manifest-deps
@@ -11533,6 +11586,8 @@
         [(tli_cli.tli-sysroot-option! (&mut options.paths.sysroot) (&mut args))
           unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
+        [(cli_option.cli-toolchain-profile-option! (&mut options) (&mut args))
+          unit]
         [(string.eq args.name "-o")
           (if has-output
             (cli_option.cli-args-fail!
@@ -11583,9 +11638,21 @@
         (let
           [resolved : load.ResolvedCompilerConfig
             (load.compiler-resolve-source-config (& options))]
+          [why : String
+            (native_tools.resolve!
+              (&mut options.paths.native-tools)
+              (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
           (set! options.paths.debug-info resolved.values.debug)
-          (Ok
-            (Config source resolved output has-output link-inputs options.paths)))]
+          (if (string.eq (& why) "")
+            (Ok
+              (Config
+                source
+                resolved
+                output
+                has-output
+                link-inputs
+                options.paths))
+            (Err why)))]
       [has-output (Err "build: -o requires a source file argument")]
       [else (Err "build: expected source path")])))
 
@@ -11678,6 +11745,9 @@
       (string.eq sysroot-error "")
       (events.report-error sysroot-error)
       (return 1))
+    (let
+      [why : String (native_tools.selection-problem tools)]
+      (unless (string.eq (& why) "") (events.report-error why) (return 1)))
     (match (build-package-resolve-manifest-deps
       (&mut graph-options.paths)
       (string.copy (& normalized-path))

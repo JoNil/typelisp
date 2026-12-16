@@ -103,6 +103,7 @@ Summary:
     --link-search <dir>\t            Add a native linker library search directory
     --link-arg <arg>\t               Pass a raw native linker argument
     --link-explain <file>\t          Write why the internal linker kept or dropped each input
+    --toolchain-profile <id>\t       Use this stored toolchain profile (toolchain show) for native tools
     --cfg <name>\t                   Enable a repeatable compile-time cfg predicate name
     --max-errors <n>\t               Errors reported per compiled root before stopping (1 to 1000000; default 50)
     --stdlib-root <dir>\t            Search root for stdlib/... imports
@@ -237,6 +238,7 @@ Summary:
     --link-lib <name>\t              Link a named native library for source builds
     --link-search <dir>\t            Add a source linker search path
     --link-arg <arg>\t               Pass a raw source linker argument
+    --toolchain-profile <id>\t       Use this stored toolchain profile (toolchain show) for native tools
 "
     ""))
 
@@ -644,6 +646,7 @@ Summary:
     --link-lib <name>\t              Link a named native library for source runs
     --link-search <dir>\t            Add a native linker library search directory for source runs
     --link-arg <arg>\t               Pass a raw native linker argument for source runs
+    --toolchain-profile <id>\t       Use this stored toolchain profile (toolchain show) for native tools
     --sysroot <dir>\t                Select a prebuilt stdlib sysroot
     --no-prebuilt-stdlib\t           Skip prebuilt stdlib discovery
 "
@@ -681,6 +684,7 @@ Summary:
     --verbose\t                      Report effective jobs and staging usage
     --message-format <human|json>\t  Write versioned NDJSON test events to stdout in json mode
     --junit <path>\t                 Also write a JUnit XML report atomically to path
+    --toolchain-profile <id>\t       Use this stored toolchain profile (toolchain show) for native tools
     --prefix-cache-stats\t           Print typecheck prefix-cache stats for a batch
     --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward when no file is provided
     --profile dev|release\t          Package profile (default dev)
@@ -794,12 +798,13 @@ Summary:
   (CommandPage
     "toolchain"
     "Discover an installed toolchain for explicit import"
-    "discover-linux import-windows discover-windows show"
+    "discover-linux import-windows discover-windows show select"
     "Usage:
     typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>] [--store]
     typelisp toolchain import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]
     typelisp toolchain discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]
     typelisp toolchain show [--machine] [--local]
+    typelisp toolchain select (<id> | --clear <linux|windows>)
 
 Commands:
     discover-linux    Probe one x86-64 Linux GCC or Clang driver in a clean
@@ -813,6 +818,8 @@ Commands:
                       named directly or selected through a caller-named vswhere,
                       and one Windows SDK root, then import them
     show              List the stored profiles by logical identity
+    select            Select a stored profile for builds of its target, or
+                      clear the selection
 
 Summary:
     PATH is never searched. Probes run with an empty environment in a new
@@ -829,7 +836,12 @@ Summary:
     record untouched. Windows imports with --store require real tool files.
     Reimport after moving or changing a toolchain. show reads the records
     without discovery or repair and redacts local roots unless --local.
-    Saving a profile does not select it for builds.
+    Saving a profile does not select it for builds: --select <mode> after
+    --store, or toolchain select <id>, does, per target, pinning the record's
+    generation; build, run and test --toolchain-profile <id> selects one for
+    one invocation. A selected profile's files are revalidated before the
+    first tool use and no CC, TYPELISP_*, PATH, LIB or MSVC lookup runs; a
+    reimport after selection must be selected again.
 "
     "    --driver <path>	                discover-linux: absolute path of the driver to probe
     --dialect <gcc|clang>	          discover-linux: declared driver command-line dialect
@@ -856,6 +868,8 @@ Summary:
     --crt-modes <list>	             Comma list of md, mdd, mt, mtd (default all)
     --profile-id <id>	              Profile id prefix (default linux-<dialect> or windows-msvc)
     --store	                        Store each imported profile in the configuration root
+    --select <mode>	                With --store: select <profile-id>.<mode> for builds
+    --clear <linux|windows>	        select: remove that target's selection
     --machine	                      show: print the versioned JSON form
     --local	                        show: reveal the bound local roots
 "

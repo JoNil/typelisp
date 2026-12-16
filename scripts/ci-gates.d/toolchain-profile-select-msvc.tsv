@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+toolchain-profile-select-msvc	94	windows	Windows build under a selected stored MSVC profile	bootstrap-compiler	stage2	2048	-	scripts/verify-codegen-cases.sh tests/toolchain/profile-select-msvc.cases	-	windows-2	compiler,stdlib,corpus	Imports and selects the runner's x64 MSVC toolset and SDK libraries, then host-links and runs a program through the profile with TYPELISP_WINDOWS_LINK and LIB poisoned.

@@ -994,6 +994,27 @@
     args
     (string.concat3-borrowed "" (& args.name) " was provided more than once")))
 
+;: The option that selects a stored toolchain profile for a build, run or
+;: test (`native_tool_config_core`).
+(define cli-toolchain-profile-spec : String
+  " --toolchain-profile <id>")
+
+(define (cli-toolchain-profile-option!
+  [options : (&mut options CliCompileOptions)]
+  [args : (&mut args CliArgs)])
+  (:cold) : bool
+  (unless (string.eq args.name "--toolchain-profile") (return false))
+  (let
+    [id : String (cli-args-value args)]
+    (cond
+      [(native_tools.explicit? (& options.paths.native-tools))
+        (cli-option-duplicate! args)]
+      [(= (string.string-length (& id)) 0)
+        (cli-args-fail! args "--toolchain-profile requires a non-empty value")]
+      [else
+        (native_tools.select-explicit! (&mut options.paths.native-tools) (& id))])
+    true))
+
 ;: Package-mode options shared by every package consumer: the build profile
 ;: and the package policy (`package_policy_core`).
 (define (cli-package-options)
