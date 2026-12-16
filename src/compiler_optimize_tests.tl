@@ -3071,14 +3071,21 @@
     [(Some _) false]
     [(None) true]))
 
+(define (opt-dense-test-ssa-edge-index) : opt.OptCfgIndex
+  (opt.opt-cfg-index-build
+    (&
+      (ir.CompilerIrBlockList.Array
+        (ir.CompilerIrBlockSeq
+          (__tl_make-array
+            (ir.CompilerIrBlock.Block 10 (ir.compiler-ir-instr-seq-empty))
+            (ir.CompilerIrBlock.Block 20 (ir.compiler-ir-instr-seq-empty)))
+          2)))))
+
 (define (opt-dense-test-ssa-edge-table) : opt.OptSsaEdgeUses
   (let
-    [by-label : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 2)]
     [vars : (__tl_dyn-array i64) (__tl_make-array i64 6)]
     [offsets : (__tl_dyn-array i64) (__tl_make-array i64 3)]
     [entries : (__tl_dyn-array i64) (__tl_make-array i64 6)]
-    (opt_i64_i64_map.insert-ref! (&mut by-label) 10 1)
-    (opt_i64_i64_map.insert-ref! (&mut by-label) 20 2)
     (set! (array-ref vars 0) 3)
     (set! (array-ref vars 1) 12)
     (set! (array-ref vars 2) 3)
@@ -3091,7 +3098,6 @@
       (set! (array-ref entries row) row))
     (set! (array-ref entries 4) 5)
     (opt.OptSsaEdgeUses
-      by-label
       vars
       (__tl_make-array i64 6)
       (__tl_make-array bool 6)
@@ -3131,8 +3137,10 @@
     [checkpoint : i64 (opt.opt-ssa-env-checkpoint base)]
     [branch-a : opt.OptSsaRenameEnv
       (opt.opt-ssa-env-bind (opt.opt-ssa-env-bind base 3 303) 12 312)]
+    [edge-index : opt.OptCfgIndex (opt-dense-test-ssa-edge-index)]
     [outs-a : opt.OptSsaEdgeUses
       (opt.opt-ssa-edge-uses-capture
+        (& edge-index)
         (opt-dense-test-ssa-edge-table)
         10
         (& branch-a))]
@@ -3151,7 +3159,8 @@
       (opt.opt-ssa-env-bind (opt.opt-ssa-env-bind restored 3 403) 12 412)]
     [outs : opt.OptSsaEdgeUses
       (opt.opt-ssa-edge-uses-capture
-        (opt.opt-ssa-edge-uses-capture outs-a 20 (& branch-b))
+        (& edge-index)
+        (opt.opt-ssa-edge-uses-capture (& edge-index) outs-a 20 (& branch-b))
         99
         (& branch-b))]
     (and
@@ -36486,20 +36495,23 @@
     (let
       [count : i64 (shl 1 power)]
       [labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [slots : (__tl_dyn-array i64)
-        (__tl_make-array i64 (opt.opt-cfg-index-id-map-capacity count))]
+      [slots : (__tl_dyn-array i32)
+        (__tl_make-array i32 (opt.opt-cfg-index-id-map-capacity count))]
       [mask : i64 (- (array-length slots) 1)]
       [probes : i64 0]
       (for [id (iterator.range 0 count)]
         (set! (array-ref labels id) (+ 11 (* id 2048))))
-      (opt.opt-cfg-index-fill-id-map! (&mut slots) (& labels) count)
+      (let
+        [_ : bool
+          (opt.opt-cfg-index-fill-id-map! (&mut slots) (& labels) count)]
+        unit)
       (for [id (iterator.range 0 count)]
         (let
           [slot : i64 (ir.compiler-ir-label-id-slot (array-ref labels id) mask)]
           [found : bool false]
           (while (not found)
             (+= probes 1)
-            (if (= (array-ref slots slot) (+ id 1))
+            (if (= (cast (array-ref slots slot) : i64) (+ id 1))
               (set! found true)
               (set! slot (bit-and (+ slot 1) mask))))))
       (test.assert-true
@@ -91703,7 +91715,7 @@ exit:
   (if (>= edge end)
     false
     (let
-      [pred-id : i64 (array-ref index.preds.edges edge)]
+      [pred-id : i64 (cast (array-ref index.preds.edges edge) : i64)]
       (if (and
         (array-ref index.reachable pred-id)
         (opt.opt-dom-info-dominates-id? doms label-id pred-id))
@@ -91728,8 +91740,8 @@ exit:
         index
         doms
         label-id
-        (array-ref preds.offsets block-id)
-        (array-ref preds.offsets (+ block-id 1)))
+        (cast (array-ref preds.offsets block-id) : i64)
+        (cast (array-ref preds.offsets (+ block-id 1)) : i64))
       (not
         (and
           (!= label-id block-id)
@@ -92129,7 +92141,11 @@ exit:
     [(Some _) false]))
 
 (define (opt-alias-facts-len [facts : (& facts opt.OptAliasFacts)]) : i64
-  (opt_i64_i64_map.len (& facts.map)))
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 0 (array-length (& facts.slots)))]
+      (when (!= (array-ref facts.slots i) (cast 0 : i32)) (+= count 1)))
+    count))
 
 (define (opt-dead-store-instr-seq
   [type-segment-bases : i64]
@@ -95656,9 +95672,9 @@ return
 (define (opt-ds-test-count-store-instr
   [name : i64]
   [acc : i64]
-  [instr : ir.CompilerIrInstr]) : i64
-  (match (opt.opt-instr-target instr)
-    [(Store target)
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(Store target _ _)
       (if (= target name)
         (+ acc 1)
         acc)]
@@ -95674,11 +95690,11 @@ return
 (define (opt-ds-test-instr-global-uses
   [global-name : i64]
   [acc : i64]
-  [instr : ir.CompilerIrInstr]) : i64
+  [instr : (& ir.CompilerIrInstr)]) : i64
   (let
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     [count : i64 acc]
-    (ir.compiler-ir-instr-uses-into! (& instr) (&mut uses))
+    (ir.compiler-ir-instr-uses-into! instr (&mut uses))
     (for [index (iterator.range 0 uses.len)]
       (let
         [use : ir.CompilerIrUse (array-ref uses.slots index)]
@@ -95690,8 +95706,8 @@ return
 (define (opt-ds-test-count-var-def-instr
   [var : i64]
   [acc : i64]
-  [instr : ir.CompilerIrInstr]) : i64
-  (if (= (ir.compiler-ir-instr-dst (& instr)) var)
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (if (= (ir.compiler-ir-instr-dst instr) var)
     (+ acc 1)
     acc))
 
