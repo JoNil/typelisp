@@ -14592,7 +14592,7 @@
             (asm-any? asm-eq? data ms me "nop" "nopl" "nopw"))]
         [(= first 100) (and ql? (asm-eq? data ms stem-end "dec"))]
         [(= first 112) (asm-any? asm-eq? data ms me "pushq" "popq")]
-        [(= first 98) (asm-any? asm-eq? data ms me "btq" "btsq" "btrq")]
+        [(= first 98) (asm-any? asm-eq? data ms me "btq" "btl" "btsq" "btrq")]
         [(= first 118) (not (asm-eq? data ms me "vmaskmovdqu"))]
         [else false]))))
 

@@ -12365,10 +12365,15 @@
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [masked : i64]) : CompilerBackendMaybeBitTest
   (match instr
-    [(BinOp shift-dst op shift-lhs (Var shift-count) _)
+    [(BinOp shift-dst op shift-lhs (Var shift-count) ty)
+      ;; Only a 64-bit shift: a narrower one aborts on counts the mask admits.
       (if (and
         (compiler_ir_types.compiler-ir-binop-shr? (& op))
-        (= shift-count masked))
+        (= shift-count masked)
+        (=
+          (be_scalar.compiler-backend-shift-count-mask-width
+            (& (compiler_ir_types.ir-type-unpack ty)))
+          64))
         (Some
           (compiler-backend-bit-test-shr-mask shift-lhs)
           shift-dst
@@ -12469,6 +12474,17 @@
     [(fields backend-state function-state)
       (let
         [count-reg : String (compiler-backend-bit-test-count-reg ctx count)]
+        ;; A 32-bit shift tests with `btl`, whose offset is taken modulo 32: its
+        ;; count may be a `bit_and c, 31` emitted as a move
+        ;; (compiler-backend-shift-count-mask-free).
+        [size : i64
+          (if (=
+            (be_scalar.compiler-backend-shift-count-width
+              ctx.type-segment-bases
+              (& ty))
+            32)
+            4
+            8)]
         [mask-reg : String
           (compiler-backend-bit-test-base-reg
             (owned_view.compiler-owned-reference-shared-view ctx)
@@ -12492,10 +12508,12 @@
                 backend-state)
               "")
             load-mask
-            "    btq "
-            count-reg
+            (if (= size 4)
+              "    btl "
+              "    btq ")
+            (be_operand.compiler-backend-reg-part (& count-reg) size)
             ", "
-            mask-reg
+            (be_operand.compiler-backend-reg-part (& mask-reg) size)
             "\n")]
         [head : String
           (try
