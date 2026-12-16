@@ -3650,6 +3650,57 @@
     sources
     true))
 
+;; A generated module already provided by an attached bundle (such as the
+;; prebuilt stdlib) has that bundle as its single TLI owner. Drop its record
+;; from this bundle; its local compiled objects stay in a package archive.
+(define (tli-extract-prune-attached-generated-modules!
+  [bundle : (&mut tli.TliBundle)]
+  [load-state : (& load.CompilerLoadSessionState)]
+  [pre-count : i64]
+  [sources : (& (__tl_dyn-array TliSource))])
+  (:cold) : unit
+  (let
+    [source-count : i64 (array-length (deref sources))]
+    (unless (> source-count pre-count) (return unit))
+    (let
+      [drop : str_map.Map (str_map.with-capacity 8)]
+      (for [i (iterator.range pre-count source-count)]
+        (when
+          (load.compiler-load-session-state-tli-has-module?
+            load-state
+            (& (array-ref (deref sources) i).module-name))
+          (str_map.insert-ref!
+            (&mut drop)
+            (string.copy (& (array-ref (deref sources) i).module-name))
+            1)))
+      (let
+        [total : i64 (array-length bundle.modules)]
+        [live : (__tl_dyn-array bool) (__tl_make-array bool total)]
+        [kept : i64 0]
+        (for [i (iterator.range 0 total)]
+          (let
+            [ok : bool
+              (not
+                (str_map.contains?
+                  (& drop)
+                  (string.copy (& (array-ref bundle.modules i).name))))]
+            (set! (array-ref live i) ok)
+            (when ok (+= kept 1))))
+        (when
+          (< kept total)
+          (let
+            [out : (__tl_dyn-array tli.TliModuleRecord)
+              (__tl_make-array tli.TliModuleRecord kept)]
+            [dst : i64 0]
+            (for [i (iterator.range 0 total)]
+              (when
+                (array-ref live i)
+                (set!
+                  (array-ref out dst)
+                  (tuple-ref (__tl_array-take! bundle.modules live i) 1))
+                (+= dst 1)))
+            (set! bundle.modules out)))))))
+
 (define (tli-extract-extend-records
   [original : (__tl_dyn-array TliExtractModule)]
   [sources : (& sources (__tl_dyn-array TliSource))])

@@ -1,0 +1,96 @@
+# typelisp run terminates its /tmp/typelisp-run-*/main child when the compiler
+# is terminated by SIGTERM or SIGKILL (#11935).
+do none
+target -
+opt -
+hosts linux
+
+case run-child-lifetime
+file main.tl
+(define (go) : i64 (go))
+(define (main) : i64 (go))
+end-file
+
+file run-child.sh
+#!/usr/bin/env bash
+set -u
+compiler=$1
+root=$2
+dir=$3
+source=$dir/main.tl
+
+direct_child() {
+    parent=$1
+    for children in /proc/"$parent"/task/*/children; do
+        [ -r "$children" ] || continue
+        for pid in $(cat "$children" 2>/dev/null); do
+            first=$({ tr '\0' '\n' < "/proc/$pid/cmdline"; } 2>/dev/null | head -n 1 || true)
+            case "$first" in
+                /tmp/typelisp-run-*/main) printf '%s\n' "$pid"; return 0 ;;
+            esac
+        done
+    done
+    return 1
+}
+
+check_signal() {
+    signal=$1
+    "$compiler" run "$source" --opt-level 2 --no-prebuilt-stdlib \
+        --stdlib-root "$root/stdlib" --stdlib-root "$root" \
+        >"$dir/$signal.out" 2>"$dir/$signal.err" &
+    parent=$!
+    child=
+    attempt=0
+    while [ "$attempt" -lt 2400 ]; do
+        child=$(direct_child "$parent" || true)
+        [ -n "$child" ] && break
+        if ! kill -0 "$parent" 2>/dev/null; then
+            echo "typelisp run exited before launching its child (SIG$signal)" >&2
+            cat "$dir/$signal.err" >&2
+            exit 1
+        fi
+        sleep 0.05
+        attempt=$((attempt + 1))
+    done
+    if [ -z "$child" ]; then
+        echo "typelisp run did not launch /tmp/typelisp-run-*/main (SIG$signal)" >&2
+        kill -KILL "$parent" 2>/dev/null || true
+        wait "$parent" 2>/dev/null || true
+        exit 1
+    fi
+    kill -s "$signal" "$parent"
+    wait "$parent" 2>/dev/null || true
+    gone=0
+    for attempt in $(seq 1 60); do
+        state=$(awk '{print $3}' "/proc/$child/stat" 2>/dev/null || true)
+        if [ -z "$state" ] || [ "$state" = Z ]; then
+            gone=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [ "$gone" -ne 1 ]; then
+        echo "child $child survived SIG$signal of typelisp run parent $parent" >&2
+        kill -KILL "$child" 2>/dev/null || true
+        exit 1
+    fi
+    for proc in /proc/[0-9]*; do
+        [ -d "$proc" ] || continue
+        first=$({ tr '\0' '\n' < "$proc/cmdline"; } 2>/dev/null | head -n 1 || true)
+        case "$first" in
+            /tmp/typelisp-run-"$parent"-*/main)
+                echo "leaked child ${proc#/proc/}: $first" >&2
+                kill -KILL "${proc#/proc/}" 2>/dev/null || true
+                exit 1
+                ;;
+        esac
+    done
+    rm -rf -- /tmp/typelisp-run-"$parent"-*
+}
+
+check_signal TERM
+check_signal KILL
+end-file
+
+exec bash "{{dir}}/run-child.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+stderr empty

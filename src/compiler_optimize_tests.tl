@@ -21796,6 +21796,458 @@
       "compact scale<4 budget remains untouched after reset")))
 
 (test
+  inline-static-loop-pure-leaf-pressure-and-budgets
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [s-pure56 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 56 1 0 true)]
+    [s-pure77 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 77 1 0 true)]
+    [s-pure81 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 81 1 0 true)]
+    [s-multiblk : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 56 2 0 true)]
+    [s-call : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 56 1 1 true)]
+    [s-trap : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        12
+        40
+        1
+        1
+        1
+        0
+        false
+        false
+        true
+        0
+        0
+        0
+        false
+        false
+        false
+        0
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    [s-bounds : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        12
+        40
+        1
+        1
+        0
+        0
+        false
+        true
+        true
+        0
+        0
+        0
+        false
+        false
+        false
+        0
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    [s-alloc : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        12
+        40
+        1
+        1
+        0
+        0
+        false
+        false
+        true
+        0
+        0
+        0
+        false
+        false
+        false
+        0
+        true
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    [s-sret : opt.OptInlineCalleeSummary
+      (opt.OptInlineCalleeSummary
+        0
+        a
+        1
+        12
+        40
+        1
+        1
+        0
+        0
+        false
+        false
+        true
+        0
+        0
+        0
+        false
+        false
+        true
+        4
+        false
+        4
+        0
+        0
+        0
+        false
+        false
+        false)]
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-true
+      (opt.opt-inline-loop-pure-leaf-summary? (& s-pure56))
+      "56i single-block call-free pure leaf qualifies")
+    (test.assert-true
+      (opt.opt-inline-loop-pure-leaf-summary? (& s-pure77))
+      "77i single-block call-free pure leaf qualifies")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-pure81)))
+      "81i single-block body exceeds 80i pure-leaf cap")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-multiblk)))
+      "multi-block body is rejected by single-block pure-leaf rule")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-call)))
+      "call-carrying body is rejected")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-trap)))
+      "trap-call-carrying body is rejected (call-count > 0)")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-bounds)))
+      "bounds-bearing body is rejected")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-alloc)))
+      "alloc-bearing body is rejected")
+    (test.assert-true
+      (not (opt.opt-inline-loop-pure-leaf-summary? (& s-sret)))
+      "sret body is rejected")
+    ;; Compact scale<4: admits high-ref in-loop pure leaf, refuses depth-0 cold & non-pure bodies
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 400 1 64 0 56)
+      "compact scale admits high-ref in-loop single-block pure leaf")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 400 0 8 0 56))
+      "compact scale refuses depth-0 cold multi-ref pure leaf")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-multiblk) 400 1 64 0 56))
+      "compact scale refuses high-ref multi-block body in-loop")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-call) 400 1 64 0 56))
+      "compact scale refuses high-ref call-carrying body in-loop")
+    ;; Mid scale (4..7): admits gen-1 in-loop pure leaf with high refs, refuses depth-0, non-pure, gen-2
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56)
+      "mid-scale admits 56i pure leaf in-loop with 500 refs in gen 1")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-pure77) 692 1 64 0 77)
+      "mid-scale admits 77i pure leaf in-loop with 692 refs in gen 1")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 0 8 0 56))
+      "mid-scale refuses depth-0 cold multi-ref pure leaf")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 0 1024 0 56))
+      "mid-scale refuses depth-0 multi-ref 56i pure leaf even at freq=1024")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-multiblk) 500 1 64 0 56))
+      "mid-scale refuses multi-block 56i body in-loop")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-call) 500 1 64 0 56))
+      "mid-scale refuses call-carrying 56i body in-loop")
+    (opt.opt-inline-static-generation-begin!)
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56))
+      "mid-scale refuses high-ref 56i pure leaf in rescan gen 2")
+    ;; Large scale (>=8): refuses modest freq=64, admits hot inner loop freq>=512 in gen 1
+    (opt.opt-inline-static-caller-begin!)
+    (opt.opt-inline-static-set-program-instrs! 524288)
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 64 0 56))
+      "large-scale refuses 56i pure leaf at freq=64")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-pure56) 500 1 512 0 56)
+      "large-scale admits 56i pure leaf at hot inner loop freq>=512 in gen 1")
+    ;; Live-pressure cap in selection refuses high-pressure callers (>24) while admitting low-pressure ones
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (opt.opt-inline-static-caller-begin!)
+    (let
+      [c-ok : opt.OptInlineStaticCandidate
+        (opt-inline-static-test-candidate a 0 1 500 2 56 15)]
+      [c-hi : opt.OptInlineStaticCandidate
+        (opt-inline-static-test-candidate a 1 2 500 2 56 25)]
+      [cands : (__tl_dyn-array opt.OptInlineStaticCandidate)
+        (__tl_make-array opt.OptInlineStaticCandidate 2)]
+      (set! (array-ref cands 0) c-ok)
+      (set! (array-ref cands 1) c-hi)
+      (test.assert-i64-eq
+        (opt.opt-inline-static-select-candidates! (&mut cands) 2 10 0)
+        1
+        "only the low-pressure pure-leaf site is selected")
+      (test.assert-true
+        (opt.opt-inline-static-selected? a 100 1)
+        "low-pressure site (live=15<=24) is admitted")
+      (test.assert-true
+        (not (opt.opt-inline-static-selected? a 101 2))
+        "high-pressure site (live=25>24) is refused"))
+    ;; Pressure penalty prices combined-live=24 negative for a 1-param pure leaf (boundary=7, pen=8)
+    (let
+      [pen : i64
+        (opt.opt-inline-static-pressure-penalty
+          (& s-pure56)
+          10
+          120
+          false
+          20
+          1
+          64
+          0
+          false)]
+      (test.assert-true
+        (>= pen 8)
+        "live overflow at combined-live=24 penalizes pure leaf past its 1-param boundary"))
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)))
+
+(define (opt-test-pure-leaf-chain-ir [name : (& str)] [steps : i64]) : ir.CompilerIrFunction
+  (let
+    [buf
+      (byte_buf.append-string
+        (byte_buf.new)
+        (str_cat.str-cat
+          "function @"
+          name
+          "(x=%0:i64) -> i64 vars "
+          (string.int->string (+ steps 4))
+          " {\nentry:\n"))]
+    (for [i (iterator.range 1 (+ steps 1))]
+      (let
+        [prev : String (string.int->string (- i 1))]
+        [cur : String (string.int->string i)]
+        (set!
+          buf
+          (byte_buf.append-string
+            buf
+            (str_cat.str-cat
+              "  %"
+              cur
+              " = add %"
+              prev
+              ", "
+              (string.int->string (+ i 1))
+              " : i64\n")))))
+    (irt.func
+      (byte_buf.to-string
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat "  return %" (string.int->string steps) "\n}"))))))
+
+(define (opt-test-cold-calls-ir
+  [name : (& str)]
+  [callee : (& str)]
+  [count : i64]) : ir.CompilerIrFunction
+  (let
+    [buf
+      (byte_buf.append-string
+        (byte_buf.new)
+        (str_cat.str-cat
+          "function @"
+          name
+          "(x=%0:i64) -> i64 vars "
+          (string.int->string (+ count 4))
+          " {\nentry:\n"))]
+    (for [i (iterator.range 1 (+ count 1))]
+      (set!
+        buf
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat
+            "  %"
+            (string.int->string i)
+            " = call "
+            callee
+            "(%"
+            (string.int->string (- i 1))
+            ") : i64\n"))))
+    (irt.func
+      (byte_buf.to-string
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat "  return %" (string.int->string count) "\n}"))))))
+
+(define (opt-test-hi-pressure-loop-ir
+  [name : (& str)]
+  [callee : (& str)]
+  [live : i64]) : ir.CompilerIrFunction
+  (let
+    [buf
+      (byte_buf.append-string
+        (byte_buf.new)
+        (str_cat.str-cat
+          "function @"
+          name
+          "(n=%0:i64) -> i64 vars "
+          (string.int->string (+ (* live 2) 16))
+          " {\nentry:\n  %1 = mov 0 : i64\n  jump head\nhead:\n"
+          "  %2 = phi [%1, entry], [%6, body] : i64\n"
+          "  %3 = phi [%1, entry], [%5, body] : i64\n"
+          "  %4 = lt %2, %0 : bool\n  branch %4, body, done\nbody:\n"))]
+    (for [i (iterator.range 0 live)]
+      (set!
+        buf
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat
+            "  %"
+            (string.int->string (+ 10 i))
+            " = add %2, "
+            (string.int->string (+ i 1))
+            " : i64\n"))))
+    (let
+      [call-v : i64 (+ 10 live)]
+      (set!
+        buf
+        (byte_buf.append-string
+          buf
+          (str_cat.str-cat
+            "  %"
+            (string.int->string call-v)
+            " = call "
+            callee
+            "(%2) : i64\n")))
+      (for [i (iterator.range 0 live)]
+        (let
+          [dst : i64 (+ call-v (+ i 1))]
+          (set!
+            buf
+            (byte_buf.append-string
+              buf
+              (str_cat.str-cat
+                "  %"
+                (string.int->string dst)
+                " = add %"
+                (string.int->string (- dst 1))
+                ", %"
+                (string.int->string (+ 10 i))
+                " : i64\n")))))
+      (irt.func
+        (byte_buf.to-string
+          (byte_buf.append-string
+            buf
+            (str_cat.str-cat
+              "  %5 = add %3, %"
+              (string.int->string (+ call-v live))
+              " : i64\n  %6 = add %2, 1 : i64\n  jump head\ndone:\n  return %3\n}")))))))
+
+(test
+  inline-static-loop-pure-leaf-e2e
+  (let
+    [pure-leaf : ir.CompilerIrFunction
+      (opt-test-pure-leaf-chain-ir "pure_leaf_66" 66)]
+    [loop-caller : ir.CompilerIrFunction
+      (irt.func
+        "function @pl_loop_caller(n=%0:i64) -> i64 vars 10 {
+         entry:
+           %1 = mov 0 : i64
+           jump head
+         head:
+           %2 = phi [%1, entry], [%6, body] : i64
+           %3 = phi [%1, entry], [%5, body] : i64
+           %4 = lt %2, %0 : bool
+           branch %4, body, done
+         body:
+           %7 = call pure_leaf_66(%2) : i64
+           %5 = add %3, %7 : i64
+           %6 = add %2, 1 : i64
+           jump head
+         done:
+           return %3
+         }")]
+    [cold-caller : ir.CompilerIrFunction
+      (opt-test-cold-calls-ir "pl_cold_caller" "pure_leaf_66" 32)]
+    [hi-loop-caller : ir.CompilerIrFunction
+      (opt-test-hi-pressure-loop-ir "pl_hi_pressure_loop" "pure_leaf_66" 20)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; Verify summary live-pressure is computed (not 0) for 66i pure leaf at scale>=4.
+    [_scale4 : unit (opt.opt-inline-static-set-program-instrs! 262144)]
+    [s-at-4 : opt.OptInlineCalleeSummary
+      (opt.opt-inline-callee-summary-compute (& pure-leaf) false 0)]
+    [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
+    [fns : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& hi-loop-caller)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& cold-caller)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& loop-caller)
+                (&
+                  (ir.compiler-ir-function-seq-prepend
+                    (& pure-leaf)
+                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+    [_arm : unit (opt.opt-inline-checked-set-active! true)]
+    [out : ir.CompilerIrFunctionSeq
+      (opt-test-inline-program-functions bases fns 2)]
+    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
+    (test.assert-true
+      (> s-at-4.live-pressure 0)
+      "scale>=4 summary computes nonzero live-pressure for 66i single-block pure leaf")
+    (test.assert-i64-eq
+      (opt-count-direct-call-name-function-seq
+        out
+        "pl_loop_caller"
+        "pure_leaf_66")
+      0
+      "low-pressure in-loop caller inlines high-ref 66i single-block pure leaf")
+    (test.assert-i64-eq
+      (opt-count-direct-call-name-function-seq
+        out
+        "pl_cold_caller"
+        "pure_leaf_66")
+      32
+      "depth-0 cold caller keeps all 32 high-ref calls uninlined")
+    (test.assert-i64-eq
+      (opt-count-direct-call-name-function-seq
+        out
+        "pl_hi_pressure_loop"
+        "pure_leaf_66")
+      1
+      "high-pressure loop caller refuses 66i pure leaf to avoid spills")))
+
+(test
   icache-scale-bce-and-unroll-caps
   (let
     [empty-summaries : opt.OptProgramSummaries
@@ -73576,7 +74028,7 @@ done:
               abort)))))
     (ir.compiler-ir-function-builder-to-seq builder)))
 
-(define (opt-le-raw-test-cells [writer : String]) : opt.OptGlobalCellSummary
+(define (opt-le-raw-test-checks [writer : String] [reader : String]) : i64
   (match (irt.program
     (str_cat.str-cat
       "global @raw-a : (__tl_dyn-array i64) = runtime-init@init-a
@@ -73601,9 +74053,10 @@ done:
          store_ptr %3, 8 : i64
          return %1
        }
-       function @read-raw(i=%0:i64) -> i64 vars 1 {
-       entry:
-         return %0
+       function @read-raw(i=%0:i64) -> i64 vars 64 {
+       "
+      reader
+      "
        }
        "
       writer))
@@ -73613,21 +74066,24 @@ done:
         [functions (opt-le-raw-test-functions (& functions))]
         [facts (opt.opt-program-facts-build functions)]
         [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
-        (opt.opt-global-cell-summary-build-with-call-memory
-          type-segment-bases
-          (& globals)
-          functions
-          facts
-          call-memory))]))
-
-(define (opt-le-raw-test-checks [writer : String] [checks : String]) : i64
-  (let
-    [cells (opt-le-raw-test-cells writer)]
-    (opt-le-check-count
-      (opt-le-bounds-dom
-        (& cells)
-        (opt-test-symbol "read-raw")
-        (irt.blocks checks)))))
+        [cells
+          (opt.opt-global-cell-summary-build-with-call-memory
+            type-segment-bases
+            (& globals)
+            functions
+            facts
+            call-memory)]
+        (match (opt-function-seq-find functions "read-raw")
+          [(No) -1]
+          [(Some func)
+            (test.assert-true
+              (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+              "valid input to bounds_dom")
+            (opt-le-check-count
+              (opt-le-bounds-dom
+                (& cells)
+                (opt.opt-function-name (& func))
+                (opt.opt-function-blocks (& func))))]))]))
 
 (test
   len-eq-raw-reset-families
@@ -73759,6 +74215,137 @@ done:
            return %0")
       1
       "index 8 is out of bounds at length 8")))
+
+(test
+  len-eq-mutated-local
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = gep @raw-a, 1 : i64
+         %2 = load %1 : i64
+         %3 = addr_of %2
+         store_ptr %3, 0 : i64
+         bounds_check 7, %2 message \"must-trap\"
+         return %0")
+    1
+    "store_ptr changed the local length to zero"))
+
+(test
+  len-eq-mutated-address
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = gep @raw-a, 1 : i64
+         %2 = addr_of %1
+         %3 = addr_of %0
+         store_ptr %2, %3 : u64
+         %4 = load %1 : i64
+         bounds_check 7, %4 message \"check-argument\"
+         return %0")
+    1
+    "the load now reads the argument instead of the descriptor length"))
+
+(test
+  len-eq-mutated-handle
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = mov @raw-a : (__tl_dyn-array i64)
+         %2 = addr_of %1
+         %3 = call tl_alloc(16) : u64
+         %4 = gep %3, 8 : u8
+         store_ptr %4, 0 : i64
+         store_ptr %2, %3 : u64
+         %5 = gep %1, 1 : i64
+         %6 = load %5 : i64
+         bounds_check 7, %6 message \"empty\"
+         return %0")
+    1
+    "the local handle now points to a zero-length descriptor"))
+
+(test
+  len-eq-stable-local
+  (test.assert-i64-eq
+    (opt-le-raw-test-checks
+      ""
+      "entry:
+         %1 = mov @raw-a : (__tl_dyn-array i64)
+         %2 = gep %1, 1 : i64
+         %3 = load %2 : i64
+         %4 = mov %3 : i64
+         bounds_check 7, %4 message \"in-range\"
+         return %0")
+    0
+    "a stable descriptor and a copy of its length retain the constant bound"))
+
+;; le_a can be reset to different lengths. Only the guard on its Vec.len
+;; field proves that index 7 fits the slots length loaded into %6.
+(define (opt-le-field-cast-checks [tail : String]) : i64
+  (let
+    [symbols (opt-le-test-symbols)]
+    [cells (opt-le-test-cells symbols)]
+    [blocks
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             %1 = gep @le_a, 8 : u8
+             %2 = load %1 : i64
+             %9 = lt 7, %2 : i64
+             branch %9, guarded, exit
+           guarded:
+             %3 = gep @le_a, 0 : u8
+             %4 = load %3 : (__tl_dyn-array i64)
+             %5 = gep %4, 1 : i64
+             %6 = load %5 : i64
+             "
+          tail
+          "
+             jump exit
+           exit:
+             return %0"))]
+    [func (opt-le-blocks-function symbols.reader blocks)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "valid field guard input to bounds_dom")
+    (opt-le-check-count
+      (opt-le-bounds-dom
+        (& cells)
+        symbols.reader
+        (opt.opt-function-blocks (& func))))))
+
+(test
+  len-eq-mutated-cast-destination
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = cast %6 : i64 to u64
+       %8 = addr_of %7
+       store_ptr %8, 0 : u64
+       bounds_check 7, %7 message \"must-trap\"")
+    1
+    "the field guard cannot cover a cast result overwritten with zero"))
+
+(test
+  len-eq-mutated-cast-operand
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = addr_of %6
+       store_ptr %7, 0 : i64
+       %8 = cast %6 : i64 to u64
+       bounds_check 7, %8 message \"must-trap\"")
+    1
+    "the cast reads zero after the store to the loaded length"))
+
+(test
+  len-eq-stable-cast
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = cast %6 : i64 to u64
+       bounds_check 7, %7 message \"in-range\"")
+    0
+    "the field guard covers a stable reinterpret cast of the slots length"))
 
 ;; Two boxed cells reset from hidden result slots filled by the same
 ;; constructor at one length. `between` runs after the second cell's slot is
@@ -73913,6 +74500,7 @@ done:
         (& cells.arg-global)
         (& (opt-le-params 1)))]
     [copies (opt.OptBoundsDomVarRows (__tl_make-array i64 0))]
+    [sources (opt.opt-bounds-dom-sources 64 (& (opt-le-params 1)) (& blocks))]
     [cmp-facts : opt.OptDomCmpFacts (opt.opt-dom-cmp-facts-empty)]
     (opt.opt-dom-cmp-facts-push!
       (&mut cmp-facts)
@@ -73920,6 +74508,7 @@ done:
     (opt.opt-len-eq-field-guarded?
       type-segment-bases
       use
+      sources
       copies
       (& cmp-facts)
       0
@@ -76891,6 +77480,15 @@ return 0" true)
     [orphan : opt_i64_i64_map.Map (opt-ag-facts symbols cells false)]
     [slots : (__tl_dyn-array i64)
       (opt.opt-arg-global-slots facts symbols.helper (& (opt-ag-params)) 64)]
+    [sources
+      (opt.opt-bounds-dom-sources
+        64
+        (& (opt-ag-params))
+        (&
+          (irt.blocks
+            "entry:
+             %6 = mov 0 : i64
+             return %6")))]
     [retired : i64
       (opt-ag-swept-checks
         cells
@@ -76944,11 +77542,11 @@ return 0" true)
       [(not (= (opt-ag-fact facts symbols.cabi 2) 0)) 17]
       [(not (= (opt-ag-fact facts symbols.drift 2) (+ 1 le.b))) 11]
       ;; --- the per-var slot table the LE lookups read ---
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 1))) le.a)) 12]
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 2))) le.b)) 13]
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 0))) (- 0 1))) 14]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 1))) le.a) 12]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 2))) le.b) 13]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 0))) -1) 14]
       ;; no var the body defines inherits it
-      [(not (= (opt.opt-arg-global-of-value slots (& (Var 6))) (- 0 1))) 15]
+      [(!= (opt.opt-arg-global-of-value slots sources (& (Var 6))) -1) 15]
       ;; --- the decision the class moves ---
       ;; both checks reach their lengths through parameters; with the facts the
       ;; second is retired on the first exactly as if the globals were named

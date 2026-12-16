@@ -1,0 +1,50 @@
+# A package dependency that instantiates a stdlib generic must not publish the
+# generated stdlib module the prebuilt stdlib bundle already owns (#11948).
+do none
+target -
+opt -
+
+case package-prebuilt-generated-owner
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(import stdlib.vector)
+(import (vector.vector String) as sv)
+(define (n) : i64 (sv.len (& (sv.new))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app/src/main.tl
+(import dep.src.lib as dep)
+(define (main) : i64 (+ 42 (dep.n)))
+end-file
+step check-prebuilt
+run check --manifest-path "{{dir}}/app/typelisp.pkg"
+stderr empty
+step inspect-owner
+run inspect "{{dir}}/dep/target/dev/dep.tli"
+stdout contains dep.src.lib: flags=
+stdout not-contains stdlib.eq.generated.String
+stdout not-contains stdlib.vector.generated.String
+step build-prebuilt
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+stderr empty
+step run-prebuilt
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 42
+step check-source
+run check --manifest-path "{{dir}}/app/typelisp.pkg" --no-prebuilt-stdlib
+stderr empty
+step inspect-source
+run inspect "{{dir}}/dep/target/dev/dep.tli"
+stdout contains stdlib.eq.generated.String
+stdout contains stdlib.vector.generated.String
+step build-source
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+stderr empty
+step run-source
+run run --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib
+exit 42

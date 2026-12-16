@@ -55780,23 +55780,24 @@
                 [_ unit])))]))
     defs))
 
-;; Unwrap a same-width 64-bit signed/unsigned reinterpret cast.
+;; A 64-bit reinterpret cast preserves bits, but a store through either
+;; local's address can make the two values differ.
 (define (opt-bounds-dom-strip-int-cast
   [_type-segment-bases : i64]
   [extra-defs : (& extra-defs (__tl_dyn-array OptBoolBranchDef))]
+  [sources : (& sources OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [value : ir.CompilerIrValue]) : ir.CompilerIrValue
   (match (& value)
     [(Var var)
-      (match (opt-bool-branch-def extra-defs var)
-        [(No) value]
-        [(Some instr _)
-          (match instr
-            [(Cast _ source from to)
-              (if (opt-bounds-dom-reinterpret-cast? from to)
-                (opt-bounds-dom-resolve copies source)
-                value)]
-            [_ value])])]
+      (match (opt-licm-deref-def extra-defs sources var)
+        [(Some (Cast _ source from to) _)
+          (if (and
+            (opt-bounds-dom-reinterpret-cast? from to)
+            (opt-gvn-value-stable? sources (& source)))
+            (opt-bounds-dom-resolve copies source)
+            value)]
+        [_ value])]
     [_ value]))
 
 ;; Do the facts in scope prove `len >= 1`?
@@ -56148,6 +56149,7 @@
                         (opt-bounds-dom-strip-int-cast
                           type-segment-bases
                           phi-defs
+                          sources
                           copies
                           (opt-bounds-dom-resolve copies len))]
                       (when
@@ -56168,6 +56170,7 @@
                         (match (opt-bounds-dom-strip-int-cast
                           type-segment-bases
                           phi-defs
+                          sources
                           copies
                           (opt-bounds-dom-resolve copies idx))
                           [(Var var)
@@ -56705,6 +56708,7 @@
               (opt-bounds-dom-strip-int-cast
                 env.type-segment-bases
                 env.phi-defs
+                env.sources
                 env.copies
                 (opt-bounds-dom-resolve env.copies (deref raw-value)))]
             (and
@@ -56965,12 +56969,14 @@
       (opt-bounds-dom-strip-int-cast
         env.type-segment-bases
         env.phi-defs
+        env.sources
         env.copies
         (deref lhs))]
     [bound : ir.CompilerIrValue
       (opt-bounds-dom-strip-int-cast
         env.type-segment-bases
         env.phi-defs
+        env.sources
         env.copies
         (deref rhs))]
     (if (and
@@ -57071,6 +57077,7 @@
         (opt-len-eq-field-guarded?
           env.type-segment-bases
           len-eq
+          env.sources
           env.copies
           cmp-facts
           block-id
@@ -57174,6 +57181,7 @@
   (opt-bounds-dom-strip-int-cast
     env.type-segment-bases
     env.phi-defs
+    env.sources
     env.copies
     (opt-bounds-dom-resolve env.copies (deref value))))
 
@@ -57793,11 +57801,15 @@
 ;; when it names neither.
 (define (opt-arg-global-of-value
   [slots : (& slots (__tl_dyn-array i64))]
+  [sources : (& OptValueSources)]
   [value : (& ir.CompilerIrValue)]) : i64
   (match value
     [(Global name) (ir.compiler-ir-symbol-id name)]
     [(Var var)
-      (if (and (>= var 0) (< var (array-length slots)))
+      (if (and
+        (>= var 0)
+        (< var (array-length slots))
+        (opt-gvn-stable-var? sources var))
         (- (array-ref slots var) 1)
         (- 0 1))]
     [_ (- 0 1)]))
@@ -57810,6 +57822,8 @@
 ;; of the descriptor handle. The same direct word-1 load on a Vec reads its
 ;; `.len` field. These are recovered through a def table that carries
 ;; the `Load`/`Gep` definitions the pass's other tables (BinOps, Phis) do not.
+;; Even in a clean function, a store through addr_of can replace the local
+;; length, its address or the descriptor. Follow only stable definitions.
 ;;
 ;; `on?` is the whole gate: it is false whenever the program has no families, or
 ;; this function may itself reset one -- outside that, two lengths loaded at
@@ -57852,11 +57866,6 @@
     (__tl_make-array bool 1)
     false
     (opt-arg-global-slots-empty)))
-
-(define (opt-len-eq-use-def [use : (& use OptLenEqUse)] [var : i64]) : OptBoolBranchDef
-  (if (and (>= var 0) (< var (array-length use.defs)))
-    (owned_view.compiler-owned-element-view (& use.defs) var)
-    (No)))
 
 (define (opt-len-eq-mem-defs-fill-instrs!
   [defs : (&mut defs (__tl_dyn-array OptBoolBranchDef))]
@@ -58070,18 +58079,24 @@
 (define (opt-len-eq-loaded-word
   [type-segment-bases : i64]
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [value : (& ir.CompilerIrValue)]
   [word : i64]) : OptLenEqBase
   (match (opt-bounds-dom-resolve copies (deref value))
     [(Var var)
-      (match (opt-len-eq-use-def use var)
+      (match (opt-licm-deref-def use.defs sources var)
         [(Some instr _)
           (match instr
-            [(Load _ src _)
+            [(Load _ src load-ty)
+              (unless
+                (if (= word 0)
+                  (opt-owned-handle-type? type-segment-bases load-ty)
+                  (opt-i64-type? load-ty))
+                (return (No)))
               (match (opt-bounds-dom-resolve copies src)
                 [(Var address)
-                  (match (opt-len-eq-use-def use address)
+                  (match (opt-licm-deref-def use.defs sources address)
                     [(Some gep _)
                       (match gep
                         [(Gep _ base offset ty)
@@ -58106,11 +58121,12 @@
 ;; Base of an inline word-0 `Gep base, 0` (inline `Vec.slots` after #7963).
 (define (opt-len-eq-gep-word0
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [value : (& ir.CompilerIrValue)]) : OptLenEqBase
   (match (opt-bounds-dom-resolve copies (deref value))
     [(Var var)
-      (match (opt-len-eq-use-def use var)
+      (match (opt-licm-deref-def use.defs sources var)
         [(Some (Gep _ base offset _) _)
           (if (opt-len-eq-word0? (& offset))
             (Some base)
@@ -58126,17 +58142,18 @@
 ;; Resolve the raw descriptor itself or a typed move of its handle.
 (define (opt-len-eq-raw-base
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [value : (& ir.CompilerIrValue)]) : i64
   (let
     [resolved : ir.CompilerIrValue
       (opt-bounds-dom-resolve copies (deref value))]
-    [direct : i64 (opt-arg-global-of-value (& use.args) (& resolved))]
+    [direct : i64 (opt-arg-global-of-value (& use.args) sources (& resolved))]
     (if (>= direct 0)
       direct
       (match (& resolved)
         [(Var var)
-          (match (opt-len-eq-use-def use var)
+          (match (opt-licm-deref-def use.defs sources var)
             [(Some instr _)
               (match instr
                 [(Mov _ src (DynArray _)) (opt-len-eq-global-of (& src))]
@@ -58148,22 +58165,30 @@
 (define (opt-len-eq-slots-global
   [type-segment-bases : i64]
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [value : (& ir.CompilerIrValue)]) : i64
   (if (not use.on?)
     (- 0 1)
     (let
       [args (& use.args)]
-      (match (opt-len-eq-loaded-word type-segment-bases use copies value 1)
+      (match (opt-len-eq-loaded-word
+        type-segment-bases
+        use
+        sources
+        copies
+        value
+        1)
         [(Some slots)
           (let
-            [raw : i64 (opt-len-eq-raw-base use copies (& slots))]
+            [raw : i64 (opt-len-eq-raw-base use sources copies (& slots))]
             (if (opt-len-eq-raw-member? use.table raw)
               raw
-              (match (opt-len-eq-gep-word0 use copies (& slots))
+              (match (opt-len-eq-gep-word0 use sources copies (& slots))
                 [(Some cell)
                   (let
-                    [global : i64 (opt-arg-global-of-value args (& cell))]
+                    [global : i64
+                      (opt-arg-global-of-value args sources (& cell))]
                     (if (or
                       (< global 0)
                       (opt-len-eq-raw-member? use.table global))
@@ -58173,12 +58198,14 @@
                   (match (opt-len-eq-loaded-word
                     type-segment-bases
                     use
+                    sources
                     copies
                     (& slots)
                     0)
                     [(Some cell)
                       (let
-                        [global : i64 (opt-arg-global-of-value args (& cell))]
+                        [global : i64
+                          (opt-arg-global-of-value args sources (& cell))]
                         (if (opt-len-eq-raw-member? use.table global)
                           (- 0 1)
                           global))]
@@ -58191,19 +58218,32 @@
 (define (opt-len-eq-field-global
   [type-segment-bases : i64]
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [value : (& ir.CompilerIrValue)]) : i64
   (if (not use.on?)
     (- 0 1)
     (let
       [args (& use.args)]
-      (match (opt-len-eq-loaded-word type-segment-bases use copies value 2)
-        [(Some cell) (opt-arg-global-of-value args (& cell))]
+      (match (opt-len-eq-loaded-word
+        type-segment-bases
+        use
+        sources
+        copies
+        value
+        2)
+        [(Some cell) (opt-arg-global-of-value args sources (& cell))]
         [(No)
-          (match (opt-len-eq-loaded-word type-segment-bases use copies value 1)
+          (match (opt-len-eq-loaded-word
+            type-segment-bases
+            use
+            sources
+            copies
+            value
+            1)
             [(Some cell)
               (let
-                [global : i64 (opt-arg-global-of-value args (& cell))]
+                [global : i64 (opt-arg-global-of-value args sources (& cell))]
                 (if (and
                   (>= global 0)
                   (= (opt-licm-global-header-mask global) 0))
@@ -58218,6 +58258,7 @@
 (define (opt-len-eq-facts-cover?
   [type-segment-bases : i64]
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [facts : (& facts OptBoundsFacts)]
   [block-id : i64]
@@ -58227,7 +58268,7 @@
     false
     (let
       [global : i64
-        (opt-len-eq-slots-global type-segment-bases use copies length)]
+        (opt-len-eq-slots-global type-segment-bases use sources copies length)]
       (if (< global 0)
         false
         (or
@@ -58238,6 +58279,7 @@
           (opt-len-eq-facts-scan?
             type-segment-bases
             use
+            sources
             copies
             facts
             index
@@ -58246,6 +58288,7 @@
 (define (opt-len-eq-facts-scan?
   [type-segment-bases : i64]
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [facts : (& facts OptBoundsFacts)]
   [index : (& ir.CompilerIrValue)]
@@ -58264,6 +58307,7 @@
                 (opt-len-eq-slots-global
                   type-segment-bases
                   use
+                  sources
                   copies
                   fact-length)))
             (return true))])
@@ -58279,6 +58323,7 @@
 (define (opt-len-eq-field-guarded?
   [type-segment-bases : i64]
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [cmp-facts : (& OptDomCmpFacts)]
   [block-id : i64]
@@ -58287,12 +58332,14 @@
   (if (not (opt-len-eq-usable-at? use block-id))
     false
     (let
-      [global : i64 (opt-len-eq-slots-global type-segment-bases use copies len)]
+      [global : i64
+        (opt-len-eq-slots-global type-segment-bases use sources copies len)]
       (if (< global 0)
         false
         (opt-len-eq-field-scan?
           type-segment-bases
           use
+          sources
           copies
           cmp-facts
           idx
@@ -58301,6 +58348,7 @@
 (define (opt-len-eq-field-scan?
   [type-segment-bases : i64]
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [all : (& all OptDomCmpFacts)]
   [idx : (& ir.CompilerIrValue)]
@@ -58316,6 +58364,7 @@
               (opt-len-eq-field-bound?
                 type-segment-bases
                 use
+                sources
                 copies
                 all
                 idx
@@ -58333,13 +58382,15 @@
 (define (opt-len-eq-field-bound?
   [type-segment-bases : i64]
   [use : (& use OptLenEqUse)]
+  [sources : (& OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [all : (& OptDomCmpFacts)]
   [idx : (& idx ir.CompilerIrValue)]
   [global : i64]
   [bound : (& ir.CompilerIrValue)]) : bool
   (let
-    [owner : i64 (opt-len-eq-field-global type-segment-bases use copies bound)]
+    [owner : i64
+      (opt-len-eq-field-global type-segment-bases use sources copies bound)]
     (and
       (>= owner 0)
       (opt-len-eq-len-fits? use.table owner)
@@ -58429,12 +58480,14 @@
                 (opt-bounds-dom-strip-int-cast
                   env.type-segment-bases
                   env.phi-defs
+                  env.sources
                   env.copies
                   cidx)]
               [slen : ir.CompilerIrValue
                 (opt-bounds-dom-strip-int-cast
                   env.type-segment-bases
                   env.phi-defs
+                  env.sources
                   env.copies
                   clen)]
               (if (or
@@ -58442,6 +58495,7 @@
                 (opt-len-eq-facts-cover?
                   env.type-segment-bases
                   len-eq
+                  env.sources
                   env.copies
                   facts
                   block-id
@@ -116631,6 +116685,21 @@
     (<= summary.block-count 5)
     (<= summary.instr-count 24)))
 
+;; Single-block, call-free, bounds-free, alloc-free, non-sret pure leaf
+;; (e.g. struct/IR field getters & pure hashes) eligible for pressure-guarded
+;; in-loop inlining even when shared across many call sites.
+(define (opt-inline-loop-pure-leaf-summary?
+  [summary : (& OptInlineCalleeSummary)]) : bool
+  (and
+    (opt-inline-acyclic-hot-summary? summary)
+    (= summary.block-count 1)
+    (= summary.call-count 0)
+    (not summary.has-bounds?)
+    (not summary.has-alloc?)
+    (not summary.has-sret?)
+    (<= summary.return-count 1)
+    (<= summary.instr-count 80)))
+
 ;; Hot depth-0 admission for compact programs (icache-scale < 4) and
 ;; size/freq-tiered tiny helpers on large programs (icache-scale >= 4).
 ;; On large programs, depth-0 sites inside hot recursive/acyclic walkers admit
@@ -118037,7 +118106,14 @@
             [large-scale? : bool (>= (opt-inline-static-icache-scale) 4)]
             [summary-body-cap : i64
               (if large-scale?
-                64
+                (if (and
+                  (= block-count 1)
+                  (= acc.call-count 0)
+                  (not acc.has-bounds?)
+                  (not acc.has-alloc?)
+                  (not has-sret?))
+                  80
+                  64)
                 (opt-inline-checked-max-body))]
             [static-eligible-size? : bool
               (and
@@ -119258,12 +119334,17 @@
         [(and summary.acyclic? (<= added-instrs 24) (<= summary.block-count 7))
           (or (< (opt-inline-static-icache-scale) 8) (<= refs 16))]
         [else
-          (and
-            (<= added-instrs 48)
-            (or
-              (<= refs 1)
-              (and summary.acyclic? (<= refs 4))
-              (and (>= site-depth 2) (<= refs 4))))]))))
+          (or
+            (and
+              (<= added-instrs 48)
+              (or
+                (<= refs 1)
+                (and summary.acyclic? (<= refs 4))
+                (and (>= site-depth 2) (<= refs 4))))
+            (and
+              (= opt-inline-checked-generation 1)
+              (opt-inline-loop-pure-leaf-summary? summary)
+              (or (< (opt-inline-static-icache-scale) 8) (>= frequency 512))))]))))
 
 ;; Order-independent site admission budget: bounds program-wide callee
 ;; duplication (refs * added-instrs), cold multi-ref depth-0 expansion, and
@@ -119297,7 +119378,9 @@
             (<= (* refs added-instrs) copy-cap)
             (and
               (>= site-depth 1)
-              (opt-inline-cap-exempt-leaf-summary? summary)))]
+              (or
+                (opt-inline-cap-exempt-leaf-summary? summary)
+                (opt-inline-loop-pure-leaf-summary? summary))))]
         [cold-d0-ok? : bool
           (not
             (and (= site-depth 0) (>= refs 8) (<= frequency 8) (= lit-credit 0)))]
@@ -120815,7 +120898,12 @@
                   (array-ref opt-inline-callee-summaries slot)]
                 (or
                   s.tailrec-converted?
-                  (> s.instr-count 48)
+                  (and
+                    (> s.instr-count 48)
+                    (not
+                      (and
+                        (= opt-inline-checked-generation 1)
+                        (opt-inline-loop-pure-leaf-summary? (& s)))))
                   (> s.block-count (opt-inline-checked-max-blocks))
                   (and
                     (<= s.block-count 1)
@@ -120912,6 +121000,10 @@
                                 (and
                                   (= summary.non-trap-call-count 0)
                                   (<= summary.instr-count 48))
+                                (and
+                                  (= opt-inline-checked-generation 1)
+                                  (opt-inline-loop-pure-leaf-summary?
+                                    (& summary)))
                                 (opt-inline-cold-guard-ok? (& summary) callee)
                                 (opt-inline-tiny-call-wrapper-summary?
                                   (& summary))))))
