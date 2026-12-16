@@ -12,7 +12,7 @@ set -eu
 # check validates the affected-path fragments and checks the assignment
 # against scripts/ci-verify.sh --list-gates of both hosts. Every gate has
 # exactly one owning lane, every closure duplicate
-# is declared, there are at most two lanes per host, and the self_compile
+# is declared, each host has lanes HOST-1..HOST-N with N at most three, and the self_compile
 # ledger names the job that runs linux-self-compile-measurement.
 #
 # fetch-api writes one complete paginated response to OUT, transformed by JQ.
@@ -35,7 +35,7 @@ set -eu
 # requires its receipt to plan and pass exactly the lane's assigned gates and
 # their closure. It then requires one checkout path (the converged compiler
 # embeds it) and one converged-compiler identity across the lanes (and one
-# compile-profile compiler where two lanes build it), records each lane's
+# compile-profile compiler where several lanes build it), records each lane's
 # seed, and writes OUT/HOST.tsv, the merged ci-timing artifact with
 # the complete-verification row, and OUT/coverage.json. Anything else fails.
 #
@@ -50,7 +50,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-ci-gates.sh"
 GATES_DIR=$ROOT/scripts/ci-gates.d
 AFFECTED_PATHS_DIR=$ROOT/scripts/ci-affected-paths.d
-LANES_PER_HOST=2
+LANES_PER_HOST=3
 BUILD_INVARIANCE=stage2-opt1-opt2-build-invariance
 SELF_COMPILE=linux-self-compile-measurement
 TAB=$(printf '\t')
@@ -141,6 +141,8 @@ lane_check() {
             for (h = 1; h <= 2; h++) {
                 host = (h == 1 ? "linux" : "windows")
                 if (lanes[host] > max) fail("more than " max " " host " lanes")
+                for (k = 1; k <= lanes[host]; k++)
+                    if (!((host, host "-" k) in lane)) fail(host " lanes are not " host "-1.." host "-" lanes[host])
                 for (key in lane) {
                     split(key, part, SUBSEP)
                     if (part[1] == host && !owns[host, part[2]]) fail("lane " part[2] " owns no gate")
@@ -501,9 +503,9 @@ lane_aggregate() {
     done < "$LANE_WORK/gates.tsv"
     jq -s '.' "$LANE_WORK/proof-lanes.jsonl" > "$LANE_WORK/proof-lanes.json"
     jq -e --arg host "$_la_host" '
-        sort_by(.lane) |
-        (map(.lane) == [$host+"-1",$host+"-2"]) and
-        (map(.bootstrap_parity.parity_mode) == ["full","sibling"])' "$LANE_WORK/proof-lanes.json" >/dev/null ||
+        sort_by(.lane) | length > 1 and
+        (map(.lane) == [range(1; length + 1) | "\($host)-\(.)"]) and
+        (map(.bootstrap_parity.parity_mode) == ["full"] + [range(1; length) | "sibling"])' "$LANE_WORK/proof-lanes.json" >/dev/null ||
         lane_fail "embedded parity lane or sibling proof missing for $_la_host"
     # The converged compiler embeds its checkout path, so a host's lanes must
     # share one; a different path fails here rather than being masked.

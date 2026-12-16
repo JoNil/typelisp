@@ -43,12 +43,13 @@
 (cfg
   test
   (define (compiler-reg-low-bit-index32-powers-ok? [value : i64]) : bool
-    (for [bit (iterator.range 0 32)]
-      (unless (= (reg.compiler-reg-low-bit-index32 value) bit) (return false))
-      (set! value (* value 2)))
+    (for [bit (iterator.range 0 64)]
+      (unless
+        (= (reg.compiler-reg-low-bit-index32 (shl value bit)) bit)
+        (return false)))
     (and
-      (= (reg.compiler-reg-low-bit-index32 0) 31)
-      (= (reg.compiler-reg-low-bit-index32 0x100000000) 31))))
+      (= (reg.compiler-reg-low-bit-index32 0) 63)
+      (= (reg.compiler-reg-low-bit-index32 0x100000000) 32))))
 
 (define (compiler-reg-function-var-types [func : (& ir.CompilerIrFunction)]) : reg.CompilerRegVarTypes
   (reg.compiler-reg-function-var-types-with-representations
@@ -9301,7 +9302,8 @@
     [start : i64]
     [end : i64]) : bool
     (let
-      [got : reg.CompilerRegInterval (array-ref items.slots index)]
+      [got : reg.CompilerRegInterval
+        (reg.compiler-reg-interval-seq-ref items index)]
       (and (= got.var var) (= got.start start) (= got.end end)))))
 
 (cfg
@@ -9507,8 +9509,8 @@
       [merged : reg.CompilerRegVarTypes
         (reg.compiler-reg-var-types-merge extra base)]
       (and
-        (= (array-ref (reg.compiler-reg-var-types-present base) 2) 1)
-        (= (array-ref (reg.compiler-reg-var-types-present base) 3) 0)
+        (array-ref (reg.compiler-reg-var-types-present base) 2)
+        (not (array-ref (reg.compiler-reg-var-types-present base) 3))
         (match (reg.compiler-reg-var-types-lookup base 2)
           [(Some (I64)) true]
           [_ false])
@@ -12568,10 +12570,10 @@
 
 (define (compiler-reg-coalesce-test-i64-types [vars : i64]) : reg.CompilerRegVarTypes
   (let
-    [present : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [present : (__tl_dyn-array bool) (__tl_make-array bool vars)]
     [types : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType vars)]
     (for [index (iterator.range 0 vars)]
-      (set! (array-ref present index) 1)
+      (set! (array-ref present index) true)
       (set! (array-ref types index) (compiler-reg-i64-ty)))
     (reg.compiler-reg-var-types-new
       present
@@ -13195,8 +13197,8 @@
     (unless (= a.len b.len) (return false))
     (for [i (iterator.range 0 a.len)]
       (let
-        [left : (& a reg.CompilerRegInterval) (& (array-ref a.slots i))]
-        [right : (& b reg.CompilerRegInterval) (& (array-ref b.slots i))]
+        [left : (& a reg.CompilerRegIntervalPacked) (& (array-ref a.slots i))]
+        [right : (& b reg.CompilerRegIntervalPacked) (& (array-ref b.slots i))]
         (unless
           (and
             (= left.var right.var)
@@ -13373,13 +13375,13 @@
           (reg.CompilerRegInterval 2 1 3)
           (reg.CompilerRegInterval 3 6 6)
           (reg.CompilerRegInterval 4 7 9)
-          (reg.CompilerRegInterval 5 9223372036854775806 9223372036854775807))]
+          (reg.CompilerRegInterval 5 2147483646 2147483647))]
       [expected : (Array reg.CompilerRegInterval 4)
         (array
           (reg.CompilerRegInterval 7 1 5)
           (reg.CompilerRegInterval 7 6 6)
           (reg.CompilerRegInterval 7 7 9)
-          (reg.CompilerRegInterval 7 9223372036854775806 9223372036854775807))]
+          (reg.CompilerRegInterval 7 2147483646 2147483647))]
       [input : reg.CompilerRegIntervalSeq (reg.compiler-reg-interval-seq-empty)]
       [want : reg.CompilerRegIntervalSeq (reg.compiler-reg-interval-seq-empty)]
       (for [i (iterator.range 0 6)]
@@ -14760,11 +14762,11 @@
   (let
     [hulls : reg.CompilerRegIntervalSeq
       (reg.compiler-reg-block-intervals (& func))]
-    [slots : (__tl_dyn-array reg.CompilerRegInterval) hulls.slots]
     [out : String ""]
     (for [index (iterator.range 0 hulls.len)]
       (let
-        [hull : reg.CompilerRegInterval (array-ref slots index)]
+        [hull : reg.CompilerRegInterval
+          (reg.compiler-reg-interval-seq-ref hulls index)]
         (set!
           out
           (str_cat.str-cat
@@ -16093,7 +16095,7 @@
     [slots (__tl_make-array i64 24)]
     [a (__tl_make-array i64 10)]
     [b (__tl_make-array i64 10)]
-    [items (__tl_make-array reg.CompilerRegInterval 5)]
+    [items (__tl_make-array reg.CompilerRegIntervalPacked 5)]
     [params (ir.compiler-ir-param-seq-empty)]
     [blocks
       (irt.blocks
@@ -16120,11 +16122,13 @@
     (for [i (iterator.range 0 10)]
       (set! (array-ref a i) -1)
       (set! (array-ref b i) -1))
-    (set! (array-ref items 0) (reg.CompilerRegInterval 1 2 4))
-    (set! (array-ref items 1) (reg.CompilerRegInterval 2 4 6))
-    (set! (array-ref items 2) (reg.CompilerRegInterval 3 start end))
-    (set! (array-ref items 3) (reg.CompilerRegInterval 5 10 12))
-    (set! (array-ref items 4) (reg.CompilerRegInterval 6 12 16))
+    (set! (array-ref items 0) (reg.CompilerRegIntervalPacked 1 2 4))
+    (set! (array-ref items 1) (reg.CompilerRegIntervalPacked 2 4 6))
+    (set!
+      (array-ref items 2)
+      (reg.compiler-reg-interval-pack (reg.CompilerRegInterval 3 start end)))
+    (set! (array-ref items 3) (reg.CompilerRegIntervalPacked 5 10 12))
+    (set! (array-ref items 4) (reg.CompilerRegIntervalPacked 6 12 16))
     (let
       [intervals (reg.CompilerRegIntervalSeq items 5)]
       (if group?
@@ -16191,7 +16195,7 @@
       [ends (__tl_make-array i64 5)]
       [lo (__tl_make-array i64 2)]
       [hi (__tl_make-array i64 2)]
-      [pieces (__tl_make-array reg.CompilerRegInterval 2)]
+      [pieces (__tl_make-array reg.CompilerRegIntervalPacked 2)]
       (reg.compiler-reg-fill-i64-array (&mut roots) -1)
       (reg.compiler-reg-fill-i64-array (&mut starts) -1)
       (reg.compiler-reg-fill-i64-array (&mut ends) -1)
@@ -16205,8 +16209,8 @@
         (if different?
           1
           0))
-      (set! (array-ref pieces 0) (reg.CompilerRegInterval 1 4 8))
-      (set! (array-ref pieces 1) (reg.CompilerRegInterval 1 14 26))
+      (set! (array-ref pieces 0) (reg.CompilerRegIntervalPacked 1 4 8))
+      (set! (array-ref pieces 1) (reg.CompilerRegIntervalPacked 1 14 26))
       (reg.compiler-reg-color-fill-interval-bounds
         (& (reg.CompilerRegIntervalSeq pieces 2))
         (&mut starts)
@@ -16548,8 +16552,8 @@
       [tags : (Array i64 7) (array 0 1 2 0 2 1 2)]
       [nodes : (__tl_dyn-array reg.CompilerRegCoalesceNode)
         (__tl_make-array reg.CompilerRegCoalesceNode 8)]
-      [tree : i64 0]
-      (set! (array-ref nodes 0).end -9223372036854775808)
+      [tree : i32 0]
+      (set! (array-ref nodes 0).end (cast -2147483648 : i32))
       (for [i (iterator.range 0 7)]
         (set!
           tree
@@ -16582,9 +16586,11 @@
                     (reg.compiler-reg-coalesce-tree-hits?
                       (& nodes)
                       tree
-                      (reg.compiler-reg-coalesce-effective-start start)
-                      end
-                      tag))
+                      (cast
+                        (reg.compiler-reg-coalesce-effective-start start)
+                        : i32)
+                      (cast end : i32)
+                      (cast tag : i32)))
                   (return false)))))))
       true)))
 
@@ -21074,19 +21080,19 @@
             (= c1 c2)
             (for [i (iterator.range 0 c1)]
               (let
-                [xs : i64 (array-ref (array-ref co-sep v).slots i).start]
-                [xe : i64 (array-ref (array-ref co-sep v).slots i).end]
-                [ys : i64 (array-ref (array-ref pair.coalesce v).slots i).start]
-                [ye : i64 (array-ref (array-ref pair.coalesce v).slots i).end]
+                [xs : i32 (array-ref (array-ref co-sep v).slots i).start]
+                [xe : i32 (array-ref (array-ref co-sep v).slots i).end]
+                [ys : i32 (array-ref (array-ref pair.coalesce v).slots i).start]
+                [ye : i32 (array-ref (array-ref pair.coalesce v).slots i).end]
                 (when (or (!= xs ys) (!= xe ye)) (set! ok false)))))
           (when
             (= a1 a2)
             (for [i (iterator.range 0 a1)]
               (let
-                [xs : i64 (array-ref (array-ref al-sep v).slots i).start]
-                [xe : i64 (array-ref (array-ref al-sep v).slots i).end]
-                [ys : i64 (array-ref (array-ref pair.alloc v).slots i).start]
-                [ye : i64 (array-ref (array-ref pair.alloc v).slots i).end]
+                [xs : i32 (array-ref (array-ref al-sep v).slots i).start]
+                [xe : i32 (array-ref (array-ref al-sep v).slots i).end]
+                [ys : i32 (array-ref (array-ref pair.alloc v).slots i).start]
+                [ye : i32 (array-ref (array-ref pair.alloc v).slots i).end]
                 (when (or (!= xs ys) (!= xe ye)) (set! ok false)))))))
       (test.assert-true
         ok
@@ -22518,7 +22524,8 @@
             (begin
               (for [i (iterator.range 0 ref.len)]
                 (let
-                  [iv : reg.CompilerRegInterval (array-ref ref.slots i)]
+                  [iv : reg.CompilerRegInterval
+                    (reg.compiler-reg-interval-seq-ref ref i)]
                   [fs : i64 (array-ref fast-idx.starts iv.var)]
                   [fe : i64 (array-ref fast-idx.ends iv.var)]
                   (when

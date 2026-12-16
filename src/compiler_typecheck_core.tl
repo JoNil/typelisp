@@ -11960,13 +11960,13 @@
             env
             (tc-context-expr-get ctx arena-id)
             (& arena-ty))]
+        ;; An arena with no region is an explicit one, not the caller's: the
+        ;; arena-store summary does not count what its body allocates.
+        [_explicit : unit
+          (tc-arena-store-note! ctx arena-id 6 (tc-name-id-list-empty? regions))]
         [next : (TcSelectedSink store lease intern bind)
           (if (tc-name-id-list-empty? regions)
-            (begin
-              ;; An arena with no region is an explicit one, not the caller's:
-              ;; the arena-store summary does not count what its body allocates.
-              (tc-arena-store-mark! ctx (- -1 arena-id))
-              noted)
+            noted
             (let
               [acc : (TcSelectedSink store lease intern bind) noted]
               [cursor : TcNameIdList regions]
@@ -18485,15 +18485,11 @@
                               cap.lease
                               (& captures))]
                           [_captures : unit
-                            (tc-arena-store-mark!
+                            (tc-arena-store-note!
                               ctx
-                              (tc-arena-store-fact-key
-                                input.body-id
-                                (if (tc-arena-store-closed?
-                                  ctx
-                                  (& capture-types))
-                                  0
-                                  1)))]
+                              input.body-id
+                              0
+                              (tc-arena-store-closed? ctx (& capture-types)))]
                           [saved-return-ty : ast.AstType
                             (if tc-atomic-arena-owner-seen?
                               (deref (& return-ty))
@@ -103678,22 +103674,26 @@
               [_ (return -1)]))]))
     -1))
 
-;; Keys of `tagged` facts about expression `id`: 0 and 1, the captures of the
-;; lambda with that body can not, or can, hold an allocation a call stores
-;; (macro copies of a body share its id and may disagree); 2, a query names
-;; local `id`.
+;; Keys of `tagged` facts about expression `id`. Macro copies of a body share
+;; its ids and may disagree, so fact `f` holds only where every typing of `id`
+;; found it; one that did not records `f + 1` (#11732). 0: the captures of the
+;; lambda with that body hold no allocation a call stores. 2: a query names
+;; local `id`. 4: stored value `id` is tagged with a region, so it is no
+;; allocation of the caller's arena. 6: `in-arena` arena `id` has no region, so
+;; it is an explicit arena, not the caller's.
 (define (tc-arena-store-fact-key [id : i64] [fact : i64]) : i64
-  (+ tc-arena-store-foreign-key (+ (* 4 id) fact)))
+  (+ tc-arena-store-foreign-key (+ (* 8 id) fact)))
 
 (define (tc-arena-store-fact?
-  [collector : (& collector TcGlobalEffectCollector)]
+  [tagged : (& tagged tc_i64_i64_map.Map)]
   [id : i64]
   [fact : i64]) : bool
-  (tc_i64_i64_map.contains?
-    (& collector.tagged)
-    (tc-arena-store-fact-key id fact)))
+  (and
+    (tc_i64_i64_map.contains? tagged (tc-arena-store-fact-key id fact))
+    (not
+      (tc_i64_i64_map.contains? tagged (tc-arena-store-fact-key id (+ fact 1))))))
 
-;; The graph key a lambda's node writes when fact 1 holds, or when a local
+;; The graph key a lambda's node writes unless fact 0 holds, or when a local
 ;; naming the lambda is assigned.
 (define tc-arena-store-open-key : i64
   tc-arena-store-foreign-key)
@@ -103719,7 +103719,7 @@
     (when (= collector.outside 0) (return unit)))
   (when
     (and
-      (or (< id 0) (tc-arena-store-fact? collector id 2))
+      (or (< id 0) (tc-arena-store-fact? (& collector.tagged) id 2))
       (tc-arena-store-own-nodes? ctx collector))
     (let
       [indirect : i64 collector.graph.indirect]
@@ -104895,9 +104895,10 @@
           (!= collector.outside 0)
           (>= value 0)
           (or
-            (tc_i64_i64_map.contains?
+            (tc-arena-store-fact?
               (& collector.tagged)
-              (tc-arena-store-node ctx value))
+              (tc-arena-store-node ctx value)
+              4)
             (tc-arena-store-explicit-result? ctx collector value)
             (and
               (>= collector.inarena 0)
@@ -104937,7 +104938,7 @@
     [(InArena target items)
       (if (and
         (> items.len 0)
-        (tc_i64_i64_map.contains? (& collector.tagged) (- -1 target)))
+        (tc-arena-store-fact? (& collector.tagged) target 6))
         (let
           [outer : i64 collector.inarena]
           (set! collector.inarena collector.bindings.len)
@@ -105045,7 +105046,9 @@
   (let
     [head : i64 (tc-global-effect-unwrapped-id collector.expr-bases func)]
     (unless
-      (or (> collector.scoped 0) (tc-arena-store-fact? collector head 2))
+      (or
+        (> collector.scoped 0)
+        (tc-arena-store-fact? (& collector.tagged) head 2))
       (return unit))
     (let
       [name : i64
@@ -105900,9 +105903,7 @@
                             own
                             (- -2 source-id))
                           (unless
-                            (and
-                              (tc-arena-store-fact? collector body 0)
-                              (not (tc-arena-store-fact? collector body 1)))
+                            (tc-arena-store-fact? (& collector.tagged) body 0)
                             (global_effects.add-write!
                               (&mut collector.graph)
                               own
@@ -106106,7 +106107,7 @@
         (let
           [outer : i64 collector.inarena]
           (when
-            (tc_i64_i64_map.contains? (& collector.tagged) (- -1 arena))
+            (tc-arena-store-fact? (& collector.tagged) arena 6)
             (set! collector.inarena collector.bindings.len))
           (+= collector.scoped 1)
           (let
@@ -109509,18 +109510,22 @@
         (arena.tl_arena_set enclosing))
       path)))
 
-;; Typing found stored value `value` tagged with a region: it is no
-;; allocation of the caller's arena (`tc-arena-store-not-ambient?`).
+;; Whether typing found stored value `node` tagged with a region (fact 4).
 (define (tc-arena-store-note-tagged!
   [ctx : TcContext]
   [node : i64]
   [value-ty : (& value-ty ast.AstType)]) : unit
   (when
-    (and (>= node 0) (tc-type-contains-any-region value-ty))
-    (tc-arena-store-mark! ctx node)))
+    (>= node 0)
+    (tc-arena-store-note! ctx node 4 (tc-type-contains-any-region value-ty))))
 
-;; Record `key` in the final check's `tagged` facts.
-(define (tc-arena-store-mark! [ctx : TcContext] [key : i64]) : unit
+;; Record in the final check's `tagged` facts whether `fact` holds of `id`
+;; in this typing of it (`tc-arena-store-fact-key`).
+(define (tc-arena-store-note!
+  [ctx : TcContext]
+  [id : i64]
+  [fact : i64]
+  [holds? : bool]) : unit
   (when
     (tc-arena-store-final? ctx)
     (let
@@ -109533,7 +109538,14 @@
         [tagged : tc_i64_i64_map.Map
           (unsafe
             (deref state).tagged)]
-        (tc_i64_i64_map.insert-ref! (&mut tagged) key 1)
+        (tc_i64_i64_map.insert-ref!
+          (&mut tagged)
+          (tc-arena-store-fact-key
+            id
+            (if holds?
+              fact
+              (+ fact 1)))
+          1)
         (unsafe
           (set! (deref state).tagged tagged)
           (arena.tl_arena_set enclosing))))))
@@ -109838,7 +109850,7 @@
     (cond
       [(or (< name 0) (< node 0)) node]
       [(tc-name-lexically-bound-id? env name)
-        (tc-arena-store-mark! ctx (tc-arena-store-fact-key node 2))
+        (tc-arena-store-note! ctx node 2 true)
         node]
       [else -1])))
 
@@ -110486,11 +110498,12 @@
       c.selected
       (bit-or
         (tc-arena-store-origin! ctx c arena)
-        (if (tc_i64_i64_map.contains?
+        (if (tc-arena-store-fact?
           (&
             (unsafe
               (deref (tc-global-call-effects-ensure! ctx)).tagged))
-          (- -1 arena))
+          arena
+          6)
           tc-flow-seen
           0)))))
 

@@ -7903,7 +7903,9 @@ mutable reference is checked like one. A local bound to a lambda, directly or
 through other such locals, and never assigned or mutably borrowed reaches that
 lambda alone, and its call counts it as an argument only when it captures more
 than scalars and strings; a use that macro expansion copies into scopes where
-the name differs may reach any of them. A function that calls its own function
+the name differs may reach any of them. Likewise an exemption that typing gives
+a store, such as a stored value whose type carries a region, holds only when
+every macro copy of the store has it (#11732). A function that calls its own function
 parameter inside such a form is not checked there: each call that passes it a
 function value checks that function as if called under a scoped arena. The
 answer comes from a summary of every checked body, so it is reported once the
