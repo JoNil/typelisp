@@ -190,9 +190,7 @@
   [mark : CompilerParseOriginCheckpoint]) : unit
   (compiler-parse-origin-word-set! storage 2 mark.occurrences)
   (compiler-parse-origin-word-set! storage 3 mark.runs)
-  (compiler-parse-origin-word-set! storage 4 mark.wide-spans)
-  (compiler-parse-semantic-origin-lookup-cache-reset!
-    (&mut compiler-parse-serial-origin-index)))
+  (compiler-parse-origin-word-set! storage 4 mark.wide-spans))
 
 (define (compiler-parse-origin-reset! [storage : i64]) : unit
   (let
@@ -201,8 +199,12 @@
     (compiler-parse-origin-word-set! storage 1 generation)
     (for [slot (iterator.range 0 12)]
       (unless (= slot 1) (compiler-parse-origin-word-set! storage slot 0)))
-    (compiler-parse-semantic-origin-lookup-cache-reset!
-      (&mut compiler-parse-serial-origin-index))
+    ;; The serial index can outlive a control cell whose address is reused.
+    (let
+      [index (&mut compiler-parse-serial-origin-index)]
+      (when
+        (= index.storage storage)
+        (compiler-parse-semantic-origin-lookup-cache-reset! index)))
     (unless
       (= owner 0)
       (unsafe
@@ -377,6 +379,7 @@
   (reader-generation i64)
   (indexed-len i64)
   (storage i64)
+  (storage-generation i64)
   (run-count i64)
   (run-serial i64)
   (slots (__tl_dyn-array CompilerParseSemanticOriginLookupSlot))
@@ -394,6 +397,7 @@
   (CompilerParseOriginIndex
     arena-handle
     1
+    0
     0
     0
     0
@@ -812,9 +816,13 @@
   [index : (&mut CompilerParseOriginIndex)]
   [storage : i64]) : unit
   (let
-    [reader-generation : i64 (reader.sp-node-pool-reset-generation-value)]
+    [reader-generation (reader.sp-node-pool-row-generation)]
     [pool-len : i64 (reader.sp-node-pool-len)]
     ;; A reader-only lookup neither accesses nor switches the typed directory.
+    [storage-generation
+      (if (= storage 0)
+        0
+        (compiler-parse-origin-word storage 1))]
     [runs : i64
       (if (= storage 0)
         0
@@ -827,6 +835,7 @@
           (!= storage 0)
           (or
             (!= storage index.storage)
+            (!= storage-generation index.storage-generation)
             (< runs index.run-count)
             (and
               (> index.run-count 0)
@@ -834,7 +843,10 @@
                 index.run-serial
                 (compiler-parse-origin-run-word storage (- index.run-count 1) 5))))))
       (compiler-parse-semantic-origin-lookup-cache-reset! index)
-      (unless (= storage 0) (set! index.storage storage))
+      (unless
+        (= storage 0)
+        (set! index.storage storage)
+        (set! index.storage-generation storage-generation))
       (set! index.reader-generation reader-generation))
     (when
       (or (< index.indexed-len pool-len) (< index.run-count runs))
@@ -1854,9 +1866,7 @@
             (if (< boundary records-start)
               mark
               (- boundary (- records-start mark)))))
-        (-= record 1)))
-    (compiler-parse-semantic-origin-lookup-cache-reset!
-      (&mut compiler-parse-serial-origin-index))))
+        (-= record 1)))))
 
 (defenum ResultAstType
   (:must-use)

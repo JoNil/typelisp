@@ -134,8 +134,15 @@
   0)
 (define sp-node-pool-count : i64
   0)
-(define sp-node-pool-reset-generation : i64
-  0)
+
+;; Session owners care only about full resets. An append cursor also needs
+;; to notice a truncated suffix even if it has already grown back.
+(defstruct SpNodePoolGenerations
+  (reset i64)
+  (rows i64))
+
+(define sp-node-pool-generations : SpNodePoolGenerations
+  (SpNodePoolGenerations 0 0))
 (define sp-builder-slots : (__tl_dyn-array SpannedSexpr)
   (__tl_make-array SpannedSexpr 0))
 (define sp-builder-count : i64
@@ -178,7 +185,10 @@
   (* sp-node-pool-slot-count sp-node-segment-rows))
 
 (define (sp-node-pool-reset-generation-value) : i64
-  sp-node-pool-reset-generation)
+  sp-node-pool-generations.reset)
+
+(define (sp-node-pool-row-generation) : i64
+  sp-node-pool-generations.rows)
 
 (define (sp-node-pool-retained?) : bool
   (and
@@ -433,13 +443,15 @@
   (sp-node-pool-shared-view id))
 
 (define (sp-node-pool-truncate! [mark : i64]) : unit
+  (when (< mark sp-node-pool-count) (+= sp-node-pool-generations.rows 1))
   (set! sp-node-pool-count mark))
 
 (define (sp-node-pool-reset!) : unit
-  (sp-node-pool-truncate! 0)
+  (set! sp-node-pool-count 0)
   (set! sp-builder-count 0)
   (set! sp-node-pool-retained-arena 0)
-  (+= sp-node-pool-reset-generation 1))
+  (+= sp-node-pool-generations.reset 1)
+  (+= sp-node-pool-generations.rows 1))
 
 ;; Row ids and builder ranges name indices, never backing-array addresses.
 ;; Payloads belong to source/interner owners; neither array owns their strings.

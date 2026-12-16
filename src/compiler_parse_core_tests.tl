@@ -5018,6 +5018,129 @@
     (reader.sp-node-pool-reset!)
     (parser.compiler-parse-origin-reset! storage)))
 
+(define (compiler-parse-test-register-origin!
+  [storage : i64]
+  [decls : (& ast.AstDeclList)]) : unit
+  (let
+    [rows (parser.parse-semantic-origin-vec-with-capacity 1)]
+    (parser.parse-semantic-origin-vec-push!
+      (&mut rows)
+      (compiler-parse-origin-column-fixture 0))
+    (parser.compiler-parse-semantic-origin-register-run!
+      storage
+      decls
+      0
+      (& rows)
+      0
+      1)))
+
+(test
+  compiler-parse-origin-reuse-storage
+  (let
+    [idx (parser.compiler-parse-origin-index-new (arena.tl_arena_current))]
+    [state (parser.compiler-parse-state-new)]
+    [control (parser.compiler-parse-state-control-addr (& state))]
+    [storage (parser.compiler-parse-origin-storage control)]
+    [a (ast.ast-decl-list-with-capacity 1)]
+    [b (ast.ast-decl-list-with-capacity 1)]
+    [old-key (parser.compiler-parse-decl-list-storage-key (& a))]
+    [new-key (parser.compiler-parse-decl-list-storage-key (& b))]
+    (compiler-parse-test-register-origin! storage (& a))
+    (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut idx) storage)
+    (test.assert-true
+      (and
+        (origin-matches? (&mut idx) 1 old-key 0 1 0 0)
+        (= (compiler-parse-test-origin-name control old-key 0) 4294967296))
+      "both lookups see the first run")
+    (parser.compiler-parse-origin-reset! storage)
+    (compiler-parse-test-register-origin! storage (& b))
+    (let
+      [generation idx.generation]
+      (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut idx) 0)
+      (test.assert-true
+        (and
+          (= idx.generation generation)
+          (= idx.storage storage)
+          (= idx.run-serial 1))
+        "a reader-only query does not validate the retired directory"))
+    (test.assert-true
+      (and
+        (= (compiler-parse-test-origin-name control old-key 0) -42)
+        (= (compiler-parse-test-origin-name control new-key 0) 4294967296))
+      "serial lookup observes storage reset")
+    (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut idx) storage)
+    (test.assert-true
+      (and
+        (= idx.run-serial 1)
+        (origin-matches? (&mut idx) 1 old-key 0 0 0 0)
+        (origin-matches? (&mut idx) 1 new-key 0 1 0 0))
+      "independent lookup observes reset even when count and serial repeat")
+    (parser.compiler-parse-origin-reset! storage)))
+
+(define (compiler-parse-test-replace-alias [compact : bool]) : unit
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (reader.sp-node-pool-reset!)
+  (let
+    [idx (parser.compiler-parse-origin-index-new (arena.tl_arena_current))]
+    [state (parser.compiler-parse-state-new)]
+    [control (parser.compiler-parse-state-control-addr (& state))]
+    [storage (parser.compiler-parse-origin-storage control)]
+    [decls (ast.ast-decl-list-with-capacity 1)]
+    [key (parser.compiler-parse-decl-list-storage-key (& decls))]
+    [generation (reader.sp-node-pool-reset-generation-value)]
+    [marker (parser.compiler-parse-marker "__tl_decl_origin_alias")]
+    (compiler-parse-test-register-origin! storage (& decls))
+    (parser.compiler-parse-decl-origin-register-key-maybe!
+      key
+      0
+      (Some (ast.AstSourceSpan 33 1 33 2)))
+    (let
+      [mark (parser.compiler-parse-origin-checkpoint storage)]
+      [row (reader.sp-node-push (Int 202 marker (token.SourceSpan 9 1 101 7)))]
+      (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut idx) storage)
+      (test.assert-true
+        (and
+          (origin-matches? (&mut idx) 2 202 9 2 101 7)
+          (match (parser.compiler-parse-decl-origin-span-key-slot 202 9)
+            [(None) true]
+            [_ false]))
+        "the first alias has no declaration span")
+      (unless
+        compact
+        (parser.compiler-parse-origin-rollback! storage mark)
+        (reader.sp-node-pool-truncate! row))
+      (reader.sp-node-push (Int 202 marker (token.SourceSpan 9 1 key 0)))
+      (when
+        compact
+        (parser.compiler-parse-member-records-compact! storage row (+ row 1)))
+      (test.assert-true
+        (and
+          (= generation (reader.sp-node-pool-reset-generation-value))
+          (= idx.indexed-len (reader.sp-node-pool-len))
+          (match (parser.compiler-parse-decl-origin-span-key-slot 202 9)
+            [(Some span) (= span.start-line 33)]
+            [_ false]))
+        "serial lookup sees the replacement at unchanged length without reset")
+      (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut idx) 0)
+      (test.assert-true
+        (and
+          (= idx.storage storage)
+          (origin-matches? (&mut idx) 2 202 9 2 key 0)
+          (>=
+            (parser.compiler-parse-origin-resolve (&mut idx) storage 1 202 9)
+            0))
+        "reader-only and typed preparation see the replacement alias"))
+    (parser.compiler-parse-origin-reset! storage)
+    (reader.sp-node-pool-reset!)))
+
+(test
+  compiler-parse-origin-reuse-rollback
+  (compiler-parse-test-replace-alias false))
+
+(test
+  compiler-parse-origin-reuse-compaction
+  (compiler-parse-test-replace-alias true))
+
 ;; Repeat aliases only cover the declaration domain. Later appends can
 ;; supersede direct slots and indexed segments independently.
 (define (compiler-parse-origin-lookup-alias-run-tests-ok?
