@@ -1997,9 +1997,11 @@
       (match (opt.opt-cse-instr
         type-segment-bases
         state
-        (ir.clone-compiler-ir-instr (& (array-ref instrs.slots index))))
+        (& (array-ref instrs.slots index)))
         [(Result next-state rewritten)
-          (set! (array-ref instrs.slots index) rewritten)
+          (match rewritten
+            [(Some next) (set! (array-ref instrs.slots index) next)]
+            [(No) unit])
           (set! state next-state)
           unit]))))
 
@@ -107242,14 +107244,20 @@ i0.cont:
   [instr : ir.CompilerIrInstr]
   [rmw? : bool]) : opt.OptInstrResult
   (let
-    [folded (opt.opt-fold-instr! type-segment-bases (&mut env) instr rmw?)]
+    [folded
+      (match (opt.opt-fold-instr! type-segment-bases (&mut env) (& instr) rmw?)
+        [(Some next) next]
+        [(No) instr])]
     (Result env folded)))
 
 (define (opt-strength-instr
   [env : opt.OptConstEnv]
   [instr : ir.CompilerIrInstr]) : opt.OptInstrResult
   (let
-    [folded (opt.opt-strength-instr! (&mut env) instr)]
+    [folded
+      (match (opt.opt-strength-instr! (&mut env) (& instr))
+        [(Some next) next]
+        [(No) instr])]
     (Result env folded)))
 
 (define (opt-verify-program-with-owners
@@ -107542,12 +107550,18 @@ i0.cont:
   [type-segment-bases : i64]
   [exprs : (&mut exprs opt.OptExprTable)]
   [instrs : ir.CompilerIrInstrSeq]) : i64
-  (opt.opt-fold-strength-cse-rewrite!
-    type-segment-bases
-    exprs
-    (&mut (Nil))
-    (&mut (Nil))
-    (&mut instrs)))
+  (let
+    [orig : ir.CompilerIrInstrSeq
+      (ir.CompilerIrInstrSeq (opt.opt-copy-instr-slots (& instrs)) instrs.len)]
+    [cloned? : bool true]
+    (opt.opt-fold-strength-cse-rewrite!
+      type-segment-bases
+      exprs
+      (&mut (Nil))
+      (&mut (Nil))
+      (& orig)
+      (&mut instrs)
+      (&mut cloned?))))
 
 (define (opt-load-copy-instr-seq-rewrite!
   [type-segment-bases : i64]
@@ -107588,7 +107602,7 @@ i0.cont:
             opt.opt-load-cse-table-cap-floor
             opt.opt-load-cse-kinds-cap-floor
             (opt.opt-alias-empty))]
-        (opt.optimize-block-hs-full
+        (match (opt.optimize-block-hs-full
           (opt.OptBlockRewriteOptions type-segment-bases mask)
           hs
           0
@@ -107596,7 +107610,11 @@ i0.cont:
           (&mut seed-facts)
           (&mut load-state)
           tables
-          (& block))))))
+          (& block))
+          [(Some next)
+            (match block
+              [(Block label _) (Block label next)])]
+          [(No) block])))))
 
 (define (opt-gep-split-function
   [type-segment-bases : i64]
@@ -113393,3 +113411,158 @@ other:
         (ir.compiler-ir-label-none))
       (ir.compiler-ir-label "use")
       "successor-sink still sinks Sub before signed Le + Branch")))
+
+(test
+  c356-cow-passes-preserve-caller-shared-blocks
+  (let
+    [s-blocks
+      (irt.blocks
+        "entry:
+           branch %0, fwd, other
+         fwd:
+           jump join
+         other:
+           jump join
+         join:
+           %1 = phi [10, fwd], [20, other] : i64
+           return %1")]
+    [s-before : String
+      (irt.blocks-text (opt.opt-shallow-copy-blocks (& s-blocks)))]
+    [s-res
+      (opt.opt-cfg-straighten-forwarding-blocks
+        (opt.opt-shallow-copy-blocks (& s-blocks))
+        4
+        (&mut (opt.opt-use-cache-new)))]
+    [t-blocks
+      (irt.blocks
+        "entry:
+           branch %0, left, right
+         left:
+           jump merge
+         right:
+           jump merge
+         merge:
+           %1 = phi [true, left], [false, right] : bool
+           branch %1, yes, no
+         yes:
+           return 1
+         no:
+           return 2")]
+    [t-before : String
+      (irt.blocks-text (opt.opt-shallow-copy-blocks (& t-blocks)))]
+    [t-res
+      (opt.opt-thread-const-branch-blocks
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& t-blocks)
+        4
+        8)]
+    (test.assert-string-eq
+      (irt.blocks-text s-blocks)
+      s-before
+      "straighten COW must not mutate caller-shared blocks")
+    (match s-res
+      [(Result next changed?)
+        (test.assert-true changed? "straighten rewrites forwarding jump")
+        (test.assert-true
+          (string.contains (& (irt.blocks-text next)) "[10, entry]")
+          "straighten repairs target phi on COW copy")])
+    (test.assert-string-eq
+      (irt.blocks-text t-blocks)
+      t-before
+      "thread-const-branch COW must not mutate caller-shared blocks")
+    (match t-res
+      [(Result next changed?)
+        (test.assert-true changed? "thread-const-branch threads constant phi")
+        (test.assert-true
+          (string.contains (& (irt.blocks-text next)) "jump yes")
+          "thread-const-branch retargets predecessor on COW copy")])))
+
+(test
+  c356-load-header-set-sparse-matches-dense
+  (match (irt.func
+    "function @hdr_check(s=%0:String, a=%1:(__tl_dyn-array i64)) -> i64 vars 8 {
+     entry:
+       %2 = alloc (__tl_dyn-array i64)
+       %3 = addr_of %2
+       %4 = gep %3, 0 : i64
+       %5 = word %0, 0 : i64
+       %6 = mov %5 : i64
+       return %6
+     }")
+    [(Function _ params _ frame blocks _ _)
+      (let
+        [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+        [dense : opt.OptLoadHeaderSet
+          (opt.opt-load-header-set-from-function-with-size
+            tsb
+            (& params)
+            (& blocks)
+            frame)]
+        [sparse : opt.OptLoadHeaderSet
+          (opt.opt-load-header-set-from-function tsb (& params) (& blocks))]
+        (for [v (iterator.range 0 frame)]
+          (test.assert-i64-eq
+            (opt.opt-load-header-set-code (& sparse) v)
+            (opt.opt-load-header-set-code (& dense) v)
+            "sparse frame<0 fallback matches dense u8 header codes"))
+        (test.assert-true
+          (opt.opt-load-slice-var? (& sparse) 0)
+          "String param classified as slice in sparse mode")
+        (test.assert-true
+          (opt.opt-load-header-var? (& sparse) 1)
+          "DynArray param classified as header in sparse mode")
+        (test.assert-true
+          (opt.opt-load-header-var? (& sparse) 3)
+          "AddrOf of DynArray Alloc classified as header in sparse mode")
+        (test.assert-true
+          (opt.opt-load-header-var? (& sparse) 4)
+          "Gep 0 of DynArray header classified as header in sparse mode")
+        (test.assert-true
+          (opt.opt-load-slice-word-var? (& sparse) 5)
+          "Word 0 of String classified as slice word in sparse mode"))]))
+
+(test
+  c356-dom-load-cse-dense-kinds-snapshot-and-invalidate
+  (match (irt.func
+    "function @dom_kinds(a=%0:(__tl_dyn-array i64), c=%1:bool) -> i64 vars 12 {
+     entry:
+       %2 = gep %0, 0 : i64
+       %3 = load %2 : i64
+       branch %1, left, right
+     left:
+       %4 = gep %0, 0 : i64
+       %5 = load %4 : i64
+       %6 = add %3, %5 : i64
+       return %6
+     right:
+       %7 = gep %0, 0 : i64
+       %8 = load %7 : i64
+       %9 = add %3, %8 : i64
+       return %9
+     }")
+    [(Function _ params _ frame blocks _ _)
+      (let
+        [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+        [ctx (opt.opt-cfg-context-build-borrowed (& blocks))]
+        [res
+          (opt.opt-dom-load-cse-blocks
+            (profile_state.compiler-profile-state-metrics
+              (profile_state.compiler-profile-state-new))
+            tsb
+            (& ctx)
+            (& params)
+            (& (opt_i64_i64_map.with-capacity 0))
+            (& (opt.opt-global-cell-summary-empty))
+            true
+            frame
+            blocks)]
+        (match res
+          [(Result out _ changed?)
+            (let
+              [txt : String (irt.blocks-text out)]
+              (test.assert-true
+                changed?
+                "dom-load-cse eliminates dominated loads across both diamond arms")
+              (test.assert-true
+                (string.contains (& txt) "add %3, %3")
+                "both arms reuse dominated load via dense kinds snapshot/restore"))]))]))
