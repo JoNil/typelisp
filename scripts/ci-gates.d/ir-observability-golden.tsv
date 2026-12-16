@@ -1,2 +1,2 @@
 id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-ir-observability-golden	51	all	IR observability golden	bootstrap-compiler	stage2	2304	-	scripts/verify-ir-observability.sh	linux-1	windows-3	compiler,stdlib,corpus	Consumes compiler behavior or embedded stdlib through the canonical produced compiler or bootstrap.
+ir-observability-golden	51	all	IR observability golden	bootstrap-compiler	stage2	2304	-	scripts/verify-ir-observability.sh	linux-2	windows-3	compiler,stdlib,corpus	Consumes compiler behavior or embedded stdlib through the canonical produced compiler or bootstrap.

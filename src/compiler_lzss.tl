@@ -310,9 +310,11 @@
 ;; The cheapest known way to code the bytes before one source position: its
 ;; bits, its last token, and the repeat distances after that token.
 (defstruct CompilerLzssNode
-  (cost i64)
-  (token CompilerLzssToken)
-  (reps (Array i64 4)))
+  (cost u32)
+  (symbol u16)
+  (length u16)
+  (distance u32)
+  (reps (Array u32 4)))
 
 ;; Deflate-style ladder shared by length (offset 3, group-shift 2, linear 8)
 ;; and distance (offset 1, group-shift 1, linear 4). Past the linear part, a
@@ -1363,7 +1365,9 @@
   (let
     [stride : i64 (compiler-lzss-price-stride)]
     [slots : i64 (+ (compiler-lzss-distance-slot max-distance) 1)]
-    [prices : (__tl_dyn-array i64) (__tl_make-array i64 (* (+ slots 1) stride))]
+    [prices : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 (* (+ slots 1) stride)))]
     [length : i64 (compiler-lzss-min-match)]
     (while (< length stride)
       (let
@@ -1398,9 +1402,11 @@
   [distance : i64]) : unit
   (unsafe
     (when
-      (< cost (deref node).cost)
-      (set! (deref node).cost cost)
-      (set! (deref node).token (CompilerLzssToken symbol length distance)))))
+      (< cost (cast (deref node).cost : i64))
+      (set! (deref node).cost (cast cost : u32))
+      (set! (deref node).symbol (cast symbol : u16))
+      (set! (deref node).length (cast length : u16))
+      (set! (deref node).distance (cast distance : u32)))))
 
 ;; Offer the match with `candidate` to every node it reaches beyond `best`, the
 ;; length earlier candidates already cover, and return the longer of the two. A
@@ -1458,14 +1464,23 @@
   [model : (& model CompilerLzssModel)]) : i64
   (let
     [cost : i64
+      (cast
+        (unsafe
+          (deref node).cost)
+        : i64)]
+    [symbol : i64
+      (cast
+        (unsafe
+          (deref node).symbol)
+        : i64)]
+    [length : i64
+      (cast
+        (unsafe
+          (deref node).length)
+        : i64)]
+    [reps : (Array u32 4)
       (unsafe
-        (deref node).cost)]
-    [token : CompilerLzssToken
-      (unsafe
-        (deref node).token)]
-    [reps : (Array i64 4)
-      (unsafe
-        (deref (ptr-offset node (- 0 token.length))).reps)]
+        (deref (ptr-offset node (- 0 length))).reps)]
     [byte : i64 (compiler-lzss-byte data index)]
     [main : i64
       (*
@@ -1505,19 +1520,20 @@
         (unsafe
           (ptr-read (compiler-lzss-head heads hash 0 48)))
         : i64)]
-    (when
-      (and
-        (>= token.symbol (compiler-lzss-match-new))
-        (< token.symbol (compiler-lzss-shortrep)))
-      (let
-        [move : i64
-          (if (= token.symbol (compiler-lzss-match-new))
-            3
-            (- token.symbol (compiler-lzss-match-rep)))]
-        (while (> move 0)
-          (set! (array-ref reps move) (array-ref reps (- move 1)))
-          (-= move 1))
-        (set! (array-ref reps 0) token.distance)))
+    (unsafe
+      (when
+        (and
+          (>= symbol (compiler-lzss-match-new))
+          (< symbol (compiler-lzss-shortrep)))
+        (let
+          [move : i64
+            (if (= symbol (compiler-lzss-match-new))
+              3
+              (- symbol (compiler-lzss-match-rep)))]
+          (while (> move 0)
+            (set! (array-ref reps move) (array-ref reps (- move 1)))
+            (-= move 1))
+          (set! (array-ref reps 0) (deref node).distance))))
     (unsafe
       (set! (deref node).reps reps)
       (compiler-lzss-offer!
@@ -1531,10 +1547,10 @@
     (let
       [near : (Array i64 6)
         (array
-          (- index (array-ref reps 0))
-          (- index (array-ref reps 1))
-          (- index (array-ref reps 2))
-          (- index (array-ref reps 3))
+          (- index (cast (array-ref reps 0) : i64))
+          (- index (cast (array-ref reps 1) : i64))
+          (- index (cast (array-ref reps 2) : i64))
+          (- index (cast (array-ref reps 3) : i64))
           (unsafe
             (- (cast (ptr-read (compiler-lzss-head heads hash 2 8)) : i64) 1))
           (unsafe
@@ -1551,7 +1567,7 @@
               (compiler-lzss-symbol-price model main (compiler-lzss-shortrep)))
             (compiler-lzss-shortrep)
             1
-            (array-ref reps 0))))
+            (cast (array-ref reps 0) : i64))))
       (for [k (iterator.range 0 6)]
         (let
           [candidate : i64 (array-ref near k)]
@@ -1606,104 +1622,116 @@
 ;; position whose successor is already within two bits of it is not searched.
 (define (compiler-lzss-tokenize
   [source : (& str)]
+  [history : i64]
+  [model : (& model CompilerLzssModel)]) : (__tl_dyn-array CompilerLzssToken)
+  ;; The tables are many times the source; only the tokens outlive the call.
+  (with-scratch (compiler-lzss-tokenize-into source history model)))
+
+(define (compiler-lzss-tokenize-into
+  [source : (& str)]
   ;; Bytes of `source` before `history` are a preset window: matches may reach
   ;; into them, but only the bytes after it become tokens.
   [history : i64]
   [model : (& model CompilerLzssModel)]) : (__tl_dyn-array CompilerLzssToken)
-  ;; The tables are many times the source; only the tokens outlive the call.
-  (with-scratch
-    (let
-      [source-len : i64 (string.string-length source)]
-      [_bound : unit
-        (when
-          (> source-len 4294967295)
-          (abort.compiler-abort
-            "compiler lzss: source exceeds u32 table index limit"))]
-      [data : (Ptr u8)
-        (unsafe
-          (string-data source))]
-      [head-array : (__tl_dyn-array u32) (__tl_make-array u32 (* 3 65536))]
-      [previous-array : (__tl_dyn-array u32)
-        (__tl_make-array u32 (+ source-len 1))]
-      [price-array : (__tl_dyn-array i64)
-        (compiler-lzss-match-prices
-          model
-          (if (< source-len (compiler-lzss-window))
-            (+ source-len 1)
-            (compiler-lzss-window)))]
-      [nodes : (__tl_dyn-array CompilerLzssNode)
-        (__tl_make-array CompilerLzssNode (+ (- source-len history) 1))]
-      [heads : (MutPtr u32)
-        (unsafe
-          (__tl_array-data head-array))]
-      [previous : (MutPtr u32)
-        (unsafe
-          (__tl_array-data previous-array))]
-      [prices : (Ptr i64)
-        (unsafe
-          (ptr-cast (__tl_array-data price-array) : (Ptr i64)))]
-      [node : (MutPtr CompilerLzssNode)
-        (unsafe
-          (__tl_array-data nodes))]
-      [index : i64 history]
-      [count : i64 0]
-      (compiler-lzss-insert-range!
-        data
-        source-len
-        heads
-        previous
-        0
-        history
-        true)
-      (set! (array-ref nodes 0).reps (array 1 1 1 1))
-      (for [target (iterator.range 1 (array-length nodes))]
-        (set! (array-ref nodes target).cost 9223372036854775807))
-      (while (< index source-len)
-        (let
-          [best : i64
-            (compiler-lzss-search!
-              data
-              source-len
-              heads
-              previous
-              prices
-              node
-              index
-              model)]
-          [start : i64 index]
-          [cost : i64 0]
-          (when (< best (compiler-lzss-nice-match)) (set! best 1))
-          (+= index best)
-          (unsafe
-            (set! node (ptr-offset node best))
-            (set! cost (deref node).cost)
-            (while (and
-              (< index source-len)
-              (<= (deref (ptr-offset node 1)).cost (+ cost 2)))
-              (set! node (ptr-offset node 1))
-              (set! cost (deref node).cost)
-              (+= index 1)))
-          (compiler-lzss-insert-range!
+  (let
+    [source-len : i64 (string.string-length source)]
+    [_bound : unit
+      (when
+        (> source-len 4294967295)
+        (abort.compiler-abort
+          "compiler lzss: source exceeds u32 table index limit"))]
+    [_range : unit
+      (when
+        (> (- source-len history) 268435456)
+        (abort.compiler-abort "compiler lzss: source exceeds packed node range"))]
+    [data : (Ptr u8)
+      (unsafe
+        (string-data source))]
+    [head-array : (__tl_dyn-array u32) (__tl_make-array u32 (* 3 65536))]
+    [previous-array : (__tl_dyn-array u32)
+      (unsafe
+        (__tl_make-array-uninit u32 (+ source-len 1)))]
+    [price-array : (__tl_dyn-array i64)
+      (compiler-lzss-match-prices
+        model
+        (if (< source-len (compiler-lzss-window))
+          (+ source-len 1)
+          (compiler-lzss-window)))]
+    [nodes : (__tl_dyn-array CompilerLzssNode)
+      (unsafe
+        (__tl_make-array-uninit CompilerLzssNode (+ (- source-len history) 1)))]
+    [heads : (MutPtr u32)
+      (unsafe
+        (__tl_array-data head-array))]
+    [previous : (MutPtr u32)
+      (unsafe
+        (__tl_array-data previous-array))]
+    [prices : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data price-array) : (Ptr i64)))]
+    [node : (MutPtr CompilerLzssNode)
+      (unsafe
+        (__tl_array-data nodes))]
+    [index : i64 history]
+    [count : i64 0]
+    (compiler-lzss-insert-range! data source-len heads previous 0 history true)
+    (set! (array-ref nodes 0).cost (cast 0 : u32))
+    (set! (array-ref nodes 0).symbol (cast 0 : u16))
+    (set! (array-ref nodes 0).length (cast 0 : u16))
+    (set! (array-ref nodes 0).reps (array 1 1 1 1))
+    (for [target (iterator.range 1 (array-length nodes))]
+      (set! (array-ref nodes target).cost (cast 4294967295 : u32)))
+    (while (< index source-len)
+      (let
+        [best : i64
+          (compiler-lzss-search!
             data
             source-len
             heads
             previous
-            start
+            prices
+            node
             index
-            false)))
+            model)]
+        [start : i64 index]
+        [cost : i64 0]
+        (when (< best (compiler-lzss-nice-match)) (set! best 1))
+        (+= index best)
+        (unsafe
+          (set! node (ptr-offset node best))
+          (set! cost (cast (deref node).cost : i64))
+          (while (and
+            (< index source-len)
+            (<= (cast (deref (ptr-offset node 1)).cost : i64) (+ cost 2)))
+            (set! node (ptr-offset node 1))
+            (set! cost (cast (deref node).cost : i64))
+            (+= index 1)))
+        (compiler-lzss-insert-range!
+          data
+          source-len
+          heads
+          previous
+          start
+          index
+          false)))
+    (set! index (- source-len history))
+    (while (> index 0)
+      (-= index (cast (array-ref nodes index).length : i64))
+      (+= count 1))
+    (let
+      [tokens : (__tl_dyn-array CompilerLzssToken)
+        (__tl_make-array CompilerLzssToken count)]
       (set! index (- source-len history))
-      (while (> index 0)
-        (-= index (array-ref nodes index).token.length)
-        (+= count 1))
-      (let
-        [tokens : (__tl_dyn-array CompilerLzssToken)
-          (__tl_make-array CompilerLzssToken count)]
-        (set! index (- source-len history))
-        (while (> count 0)
-          (-= count 1)
-          (set! (array-ref tokens count) (array-ref nodes index).token)
-          (-= index (array-ref tokens count).length))
-        tokens))))
+      (while (> count 0)
+        (-= count 1)
+        (set!
+          (array-ref tokens count)
+          (CompilerLzssToken
+            (cast (array-ref nodes index).symbol : i64)
+            (cast (array-ref nodes index).length : i64)
+            (cast (array-ref nodes index).distance : i64)))
+        (-= index (cast (array-ref tokens count).length : i64)))
+      tokens)))
 
 ;; --- emit --------------------------------------------------------------------
 ;; Write the tokens of `source` under `model`. The bit position, the literal
@@ -1774,26 +1802,28 @@
   (compiler-lzss-fixed-model-ensure!)
   (let
     [base : i64 (string.string-length history)]
-    [text : String (str_cat.str-cat (string.copy history) (string.copy source))]
-    [tokens : (__tl_dyn-array CompilerLzssToken)
-      (compiler-lzss-tokenize
-        (& text)
-        base
-        (& (array-ref compiler-lzss-fixed-model-cell 0)))]
-    [writer : CompilerLzssWriter (compiler-lzss-writer)]
-    (compiler-lzss-emit
-      (& text)
-      base
-      (& tokens)
-      (& (array-ref compiler-lzss-fixed-model-cell 0))
-      (&mut writer))
-    (str_cat.str-cat
-      (compiler-lzss-envelope-prefix)
-      (string.int->string (string.string-length source))
-      (if (> base 0)
-        "+\n"
-        "\n")
-      (compiler-lzss-finish-writer (&mut writer)))))
+    (with-scratch
+      (let
+        [text : String (str_cat.str-cat history source)]
+        [tokens : (__tl_dyn-array CompilerLzssToken)
+          (compiler-lzss-tokenize-into
+            (& text)
+            base
+            (& (array-ref compiler-lzss-fixed-model-cell 0)))]
+        [writer : CompilerLzssWriter (compiler-lzss-writer)]
+        (compiler-lzss-emit
+          (& text)
+          base
+          (& tokens)
+          (& (array-ref compiler-lzss-fixed-model-cell 0))
+          (&mut writer))
+        (str_cat.str-cat
+          (compiler-lzss-envelope-prefix)
+          (string.int->string (string.string-length source))
+          (if (> base 0)
+            "+\n"
+            "\n")
+          (compiler-lzss-finish-writer (&mut writer)))))))
 
 (define (compiler-lzss-reader [start : i64] [len : i64]) : CompilerLzssReader
   (CompilerLzssReader start len 0 0 1 1 1 1))

@@ -9247,7 +9247,17 @@
             [saved-regs : (Array i64 8) (array (pick fp r-rbp 0) 0 0 0 0 0 0 0)]
             [saved-cnt : i64 (pick fp 1 0)]
             [anchor? : bool
-              (and framed? cold? scan.has-calls? (>= local-bytes 80) (not dbg?))]
+              (and
+                framed?
+                (not dbg?)
+                (or
+                  (and cold? scan.has-calls? (>= local-bytes 80))
+                  (and
+                    (not cold?)
+                    (bs.compiler-backend-state-scalar-registers-enabled? st)
+                    (not (str.is-string-prefix-at sym "_tl_stdlib_crypto_" 0))
+                    (>= (+ scan.max-out-bytes local-bytes) 1024)
+                    (= (bit-and used (shl 1 r-rbp)) 0))))]
             (for [ci
               (it.range
                 0
