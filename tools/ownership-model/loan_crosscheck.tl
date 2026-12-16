@@ -152,54 +152,39 @@
   (let
     [locals : (__tl_dyn-array core.OwnershipLocal)
       (__tl_make-array core.OwnershipLocal (+ 2 (model.holders)))]
+    [local-sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource (+ 2 (model.holders)))]
     [places : (__tl_dyn-array core.OwnershipPlace)
       (__tl_make-array
-        (core.OwnershipPlace
-          (core.OwnershipLocalId (loan-cross-id) 0)
-          (loan-cross-type 2)
-          core.OwnershipProjection.Root
-          (loan-cross-source 1))
-        (core.OwnershipPlace
-          (core.OwnershipLocalId (loan-cross-id) 0)
-          (loan-cross-type 0)
-          (core.OwnershipProjection.Field (loan-cross-place 0) 0)
-          (loan-cross-source 1))
-        (core.OwnershipPlace
-          (core.OwnershipLocalId (loan-cross-id) 0)
-          (loan-cross-type 0)
-          (core.OwnershipProjection.Field (loan-cross-place 0) 1)
-          (loan-cross-source 1))
-        (core.OwnershipPlace
-          (core.OwnershipLocalId (loan-cross-id) 1)
-          (loan-cross-type 1)
-          core.OwnershipProjection.Root
-          (loan-cross-source 1)))]
+        (core.OwnershipPlace 0 2 -1 -1)
+        (core.OwnershipPlace 0 0 0 0)
+        (core.OwnershipPlace 0 0 0 1)
+        (core.OwnershipPlace 1 1 -1 -1))]
+    [place-sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array
+        (loan-cross-source 1)
+        (loan-cross-source 1)
+        (loan-cross-source 1)
+        (loan-cross-source 1))]
     [records : (__tl_dyn-array core.OwnershipLoan)
       (__tl_make-array core.OwnershipLoan count)]
+    [record-sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource count)]
+    [block-sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource (array-length blocks))]
     [i : i64 0]
     (begin
-      (set!
-        (array-ref locals 0)
-        (core.OwnershipLocal (loan-cross-type 2) false (loan-cross-source 1)))
-      (set!
-        (array-ref locals 1)
-        (core.OwnershipLocal (loan-cross-type 1) true (loan-cross-source 1)))
+      (set! (array-ref locals 0) (core.OwnershipLocal 2 false))
+      (set! (array-ref local-sources 0) (loan-cross-source 1))
+      (set! (array-ref locals 1) (core.OwnershipLocal 1 true))
+      (set! (array-ref local-sources 1) (loan-cross-source 1))
       ;; The holders: scalar references, uninitialized until stored.
       (while (< i (model.holders))
         (begin
-          (set!
-            (array-ref locals (+ 2 i))
-            (core.OwnershipLocal
-              (loan-cross-type 0)
-              false
-              (loan-cross-source 2)))
-          (__tl_array-push!
-            places
-            (core.OwnershipPlace
-              (core.OwnershipLocalId (loan-cross-id) (+ 2 i))
-              (loan-cross-type 0)
-              core.OwnershipProjection.Root
-              (loan-cross-source 2)))
+          (set! (array-ref locals (+ 2 i)) (core.OwnershipLocal 0 false))
+          (set! (array-ref local-sources (+ 2 i)) (loan-cross-source 2))
+          (__tl_array-push! places (core.OwnershipPlace (+ 2 i) 0 -1 -1))
+          (__tl_array-push! place-sources (loan-cross-source 2))
           (+= i 1)))
       (set! i 0)
       (while (< i count)
@@ -207,16 +192,17 @@
           (set!
             (array-ref records i)
             (core.OwnershipLoan
-              (loan-cross-place (loan-cross-cell (array-ref loans i).cell))
-              (if (array-ref loans i).exclusive
-                core.OwnershipLoanKind.Exclusive
-                core.OwnershipLoanKind.Shared)
+              (loan-cross-cell (array-ref loans i).cell)
               (if (< (array-ref loans i).parent 0)
-                core.OwnershipLoanOrigin.Direct
-                (core.OwnershipLoanOrigin.Parent
-                  (loan-cross-loan (array-ref loans i).parent)))
-              (loan-cross-source (+ i 3))))
+                -1
+                (array-ref loans i).parent)
+              (array-ref loans i).exclusive))
+          (set! (array-ref record-sources i) (loan-cross-source (+ i 3)))
           (+= i 1)))
+      (set! i 0)
+      (while (< i (array-length blocks))
+        (set! (array-ref block-sources i) (loan-cross-source 1))
+        (+= i 1))
       (core.OwnershipBody
         (loan-cross-id)
         (__tl_make-array
@@ -228,16 +214,20 @@
                 (__tl_make-array (loan-cross-type 0) (loan-cross-type 0))))
             false))
         locals
+        local-sources
         places
+        place-sources
         records
+        record-sources
         (__tl_make-array core.OwnershipCleanup 0)
         (__tl_make-array core.OwnershipObligation 0)
         blocks
+        block-sources
         (loan-cross-block 0)))))
 
 (define (loan-cross-return) : core.OwnershipTerminator
   (core.OwnershipTerminator.Return
-    (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0))))
+    (core.OwnershipPlaceIds (__tl_make-array i64 0))))
 
 (define (loan-cross-invalid-operation
   [loans : (& loans (Array model.Loan 3))]
@@ -366,8 +356,7 @@
           (core.OwnershipBlock
             (loan-cross-instructions trace initial true)
             (loan-cross-sources (array-length trace) true)
-            (loan-cross-return)
-            (loan-cross-source 1))))]
+            (loan-cross-return))))]
     [expected : model.Outcome
       (model.execute
         loans
@@ -816,7 +805,7 @@
             (unless
               (match (& block.terminator)
                 [(core.OwnershipTerminator.Branch condition _ _)
-                  (and (= condition.index 3) (< (+ at 1) (array-length path)))]
+                  (and (= condition 3) (< (+ at 1) (array-length path)))]
                 [(core.OwnershipTerminator.Goto _)
                   (< (+ at 1) (array-length path))]
                 [(core.OwnershipTerminator.Return operands)
@@ -841,10 +830,9 @@
                 [next : i64 (array-ref path (+ at 1))]
                 (unless
                   (match (& block.terminator)
-                    [(core.OwnershipTerminator.Goto target)
-                      (= target.index next)]
+                    [(core.OwnershipTerminator.Goto target) (= target next)]
                     [(core.OwnershipTerminator.Branch _ yes no)
-                      (or (= yes.index next) (= no.index next))]
+                      (or (= yes next) (= no next))]
                     [_ false])
                   (return (LoanPathOutcome false false false -1 -1)))))
             (+= at 1))))
@@ -909,17 +897,13 @@
   (core.OwnershipBlock
     (loan-cross-instructions (& events) 3 entry?)
     (loan-cross-sources (array-length events) entry?)
-    terminator
-    (loan-cross-source 1)))
+    terminator))
 
 (define (loan-cross-branch [yes : i64] [no : i64]) : core.OwnershipTerminator
-  (core.OwnershipTerminator.Branch
-    (loan-cross-place 3)
-    (loan-cross-block yes)
-    (loan-cross-block no)))
+  (core.OwnershipTerminator.Branch 3 yes no))
 
 (define (loan-cross-goto [target : i64]) : core.OwnershipTerminator
-  (core.OwnershipTerminator.Goto (loan-cross-block target)))
+  (core.OwnershipTerminator.Goto target))
 
 (define (loan-cross-loop-mode? [mode : i64]) : bool
   (or (= mode 5) (= mode 6) (= mode 7) (= mode 9) (= mode 10) (>= mode 12)))

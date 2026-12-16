@@ -371,23 +371,9 @@
     (begin
       (while (< slot 3)
         (begin
-          (set!
-            (array-ref locals slot)
-            (core.OwnershipLocal (law-type) true (law-source)))
-          (set!
-            (array-ref places slot)
-            (core.OwnershipPlace
-              (core.OwnershipLocalId (law-body-id) slot)
-              (law-type)
-              core.OwnershipProjection.Root
-              (law-source)))
-          (set!
-            (array-ref loans slot)
-            (core.OwnershipLoan
-              (law-place slot)
-              core.OwnershipLoanKind.Shared
-              core.OwnershipLoanOrigin.Direct
-              (law-source)))
+          (set! (array-ref locals slot) (core.OwnershipLocal 0 true))
+          (set! (array-ref places slot) (core.OwnershipPlace slot 0 -1 -1))
+          (set! (array-ref loans slot) (core.OwnershipLoan slot -1 false))
           (set! (array-ref instructions slot) (law-instruction 0 slot))
           (set! (array-ref sources slot) (law-source))
           (+= slot 1)))
@@ -396,8 +382,11 @@
         (__tl_make-array
           (core.OwnershipType core.OwnershipTypeKind.Scalar true))
         locals
+        (__tl_make-array (law-source) (law-source) (law-source))
         places
+        (__tl_make-array (law-source) (law-source) (law-source))
         loans
+        (__tl_make-array (law-source) (law-source) (law-source))
         (__tl_make-array core.OwnershipCleanup 0)
         (__tl_make-array core.OwnershipObligation 0)
         (__tl_make-array
@@ -405,8 +394,8 @@
             instructions
             sources
             (core.OwnershipTerminator.Return
-              (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0)))
-            (law-source)))
+              (core.OwnershipPlaceIds (__tl_make-array i64 0)))))
+        (__tl_make-array (law-source))
         (core.OwnershipBlockId (law-body-id) 0)))))
 
 ;; Borrowing a shared referent is valid in every status: an issue while one

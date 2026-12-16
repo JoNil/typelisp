@@ -169,7 +169,7 @@
               (=
                 (array-length output.body.types)
                 norm.normalize-first-value-type)
-              (= (array-ref output.body.locals 0).type.index 5)
+              (= (array-ref output.body.locals 0).type 5)
               (match (dump.ownership-dump
                 (& output.body)
                 (own.ownership-default-limits)
@@ -1313,7 +1313,9 @@
     (let
       [body : own.OwnershipBody (core_fixture.ownership-test-body blocks)]
       (set! body.places (__tl_make-array own.OwnershipPlace 4096))
+      (set! body.place-sources (core_fixture.ownership-test-sources 4096 2))
       (set! body.locals (__tl_make-array own.OwnershipLocal 4096))
+      (set! body.local-sources (core_fixture.ownership-test-sources 4096 1))
       (set! index 0)
       (while (< index 4096)
         (set!
@@ -1489,10 +1491,7 @@
                   (array-ref blocks block)
                   (core_fixture.ownership-test-block
                     (__tl_make-array own.OwnershipInstruction 0)
-                    (own.OwnershipTerminator.Branch
-                      (core_fixture.ownership-test-place-id 0)
-                      (core_fixture.ownership-test-block-id yes)
-                      (core_fixture.ownership-test-block-id no)))))
+                    (own.OwnershipTerminator.Branch 0 yes no))))
               (set! bits (/ bits 4))
               (set! block (+ block 1)))
             (unless
@@ -1512,9 +1511,7 @@
           (array-ref blocks block)
           (core_fixture.ownership-test-block
             (__tl_make-array own.OwnershipInstruction 0)
-            (own.OwnershipTerminator.Goto
-              (core_fixture.ownership-test-block-id
-                (% (+ block (- size 1)) size)))))
+            (own.OwnershipTerminator.Goto (% (+ block (- size 1)) size))))
         (set! block (+ block 1)))
       ;; Definition 0 is overwritten in its block; 3 has no generator.
       (set! (array-ref last (- size 1)) 1)
@@ -3446,7 +3443,7 @@
   (and
     (< block (array-length body.blocks))
     (match (& (array-ref body.blocks block).terminator)
-      [(own.OwnershipTerminator.Goto dest) (= dest.index target)]
+      [(own.OwnershipTerminator.Goto dest) (= dest target)]
       [_ false])))
 
 ;; The selected graph contains each executable child once. The resulting graph
