@@ -315,15 +315,7 @@
     (if (not (surface-typecheck-facts-valid? facts))
       (Err "surface facts: invalid checked-prefix facts")
       (let
-        [decl-keys : (__tl_dyn-array i64)
-          (owned_view.compiler-owned-reference-shared-view
-            (& facts.clone-decl-keys))]
-        [root-keys : (__tl_dyn-array i64)
-          (owned_view.compiler-owned-reference-shared-view
-            (& facts.clone-root-keys))]
-        [call-indices : (__tl_dyn-array i64)
-          (owned_view.compiler-owned-reference-shared-view
-            (& facts.clone-call-indices))]
+        [count : i64 (array-length facts.clone-decl-keys)]
         [out : byte_buf_core.ByteBufBuilder
           (byte_buf_core.byte-buf-builder-new)]
         [index : i64 0]
@@ -335,19 +327,19 @@
         (byte_le.push-u64! (&mut out) facts.summary-values)
         (byte_le.push-u64! (&mut out) facts.summary-functions)
         (byte_le.push-u64! (&mut out) facts.summary-externs)
-        (byte_le.push-u64! (&mut out) (array-length decl-keys))
-        (while (and ok (< index (array-length decl-keys)))
+        (byte_le.push-u64! (&mut out) count)
+        (while (and ok (< index count))
           (let
             [decl-key : i64
               (surface_identity.surface-identity-portable-id
                 structural-session
-                (array-ref decl-keys index)
+                (array-ref facts.clone-decl-keys index)
                 source-count
                 identity-count)]
             [root-key : i64
               (surface_identity.surface-identity-portable-id
                 structural-session
-                (array-ref root-keys index)
+                (array-ref facts.clone-root-keys index)
                 source-count
                 identity-count)]
             (if (or (< decl-key 0) (< root-key 0))
@@ -355,7 +347,9 @@
               (begin
                 (byte_le.push-u64! (&mut out) decl-key)
                 (byte_le.push-u64! (&mut out) root-key)
-                (byte_le.push-u64! (&mut out) (array-ref call-indices index))
+                (byte_le.push-u64!
+                  (&mut out)
+                  (array-ref facts.clone-call-indices index))
                 (+= index 1)))))
         (if ok
           (Ok (byte_buf_core.byte-buf-builder-finish-array (& out)))
