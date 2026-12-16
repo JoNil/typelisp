@@ -1400,13 +1400,6 @@
   [symbol : i64]
   [length : i64]
   [distance : i64]) : unit
-  (when
-    (or
-      (> cost 4294967292)
-      (> symbol 261)
-      (> length 258)
-      (> distance (compiler-lzss-window)))
-    (abort.compiler-abort "compiler lzss: token exceeds packed node range"))
   (unsafe
     (when
       (< cost (cast (deref node).cost : i64))
@@ -1647,6 +1640,10 @@
         (> source-len 4294967295)
         (abort.compiler-abort
           "compiler lzss: source exceeds u32 table index limit"))]
+    [_range : unit
+      (when
+        (> (- source-len history) 268435456)
+        (abort.compiler-abort "compiler lzss: source exceeds packed node range"))]
     [data : (Ptr u8)
       (unsafe
         (string-data source))]
