@@ -38658,6 +38658,22 @@
     (sym_i64_env.sym-i64-empty))
   (set! tc-unqualified-import-has-ambiguity false))
 
+(define (tc-own-decl? [ctx : TcContext] [module-id : i64] [name-id : i64]) : bool
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols (& ctx))]
+    (or
+      (>=
+        (csym.compiler-symbols-module-own-value-decl-index
+          symbols
+          module-id
+          name-id)
+        0)
+      (csym.compiler-symbols-handle-found?
+        (csym.compiler-symbols-module-own-macro-handle
+          symbols
+          module-id
+          name-id)))))
+
 (define (tc-unqualified-import-note-value!
   [_ctx : TcContext]
   [env : TcTypeEnv]
@@ -38788,14 +38804,7 @@
   [name-id : i64]
   [ty : ast.AstType]
   [is-unsafe : bool]) : TcTypeEnv
-  (if (and
-    import-unqualified
-    (>=
-      (csym.compiler-symbols-module-own-value-decl-index
-        (tc-context-symbols (& ctx))
-        importer-module-id
-        name-id)
-      0))
+  (if (and import-unqualified (tc-own-decl? ctx importer-module-id name-id))
     env
     (begin
       (tc-unqualified-import-note-value!
@@ -61270,6 +61279,20 @@
             name
             ty
             (tc-binding-unsafe-id? env (tc-module-name-id-by-id module name)))))]
+    [(DefMacro _ name _ _ _)
+      (Ok
+        (begin
+          (unless
+            (tc-own-decl? ctx importer-module name)
+            (tc-unqualified-import-note-value!
+              ctx
+              env
+              alias
+              importer-module
+              module
+              true
+              name))
+          env))]
     [(DefEnum _ name cleanup variants)
       (let
         [scoped-name-id : i64 (tc-module-name-id-by-id module name)]
@@ -61513,20 +61536,35 @@
                   [(Err _)
                     (let
                       [symbols (tc-context-symbols ctx)]
-                      (if (or
+                      [has-type? : bool
                         (csym.compiler-symbols-handle-found?
                           (csym.compiler-symbols-lookup-type-in-module-id-or
                             symbols
                             target-module
                             item
-                            (csym.compiler-symbols-missing-handle)))
+                            (csym.compiler-symbols-missing-handle)))]
+                      [has-macro? : bool
                         (csym.compiler-symbols-handle-found?
                           (csym.compiler-symbols-lookup-macro-in-module-id-or
                             symbols
                             target-module
                             item
-                            (csym.compiler-symbols-missing-handle))))
-                        (ResultTcEnv.Ok env)
+                            (csym.compiler-symbols-missing-handle)))]
+                      (if (or has-type? has-macro?)
+                        (begin
+                          (when
+                            (and
+                              has-macro?
+                              (not (tc-own-decl? ctx importer-module alias)))
+                            (tc-unqualified-import-note-value!
+                              ctx
+                              env
+                              importer-module
+                              importer-module
+                              target-module
+                              true
+                              alias))
+                          (ResultTcEnv.Ok env))
                         (ResultTcEnv.Err
                           (str_cat.str-cat
                             "typecheck: selected import "
@@ -127192,29 +127230,56 @@
   [name-id : i64]) : i64
   (let
     [missing : i64 (csym.compiler-symbols-missing-handle)]
-    [handle : i64
+    [raw-handle : i64
       (csym.compiler-symbols-lookup-macro-in-module-id-or
         symbols
         module-id
         name-id
         missing)]
-    [prelude-handle : i64
-      (if (csym.compiler-symbols-handle-found? handle)
-        handle
-        (csym.compiler-symbols-lookup-macro-in-module-id-or
-          symbols
-          cbi.compiler-builtin-id-core-macros-module
-          name-id
-          missing))]
-    (if (csym.compiler-symbols-handle-found? prelude-handle)
-      prelude-handle
-      ;; Compatibility fallback for sources loaded with the old module
-      ;; identity before the core_macros spelling migration.
-      (csym.compiler-symbols-lookup-macro-in-module-id-or
-        symbols
-        cbi.compiler-builtin-id-core-macros-legacy-module
-        name-id
-        missing))))
+    [handle : i64
+      (cond
+        [(not (csym.compiler-symbols-handle-found? raw-handle)) raw-handle]
+        [(csym.compiler-symbols-handle-declared-in?
+            symbols
+            raw-handle
+            module-id)
+          raw-handle]
+        [(>=
+            (csym.compiler-symbols-module-own-value-decl-index
+              symbols
+              module-id
+              name-id)
+            0)
+          missing]
+        [else
+          (cond
+            [(and
+                tc-unqualified-import-has-ambiguity
+                (sym_i64_env.sym-i64-contains-id
+                  tc-unqualified-import-ambiguous-first-modules
+                  (tc-module-name-id-by-id module-id name-id)))
+              -2]
+            [else raw-handle])])]
+    (if (= handle -2)
+      handle
+      (let
+        [prelude-handle : i64
+          (if (csym.compiler-symbols-handle-found? handle)
+            handle
+            (csym.compiler-symbols-lookup-macro-in-module-id-or
+              symbols
+              cbi.compiler-builtin-id-core-macros-module
+              name-id
+              missing))]
+        (if (csym.compiler-symbols-handle-found? prelude-handle)
+          prelude-handle
+          ;; Compatibility fallback for sources loaded with the old module
+          ;; identity before the core_macros spelling migration.
+          (csym.compiler-symbols-lookup-macro-in-module-id-or
+            symbols
+            cbi.compiler-builtin-id-core-macros-legacy-module
+            name-id
+            missing))))))
 
 (defstruct TcMacroResultIdentityStateData
   (table-id i64)
@@ -127334,40 +127399,80 @@
 ;; The declaration of the macro `macro-visible-handle-in-module` finds. Only a
 ;; qualified import can leave its target unloaded, so the surface summaries add
 ;; the module's own macros alone, which still precede the prelude's.
+(define (macro-ambiguous-import-diag
+  [ctx : TcContext]
+  [origin : (& ast.AstExpr)]
+  [name : String]
+  [first-module : i64]
+  [second-module : i64]) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (tc-diag-at-start
+      (tc-ctx-locate-error
+        ctx
+        origin
+        (str_cat.str-cat
+          "typecheck: ambiguous unqualified import for value "
+          name
+          " between modules "
+          (macro-decl-module-display first-module)
+          " and "
+          (macro-decl-module-display second-module)
+          "; use an explicit alias or qualified access")))))
+
 (define (macro-visible-decl-in-module
   [ctx : TcContext]
   [module-id : i64]
-  [lookup-name-id : i64]) : MacroMaybeDecl
+  [lookup-name-id : i64]
+  [lookup-name : String]
+  [call-expr : (& ast.AstExpr)]) : ResultMacroCallDecl
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [handle : i64
       (macro-visible-handle-in-module symbols module-id lookup-name-id)]
-    [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
-    [surface : MacroMaybeDecl
-      (if (and
-        (csym.compiler-symbols-handle-found? handle)
-        (not
-          (macro-hygiene-prelude-macro-module?
-            (csym.compiler-symbols-owner-module-id-at-index-or
-              symbols
-              decl-index
-              (csym.compiler-symbol-root-module-id)))))
-        (No)
-        (macro-surface-call-decl-in-module
-          (tc-context-expr-bases ctx)
-          (tc-context-macro-state ctx)
-          module-id
-          lookup-name-id))]
-    (match (& surface)
-      [(No)
-        (if (csym.compiler-symbols-handle-found? handle)
-          (macro-decl-at-index-with-owner-module
+    (if (= handle -2)
+      (let
+        [key-id : i64 (tc-module-name-id-by-id module-id lookup-name-id)]
+        (Err
+          (macro-ambiguous-import-diag
             ctx
-            symbols
-            decl-index
-            module-id)
-          (No))]
-      [_ surface])))
+            call-expr
+            lookup-name
+            (sym_i64_env.sym-i64-lookup-id-or
+              tc-unqualified-import-ambiguous-first-modules
+              key-id
+              -1)
+            (sym_i64_env.sym-i64-lookup-id-or
+              tc-unqualified-import-ambiguous-second-modules
+              key-id
+              -1))))
+      (let
+        [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+        [surface : MacroMaybeDecl
+          (if (and
+            (csym.compiler-symbols-handle-found? handle)
+            (not
+              (macro-hygiene-prelude-macro-module?
+                (csym.compiler-symbols-owner-module-id-at-index-or
+                  symbols
+                  decl-index
+                  (csym.compiler-symbol-root-module-id)))))
+            (No)
+            (macro-surface-call-decl-in-module
+              (tc-context-expr-bases ctx)
+              (tc-context-macro-state ctx)
+              module-id
+              lookup-name-id))]
+        (Ok
+          (match (& surface)
+            [(No)
+              (if (csym.compiler-symbols-handle-found? handle)
+                (macro-decl-at-index-with-owner-module
+                  ctx
+                  symbols
+                  decl-index
+                  module-id)
+                (No))]
+            [_ surface]))))))
 
 ;; `lookup-name-id` is resolved: its qualifier is a module identity, which an
 ;; import alias with the same spelling must not capture.
@@ -127438,7 +127543,12 @@
               (str_cat.str-cat
                 "typecheck: qualified macro has no source id: "
                 name)))))
-      (Ok (macro-visible-decl-in-module ctx module-id lookup-name-id)))))
+      (macro-visible-decl-in-module
+        ctx
+        module-id
+        lookup-name-id
+        lookup-name
+        call-expr))))
 
 (define (macro-call-decl-from-source-name
   [ctx : TcContext]
