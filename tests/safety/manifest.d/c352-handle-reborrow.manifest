@@ -14,6 +14,7 @@ arena_current_callee_pattern_reject|check-fail|tests/safety/arena_current_callee
 arena_current_callee_tuple_reject|check-fail|tests/safety/arena_current_callee_tuple_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument
 arena_current_handed_chain_reject|check-fail|tests/safety/arena_current_handed_chain_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument
 arena_current_handed_field_reject|check-fail|tests/safety/arena_current_handed_field_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument
+arena_current_handed_ctor_reject|check-fail|tests/safety/arena_current_handed_ctor_reject.tl|-|error[E0205]: typecheck: cannot call `cur` here: it allocates in the active arena and may store an allocation through this argument
 arena_current_callee_store_ok|run-exit|tests/safety/arena_current_callee_store_ok.tl|0|-
 function_value_shared_ref_reject|check-fail|tests/safety/function_value_shared_ref_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 function_value_shared_ref_callee_reject|check-fail|tests/safety/function_value_shared_ref_callee_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later

@@ -102814,6 +102814,11 @@
   ;; Tracks whether the declaration currently being scanned is eligible for
   ;; direct arena-store event replay without re-walking its AST.
   (arena-pure bool)
+  ;; Per function or struct, the arguments that may hand one
+  ;; (`tc-arena-store-handle-params!`), and the arena that map grows in (0: the
+  ;; current one).
+  (handle-params tc_i64_i64_map.Map)
+  (handle-arena i64)
   ;; Explicit DFS worklist for iterative expression scanning.
   (scan-stack effect_words.Vec)
   ;; The scanned context's expression segment bases, set by `sync-cache!`.
@@ -102893,6 +102898,8 @@
       -1
       -1
       false
+      (tc_i64_i64_map.with-capacity 0)
+      0
       (effect_words.new)
       0
       -1
@@ -102995,7 +103002,9 @@
   (scans (__tl_dyn-array TcGlobalEffectScan))
   (scan-words effect_words.Vec)
   ;; The address of its `TcCallFlow`.
-  (call-flow i64))
+  (call-flow i64)
+  ;; `TcGlobalEffectCollector.handle-params` between collections, in `arena`.
+  (handle-params tc_i64_i64_map.Map))
 
 ;; Call flow (#11653): where calls move the content of their operands. Function
 ;; bodies answer that, but a callee's may be checked later. So a body with an
@@ -104805,22 +104814,196 @@
       (tc-arena-store-origin! ctx collector (tc-arena-store-node ctx id))
       -1)))
 
-;; Whether a call handed both arena handles not all from parameters and storage
-;; it may write may store such a handle there (#11921).
+;; Whether a slot of type `ty`, resolved in `owner` (module `module`), may hold
+;; a Copy value of arena handles (`tc-arena-store-handle-origin!`).
+(define (tc-arena-store-handle-slot?
+  [owner : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [module : i64]
+  [ty : ast.AstType]) : bool
+  (match ty
+    ;; Resolving keeps these forms, which hold no handle.
+    [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool) (Char)
+         (String) (Str) (Bytes) (Unit) (Ref _ _) (MutRef _ _) (Ptr _)
+         (MutPtr _))
+      false]
+    [_
+      ;; A type name, per module, is keyed below the declarations: 1 may, 2 not.
+      (let
+        [key : i64
+          (match ty
+            [(Var name)
+              (if (and
+                (>= name 0)
+                (< name 2147483648)
+                (>= module 0)
+                (< module 2147483648))
+                (- -1 (+ name (* module 2147483648)))
+                0)]
+            [_ 0])]
+        [cached : i64
+          (if (< key 0)
+            (tc_i64_i64_map.get-value-or (& collector.handle-params) key 0)
+            0)]
+        (when (!= cached 0) (return (= cached 1)))
+        (let
+          [resolved : ast.AstType (tc-resolve-type owner ty)]
+          [may : bool
+            (and
+              (tc-type-can-hold-arena-handle? owner resolved Nil)
+              (tc-type-allocation-free? owner resolved Nil))]
+          (when
+            (< key 0)
+            (tc-arena-store-handle-note!
+              collector
+              key
+              (if may
+                1
+                2)))
+          may))]))
+
+;; As bits, the arguments of a call with `count` of them that may hand a Copy
+;; value of arena handles to function `callee` (a declaration, as the scan
+;; resolves it) or struct constructor `name`: an argument has the type of its
+;; parameter or field. -1: any may, as for any other callee.
+(define (tc-arena-store-handle-params!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [callee : i64]
+  [name : i64]
+  [count : i64]) : i64
+  (let
+    [index : i64
+      (if (>= callee 0)
+        callee
+        (let
+          [handle : i64 (tc-global-effect-collector-handle! ctx collector name)]
+          (if (and
+            (csym.compiler-symbols-handle-found? handle)
+            (=
+              (csym.compiler-symbol-handle-kind handle)
+              (csym.compiler-symbol-kind-defstruct)))
+            (csym.compiler-symbol-handle-index handle)
+            -1)))]
+    (when
+      (or
+        (< index 0)
+        (= index collector.graph.indirect)
+        (> count 48)
+        (not
+          (csym.compiler-symbols-decl-valid-index?
+            (tc-context-symbols ctx)
+            index)))
+      (return -1))
+    ;; 0: not yet read; 1: any; else 2 + the slot count + 64 * the bits.
+    (let
+      [cached : i64
+        (tc_i64_i64_map.get-value-or (& collector.handle-params) index 0)]
+      (when
+        (= cached 0)
+        (let
+          [module : i64
+            (csym.compiler-symbols-owner-module-id-at-index-or
+              (tc-context-symbols ctx)
+              index
+              cbi.compiler-builtin-id-fix-empty)]
+          [owner : TcContext
+            (tc-context-with-module-id ctx (tc-env-key-name-text module) module)]
+          [bits : i64 0]
+          (set!
+            cached
+            (match (csym.compiler-symbols-decl-unwrapped-ref-at-index
+              (tc-context-symbols ctx)
+              index)
+              [(DefFn _ _ params _ _ _)
+                (if (> params.len 48)
+                  1
+                  (begin
+                    (for [slot (iterator.range 0 params.len)]
+                      (match (ast.ast-param-list-get
+                        params
+                        slot
+                        (ast.ast-param-fallback))
+                        [(Param _ ty _)
+                          (when
+                            (tc-arena-store-handle-slot?
+                              owner
+                              collector
+                              module
+                              ty)
+                            (set! bits (bit-or bits (shl 1 slot))))]))
+                    (+ 2 (+ params.len (* 64 bits)))))]
+              [(or (DefStruct _ _ _ _ fields)
+                   (DefStructLifetimes _ _ _ _ _ fields))
+                (if (> fields.len 48)
+                  1
+                  (begin
+                    (for [slot (iterator.range 0 fields.len)]
+                      (match (ast.ast-field-def-list-get
+                        fields
+                        slot
+                        (ast.ast-field-def-fallback))
+                        [(Def _ ty _ _)
+                          (when
+                            (tc-arena-store-handle-slot?
+                              owner
+                              collector
+                              module
+                              ty)
+                            (set! bits (bit-or bits (shl 1 slot))))]))
+                    (+ 2 (+ fields.len (* 64 bits)))))]
+              [_ 1]))
+          (tc-arena-store-handle-note! collector index cached)))
+      (if (or (= cached 1) (!= (bit-and (- cached 2) 63) count))
+        -1
+        (shr (- cached 2) 6)))))
+
+;; Record `value` for `key` in `collector.handle-params`.
+(define (tc-arena-store-handle-note!
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [key : i64]
+  [value : i64]) : unit
+  (let
+    [enclosing : i64 (arena.tl_arena_current)]
+    (when
+      (!= collector.handle-arena 0)
+      (unsafe
+        (arena.tl_arena_set collector.handle-arena)))
+    (tc_i64_i64_map.insert-ref! (&mut collector.handle-params) key value)
+    (unsafe
+      (arena.tl_arena_set enclosing))))
+
+;; Whether a call of `callee` through `name` handed both arena handles not all
+;; from parameters and storage it may write may store such a handle there
+;; (#11921).
 (define (tc-arena-store-hand-off?
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
+  [callee : i64]
+  [name : i64]
   [args : (& args ast.AstExprList)]) : bool
   (let
+    [params : i64
+      (tc-arena-store-handle-params! ctx collector callee name args.len)]
     [given : i64 -1]
+    (when (= params 0) (return false))
     (for [index (iterator.range 0 args.len)]
       (when
-        (>=
-          (tc-arena-store-handle-origin!
-            ctx
-            collector
-            (ast.ast-expr-list-get args index -1))
-          tc-flow-owner)
+        (and
+          (or (< params 0) (!= (bit-and (shr params index) 1) 0))
+          (let
+            [arg : i64 (ast.ast-expr-list-get args index -1)]
+            ;; A parameter, as is common, needs no type.
+            (and
+              (match (tc-context-expr-get ctx (tc-arena-store-node ctx arg))
+                [(Var local)
+                  (let
+                    [param : i64 (tc-flow-param collector local)]
+                    (or (= param 0) (>= param tc-flow-owner)))]
+                [_ true])
+              (>=
+                (tc-arena-store-handle-origin! ctx collector arg)
+                tc-flow-owner))))
         (set! given index)
         (break)))
     (when (< given 0) (return false))
@@ -106765,7 +106948,12 @@
                       (= collector.flowing 0)
                       (> args.len 1)
                       (or collector.arena collector.arena-pure)
-                      (tc-arena-store-hand-off? (deref ctx) collector (& args)))
+                      (tc-arena-store-hand-off?
+                        (deref ctx)
+                        collector
+                        callee
+                        var-name
+                        (& args)))
                     (set! collector.arena-pure false)
                     (tc-arena-store-effect!
                       (deref ctx)
@@ -108817,7 +109005,8 @@
               (tc_i64_i64_map.with-capacity 0)
               (__tl_make-array TcGlobalEffectScan count)
               (effect_words.new)
-              (tc-call-flow-new storage count)))
+              (tc-call-flow-new storage count)
+              (tc_i64_i64_map.with-capacity 0)))
           (set!
             address
             (unsafe
@@ -109108,6 +109297,13 @@
             (deref state).union-count)]
         [scanned : bool (< union-count 0)]
         [found : effect_words.Vec (effect_words.new)]
+        ;; Taken while in use: a nested collection starts its own.
+        (unsafe
+          (set! collector.handle-params (deref state).handle-params)
+          (set! collector.handle-arena (deref state).arena)
+          (arena.tl_arena_set (deref state).arena)
+          (set! (deref state).handle-params (tc_i64_i64_map.with-capacity 0))
+          (arena.tl_arena_set scratch))
         (tc-global-effect-enqueue! (&mut collector) root)
         ;; Once the queue drains, the foreign node's walk may queue more.
         (while (or
@@ -109153,7 +109349,8 @@
                   node)]))
           (+= cursor 1))
         (unsafe
-          (arena.tl_arena_set (deref state).arena))
+          (arena.tl_arena_set (deref state).arena)
+          (set! (deref state).handle-params collector.handle-params))
         (when
           (and scanned (>= union-count 0))
           (let
