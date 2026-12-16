@@ -6316,7 +6316,11 @@ projection rules:
   replaced while a disjoint sibling remains moved.
 - `replacement` has the place value type after expected-type, region, and
   lifetime coercion. The result has that same type and is the independent old
-  value. For move-only values ownership transfers once from the place to the
+  value, tagged with every arena region the place is read with (§3.9): the
+  region of the arena value it is a field or element of, or the arena a `&mut`
+  on its path borrows from (#11916). It still lives in that arena, so storing it
+  in a global inside the scope is rejected (E0205) as storing the field's read
+  value is. For move-only values ownership transfers once from the place to the
   result and once from the replacement operand into the place.
 - Evaluation is ordered: evaluate and reserve the place exactly once, including
   every projection expression and bounds check; evaluate the replacement once
@@ -11120,7 +11124,7 @@ scalarized extensions.
 | Feature | Status |
 |---------|--------|
 | Garbage collection / general `free` | Not planned: arenas are the reclamation model. |
-| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653), except arena content that `replace!` takes out of a local inside `with-escape` (#11916). Between distinct brand parameters the brands stay invariant (E0206). |
+| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653). Between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
 | Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |

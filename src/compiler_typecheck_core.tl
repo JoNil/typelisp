@@ -76595,8 +76595,9 @@
 ;; inferred once against the place's value type; the occurrence replaces the
 ;; formed place's value and yields the old one. That value is the place's own,
 ;; never a view of a reference on its path: `replace!` writes the place
-;; exclusively and the old value leaves it owned, so the occurrence, its
-;; replacement and its result have the formed place's own type.
+;; exclusively and the old value leaves it owned, so the occurrence and its
+;; replacement have the formed place's own type, and its result that type
+;; with the arena regions the place is read with.
 (define (tc-infer-selected-replace
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -76672,6 +76673,7 @@
                           (tc-infer-selected-replace-value
                             ctx
                             env
+                            place-id
                             place
                             place-ty
                             own-ty
@@ -76684,6 +76686,7 @@
                         (tc-infer-selected-replace-value
                           ctx
                           env
+                          place-id
                           place
                           (deref (& place-ty))
                           place-ty
@@ -76698,9 +76701,47 @@
 ;; moved in. A replacement of another graph
 ;; type (a view read through a reference) is not the place's value and keeps
 ;; the unrepresented route.
+;; The type of the value `replace!` takes out of place `place-id` of own type
+;; `own-ty`: it still lives where the place does, so it keeps every arena region
+;; of the place's read type `place-ty` and of its root's type, whose reference
+;; lifetime is the arena of an arena value it borrows (#11916). Any other view
+;; tag is no arena and is not kept.
+(define (tc-replace-old-value-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [place-id : i64]
+  [own-ty : ast.AstType]
+  [place-ty : (& place-ty ast.AstType)]) : ast.AstType
+  (let
+    [joined : ast.AstType (tc-type-join-regions env own-ty place-ty)]
+    [root : i64 (tc-selected-place-root-name ctx place-id)]
+    [leading : i64
+      (if (< root 0)
+        -1
+        (tc-global-effect-name-part ctx root true))]
+    (match (tc-lookup-id
+      env
+      (if (< leading 0)
+        root
+        leading))
+      [(ResultTcType.Ok root-ty)
+        (let
+          [kept : ast.AstType (tc-type-join-regions env joined (& root-ty))]
+          ;; A borrow of an arena value has the arena as its lifetime.
+          (match (tc-type-strip-region-ref (& root-ty))
+            [(or (Ref lifetime _) (MutRef lifetime _))
+              (if (and
+                (tc-selected-arena-region? env lifetime)
+                (not (tc-type-contains-region kept lifetime)))
+                (ast.ast-ty-region lifetime (& kept))
+                kept)]
+            [_ kept]))]
+      [(ResultTcType.Err _) joined])))
+
 (define (tc-infer-selected-replace-value
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [place-id : i64]
   [place : ast.AstExpr]
   [place-ty : ast.AstType]
   [own-ty : ast.AstType]
@@ -76731,6 +76772,8 @@
     [(TcSelectedResult.Err message after) (TcSelectedResult.Err message after)]
     [(TcSelectedResult.Ok replacement-ty value after)
       (let
+        [old-ty : ast.AstType
+          (tc-replace-old-value-type ctx env place-id own-ty (& place-ty))]
         [direct-var-place? : bool
           (match (ast.ast-expr-unspan-with-segment-bases
             (tc-context-expr-bases ctx)
@@ -76804,7 +76847,7 @@
                     syntax
                     (& source)
                     (tc-selected-place-assign
-                      (ResultTcType.Ok own-ty)
+                      (ResultTcType.Ok old-ty)
                       true
                       syntax
                       (tc-ownership-source-copy (& source))
@@ -76812,14 +76855,14 @@
                       value
                       after)))
                 (tc-selected-place-assign
-                  (ResultTcType.Ok own-ty)
+                  (ResultTcType.Ok old-ty)
                   true
                   syntax
                   source
                   formed
                   value
                   after))
-              (tc-selected-unrepresented (ResultTcType.Ok own-ty) after))]))]))
+              (tc-selected-unrepresented (ResultTcType.Ok old-ty) after))]))]))
 
 ;; Validate the replacement after inference.
 ;; --- `with` resource scopes (SPEC 5.19, #8449) -------------------------------
