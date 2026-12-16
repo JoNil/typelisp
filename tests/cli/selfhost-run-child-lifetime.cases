@@ -85,6 +85,7 @@ check_signal() {
                 ;;
         esac
     done
+    rm -rf -- /tmp/typelisp-run-"$parent"-*
 }
 
 check_signal TERM

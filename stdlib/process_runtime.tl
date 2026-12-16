@@ -1116,11 +1116,6 @@
 (cfg
   windows
   (unsafe
-    (extern (win-assign-process-to-job-object [job : i64] [process : i64]) : i32 (:symbol "AssignProcessToJobObject"))))
-
-(cfg
-  windows
-  (unsafe
     (extern (win-init-attribute-list
       [list : i64]
       [count : i32]
@@ -6827,7 +6822,7 @@
                         0
                         0
                         1
-                        (if (or (!= job 0) command.kill-on-parent-exit)
+                        (if (!= job 0)
                           0x80004
                           0x80000)
                         env
@@ -7181,23 +7176,17 @@
               capture?
               command.inherit-stdout-to-stderr
               false)
-            (windows-create command 0 state.stdout state.stderr state failure))
+            (windows-create
+              command
+              state.job
+              state.stdout
+              state.stderr
+              state
+              failure))
           (when
-            (and
-              command.kill-on-parent-exit
-              (= (__tl_string_length (& failure.operation)) 0))
-            (if (= (win-assign-process-to-job-object state.job state.process) 0)
-              (begin
-                (windows-fail
-                  failure
-                  "AssignProcessToJobObject"
-                  (windows-last-error)
-                  true)
-                (windows-abort-child state.process failure))
-              (when
-                (= (win-resume-thread state.thread) -1)
-                (windows-fail failure "ResumeThread" (windows-last-error) true)
-                (windows-abort-child state.process failure))))
+            (and (!= state.job 0) (= (win-resume-thread state.thread) -1))
+            (windows-fail failure "ResumeThread" (windows-last-error) true)
+            (windows-abort-child state.process failure))
           (windows-close-owned
             (&mut state.thread)
             failure

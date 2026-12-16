@@ -345,9 +345,8 @@
     [input : n.NativeLinkSemanticInput (support.golden-sample true)]
     [limits : core.NativeLinkLimits (core.default-limits)]
     [ordinal (- (array-length input.manifest.events) 2)]
-    [symbols : (Array String 19)
+    [symbols : (Array String 18)
       (array
-        "AssignProcessToJobObject"
         "CreateFileMappingW"
         "GetConsoleCP"
         "GetFileInformationByHandle"

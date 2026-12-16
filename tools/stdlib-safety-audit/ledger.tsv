@@ -313,7 +313,6 @@ coverage	extern:stdlib.process_harness/create-mapping	unreviewed
 coverage	extern:stdlib.process_harness/map-section-view	unreviewed
 coverage	extern:stdlib.process_harness/map-view	unreviewed
 coverage	extern:stdlib.process_harness_record/unmap-view	unreviewed
-coverage	extern:stdlib.process_runtime/win-assign-process-to-job-object	unreviewed
 coverage	extern:stdlib.process_runtime/win-close-handle	unreviewed
 coverage	extern:stdlib.process_runtime/win-create-file	unreviewed
 coverage	extern:stdlib.process_runtime/win-create-job	unreviewed

@@ -1332,10 +1332,6 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
-        "symbol": "AssignProcessToJobObject"
-      },
-      {
-        "dll": "kernel32.dll",
         "symbol": "CloseHandle"
       },
       {

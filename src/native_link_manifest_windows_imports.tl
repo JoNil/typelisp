@@ -5,10 +5,9 @@
 (import stdlib.string)
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 97)
+(define stdlib-kernel-functions : (Array String 96)
   (array
     "AreFileApisANSI"
-    "AssignProcessToJobObject"
     "CloseHandle"
     "CompareStringOrdinal"
     "CreateDirectoryA"
