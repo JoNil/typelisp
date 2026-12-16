@@ -3514,14 +3514,20 @@
   [t : i64]
   [rm : (& c ir.CompilerIrValue)]
   [rt : (& c ir.CompilerIrValue)]
-  [rf : (& c ir.CompilerIrValue)]) : bool
+  [rf : (& c ir.CompilerIrValue)]
+  [ccin : i64]) : bool
+  ;; `ccin >= 0`: the flags already hold condition `ccin` for `rm` (a compare
+  ;; folded here); arm loads must keep them. Else test the bool `rm`.
   (let
+    [direct? : bool (>= ccin 0)]
+    [cc : i64 (pick direct? ccin 5)]
+    [kfl : i64 (pick direct? 1 0)]
     [mask : (& c ir.CompilerIrValue) (resolve-val ctx rm)]
     [vt : (& c ir.CompilerIrValue) (resolve-val ctx rt)]
     [vf : (& c ir.CompilerIrValue) (resolve-val ctx rf)]
     (match (const-val mask)
       [(Some n)
-        (load!
+        (load-f!
           b
           ctx
           pi
@@ -3529,7 +3535,8 @@
             vt
             vf)
           t
-          dr)]
+          dr
+          kfl)]
       [(None)
         (match mask
           [(Var mid)
@@ -3542,32 +3549,39 @@
                       [r : i64 (array-ref ctx.regs tid)]
                       (if (>= r 0)
                         r
-                        (if (and (>= scr 0) (load! b ctx pi vt t scr))
+                        (if (and (>= scr 0) (load-f! b ctx pi vt t scr kfl))
                           scr
                           -1)))]
                   [_
-                    (if (and (>= scr 0) (load! b ctx pi vt t scr))
+                    (if (and (>= scr 0) (load-f! b ctx pi vt t scr kfl))
                       scr
                       -1)])]
               (when (< tr 0) (return false))
               (if (= dr tr)
                 (begin
                   (when
-                    (or (< scr 0) (= scr tr) (not (load! b ctx pi vf t scr)))
+                    (or
+                      (< scr 0)
+                      (= scr tr)
+                      (not (load-f! b ctx pi vf t scr kfl)))
                     (return false))
-                  (unless (emit-test-var! b ctx pi mask) (return false))
-                  (alu! b mo.mir-op-cmovcc 8 5 scr tr 0)
+                  (unless
+                    direct?
+                    (unless (emit-test-var! b ctx pi mask) (return false)))
+                  (alu! b mo.mir-op-cmovcc 8 cc scr tr 0)
                   (rr! b dr scr)
                   true)
                 (begin
-                  (if (and (>= mhome 0) (= dr mhome))
+                  (if (and (not direct?) (>= mhome 0) (= dr mhome))
                     (begin
                       (unless (emit-test-var! b ctx pi mask) (return false))
                       (unless (load-f! b ctx pi vf t dr 1) (return false)))
                     (begin
-                      (unless (load! b ctx pi vf t dr) (return false))
-                      (unless (emit-test-var! b ctx pi mask) (return false))))
-                  (alu! b mo.mir-op-cmovcc 8 5 dr tr 0)
+                      (unless (load-f! b ctx pi vf t dr kfl) (return false))
+                      (unless
+                        direct?
+                        (unless (emit-test-var! b ctx pi mask) (return false)))))
+                  (alu! b mo.mir-op-cmovcc 8 cc dr tr 0)
                   true)))]
           [_ false])])))
 
@@ -3991,8 +4005,8 @@
         [_ false])]
     [_ false]))
 
-;; The flags hold compare `d` at `ii` under `cc`: branch on them when the
-;; next instruction is `d`'s only use, else set `d`.
+;; The flags hold compare `d` at `ii` under `cc`: branch or select on them
+;; when the next instruction is `d`'s only use, else set `d`.
 (define (cmp-result!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4019,6 +4033,37 @@
               (emit-phi-br! b ctx pi seq tramps from-lbl cc tb fb cur)
               (return -1))
             (return (+ ii 2))))]
+      [(Select sp)
+        (when
+          (and
+            (= sp.lanes 0)
+            (match (resolve-val ctx (& sp.mask))
+              [(Var mid) (= mid d)]
+              [_ false]))
+          (let
+            [dr : i64 (array-ref ctx.regs sp.dst)]
+            (when
+              (not (reg-skip? dr))
+              (let
+                [t : i64 (cty ctx pi (& sp.ty))]
+                [treg : i64 (pick (>= dr 0) dr ctx.s1)]
+                [iscr : i64 (pick (>= dr 0) ctx.s1 ctx.s2)]
+                (when
+                  (and (> t 0) (>= treg 0))
+                  (unless
+                    (emit-sel!
+                      b
+                      ctx
+                      pi
+                      treg
+                      iscr
+                      t
+                      (& sp.mask)
+                      (& sp.on-true)
+                      (& sp.on-false)
+                      cc)
+                    (return -1))
+                  (return (ok-next (store-var! b ctx sp.dst treg) (+ ii 1))))))))]
       [_ unit]))
   (let
     [dr : i64 (array-ref ctx.regs d)]
@@ -6183,7 +6228,8 @@
               t
               (& sp.mask)
               (& sp.on-true)
-              (& sp.on-false))
+              (& sp.on-false)
+              -1)
             (return -1))
           (ok-next (store-var! b ctx sp.dst treg) ii)))]
     [(Load dst ptr ty)
