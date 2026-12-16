@@ -3095,59 +3095,6 @@
               rooted.Ok
               (rooted.close-directory! (&mut destination)))))))))
 
-;; Git for Windows 2.56 cannot run `git -C <stage>` once the stage's full path
-;; reaches 247 UTF-16 units: its long-path form of that working directory is
-;; not a usable current directory, and measured checkouts fail from 247 on. A
-;; stage is `_staging\dep-<pid>-<attempt>`, with at most ten pid and two
-;; attempt digits.
-(define build-package-cache-git-stage-limit : i64
-  247)
-
-;; Reject a cache root whose largest stage Git cannot check out into before
-;; the build creates any cache directory. A complete pinned entry needs no Git.
-(define (build-package-cache-git-root-check
-  [_alias : (& str)]
-  [_root : (& str)]
-  [_dep : (& BuildGitDependency)]
-  [_expected : (& str)])
-  (:cold) : ResultBuildPackageString
-  (cfg
-    windows
-    (let
-      [stage : String
-        (fs.path-join
-          (& (package_cache_core.package-cache-staging-root _root))
-          "dep-4294967295-64")]
-      [units : i64 (- (fs.windows-full-path-units (& stage)) 1)]
-      (when (< units build-package-cache-git-stage-limit) (return (Ok "")))
-      (unless
-        (string.eq _expected "")
-        (let
-          [key : package_cache_core.PackageCacheKey
-            (package_cache_core.PackageCacheKey
-              (string.copy (& _dep.remote))
-              (string.copy _expected))]
-          [entry : String
-            (package_cache_core.package-cache-entry-path _root (& key))]
-          (match (fs.try-file-kind-no-follow
-            (&
-              (package_cache_core.package-cache-complete-marker-path (& entry))))
-            [(OkFsFileKind _) (return (Ok ""))]
-            [_ unit])))
-      (Err
-        (build-package-failure
-          CacheAdmission
-          (string.copy _root)
-          (build-git-dep-error
-            _alias
-            (str_cat.str-cat-scoped
-              "package cache root is too long for a Git checkout on Windows: staging directory `"
-              (string.copy (& stage))
-              "` is "
-              (string.int->string units)
-              " UTF-16 units and Git for Windows needs fewer than 247; move the project to a shorter path or set a shorter `cache-dir` in the user configuration")))))
-    (Ok "")))
-
 (defstruct BuildCachedGitCheckout
   (path String)
   (commit String))
@@ -3170,7 +3117,6 @@
     [path : String
       (build-effective-package-cache-root manifest-dir (& configured))]
     [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
-    [_ (try (build-package-cache-git-root-check alias (& path) dep expected))]
     [_
       (try (build-package-cache-checkpoint cancel cache_tx.Root alias (& path)))]
     [_

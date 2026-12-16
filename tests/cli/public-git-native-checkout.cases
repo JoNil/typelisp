@@ -18,7 +18,8 @@ sh git -C "{{dir}}/d" config uploadpack.allowReachableSHA1InWant true
 sh printf '(define answer : i64 43)\n' > "{{dir}}/d/src/lib.tl"
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -am second && git -C "{{dir}}/d" tag stable
 sh CCV_second=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh git -C "{{dir}}/d" archive --format=tar "{{first}}" | { mkdir "{{dir}}/expected" && tar -x -C "{{dir}}/expected"; }
+# Committed bytes, without the host's line-ending conversion.
+sh git -C "{{dir}}/d" -c core.autocrlf=false -c core.eol=lf archive --format=tar "{{first}}" | { mkdir "{{dir}}/expected" && tar -x -C "{{dir}}/expected"; }
 sh git -C "{{dir}}/d" cat-file commit "{{first}}" > "{{dir}}/expected.commit"
 sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
 sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!

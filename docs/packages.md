@@ -318,13 +318,8 @@ A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-ke
 fetched and verified. If the remote is unavailable, verification failure stops
 the build and reports the corruption.
 
-On Windows the cache, its proof files and the dependency build outputs use
-extended-length paths, so they are not limited to `MAX_PATH`. The cache keeps
-the Git for Windows budget for a staging directory: its full path stays below
-247 UTF-16 units. A stage is the cache directory plus at most 27 units, so a
-build that needs a checkout rejects a cache directory longer than 219 units
-before it creates any cache directory or fetches. With the default cache location that admits project
-directories of up to 185 units. A deeper project can set a shorter `cache-dir`.
+On Windows the checkout, the cache, its proof files and the dependency build
+outputs use extended-length paths, so they are not limited to `MAX_PATH`.
 
 ### Inspecting the package cache
 

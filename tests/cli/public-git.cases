@@ -943,12 +943,9 @@ sh kill "{{server}}" 2> /dev/null || :
 sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # Fixes #9516. Real SHA-256 Git objects drive cold and locked offline builds
-# through deep project roots: the cache, its proofs, the dependency artifact
-# lock, module assembly and archives all pass MAX_PATH. Git for Windows cannot
-# use a working directory of 247 or more UTF-16 units, and the cache keeps that
-# stage budget. The worst-case stage is the project root plus 61 units, so a
-# 185-unit root is the deepest that builds; a deeper root is rejected before
-# any cache directory or fetch.
+# through deep project roots: the native checkout, the cache, its proofs, the
+# dependency artifact lock, module assembly and archives all pass MAX_PATH.
+# Native staging runs no Git, so no stage path budget rejects a deep root.
 case windows-deep-cache
 hosts windows
 each root110 nested115 assembly118 artifact125 inventory134 guard152 limit185 limit186 slot199 lock214
@@ -1008,19 +1005,6 @@ build() {
 }
 status=0
 build > cold.json || status=$?
-if [ "$depth" -gt 185 ]; then
-    # Rejected before the cache root, any stage or any Git call exists.
-    test "$status" -eq 1
-    test ! -e "$project/typelisp.lock"
-    test ! -e "$project/target/typelisp/cache"
-    jq -es --arg root "$cache" '
-        any(.[]; .kind == "diagnostic"
-            and (.message | contains("too long for a Git checkout on Windows"))
-            and (.primary.path | gsub("\\\\"; "/")) == $root) and
-        all(.[]; .kind != "git-invocation" and .kind != "git-cache") and
-        .[-1].exit_code == 1' cold.json
-    exit 0
-fi
 if [ "$status" -ne 0 ]; then
     jq -c 'select(.kind == "diagnostic" or .kind == "command-error")' cold.json >&2
     exit 1
