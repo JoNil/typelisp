@@ -9,14 +9,13 @@
 (import stdlib.crypto_sha256 as sha256)
 (cfg windows (import stdlib.env))
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.hashmap)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
-(import stdlib.vector)
 (import (hashmap.hashmap String i64) as name_map)
-(import (vector.vector String) as names)
 
 (define package-cache-inventory-name : String
   ".typelisp-cache-inventory")
@@ -40,6 +39,14 @@
 (defenum CheckoutPolicy
   (Initial)
   (Cached))
+
+;; Acquisition and close belong to the transaction (or a standalone cache
+;; query). A walk borrows that root, owning only its descendant handles.
+(defstruct Checkout
+  (:lifetimes dir)
+  (directory (& dir rooted.Directory))
+  (policy CheckoutPolicy)
+  (cancel (-> fs.RootedReadStep bool)))
 
 (define (package-inventory-build-output? [normalized : (& str)])
   (:cold) : bool
@@ -182,92 +189,108 @@
             (return false)))
         true])))
 
-(define (package-blob-read!
-  [file : (& io.FileHandle)]
-  [state : (&mut PackageBlobHash)]
-  [remaining : i64])
-  (:cold) : i64
-  (with-arena
-    chunk-scratch
-    (match (io.file-read-chunk
-      file
-      (if (> remaining 65536)
-        65536
-        (+ remaining 1)))
-      [(ErrIoRead _) -2]
-      [(OkIoRead chunk)
-        (let
-          [length : i64 (bytes.length (& chunk.bytes))]
-          (cond
-            [chunk.eof 0]
-            [(or (= length 0) (> length remaining)) -1]
-            [(package-blob-update! state (bytes.as-bytes (& chunk.bytes)))
-              length]
-            [else -1]))])))
-
 (defenum BlobVerification
   (:must-use)
   (BlobMatches)
   (BlobMismatch)
-  (BlobUnavailable))
+  (BlobUnavailable)
+  (BlobCancelled))
+
+(define (physical-mismatch? [operation : rooted.Outcome]) : bool
+  (match operation
+    [(or (NotFound) (WrongKind) (UnsafeResolution) (InvalidComponent)
+         (InvalidUtf8 _) (NameTooLong) (ModeFailure) (LengthMismatch))
+      true]
+    [_ false]))
+
+(define (blob-failure [operation : rooted.Outcome]) : BlobVerification
+  (match operation
+    [(Cancelled) BlobCancelled]
+    [_
+      (if (physical-mismatch? operation)
+        BlobMismatch
+        BlobUnavailable)]))
 
 (define (package-blob-hash-matches?
-  [file : (& io.FileHandle)]
+  [file : (&mut rooted.Reader)]
   [use-sha1 : bool]
-  [entry : (& inv.GitInventoryEntry)])
+  [entry : (& inv.GitInventoryEntry)]
+  [chunk : (&mut bytes.ByteBuf)]
+  [cancel : (-> fs.RootedReadStep bool)])
   (:cold) : BlobVerification
+  (let
+    [executable : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 3)]
+    [metadata (rooted.check-reader file entry.blob-length executable cancel)]
+    (unless (rooted.ok? metadata) (return (blob-failure metadata))))
   (let
     [state : PackageBlobHash (PackageBlobHash (sha1.new) (sha256.new) use-sha1)]
     [size : String (string.int->string entry.blob-length)]
     [prefix : String (str_cat.str-cat-scoped "blob " size)]
     [end : bytes.ByteBuf (bytes.push (bytes.with-capacity 1) (cast 0 : u8))]
     [remaining : i64 entry.blob-length]
+    [capacity : i64 (bytes.len chunk)]
     (unless
       (and
         (package-blob-update! (&mut state) (bytes.str-as-bytes (& prefix)))
         (package-blob-update! (&mut state) (bytes.as-bytes (& end))))
       (return BlobUnavailable))
+    ;; A short read is progress. Require EOF even after exactly the promised
+    ;; length so a growing file cannot be admitted by its matching prefix.
     (while true
-      (let
-        [read : i64 (package-blob-read! file (&mut state) remaining)]
-        (when
-          (<= read 0)
+      (match (rooted.read-into!
+        file
+        (bytes.as-mut-bytes chunk)
+        (if (>= remaining capacity)
+          capacity
+          (+ remaining 1))
+        cancel)
+        [(Err reason)
           (return
-            (cond
-              [(= read -2) BlobUnavailable]
-              [(and
-                  (= read 0)
-                  (= remaining 0)
-                  (package-blob-finished? (&mut state) (& entry.object-id)))
-                BlobMatches]
-              [else BlobMismatch])))
-        (-= remaining read)))
+            (match reason
+              [(Cancelled) BlobCancelled]
+              [_ BlobUnavailable]))]
+        [(Ok count)
+          (when
+            (= count 0)
+            (return
+              (if (and
+                (= remaining 0)
+                (package-blob-finished? (&mut state) (& entry.object-id)))
+                BlobMatches
+                BlobMismatch)))
+          (when (> count remaining) (return BlobMismatch))
+          (unless
+            (package-blob-update!
+              (&mut state)
+              (bytes.bytes-slice-view (bytes.as-bytes chunk) 0 count))
+            (return BlobUnavailable))
+          (-= remaining count)]))
     BlobUnavailable))
 
 (define (package-inventory-check-blob
   [format : (& git.GitObjectFormat)]
-  [path : (& str)]
-  [entry : (& inv.GitInventoryEntry)])
-  (:cold) : BlobVerification
-  (let
-    [executable : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 3)]
-    (match (fs.try-regular-file-matches? path entry.blob-length executable)
-      [(ErrIoBool _) BlobUnavailable]
-      [(OkIoBool matches)
-        (if (not matches)
-          BlobMismatch
-          (match (io.file-open path (OpenRead))
-            [(ErrIoFile _) BlobUnavailable]
-            [(OkIoFile file)
-              (let
-                [result : BlobVerification
-                  (package-blob-hash-matches?
-                    (& file)
-                    (= (inv.git-inventory-format-tag format) 1)
-                    entry)]
-                (match (io.file-close file)
-                  [(OkIoUnit) result]
-                  [(ErrIoUnit _) BlobUnavailable]))]))])))
+  [parent : (& rooted.Directory)]
+  [name : (& str)]
+  [entry : (& inv.GitInventoryEntry)]
+  [chunk : (&mut bytes.ByteBuf)]
+  [cancel : (-> fs.RootedReadStep bool)])
+  (:cold) : (Tuple BlobVerification rooted.Outcome)
+  (with
+    ([file (rooted.open-reader parent name cancel) rooted.drop-reader])
+    (let
+      [opened (rooted.reader-status (& file))]
+      (unless
+        (rooted.ok? opened.operation)
+        (return (tuple (blob-failure opened.operation) opened.close)))
+      (let
+        [result
+          (package-blob-hash-matches?
+            (&mut file)
+            (= (inv.git-inventory-format-tag format) 1)
+            entry
+            chunk
+            cancel)]
+        (tuple result (rooted.close-reader! (&mut file)))))))
 
 (defstruct VerificationError
   (reason String)
@@ -279,31 +302,52 @@
   (Ok i64)
   (Err VerificationError))
 
+(defenum ResultPackageListing
+  (:must-use)
+  (Ok (Tuple String i64))
+  (Err VerificationError))
+
 (define (invalid [reason : String]) : VerificationError
   (VerificationError reason "" false))
 
 (define (unavailable [reason : String]) : VerificationError
   (VerificationError reason "" true))
 
-(define (package-inventory-check-directory [path : (& str)] [display : (& str)]) : ResultPackageInventoryWalk
-  (match (fs.try-file-kind-no-follow path)
-    [(OkFsFileKind kind)
-      (if (fs.file-kind-directory? kind)
-        (Ok 0)
-        (Err
-          (package-inventory-mismatch
-            "invalid checkout directory"
-            display
-            false)))]
-    [(ErrFsFileKind (IoNotFound _))
-      (Err
-        (package-inventory-mismatch "invalid checkout directory" display false))]
-    [(ErrFsFileKind _)
-      (Err
-        (package-inventory-mismatch
-          "cannot inspect checkout directory"
-          display
-          true))]))
+;; An independent close failure is operational. Keep the primary diagnostic,
+;; including its separate path for the cache command's redaction policy.
+(define (close-failed? [outcome : rooted.Outcome]) : bool
+  (match outcome
+    [(or (Ok) (Closed)) false]
+    [_ true]))
+
+(define (with-close-error [failure : VerificationError]) : VerificationError
+  (VerificationError
+    (str_cat.str-cat-scoped failure.reason "; checkout inventory: close failed")
+    failure.path
+    true))
+
+(define (closed-walk
+  [result : ResultPackageInventoryWalk]
+  [closed : rooted.Outcome]
+  [path : (& str)]) : ResultPackageInventoryWalk
+  (unless (close-failed? closed) (return result))
+  (match result
+    [(Ok _) (Err (package-inventory-mismatch "close failed" path true))]
+    [(Err failure) (Err (with-close-error failure))]))
+
+(define (directory-failure [operation : rooted.Outcome] [display : (& str)]) : ResultPackageInventoryWalk
+  (let
+    [invalid? (physical-mismatch? operation)]
+    (Err
+      (package-inventory-mismatch
+        (match operation
+          [(Cancelled) "cancelled"]
+          [_
+            (if invalid?
+              "invalid checkout directory"
+              "cannot inspect checkout directory")])
+        display
+        (not invalid?)))))
 
 (define (package-inventory-directory-kind [path : (& str)] [root : bool])
   (:cold) : String
@@ -312,7 +356,7 @@
     (string.copy path)))
 
 (define (package-inventory-mismatch
-  [action : (& str)]
+  [action : String]
   [path : (& str)]
   [unavailable? : bool])
   (:cold) : VerificationError
@@ -328,41 +372,138 @@
     (string.copy (& failure.reason))
     (string.concat4-borrowed (& failure.reason) " at `" path "`")))
 
+;; The walk reads one file at a time. Reuse its buffer across all subtrees
+;; so reader and cancellation callbacks run in the caller's arena.
+(defstruct InventoryWalk
+  (remaining i64)
+  (chunk bytes.ByteBuf))
+
+;; Close each child before propagating a failed subtree.
+(define (package-inventory-child
+  [inventory : (& owner inv.GitCheckoutInventory)]
+  [parent : (& rooted.Directory)]
+  [name : (& str)]
+  [entry : (& owner inv.GitInventoryEntry)]
+  [index : i64]
+  [depth : i64]
+  [checkout : (& (Checkout root))]
+  [derived : bool]
+  [walk : (&mut InventoryWalk)]) : ResultPackageInventoryWalk
+  (when
+    (> depth fs.owned-tree-max-depth)
+    (return
+      (Err
+        (package-inventory-mismatch
+          "invalid checkout directory"
+          (& entry.path)
+          false))))
+  (with
+    ([child (rooted.reopen-directory parent name) rooted.drop-directory])
+    (let
+      [opened (rooted.directory-status (& child))]
+      (unless
+        (rooted.ok? opened.operation)
+        (return
+          (closed-walk
+            (directory-failure opened.operation (& entry.path))
+            opened.close
+            (& entry.path))))
+      (let
+        [result
+          (package-inventory-verify-tree
+            inventory
+            (& child)
+            (& entry.path)
+            (& entry.object-id)
+            index
+            depth
+            checkout
+            derived
+            walk)]
+        (closed-walk
+          result
+          (rooted.close-directory! (&mut child))
+          (& entry.path))))))
+
+;; Only a physical untracked output directory gets the cached exclusion.
+(define (package-inventory-output [parent : (& rooted.Directory)]) : ResultPackageInventoryWalk
+  (with
+    ([target (rooted.reopen-directory parent "target") rooted.drop-directory])
+    (let
+      [opened (rooted.directory-status (& target))]
+      (match opened.operation
+        [(Ok)
+          (closed-walk (Ok 1) (rooted.close-directory! (&mut target)) "target")]
+        [(or (WrongKind) (UnsafeResolution))
+          (closed-walk (Ok 0) opened.close "target")]
+        [_
+          (closed-walk
+            (Err
+              (package-inventory-mismatch
+                "cannot inspect checkout directory"
+                "target"
+                true))
+            opened.close
+            "target")]))))
+
+(define (package-inventory-list
+  [dir : (& rooted.Directory)]
+  [display : (& str)]
+  [remaining : i64]
+  [cancel : (-> fs.RootedReadStep bool)]) : ResultPackageListing
+  (let
+    [listing (rooted.list-directory dir 4194304 remaining cancel)]
+    (unless
+      (rooted.ok? listing.status.operation)
+      (let
+        [failure
+          (package-inventory-mismatch
+            (match listing.status.operation
+              [(Cancelled) "cancelled"]
+              [_ "cannot list"])
+            display
+            true)]
+        (return
+          (Err
+            (if (close-failed? listing.status.close)
+              (with-close-error failure)
+              failure)))))
+    (when
+      (close-failed? listing.status.close)
+      (return (Err (package-inventory-mismatch "close failed" display true))))
+    (Ok (tuple listing.names listing.count))))
+
 ;; The decoder has already checked parent relationships and canonical order.
 ;; Each frame enumerates actual names byte-for-byte, then consumes exactly its
 ;; immediate children plus their subtrees. Only verified direct children enter
 ;; the reconstructed Git tree preimage.
 (define (package-inventory-verify-tree
   [inventory : (& owner inv.GitCheckoutInventory)]
-  [dir : (& str)]
+  [dir : (& rooted.Directory)]
   [relative : (& str)]
   [tree : (& str)]
   [index : i64]
   [depth : i64]
-  [outputs : bool]
-  [derived : bool])
+  [checkout : (& (Checkout root))]
+  [derived : bool]
+  [walk : (&mut InventoryWalk)])
   (:cold) : ResultPackageInventoryWalk
   (let
+    [cancel checkout.cancel]
+    [outputs
+      (match checkout.policy
+        [(Initial) false]
+        [(Cached) true])]
     [root : bool (= depth 0)]
     [display : String (package-inventory-directory-kind relative root)]
-    (when
-      (> depth fs.owned-tree-max-depth)
-      (return
-        (Err
-          (package-inventory-mismatch
-            "invalid checkout directory"
-            (& display)
-            false))))
+    [listing
+      (try (package-inventory-list dir (& display) walk.remaining cancel))]
+    [names (tuple-ref listing 0)]
+    [count (tuple-ref listing 1)]
+    (-= walk.remaining count)
     (let
-      [_ (try (package-inventory-check-directory dir (& display)))]
-      [listing : fs.FsStringVector
-        (match (fs.try-read-dir dir)
-          [(OkIoStringVector items) items]
-          [_
-            (return
-              (Err (package-inventory-mismatch "cannot list" (& display) true)))])]
-      [actual : name_map.Map
-        (name_map.with-capacity (names.len (& listing.items)))]
+      [actual : name_map.Map (name_map.with-capacity count)]
+      [start : i64 0]
       [actual-count : i64 0]
       [expected-count : i64 0]
       [tracked-target : bool false]
@@ -372,9 +513,15 @@
           -1
           (string.string-length relative))]
       [raw : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
-      (for [i (iterator.range 0 (names.len (& listing.items)))]
+      (for [_i (iterator.range 0 count)]
+        (when
+          (cancel fs.CheckEntry)
+          (return
+            (Err (package-inventory-mismatch "cancelled" (& display) true))))
         (let
-          [name : String (names.get (& listing.items) i "")]
+          [end (string.index-of-byte (& names) start (cast 0 : u8))]
+          [name (string.substring (& names) start (- end start))]
+          (set! start (+ end 1))
           (unless
             (and root (package-cache-inventory-bookkeeping? (& name)))
             (name_map.insert-ref! (&mut actual) name 1)
@@ -415,41 +562,58 @@
             (when target (set! tracked-target true))
             (+= cursor 1)
             (+= expected-count 1)
-            (let
-              [path : String (fs.path-join dir name)]
-              (if directory
-                (let
-                  [next
-                    (try
-                      (package-inventory-verify-tree
-                        inventory
-                        (& path)
-                        (& entry.path)
-                        (& entry.object-id)
-                        cursor
-                        (+ depth 1)
-                        outputs
-                        (or derived target)))]
-                  (set! cursor next))
-                (match (package-inventory-check-blob
-                  (& inventory.format)
-                  (& path)
-                  entry)
-                  [(BlobMatches) unit]
-                  [(BlobMismatch)
-                    (return
+            (when
+              (cancel fs.CheckEntry)
+              (return
+                (Err
+                  (package-inventory-mismatch "cancelled" (& entry.path) true))))
+            (if directory
+              (let
+                [next
+                  (try
+                    (package-inventory-child
+                      inventory
+                      dir
+                      name
+                      entry
+                      cursor
+                      (+ depth 1)
+                      checkout
+                      (or derived target)
+                      walk))]
+                (set! cursor next))
+              (let
+                [checked
+                  (package-inventory-check-blob
+                    (& inventory.format)
+                    dir
+                    name
+                    entry
+                    (&mut walk.chunk)
+                    cancel)]
+                [result : ResultPackageInventoryWalk
+                  (match (tuple-ref checked 0)
+                    [(BlobMatches) (Ok cursor)]
+                    [(BlobMismatch)
                       (Err
                         (package-inventory-mismatch
                           "changed file"
                           (& entry.path)
-                          false)))]
-                  [(BlobUnavailable)
-                    (return
+                          false))]
+                    [(BlobUnavailable)
                       (Err
                         (package-inventory-mismatch
                           "cannot read file"
                           (& entry.path)
-                          true)))])))
+                          true))]
+                    [(BlobCancelled)
+                      (Err
+                        (package-inventory-mismatch
+                          "cancelled"
+                          (& entry.path)
+                          true))])]
+                (try (closed-walk result (tuple-ref checked 1) (& entry.path)))
+                unit))
             (buffer.byte-buf-builder-append-string
               (&mut raw)
               (package-inventory-mode (& entry.kind)))
@@ -466,16 +630,7 @@
           root
           (not tracked-target)
           (name_map.contains-borrowed? (& actual) "target"))
-        (match (fs.try-file-kind-no-follow (& (fs.path-join dir "target")))
-          [(OkFsFileKind kind)
-            (when (fs.file-kind-directory? kind) (-= actual-count 1))]
-          [(ErrFsFileKind _)
-            (return
-              (Err
-                (package-inventory-mismatch
-                  "cannot inspect checkout directory"
-                  "target"
-                  true)))]))
+        (-= actual-count (try (package-inventory-output dir))))
       (unless
         (or derived (= actual-count expected-count))
         (return
@@ -501,11 +656,10 @@
           [(Err message) (Err (invalid message))])))))
 
 (define (package-inventory-verify
-  [root : (& str)]
+  [checkout : (& (Checkout dir))]
   [commit : (& str)]
   [raw : (& str)]
-  [inventory : (& inv.GitCheckoutInventory)]
-  [policy : CheckoutPolicy])
+  [inventory : (& inv.GitCheckoutInventory)])
   (:cold) : ResultPackageInventoryWalk
   (let
     [decoded
@@ -530,19 +684,22 @@
           (invalid
             "checkout inventory does not match the locked commit and tree"))))
     (let
+      ;; Share the owned-tree cleanup work limit across every directory,
+      ;; including excluded names and additional cached output.
+      [walk
+        (InventoryWalk 262144 (bytes.from-array (__tl_make-array u8 65536)))]
       [count
         (try
           (package-inventory-verify-tree
             inventory
-            root
+            checkout.directory
             ""
             (& inventory.tree)
             0
             0
-            (match policy
-              [(Initial) false]
-              [(Cached) true])
-            false))]
+            checkout
+            false
+            (&mut walk)))]
       (if (= count (array-length inventory.entries))
         (Ok count)
         (Err (invalid "checkout inventory: unconsumed records"))))))

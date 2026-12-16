@@ -799,7 +799,7 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `stdin-at-eof?`, `stdin-read-buffer`, `stdin-read-eof?`, `stdout-write`, `stderr-write`, `stdout-flush` | Non-allocating borrowed-byte wrappers/accessors around stdlib FFI stdio helpers and `StdinRead` values. The higher-level format macros are described separately above. |
 | `stdout-write-line`, `stderr-write-line` | Write a borrowed `bytes` view followed by the static newline byte; they do not materialize a newline-appended `String`. |
 | `get`, `set!`, `unset!`, `path-list`, `path-list-vec`, `path-split`, `path-split-vec`, `path-join`, `path-join-vec` | Lookup/mutation names and values, split inputs, and explicit join separators are borrowed `str` inputs. Environment values and split/join results allocate fresh active-arena Strings and either vector backing arrays or compatibility list spines when runtime values are read or string pieces are created; missing variables return explicit `EnvNo*` options. Linux `set!`/`unset!` retain replacement entry/array storage in a process-lifetime arena so later lookups and child `execve` calls remain valid; Windows mutation uses kernel32-owned process storage. |
-| `fs_rooted_windows.open-root`, `create-directory`, `create-file`, `finish!` | Each acquisition allocates its handle state in the active arena. Successful name conversion also allocates one counted UTF-16 buffer. Write, flush and close use the live handle and borrowed payload. |
+| `fs_rooted_windows.open-root`, `create-directory`, `create-file`, `finish!` | Each acquisition allocates its handle state and validated UTF-16 name in the active arena. Root opens also allocate space for extended-length path resolution. Write, flush and close use the live handle and borrowed payload. |
 | `fs_rooted.open-root`, `create-directory`, `create-file`, `finish!` | The portable owner wraps the native owner directly. Acquisition allocates native state and copies an admitted path or name in the active arena. File completion borrows its payload and uses the native leaf's write, mode, flush and close operations. |
 | `path-join`, `path-join-owned-pair`, `path-join-many`, `dirname`, `basename`, `extension`, `path-absolute?`, `path-normalize`, `path-safe-relative?`, `try-current-dir`, `try-mkdir`, `try-mkdir-if-missing`, `try-remove-file`, `try-remove-dir`, `try-rename`, `try-atomic-replace`, `file-lock-acquire`, `file-lock-release`, `try-read-dir`, `try-read-dir-vec`, `try-file-kind`, `try-file-metadata`, `try-create-temp-dir`, `try-create-temp-dir-in` | Path joins allocate active-arena Strings when a separator is inserted or duplicate separator is removed. `path-join` remains the two-argument borrowed function; `path-join-owned-pair` accepts two owned `String` segments and delegates to it; `path-join-many` is the variadic macro alias for owned `String` segments, expanding zero segments to `""`, one segment to that segment, and two or more segments to pairwise joins that delegate to `path-join`. `dirname`/`basename`/`extension` are pure separator-agnostic string helpers (no allocation beyond the returned substring; `extension` operates on the basename and treats a leading-dot name as extensionless). `path-absolute?` is non-allocating and treats `/...`, `\\...`, `C:/...`, and `C:\\...` as absolute/rooted while leaving drive-relative `C:...` non-absolute. `path-normalize` is lexical only: it accepts `/` and `\\`, collapses repeated separators, removes `.`, resolves `..` against normal segments with a `StringVec` stack, preserves relative leading `..`, preserves roots and drive roots, renders `/` as the stable separator on every host, and returns `"."` for empty relative paths. `path-safe-relative?` allocates through normalization and returns true only for non-empty relative suffixes that remain below a caller-chosen root after lexical normalization; it rejects rooted, drive-qualified, empty/`.` and leading-parent paths. `try-current-dir` returns the host-reported cwd as an owned active-arena `String` on Linux and Windows through stdlib FFI, without symlink canonicalization. Recoverable filesystem helpers map host/runtime status codes into `IoError`; `try-file-kind` returns `FsFileRegular`, `FsFileDirectory`, or `FsFileOther` on Linux and Windows. `try-file-metadata` returns `FsMetadata` with coarse kind and regular-file byte size on Linux and Windows; directory and other node sizes are zero in this first slice. `try-mkdir` works on Linux and Windows, and `try-mkdir-if-missing` treats an already-existing path as success. `try-atomic-replace` uses `rename(2)` on Linux and `FileRenameInfoEx` with POSIX semantics on Windows. Windows paths use the current file-API codepage and wide conversion uses a scoped scratch arena. Readers that share delete access keep reading the old file after replacement. The error-87 fallback uses `MoveFileExW` and can fail if the destination is open. Callers own file-data flushes, and atomic visibility does not guarantee directory-entry durability. Advisory file locks block across processes, release automatically when a process exits, and require a stable coordination path that callers do not unlink. `try-read-dir` and `try-read-dir-vec` return entry names only in a `StringVec`, filter `.` and `..`, preserve host directory order without promising stable sorting, and allocate returned storage and entry strings in the active arena; Linux reads directories directly through syscalls, while Windows uses kernel32 `FindFirstFileW`/`FindNextFileW`. Linux temp directories are created under `$TMPDIR` or `/tmp` with process-id and retry suffixes. Windows temp directories are created under `%TEMP%`, `%TMP%`, or `.` with process-id and retry suffixes. `try-create-temp-dir-in` creates the same kind of directory under a caller-chosen existing root, for scratch space that must share the root's filesystem, such as an output staged for `try-atomic-replace`. |
 | `ffi.c-bytes-*`, `ffi.cbytes`, `ffi.c-string-*`, `ffi.cstr` helpers | `ffi.c-bytes-required-bytes`, `ffi.c-bytes-interior-nul?`, and `ffi.c-bytes-copy!` inspect or copy borrowed `(& r bytes)` into caller-owned `(MutPtr u8)` storage without allocating. `ffi.c-bytes-copy!` (unsafe, like every helper that takes a raw pointer) validates interior NUL bytes and capacity before writing, counts a null `dst` as zero capacity, appends the trailing NUL on success, and leaves raw-pointer validity/lifetime with the caller. `ffi.c-bytes-copy-bytes!` and `ffi.c-string-copy-bytes!` trap before writing when `n < 0` or `n` exceeds the byte length. `ffi.c-bytes-alloc` and `ffi.cbytes` allocate a NUL-terminated byte buffer in the active arena and keep the returned `(Ptr u8)` valid only until the owning arena is rewound, reset, or destroyed. On interior NUL input, `ffi.c-bytes-alloc` / `ffi.c-string-alloc` return null, while `ffi.cbytes` / `ffi.cstr` trap with `ffi: interior NUL byte in C string`. The `ffi.c-string-*` and `ffi.cstr` compatibility wrappers borrow `String` inputs as bytes and delegate to the same implementation. |
@@ -1087,9 +1087,33 @@ A cancellation or I/O error can leave entries in the private tree. This
 creation API only releases handles. Directory publication and owned-tree
 cleanup require separate policy and native operations such as the Windows
 publication work in [#7410](https://github.com/JoNil-Botta/typelisp/issues/7410).
-Portable retained reads, identity and mode snapshots, and cursor reset for
-[#7614](https://github.com/JoNil-Botta/typelisp/issues/7614) also remain
-outside this creation surface.
+
+### Portable rooted reads
+
+Use `fs_rooted.inspect-root` for a standalone query without a cancellation
+source. For listings and readers, supply a callback taking a
+`fs.RootedReadStep` and returning true to cancel, or use
+`fs_rooted.continue-read` for an uninterrupted query. The callback can
+stop a scan between pages, during name validation or between reads.
+
+`fs_rooted.list-directory` borrows a directory and opens a fresh read-only
+cursor for each call. Supply limits for the total name bytes (including a
+NUL terminator per name) and the number of names, plus a cancellation
+callback. The scan skips `.` and `..` and charges every other name, even
+if the caller will exclude it. The first excess name stops the scan with
+`LengthMismatch` and an empty result. Check both `status.operation` and
+`status.close` before using the
+NUL-delimited listing. Directory order is host-dependent. The scan releases
+its scratch buffers before returning the names.
+
+Bind `open-reader` with `drop-reader` and check `reader-status`. The reader
+opens a regular file relative to the retained directory. `check-reader`
+checks its length and, on Linux, owner execute bit. `read-into!` uses the
+same handle and caller-owned storage. Request one byte to one MiB at a
+time and consume only the returned prefix. Zero bytes indicate EOF.
+Check `close-reader!` independently of the read result. Renaming a file
+does not redirect a live reader. Writes through another handle can still
+change its contents.
 
 ### Windows rooted staging and publication
 
@@ -1097,7 +1121,9 @@ Import `stdlib.fs_rooted_windows` with the Windows target. Bind the result of
 `open-root` or `create-directory` with `with` and `drop-directory`, and the
 result of `create-file` with `with` and `drop-file`. Inspect `directory-status`
 or `file-status` after acquisition. The selected prefix is caller-trusted.
-The leaf opens its final object with CreateFileW and checks the directory and
+Root opens resolve validated UTF-16 paths to the extended-length form,
+including relative and UNC paths. The leaf opens its final object with
+CreateFileW and checks the directory and
 reparse attributes on the acquired handle. Exclusive child creation uses FILE_CREATE
 relative to the live directory, with reparse refusal and case-insensitive lookup.
 

@@ -2,6 +2,9 @@
 (import package_cache_core as cache)
 (import package_cache_transaction as tx)
 (import stdlib.fs_rooted as rooted)
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (import stdlib.fs_rooted_linux as native))
 (import package_cache_inventory as proof)
 (import git_checkout_inventory_core as inventory)
 (import stdlib.byte_buf_core as buffer)
@@ -259,8 +262,8 @@
 (define (transaction-admit
   [candidate : (& str)]
   [key : (& cache.PackageCacheKey)]
-  [policy : proof.CheckoutPolicy]) : tx.Admission
-  (match (cache.package-cache-verify-entry candidate key policy)
+  [checkout : (proof.Checkout dir)]) : tx.Admission
+  (match (cache.package-cache-verify-checkout candidate key checkout)
     [(Ok proof) (Admitted proof)]
     [(Err failure)
       (let
@@ -272,12 +275,28 @@
 (define (transaction-winner-unavailable
   [candidate : (& str)]
   [key : (& cache.PackageCacheKey)]
-  [policy : proof.CheckoutPolicy]) : tx.Admission
+  [checkout : (proof.Checkout dir)]) : tx.Admission
   (let
     [name : String (fs.basename candidate)]
     (if (string.eq (& name) "slot")
       (Unavailable "fixture read failure")
-      (transaction-admit candidate key policy))))
+      (transaction-admit candidate key checkout))))
+
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (transaction-busy-reader
+    [candidate : (& str)]
+    [key : (& cache.PackageCacheKey)]
+    [checkout : (proof.Checkout dir)]) : tx.Admission
+    (when
+      (string.eq (& (fs.basename candidate)) "busy")
+      (let
+        [kind native.fs-linux-rooted-syscall-kind-reopen]
+        (native.linux-rooted-test-fail-on!
+          kind
+          (+ (native.linux-rooted-test-call-count kind) 1)
+          11)))
+    (transaction-admit candidate key checkout)))
 
 (define (transaction-require [condition : bool] [message : (& str)]) : unit
   (unless condition (io.panic message)))
@@ -412,8 +431,8 @@
             [(ReusedWinner) (io.panic "empty slot unexpectedly reused")])]
         [(Err reason) (io.panic (& reason))])
       (transaction-finish (&mut retry) staging))
-    (match (transaction-admit (& entry) key proof.Cached)
-      [(Admitted _) unit]
+    (match (cache.package-cache-verify-entry (& entry) key proof.Cached)
+      [(Ok _) unit]
       [_ (io.panic "repair retry did not publish an admitted entry")])))
 
 (define changed-path : String
@@ -424,6 +443,9 @@
   "")
 
 (define (change-stage-at-checkpoint [phase : tx.Checkpoint]) : bool
+  ;; A validation phase also polls during enumeration and file reads. Inject
+  ;; the selected change just once, at entry to the phase.
+  (when (string.eq (& changed-path) "") (return false))
   (when
     (match phase
       [(Quarantine)
@@ -457,7 +479,8 @@
               "copy proof: ")
             (package-cache-expect-ok
               (fs.try-atomic-replace (& other) (& path))
-              "replace proof: "))])))
+              "replace proof: "))]))
+    (set! changed-path ""))
   false)
 
 (define (transaction-changed-stage
@@ -542,7 +565,7 @@
 (define (unexpected-admission
   [_candidate : (& str)]
   [_key : (& cache.PackageCacheKey)]
-  [_policy : proof.CheckoutPolicy]) : tx.Admission
+  [_checkout : (proof.Checkout dir)]) : tx.Admission
   (io.panic "admitted relocated stage"))
 
 (define (transaction-relocated-stage
@@ -596,9 +619,34 @@
       (transaction-require
         (not (io.file-exists? entry))
         "relocated stage was visible")
-      (match (transaction-admit (& path) key proof.Initial)
-        [(Admitted _) unit]
+      (match (cache.package-cache-verify-entry (& path) key proof.Initial)
+        [(Ok _) unit]
         [_ (io.panic "replacement checkout was invalid")])
+      ;; The path now holds a valid peer with the same proofs. Admission
+      ;; through the retained stage must still see the original's extra file.
+      (match (transaction-admit
+        (& path)
+        key
+        (tx.stage-checkout (& stage) tx.never-cancelled tx.ValidateStage))
+        [(Invalid reason)
+          (transaction-require
+            (string.contains (& reason) "unexpected checkout entries")
+            (& reason))]
+        [_ (io.panic "inventory followed the replacement checkout")])
+      (package-cache-expect-ok
+        (fs.try-remove-file (& (fs.path-join (& moved) "src/leaf")))
+        "remove retained leaf: ")
+      (match (transaction-admit
+        (& path)
+        key
+        (tx.stage-checkout (& stage) tx.never-cancelled tx.ValidateStage))
+        [(Invalid reason)
+          (transaction-require
+            (string.contains
+              (& reason)
+              "missing or unsupported path at `src/leaf`")
+            (& reason))]
+        [_ (io.panic "inventory read a missing leaf through the peer")])
       (package-cache-expect-ok
         (fs.try-rename (& path) (& other))
         "restore peer: ")
@@ -670,13 +718,43 @@
 
 (define admission-cancelled : bool
   false)
+(define inventory-polls : i64
+  0)
+
+;; Cancel once at each actual poll, including inside directory scans and
+;; streaming reads. Every interrupted attempt must leave the stage reusable.
+(define (transaction-interrupt-walk
+  [stage : (& tx.Stage)]
+  [key : (& cache.PackageCacheKey)]) : unit
+  (for [limit (iterator.range 1 256)]
+    (set! inventory-polls 0)
+    (match (transaction-admit
+      (tx.stage-path stage)
+      key
+      (tx.stage-checkout
+        stage
+        (lambda ([_phase : tx.Checkpoint]) : bool
+          (+= inventory-polls 1)
+          (= inventory-polls limit))
+        tx.ValidateStage))
+      [(Admitted _)
+        (transaction-require
+          (and (> inventory-polls 5) (< inventory-polls limit))
+          "inventory missed cancellation")
+        (return unit)]
+      [(Unavailable detail)
+        (transaction-require
+          (string.contains (& detail) "cancelled")
+          (& detail))]
+      [(Invalid _) (io.panic "cancelled inventory classified as corrupt")]))
+  (io.panic "inventory cancellation sweep did not finish"))
 
 (define (cancel-during-admission
   [candidate : (& str)]
   [key : (& cache.PackageCacheKey)]
-  [policy : proof.CheckoutPolicy]) : tx.Admission
+  [checkout : (proof.Checkout dir)]) : tx.Admission
   (let
-    [admission : tx.Admission (transaction-admit candidate key policy)]
+    [admission : tx.Admission (transaction-admit candidate key checkout)]
     (set! admission-cancelled true)
     admission))
 
@@ -693,6 +771,7 @@
       (package-cache-expect-ok
         (package-cache-write-fixture (&mut stage) key)
         "write stage: ")
+      (transaction-interrupt-walk (& stage) key)
       (set! admission-cancelled false)
       (match (tx.publish!
         (&mut stage)
@@ -836,6 +915,44 @@
                   "cache publish race: could not validate winner: fixture read failure")
                 "winner I/O failure was flattened")]
             [_ (io.panic "unreadable winner was reused or moved")])
+          (cfg
+            (all linux fs-rooted-linux-test-hooks)
+            (let
+              ;; Use an unpinned slot so an incorrect corruption verdict can
+              ;; actually quarantine the winner.
+              [busy (fs.path-join (& destination-path) "busy")]
+              (transaction-require
+                (= (fs.rename-status (& entry) (& busy)) 0)
+                "move to unpinned slot")
+              (match (tx.publish!
+                (&mut second)
+                (& staging)
+                (& destination)
+                (& destination-path)
+                "busy"
+                key
+                tx.never-cancelled
+                transaction-busy-reader)
+                [(Err reason)
+                  (transaction-require
+                    (and
+                      (string.contains (& reason) "could not validate winner")
+                      (string.contains
+                        (& reason)
+                        "cannot read file at `src/leaf`")
+                      (string.eq
+                        (&
+                          (transaction-read-file
+                            (fs.path-join (& busy) "target/out")))
+                        "generated")
+                      (not
+                        (io.file-exists?
+                          (fs.path-join (& destination-path) "busy.corrupt.1"))))
+                    (& reason))]
+                [_ (io.panic "EAGAIN replaced or reused a valid winner")])
+              (transaction-require
+                (= (fs.rename-status (& busy) (& entry)) 0)
+                "return unpinned winner")))
           (match (tx.publish!
             (&mut second)
             (& staging)
@@ -938,8 +1055,8 @@
         (& destination)
         (& destination-path)
         key)
-      (match (transaction-admit (& entry) key proof.Cached)
-        [(Admitted _) unit]
+      (match (cache.package-cache-verify-entry (& entry) key proof.Cached)
+        [(Ok _) unit]
         [_ (io.panic "the earlier winner was lost")]))))
 
 (define (package-cache-filesystem-self-test-ok?) : bool
