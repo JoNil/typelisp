@@ -10004,9 +10004,8 @@ good:
           "duplicate 0x3333... movabs deduped to 4 total")))
     (assert-runs-like-legacy (& src) "0|")))
 
-;; C346: `pick` rebases its parameter index in place where it dies, `wide`
-;; the index it widens in the loop, and `late` not the one its arms read;
-;; `bump` adds to its field in place though the store forms the address
+;; C346: `pick` rebases its parameter index in place where it dies, and
+;; `late` not the one its arms read; `bump` adds to its field in place though the store forms the address
 ;; again; `keep` copies the call result back to %rax from nothing but the
 ;; register it was just copied to.
 (test
@@ -10042,10 +10041,6 @@ good:
       0
       "the index rebased in place")
     (test.assert-i64-eq
-      (unit-fn-op-count (& u) "wide" mir_obj.mir-op-mov-rr)
-      2
-      "the sum's copy and the result's")
-    (test.assert-i64-eq
       (unit-fn-op-count (& u) "bump" mir_obj.mir-op-alu-mi)
       1
       "an increment in place")
@@ -10058,3 +10053,31 @@ good:
       3
       "no copy back")
     (assert-runs-like-legacy (& src) "132|")))
+
+;; The cast index of `f`, `g` and `h` shares %rdi with `k`, which the arms or
+;; the code after the switch still read: no index is rebased in place.
+(test
+  mir-switch-keeps-an-index-register-still-read
+  (assert-runs-like-legacy
+    "(define (f [k : i64]) (:cold) : i64
+  (let [u : u64 (cast k : u64)]
+    (let [r : i64 (match u [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1])]
+      (+ (* r k) (+ (* k 7) (- r 3))))))
+(define (main) : i64
+  (% (+ (f 3) (+ (f 5) (f 100))) 251))
+"
+    "241|")
+  (assert-runs-like-legacy
+    "(define (g [k : i64] [c : i64]) (:cold) : i64
+  (let [u : u64 (cast k : u64)]
+    (if (= c (cast (+ u 1) : i64)) 77
+      (let [r : i64 (match u [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1])]
+        (+ (* r k) (+ (* k 7) (- r 3)))))))
+(define (h [k : i64]) : i64
+  (let [u : u64 (cast k : u64)]
+    (let [r : i64 (match u [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1])]
+      (+ (* r k) (+ (* k 7) (- r 3))))))
+(define (main) : i64
+  (% (+ (+ (g 3 0) (h 3)) (+ (g 5 1) (g 100 2))) 251))
+"
+    "52|"))

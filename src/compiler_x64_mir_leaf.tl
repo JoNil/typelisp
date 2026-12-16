@@ -5532,11 +5532,12 @@
 
 ;; Block `bi` computes `id` itself, and not as a copy: nothing that runs the
 ;; block again reads it, and no other value has its register.
-;; Whether the switch ending block `bi` may overwrite `id`, its index in
-;; register `r`: `bi` sets `id` for the switch alone, or no block that may run
-;; after `bi` reads `id` or `r` through a deferred address. With no edge (a
-;; switch's too) into a block up to `bi` from one from it on, only later
-;; blocks may.
+;; Whether the switch ending block `bi` may overwrite register `r`, the home
+;; of its index `id`: no block that may run after it reads a value in `r` (a
+;; home, a pair word, a deferred base or index). With no edge (a switch's
+;; too) into a block up to `bi` from one from it on, only later blocks may;
+;; else `bi` must set `id` for the switch alone, and only `bi` itself may
+;; read such a value, set there first.
 (define (own-index?
   [ctx : (& LeafCtx)]
   [seq : (& ir.CompilerIrBlockSeq)]
@@ -5546,12 +5547,8 @@
   (when (< bi 0) (return false))
   (let
     [own (blk-instrs seq bi)]
-    (for [i (it.range 0 (pick (= (array-ref ctx.uses id) 1) own.len 0))]
-      (when
-        (= (ir.compiler-ir-instr-dst (& (array-ref own.slots i))) id)
-        (return true))))
-  (let
     [to : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    [again? : bool false]
     (for [k (it.range bi seq.len)]
       (let
         [ins (blk-instrs seq k)]
@@ -5559,23 +5556,53 @@
           (> ins.len 0)
           (ir.compiler-ir-instr-labels-into!
             (& (array-ref ins.slots (- ins.len 1)))
-            (&mut to)))
-        (for [i (it.range (pick (= k bi) ins.len 0) ins.len)]
+            (&mut to)))))
+    (for [e (it.range 0 to.len)]
+      (when (<= (lbl-blk ctx (array-ref to.slots e)) bi) (set! again? true)))
+    (when
+      (and
+        again?
+        (or (!= (array-ref ctx.uses id) 1) (not (blk-sets? own id own.len))))
+      (return false))
+    (for [k (it.range (pick again? 0 (+ bi 1)) seq.len)]
+      (let
+        [ins (blk-instrs seq k)]
+        (for [i (it.range 0 (pick (= k bi) (- ins.len 1) ins.len))]
           (let
             [n : i64
               (live.compiler-live-instr-use-ids! (& (array-ref ins.slots i)))]
             [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+            ;; A Phi reads on the edge into its block: after the switch.
+            [here? : bool
+              (and
+                (= k bi)
+                (match (& (array-ref ins.slots i))
+                  [(Phi _ _ _) false]
+                  [_ true]))]
             (when (< n 0) (return false))
             (for [u (it.range 0 n)]
               (let
                 [v : i64 (array-ref ids u)]
                 [a : MirAddr (array-ref ctx.daddr v)]
                 (when
-                  (or (= v id) (and a.ok (or (= a.base r) (= a.idx r))))
+                  (and
+                    (or
+                      (= (array-ref ctx.regs v) r)
+                      (and
+                        (grp? (array-ref ctx.tys v))
+                        (= (array-ref ctx.regs1 v) r))
+                      (and a.ok (or (= a.base r) (= a.idx r))))
+                    (not (and here? (blk-sets? own v i))))
                   (return false))))))))
-    (for [e (it.range 0 to.len)]
-      (when (<= (lbl-blk ctx (array-ref to.slots e)) bi) (return false)))
     true))
+
+;; Whether one of the first `n` instructions of `ins` sets `v`.
+(define (blk-sets? [ins : (& ir.CompilerIrInstrSeq)] [v : i64] [n : i64]) : bool
+  (for [i (it.range 0 n)]
+    (when
+      (= (ir.compiler-ir-instr-dst (& (array-ref ins.slots i))) v)
+      (return true)))
+  false)
 
 ;; Dense-table dispatch through the legacy prefix table
 ;; (`compiler-backend-emit-switch-tables-functions-into`): its entries name
