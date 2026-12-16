@@ -463,7 +463,9 @@
           [idx : reg.CompilerRegIntervalIndex
             (match (reg.compiler-reg-live-interval-selection func (& lv))
               [(Selection _ bi)
-                (reg.compiler-reg-param-intervals-extend-entry! params (& bi))
+                (reg.compiler-reg-param-intervals-extend-entry!
+                  params
+                  (&mut bi))
                 bi])]
           [_p0 : unit (set! prep.clobber-points scan.clobber-points)]
           [_p1 : unit (set! prep.call-clobbers scan.call-clobbers)]
@@ -3387,8 +3389,7 @@
       (if (reg.compiler-reg-call-hole-register-homed? asgn v)
         true
         (let
-          [le : reg.CompilerRegLoopEdit
-            (reg.compiler-reg-plan-caller-save-loop-edit plan)]
+          [le (reg.compiler-reg-plan-caller-save-loop-edit plan)]
           ;; The rewrite mints stack carriers first, then register shadows,
           ;; each group in slot order.
           [shadow-w : i64 orig-vars]
@@ -4969,8 +4970,7 @@
             [ts : i64 (test-ch-split-temp-start (& split))]
             [out-plan : reg.CompilerRegPlan
               (reg.compiler-reg-call-hole-split-plan split)]
-            [le : reg.CompilerRegLoopEdit
-              (reg.compiler-reg-plan-caller-save-loop-edit (& out-plan))]
+            [le (reg.compiler-reg-plan-caller-save-loop-edit (& out-plan))]
             [evicted : i64 0]
             (for [si (iterator.range 0 le.slot-count)]
               (let
@@ -5467,8 +5467,7 @@
         (test-lr-run-on-assignments (& func) asgn true)]
       [out-plan : reg.CompilerRegPlan
         (reg.compiler-reg-call-hole-split-plan split)]
-      [le : reg.CompilerRegLoopEdit
-        (reg.compiler-reg-plan-caller-save-loop-edit (& out-plan))]
+      [le (reg.compiler-reg-plan-caller-save-loop-edit (& out-plan))]
       [dup? : bool false]
       (for [i (iterator.range 0 le.slot-count)]
         (for [j (iterator.range (+ i 1) le.slot-count)]
@@ -5570,8 +5569,7 @@
       [s-w : reg.CompilerRegCallHoleSplit
         (test-lr-run-on-assignments (& f-whole) asgn-w true)]
       [p-w : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan s-w)]
-      [le-w : reg.CompilerRegLoopEdit
-        (reg.compiler-reg-plan-caller-save-loop-edit (& p-w))]
+      [le-w (reg.compiler-reg-plan-caller-save-loop-edit (& p-w))]
       [a-w : reg.CompilerRegAssignmentTable
         (reg.compiler-reg-plan-assignments (& p-w))]
       ;; Case B: live-in %2 in loop_park_direct -> shadow fallback (2 slots)
@@ -5588,8 +5586,7 @@
       [s-s : reg.CompilerRegCallHoleSplit
         (test-lr-run-on-assignments (& f-sh) asgn-s true)]
       [p-s : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan s-s)]
-      [le-s : reg.CompilerRegLoopEdit
-        (reg.compiler-reg-plan-caller-save-loop-edit (& p-s))]
+      [le-s (reg.compiler-reg-plan-caller-save-loop-edit (& p-s))]
       (and
         ;; Case A: whole-class promotion (1 park slot, 0 shadow slots, %3 in r12)
         (= le-w.slot-count 1)
@@ -5908,8 +5905,7 @@
           (test-lr-run-on-assignments (& f-call0) asgn-c false)]
         [pl-c : reg.CompilerRegPlan
           (reg.compiler-reg-call-hole-split-plan sp-c)]
-        [le-c : reg.CompilerRegLoopEdit
-          (reg.compiler-reg-plan-caller-save-loop-edit (& pl-c))]
+        [le-c (reg.compiler-reg-plan-caller-save-loop-edit (& pl-c))]
         [cs-mask : i64 (reg.compiler-reg-abi-caller-saved-gp-mask)]
         [ok-c : bool true]
         (for [si (iterator.range 0 le-c.slot-count)]
@@ -10515,6 +10511,52 @@
     (& (reg.compiler-reg-interval-seq-empty))
     (reg.CompilerRegInterval var start end)))
 
+(cfg
+  test
+  (test
+    regalloc-paired-occupancy-across-words
+    (let
+      [segments (__tl_make-array reg.CompilerRegIntervalSeq 65)]
+      [regs (compiler-reg-test-register-array (Linux))]
+      (reg.compiler-reg-fill-interval-seq-array! (&mut segments) 0)
+      (for [v (iterator.range 59 64)]
+        (set!
+          (array-ref segments v)
+          (compiler-reg-live-union-test-seq v v (+ v 1))))
+      (let
+        [occ
+          (reg.compiler-reg-greedy-occupancy-make
+            (reg.compiler-reg-assignment-table-make 65)
+            (reg.CompilerRegIntervalIndex
+              (__tl_make-array i64 65)
+              (__tl_make-array i64 65)
+              segments)
+            (& regs)
+            2)]
+        ;; Grow both unions past their initial four entries, then rehome bit 63.
+        (for [v (iterator.range 59 64)]
+          (reg.compiler-reg-greedy-occupancy-assign! (&mut occ) v 0 1))
+        (reg.compiler-reg-greedy-occupancy-assign! (&mut occ) 64 1 1)
+        (reg.compiler-reg-greedy-occupancy-assign! (&mut occ) 63 1 -1)
+        (test.assert-true
+          (and
+            (= occ.word-count 2)
+            (= (array-ref occ.live-union 0).count 4)
+            (= (array-ref occ.live-union 1).count 5)
+            (= (bit-and (array-ref occ.words 0) (shl 1 63)) 0)
+            (!= (bit-and (array-ref occ.words 2) (shl 1 63)) 0)
+            (= (array-ref occ.words 3) 1)
+            (= (array-ref occ.live-union-coarse 1) 1))
+          "reassignment updates both packed unions and preserves the next word")
+        (reg.compiler-reg-greedy-occupancy-clear! (&mut occ) 64)
+        (reg.compiler-reg-greedy-occupancy-clear! (&mut occ) 64)
+        (test.assert-true
+          (and
+            (= (array-ref occ.words 3) 0)
+            (= (array-ref occ.live-union-coarse 1) 0)
+            (= (array-ref occ.live-union 1).count 5))
+          "clearing a duplicate home removes its coarse resident once")))))
+
 ;; Pins the per-register union against the boundary rules the greedy relies on:
 ;; a half-open touch at a nonzero point is DISJOINT, a touch at point 0 is
 ;; OVERLAP, a multi-segment candidate is tested segment by segment, removal
@@ -10565,7 +10607,7 @@
       [emptied-ok? : bool false]
       [multi-ok? : bool false]
       [coarse-resident-ok? : bool false]
-      (reg.compiler-reg-greedy-occupancy-assign! occupancy 0 0 -1)
+      (reg.compiler-reg-greedy-occupancy-assign! (&mut occupancy) 0 0 -1)
       (set!
         resident-0-ok?
         (and
@@ -10581,13 +10623,13 @@
           (reg.compiler-reg-greedy-reg-free? occupancy index ref-counts 4 0)
           ;; var 5 has no segments: coarse [4,8) vs [0,4) via the fallback
           (reg.compiler-reg-greedy-reg-free? occupancy index ref-counts 5 0)))
-      (reg.compiler-reg-greedy-occupancy-clear! occupancy 0)
+      (reg.compiler-reg-greedy-occupancy-clear! (&mut occupancy) 0)
       (set!
         emptied-ok?
         (and
           (reg.compiler-reg-greedy-reg-free? occupancy index ref-counts 2 0)
           (reg.compiler-reg-greedy-reg-free? occupancy index ref-counts 3 0)))
-      (reg.compiler-reg-greedy-occupancy-assign! occupancy 4 0 -1)
+      (reg.compiler-reg-greedy-occupancy-assign! (&mut occupancy) 4 0 -1)
       (set!
         multi-ok?
         (and
@@ -10595,8 +10637,8 @@
           ;; [13,15) overlaps var 4's second segment [12,14)
           (not
             (reg.compiler-reg-greedy-reg-free? occupancy index ref-counts 6 0))))
-      (reg.compiler-reg-greedy-occupancy-clear! occupancy 4)
-      (reg.compiler-reg-greedy-occupancy-assign! occupancy 5 0 -1)
+      (reg.compiler-reg-greedy-occupancy-clear! (&mut occupancy) 4)
+      (reg.compiler-reg-greedy-occupancy-assign! (&mut occupancy) 5 0 -1)
       (set!
         coarse-resident-ok?
         (and
@@ -12653,7 +12695,7 @@
           types
           set-empty
           3
-          (& (__tl_make-array i64 0))
+          (&mut (__tl_make-array i64 0))
           (&mut guard)))]
     [assignments : reg.CompilerRegAssignmentTable
       (reg.compiler-reg-assignment-table-insert
@@ -12703,7 +12745,7 @@
           types
           set-empty
           2
-          (& (__tl_make-array i64 0))
+          (&mut (__tl_make-array i64 0))
           (&mut guard)))]
     [assignments : reg.CompilerRegAssignmentTable
       (reg.compiler-reg-assignment-table-insert
@@ -12752,7 +12794,7 @@
           types
           set-empty
           3
-          (& (__tl_make-array i64 0))
+          (&mut (__tl_make-array i64 0))
           (&mut guard)))]
     [root-mid : i64
       (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 0)]
@@ -12783,7 +12825,7 @@
           types
           set-empty
           2
-          (& (__tl_make-array i64 0))
+          (&mut (__tl_make-array i64 0))
           (&mut guard)))]
     [assignments : reg.CompilerRegAssignmentTable
       (reg.compiler-reg-assignment-table-insert
@@ -12815,7 +12857,7 @@
           types
           set-empty
           2
-          (& (__tl_make-array i64 0))
+          (&mut (__tl_make-array i64 0))
           (&mut guard)))]
     [assignments : reg.CompilerRegAssignmentTable
       (reg.compiler-reg-assignment-table-insert
@@ -12977,7 +13019,7 @@
             types
             (& empty-set)
             12
-            (& (__tl_make-array i64 0))
+            (&mut (__tl_make-array i64 0))
             (&mut spilled-guard))]
         [partial-map : reg.CompilerRegCoalesceMap
           (reg.compiler-reg-coalesce-map-build
@@ -12986,7 +13028,7 @@
             types
             (& empty-set)
             12
-            (& (__tl_make-array i64 0))
+            (&mut (__tl_make-array i64 0))
             (&mut partial-guard))]
         [reg-map : reg.CompilerRegCoalesceMap
           (reg.compiler-reg-coalesce-map-build
@@ -12995,7 +13037,7 @@
             types
             (& empty-set)
             12
-            (& (__tl_make-array i64 0))
+            (&mut (__tl_make-array i64 0))
             (&mut reg-guard))]
         [sv-map : reg.CompilerRegCoalesceMap
           (reg.compiler-reg-coalesce-map-build
@@ -13004,7 +13046,7 @@
             types
             (& empty-set)
             12
-            (& sv-parents)
+            (&mut sv-parents)
             (&mut spilled-guard-sv))]
         [sp-r7 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents
@@ -13445,7 +13487,7 @@
             (& set-empty)
             (& (live.compiler-live-set-empty))))
         (compiler-reg-function-var-types func)
-        interval-index
+        (& interval-index)
         false).parents]))
 
 (define (compiler-reg-test-clone-i64-array [src : (& (__tl_dyn-array i64))]) : (__tl_dyn-array
@@ -16268,7 +16310,7 @@
 (cfg
   test
   (define (compiler-reg-coalesce-test-union!
-    [map : (& map CompilerRegCoalesceTestMap)]
+    [map : (&mut CompilerRegCoalesceTestMap)]
     [left : i64]
     [right : i64]) : bool
     (let
@@ -16280,12 +16322,12 @@
         false
         (begin
           (reg.compiler-reg-coalesce-map-merge-root-into!
-            (owned_view.compiler-owned-reference-shared-view (& map.parents))
-            (owned_view.compiler-owned-reference-shared-view (& map.sizes))
-            (owned_view.compiler-owned-reference-shared-view (& map.next))
-            (owned_view.compiler-owned-reference-shared-view (& map.tail))
-            (owned_view.compiler-owned-reference-shared-view (& map.starts))
-            (owned_view.compiler-owned-reference-shared-view (& map.ends))
+            (&mut map.parents)
+            (&mut map.sizes)
+            (&mut map.next)
+            (&mut map.tail)
+            (&mut map.starts)
+            (&mut map.ends)
             (if (< left-root right-root)
               left-root
               right-root)
@@ -16387,11 +16429,11 @@
       [map : CompilerRegCoalesceTestMap (compiler-reg-coalesce-test-map 6)]
       [built : bool
         (and
-          (compiler-reg-coalesce-test-union! (& map) 0 1)
-          (compiler-reg-coalesce-test-union! (& map) 2 1)
-          (compiler-reg-coalesce-test-union! (& map) 4 3)
+          (compiler-reg-coalesce-test-union! (&mut map) 0 1)
+          (compiler-reg-coalesce-test-union! (&mut map) 2 1)
+          (compiler-reg-coalesce-test-union! (&mut map) 4 3)
           (compiler-reg-coalesce-test-chains-match-scan? (& map))
-          (compiler-reg-coalesce-test-union! (& map) 4 2))]
+          (compiler-reg-coalesce-test-union! (&mut map) 4 2))]
       (and
         built
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
@@ -16418,16 +16460,16 @@
       (set! (array-ref heads 1) 4)
       (set! (array-ref heads 2) 5)
       (and
-        (compiler-reg-coalesce-test-union! (& map) 1 0)
-        (compiler-reg-coalesce-test-union! (& map) 3 2)
-        (compiler-reg-coalesce-test-union! (& map) 4 3)
+        (compiler-reg-coalesce-test-union! (&mut map) 1 0)
+        (compiler-reg-coalesce-test-union! (&mut map) 3 2)
+        (compiler-reg-coalesce-test-union! (&mut map) 4 3)
         (compiler-reg-coalesce-test-union!
-          (& map)
+          (&mut map)
           (array-ref heads first)
           (array-ref heads second))
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
         (compiler-reg-coalesce-test-union!
-          (& map)
+          (&mut map)
           (array-ref heads second)
           (array-ref heads third))
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
@@ -16467,19 +16509,19 @@
       [sv-parents : (__tl_dyn-array i64) (__tl_make-array i64 0)]
       [joined : bool
         (and
-          (compiler-reg-coalesce-test-union! (& map) 1 2)
-          (compiler-reg-coalesce-test-union! (& map) 2 3))]
+          (compiler-reg-coalesce-test-union! (&mut map) 1 2)
+          (compiler-reg-coalesce-test-union! (&mut map) 2 3))]
       [before : i64 (compiler-reg-coalesce-test-chain-digits (& map) 1)]
       (and
         joined
         (not
           (reg.compiler-reg-coalesce-map-try-merge!
-            (owned_view.compiler-owned-shared-view map.parents)
-            (owned_view.compiler-owned-shared-view map.sizes)
-            (owned_view.compiler-owned-shared-view map.next)
-            (owned_view.compiler-owned-shared-view map.tail)
-            (owned_view.compiler-owned-shared-view map.starts)
-            (owned_view.compiler-owned-shared-view map.ends)
+            (&mut map.parents)
+            (&mut map.sizes)
+            (&mut map.next)
+            (&mut map.tail)
+            (&mut map.starts)
+            (&mut map.ends)
             (&mut (reg.compiler-reg-coalesce-geometry-empty))
             (& intervals)
             (& facts)
@@ -16488,7 +16530,7 @@
             2
             false
             (&mut sv-parents)))
-        (not (compiler-reg-coalesce-test-union! (& map) 3 1))
+        (not (compiler-reg-coalesce-test-union! (&mut map) 3 1))
         (= (compiler-reg-coalesce-test-chain-digits (& map) 1) before)
         (= (array-ref map.sizes 1) 3)
         (= (array-ref map.tail 1) 3)
@@ -16517,7 +16559,7 @@
           (set! state (bit-and (+ (* state 1103515245) 12345) 2147483647))
           (set! right (% (shr state 8) n))
           (when
-            (compiler-reg-coalesce-test-union! (& map) left right)
+            (compiler-reg-coalesce-test-union! (&mut map) left right)
             (+= joins 1)
             (set! ok (compiler-reg-coalesce-test-chains-match-scan? (& map))))
           (+= step 1)))
@@ -22673,7 +22715,7 @@
             types
             (& empty-set)
             10
-            (& (__tl_make-array i64 0))
+            (&mut (__tl_make-array i64 0))
             (&mut spilled-guard))]
         [r3 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents
@@ -23082,8 +23124,7 @@
           ti
           (cdiag.compiler-advisory-sink-new))]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
-      [le : reg.CompilerRegLoopEdit
-        (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
+      [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-x : bool false]
       [bad-reg : bool false]
       (for [s (iterator.range 0 le.slot-count)]
@@ -23191,9 +23232,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& f-call))
           (cdiag.compiler-advisory-sink-new))]
-      [le-c : reg.CompilerRegLoopEdit
-        (reg.compiler-reg-plan-caller-save-loop-edit
-          (& (reg.compiler-reg-call-hole-split-plan sp-c)))]
+      [p-c (reg.compiler-reg-call-hole-split-plan sp-c)]
+      [le-c (reg.compiler-reg-plan-caller-save-loop-edit (& p-c))]
       [sp-a : reg.CompilerRegCallHoleSplit
         (reg.compiler-reg-plan-and-split-scalar
           tsb
@@ -23202,9 +23242,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& f-addr))
           (cdiag.compiler-advisory-sink-new))]
-      [le-a : reg.CompilerRegLoopEdit
-        (reg.compiler-reg-plan-caller-save-loop-edit
-          (& (reg.compiler-reg-call-hole-split-plan sp-a)))]
+      [p-a (reg.compiler-reg-call-hole-split-plan sp-a)]
+      [le-a (reg.compiler-reg-plan-caller-save-loop-edit (& p-a))]
       [c-has-xmm : bool false]
       [a-has-x : bool false]
       (for [s (iterator.range 0 le-c.slot-count)]
@@ -23292,8 +23331,7 @@
           ti
           (cdiag.compiler-advisory-sink-new))]
       [plan : reg.CompilerRegPlan (reg.compiler-reg-call-hole-split-plan sp)]
-      [le : reg.CompilerRegLoopEdit
-        (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
+      [le (reg.compiler-reg-plan-caller-save-loop-edit (& plan))]
       [found-xmm : bool false]
       [bad-win64-reg : bool false]
       (for [s (iterator.range 0 le.slot-count)]
@@ -23356,9 +23394,8 @@
           (- 0 1)
           (compiler-reg-function-var-types (& func))
           (cdiag.compiler-advisory-sink-new))]
-      [le : reg.CompilerRegLoopEdit
-        (reg.compiler-reg-plan-caller-save-loop-edit
-          (& (reg.compiler-reg-call-hole-split-plan sp)))]
+      [p (reg.compiler-reg-call-hole-split-plan sp)]
+      [le (reg.compiler-reg-plan-caller-save-loop-edit (& p))]
       (test.assert-true
         (= le.slot-count 0)
         "in-place-folded float div/mul RHS must not emit wasteful XMM shadow"))))

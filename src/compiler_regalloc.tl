@@ -237,11 +237,10 @@
         : (Ptr (__tl_dyn-array CompilerRegLocation))))))
 
 ;; One register's live-interval union: the segments of every resident of that
-;; register, `slots[0 .. count)` ascending by effective start, three i64 per
+;; register, `slots[0 .. count)` ascending by effective start, three i32 per
 ;; entry (see the block comment above compiler-reg-live-union-entry-words).
-;; Growth replaces the whole value in its owning array, exactly as
-;; CompilerRegIntervalSeq does -- an array of structs each holding an array,
-;; never an array of arrays.
+;; Each union owns its slots. Growth replaces only that array, preserving
+;; the live prefix.
 (defstruct CompilerRegLiveUnion
   (slots (__tl_dyn-array i32))
   (count i64))
@@ -376,6 +375,7 @@
 ;; explicit and preventing accidental cross-function reuse.
 (defenum CompilerRegMaybeLiveness
   (No)
+  (Baseline)
   (Some live.CompilerFunctionLiveness))
 
 (defstruct CompilerRegLivenessHandle
@@ -457,17 +457,16 @@
                       1)
                     unit)
                   (CompilerRegLivenessHandle baseline (Some edge-precise) true)))
-              (CompilerRegLivenessHandle
-                (compiler-reg-global-shared-view baseline)
-                (Some baseline)
-                false))])
+              (CompilerRegLivenessHandle baseline (Baseline) false))])
         (CompilerRegLivenessHandle baseline (No) false)))))
 
 (define (compiler-reg-liveness-handle-edge-precise
-  [handle : (& handle CompilerRegLivenessHandle)]) : live.CompilerFunctionLiveness
+  [handle : (& handle CompilerRegLivenessHandle)]) : (&
+    handle
+    live.CompilerFunctionLiveness)
   (match (& handle.edge-precise)
-    ;; A shallow view: the handle keeps owning the liveness tables.
-    [(Some liveness) (owned_view.compiler-owned-reference-shared-view liveness)]
+    [(Baseline) (& handle.baseline)]
+    [(Some liveness) liveness]
     [(No)
       ;; Callers requesting this accessor are scalar coalescer paths and must
       ;; request edge-precise analysis when constructing their handle.
@@ -616,23 +615,6 @@
 (define (compiler-reg-call-split-shadows [s : CompilerRegCallSplit]) : live.CompilerLiveI64Set
   (match s
     [(CompilerRegCallSplit shadows _ _ _ _) shadows]))
-
-(define (compiler-reg-call-split-regs [s : CompilerRegCallSplit]) : (__tl_dyn-array
-    i64)
-  (match s
-    [(CompilerRegCallSplit _ regs _ _ _) regs]))
-
-(define (compiler-reg-call-split-regions [s : CompilerRegCallSplit]) : CompilerRegCallRegionSeq
-  (match s
-    [(CompilerRegCallSplit _ _ regions _ _) regions]))
-
-(define (compiler-reg-call-split-evictions [s : CompilerRegCallSplit]) : CompilerRegCallEvictSeq
-  (match s
-    [(CompilerRegCallSplit _ _ _ evictions _) evictions]))
-
-(define (compiler-reg-call-split-loop-edit [s : CompilerRegCallSplit]) : CompilerRegLoopEdit
-  (match s
-    [(CompilerRegCallSplit _ _ _ _ loop-edit) loop-edit]))
 
 (dense_seq.compiler-reg-dense-seq
   CompilerRegCallRegion
@@ -9239,7 +9221,7 @@
 ;; parameter id cannot make the incoming value appear rematerialisable.
 (define (compiler-reg-param-poison-remat!
   [params : (& ir.CompilerIrParamSeq)]
-  [candidates : (__tl_dyn-array i64)]) : unit
+  [candidates : (&mut (__tl_dyn-array i64))]) : unit
   (for [position (iterator.range 0 params.len)]
     (match (ir.compiler-ir-param-seq-borrow params position)
       [(Param _ _ id)
@@ -9382,6 +9364,7 @@
 ;; single-def-only builder.
 ;; ---------------------------------------------------------------------------
 (defstruct CompilerRegSvMultiCtx
+  (:lifetimes intervals)
   (parents (__tl_dyn-array i64))
   (counts (__tl_dyn-array i64))
   (phi-defs (__tl_dyn-array i64))
@@ -9393,9 +9376,7 @@
   (class-multi (__tl_dyn-array i64))
   (def-off (__tl_dyn-array i64))
   (def-pts (__tl_dyn-array i64))
-  (starts (__tl_dyn-array i64))
-  (ends (__tl_dyn-array i64))
-  (segments (__tl_dyn-array CompilerRegIntervalSeq))
+  (index (& intervals CompilerRegIntervalIndex))
   (int-ok (__tl_dyn-array i64)))
 
 ;; Fill the flattened per-var def-point buckets (block defs only; param entry
@@ -9455,7 +9436,7 @@
         out-point)]))
 
 (define (compiler-reg-sv-point-in-segments?
-  [segs : CompilerRegIntervalSeq]
+  [segs : (& CompilerRegIntervalSeq)]
   [p : i64]) : bool
   (let
     [index : i64 0]
@@ -9478,29 +9459,25 @@
 ;; point touch `[p, p]` at `p > 0` (which at a block header is a conservative
 ;; phi-input touch read on the incoming edge before parallel phi defs write at p).
 (define (compiler-reg-sv-point-in-var-live?
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
+  [ctx : (& ctx (CompilerRegSvMultiCtx intervals))]
   [v : i64]
   [p : i64]) : bool
   (let
-    [segments : (__tl_dyn-array CompilerRegIntervalSeq) ctx.segments]
-    [starts : (__tl_dyn-array i64) ctx.starts]
-    [ends : (__tl_dyn-array i64) ctx.ends]
-    [segs : CompilerRegIntervalSeq
-      (if (and (>= v 0) (< v (array-length segments)))
-        (owned_view.compiler-owned-element-view segments v)
-        (compiler-reg-interval-seq-empty))]
-    (if (compiler-reg-interval-seq-empty? segs)
-      (if (and (>= v 0) (< v (array-length starts)))
-        (let
-          [s : i64 (array-ref starts v)]
-          [e : i64 (array-ref ends v)]
-          (and (>= s 0) (<= s p) (<= p e) (not (and (> p 0) (= s p) (= e p)))))
-        false)
-      (compiler-reg-sv-point-in-segments? segs p))))
+    [segments (& ctx.index.segments)]
+    (when (< v 0) (return false))
+    (when
+      (and (< v (array-length segments)) (> (array-ref segments v).len 0))
+      (return (compiler-reg-sv-point-in-segments? (& (array-ref segments v)) p)))
+    (if (< v (array-length ctx.index.starts))
+      (let
+        [s : i64 (array-ref ctx.index.starts v)]
+        [e : i64 (array-ref ctx.index.ends v)]
+        (and (>= s 0) (<= s p) (<= p e) (not (and (> p 0) (= s p) (= e p)))))
+      false)))
 
 ;; Does any def point of mutable var m fall inside v's liveness?
 (define (compiler-reg-sv-multi-def-in-var?
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
+  [ctx : (& ctx (CompilerRegSvMultiCtx intervals))]
   [m : i64]
   [v : i64]) : bool
   (let
@@ -9527,21 +9504,17 @@
 ;; Does any def point of m fall inside the liveness of ANY single-def member of
 ;; the class rooted at `root`?
 (define (compiler-reg-sv-multi-conflict?
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
+  [ctx : (&mut (CompilerRegSvMultiCtx intervals))]
   [m : i64]
   [root : i64]) : bool
   (let
-    [parents : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-reference-shared-view (& ctx.parents))]
-    [counts : (__tl_dyn-array i64) ctx.counts]
-    [phi-defs : (__tl_dyn-array i64) ctx.phi-defs]
-    [n : i64 (array-length parents)]
+    [n : i64 (array-length ctx.parents)]
     [hit : bool false]
     (for [v (iterator.range 0 n)]
       (if (and
         (not hit)
-        (compiler-reg-sv-single-def-non-phi? counts phi-defs v)
-        (= (compiler-reg-sv-find (&mut parents) v) root)
+        (compiler-reg-sv-single-def-non-phi? (& ctx.counts) (& ctx.phi-defs) v)
+        (= (compiler-reg-sv-find (&mut ctx.parents) v) root)
         (compiler-reg-sv-multi-def-in-var? ctx m v))
         (set! hit true)
         unit))
@@ -9551,26 +9524,22 @@
 ;; (dragged or direct) mutable's defs intrude into the other class's liveness,
 ;; and records the surviving class's mutable member under the new root.
 (define (compiler-reg-sv-multi-union!
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
+  [ctx : (&mut (CompilerRegSvMultiCtx intervals))]
   [a : i64]
   [b : i64]) : unit
   (let
-    [parents : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-reference-shared-view (& ctx.parents))]
-    [class-multi : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-reference-shared-view (& ctx.class-multi))]
-    [ra : i64 (compiler-reg-sv-find (&mut parents) a)]
-    [rb : i64 (compiler-reg-sv-find (&mut parents) b)]
+    [ra : i64 (compiler-reg-sv-find (&mut ctx.parents) a)]
+    [rb : i64 (compiler-reg-sv-find (&mut ctx.parents) b)]
     (if (or (< ra 0) (< rb 0) (= ra rb))
       unit
       (let
         [ma : i64
-          (if (< ra (array-length class-multi))
-            (array-ref class-multi ra)
+          (if (< ra (array-length ctx.class-multi))
+            (array-ref ctx.class-multi ra)
             (- 0 1))]
         [mb : i64
-          (if (< rb (array-length class-multi))
-            (array-ref class-multi rb)
+          (if (< rb (array-length ctx.class-multi))
+            (array-ref ctx.class-multi rb)
             (- 0 1))]
         (if (and (>= ma 0) (>= mb 0))
           unit
@@ -9588,11 +9557,11 @@
                   (if (>= ma 0)
                     rb
                     ra)))
-              (compiler-reg-sv-union! (&mut parents) a b)
+              (compiler-reg-sv-union! (&mut ctx.parents) a b)
               (let
-                [r : i64 (compiler-reg-sv-find (&mut parents) a)]
-                (if (and (>= r 0) (< r (array-length class-multi)))
-                  (set! (array-ref class-multi r) m)
+                [r : i64 (compiler-reg-sv-find (&mut ctx.parents) a)]
+                (if (and (>= r 0) (< r (array-length ctx.class-multi)))
+                  (set! (array-ref ctx.class-multi r) m)
                   unit)))))))))
 
 (define (compiler-reg-sv-int-ok?
@@ -9628,12 +9597,12 @@
 ;; (compiler-reg-same-value-eligible-vars-excluding): nesting on hulls means the class's
 ;; answer to that exact question is unchanged.
 (define (compiler-reg-sv-hull-nested?
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
+  [ctx : (& ctx (CompilerRegSvMultiCtx intervals))]
   [left : i64]
   [right : i64]) : bool
   (let
-    [starts : (__tl_dyn-array i64) ctx.starts]
-    [ends : (__tl_dyn-array i64) ctx.ends]
+    [starts (& ctx.index.starts)]
+    [ends (& ctx.index.ends)]
     [n : i64 (array-length starts)]
     (and
       (>= left 0)
@@ -9655,7 +9624,7 @@
 ;; interval-carrying non-storage-identity values whose hulls nest, which is the
 ;; constraint-free case argued above.
 (define (compiler-reg-sv-pair-admissible?
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
+  [ctx : (& ctx (CompilerRegSvMultiCtx intervals))]
   [svar : i64]
   [dst : i64]) : bool
   (let
@@ -9674,13 +9643,13 @@
 ;; the original relation (no type restriction); the mutable-src path is the
 ;; M-C extension, GP-int scalars only.
 (define (compiler-reg-sv-multi-pair!
-  [ctx : (& ctx CompilerRegSvMultiCtx)]
+  [ctx : (&mut (CompilerRegSvMultiCtx intervals))]
   [svar : i64]
   [dst : i64]) : unit
   (let
-    [counts : (__tl_dyn-array i64) ctx.counts]
-    [phi-defs : (__tl_dyn-array i64) ctx.phi-defs]
-    [int-ok : (__tl_dyn-array i64) ctx.int-ok]
+    [counts (& ctx.counts)]
+    [phi-defs (& ctx.phi-defs)]
+    [int-ok (& ctx.int-ok)]
     (if (and
       (compiler-reg-sv-single-def-non-phi? counts phi-defs dst)
       (compiler-reg-sv-pair-admissible? ctx svar dst))
@@ -9695,7 +9664,7 @@
 
 (define (compiler-reg-sv-multi-blocks!
   [blocks : (& ir.CompilerIrBlockList)]
-  [ctx : (& CompilerRegSvMultiCtx)]
+  [ctx : (&mut (CompilerRegSvMultiCtx intervals))]
   [ext : (& (__tl_dyn-array i64))]
   [cv : (&mut cv (__tl_dyn-array i64))]) : unit
   (let
@@ -9738,7 +9707,7 @@
   [eligible : (__tl_dyn-array i64)]
   [hull-eligible : (__tl_dyn-array i64)]
   [type-info : CompilerRegVarTypes]
-  [interval-index : CompilerRegIntervalIndex]
+  [interval-index : (& intervals CompilerRegIntervalIndex)]
   [record-copy-vars? : bool]) : CompilerRegSvParentsResult
   (match func
     [(Function _ params _ vars blocks _ _)
@@ -9807,7 +9776,7 @@
                 (&mut def-pts))]
             [ext : (__tl_dyn-array i64)
               (compiler-reg-norm-ext vars params blocks type-info)]
-            [ctx : CompilerRegSvMultiCtx
+            [ctx : (CompilerRegSvMultiCtx intervals)
               (CompilerRegSvMultiCtx
                 parents
                 counts
@@ -9817,13 +9786,11 @@
                 class-multi
                 def-off
                 def-pts
-                interval-index.starts
-                interval-index.ends
-                interval-index.segments
+                interval-index
                 int-ok)]
             (compiler-reg-sv-multi-blocks!
               blocks
-              (& ctx)
+              (&mut ctx)
               (& ext)
               (&mut copy-vars))
             (CompilerRegSvParentsResult ctx.parents copy-vars))))]))
@@ -11073,12 +11040,12 @@
       (or (<= a-end b-start) (<= b-end a-start)))))
 
 (define (compiler-reg-coalesce-map-merge-root-into!
-  [parents : (__tl_dyn-array i64)]
-  [sizes : (__tl_dyn-array i64)]
-  [next : (__tl_dyn-array i64)]
-  [tail : (__tl_dyn-array i64)]
-  [root-start : (__tl_dyn-array i64)]
-  [root-end : (__tl_dyn-array i64)]
+  [parents : (&mut (__tl_dyn-array i64))]
+  [sizes : (&mut (__tl_dyn-array i64))]
+  [next : (&mut (__tl_dyn-array i64))]
+  [tail : (&mut (__tl_dyn-array i64))]
+  [root-start : (&mut (__tl_dyn-array i64))]
+  [root-end : (&mut (__tl_dyn-array i64))]
   [winner : i64]
   [loser : i64]) : unit
   (set!
@@ -11105,12 +11072,12 @@
   (set! (array-ref tail winner) (array-ref tail loser)))
 
 (define (compiler-reg-coalesce-map-try-merge!
-  [parents : (__tl_dyn-array i64)]
-  [sizes : (__tl_dyn-array i64)]
-  [next : (__tl_dyn-array i64)]
-  [tail : (__tl_dyn-array i64)]
-  [root-start : (__tl_dyn-array i64)]
-  [root-end : (__tl_dyn-array i64)]
+  [parents : (&mut (__tl_dyn-array i64))]
+  [sizes : (&mut (__tl_dyn-array i64))]
+  [next : (&mut (__tl_dyn-array i64))]
+  [tail : (&mut (__tl_dyn-array i64))]
+  [root-start : (&mut (__tl_dyn-array i64))]
+  [root-end : (&mut (__tl_dyn-array i64))]
   [geometry : (&mut CompilerRegCoalesceGeometry)]
   [intervals : (& intervals CompilerRegIntervalIndex)]
   [facts : (& facts CompilerRegCoalesceFacts)]
@@ -11120,8 +11087,8 @@
   [strict : bool]
   [sv-parents : (&mut sv-parents (__tl_dyn-array i64))]) : bool
   (let
-    [left-root : i64 (compiler-reg-sv-find (&mut parents) left)]
-    [right-root : i64 (compiler-reg-sv-find (&mut parents) right)]
+    [left-root : i64 (compiler-reg-sv-find parents left)]
+    [right-root : i64 (compiler-reg-sv-find parents right)]
     (when
       (or (< left-root 0) (< right-root 0) (= left-root right-root))
       (return false))
@@ -11253,27 +11220,24 @@
       (__tl_make-array i64 0))))
 
 (define (compiler-reg-coalesce-map-merge-moves!
-  [parents : (__tl_dyn-array i64)]
-  [sizes : (__tl_dyn-array i64)]
-  [next : (__tl_dyn-array i64)]
-  [tail : (__tl_dyn-array i64)]
-  [root-start : (__tl_dyn-array i64)]
-  [root-end : (__tl_dyn-array i64)]
+  [parents : (&mut (__tl_dyn-array i64))]
+  [sizes : (&mut (__tl_dyn-array i64))]
+  [next : (&mut (__tl_dyn-array i64))]
+  [tail : (&mut (__tl_dyn-array i64))]
+  [root-start : (&mut (__tl_dyn-array i64))]
+  [root-end : (&mut (__tl_dyn-array i64))]
   [moves : (& moves CompilerRegMoveSeq)]
   [geometry : (&mut CompilerRegCoalesceGeometry)]
   [intervals : (& intervals CompilerRegIntervalIndex)]
   [facts : (& facts CompilerRegCoalesceFacts)]
   [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
-  [changed : bool]
-  [sv-parents : (__tl_dyn-array i64)]) : bool
+  [sv-parents : (&mut (__tl_dyn-array i64))]) : unit
   (let
-    [slots : (__tl_dyn-array CompilerRegMove) moves.slots]
     [two-cycle : (__tl_dyn-array i64) (compiler-reg-move-two-cycle-flags moves)]
     [pass : i64
       (if (> (array-length two-cycle) 0)
         0
         1)]
-    [out : bool changed]
     (while (< pass 2)
       (let
         [index : i64 (- moves.len 1)]
@@ -11281,56 +11245,25 @@
           (when
             (or (= pass 1) (= (array-ref two-cycle index) 1))
             (let
-              [item : CompilerRegMove (array-ref slots index)]
-              [did-merge : bool
-                (compiler-reg-coalesce-map-try-merge!
-                  (compiler-reg-global-shared-view parents)
-                  (compiler-reg-global-shared-view sizes)
-                  (compiler-reg-global-shared-view next)
-                  (compiler-reg-global-shared-view tail)
-                  (compiler-reg-global-shared-view root-start)
-                  (compiler-reg-global-shared-view root-end)
-                  geometry
-                  intervals
-                  facts
-                  crossing-guard
-                  item.src
-                  item.dst
-                  item.strict
-                  (&mut sv-parents))]
-              (set! out (or out did-merge))))
+              [item : CompilerRegMove (array-ref moves.slots index)]
+              (compiler-reg-coalesce-map-try-merge!
+                parents
+                sizes
+                next
+                tail
+                root-start
+                root-end
+                geometry
+                intervals
+                facts
+                crossing-guard
+                item.src
+                item.dst
+                item.strict
+                sv-parents)
+              unit))
           (-= index 1)))
-      (+= pass 1))
-    out))
-
-(define (compiler-reg-coalesce-map-fixpoint!
-  [parents : (__tl_dyn-array i64)]
-  [sizes : (__tl_dyn-array i64)]
-  [next : (__tl_dyn-array i64)]
-  [tail : (__tl_dyn-array i64)]
-  [root-start : (__tl_dyn-array i64)]
-  [root-end : (__tl_dyn-array i64)]
-  [moves : (& moves CompilerRegMoveSeq)]
-  [geometry : (&mut CompilerRegCoalesceGeometry)]
-  [intervals : (& intervals CompilerRegIntervalIndex)]
-  [facts : (& facts CompilerRegCoalesceFacts)]
-  [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
-  [sv-parents : (& (__tl_dyn-array i64))]) : unit
-  (compiler-reg-coalesce-map-merge-moves!
-    parents
-    sizes
-    next
-    tail
-    root-start
-    root-end
-    moves
-    geometry
-    intervals
-    facts
-    crossing-guard
-    false
-    (owned_view.compiler-owned-reference-shared-view sv-parents))
-  unit)
+      (+= pass 1))))
 
 (define (compiler-reg-coalesce-map-build
   [moves : (& moves CompilerRegMoveSeq)]
@@ -11338,7 +11271,7 @@
   [types : CompilerRegVarTypes]
   [group-vars : (& group-vars live.CompilerLiveI64Set)]
   [vars : i64]
-  [sv-parents : (& (__tl_dyn-array i64))]
+  [sv-parents : (&mut (__tl_dyn-array i64))]
   [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]) : CompilerRegCoalesceMap
   (if (compiler-reg-move-list-empty? moves)
     (CompilerRegCoalesceMap (__tl_make-array i64 0))
@@ -11365,13 +11298,13 @@
         intervals.starts
         intervals.ends
         0)
-      (compiler-reg-coalesce-map-fixpoint!
-        (compiler-reg-global-shared-view parents)
-        sizes
-        next
-        tail
-        root-start
-        root-end
+      (compiler-reg-coalesce-map-merge-moves!
+        (&mut parents)
+        (&mut sizes)
+        (&mut next)
+        (&mut tail)
+        (&mut root-start)
+        (&mut root-end)
         moves
         (&mut geometry)
         intervals
@@ -11800,59 +11733,26 @@
 (defenum CompilerRegCallScan
   (Scan i64 live.CompilerLiveI64Set))
 
-(define (compiler-reg-call-points-seq
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [point : i64]
-  [set : live.CompilerLiveI64Set]) : CompilerRegCallScan
-  (let
-    [slots (& instrs.slots)]
-    [count : i64 instrs.len]
-    [p : i64 point]
-    [out : live.CompilerLiveI64Set set]
-    (for [index (iterator.range 0 count)]
-      (set!
-        out
-        (match (& (array-ref slots index))
-          [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
-               (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
-               (SpmdCall _) (TailCall _ _ _) (TailCallIndirect _ _ _))
-            (if (compiler-reg-noreturn-call-instr? (& (array-ref slots index)))
-              out
-              (live.compiler-live-set-insert out p))]
-          [_ out]))
-      (+= p 2))
-    (Scan p out)))
-
-(define (compiler-reg-call-points-blocks
-  [blocks : (& ir.CompilerIrBlockList)]
-  [point : i64]
-  [set : live.CompilerLiveI64Set]) : CompilerRegCallScan
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        [out-point : i64 point]
-        [out-set : live.CompilerLiveI64Set set]
-        (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block _ instrs)
-              (match (compiler-reg-call-points-seq
-                (& instrs)
-                out-point
-                (compiler-reg-global-shared-view out-set))
-                [(Scan p2 s2)
-                  (set! out-point p2)
-                  (set! out-set s2)])]))
-        (Scan out-point out-set))]))
-
 (define (compiler-reg-call-points [func : (& ir.CompilerIrFunction)]) : live.CompilerLiveI64Set
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (match (compiler-reg-call-points-blocks
-        (& blocks)
-        0
-        (live.compiler-live-set-empty))
-        [(Scan _ set) set])]))
+  (let
+    [out : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+    [point : i64 0]
+    (match func
+      [(Function _ _ _ _ blocks _ _)
+        (for [block (ir.compiler-ir-block-list-view blocks)]
+          (match block
+            [(Block _ instrs)
+              (for [instr (& instrs)]
+                (match instr
+                  [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+                       (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+                       (SpmdCall _) (TailCall _ _ _) (TailCallIndirect _ _ _))
+                    (unless
+                      (compiler-reg-noreturn-call-instr? instr)
+                      (set! out (live.compiler-live-set-insert out point)))]
+                  [_ unit])
+                (+= point 2))]))])
+    out))
 
 (define (compiler-reg-backend-clobber-binop? [op : (& ir.CompilerIrBinOp)]) : bool
   (match op
@@ -18068,7 +17968,7 @@
       (let
         [v : i64 (array-ref ch.u-var i)]
         [r : i64 (array-ref ch.u-reg i)]
-        (compiler-reg-greedy-occupancy-clear! (& ch.occ) v)
+        (compiler-reg-greedy-occupancy-clear! (&mut ch.occ) v)
         (when
           (and
             (array-ref ch.u-sub i)
@@ -18081,7 +17981,7 @@
         (when
           (>= r 0)
           (compiler-reg-greedy-occupancy-assign!
-            (& ch.occ)
+            (&mut ch.occ)
             v
             r
             (array-ref ch.u-sec i))))
@@ -18116,13 +18016,13 @@
     true))
 
 (define (reg-ch-assign!
-  [ch : (& ch CompilerRegCallHoleOcc)]
+  [ch : (&mut CompilerRegCallHoleOcc)]
   [root : i64]
   [ridx : i64]) : unit
   (let
     [m : i64 (array-ref ch.c-head root)]
     (while (>= m 0)
-      (compiler-reg-greedy-occupancy-assign! (& ch.occ) m ridx -1)
+      (compiler-reg-greedy-occupancy-assign! (&mut ch.occ) m ridx -1)
       (set! m (array-ref ch.c-next m)))))
 
 (define (reg-ch-clear! [ch : (&mut ch CompilerRegCallHoleOcc)] [root : i64]) : unit
@@ -18130,7 +18030,7 @@
     [m : i64 (array-ref ch.c-head root)]
     (while (>= m 0)
       (reg-ch-upush! ch m (reg-ch-pri ch m) false)
-      (compiler-reg-greedy-occupancy-clear! (& ch.occ) m)
+      (compiler-reg-greedy-occupancy-clear! (&mut ch.occ) m)
       (set! m (array-ref ch.c-next m)))))
 
 (define (reg-ch-spans?
@@ -18593,7 +18493,7 @@
         [sj : i64 (array-ref ch.sel-of m)]
         [hs? : bool (>= sj 0)]
         (reg-ch-upush! ch m old-r hs?)
-        (when clr? (compiler-reg-greedy-occupancy-clear! (& ch.occ) m))
+        (when clr? (compiler-reg-greedy-occupancy-clear! (&mut ch.occ) m))
         (when
           hs?
           (+= cost (array-ref ch.hp.exact-cost sj))
@@ -18633,8 +18533,8 @@
       [picked : i64 -1]
       [fb : i64 -1]
       (reg-ch-upush! ch pv p0 false)
-      (compiler-reg-greedy-occupancy-clear! (& ch.occ) pv)
-      (compiler-reg-greedy-occupancy-assign! (& ch.occ) pv other -1)
+      (compiler-reg-greedy-occupancy-clear! (&mut ch.occ) pv)
+      (compiler-reg-greedy-occupancy-assign! (&mut ch.occ) pv other -1)
       (for [pass
         (iterator.range
           0
@@ -18662,10 +18562,10 @@
                     (set! picked pi)
                     (when (< fb 0) (set! fb pi)))))))
           (when (and (= pass 0) (< picked 0)) (set! picked fb))))
-      (compiler-reg-greedy-occupancy-clear! (& ch.occ) pv)
+      (compiler-reg-greedy-occupancy-clear! (&mut ch.occ) pv)
       (when (< picked 0) (return false))
       (compiler-reg-greedy-occupancy-assign!
-        (& ch.occ)
+        (&mut ch.occ)
         pv
         (if (= p0 ci)
           picked
@@ -18916,7 +18816,7 @@
               (let
                 [vm : i64 (array-ref ch.c-head vr)]
                 (while (>= vm 0)
-                  (compiler-reg-greedy-occupancy-clear! (& ch.occ) vm)
+                  (compiler-reg-greedy-occupancy-clear! (&mut ch.occ) vm)
                   (set! vm (array-ref ch.c-next vm)))))))
         (if (>= picked 0)
           (begin
@@ -19089,8 +18989,7 @@
                       (>= pidx ch.cs-n)
                       (set! ch.sh-csrs (bit-or ch.sh-csrs (shl 1 pidx))))
                     (compiler-reg-live-union-insert-segment!
-                      (& ch.occ)
-                      pidx
+                      (&mut (array-ref ch.occ.live-union pidx))
                       (if (> lo 0)
                         (- lo 1)
                         (compiler-reg-live-union-effective-start 0))
@@ -21690,7 +21589,7 @@
 
 (define (reg-lr-commit-var-promote!
   [st : (&mut st CompilerRegLoopOcc)]
-  [occ : (& occ CompilerRegGreedyOccupancy)]
+  [occ : (&mut CompilerRegGreedyOccupancy)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [no-ev : (&mut no-ev (__tl_dyn-array bool))]
   [v : i64]
@@ -21705,7 +21604,9 @@
     (set! (array-ref st.spilled v) false)
     (set! (array-ref st.taken v) true)
     (when (< v (array-length no-ev)) (set! (array-ref no-ev v) true))
-    (compiler-reg-live-union-insert-seq! occ ridx segs)
+    (compiler-reg-live-union-insert-seq!
+      (&mut (array-ref occ.live-union ridx))
+      segs)
     (reg-lr-edit-ensure! st)
     (for [si (iterator.range 0 segs.len)]
       (let
@@ -21715,7 +21616,7 @@
 
 (define (reg-lr-commit-whole-promote!
   [st : (&mut st CompilerRegLoopOcc)]
-  [occ : (& occ CompilerRegGreedyOccupancy)]
+  [occ : (&mut CompilerRegGreedyOccupancy)]
   [no-ev : (&mut no-ev (__tl_dyn-array bool))]
   [v : i64]
   [ridx : i64]) : unit
@@ -21837,7 +21738,7 @@
 
 (define (reg-lr-commit-shadow-occ!
   [st : (&mut st CompilerRegLoopOcc)]
-  [occ : (& occ CompilerRegGreedyOccupancy)]
+  [occ : (&mut CompilerRegGreedyOccupancy)]
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [ridx : i64]
   [v : i64]
@@ -21867,8 +21768,7 @@
       (let
         [seg : CompilerRegInterval (compiler-reg-interval-seq-ref full-segs i)]
         (compiler-reg-live-union-insert-segment!
-          occ
-          ridx
+          (&mut (array-ref occ.live-union ridx))
           (compiler-reg-live-union-effective-start seg.start)
           seg.end)
         (reg-lr-push-span! (&mut st.edit) reg seg.start seg.end)))
@@ -22097,7 +21997,7 @@
 ;; single-block non-phi-result spilled temps into remaining gaps.
 (define (reg-lr-pack-freed-reg!
   [st : (&mut st CompilerRegLoopOcc)]
-  [occ : (& occ CompilerRegGreedyOccupancy)]
+  [occ : (&mut CompilerRegGreedyOccupancy)]
   [seq : (& seq ir.CompilerIrBlockSeq)]
   [nest : (& nest CompilerRegLoopNest)]
   [lv : (& live.CompilerFunctionLiveness)]
@@ -22442,14 +22342,15 @@
                             [ms : CompilerRegIntervalSeq
                               (compiler-reg-live-union-var-segments occ cm)]
                             (compiler-reg-live-union-remove-seq!
-                              occ
-                              ru-idx
+                              (&mut (array-ref occ.live-union ru-idx))
                               (& ms)))
                           (set! cm (array-ref st.c-next cm))))
                       (let
                         [rs : CompilerRegIntervalSeq
                           (compiler-reg-live-union-var-segments occ rc)]
-                        (compiler-reg-live-union-remove-seq! occ ru-idx (& rs))))))
+                        (compiler-reg-live-union-remove-seq!
+                          (&mut (array-ref occ.live-union ru-idx))
+                          (& rs))))))
                 (for [ei (iterator.range 0 ev-count)]
                   (let
                     [rc : i64 (array-ref ev-roots ei)]
@@ -22461,14 +22362,15 @@
                             [ms : CompilerRegIntervalSeq
                               (compiler-reg-live-union-var-segments occ cm)]
                             (compiler-reg-live-union-remove-seq!
-                              occ
-                              ru-idx
+                              (&mut (array-ref occ.live-union ru-idx))
                               (& ms)))
                           (set! cm (array-ref st.c-next cm))))
                       (let
                         [rs : CompilerRegIntervalSeq
                           (compiler-reg-live-union-var-segments occ rc)]
-                        (compiler-reg-live-union-remove-seq! occ ru-idx (& rs))))))
+                        (compiler-reg-live-union-remove-seq!
+                          (&mut (array-ref occ.live-union ru-idx))
+                          (& rs))))))
                 (let
                   [direct-ok? : bool
                     (reg-lr-can-whole-promote?
@@ -22496,16 +22398,14 @@
                               [ms : CompilerRegIntervalSeq
                                 (compiler-reg-live-union-var-segments occ cm)]
                               (compiler-reg-live-union-insert-seq!
-                                occ
-                                ru-idx
+                                (&mut (array-ref occ.live-union ru-idx))
                                 (& ms)))
                             (set! cm (array-ref st.c-next cm))))
                         (let
                           [rs : CompilerRegIntervalSeq
                             (compiler-reg-live-union-var-segments occ rc)]
                           (compiler-reg-live-union-insert-seq!
-                            occ
-                            ru-idx
+                            (&mut (array-ref occ.live-union ru-idx))
                             (& rs))))))
                   (for [ei (iterator.range 0 ev-count)]
                     (let
@@ -22518,16 +22418,14 @@
                               [ms : CompilerRegIntervalSeq
                                 (compiler-reg-live-union-var-segments occ cm)]
                               (compiler-reg-live-union-insert-seq!
-                                occ
-                                ru-idx
+                                (&mut (array-ref occ.live-union ru-idx))
                                 (& ms)))
                             (set! cm (array-ref st.c-next cm))))
                         (let
                           [rs : CompilerRegIntervalSeq
                             (compiler-reg-live-union-var-segments occ rc)]
                           (compiler-reg-live-union-insert-seq!
-                            occ
-                            ru-idx
+                            (&mut (array-ref occ.live-union ru-idx))
                             (& rs))))))
                   (when
                     (and
@@ -26887,17 +26785,14 @@
       (compiler-reg-interval-seq-empty)
       (owned_view.compiler-owned-element-view segments var))))
 
-;; Storage for `need` entries of `union`: either its own array or a doubled
-;; copy. The caller writes the resulting union value back into its slot.
-(define (compiler-reg-live-union-reserve
-  [union : CompilerRegLiveUnion]
-  [need : i64]) : (__tl_dyn-array i32)
+(define (compiler-reg-live-union-reserve!
+  [union : (&mut CompilerRegLiveUnion)]
+  [need : i64]) : unit
   (let
-    [entries : (__tl_dyn-array i32) union.slots]
     [words : i64 (compiler-reg-live-union-entry-words)]
-    [capacity : i64 (/ (array-length entries) words)]
-    (if (<= need capacity)
-      entries
+    [capacity : i64 (/ (array-length union.slots) words)]
+    (when
+      (> need capacity)
       (let
         [doubled : i64
           (if (< capacity 4)
@@ -26912,12 +26807,12 @@
             (__tl_make-array-uninit i32 (* grown words)))]
         [copy : i64 (* union.count words)]
         (for [index (iterator.range 0 copy)]
-          (set! (array-ref bigger index) (array-ref entries index)))
-        bigger))))
+          (set! (array-ref bigger index) (array-ref union.slots index)))
+        (set! union.slots bigger)))))
 
 ;; Rewrite the prefix maxima of `end` over [from, count).
 (define (compiler-reg-live-union-refresh-max!
-  [entries : (__tl_dyn-array i32)]
+  [entries : (&mut (__tl_dyn-array i32))]
   [count : i64]
   [from : i64]) : unit
   (let
@@ -26940,24 +26835,19 @@
         (set! (array-ref entries (+ base 2)) running)
         (+= index 1)))))
 
-;; Insert one segment into `reg-index`'s union, keeping it sorted by effective
+;; Insert one segment into the union, keeping it sorted by effective
 ;; start. Ties keep insertion order; the query is order-insensitive among equal
 ;; starts, so any stable position is fine.
 (define (compiler-reg-live-union-insert-segment!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
-  [reg-index : i64]
+  [union : (&mut CompilerRegLiveUnion)]
   [es-start : i64]
   [end : i64]) : unit
   (let
-    [store : (__tl_dyn-array CompilerRegLiveUnion)
-      (owned_view.compiler-owned-reference-shared-view (& occupancy.live-union))]
-    [union : CompilerRegLiveUnion
-      (owned_view.compiler-owned-element-view store reg-index)]
     [count : i64 union.count]
-    [entries : (__tl_dyn-array i32)
-      (compiler-reg-live-union-reserve union (+ count 1))]
+    [_reserve : unit (compiler-reg-live-union-reserve! union (+ count 1))]
+    [entries (&mut union.slots)]
     [words : i64 (compiler-reg-live-union-entry-words)]
-    [at : i64 (compiler-reg-live-union-lower-bound (& entries) count es-start)]
+    [at : i64 (compiler-reg-live-union-lower-bound entries count es-start)]
     [cursor : i64 (- (* count words) 1)]
     [floor : i64 (* at words)]
     (while (>= cursor floor)
@@ -26965,114 +26855,57 @@
       (-= cursor 1))
     (set! (array-ref entries floor) (compiler-reg-i32-checked es-start))
     (set! (array-ref entries (+ floor 1)) (compiler-reg-i32-checked end))
-    (set!
-      (array-ref store reg-index)
-      (CompilerRegLiveUnion
-        (compiler-reg-global-shared-view entries)
-        (+ count 1)))
+    (set! union.count (+ count 1))
     (compiler-reg-live-union-refresh-max! entries (+ count 1) at)))
 
-;; Add `var` to `reg-index`'s union. A var without segment data cannot be
-;; modelled by the union and only bumps the coarse-resident count.
-(define (compiler-reg-live-union-add!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
-  [reg-index : i64]
-  [var : i64]) : unit
-  (let
-    [segs : CompilerRegIntervalSeq
-      (compiler-reg-live-union-var-segments occupancy var)]
-    [slots : (__tl_dyn-array CompilerRegIntervalPacked) segs.slots]
-    [len : i64 segs.len]
-    (if (= len 0)
-      (let
-        [coarse : (__tl_dyn-array i64)
-          (owned_view.compiler-owned-reference-shared-view
-            (& occupancy.live-union-coarse))]
-        (set! (array-ref coarse reg-index) (+ (array-ref coarse reg-index) 1)))
-      (for [index (iterator.range 0 len)]
-        (let
-          [seg : CompilerRegIntervalPacked (array-ref slots index)]
-          (compiler-reg-live-union-insert-segment!
-            occupancy
-            reg-index
-            (compiler-reg-live-union-effective-start (cast seg.start : i64))
-            (cast seg.end : i64)))))))
-
-(define (compiler-reg-live-union-remove-seq!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
-  [reg-index : i64]
-  [segs : (& segs CompilerRegIntervalSeq)]) : unit
-  (let
-    [len : i64 segs.len]
-    (when
-      (> len 0)
-      (let
-        [slots : (__tl_dyn-array CompilerRegIntervalPacked) segs.slots]
-        [store : (__tl_dyn-array CompilerRegLiveUnion)
-          (owned_view.compiler-owned-reference-shared-view
-            (& occupancy.live-union))]
-        [union : CompilerRegLiveUnion
-          (owned_view.compiler-owned-element-view store reg-index)]
-        [count : i64 union.count]
-        [entries : (__tl_dyn-array i32) union.slots]
-        [words : i64 (compiler-reg-live-union-entry-words)]
-        [write : i64 0]
-        [seg-index : i64 0]
-        [first-drop : i64 count]
-        (for [read (iterator.range 0 count)]
-          (let
-            [from : i64 (* read words)]
-            [to : i64 (* write words)]
-            [matched : bool
-              (if (< seg-index len)
-                (let
-                  [seg : CompilerRegIntervalPacked (array-ref slots seg-index)]
-                  (and
-                    (=
-                      (cast (array-ref entries from) : i64)
-                      (compiler-reg-live-union-effective-start
-                        (cast seg.start : i64)))
-                    (=
-                      (cast (array-ref entries (+ from 1)) : i64)
-                      (cast seg.end : i64))))
-                false)]
-            (if matched
-              (begin
-                (when (< write first-drop) (set! first-drop write))
-                (+= seg-index 1))
-              (begin
-                (unless
-                  (= from to)
-                  (set! (array-ref entries to) (array-ref entries from))
-                  (set!
-                    (array-ref entries (+ to 1))
-                    (array-ref entries (+ from 1))))
-                (+= write 1)))))
-        (set!
-          (array-ref store reg-index)
-          (CompilerRegLiveUnion (compiler-reg-global-shared-view entries) write))
-        (compiler-reg-live-union-refresh-max! entries write first-drop)))))
-
-;; Drop `var` from `reg-index`'s union. Both the union and `var`'s segments are
+;; Drop a resident's segments. Both the union and `var`'s segments are
 ;; ascending in effective start, so one merge pass compacts out exactly one
 ;; entry per segment. Entries carry no owner id: two residents can only present
 ;; the same (start, end) pair when they are pre-seeded overlapping homes, and
 ;; then dropping either leaves the same multiset -- which is all the query
 ;; observes.
-(define (compiler-reg-live-union-remove!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
-  [reg-index : i64]
-  [var : i64]) : unit
+(define (compiler-reg-live-union-remove-seq!
+  [union : (&mut CompilerRegLiveUnion)]
+  [segs : (& segs CompilerRegIntervalSeq)]) : unit
+  (when (= segs.len 0) (return unit))
   (let
-    [segs : CompilerRegIntervalSeq
-      (compiler-reg-live-union-var-segments occupancy var)]
-    (if (= segs.len 0)
+    [len : i64 segs.len]
+    [slots (& segs.slots)]
+    [count : i64 union.count]
+    [entries (&mut union.slots)]
+    [words : i64 (compiler-reg-live-union-entry-words)]
+    [write : i64 0]
+    [seg-index : i64 0]
+    [first-drop : i64 count]
+    (for [read (iterator.range 0 count)]
       (let
-        [coarse : (__tl_dyn-array i64)
-          (owned_view.compiler-owned-reference-shared-view
-            (& occupancy.live-union-coarse))]
-        (set! (array-ref coarse reg-index) (- (array-ref coarse reg-index) 1)))
-      (compiler-reg-live-union-remove-seq! occupancy reg-index (& segs)))))
+        [from : i64 (* read words)]
+        [to : i64 (* write words)]
+        [matched : bool
+          (if (< seg-index len)
+            (let
+              [seg : CompilerRegIntervalPacked (array-ref slots seg-index)]
+              (and
+                (=
+                  (cast (array-ref entries from) : i64)
+                  (compiler-reg-live-union-effective-start
+                    (cast seg.start : i64)))
+                (=
+                  (cast (array-ref entries (+ from 1)) : i64)
+                  (cast seg.end : i64))))
+            false)]
+        (if matched
+          (begin
+            (when (< write first-drop) (set! first-drop write))
+            (+= seg-index 1))
+          (begin
+            (unless
+              (= from to)
+              (set! (array-ref entries to) (array-ref entries from))
+              (set! (array-ref entries (+ to 1)) (array-ref entries (+ from 1))))
+            (+= write 1)))))
+    (set! union.count write)
+    (compiler-reg-live-union-refresh-max! entries write first-drop)))
 
 (define (compiler-reg-interval-seq-subtract-holes
   [segs : (& segs CompilerRegIntervalSeq)]
@@ -27139,15 +26972,13 @@
         out))))
 
 (define (compiler-reg-live-union-insert-seq!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
-  [reg-index : i64]
+  [union : (&mut CompilerRegLiveUnion)]
   [segs : (& segs CompilerRegIntervalSeq)]) : unit
   (for [index (iterator.range 0 segs.len)]
     (let
       [seg : CompilerRegInterval (compiler-reg-interval-seq-ref segs index)]
       (compiler-reg-live-union-insert-segment!
-        occupancy
-        reg-index
+        union
         (compiler-reg-live-union-effective-start seg.start)
         seg.end))))
 
@@ -27173,15 +27004,21 @@
     [old-segs : CompilerRegIntervalSeq
       (compiler-reg-live-union-var-segments occupancy var)]
     (when (= old-segs.len 0) (return false))
-    (compiler-reg-live-union-remove-seq! occupancy reg-index (& old-segs))
+    (compiler-reg-live-union-remove-seq!
+      (&mut (array-ref occupancy.live-union reg-index))
+      (& old-segs))
     (if (compiler-reg-live-union-interferes? occupancy reg-index holes)
       (begin
-        (compiler-reg-live-union-insert-seq! occupancy reg-index (& old-segs))
+        (compiler-reg-live-union-insert-seq!
+          (&mut (array-ref occupancy.live-union reg-index))
+          (& old-segs))
         false)
       (let
         [punched : CompilerRegIntervalSeq
           (compiler-reg-interval-seq-subtract-holes (& old-segs) holes var)]
-        (compiler-reg-live-union-insert-seq! occupancy reg-index (& punched))
+        (compiler-reg-live-union-insert-seq!
+          (&mut (array-ref occupancy.live-union reg-index))
+          (& punched))
         (set! (array-ref occupancy.live-union-segments var) punched)
         true))))
 
@@ -27196,114 +27033,106 @@
       (>= var 0)
       (< var (array-length occupancy.live-union-segments)))
     (let
-      [cur : CompilerRegIntervalSeq
-        (compiler-reg-live-union-var-segments occupancy var)]
-      (compiler-reg-live-union-remove-seq! occupancy reg-index (& cur))
+      [cur (& (array-ref occupancy.live-union-segments var))]
+      (compiler-reg-live-union-remove-seq!
+        (&mut (array-ref occupancy.live-union reg-index))
+        cur)
       (set! (array-ref occupancy.live-union-segments var) old-segs)
       (compiler-reg-live-union-insert-seq!
-        occupancy
-        reg-index
+        (&mut (array-ref occupancy.live-union reg-index))
         (& (array-ref occupancy.live-union-segments var))))))
 
 (define (compiler-reg-greedy-occupancy-set-bit!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [reg-index : i64]
   [var : i64]
   [present : bool]) : unit
+  (when
+    (or (< reg-index 0) (< var 0) (>= var (array-length occupancy.primary)))
+    (return unit))
   (let
-    [primary : (__tl_dyn-array i32) occupancy.primary]
-    [word-count : i64 occupancy.word-count]
-    (if (or (< reg-index 0) (< var 0) (>= var (array-length primary)))
-      unit
-      (let
-        [word-index : i64 (live.compiler-live-set-word-index var)]
-        (if (>= word-index word-count)
-          unit
-          (let
-            [words : (__tl_dyn-array i64)
-              (owned_view.compiler-owned-reference-shared-view
-                (& occupancy.words))]
-            [flat-index : i64
-              (compiler-reg-greedy-occupancy-word-index
-                occupancy
-                reg-index
-                word-index)]
-            [mask : i64 (live.compiler-live-set-bit-mask var)]
-            [old : i64 (array-ref words flat-index)]
-            [was-set : bool (not (= (bit-and old mask) 0))]
-            ;; The union mirrors the bitset exactly: it is only touched when
-            ;; this call actually flips the bit, so a redundant set (or clear)
-            ;; can neither duplicate nor drop a resident's segments.
-            (if present
-              (if was-set
-                unit
-                (compiler-reg-live-union-add! occupancy reg-index var))
-              (if was-set
-                (compiler-reg-live-union-remove! occupancy reg-index var)
-                unit))
-            (set!
-              (array-ref words flat-index)
+    [word-index : i64 (live.compiler-live-set-word-index var)]
+    (when (>= word-index occupancy.word-count) (return unit))
+    (let
+      [flat-index : i64
+        (compiler-reg-greedy-occupancy-word-index
+          occupancy
+          reg-index
+          word-index)]
+      [mask : i64 (live.compiler-live-set-bit-mask var)]
+      [old : i64 (array-ref occupancy.words flat-index)]
+      [was-set : bool (!= (bit-and old mask) 0)]
+      ;; The union mirrors the bitset. Only a bit transition changes residency.
+      (when (= was-set present) (return unit))
+      (if (or
+        (>= var (array-length occupancy.live-union-segments))
+        (= (array-ref occupancy.live-union-segments var).len 0))
+        ;; A resident without segments requires the coarse fallback.
+        (let
+          [coarse (&mut occupancy.live-union-coarse)]
+          (set!
+            (array-ref coarse reg-index)
+            (+
+              (array-ref coarse reg-index)
               (if present
-                (bit-or old mask)
-                (bit-and old (bit-xor mask -1))))))))))
+                1
+                -1))))
+        (let
+          [segs (& (array-ref occupancy.live-union-segments var))]
+          [union (&mut (array-ref occupancy.live-union reg-index))]
+          (if present
+            (compiler-reg-live-union-insert-seq! union segs)
+            (compiler-reg-live-union-remove-seq! union segs))))
+      (set!
+        (array-ref occupancy.words flat-index)
+        (if present
+          (bit-or old mask)
+          (bit-and old (bit-xor mask -1)))))))
 
 (define (compiler-reg-greedy-occupancy-clear!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [var : i64]) : unit
-  (let
-    [primary : (__tl_dyn-array i32)
-      (owned_view.compiler-owned-reference-shared-view (& occupancy.primary))]
-    [secondary : (__tl_dyn-array i32)
-      (owned_view.compiler-owned-reference-shared-view (& occupancy.secondary))]
-    (if (or (< var 0) (>= var (array-length primary)))
-      unit
-      (let
-        [first : i64 (cast (array-ref primary var) : i64)]
-        [second : i64 (cast (array-ref secondary var) : i64)]
-        (compiler-reg-greedy-occupancy-set-bit! occupancy first var false)
-        (if (and (>= second 0) (not (= first second)))
-          (compiler-reg-greedy-occupancy-set-bit! occupancy second var false)
-          unit)
-        (set! (array-ref primary var) (cast -1 : i32))
-        (set! (array-ref secondary var) (cast -1 : i32))))))
+  (unless
+    (or (< var 0) (>= var (array-length occupancy.primary)))
+    (let
+      [first : i64 (cast (array-ref occupancy.primary var) : i64)]
+      [second : i64 (cast (array-ref occupancy.secondary var) : i64)]
+      (compiler-reg-greedy-occupancy-set-bit! occupancy first var false)
+      (when
+        (and (>= second 0) (!= first second))
+        (compiler-reg-greedy-occupancy-set-bit! occupancy second var false))
+      (set! (array-ref occupancy.primary var) (cast -1 : i32))
+      (set! (array-ref occupancy.secondary var) (cast -1 : i32)))))
 
 (define (compiler-reg-greedy-occupancy-assign!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [var : i64]
   [first : i64]
   [second : i64]) : unit
-  (let
-    [primary : (__tl_dyn-array i32)
-      (owned_view.compiler-owned-reference-shared-view (& occupancy.primary))]
-    [secondary : (__tl_dyn-array i32)
-      (owned_view.compiler-owned-reference-shared-view (& occupancy.secondary))]
-    (unless
-      (or (< var 0) (>= var (array-length primary)))
-      (compiler-reg-greedy-occupancy-clear! occupancy var)
-      (set! (array-ref primary var) (compiler-reg-i32-checked first))
-      (set! (array-ref secondary var) (compiler-reg-i32-checked second))
-      (compiler-reg-greedy-occupancy-set-bit! occupancy first var true)
-      (if (and (>= second 0) (not (= first second)))
-        (compiler-reg-greedy-occupancy-set-bit! occupancy second var true)
-        unit))))
+  (unless
+    (or (< var 0) (>= var (array-length occupancy.primary)))
+    (compiler-reg-greedy-occupancy-clear! occupancy var)
+    (set! (array-ref occupancy.primary var) (compiler-reg-i32-checked first))
+    (set! (array-ref occupancy.secondary var) (compiler-reg-i32-checked second))
+    (compiler-reg-greedy-occupancy-set-bit! occupancy first var true)
+    (when
+      (and (>= second 0) (!= first second))
+      (compiler-reg-greedy-occupancy-set-bit! occupancy second var true))))
 
 (define (compiler-reg-greedy-occupancy-record-location!
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [var : i64]
   [location : (& CompilerRegLocation)]) : unit
   (match location
     [(Register reg)
-      (compiler-reg-greedy-occupancy-assign!
-        occupancy
-        var
-        (compiler-reg-greedy-pool-index occupancy reg)
-        -1)]
+      (let
+        [index : i64 (compiler-reg-greedy-pool-index occupancy reg)]
+        (compiler-reg-greedy-occupancy-assign! occupancy var index -1))]
     [(RegisterPair first second)
-      (compiler-reg-greedy-occupancy-assign!
-        occupancy
-        var
-        (compiler-reg-greedy-pool-index occupancy first)
-        (compiler-reg-greedy-pool-index occupancy second))]
+      (let
+        [a : i64 (compiler-reg-greedy-pool-index occupancy first)]
+        [b : i64 (compiler-reg-greedy-pool-index occupancy second)]
+        (compiler-reg-greedy-occupancy-assign! occupancy var a b))]
     [(or (Spill _) (SpillPair _ _) (Remat _) (RematLoad _)) unit]))
 
 (define (compiler-reg-greedy-occupancy-empty) : CompilerRegGreedyOccupancy
@@ -27376,7 +27205,7 @@
     (for [var (iterator.range 0 n)]
       (if (= (array-ref present var) 1)
         (compiler-reg-greedy-occupancy-record-location!
-          occupancy
+          (&mut occupancy)
           var
           (& (array-ref items var)))
         unit))
@@ -27384,7 +27213,7 @@
 
 (define (compiler-reg-greedy-assignment-register!
   [assignments : CompilerRegAssignmentTable]
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [reg-arr : (& reg-arr (__tl_dyn-array i64))]
   [var : i64]
   [reg-index : i64]) : CompilerRegAssignmentTable
@@ -27396,7 +27225,7 @@
 
 (define (compiler-reg-greedy-assignment-spill!
   [assignments : CompilerRegAssignmentTable]
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [var : i64]) : CompilerRegAssignmentTable
   (compiler-reg-greedy-occupancy-clear! occupancy var)
   (compiler-reg-assignment-table-insert
@@ -27406,7 +27235,7 @@
 
 (define (compiler-reg-greedy-assignment-unassign!
   [assignments : CompilerRegAssignmentTable]
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [var : i64]) : CompilerRegAssignmentTable
   (compiler-reg-greedy-occupancy-clear! occupancy var)
   (compiler-reg-assignment-table-unassign assignments var))
@@ -27910,20 +27739,19 @@
 ;; cascade cap, so the worklist terminates.
 (define (compiler-reg-greedy-evict-requeue!
   [assignments : CompilerRegAssignmentTable]
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [interval-index : (& CompilerRegIntervalIndex)]
-  [pending : (__tl_dyn-array i64)]
-  [evict-count : (__tl_dyn-array i64)]
+  [pending : (&mut (__tl_dyn-array i64))]
+  [evict-count : (&mut (__tl_dyn-array i64))]
   [heap : (&mut heap CompilerRegGreedyHeap)]
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [var : i64]
   [reg-index : i64]) : unit
   (for [word-index (iterator.range 0 occupancy.word-count)]
     (let
-      [words : (__tl_dyn-array i64) occupancy.words]
       [bits : i64
         (array-ref
-          words
+          occupancy.words
           (compiler-reg-greedy-occupancy-word-index
             occupancy
             reg-index
@@ -28014,7 +27842,7 @@
 ;; whether a spilled root had a multi-segment live range.
 (define (compiler-reg-greedy-alloc-one!
   [assignments : CompilerRegAssignmentTable]
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [interval-index : (& CompilerRegIntervalIndex)]
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [copy-hints : (& copy-hints (__tl_dyn-array i64))]
@@ -28035,8 +27863,8 @@
   [caller-saved-count : i64]
   [unspillable-from : i64]
   [scratch-excluded : (& scratch-excluded (__tl_dyn-array CompilerRegIdSeq))]
-  [pending : (__tl_dyn-array i64)]
-  [evict-count : (__tl_dyn-array i64)]
+  [pending : (&mut (__tl_dyn-array i64))]
+  [evict-count : (&mut (__tl_dyn-array i64))]
   [heap : (&mut heap CompilerRegGreedyHeap)]
   [in-loop : (& in-loop (__tl_dyn-array bool))]
   [cand-count : i64]
@@ -28771,11 +28599,11 @@
   [arr : (& arr (__tl_dyn-array i64))]
   [start-cursor : i64]
   [count : i64]
-  [pending : (__tl_dyn-array i64)]
-  [evict-count : (__tl_dyn-array i64)]
+  [pending : (&mut (__tl_dyn-array i64))]
+  [evict-count : (&mut (__tl_dyn-array i64))]
   [heap : (&mut heap CompilerRegGreedyHeap)]
   [assignments : CompilerRegAssignmentTable]
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
+  [occupancy : (&mut CompilerRegGreedyOccupancy)]
   [interval-index : (& CompilerRegIntervalIndex)]
   [ref-counts : (& ref-counts (__tl_dyn-array i64))]
   [copy-hints : (& copy-hints (__tl_dyn-array i64))]
@@ -28923,8 +28751,8 @@
           caller-saved-count
           unspillable-from
           scratch-excluded
-          (compiler-reg-global-shared-view pending)
-          (compiler-reg-global-shared-view evict-count)
+          pending
+          evict-count
           heap
           in-loop
           count
@@ -28987,7 +28815,7 @@
     ;; atomic instruction's operands/results may meet at the boundary.
     (if (>= unspillable-from 0)
       (for [v (iterator.range unspillable-from cap)]
-        (compiler-reg-greedy-occupancy-clear! occupancy v)
+        (compiler-reg-greedy-occupancy-clear! (&mut occupancy) v)
         (set! (array-ref evict-count v) (compiler-reg-greedy-evict-cascade-cap)))
       unit)
     ;; Establish the unchanged real-value coloring first. Scratch then joins
@@ -29005,11 +28833,11 @@
       arr
       i
       count
-      (compiler-reg-global-shared-view pending)
-      (compiler-reg-global-shared-view evict-count)
+      (&mut pending)
+      (&mut evict-count)
       (&mut heap)
       assignments
-      (& occupancy)
+      (&mut occupancy)
       interval-index
       ref-counts
       copy-hints
@@ -29042,11 +28870,11 @@
         arr
         i
         count
-        pending
-        evict-count
+        (&mut pending)
+        (&mut evict-count)
         (&mut heap)
         assignments
-        (& occupancy)
+        (&mut occupancy)
         interval-index
         ref-counts
         copy-hints
@@ -33010,7 +32838,7 @@
     0))
 
 (define (compiler-reg-occ-apply-scratch-spans!
-  [occ : (& occ CompilerRegGreedyOccupancy)]
+  [occ : (&mut CompilerRegGreedyOccupancy)]
   [s-regs : (& s-regs (__tl_dyn-array i64))]
   [s-lo : (& s-lo (__tl_dyn-array i64))]
   [s-hi : (& s-hi (__tl_dyn-array i64))]
@@ -33021,8 +32849,7 @@
       (when
         (>= ridx 0)
         (compiler-reg-live-union-insert-segment!
-          occ
-          ridx
+          (&mut (array-ref occ.live-union ridx))
           (compiler-reg-live-union-effective-start (array-ref s-lo i))
           (array-ref s-hi i))))))
 
@@ -33169,7 +32996,7 @@
                   (& set-empty)
                   (& p.storage-identity-vars)))
               type-info
-              (owned_view.compiler-owned-reference-shared-view interval-index)
+              interval-index
               true)]
           (set! p.sv-parents sv-res.parents)
           (set! p.sv-copy-vars sv-res.copy-vars))])
@@ -33287,7 +33114,7 @@
       (if ep-relax?
         (compiler-reg-function-phi-touched-safe-mode
           func
-          (& (compiler-reg-liveness-handle-edge-precise liveness-handle))
+          (compiler-reg-liveness-handle-edge-precise liveness-handle)
           (= (live.compiler-live-set-word-count (& destructive-fixed-points)) 0))
         (__tl_make-array i64 0))]
     [ep-any-touched? : bool
@@ -33297,12 +33124,12 @@
         (if (> (compiler-reg-ep-alloc-mode) 0)
           (compiler-reg-live-interval-selection-ep-segments-pair
             func
-            (& (compiler-reg-liveness-handle-edge-precise liveness-handle))
+            (compiler-reg-liveness-handle-edge-precise liveness-handle)
             (& ep-phi-touched))
           (CompilerRegEpSegsPair
             (compiler-reg-live-interval-selection-ep-segments
               func
-              (& (compiler-reg-liveness-handle-edge-precise liveness-handle))
+              (compiler-reg-liveness-handle-edge-precise liveness-handle)
               ep-phi-touched
               false)
             (__tl_make-array CompilerRegIntervalSeq 0)))
@@ -33319,7 +33146,9 @@
           [(Selection _ cons-idx)
             (match func
               [(Function _ params _ _ _ _ _)
-                (compiler-reg-param-intervals-extend-entry! params (& cons-idx))])
+                (compiler-reg-param-intervals-extend-entry!
+                  params
+                  (&mut cons-idx))])
             cons-idx])
         (compiler-reg-interval-index-empty))]
     [param-vars : live.CompilerLiveI64Set
@@ -33437,7 +33266,7 @@
   [target-abi : cabi.CompilerRegTargetAbi]
   [forced-spill-from : i64]
   [split-from : i64]
-  [prepared : (& CompilerRegPlanPrepared)]
+  [prepared : (&mut CompilerRegPlanPrepared)]
   [lazy : (&mut CompilerRegPlanLazyCache)]
   [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
   [allow-crossing-retry? : bool]
@@ -33474,7 +33303,7 @@
         type-info
         (& prepared.non-coalesce-vars)
         (array-length (& prepared.coalesce-index.starts))
-        (& prepared.sv-parents)
+        (&mut prepared.sv-parents)
         crossing-guard)]
     [eff-index : CompilerRegIntervalIndex
       (compiler-reg-merged-root-index (& coalesce) (& prepared.alloc-index))]
@@ -33548,19 +33377,10 @@
           (set! lazy.early-scratch-ready? true)
           (set! lazy.has-early-scratch? (> esm.scratch-count 0))
           esm))]
-    [allocation-index : CompilerRegIntervalIndex
-      (owned_view.compiler-owned-shared-view early-scratch-model.interval-index)]
+    [allocation-index (& early-scratch-model.interval-index)]
     [early-scratch-base : i64 early-scratch-model.scratch-base]
     [early-scratch-count : i64 early-scratch-model.scratch-count]
     [early-scratch-weights (& early-scratch-model.scratch-weights)]
-    [allocation-intervals : CompilerRegIntervalSeq
-      (if (= early-scratch-count 0)
-        (owned_view.compiler-owned-shared-view eff-intervals)
-        (compiler-reg-interval-arrays-to-seq
-          allocation-index.starts
-          allocation-index.ends
-          (- (array-length allocation-index.starts) 1)
-          (& (compiler-reg-interval-seq-empty))))]
     [copy-hints : (__tl_dyn-array i64)
       (compiler-reg-function-copy-hints
         (& prepared.moves)
@@ -33600,10 +33420,6 @@
             params
             coalesce.parents
             (array-length interval-index.starts))])]
-    [scratch-candidates : CompilerRegIntervalSeq
-      (compiler-reg-early-scratch-intervals
-        allocation-intervals
-        early-scratch-base)]
     [base-eviction-ref-counts : (__tl_dyn-array i64)
       (let
         [weights : (__tl_dyn-array i64) base-eviction-spill-weights.weights]
@@ -33680,48 +33496,51 @@
     [base-integer-assignments : CompilerRegAssignmentTable
       integer-res.assignments]
     [base-integer-occ : CompilerRegGreedyOccupancy integer-res.occupancy]
-    [colored-early-scratch-model : CompilerRegEarlyScratchModel
-      (if (= early-scratch-count 0)
-        early-scratch-model
-        (compiler-reg-early-scratch-model
-          func
-          (compiler-reg-global-shared-view eff-index)
-          type-info
-          base-integer-assignments
-          true))]
-    [allocation-table : CompilerRegAssignmentTable
-      colored-early-scratch-model.assignments]
-    [early-scratch-excluded : (__tl_dyn-array CompilerRegIdSeq)
-      colored-early-scratch-model.scratch-excluded]
-    [scratch-input-assignments : CompilerRegAssignmentTable
-      (compiler-reg-assignment-table-with-scratch
-        base-integer-assignments
-        allocation-table
-        early-scratch-base
-        early-scratch-count)]
     [scratch-state : CompilerRegAssignState
       (if (= early-scratch-count 0)
-        (State (compiler-reg-active-seq-empty) scratch-input-assignments)
-        (compiler-reg-greedy-state-with-scratch-exclusions
-          (& scratch-candidates)
-          (& (compiler-reg-greedy-integer-pool-for-abi target-abi))
-          scratch-input-assignments
-          (& allocation-index)
-          (& prepared.group-vars)
-          (& param-roots)
-          (& param-entry-forbidden)
-          (& eviction-ref-counts)
-          (& copy-hints)
-          (& arg-prefs)
-          (& prepared.clobber-points)
-          (& prepared.call-clobbers)
-          (& prepared.div-points)
-          (& prepared.shift-points)
-          (& integer-registers)
-          (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
-          early-scratch-base
-          (& early-scratch-excluded)
-          (& fn-in-loop)))]
+        (State (compiler-reg-active-seq-empty) base-integer-assignments)
+        (let
+          [scratch-candidates : CompilerRegIntervalSeq
+            (compiler-reg-early-scratch-intervals
+              (compiler-reg-interval-arrays-to-seq
+                (& allocation-index.starts)
+                (& allocation-index.ends)
+                (- (array-length allocation-index.starts) 1)
+                (& (compiler-reg-interval-seq-empty)))
+              early-scratch-base)]
+          [colored : CompilerRegEarlyScratchModel
+            (compiler-reg-early-scratch-model
+              func
+              (compiler-reg-global-shared-view eff-index)
+              type-info
+              base-integer-assignments
+              true)]
+          [scratch-input-assignments : CompilerRegAssignmentTable
+            (compiler-reg-assignment-table-with-scratch
+              base-integer-assignments
+              colored.assignments
+              early-scratch-base
+              early-scratch-count)]
+          (compiler-reg-greedy-state-with-scratch-exclusions
+            (& scratch-candidates)
+            (& (compiler-reg-greedy-integer-pool-for-abi target-abi))
+            scratch-input-assignments
+            allocation-index
+            (& prepared.group-vars)
+            (& param-roots)
+            (& param-entry-forbidden)
+            (& eviction-ref-counts)
+            (& copy-hints)
+            (& arg-prefs)
+            (& prepared.clobber-points)
+            (& prepared.call-clobbers)
+            (& prepared.div-points)
+            (& prepared.shift-points)
+            (& integer-registers)
+            (compiler-reg-greedy-caller-saved-count-for-abi target-abi)
+            early-scratch-base
+            (& colored.scratch-excluded)
+            (& fn-in-loop))))]
     [integer-scratch-assignments : CompilerRegAssignmentTable
       (match scratch-state
         [(State _ assignments) assignments])]
@@ -34166,7 +33985,7 @@
                           (+= s-at 1))))]
                   [_ unit])))
             (compiler-reg-occ-apply-scratch-spans!
-              (& carry-occ)
+              (&mut carry-occ)
               (& s-regs)
               (& s-lo)
               (& s-hi)
@@ -34235,7 +34054,7 @@
       target-abi
       forced-spill-from
       split-from
-      (& prepared)
+      (&mut prepared)
       (&mut lazy)
       (&mut empty-guard)
       true
@@ -34271,7 +34090,7 @@
     [interval-selection : CompilerRegIntervalSelection
       (compiler-reg-live-interval-selection
         func
-        (& (compiler-reg-liveness-handle-edge-precise liveness-handle)))]
+        (compiler-reg-liveness-handle-edge-precise (& liveness-handle)))]
     (match interval-selection
       [(Selection _ interval-index)
         (let
@@ -34292,7 +34111,7 @@
               [(Function _ params _ _ _ _ _)
                 (compiler-reg-param-intervals-extend-entry!
                   (& params)
-                  interval-index)])]
+                  (&mut interval-index))])]
           [intervals : CompilerRegIntervalSeq
             (compiler-reg-interval-arrays-to-seq
               interval-index.starts
@@ -34461,7 +34280,7 @@
 ;; to start at point 0. Params with no interval (never used) are left alone --
 ;; they never become candidates.
 (define (compiler-reg-param-segments-extend-entry
-  [segs : CompilerRegIntervalSeq]
+  [segs : (& CompilerRegIntervalSeq)]
   [min-start : i64]) : CompilerRegIntervalSeq
   (let
     [out : CompilerRegIntervalSeq
@@ -34500,37 +34319,30 @@
 
 (define (compiler-reg-param-intervals-extend-entry!
   [params : (& ir.CompilerIrParamSeq)]
-  [interval-index : (& interval-index CompilerRegIntervalIndex)]) : unit
+  [interval-index : (&mut CompilerRegIntervalIndex)]) : unit
   (for [position (iterator.range 0 params.len)]
     (match (ir.compiler-ir-param-seq-borrow params position)
       [(Param _ _ var)
-        (let
-          [starts : (__tl_dyn-array i64)
-            (owned_view.compiler-owned-reference-shared-view
-              (& interval-index.starts))]
-          [segments : (__tl_dyn-array CompilerRegIntervalSeq)
-            (owned_view.compiler-owned-reference-shared-view
-              (& interval-index.segments))]
+        (when
+          (and
+            (>= var 0)
+            (< var (array-length interval-index.starts))
+            (> (array-ref interval-index.starts var) 0))
+          (set! (array-ref interval-index.starts var) 0)
           (when
-            (and
-              (>= var 0)
-              (< var (array-length starts))
-              (> (array-ref starts var) 0))
-            (set! (array-ref starts var) 0)
-            (if (< var (array-length segments))
-              (let
-                [segs : CompilerRegIntervalSeq
-                  (owned_view.compiler-owned-element-view segments var)]
-                [min-start : i64
-                  (compiler-reg-param-segments-min-start (& segs) (- 0 1))]
-                (when
-                  (> min-start 0)
-                  (set!
-                    (array-ref segments var)
-                    (compiler-reg-param-segments-extend-entry segs min-start))
-                  unit))
-              unit))
-          unit)])))
+            (< var (array-length interval-index.segments))
+            (let
+              [min-start : i64
+                (compiler-reg-param-segments-min-start
+                  (& (array-ref interval-index.segments var))
+                  -1)]
+              (when
+                (> min-start 0)
+                (set!
+                  (array-ref interval-index.segments var)
+                  (compiler-reg-param-segments-extend-entry
+                    (& (array-ref interval-index.segments var))
+                    min-start))))))])))
 
 ;; The forced-to-memory carrier range of a replan is [forced-spill-from, end):
 ;; every var from the threshold up, unless an S3 loop split minted FREE pieces
@@ -34685,13 +34497,13 @@
       (if full-intervals?
         (compiler-reg-live-interval-selection
           func
-          (& (compiler-reg-liveness-handle-edge-precise liveness-handle)))
+          (compiler-reg-liveness-handle-edge-precise (& liveness-handle)))
         (let
           [block-intervals : CompilerRegIntervalSeq
             (compiler-reg-block-intervals func)]
-          (Selection
-            (compiler-reg-global-shared-view block-intervals)
-            (compiler-reg-interval-index-build (& block-intervals) vars))))]
+          [index : CompilerRegIntervalIndex
+            (compiler-reg-interval-index-build (& block-intervals) vars)]
+          (Selection block-intervals index)))]
     (match interval-selection
       [(Selection _ interval-index)
         (let
@@ -34700,7 +34512,7 @@
               [(Function _ params _ _ _ _ _)
                 (compiler-reg-param-intervals-extend-entry!
                   params
-                  (& interval-index))])]
+                  (&mut interval-index))])]
           [intervals : CompilerRegIntervalSeq
             (compiler-reg-interval-arrays-to-seq
               interval-index.starts
@@ -34780,7 +34592,7 @@
                     target-abi
                     forced-spill-from
                     split-from
-                    (& prepared)
+                    (&mut prepared)
                     (&mut lazy)
                     (&mut empty-guard)
                     true
@@ -34798,6 +34610,7 @@
                   (let
                     [ep-live : live.CompilerFunctionLiveness
                       (match liveness-handle.edge-precise
+                        [(Baseline) liveness-handle.baseline]
                         [(Some lv) lv]
                         [(No)
                           (io.panic "regalloc: missing edge-precise liveness")])]
@@ -34883,7 +34696,7 @@
       (when
         (and ch-res.has-occ? (> init.carry.scratch-span-count 0))
         (compiler-reg-occ-apply-scratch-spans!
-          (& ch-res.occ)
+          (&mut ch-res.occ)
           (& init.carry.scratch-regs)
           (& init.carry.scratch-lo)
           (& init.carry.scratch-hi)
@@ -39145,7 +38958,7 @@
 ;; ORIGINAL variable, so the sort key below is the one the full array would
 ;; use; compiler-reg-color-alias-rewrite-intervals! retargets them afterwards.
 (define (compiler-reg-color-walk-interval-fill
-  [intervals : CompilerRegIntervalSeq]
+  [intervals : (& CompilerRegIntervalSeq)]
   [items : (&mut items (__tl_dyn-array CompilerRegInterval))]
   [alias : (& alias (__tl_dyn-array i64))]
   [slot-eligible : (& (__tl_dyn-array bool))]
@@ -39411,9 +39224,7 @@
   [has-ep-live? : bool]
   [cached-ep-live : (& live.CompilerFunctionLiveness)]) : CompilerRegColoring
   (let
-    [intervals : CompilerRegIntervalSeq
-      (compiler-reg-plan-intervals
-        (owned_view.compiler-owned-reference-shared-view plan))]
+    [intervals (compiler-reg-plan-intervals plan)]
     ;; Entry stores still need full-width homes when the body has no uses.
     (if (and
       (compiler-reg-interval-seq-empty? intervals)
@@ -39490,9 +39301,7 @@
           (if empty-assignments?
             (compiler-reg-assignment-table-empty)
             (compiler-reg-assignment-table-with-min-capacity assignments vars))]
-        [ineligible : live.CompilerLiveI64Set
-          (compiler-reg-plan-ineligible
-            (owned_view.compiler-owned-reference-shared-view plan))]
+        [ineligible (compiler-reg-plan-ineligible plan)]
         [colorable : (__tl_dyn-array bool) (__tl_make-array bool vars)]
         [references : (__tl_dyn-array bool) (__tl_make-array bool vars)]
         [ref-counts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
@@ -39576,7 +39385,7 @@
         [_referenced : unit
           (begin
             (compiler-reg-color-reference-intervals!
-              (& intervals)
+              intervals
               (&mut references))
             (if (or color-groups? (not stack-only?) (> (* 8 slots) 128))
               (compiler-reg-ref-walk-blocks!
@@ -39660,7 +39469,7 @@
           (when
             (or (not stack-only?) has-group-vars?)
             (compiler-reg-color-fill-interval-bounds
-              (& intervals)
+              intervals
               (&mut hull-starts)
               (&mut hull-ends)))]
         [group-eligible : (__tl_dyn-array bool)
@@ -39765,7 +39574,7 @@
             (compiler-reg-interval-seq-count intervals))]
         [sorted-count : i64
           (compiler-reg-color-walk-interval-fill
-            (compiler-reg-global-shared-view intervals)
+            intervals
             (&mut sorted)
             (& walk-alias)
             (& slot-eligible)
@@ -39830,7 +39639,7 @@
             (compiler-reg-var-types-representations
               (compiler-reg-plan-types plan))
             blocks
-            (& intervals)
+            intervals
             (&mut slot-ends)
             (&mut remap)
             vars
@@ -40495,11 +40304,13 @@
   (match plan
     [(Plan assignments _ _ _ _ _) assignments]))
 
-(define (compiler-reg-plan-ineligible [plan : CompilerRegPlan]) : live.CompilerLiveI64Set
+(define (compiler-reg-plan-ineligible [plan : (& CompilerRegPlan)]) : (&
+    live.CompilerLiveI64Set)
   (match plan
     [(Plan _ ineligible _ _ _ _) ineligible]))
 
-(define (compiler-reg-plan-intervals [plan : CompilerRegPlan]) : CompilerRegIntervalSeq
+(define (compiler-reg-plan-intervals [plan : (& CompilerRegPlan)]) : (&
+    CompilerRegIntervalSeq)
   (match plan
     [(Plan _ _ intervals _ _ _) intervals]))
 
@@ -40511,22 +40322,25 @@
   (match plan
     [(Plan _ _ _ _ _ scratch-csr) scratch-csr]))
 
-(define (compiler-reg-plan-caller-save-regs [plan : (& CompilerRegPlan)]) : (__tl_dyn-array
-    i64)
-  (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan _ _ _ _ split _) (compiler-reg-call-split-regs split)]))
+(define (compiler-reg-plan-caller-save-regs [plan : (& CompilerRegPlan)]) : (&
+    (__tl_dyn-array i64))
+  (match plan
+    [(Plan _ _ _ _ (CompilerRegCallSplit _ regs _ _ _) _) regs]))
 
-(define (compiler-reg-plan-caller-save-regions [plan : (& CompilerRegPlan)]) : CompilerRegCallRegionSeq
-  (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan _ _ _ _ split _) (compiler-reg-call-split-regions split)]))
+(define (compiler-reg-plan-caller-save-regions [plan : (& CompilerRegPlan)]) : (&
+    CompilerRegCallRegionSeq)
+  (match plan
+    [(Plan _ _ _ _ (CompilerRegCallSplit _ _ regions _ _) _) regions]))
 
-(define (compiler-reg-plan-caller-save-evictions [plan : (& CompilerRegPlan)]) : CompilerRegCallEvictSeq
-  (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan _ _ _ _ split _) (compiler-reg-call-split-evictions split)]))
+(define (compiler-reg-plan-caller-save-evictions [plan : (& CompilerRegPlan)]) : (&
+    CompilerRegCallEvictSeq)
+  (match plan
+    [(Plan _ _ _ _ (CompilerRegCallSplit _ _ _ evictions _) _) evictions]))
 
-(define (compiler-reg-plan-caller-save-loop-edit [plan : (& CompilerRegPlan)]) : CompilerRegLoopEdit
-  (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan _ _ _ _ split _) (compiler-reg-call-split-loop-edit split)]))
+(define (compiler-reg-plan-caller-save-loop-edit [plan : (& CompilerRegPlan)]) : (&
+    CompilerRegLoopEdit)
+  (match plan
+    [(Plan _ _ _ _ (CompilerRegCallSplit _ _ _ _ loop-edit) _) loop-edit]))
 
 (define (compiler-reg-plan-caller-save-empty? [plan : (& CompilerRegPlan)]) : bool
   (match plan
@@ -40789,10 +40603,10 @@
 (define (compiler-reg-scratch-scalar-constraint
   [assignments : CompilerRegAssignmentTable]
   [instr : (& ir.CompilerIrInstr)]
-  [extra : (& CompilerRegIdSeq)]) : CompilerRegScratchConstraint
+  [extra : CompilerRegIdSeq]) : CompilerRegScratchConstraint
   (compiler-reg-scratch-gp-constraint-excluding
     (compiler-reg-id-seq-append
-      (owned_view.compiler-owned-reference-shared-view extra)
+      extra
       (compiler-reg-scratch-instr-registers assignments instr))))
 
 (define (compiler-reg-scratch-div-fixed-registers) : CompilerRegIdSeq
@@ -40936,7 +40750,7 @@
         (compiler-reg-scratch-scalar-constraint
           assignments
           instr
-          (& (compiler-reg-scratch-div-fixed-registers)))])
+          (compiler-reg-scratch-div-fixed-registers))])
     point
     (+ point 1)
     var))
@@ -41403,10 +41217,6 @@
 ;; crossing a region EXIT edge needs no store: the shadow is simply dead
 ;; there and the root's slot was never stale.
 ;; ---------------------------------------------------------------------------
-(define (compiler-reg-call-region-list-count
-  [regions : (& regions CompilerRegCallRegionSeq)]) : i64
-  regions.len)
-
 ;; Newest-accepted region first.
 (define (compiler-reg-call-region-fill-arrays!
   [regions : (& regions CompilerRegCallRegionSeq)]
@@ -41771,15 +41581,13 @@
   [type-info : CompilerRegVarTypes]
   [plan : (& CompilerRegPlan)]) : CompilerRegCallSaveRewrite
   (let
-    [regions : CompilerRegCallRegionSeq
-      (compiler-reg-plan-caller-save-regions plan)]
-    [count : i64 (compiler-reg-call-region-list-count regions)]
+    [regions (compiler-reg-plan-caller-save-regions plan)]
+    [count : i64 regions.len]
     ;; Call-hole (P3/P7) save/reload steps.
-    [evictions : CompilerRegCallEvictSeq
-      (compiler-reg-plan-caller-save-evictions plan)]
+    [evictions (compiler-reg-plan-caller-save-evictions plan)]
     [e-count : i64 evictions.len]
     ;; Unified Loop-Region Pass edits (parks, S3 splits, loop shadows, splices).
-    [le : CompilerRegLoopEdit (compiler-reg-plan-caller-save-loop-edit plan)]
+    [le (compiler-reg-plan-caller-save-loop-edit plan)]
     [l-count : i64 le.slot-count]
     (if (and (= count 0) (= e-count 0) (= l-count 0))
       (Rewrite
@@ -41790,8 +41598,7 @@
         (compiler-reg-var-types-empty))
       (let
         [origins (compiler-reg-color-origins vars (+ e-count l-count count))]
-        [shadow-regs : (__tl_dyn-array i64)
-          (compiler-reg-plan-caller-save-regs plan)]
+        [shadow-regs (compiler-reg-plan-caller-save-regs plan)]
         [e-var : (__tl_dyn-array i64) (__tl_make-array i64 (+ e-count 1))]
         [e-point : (__tl_dyn-array i64) (__tl_make-array i64 (+ e-count 1))]
         [e-kind : (__tl_dyn-array i64) (__tl_make-array i64 (+ e-count 1))]
@@ -41863,7 +41670,7 @@
           [out : ir.CompilerIrBlockBuilder
             (ir.compiler-ir-block-builder-with-capacity (+ nblocks splice-n))]
           (compiler-reg-call-region-fill-arrays!
-            (& regions)
+            regions
             (&mut r-var)
             (&mut r-lo)
             (&mut r-hi)
@@ -41878,7 +41685,7 @@
             (&mut r-exit)
             count)
           (compiler-reg-call-evict-fill-arrays!
-            (& evictions)
+            evictions
             (&mut e-var)
             (&mut e-point)
             (&mut e-kind))
@@ -42005,7 +41812,7 @@
                         (!= dir-m 0)
                         (compiler-reg-loop-edit-push-exit-movs!
                           (&mut builder)
-                          (& le)
+                          le
                           (& loop-w)
                           type-info
                           dir-m))
@@ -42071,7 +41878,7 @@
                             (!= pre-m 0)
                             (compiler-reg-loop-edit-push-pre-movs!
                               (&mut builder)
-                              (& le)
+                              le
                               (& loop-w)
                               type-info
                               pre-m
@@ -42139,7 +41946,7 @@
                             [i1 : ir.CompilerIrInstr
                               (if (and sp-to? is-phi?)
                                 (compiler-reg-loop-edit-rekey-instr
-                                  (& le)
+                                  le
                                   (& seq)
                                   b
                                   instr)
@@ -42147,7 +41954,7 @@
                             [i2 : ir.CompilerIrInstr
                               (if (and sp-from? (= i last-i))
                                 (compiler-reg-loop-edit-redirect-instr
-                                  (& le)
+                                  le
                                   (& seq)
                                   b
                                   i1)
@@ -42155,7 +41962,7 @@
                             [i3 : ir.CompilerIrInstr
                               (if (!= ren-m 0)
                                 (compiler-reg-loop-edit-rename-instr
-                                  (& le)
+                                  le
                                   (& seq)
                                   (& loop-remap)
                                   b
@@ -42280,7 +42087,7 @@
                     (ir.compiler-ir-instr-builder-with-capacity (+ l-count 1))]
                   (compiler-reg-loop-edit-push-exit-movs!
                     (&mut sb)
-                    (& le)
+                    le
                     (& loop-w)
                     type-info
                     (array-ref le.site-mask si))
@@ -42303,13 +42110,12 @@
             extra-types))))))
 
 (define (compiler-reg-remat-table-record-def!
-  [table : (& table CompilerRegRematTable)]
+  [table : (&mut CompilerRegRematTable)]
   [instr : (& ir.CompilerIrInstr)]
   [facts : (& CompilerRegInvariantFacts)]
   [narrow-allow : bool]) : unit
   (let
-    [candidates : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-reference-shared-view (& table.candidates))]
+    [candidates (&mut table.candidates)]
     (match instr
       [(Mov dst value _)
         (if (and
@@ -42349,7 +42155,7 @@
       [_ unit])))
 
 (define (compiler-reg-remat-table-record-instrs!
-  [table : (& table CompilerRegRematTable)]
+  [table : (&mut CompilerRegRematTable)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [facts : (& CompilerRegInvariantFacts)]
   [narrow-allow : bool]) : unit
@@ -42364,7 +42170,7 @@
         narrow-allow))))
 
 (define (compiler-reg-remat-table-record-blocks!
-  [table : (& table CompilerRegRematTable)]
+  [table : (&mut CompilerRegRematTable)]
   [blocks : (& ir.CompilerIrBlockList)]
   [facts : (& CompilerRegInvariantFacts)]
   [narrow-allow : bool]) : unit
@@ -42387,15 +42193,14 @@
   (match func
     [(Function _ params _ vars blocks _ _)
       (let
-        [candidates : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [facts : CompilerRegInvariantFacts
           (compiler-reg-invariant-facts-build func var-types)]
         [table : CompilerRegRematTable
-          (CompilerRegRematTable (compiler-reg-global-shared-view candidates))]
-        (compiler-reg-param-poison-remat! (& params) candidates)
+          (CompilerRegRematTable (__tl_make-array i64 vars))]
+        (compiler-reg-param-poison-remat! params (&mut table.candidates))
         (compiler-reg-remat-table-record-blocks!
-          table
-          (& blocks)
+          (&mut table)
+          blocks
           (& facts)
           (compiler-reg-remat-invariant-loads-ok? func))
         table)]))
