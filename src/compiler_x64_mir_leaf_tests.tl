@@ -3590,6 +3590,43 @@
         (return n))))
   -1)
 
+;; The first `cmovcc` condition of function `needle`, or -1.
+(define (unit-fn-cmov-cc [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [istart : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [ilen : i64 (array-ref u.fn-units.slots fi).instr-len]
+        (for [ii (iterator.range istart (+ istart ilen))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+            (when
+              (= (cast ins.op : i64) mir_obj.mir-op-cmovcc)
+              (return (cast ins.cc : i64))))))))
+  -1)
+
+;; Every `mov $0` of function `needle` avoids the flag-clobbering `xor` form:
+;; -1 without one, 1 if any would encode as `xor`, else 0.
+(define (unit-fn-zero-mov-ok [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [istart : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [ilen : i64 (array-ref u.fn-units.slots fi).instr-len]
+        [seen : i64 0]
+        [bad : i64 0]
+        (for [ii (iterator.range istart (+ istart ilen))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+            (when
+              (and (= (cast ins.op : i64) mir_obj.mir-op-mov-ri) (= ins.imm 0))
+              (+= seen 1)
+              (when (= (cast ins.flags : i64) 0) (+= bad 1)))))
+        (return (cond [(= seen 0) -1] [(= bad 0) 0] [else 1])))))
+  -1)
+
 (test
   mir-noreturn-global-gep-fast-alloc-o1-parity
   (let
@@ -9085,6 +9122,164 @@ out:
           2
           "each word moves once")))
     (assert-runs-like-legacy (& src) "98|")))
+
+;; A compare whose only use is the next instruction's Select keeps its flags:
+;; each condition lowers to one direct `cmovcc`, and a zero arm moves instead
+;; of xor-zeroing the flags away.
+(test
+  mir-compare-flags-follow-into-select
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @cs_lt_s(a=%0:i64, b=%1:i64, x=%2:i64, y=%3:i64) -> i64 vars 6 cold {
+entry:
+  %4 = lt %0, %1 : i64
+  %5 = select %4, %2, %3 lanes 0 : i64
+  return %5
+}
+function @cs_lt_u(a=%0:u64, b=%1:u64, x=%2:u64, y=%3:u64) -> u64 vars 6 cold {
+entry:
+  %4 = lt %0, %1 : u64
+  %5 = select %4, %2, %3 lanes 0 : u64
+  return %5
+}
+function @cs_eq(a=%0:i64, b=%1:i64, x=%2:i64, y=%3:i64) -> i64 vars 6 cold {
+entry:
+  %4 = eq %0, %1 : i64
+  %5 = select %4, %2, %3 lanes 0 : i64
+  return %5
+}
+function @cs_ne(a=%0:i64, b=%1:i64, x=%2:i64, y=%3:i64) -> i64 vars 6 cold {
+entry:
+  %4 = ne %0, %1 : i64
+  %5 = select %4, %2, %3 lanes 0 : i64
+  return %5
+}
+function @cs_zero(a=%0:i64, b=%1:i64, x=%2:i64) -> i64 vars 5 cold {
+entry:
+  %3 = lt %0, %1 : i64
+  %4 = select %3, 0, %2 lanes 0 : i64
+  return %4
+}"]
+    [names : (Array String 5)
+      (array "cs_lt_s" "cs_lt_u" "cs_eq" "cs_ne" "cs_zero")]
+    [ccs : (Array i64 5) (array 12 2 4 5 12)]
+    (for [lvl (iterator.range 1 3)]
+      (let
+        [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) lvl true)]
+        (for [k (iterator.range 0 5)]
+          (let
+            [name : String (string.copy (& (array-ref names k)))]
+            [cc : i64 (array-ref ccs k)]
+            (test.assert-i64-eq
+              (unit-fn-op-count (& u) (& name) mir_obj.mir-op-setcc)
+              0
+              (str_cat.str-cat "no materialized bool: " (string.copy (& name))))
+            (test.assert-i64-eq
+              (unit-fn-cmov-cc (& u) (& name))
+              cc
+              (str_cat.str-cat
+                "the compare's own condition: "
+                (string.copy (& name))))))
+        (test.assert-i64-eq
+          (unit-fn-zero-mov-ok (& u) "cs_zero")
+          0
+          "the zero arm keeps the compare flags")))))
+
+(test
+  mir-compare-select-signed-unsigned-eq-run-like-legacy
+  (let
+    [src
+      "(define (pick_lt [a : i64] [b : i64] [x : i64] [y : i64]) (:cold) : i64
+  (let [r : i64 (if (< a b) x y)] r))
+(define (pick_ult [a : u64] [b : u64] [x : u64] [y : u64]) (:cold) : u64
+  (let [r : u64 (if (< a b) x y)] r))
+(define (pick_eq [a : i64] [b : i64] [x : i64] [y : i64]) (:cold) : i64
+  (let [r : i64 (if (= a b) x y)] r))
+(define (main) : i64
+  (let [s : i64 0]
+    (set! s (+ s (pick_lt -1 0 10 20)))
+    (set! s (+ s (pick_lt 5 2 10 20)))
+    (set! s (+ s (cast (pick_ult (cast -1 : u64) (cast 0 : u64) (cast 30 : u64) (cast 40 : u64)) : i64)))
+    (set! s (+ s (cast (pick_ult 3 9 (cast 30 : u64) (cast 40 : u64)) : i64)))
+    (set! s (+ s (pick_eq 7 7 50 60)))
+    (set! s (+ s (pick_eq 7 8 50 60)))
+    (% s 251)))
+"]
+    (assert-runs-like-legacy (& src) "210|")))
+
+(test
+  mir-select-direct-cmov-shares-a-compare-operand
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        st
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    ;; Var0 (the compare lhs) and the Select destination share %rdi.
+    [ctx (division-ctx abi.compiler-reg-id-rdi abi.compiler-reg-id-rsi)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [lt : ir.CompilerIrBinOp (ir.CompilerIrBinOp.Lt)]
+    [lhs : ir.CompilerIrValue (ir.CompilerIrValue.Var 0)]
+    [rhs : ir.CompilerIrValue (ir.CompilerIrValue.Var 1)]
+    [zero : ir.CompilerIrValue (ir.CompilerIrValue.I64 0)]
+    [cc : i64
+      (mir_leaf.emit-cmp! (&mut b) (& ctx) pi (& lt) (& lhs) (& rhs) 24)]
+    (test.assert-i64-eq cc 12 "signed lt uses cc 12")
+    (test.assert-true
+      (mir_leaf.emit-sel!
+        (&mut b)
+        (& ctx)
+        pi
+        abi.compiler-reg-id-rdi
+        8
+        24
+        (& rhs)
+        (& rhs)
+        (& zero)
+        cc)
+      "the select emits off the compare flags")
+    (test.assert-i64-eq b.instrs.len 3 "compare, zero arm, cmov only")
+    (let
+      [i0 : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
+      [i1 : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
+      [i2 : mir_obj.MirInstr (array-ref b.instrs.slots 2)]
+      (test.assert-i64-eq
+        (cast i0.op : i64)
+        mir_obj.mir-op-cmp-rr
+        "the compare reads %rdi before anything writes its shared home")
+      (test.assert-i64-eq
+        (cast i1.op : i64)
+        mir_obj.mir-op-mov-ri
+        "the zero arm is a move")
+      (test.assert-i64-eq i1.imm 0 "zero arm")
+      (test.assert-true
+        (!= (cast i1.flags : i64) 0)
+        "the zero move keeps the compare flags, not xor")
+      (test.assert-i64-eq
+        (cast i1.dst : i64)
+        abi.compiler-reg-id-rdi
+        "the shared destination")
+      (test.assert-i64-eq
+        (cast i2.op : i64)
+        mir_obj.mir-op-cmovcc
+        "direct cmov")
+      (test.assert-i64-eq (cast i2.cc : i64) 12 "the compare's condition")
+      (test.assert-i64-eq
+        (cast i2.dst : i64)
+        abi.compiler-reg-id-rdi
+        "shared home")
+      (test.assert-i64-eq
+        (cast i2.src1 : i64)
+        abi.compiler-reg-id-rsi
+        "true arm"))))
 
 ;; The packed clobber summary of @probe, the only function of `text`.
 (define (probe-clobber [text : (& str)]) : i64
