@@ -544,6 +544,46 @@
     (producer.native-diagnostic-mode-swap! saved)
     (producer.embedded-native-full-blocker-report-set! enabled)))
 
+(test
+  native-source-missing-capture-reasons
+  (let
+    [pools (ast.ast-node-pool-context-new-with-capacities 1 1)]
+    [body (ast.ast-node-pool-context-expr-push pools (Literal (Float "1.5")))]
+    [context
+      (producer.tlci-native-source-context-new
+        pools
+        (ci.intern-compat-state-new))]
+    [captures (producer.tlci-native-macro-captures-new)]
+    [names (__tl_make-array "first" "rejected" "last")]
+    [enabled producer.embedded-native-full-blocker-report-enabled]
+    (producer.tlci-native-macro-captures-push!
+      (&mut captures)
+      (producer.TlciNativeMacroCapture
+        "rejected"
+        (ast.ast-macro-param-list-new)
+        0
+        body))
+    (for [mode (iterator.range 0 2)]
+      (producer.embedded-native-full-blocker-report-set! (= mode 1))
+      ;; Leave a rejection in the previous image as well as between the gaps.
+      (producer.embedded-native-source
+        (& context)
+        (& (__tl_make-array "rejected"))
+        (& captures))
+      (producer.embedded-native-source (& context) (& names) (& captures))
+      (test.assert-owned-string-eq
+        (producer-owner-reasons)
+        "first\tunreported\nrejected\tbody-shape:float-literal\nlast\tunreported\n"
+        "missing captures inherit neither the previous image nor the previous entry")
+      (test.assert-string-eq
+        (&
+          (array-ref producer.embedded-stdlib-tlci-native-report-full-reasons 0))
+        (if (= mode 1)
+          "first\tblocked\tunreported\nrejected\tblocked\tbody-shape:float-literal\nrejected\twalked\tcomputed-node:float-literal\nlast\tblocked\tunreported\n"
+          "")
+        "only the captured body contributes specific blockers and walked nodes"))
+    (producer.embedded-native-full-blocker-report-set! enabled)))
+
 (define (producer-template-source!
   [template : String]
   [expected-native : i64]

@@ -7348,6 +7348,7 @@
       (&mut out)
       (embedded-native-host-externs))
     (for [index (iterator.range 0 count)]
+      (set! (array-ref native-fallback-reason 0) "")
       (let
         [slot : i64
           (tlci-native-macro-capture-slot captures (& (array-ref names index)))]
@@ -7355,7 +7356,6 @@
           (if (>= slot 0)
             (begin
               (native-locals-reset!)
-              (set! (array-ref native-fallback-reason 0) "")
               (native-body-code
                 context
                 (& (__tl-project-field (array-ref captures.slots slot) params))
@@ -7395,7 +7395,9 @@
                     captures
                     slot
                     identity
-                    (string.copy first-reason)))))
+                    (if (>= slot 0)
+                      (string.copy first-reason)
+                      "")))))
             (source_buf.byte-buf-builder-append-string
               (&mut out)
               (str_cat.str-cat
