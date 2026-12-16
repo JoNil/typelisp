@@ -7,12 +7,84 @@
 ;; iteration and copy costs.
 (import stdlib.iterator)
 (import stdlib.runtime)
+(import stdlib.io)
 (import compiler_ir_types as ir)
-(import stdlib.hashmap)
-(import (hashmap.hashmap i64 i64) as live_label_map)
 (import stdlib.vector)
 (import (vector.vector i64 core) as live_ids)
 (import compiler_owned_view as owned_view)
+
+;; Compact open-addressed IR label -> dense block index map.
+;; `vals[slot]` stores `block_id + 1` (0 = empty); `keys[slot]` is only read
+;; when `vals[slot] != 0`, so `keys` is allocated uninitialized.
+(defstruct CompilerLiveLabelMap
+  (keys (__tl_dyn-array i64))
+  (vals (__tl_dyn-array i32))
+  (mask i64))
+
+(define (compiler-live-label-map-empty) : CompilerLiveLabelMap
+  (CompilerLiveLabelMap (__tl_make-array i64 0) (__tl_make-array i32 0) -1))
+
+(define (compiler-live-label-map-hash [label : i64]) : i64
+  (let
+    [x : u64 (cast label : u64)]
+    [h : u64
+      (* (bit-xor x (shr x (cast 30 : u64))) (cast 0x517cc1b727220a95 : u64))]
+    (cast (bit-xor h (shr h (cast 32 : u64))) : i64)))
+
+(define (compiler-live-label-map-new [count : i64]) : CompilerLiveLabelMap
+  (if (<= count 0)
+    (compiler-live-label-map-empty)
+    (begin
+      (when
+        (>= count 2147483647)
+        (io.panic "liveness: block count exceeds i32 range"))
+      (let
+        [need : i64 (* count 2)]
+        [cap : i64 2]
+        (while (< cap need)
+          (set! cap (shl cap 1)))
+        (CompilerLiveLabelMap
+          (unsafe
+            (__tl_make-array-uninit i64 cap))
+          (__tl_make-array i32 cap)
+          (- cap 1))))))
+
+(define (compiler-live-label-map-insert!
+  [map : (&mut map CompilerLiveLabelMap)]
+  [label : i64]
+  [block-id : i64]
+  [overwrite? : bool]) : unit
+  (let
+    [mask : i64 map.mask]
+    (when
+      (>= mask 0)
+      (let
+        [slot : i64 (bit-and (compiler-live-label-map-hash label) mask)]
+        [encoded : i32 (cast (+ block-id 1) : i32)]
+        (while true
+          (let
+            [cur : i32 (array-ref map.vals slot)]
+            (if (= cur 0)
+              (begin
+                (set! (array-ref map.keys slot) label)
+                (set! (array-ref map.vals slot) encoded)
+                (return unit))
+              (if (= (array-ref map.keys slot) label)
+                (begin
+                  (when overwrite? (set! (array-ref map.vals slot) encoded))
+                  (return unit))
+                (set! slot (bit-and (+ slot 1) mask))))))))))
+
+(define (compiler-live-label-map-build-seq
+  [seq : (& seq ir.CompilerIrBlockSeq)]) : CompilerLiveLabelMap
+  (let
+    [count : i64 (ir.compiler-ir-block-seq-count seq)]
+    [map : CompilerLiveLabelMap (compiler-live-label-map-new count)]
+    (for [i (iterator.range 0 count)]
+      (match (ir.compiler-ir-block-seq-borrow seq i)
+        [(Block label _)
+          (compiler-live-label-map-insert! (&mut map) label i true)]))
+    map))
 
 (defstruct CompilerLiveI64Set
   (words (__tl_dyn-array i64)))
@@ -20,10 +92,17 @@
 (define (clone-compiler-live-i64-set [value : (& value CompilerLiveI64Set)]) : CompilerLiveI64Set
   (let
     [count : i64 (array-length value.words)]
-    [dst : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    (for [index (iterator.range 0 count)]
-      (set! (array-ref dst index) (array-ref value.words index)))
-    (CompilerLiveI64Set dst)))
+    (if (<= count 0)
+      (compiler-live-set-empty)
+      (let
+        [dst : (__tl_dyn-array i64)
+          (unsafe
+            (__tl_make-array-uninit i64 count))]
+        (if (< count (compiler-live-set-bulk-copy-words))
+          (for [index (iterator.range 0 count)]
+            (set! (array-ref dst index) (array-ref value.words index)))
+          (compiler-live-set-copy-words-into (& dst) (& value.words) 0 count))
+        (CompilerLiveI64Set dst)))))
 
 (defenum CompilerLiveLabelSet
   (Nil)
@@ -101,7 +180,7 @@
   (count i64))
 
 (defstruct CompilerLiveBlockGraph
-  (ids live_label_map.Map)
+  (ids CompilerLiveLabelMap)
   (blocks (__tl_dyn-array CompilerLiveBlock))
   (successors (__tl_dyn-array CompilerLiveIndexVec))
   (predecessors (__tl_dyn-array CompilerLiveIndexVec)))
@@ -118,12 +197,19 @@
 
 (defenum CompilerFunctionLiveness
   ;; label -> block index, and the blocks.
-  (Liveness live_label_map.Map (__tl_dyn-array CompilerLiveBlock)))
+  (Liveness CompilerLiveLabelMap (__tl_dyn-array CompilerLiveBlock)))
 
 (define (compiler-live-function-empty) : CompilerFunctionLiveness
   (Liveness
-    (live_label_map.with-capacity 0)
+    (compiler-live-label-map-empty)
     (__tl_make-array CompilerLiveBlock 0)))
+
+(define (compiler-live-function-ids-borrow
+  [liveness : (& liveness CompilerFunctionLiveness)]) : (&
+    liveness
+    CompilerLiveLabelMap)
+  (match liveness
+    [(Liveness ids _) ids]))
 
 (defenum CompilerLiveMaybeBlock
   (No)
@@ -160,13 +246,13 @@
   5)
 
 (define (compiler-live-set-word-bits) : i64
-  32)
+  64)
 
 (define (compiler-live-set-word-shift) : i64
-  5)
+  6)
 
 (define (compiler-live-set-word-mask) : i64
-  31)
+  63)
 
 (define (compiler-live-set-min [a : i64] [b : i64]) : i64
   (if (< a b)
@@ -316,7 +402,9 @@
       (if (= n (array-length words))
         (CompilerLiveI64Set words)
         (let
-          [out : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+          [out : (__tl_dyn-array i64)
+            (unsafe
+              (__tl_make-array-uninit i64 n))]
           (compiler-live-set-copy-words-into (& out) (& words) 0 n)
           (CompilerLiveI64Set out))))))
 
@@ -424,7 +512,9 @@
                 (if (< left-count right-count)
                   left-count
                   right-count)]
-              [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+              [out : (__tl_dyn-array i64)
+                (unsafe
+                  (__tl_make-array-uninit i64 count))]
               [left-data : (MutPtr i64)
                 (unsafe
                   (__tl_array-data left.words))]
@@ -489,7 +579,9 @@
         (+= probe 1)))
     (if changed
       (let
-        [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [out : (__tl_dyn-array i64)
+          (unsafe
+            (__tl_make-array-uninit i64 count))]
         (for [index (iterator.range 0 count)]
           (let
             [left-bits : i64
@@ -719,14 +811,22 @@
     (if (<= count 0)
       (compiler-live-set-empty)
       (let
-        [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-        [copy-words : i64 (- count start)]
+        [out : (__tl_dyn-array i64)
+          (unsafe
+            (__tl_make-array-uninit i64 count))]
+        [clamped : i64
+          (if (< start 0)
+            0
+            (compiler-live-set-min start count))]
+        [copy-words : i64 (- count clamped)]
+        (for [at (iterator.range 0 clamped)]
+          (set! (array-ref out at) 0))
         (if (<= copy-words 0)
           unit
           (if (< copy-words (compiler-live-set-bulk-copy-words))
-            (for [at (iterator.range start count)]
+            (for [at (iterator.range clamped count)]
               (set! (array-ref out at) (array-ref words at)))
-            (compiler-live-set-copy-words-into (& out) words start count)))
+            (compiler-live-set-copy-words-into (& out) words clamped count)))
         (CompilerLiveI64Set out)))))
 
 (define (compiler-live-scratch-freeze-trimmed
@@ -735,7 +835,9 @@
   (if (<= count 0)
     (compiler-live-set-empty)
     (let
-      [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [out : (__tl_dyn-array i64)
+        (unsafe
+          (__tl_make-array-uninit i64 count))]
       (if (< count (compiler-live-set-bulk-copy-words))
         (for [at (iterator.range 0 count)]
           (set! (array-ref out at) (array-ref words at)))
@@ -751,16 +853,19 @@
   (if (>= bit (compiler-live-set-word-bits))
     0
     (let
-      [x0 : i64
-        (bit-and
-          (if (> bit 0)
-            (shr bits bit)
-            bits)
-          0xffffffff)]
-      [x1 : i64 (- x0 (bit-and (shr x0 1) 0x55555555))]
-      [x2 : i64 (+ (bit-and x1 0x33333333) (bit-and (shr x1 2) 0x33333333))]
-      [x3 : i64 (bit-and (+ x2 (shr x2 4)) 0x0f0f0f0f)]
-      (bit-and (shr (* x3 0x01010101) 24) 63))))
+      [u0 : u64
+        (if (> bit 0)
+          (shr (cast bits : u64) (cast bit : u64))
+          (cast bits : u64))]
+      [u1 : u64
+        (- u0 (bit-and (shr u0 (cast 1 : u64)) (cast 0x5555555555555555 : u64)))]
+      [u2 : u64
+        (+
+          (bit-and u1 (cast 0x3333333333333333 : u64))
+          (bit-and (shr u1 (cast 2 : u64)) (cast 0x3333333333333333 : u64)))]
+      [u3 : u64
+        (bit-and (+ u2 (shr u2 (cast 4 : u64))) (cast 0x0f0f0f0f0f0f0f0f : u64))]
+      (cast (shr (* u3 (cast 0x0101010101010101 : u64)) (cast 56 : u64)) : i64))))
 
 (define (compiler-live-set-count [set : (& set CompilerLiveI64Set)]) : i64
   (let
@@ -1470,11 +1575,23 @@
             [_ Nil])))]))
 
 (define (compiler-live-label-id-map-get
-  [ids : (& ids live_label_map.Map)]
+  [ids : (& ids CompilerLiveLabelMap)]
   [label : i64]) : i64
-  (match (live_label_map.get-borrowed ids label)
-    [(LookupFound slot) slot]
-    [(LookupMissing) -1]))
+  (let
+    [mask : i64 ids.mask]
+    (if (< mask 0)
+      -1
+      (let
+        [slot : i64 (bit-and (compiler-live-label-map-hash label) mask)]
+        (while true
+          (let
+            [cur : i32 (array-ref ids.vals slot)]
+            (if (= cur 0)
+              (return -1)
+              (if (= (array-ref ids.keys slot) label)
+                (return (- (cast cur : i64) 1))
+                (set! slot (bit-and (+ slot 1) mask))))))
+        -1))))
 
 (define (compiler-live-i64-array-prefix-copy
   [items : (__tl_dyn-array i64)]
@@ -1482,14 +1599,16 @@
   (if (= count (array-length items))
     items
     (let
-      [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [out : (__tl_dyn-array i64)
+        (unsafe
+          (__tl_make-array-uninit i64 count))]
       (for [i (iterator.range 0 count)]
         (set! (array-ref out i) (array-ref items i)))
       out)))
 
 (define (compiler-live-label-set-fill-indexes!
   [labels : (& CompilerLiveLabelSet)]
-  [ids : (& ids live_label_map.Map)]
+  [ids : (& ids CompilerLiveLabelMap)]
   [items : (&mut items (__tl_dyn-array i64))]
   [index : i64]) : i64
   (match labels
@@ -1508,7 +1627,7 @@
 
 (define (compiler-live-label-set-to-index-vec
   [labels : (& CompilerLiveLabelSet)]
-  [ids : (& ids live_label_map.Map)]) : CompilerLiveIndexVec
+  [ids : (& ids CompilerLiveLabelMap)]) : CompilerLiveIndexVec
   (let
     [items : (__tl_dyn-array i64)
       (__tl_make-array i64 (compiler-live-label-set-count labels))]
@@ -1614,109 +1733,6 @@
           (set! min-start 0)
           (when (> min-start active-count) (set! min-start active-count)))))
     (CompilerLiveRange min-start active-count)))
-
-(define (compiler-live-recompute-block-graph
-  [block : CompilerLiveBlock]
-  [graph : (& CompilerLiveBlockGraph)]
-  [index : i64]
-  [words : (& (__tl_dyn-array i64))]
-  [words-data : (MutPtr i64)]
-  [starts : CompilerLiveTransferStarts]) : CompilerLiveBlock
-  (let
-    [out-range : CompilerLiveRange
-      (compiler-live-successor-live-out-graph-into!
-        (& (array-ref graph.successors index))
-        graph
-        words
-        words-data)]
-    [live-out-count : i64 out-range.count]
-    [live-out-start-cur : i64 out-range.start]
-    [out-same? : bool
-      (compiler-live-scratch-eq-set-from?
-        words-data
-        live-out-count
-        (& block.live-out)
-        (compiler-live-set-min live-out-start-cur block.live-out-start))]
-    [live-out : CompilerLiveI64Set
-      (if out-same?
-        block.live-out
-        (compiler-live-scratch-freeze-range
-          words
-          live-out-start-cur
-          live-out-count))]
-    [new-live-out-start : i64
-      (if out-same?
-        block.live-out-start
-        (let
-          [wc : i64 (compiler-live-set-word-count (& live-out))]
-          (if (= wc 0)
-            0
-            (compiler-live-set-min live-out-start-cur wc))))]
-    [live-in-count : i64
-      (compiler-live-scratch-step-from!
-        words
-        live-out-count
-        block.uses
-        block.defs
-        starts)]
-    [live-in-start-raw : i64
-      (if (> live-out-count 0)
-        (compiler-live-set-min live-out-start-cur starts.uses)
-        starts.uses)]
-    [live-in-start-cur : i64
-      (if (= live-in-count 0)
-        0
-        (compiler-live-set-min live-in-start-raw live-in-count))]
-    [in-same? : bool
-      (compiler-live-scratch-eq-set-from?
-        words-data
-        live-in-count
-        (& block.live-in)
-        (compiler-live-set-min live-in-start-cur block.live-in-start))]
-    [live-in : CompilerLiveI64Set
-      (if in-same?
-        block.live-in
-        (compiler-live-scratch-freeze-range
-          words
-          live-in-start-cur
-          live-in-count))]
-    [new-live-in-start : i64
-      (if in-same?
-        block.live-in-start
-        live-in-start-cur)]
-    (CompilerLiveBlock
-      block.label
-      block.uses
-      block.defs
-      live-in
-      live-out
-      block.successors
-      block.ir-instrs
-      block.word-count
-      block.edge-precise?
-      block.uses-start
-      block.defs-start
-      new-live-in-start
-      new-live-out-start)))
-
-;; Block transfer reuses the old set when its scratch result compares equal.
-;; Worklist convergence can therefore compare backing identity and length.
-(define (compiler-live-block-result-same?
-  [left : (& CompilerLiveI64Set)]
-  [right : (& CompilerLiveI64Set)]) : bool
-  (and
-    (= (compiler-live-set-word-count left) (compiler-live-set-word-count right))
-    (unsafe
-      (=
-        (ptr->int (compiler-live-set-word-data left))
-        (ptr->int (compiler-live-set-word-data right))))))
-
-(define (compiler-live-block-liveness-eq?
-  [left : (& CompilerLiveBlock)]
-  [right : (& CompilerLiveBlock)]) : bool
-  (and
-    (compiler-live-block-result-same? (& left.live-in) (& right.live-in))
-    (compiler-live-block-result-same? (& left.live-out) (& right.live-out))))
 
 ;; Unvisited blocks occupy a dense prefix. Requeued blocks sit above that
 ;; prefix, so a deduplicated max heap keeps the same reverse-postorder priority.
@@ -1957,14 +1973,14 @@
         0)]
     [blocks : (__tl_dyn-array CompilerLiveBlock)
       (__tl_make-array CompilerLiveBlock 1)]
-    [ids : live_label_map.Map (live_label_map.with-capacity 3)]
+    [ids : CompilerLiveLabelMap (compiler-live-label-map-new 1)]
     [empty-vec : CompilerLiveIndexVec
       (CompilerLiveIndexVec (__tl_make-array i64 0))]
     [successors : (__tl_dyn-array CompilerLiveIndexVec)
       (__tl_make-array CompilerLiveIndexVec 1)]
     [predecessors : (__tl_dyn-array CompilerLiveIndexVec)
       (__tl_make-array CompilerLiveIndexVec 1)]
-    [_ins : bool (live_label_map.insert-if-absent-ref! (&mut ids) label 0)]
+    [_ins : unit (compiler-live-label-map-insert! (&mut ids) label 0 false)]
     (set! (array-ref blocks 0) live-block)
     (set! (array-ref successors 0) empty-vec)
     (set!
@@ -2062,7 +2078,7 @@
 ;; Accumulate every phi input (V, predLabel) of one phi into phi-out[ids[predLabel]].
 (define (compiler-live-phi-out-add-inputs!
   [inputs : (& ir.CompilerIrPhiInputSeq)]
-  [ids : (& ids live_label_map.Map)]
+  [ids : (& ids CompilerLiveLabelMap)]
   [phi-out : (&mut (__tl_dyn-array CompilerLiveI64Set))]
   [phi-out-starts : (&mut (__tl_dyn-array i64))]) : unit
   (let
@@ -2095,20 +2111,19 @@
                   (compiler-live-set-insert-owned prev v)))))]
         [_ unit]))))
 
-(define (compiler-live-recompute-block-graph-ep
-  [block : CompilerLiveBlock]
-  [graph : (& CompilerLiveBlockGraph)]
+(define (compiler-live-recompute-block-graph-ep!
+  [graph : (&mut CompilerLiveBlockGraph)]
   [index : i64]
   [phi-out : (& (__tl_dyn-array CompilerLiveI64Set))]
   [phi-out-starts : (& (__tl_dyn-array i64))]
   [words : (& (__tl_dyn-array i64))]
   [words-data : (MutPtr i64)]
-  [starts : CompilerLiveTransferStarts]) : CompilerLiveBlock
+  [starts : CompilerLiveTransferStarts]) : bool
   (let
     [out-range : CompilerLiveRange
       (compiler-live-successor-live-out-graph-into!
         (& (array-ref graph.successors index))
-        graph
+        (& (deref graph))
         words
         words-data)]
     [live-out-count : i64 out-range.count]
@@ -2150,20 +2165,22 @@
       (compiler-live-scratch-eq-set-from?
         words-data
         live-out-count
-        (& block.live-out)
-        (compiler-live-set-min live-out-start-cur block.live-out-start))]
-    [live-out : CompilerLiveI64Set
+        (& (array-ref graph.blocks index).live-out)
+        (compiler-live-set-min
+          live-out-start-cur
+          (array-ref graph.blocks index).live-out-start))]
+    [new-live-out : CompilerLiveI64Set
       (if out-same?
-        block.live-out
+        (compiler-live-set-empty)
         (compiler-live-scratch-freeze-range
           words
           live-out-start-cur
           live-out-count))]
     [new-live-out-start : i64
       (if out-same?
-        block.live-out-start
+        0
         (let
-          [wc : i64 (compiler-live-set-word-count (& live-out))]
+          [wc : i64 (compiler-live-set-word-count (& new-live-out))]
           (if (= wc 0)
             0
             (compiler-live-set-min live-out-start-cur wc))))]
@@ -2171,8 +2188,8 @@
       (compiler-live-scratch-step-from!
         words
         live-out-count
-        block.uses
-        block.defs
+        (& (array-ref graph.blocks index).uses)
+        (& (array-ref graph.blocks index).defs)
         starts)]
     [live-in-start-raw : i64
       (if (> live-out-count 0)
@@ -2186,33 +2203,26 @@
       (compiler-live-scratch-eq-set-from?
         words-data
         live-in-count
-        (& block.live-in)
-        (compiler-live-set-min live-in-start-cur block.live-in-start))]
-    [live-in : CompilerLiveI64Set
+        (& (array-ref graph.blocks index).live-in)
+        (compiler-live-set-min
+          live-in-start-cur
+          (array-ref graph.blocks index).live-in-start))]
+    [new-live-in : CompilerLiveI64Set
       (if in-same?
-        block.live-in
+        (compiler-live-set-empty)
         (compiler-live-scratch-freeze-range
           words
           live-in-start-cur
           live-in-count))]
-    [new-live-in-start : i64
-      (if in-same?
-        block.live-in-start
-        live-in-start-cur)]
-    (CompilerLiveBlock
-      block.label
-      block.uses
-      block.defs
-      live-in
-      live-out
-      block.successors
-      block.ir-instrs
-      block.word-count
-      block.edge-precise?
-      block.uses-start
-      block.defs-start
-      new-live-in-start
-      new-live-out-start)))
+    (unless
+      out-same?
+      (set! (array-ref graph.blocks index).live-out new-live-out)
+      (set! (array-ref graph.blocks index).live-out-start new-live-out-start))
+    (unless
+      in-same?
+      (set! (array-ref graph.blocks index).live-in new-live-in)
+      (set! (array-ref graph.blocks index).live-in-start live-in-start-cur))
+    (or (not out-same?) (not in-same?))))
 
 (define (compiler-live-fixpoint-ep
   [graph : CompilerLiveBlockGraph]
@@ -2233,30 +2243,21 @@
         [index : i64 (compiler-live-worklist-pick! (&mut pending))]
         (if (< index 0)
           (set! done true)
-          (let
-            [updated : CompilerLiveBlock
-              (compiler-live-recompute-block-graph-ep
-                (owned_view.compiler-owned-array-element-shared-view
-                  graph.blocks
-                  index)
-                (& graph)
-                index
-                phi-out
-                phi-out-starts
-                (& words)
-                words-data
-                (CompilerLiveTransferStarts
-                  (array-ref starts index).uses
-                  (array-ref starts index).defs))]
-            (unless
-              (compiler-live-block-liveness-eq?
-                (& (array-ref graph.blocks index))
-                (& updated))
-              (set! (array-ref graph.blocks index) updated)
-              (compiler-live-worklist-enqueue-predecessors!
-                (& graph)
-                index
-                (&mut pending)))))))
+          (when
+            (compiler-live-recompute-block-graph-ep!
+              (&mut graph)
+              index
+              phi-out
+              phi-out-starts
+              (& words)
+              words-data
+              (CompilerLiveTransferStarts
+                (array-ref starts index).uses
+                (array-ref starts index).defs))
+            (compiler-live-worklist-enqueue-predecessors!
+              (& graph)
+              index
+              (&mut pending))))))
     graph))
 
 ;; The analysis reads nothing but the block list, so callers holding blocks
@@ -2304,7 +2305,7 @@
 
 (define (compiler-live-phi-out-build-seq-marking!
   [blocks : (& blocks ir.CompilerIrBlockSeq)]
-  [ids : (& ids live_label_map.Map)]
+  [ids : (& ids CompilerLiveLabelMap)]
   [phi-out : (&mut (__tl_dyn-array CompilerLiveI64Set))]
   [phi-out-starts : (&mut (__tl_dyn-array i64))]
   [block-has-phi : (&mut (__tl_dyn-array bool))]) : bool
@@ -2335,7 +2336,9 @@
     [(Nil) Nil]
     [(Dense items len)
       (let
-        [copy : (__tl_dyn-array i64) (__tl_make-array i64 len)]
+        [copy : (__tl_dyn-array i64)
+          (unsafe
+            (__tl_make-array-uninit i64 len))]
         (for [i (iterator.range 0 len)]
           (set! (array-ref copy i) (array-ref items i)))
         (Dense copy len))]))
@@ -2674,7 +2677,7 @@
 
 (define (compiler-live-phi-out-build-seq!
   [blocks : (& blocks ir.CompilerIrBlockSeq)]
-  [ids : (& ids live_label_map.Map)]
+  [ids : (& ids CompilerLiveLabelMap)]
   [phi-out : (&mut (__tl_dyn-array CompilerLiveI64Set))]
   [phi-out-starts : (&mut (__tl_dyn-array i64))]) : bool
   (let
@@ -2699,7 +2702,7 @@
 
 (define (compiler-live-block-graph-fill-successors-from-array!
   [blocks : (& blocks (__tl_dyn-array CompilerLiveBlock))]
-  [ids : (& ids live_label_map.Map)]
+  [ids : (& ids CompilerLiveLabelMap)]
   [successors : (&mut successors (__tl_dyn-array CompilerLiveIndexVec))]) : unit
   (for [index (iterator.range 0 (array-length blocks))]
     (set!
@@ -2714,13 +2717,13 @@
     [count : i64 (array-length blocks)]
     [successors : (__tl_dyn-array CompilerLiveIndexVec)
       (__tl_make-array CompilerLiveIndexVec count)]
-    [ids : live_label_map.Map (live_label_map.with-capacity (+ (* count 2) 1))]
+    [ids : CompilerLiveLabelMap (compiler-live-label-map-new count)]
     (for [i (iterator.range 0 count)]
-      (live_label_map.insert-if-absent-ref!
+      (compiler-live-label-map-insert!
         (&mut ids)
         (array-ref blocks i).label
-        i)
-      unit)
+        i
+        false))
     (compiler-live-block-graph-fill-successors-from-array!
       (& blocks)
       (& ids)
@@ -2753,38 +2756,12 @@
   [word-count : i64]
   [starts : (& (__tl_dyn-array CompilerLiveTransferStarts))]) : CompilerLiveBlockGraph
   (let
-    [pending : CompilerLiveWorklist
-      (compiler-live-worklist-new (array-length graph.blocks))]
-    [words : (__tl_dyn-array i64) (__tl_make-array i64 word-count)]
-    [words-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data words))]
-    [done : bool false]
-    (while (not done)
-      (let
-        [index : i64 (compiler-live-worklist-pick! (&mut pending))]
-        (if (< index 0)
-          (set! done true)
-          (let
-            [updated : CompilerLiveBlock
-              (compiler-live-recompute-block-graph
-                (owned_view.compiler-owned-array-element-shared-view
-                  graph.blocks
-                  index)
-                (& graph)
-                index
-                (& words)
-                words-data
-                (CompilerLiveTransferStarts
-                  (array-ref starts index).uses
-                  (array-ref starts index).defs))]
-            (unless
-              (compiler-live-block-liveness-eq?
-                (& (array-ref graph.blocks index))
-                (& updated))
-              (set! (array-ref graph.blocks index) updated)
-              (compiler-live-worklist-enqueue-predecessors!
-                (& graph)
-                index
-                (&mut pending)))))))
-    graph))
+    [empty-phi : (__tl_dyn-array CompilerLiveI64Set)
+      (__tl_make-array CompilerLiveI64Set 0)]
+    [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (compiler-live-fixpoint-ep
+      graph
+      (& empty-phi)
+      (& empty-starts)
+      word-count
+      starts)))

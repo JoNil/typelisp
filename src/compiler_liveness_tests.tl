@@ -96,9 +96,17 @@
         (compiler-live-set-remove (live.clone-compiler-live-i64-set (& a)) 66)
         32)]
     [deduplicated : live.CompilerLiveI64Set (compiler-live-set4 -1 31 31 66)]
+    [high-bits : live.CompilerLiveI64Set (compiler-live-set4 0 63 64 127)]
     [ok : bool true]
     (set! ok (and ok (live.compiler-live-set-eq? empty with-negative)))
     (set! ok (and ok (= (live.compiler-live-set-count a) 4)))
+    (set! ok (and ok (= (live.compiler-live-set-count high-bits) 4)))
+    (set! ok (and ok (= (live.compiler-live-set-word-count high-bits) 2)))
+    (set! ok (and ok (live.compiler-live-set-contains? high-bits 63)))
+    (set! ok (and ok (live.compiler-live-set-contains? high-bits 64)))
+    (set! ok (and ok (live.compiler-live-set-contains? high-bits 127)))
+    (set! ok (and ok (not (live.compiler-live-set-contains? high-bits 62))))
+    (set! ok (and ok (not (live.compiler-live-set-contains? high-bits 128))))
     (set! ok (and ok (live.compiler-live-set-contains? a 0)))
     (set! ok (and ok (live.compiler-live-set-contains? a 31)))
     (set! ok (and ok (live.compiler-live-set-contains? a 32)))
@@ -148,7 +156,7 @@
     [copy-count : i64 (live.compiler-live-scratch-copy-set! (& words) copied)]
     [copy-ok : bool
       (and
-        (= copy-count 5)
+        (= copy-count (live.compiler-live-var-word-count 131))
         (compiler-live-scratch-eq-set?
           (compiler-live-test-words-copy (& words))
           copy-count
@@ -157,7 +165,7 @@
     [grown-count : i64 (live.compiler-live-scratch-copy-set! (& words) grown)]
     [grown-ok : bool
       (and
-        (= grown-count 6)
+        (= grown-count (live.compiler-live-var-word-count 192))
         (compiler-live-scratch-eq-set?
           (compiler-live-test-words-copy (& words))
           grown-count
@@ -172,7 +180,7 @@
         step-defs)]
     [step-ok : bool
       (and
-        (= step-count 6)
+        (= step-count (live.compiler-live-var-word-count 192))
         (compiler-live-scratch-eq-set?
           (compiler-live-test-words-copy (& words))
           step-count
