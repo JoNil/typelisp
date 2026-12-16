@@ -20,12 +20,12 @@
 
 ;; Top-level and registry symbol keys are non-negative intern/composite ids.
 ;; Store key+1 so a zero-filled scalar key array is immediately a valid empty
-;; table. Parallel i64 arrays avoid the general hashmap's enum-slot
-;; initialization pass and keep the lookup hot path to two scalar loads per
-;; occupied probe.
+;; table. One interleaved i64[2 * capacity] array puts each key beside its
+;; value (16 B/slot, 4 slots/cache line) so a hit takes one L2d miss instead
+;; of two, without the general hashmap's enum-slot initialization pass.
 (defstruct CompilerSymbolMap
-  (keys (__tl_dyn-array i64))
-  (values (__tl_dyn-array i64))
+  (slots (__tl_dyn-array i64))
+  (shift i64)
   (len i64)
   (owner u64)
   ;; Read-only aliases share this cell. A copied count cannot hide a mutation.
@@ -410,19 +410,16 @@
     (compiler-symbol-kind-defenum)
     (compiler-registry-handle-owner-index handle)))
 
-(define (compiler-symbol-map-round-capacity [requested : i64]) : i64
-  (let
-    [capacity : i64 4]
-    (while (< capacity requested)
-      (set! capacity (* capacity 2)))
-    capacity))
-
 (define (compiler-symbol-map-with-capacity [requested : i64]) : CompilerSymbolMap
   (let
-    [capacity : i64 (compiler-symbol-map-round-capacity requested)]
+    [capacity : i64 4]
+    [shift : i64 62]
+    (while (< capacity requested)
+      (set! capacity (* capacity 2))
+      (-= shift 1))
     (CompilerSymbolMap
-      (__tl_make-array i64 capacity)
-      (__tl_make-array i64 capacity)
+      (__tl_make-array i64 (* capacity 2))
+      shift
       0
       (compiler-symbol-map-new-owner!)
       (box (cast 1 : u64)))))
@@ -433,36 +430,40 @@
 (define (compiler-symbol-map-missing-handle) : i64
   -1)
 
-(defmacro (compiler-symbol-map-first-slot [key : Expr] [capacity : Expr]) : i64
+(defmacro (compiler-symbol-map-first-slot
+  [key : Expr]
+  [capacity : Expr]
+  [shift : Expr]) : i64
   `(let
     ;; Opaque structural handles and direct name IDs are both session-stable
-    ;; integers. Fold high owner bits before the power-of-two mask so adjacent
-    ;; record slots do not form one long linear-probe cluster.
+    ;; integers. Fold high owner bits, then take the top log2(capacity) bits of
+    ;; the Fibonacci product so adjacent keys spread across probe slots.
     [k : i64 ,key]
     [folded : i64 (bit-xor k (bit-xor (shr k 17) (shr k 34)))]
-    (bit-and (* folded 6364136223846793005) (- ,capacity 1))))
+    (bit-and
+      (cast
+        (shr (cast (* folded -7046029254386353131) : u64) (cast ,shift : u64))
+        : i64)
+      (- ,capacity 1))))
 
 (define (compiler-symbol-map-lookup-handle-id
   [map : (& map CompilerSymbolMap)]
   [key : i64]) : i64
   (let
-    [keys : (__tl_dyn-array i64) map.keys]
-    [values : (__tl_dyn-array i64) map.values]
-    [capacity : i64 (array-length keys)]
+    [slots : (__tl_dyn-array i64) map.slots]
+    [capacity : i64 (shr (array-length slots) 1)]
     (if (<= capacity 0)
       (compiler-symbol-map-missing-handle)
       (let
         ;; The masked slot is always in bounds, so the probe reads raw slot
         ;; data like the put path instead of paying a bounds check per probe.
-        [key-data : (Ptr i64)
+        [data : (Ptr i64)
           (unsafe
-            (ptr-cast (__tl_array-data keys) : (Ptr i64)))]
-        [value-data : (Ptr i64)
-          (unsafe
-            (ptr-cast (__tl_array-data values) : (Ptr i64)))]
+            (ptr-cast (__tl_array-data slots) : (Ptr i64)))]
         [encoded : i64 (+ key 1)]
-        [slot : i64 (compiler-symbol-map-first-slot key capacity)]
+        [slot : i64 (compiler-symbol-map-first-slot key capacity map.shift)]
         [mask : i64 (- capacity 1)]
+        [at : i64 (shl slot 1)]
         ;; Put grows before occupied slots reach 75%, so every table always
         ;; contains an empty slot. Probing therefore terminates on zero without
         ;; a redundant full-capacity counter in this hot loop.
@@ -470,14 +471,16 @@
           (let
             [present : i64
               (unsafe
-                (ptr-read (ptr-offset key-data slot)))]
+                (ptr-read (ptr-offset data at)))]
             (cond
               [(= present 0) (return (compiler-symbol-map-missing-handle))]
               [(= present encoded)
                 (return
                   (unsafe
-                    (ptr-read (ptr-offset value-data slot))))]
-              [else (set! slot (bit-and (+ slot 1) mask))])))
+                    (ptr-read (ptr-offset data (+ at 1)))))]
+              [else
+                (set! slot (bit-and (+ slot 1) mask))
+                (set! at (shl slot 1))])))
         (compiler-symbol-map-missing-handle)))))
 
 (define (compiler-symbol-map-put-no-grow!
@@ -485,88 +488,88 @@
   [key : i64]
   [handle : i64]) : unit
   (let
-    [keys : (__tl_dyn-array i64) map.keys]
-    [values : (__tl_dyn-array i64) map.values]
-    [key-data : (MutPtr i64)
+    [slots : (__tl_dyn-array i64) map.slots]
+    [data : (MutPtr i64)
       (unsafe
-        (ptr-cast (__tl_array-data keys) : (MutPtr i64)))]
-    [value-data : (MutPtr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data values) : (MutPtr i64)))]
-    [capacity : i64 (array-length keys)]
+        (ptr-cast (__tl_array-data slots) : (MutPtr i64)))]
+    [capacity : i64 (shr (array-length slots) 1)]
     [mask : i64 (- capacity 1)]
     [encoded : i64 (+ key 1)]
-    [slot : i64 (compiler-symbol-map-first-slot key capacity)]
+    [slot : i64 (compiler-symbol-map-first-slot key capacity map.shift)]
+    [at : i64 (shl slot 1)]
     (compiler-symbol-map-mutated! map)
     ;; Growth keeps one empty slot in every probe sequence.
     (while true
       (let
         [present : i64
           (unsafe
-            (ptr-read (ptr-offset key-data slot)))]
+            (ptr-read (ptr-offset data at)))]
         (cond
           [(= present 0)
             (unsafe
-              (ptr-write! (ptr-offset key-data slot) encoded)
-              (ptr-write! (ptr-offset value-data slot) handle))
+              (ptr-write! (ptr-offset data at) encoded)
+              (ptr-write! (ptr-offset data (+ at 1)) handle))
             (+= map.len 1)
             (return unit)]
           [(= present encoded)
             (unsafe
-              (ptr-write! (ptr-offset value-data slot) handle))
+              (ptr-write! (ptr-offset data (+ at 1)) handle))
             (return unit)]
-          [else (set! slot (bit-and (+ slot 1) mask))])))
+          [else
+            (set! slot (bit-and (+ slot 1) mask))
+            (set! at (shl slot 1))])))
     unit))
 
 (define (compiler-symbol-map-grow! [map : (&mut map CompilerSymbolMap)]) : unit
   (let
-    [old-capacity : i64 (array-length map.keys)]
+    [old-capacity : i64 (shr (array-length map.slots) 1)]
     [new-capacity : i64
       (if (> old-capacity 0)
         (* old-capacity 2)
         4)]
+    [new-shift : i64 (- map.shift 1)]
     [mask : i64 (- new-capacity 1)]
-    ;; The old tables are taken out as the map gets fresh ones.
-    [old-keys : (__tl_dyn-array i64)
-      (replace! map.keys (__tl_make-array i64 new-capacity))]
-    [old-values : (__tl_dyn-array i64)
-      (replace! map.values (__tl_make-array i64 new-capacity))]
-    [old-key-data : (Ptr i64)
+    ;; The old table is taken out as the map gets a fresh one.
+    [old-slots : (__tl_dyn-array i64)
+      (replace! map.slots (__tl_make-array i64 (* new-capacity 2)))]
+    [old-data : (Ptr i64)
       (unsafe
-        (ptr-cast (__tl_array-data old-keys) : (Ptr i64)))]
-    [old-val-data : (Ptr i64)
+        (ptr-cast (__tl_array-data old-slots) : (Ptr i64)))]
+    [new-data : (MutPtr i64)
       (unsafe
-        (ptr-cast (__tl_array-data old-values) : (Ptr i64)))]
-    [new-key-data : (MutPtr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data map.keys) : (MutPtr i64)))]
-    [new-val-data : (MutPtr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data map.values) : (MutPtr i64)))]
+        (ptr-cast (__tl_array-data map.slots) : (MutPtr i64)))]
     [copied : i64 0]
+    (set! map.shift new-shift)
     ;; Even an empty reallocation invalidates a captured resolver. Appends
     ;; deliberately invalidate too; no prefix-preservation claim is made.
     (compiler-symbol-map-mutated! map)
     (for [i (iterator.range 0 old-capacity)]
       (let
+        [old-at : i64 (shl i 1)]
         [encoded : i64
           (unsafe
-            (ptr-read (ptr-offset old-key-data i)))]
+            (ptr-read (ptr-offset old-data old-at)))]
         (when
           (> encoded 0)
           (let
             [slot : i64
-              (compiler-symbol-map-first-slot (- encoded 1) new-capacity)]
+              (compiler-symbol-map-first-slot
+                (- encoded 1)
+                new-capacity
+                new-shift)]
+            [new-at : i64 (shl slot 1)]
+            [value : i64
+              (unsafe
+                (ptr-read (ptr-offset old-data (+ old-at 1))))]
             (while (!=
               (unsafe
-                (ptr-read (ptr-offset new-key-data slot)))
+                (ptr-read (ptr-offset new-data new-at)))
               0)
-              (set! slot (bit-and (+ slot 1) mask)))
+              (set! slot (bit-and (+ slot 1) mask))
+              (set! new-at (shl slot 1)))
             (unsafe
-              (ptr-write! (ptr-offset new-key-data slot) encoded)
-              (ptr-write!
-                (ptr-offset new-val-data slot)
-                (ptr-read (ptr-offset old-val-data i))))
+              (ptr-write! (ptr-offset new-data new-at) encoded)
+              (ptr-write! (ptr-offset new-data (+ new-at 1)) value))
             (+= copied 1)))))
     (set! map.len copied)))
 
@@ -575,36 +578,36 @@
   [key : i64]
   [handle : i64]) : bool
   (let
-    [capacity : i64 (array-length map.keys)]
+    [capacity : i64 (shr (array-length map.slots) 1)]
     (when
       (or (<= capacity 0) (>= (* map.len 4) (* capacity 3)))
       (compiler-symbol-map-grow! map)
-      (set! capacity (array-length map.keys)))
+      (set! capacity (shr (array-length map.slots) 1)))
     (let
-      [key-data : (MutPtr i64)
+      [data : (MutPtr i64)
         (unsafe
-          (ptr-cast (__tl_array-data map.keys) : (MutPtr i64)))]
-      [value-data : (MutPtr i64)
-        (unsafe
-          (ptr-cast (__tl_array-data map.values) : (MutPtr i64)))]
+          (ptr-cast (__tl_array-data map.slots) : (MutPtr i64)))]
       [mask : i64 (- capacity 1)]
       [encoded : i64 (+ key 1)]
-      [slot : i64 (compiler-symbol-map-first-slot key capacity)]
+      [slot : i64 (compiler-symbol-map-first-slot key capacity map.shift)]
+      [at : i64 (shl slot 1)]
       (while true
         (let
           [present : i64
             (unsafe
-              (ptr-read (ptr-offset key-data slot)))]
+              (ptr-read (ptr-offset data at)))]
           (cond
             [(= present 0)
               (compiler-symbol-map-mutated! map)
               (unsafe
-                (ptr-write! (ptr-offset key-data slot) encoded)
-                (ptr-write! (ptr-offset value-data slot) handle))
+                (ptr-write! (ptr-offset data at) encoded)
+                (ptr-write! (ptr-offset data (+ at 1)) handle))
               (+= map.len 1)
               (return true)]
             [(= present encoded) (return false)]
-            [else (set! slot (bit-and (+ slot 1) mask))])))
+            [else
+              (set! slot (bit-and (+ slot 1) mask))
+              (set! at (shl slot 1))])))
       false)))
 
 (define (compiler-symbol-map-put!
@@ -612,7 +615,7 @@
   [key : i64]
   [handle : i64]) : unit
   (let
-    [capacity : i64 (array-length map.keys)]
+    [capacity : i64 (shr (array-length map.slots) 1)]
     (if (or (<= capacity 0) (>= (* map.len 4) (* capacity 3)))
       (compiler-symbol-map-grow! map)
       unit)
@@ -723,7 +726,7 @@
       (CompilerSymbolsMapStamp
         (cast
           (unsafe
-            (ptr->int (ptr-cast (__tl_array-data types.keys) : (Ptr i64))))
+            (ptr->int (ptr-cast (__tl_array-data types.slots) : (Ptr i64))))
           : i64)
         types.len)]))
 
@@ -733,7 +736,7 @@
       (CompilerSymbolsMapStamp
         (cast
           (unsafe
-            (ptr->int (ptr-cast (__tl_array-data values.keys) : (Ptr i64))))
+            (ptr->int (ptr-cast (__tl_array-data values.slots) : (Ptr i64))))
           : i64)
         values.len)]))
 
