@@ -162,8 +162,8 @@ coverage	enum:stdlib.format/FormatLayout	unreviewed
 coverage	enum:stdlib.format/FormatResult	unreviewed
 coverage	enum:stdlib.fs/FsDirectoryPayload	unreviewed
 coverage	enum:stdlib.fs/FsFileKind	unreviewed
-coverage	enum:stdlib.fs/FsLinuxDirectoryPage	unreviewed
 coverage	enum:stdlib.fs/FsWindowsNtCreateResult	unreviewed
+coverage	enum:stdlib.fs/LinuxDirectoryItem	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileIdentity	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileKind	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileLock	unreviewed
@@ -176,6 +176,7 @@ coverage	enum:stdlib.fs_rooted/Outcome	unreviewed
 coverage	enum:stdlib.fs_rooted/ReadResult	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedFileMode	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/FsLinuxRootedResult	unreviewed
+coverage	enum:stdlib.fs_rooted_linux/LinuxRootedAdmission	unreviewed
 coverage	enum:stdlib.fs_rooted_linux/LinuxRootedReadStep	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/DirectoryItem	unreviewed
 coverage	enum:stdlib.fs_rooted_windows/Durability	unreviewed
@@ -509,7 +510,7 @@ coverage	function:stdlib.fs/fs-windows-file-kind-from-attributes	unreviewed
 coverage	function:stdlib.fs/fs-windows-nonzero-status	unreviewed
 coverage	function:stdlib.fs/fs-windows-transient-error-code?	unreviewed
 coverage	function:stdlib.fs/last-separator-index	unreviewed
-coverage	function:stdlib.fs/linux-directory-scan	unreviewed
+coverage	function:stdlib.fs/linux-dirent-next!	unreviewed
 coverage	function:stdlib.fs/linux-file-kind-from-mode	unreviewed
 coverage	function:stdlib.fs/linux-read-dir-fd	unreviewed
 coverage	function:stdlib.fs/linux-read-dir-page!	unreviewed
@@ -522,6 +523,7 @@ coverage	function:stdlib.fs/path-absolute?	unreviewed
 coverage	function:stdlib.fs/path-ends-separator?	unreviewed
 coverage	function:stdlib.fs/path-separator?	unreviewed
 coverage	function:stdlib.fs/path-starts-separator?	unreviewed
+coverage	function:stdlib.fs/read-dir-name-length	unreviewed
 coverage	function:stdlib.fs/string-vector-contains?	unreviewed
 coverage	function:stdlib.fs/string-vector-len	unreviewed
 coverage	function:stdlib.fs/string-vector-new	unreviewed
@@ -561,6 +563,7 @@ coverage	function:stdlib.fs_rooted/reopen-directory	unreviewed
 coverage	function:stdlib.fs_rooted/windows-mutation	unreviewed
 coverage	function:stdlib.fs_rooted/windows-outcome	unreviewed
 coverage	function:stdlib.fs_rooted/windows-status	unreviewed
+coverage	function:stdlib.fs_rooted_linux/linux-rooted-admission-result	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-admit-directory	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-admit-reader	unreviewed
 coverage	function:stdlib.fs_rooted_linux/linux-rooted-after-source-mode	unreviewed
@@ -762,6 +765,7 @@ coverage	function:stdlib.io/windows-create-file	unreviewed
 coverage	function:stdlib.io/windows-device-path?	unreviewed
 coverage	function:stdlib.io/windows-extended-path	unreviewed
 coverage	function:stdlib.io/windows-extended-path-error	unreviewed
+coverage	function:stdlib.io/windows-extended-wide-path	unreviewed
 coverage	function:stdlib.io/windows-file-api-codepage	unreviewed
 coverage	function:stdlib.io_caller_result/read-file-or-result-borrowed?	unreviewed
 coverage	function:stdlib.io_caller_result/read-file-or-result-owned?	unreviewed
@@ -1557,7 +1561,6 @@ coverage	struct:stdlib.format/Formatter	unreviewed
 coverage	struct:stdlib.fs/FsFileIdentity	unreviewed
 coverage	struct:stdlib.fs/FsFileLock	unreviewed
 coverage	struct:stdlib.fs/FsFileMetadataProbe	unreviewed
-coverage	struct:stdlib.fs/FsLinuxDirectoryScan	unreviewed
 coverage	struct:stdlib.fs/FsMetadata	unreviewed
 coverage	struct:stdlib.fs/FsStringVector	unreviewed
 coverage	struct:stdlib.fs/FsWindowsIoStatusBlock	unreviewed

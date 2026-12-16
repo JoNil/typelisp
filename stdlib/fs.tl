@@ -1251,62 +1251,46 @@
         (ptr-read (ptr-offset ptr offset)))
       : i64)))
 
-;: Append a raw entry name only when its terminator occurs within `capacity`.
-;: The caller must prove that `name` addresses that many initialized bytes.
+;: Return -1 for an empty or unterminated name, zero for dot entries,
+;: otherwise the byte length. The caller proves capacity bytes are live.
 (unsafe
-  (define (read-dir-append-bounded-entry!
-    [out : (&mut out byte_buf_core.ByteBufBuilder)]
-    [name : (Ptr u8)]
-    [capacity : i64]
-    [separator : u8]) : bool
-    (if (<= capacity 0)
-      false
+  (define (read-dir-name-length [name : (Ptr u8)] [capacity : i64]) : i64
+    (unsafe
       (let
         [len : i64 0]
-        [terminated : bool false]
-        (while (and (< len capacity) (not terminated))
-          (if (=
-            (unsafe
-              (c-string-byte name len))
-            0)
-            (set! terminated true)
-            (set! len (+ len 1))))
-        (if (not terminated)
-          false
-          (let
-            [dot-entry : bool
-              (or
-                (and
-                  (= len 1)
-                  (=
-                    (unsafe
-                      (c-string-byte name 0))
-                    46))
-                (and
-                  (= len 2)
-                  (=
-                    (unsafe
-                      (c-string-byte name 0))
-                    46)
-                  (=
-                    (unsafe
-                      (c-string-byte name 1))
-                    46)))]
-            (if dot-entry
-              true
-              (let
-                [index : i64 0]
-                (byte_buf_core.byte-buf-builder-reserve out (+ len 1))
-                (while (< index len)
-                  (byte_buf_core.byte-buf-builder-push
-                    out
-                    (cast
-                      (unsafe
-                        (c-string-byte name index))
-                      : u8))
-                  (set! index (+ index 1)))
-                (byte_buf_core.byte-buf-builder-push out separator)
-                true))))))))
+        (while (and (< len capacity) (!= (c-string-byte name len) 0))
+          (+= len 1))
+        (cond
+          [(or (= len 0) (>= len capacity)) -1]
+          [(and
+              (= (c-string-byte name 0) 46)
+              (or (= len 1) (and (= len 2) (= (c-string-byte name 1) 46))))
+            0]
+          [else len])))))
+
+;: Append one bounded name from the Windows conversion buffer.
+(cfg
+  windows
+  (unsafe
+    (define (read-dir-append-bounded-entry!
+      [out : (&mut out byte_buf_core.ByteBufBuilder)]
+      [name : (Ptr u8)]
+      [capacity : i64]
+      [separator : u8]) : bool
+      (unsafe
+        (let
+          [len (read-dir-name-length name capacity)]
+          [index : i64 0]
+          (when (< len 0) (return false))
+          (when (= len 0) (return true))
+          (byte_buf_core.byte-buf-builder-reserve out (+ len 1))
+          (while (< index len)
+            (byte_buf_core.byte-buf-builder-push
+              out
+              (cast (c-string-byte name index) : u8))
+            (+= index 1))
+          (byte_buf_core.byte-buf-builder-push out separator)
+          true)))))
 
 ;: A complete directory scan payload or the status of a failed scan.
 (defenum FsDirectoryPayload
@@ -1367,6 +1351,55 @@
           (unsafe
             (io.linux-syscall-close fd)))))))
 
+;: A non-dot name range within the live getdents64 page, or a terminal state.
+(cfg
+  (not windows)
+  (defenum LinuxDirectoryItem
+    (DirectoryName i64 i64)
+    (PageEnd)
+    (Malformed)))
+
+;: Advance only over complete records. Leave the name in the page so callers
+;: can stop before appending it or allocating any more output storage.
+(cfg
+  (not windows)
+  (define (linux-dirent-next!
+    [buf : (& (__tl_dyn-array u8))]
+    [read-count : i64]
+    [cursor : (&mut i64)]) : LinuxDirectoryItem
+    (let
+      [base (io.array-const-ptr (deref buf))]
+      [offset (deref cursor)]
+      (when
+        (or
+          (< offset 0)
+          (> offset read-count)
+          (> read-count (array-length buf)))
+        (return Malformed))
+      (while (< offset read-count)
+        (let
+          [remaining (- read-count offset)]
+          (when (< remaining fs-linux-dirent-min-size) (return Malformed))
+          (let
+            [reclen
+              (unsafe
+                (linux-dirent-reclen base offset))]
+            (when
+              (or (< reclen fs-linux-dirent-min-size) (> reclen remaining))
+              (return Malformed))
+            (let
+              [start (+ offset fs-linux-dirent-name-offset)]
+              [length
+                (unsafe
+                  (read-dir-name-length
+                    (linux-dirent-name base offset)
+                    (- reclen fs-linux-dirent-name-offset)))]
+              (when (< length 0) (return Malformed))
+              (+= offset reclen)
+              (set! (deref cursor) offset)
+              (when (> length 0) (return (DirectoryName start length)))))))
+      PageEnd)))
+
 ;: Append entries from one Linux getdents64 buffer page.
 (cfg
   (not windows)
@@ -1376,35 +1409,19 @@
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [separator : u8]) : bool
     (let
-      [buffer-len : i64 (array-length buf)]
-      [base : (Ptr u8) (io.array-const-ptr (deref buf))]
       [offset : i64 0]
-      (if (or (< read-count 0) (> read-count buffer-len))
-        false
-        (begin
-          (while (< offset read-count)
-            (let
-              [remaining : i64 (- read-count offset)]
-              (when (< remaining fs-linux-dirent-min-size) (return false))
-              (let
-                [reclen : i64
-                  (unsafe
-                    (linux-dirent-reclen base offset))]
-                (when
-                  (or (< reclen fs-linux-dirent-min-size) (> reclen remaining))
-                  (return false))
-                (when
-                  (not
-                    (unsafe
-                      (read-dir-append-bounded-entry!
-                        out
-                        (unsafe
-                          (linux-dirent-name base offset))
-                        (- reclen fs-linux-dirent-name-offset)
-                        separator)))
-                  (return false))
-                (set! offset (+ offset reclen)))))
-          true)))))
+      (while true
+        (match (linux-dirent-next! buf read-count (&mut offset))
+          [(Malformed) (return false)]
+          [(PageEnd) (return true)]
+          [(DirectoryName start length)
+            (byte_buf_core.byte-buf-builder-append-array-range
+              out
+              buf
+              start
+              length)
+            (byte_buf_core.byte-buf-builder-push out separator)]))
+      false)))
 
 ;: A cancellation boundary within one read-only directory walk.
 (defenum RootedReadStep
@@ -1417,56 +1434,22 @@
   (ReadBytes)
   (CheckEntry))
 
-;: Reuse one getdents64 buffer while accumulating directory names.
-(cfg
-  (not windows)
-  (defstruct FsLinuxDirectoryScan
-    (buf (__tl_dyn-array u8))
-    (out byte_buf_core.ByteBufBuilder)))
-
-;: Start a scan with no entries.
-(cfg
-  (not windows)
-  (define (linux-directory-scan) : FsLinuxDirectoryScan
-    (FsLinuxDirectoryScan
-      (__tl_make-array u8 fs-read-dir-buffer-size)
-      (byte_buf_core.byte-buf-builder-new))))
-
-;: A page was appended, or the scan reached EOF or failed.
-(cfg
-  (not windows)
-  (defenum FsLinuxDirectoryPage
-    (DirectoryMore)
-    (DirectoryDone FsDirectoryPayload)))
-
-;: Read one bounded page from a borrowed descriptor. The caller owns the
-;: close and decides whether to continue between pages.
+;: Read a page from a borrowed descriptor. Return the number of live bytes,
+;: zero at EOF or the negated host error. The caller owns the close.
 (cfg
   (not windows)
   (unsafe
-    (define (linux-read-dir-page!
-      [fd : i64]
-      [separator : u8]
-      [scan : (&mut FsLinuxDirectoryScan)]) : FsLinuxDirectoryPage
+    (define (linux-read-dir-page! [fd : i64] [buf : (&mut (__tl_dyn-array u8))]) : i64
       (let
-        [count : i64
+        [count
           (unsafe
             (linux-syscall-getdents64
               fd
-              (io.array-ptr scan.buf)
-              (array-length scan.buf)))]
-        (cond
-          [(< count 0) (DirectoryDone (DirectoryError (io.last-error-code)))]
-          [(= count 0)
-            (DirectoryDone
-              (DirectoryPayload (read-dir-bytes-string (& scan.out))))]
-          [(linux-read-dir-append-page!
-              (& scan.buf)
-              count
-              (&mut scan.out)
-              separator)
-            (DirectoryMore)]
-          [else (DirectoryDone (DirectoryError io.io-status-io-error))])))))
+              (io.array-ptr (deref buf))
+              (array-length buf)))]
+        (if (< count 0)
+          (- 0 (io.last-error-code))
+          count)))))
 
 ;: List a retained readable directory descriptor. The caller owns its close.
 (cfg
@@ -1474,15 +1457,27 @@
   (unsafe
     (define (linux-read-dir-fd [fd : i64] [separator : u8] [byte-limit : i64]) : FsDirectoryPayload
       (let
-        [scan (linux-directory-scan)]
+        [buf (__tl_make-array u8 fs-read-dir-buffer-size)]
+        [out (byte_buf_core.byte-buf-builder-new)]
         (while true
-          (match (unsafe
-            (linux-read-dir-page! fd separator (&mut scan)))
-            [(DirectoryDone result) (return result)]
-            [(DirectoryMore)
-              (when
-                (> scan.out.len byte-limit)
-                (return (DirectoryError io.io-status-io-error)))]))
+          (let
+            [count
+              (unsafe
+                (linux-read-dir-page! fd (&mut buf)))]
+            (cond
+              [(< count 0) (return (DirectoryError (- 0 count)))]
+              [(= count 0)
+                (return (DirectoryPayload (read-dir-bytes-string (& out))))]
+              [(or
+                  (not
+                    (linux-read-dir-append-page!
+                      (& buf)
+                      count
+                      (&mut out)
+                      separator))
+                  (> out.len byte-limit))
+                (return (DirectoryError io.io-status-io-error))]
+              [else unit])))
         (DirectoryError io.io-status-io-error)))))
 
 ;: Return the Linux directory listing payload.

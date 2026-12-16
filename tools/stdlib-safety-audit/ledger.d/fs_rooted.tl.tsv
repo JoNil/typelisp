@@ -75,10 +75,7 @@ call	function:stdlib.fs_rooted/linux-component-outcome	function:stdlib.string/in
 call	function:stdlib.fs_rooted/linux-component-outcome	function:stdlib.string/string-length
 call	function:stdlib.fs_rooted/linux-component-outcome	function:stdlib.string_utf8/validate
 call	function:stdlib.fs_rooted/list-directory	function:stdlib.fs_rooted/linux-outcome
-call	function:stdlib.fs_rooted/list-directory	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/list-directory	function:stdlib.fs_rooted_linux/linux-rooted-list-directory
-call	function:stdlib.fs_rooted/list-directory	function:stdlib.string/index-of-byte
-call	function:stdlib.fs_rooted/list-directory	function:stdlib.string/string-length
 call	function:stdlib.fs_rooted/open-reader	function:stdlib.fs_rooted/linux-component-outcome
 call	function:stdlib.fs_rooted/open-reader	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/open-reader	function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file
@@ -113,25 +110,25 @@ call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/linux-
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-failed-directory
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_linux/linux-rooted-inspect-directory
-decl	enum:stdlib.fs_rooted/FileMode	enum	stdlib/fs_rooted.tl	784	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted/FileMode	enum	stdlib/fs_rooted.tl	770	1	ordinary	-	-	-
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
-decl	enum:stdlib.fs_rooted/ReadResult	enum	stdlib/fs_rooted.tl	559	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/check-reader	function	stdlib/fs_rooted.tl	533	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	769	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	776	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted/ReadResult	enum	stdlib/fs_rooted.tl	545	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/check-reader	function	stdlib/fs_rooted.tl	519	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	755	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	762	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/close-file-identity!	function	stdlib/fs_rooted.tl	392	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-reader!	function	stdlib/fs_rooted.tl	599	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-reader!	function	stdlib/fs_rooted.tl	585	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/continue-read	function	stdlib/fs_rooted.tl	416	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	225	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	279	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	243	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	634	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	607	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	620	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	593	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	166	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/empty-file-identity	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-at	function	stdlib/fs_rooted.tl	352	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	178	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	791	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	777	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	91	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/inspect-root	function	stdlib/fs_rooted.tl	402	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-component-outcome	function	stdlib/fs_rooted.tl	208	3	ordinary	-	-	-
@@ -139,23 +136,23 @@ decl	function:stdlib.fs_rooted/linux-outcome	function	stdlib/fs_rooted.tl	101	3	
 decl	function:stdlib.fs_rooted/list-directory	function	stdlib/fs_rooted.tl	442	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/never-cancelled	function	stdlib/fs_rooted.tl	95	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	85	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/open-reader	function	stdlib/fs_rooted.tl	498	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/open-reader	function	stdlib/fs_rooted.tl	484	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	192	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	669	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	703	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/read-into!	function	stdlib/fs_rooted.tl	565	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/reader-status	function	stdlib/fs_rooted.tl	518	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	655	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	689	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/read-into!	function	stdlib/fs_rooted.tl	551	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/reader-status	function	stdlib/fs_rooted.tl	504	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/record-file!	function	stdlib/fs_rooted.tl	324	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	752	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	732	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	738	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	718	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	420	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Directory	struct	stdlib/fs_rooted.tl	57	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/File	struct	stdlib/fs_rooted.tl	72	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/FileIdentity	struct	stdlib/fs_rooted.tl	298	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Finished	struct	stdlib/fs_rooted.tl	50	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Listing	struct	stdlib/fs_rooted.tl	435	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	614	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted/Reader	struct	stdlib/fs_rooted.tl	486	3	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	600	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/Reader	struct	stdlib/fs_rooted.tl	472	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Status	struct	stdlib/fs_rooted.tl	45	1	ordinary	-	-	-
 operation	function:stdlib.fs_rooted/check-reader	surface:!=
 operation	function:stdlib.fs_rooted/check-reader	surface:begin
@@ -184,15 +181,10 @@ operation	function:stdlib.fs_rooted/linux-component-outcome	surface:>=
 operation	function:stdlib.fs_rooted/linux-component-outcome	surface:cast
 operation	function:stdlib.fs_rooted/linux-component-outcome	surface:if
 operation	function:stdlib.fs_rooted/linux-component-outcome	surface:not
-operation	function:stdlib.fs_rooted/list-directory	surface:+
 operation	function:stdlib.fs_rooted/list-directory	surface:<
-operation	function:stdlib.fs_rooted/list-directory	surface:<=
-operation	function:stdlib.fs_rooted/list-directory	surface:>=
 operation	function:stdlib.fs_rooted/list-directory	surface:begin
-operation	function:stdlib.fs_rooted/list-directory	surface:cast
 operation	function:stdlib.fs_rooted/list-directory	surface:if
 operation	function:stdlib.fs_rooted/list-directory	surface:return
-operation	function:stdlib.fs_rooted/list-directory	surface:while
 operation	function:stdlib.fs_rooted/open-reader	surface:if
 operation	function:stdlib.fs_rooted/open-root	surface:-
 operation	function:stdlib.fs_rooted/open-root	surface:=
@@ -534,6 +526,7 @@ reaches-operation	function:stdlib.fs_rooted/linux-component-outcome	surface:stri
 reaches-operation	function:stdlib.fs_rooted/linux-component-outcome	surface:string-length
 reaches-operation	function:stdlib.fs_rooted/linux-component-outcome	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/linux-component-outcome	surface:while
+reaches-operation	function:stdlib.fs_rooted/list-directory	surface:!=
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:+
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:-
 reaches-operation	function:stdlib.fs_rooted/list-directory	surface:<
@@ -896,7 +889,6 @@ scc	struct:stdlib.fs_rooted/Mutation	struct:stdlib.fs_rooted/Mutation
 scc	struct:stdlib.fs_rooted/Reader	struct:stdlib.fs_rooted/Reader
 scc	struct:stdlib.fs_rooted/Status	struct:stdlib.fs_rooted/Status
 unresolved-call	function:stdlib.fs_rooted/check-reader	unknown#1
-unresolved-call	function:stdlib.fs_rooted/list-directory	unknown#1
 unresolved-call	function:stdlib.fs_rooted/open-reader	unknown#1
 unresolved-call	function:stdlib.fs_rooted/read-into!	unknown#1
 unsafe-declaration-path	function:stdlib.fs_rooted/check-reader	present
@@ -975,11 +967,8 @@ call	function:stdlib.fs_rooted/finish!	function:stdlib.fs_rooted/windows-status
 call	function:stdlib.fs_rooted/finish!	function:stdlib.fs_rooted_windows/finish!
 call	function:stdlib.fs_rooted/finished?	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/inspect-root	function:stdlib.fs_rooted_windows/inspect-root
-call	function:stdlib.fs_rooted/list-directory	function:stdlib.fs_rooted/ok?
 call	function:stdlib.fs_rooted/list-directory	function:stdlib.fs_rooted/windows-status
 call	function:stdlib.fs_rooted/list-directory	function:stdlib.fs_rooted_windows/list-directory
-call	function:stdlib.fs_rooted/list-directory	function:stdlib.string/index-of-byte
-call	function:stdlib.fs_rooted/list-directory	function:stdlib.string/string-length
 call	function:stdlib.fs_rooted/open-reader	function:stdlib.fs_rooted_windows/inspect-reader
 call	function:stdlib.fs_rooted/open-root	function:stdlib.fs_rooted_windows/open-root
 call	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted/windows-mutation
@@ -1002,41 +991,41 @@ call	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted_wind
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted_windows/inspect-directory
 call	function:stdlib.fs_rooted/windows-mutation	function:stdlib.fs_rooted/windows-outcome
 call	function:stdlib.fs_rooted/windows-status	function:stdlib.fs_rooted/windows-outcome
-decl	enum:stdlib.fs_rooted/FileMode	enum	stdlib/fs_rooted.tl	784	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted/FileMode	enum	stdlib/fs_rooted.tl	770	1	ordinary	-	-	-
 decl	enum:stdlib.fs_rooted/Outcome	enum	stdlib/fs_rooted.tl	22	1	ordinary	-	-	-
-decl	enum:stdlib.fs_rooted/ReadResult	enum	stdlib/fs_rooted.tl	559	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/check-reader	function	stdlib/fs_rooted.tl	533	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	769	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	776	1	ordinary	-	-	-
+decl	enum:stdlib.fs_rooted/ReadResult	enum	stdlib/fs_rooted.tl	545	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/check-reader	function	stdlib/fs_rooted.tl	519	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	755	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	762	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/close-file-identity!	function	stdlib/fs_rooted.tl	392	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-reader!	function	stdlib/fs_rooted.tl	599	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-reader!	function	stdlib/fs_rooted.tl	585	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/continue-read	function	stdlib/fs_rooted.tl	416	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	225	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	279	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	243	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	634	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	607	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-at	function	stdlib/fs_rooted.tl	620	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	593	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	166	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/empty-file-identity	function	stdlib/fs_rooted.tl	312	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-at	function	stdlib/fs_rooted.tl	352	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	178	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	791	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	777	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	91	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/inspect-root	function	stdlib/fs_rooted.tl	402	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/list-directory	function	stdlib/fs_rooted.tl	442	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/never-cancelled	function	stdlib/fs_rooted.tl	95	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	85	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/open-reader	function	stdlib/fs_rooted.tl	498	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/open-reader	function	stdlib/fs_rooted.tl	484	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	192	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	669	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	703	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/read-into!	function	stdlib/fs_rooted.tl	565	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/reader-status	function	stdlib/fs_rooted.tl	518	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	655	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	689	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/read-into!	function	stdlib/fs_rooted.tl	551	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/reader-status	function	stdlib/fs_rooted.tl	504	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/record-file!	function	stdlib/fs_rooted.tl	324	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	752	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	732	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	738	1	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	718	1	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	420	1	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/windows-mutation	function	stdlib/fs_rooted.tl	621	3	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/windows-mutation	function	stdlib/fs_rooted.tl	607	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/windows-outcome	function	stdlib/fs_rooted.tl	126	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/windows-status	function	stdlib/fs_rooted.tl	162	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Directory	struct	stdlib/fs_rooted.tl	65	3	ordinary	-	-	-
@@ -1044,8 +1033,8 @@ decl	struct:stdlib.fs_rooted/File	struct	stdlib/fs_rooted.tl	80	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/FileIdentity	struct	stdlib/fs_rooted.tl	306	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Finished	struct	stdlib/fs_rooted.tl	50	1	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Listing	struct	stdlib/fs_rooted.tl	435	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	614	1	ordinary	-	-	-
-decl	struct:stdlib.fs_rooted/Reader	struct	stdlib/fs_rooted.tl	493	3	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/Mutation	struct	stdlib/fs_rooted.tl	600	1	ordinary	-	-	-
+decl	struct:stdlib.fs_rooted/Reader	struct	stdlib/fs_rooted.tl	479	3	ordinary	-	-	-
 decl	struct:stdlib.fs_rooted/Status	struct	stdlib/fs_rooted.tl	45	1	ordinary	-	-	-
 operation	function:stdlib.fs_rooted/check-reader	surface:!=
 operation	function:stdlib.fs_rooted/check-reader	surface:begin
@@ -1059,15 +1048,10 @@ operation	function:stdlib.fs_rooted/file-at	surface:if
 operation	function:stdlib.fs_rooted/file-at	surface:not
 operation	function:stdlib.fs_rooted/file-at	surface:return
 operation	function:stdlib.fs_rooted/finished?	surface:if
-operation	function:stdlib.fs_rooted/list-directory	surface:+
 operation	function:stdlib.fs_rooted/list-directory	surface:<
-operation	function:stdlib.fs_rooted/list-directory	surface:<=
-operation	function:stdlib.fs_rooted/list-directory	surface:>=
 operation	function:stdlib.fs_rooted/list-directory	surface:begin
-operation	function:stdlib.fs_rooted/list-directory	surface:cast
 operation	function:stdlib.fs_rooted/list-directory	surface:if
 operation	function:stdlib.fs_rooted/list-directory	surface:return
-operation	function:stdlib.fs_rooted/list-directory	surface:while
 operation	function:stdlib.fs_rooted/read-into!	surface:<=
 operation	function:stdlib.fs_rooted/read-into!	surface:>
 operation	function:stdlib.fs_rooted/read-into!	surface:begin
@@ -1319,11 +1303,15 @@ reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:__tl_make-array
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:__tl_string_length
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:__tl_string_ref
+reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:array
+reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:array-length
+reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:array-ref
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:begin
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:cast
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:comptime
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:if
+reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:int->ptr
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:not
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/inspect-root	surface:ptr-addr-of
@@ -1417,11 +1405,15 @@ reaches-operation	function:stdlib.fs_rooted/open-root	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:__tl_make-array
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:__tl_string_length
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:__tl_string_ref
+reaches-operation	function:stdlib.fs_rooted/open-root	surface:array
+reaches-operation	function:stdlib.fs_rooted/open-root	surface:array-length
+reaches-operation	function:stdlib.fs_rooted/open-root	surface:array-ref
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:begin
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:bit-and
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:cast
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:comptime
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:if
+reaches-operation	function:stdlib.fs_rooted/open-root	surface:int->ptr
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:not
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:ptr->int
 reaches-operation	function:stdlib.fs_rooted/open-root	surface:ptr-addr-of
@@ -1678,7 +1670,6 @@ scc	struct:stdlib.fs_rooted/Mutation	struct:stdlib.fs_rooted/Mutation
 scc	struct:stdlib.fs_rooted/Reader	struct:stdlib.fs_rooted/Reader
 scc	struct:stdlib.fs_rooted/Status	struct:stdlib.fs_rooted/Status
 unresolved-call	function:stdlib.fs_rooted/check-reader	unknown#1
-unresolved-call	function:stdlib.fs_rooted/list-directory	unknown#1
 unresolved-call	function:stdlib.fs_rooted/open-reader	unknown#1
 unresolved-call	function:stdlib.fs_rooted/read-into!	unknown#1
 unsafe-declaration-path	function:stdlib.fs_rooted/check-reader	present

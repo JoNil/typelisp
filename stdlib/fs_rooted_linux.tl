@@ -35,6 +35,7 @@
 ;# guard's cleanup, or process death releases it. No writer ever unlinks or
 ;# replaces the sidecar.
 (import stdlib.byte_buf)
+(cfg (not windows) (import stdlib.byte_buf_core as buffer))
 (cfg (not windows) (import stdlib.fs))
 (cfg (not windows) (import stdlib.iterator))
 (import stdlib.io)
@@ -1668,6 +1669,24 @@
     (linux-rooted-result-from-errno (- 0 raw))
     LinuxRootedOk))
 
+;: Inventory admission distinguishes transient errors from physical
+;: mismatches. Other callers retain the general resolution policy.
+(defenum LinuxRootedAdmission
+  (Inspection)
+  (General))
+
+;: EAGAIN can be a transient lease conflict on a nonblocking open.
+(define (linux-rooted-admission-result
+  [raw : i64]
+  [purpose : LinuxRootedAdmission]) : FsLinuxRootedResult
+  (if (and
+    (= raw -11)
+    (match purpose
+      [(Inspection) true]
+      [(General) false]))
+    LinuxRootedIoFailure
+    (linux-rooted-result-from-raw raw)))
+
 ;: Rename-specific normalization keeps a mount-crossing publication distinct
 ;: from openat2's resolution-policy EXDEV.
 (define (linux-rooted-rename-result-from-raw [raw : i64]) : FsLinuxRootedResult
@@ -1743,6 +1762,7 @@
   (define (linux-rooted-verify-kind
     [fd : i64]
     [expected-mode : i64]
+    [purpose : LinuxRootedAdmission]
     [cancelled : bool]) : FsLinuxRootedResult
     (if cancelled
       LinuxRootedCancelled
@@ -1756,7 +1776,7 @@
           (unsafe
             (linux-rooted-raw-fstat fd statbuf))]
         (if (< raw 0)
-          (linux-rooted-result-from-raw raw)
+          (linux-rooted-admission-result raw purpose)
           (if (=
             (bit-and
               (cast
@@ -2207,6 +2227,7 @@
             (linux-rooted-verify-kind
               fd
               fs-linux-rooted-stat-directory-mode
+              General
               (cancel-check))]
           (when
             (linux-rooted-result-ok? result)
@@ -2235,17 +2256,22 @@
 ;: Finish a read-only root or child open. On rejection consume the raw fd
 ;: here so the error and the one close are reported on the same owner.
 (unsafe
-  (define (linux-rooted-admit-directory [fd : i64] [cancelled : bool]) : FsLinuxRootedDirectory
+  (define (linux-rooted-admit-directory
+    [fd : i64]
+    [purpose : LinuxRootedAdmission]
+    [cancelled : bool]) : FsLinuxRootedDirectory
     (unsafe
       (when
         (< fd 0)
         (return
-          (linux-rooted-failed-directory (linux-rooted-result-from-raw fd))))
+          (linux-rooted-failed-directory
+            (linux-rooted-admission-result fd purpose))))
       (let
         [kind
           (linux-rooted-verify-kind
             fd
             fs-linux-rooted-stat-directory-mode
+            purpose
             cancelled)]
         (if (linux-rooted-result-ok? kind)
           (FsLinuxRootedDirectory (linux-rooted-state-new fd LinuxRootedOk))
@@ -2265,13 +2291,19 @@
       (unsafe
         (let
           [fd (linux-rooted-open-root-fd path)]
-          (linux-rooted-admit-directory fd (and (>= fd 0) (cancel-check)))))]))
+          (linux-rooted-admit-directory
+            fd
+            General
+            (and (>= fd 0) (cancel-check)))))]))
 
 ;: Open a standalone query root with the same final-component checks.
 (define (linux-rooted-inspect-root [path : (& str)]) : FsLinuxRootedDirectory
   (if (linux-rooted-root-path-valid? path)
     (unsafe
-      (linux-rooted-admit-directory (linux-rooted-open-root-fd path) false))
+      (linux-rooted-admit-directory
+        (linux-rooted-open-root-fd path)
+        Inspection
+        false))
     (linux-rooted-failed-directory LinuxRootedInvalidComponent)))
 
 ;: Create one child directory exclusively with mkdirat, reacquire it only with
@@ -2376,7 +2408,7 @@
     (unsafe
       (let
         [fd (linux-rooted-open-existing-fd parent component true)]
-        (linux-rooted-admit-directory fd (and (>= fd 0) (cancel-check)))))))
+        (linux-rooted-admit-directory fd General (and (>= fd 0) (cancel-check)))))))
 
 ;: Open and verify one physical child as a single inventory step.
 (define (linux-rooted-inspect-directory
@@ -2388,43 +2420,72 @@
       (unsafe
         (linux-rooted-admit-directory
           (linux-rooted-open-existing-fd parent name true)
+          Inspection
           false))
       (linux-rooted-failed-directory ready))))
 
-;: Poll between pages. Only the bounded payload crosses the scratch rewind.
+;: Count each non-dot entry before copying it, including names a caller may
+;: later exclude. Only a complete listing crosses the scratch rewind.
 (cfg
   (not windows)
   (define (linux-rooted-list-pages
     [cursor : (& FsLinuxRootedDirectory)]
     [byte-limit : i64]
-    [cancel : (-> fs.RootedReadStep bool)]) : (Tuple FsLinuxRootedResult String)
+    [name-limit : i64]
+    [cancel : (-> fs.RootedReadStep bool)]) : (Tuple
+      FsLinuxRootedResult
+      String
+      i64)
     (let
       [fd
         (unsafe
           (linux-rooted-state-read cursor.state).fd)]
-      [result : FsLinuxRootedResult LinuxRootedCancelled]
-      [payload
-        (with-scratch
-          (let
-            [scan (fs.linux-directory-scan)]
-            [names (string.copy "")]
-            (while (not (cancel fs.ReadPage))
-              (match (unsafe
-                (fs.linux-read-dir-page! fd (cast 0 : u8) (&mut scan)))
-                [(DirectoryDone (DirectoryPayload bytes))
-                  (set! result LinuxRootedOk)
-                  (set! names bytes)
-                  (break)]
-                [(DirectoryDone (DirectoryError code))
-                  (set! result (linux-rooted-result-from-errno code))
-                  (break)]
-                [(DirectoryMore)
-                  (when
-                    (> scan.out.len byte-limit)
-                    (set! result LinuxRootedLengthMismatch)
-                    (break))]))
-            names))]
-      (tuple result payload))))
+      (with-scratch
+        (let
+          [page (__tl_make-array u8 fs.fs-read-dir-buffer-size)]
+          [out (buffer.byte-buf-builder-new)]
+          [count : i64 0]
+          [result : FsLinuxRootedResult LinuxRootedOk]
+          (while (linux-rooted-result-ok? result)
+            (when
+              (cancel fs.ReadPage)
+              (set! result LinuxRootedCancelled)
+              (break))
+            (let
+              [size
+                (unsafe
+                  (fs.linux-read-dir-page! fd (&mut page)))]
+              [offset : i64 0]
+              (when
+                (<= size 0)
+                (set! result (linux-rooted-admission-result size Inspection))
+                (break))
+              (while true
+                (match (fs.linux-dirent-next! (& page) size (&mut offset))
+                  [(PageEnd) (break)]
+                  [(Malformed)
+                    (set! result LinuxRootedIoFailure)
+                    (break)]
+                  [(DirectoryName start length)
+                    (when
+                      (cancel fs.CheckName)
+                      (set! result LinuxRootedCancelled)
+                      (break))
+                    (when
+                      (or
+                        (>= count name-limit)
+                        (> (+ out.len length 1) byte-limit))
+                      (set! result LinuxRootedLengthMismatch)
+                      (break))
+                    (buffer.byte-buf-builder-append-array-range
+                      (&mut out)
+                      (& page)
+                      start
+                      (+ length 1))
+                    (+= count 1)]))))
+          (if (linux-rooted-result-ok? result)
+            (tuple result (fs.read-dir-bytes-string (& out)) count)
+            (tuple result "" 0)))))))
 
 ;: Listing must not consume the retained descriptor's directory offset. Open
 ;: "." internally with the same resolution policy as a physical child.
@@ -2433,9 +2494,11 @@
   (define (linux-rooted-list-directory
     [dir : (& FsLinuxRootedDirectory)]
     [byte-limit : i64]
+    [name-limit : i64]
     [cancel : (-> fs.RootedReadStep bool)]) : (Tuple
       FsLinuxRootedFinishResult
-      String)
+      String
+      i64)
     (let
       [state
         (unsafe
@@ -2445,13 +2508,15 @@
         (return
           (tuple
             (FsLinuxRootedFinishResult LinuxRootedClosed LinuxRootedClosed)
-            "")))
+            ""
+            0)))
       (when
         (cancel fs.OpenListing)
         (return
           (tuple
             (FsLinuxRootedFinishResult LinuxRootedCancelled LinuxRootedClosed)
-            "")))
+            ""
+            0)))
       (with
         ([scan
             (let
@@ -2460,7 +2525,7 @@
                   (linux-rooted-open-existing-fd dir "." true))]
               [cancelled (and (>= fd 0) (cancel fs.CheckListing))]
               (unsafe
-                (linux-rooted-admit-directory fd cancelled)))
+                (linux-rooted-admit-directory fd Inspection cancelled)))
             cleanup-linux-rooted-directory])
         (let
           [opened (linux-rooted-directory-result (& scan))]
@@ -2471,13 +2536,16 @@
                 (FsLinuxRootedFinishResult
                   opened
                   (linux-rooted-directory-close-result (& scan)))
-                "")))
+                ""
+                0)))
           (let
-            [payload (linux-rooted-list-pages (& scan) byte-limit cancel)]
+            [payload
+              (linux-rooted-list-pages (& scan) byte-limit name-limit cancel)]
             [closed (linux-rooted-directory-close! (&mut scan))]
             (tuple
               (FsLinuxRootedFinishResult (tuple-ref payload 0) closed)
-              (tuple-ref payload 1))))))))
+              (tuple-ref payload 1)
+              (tuple-ref payload 2))))))))
 
 ;: Create one regular child file atomically through one openat2 call. O_EXCL
 ;: means an existing file, directory, symlink, or other node is never reopened
@@ -2518,6 +2586,7 @@
                   (linux-rooted-verify-kind
                     fd
                     fs-linux-rooted-stat-regular-mode
+                    General
                     (cancel-check))]
                 (if (linux-rooted-result-ok? kind-result)
                   (FsLinuxRootedFile (linux-rooted-state-new fd LinuxRootedOk))
@@ -2531,12 +2600,15 @@
         (< fd 0)
         (return
           (linux-rooted-failed-read-file
-            (linux-rooted-guard-open-result-from-raw fd))))
+            (if (= fd -6)
+              LinuxRootedWrongKind
+              (linux-rooted-admission-result fd Inspection)))))
       (let
         [kind
           (linux-rooted-verify-kind
             fd
             fs-linux-rooted-stat-regular-mode
+            Inspection
             cancelled)]
         (if (linux-rooted-result-ok? kind)
           (FsLinuxRootedReadFile (linux-rooted-state-new fd LinuxRootedOk))
@@ -2617,7 +2689,7 @@
             [raw : i64 (linux-rooted-raw-fstat state.fd statbuf)]
             (if (< raw 0)
               (FsLinuxRootedFileMetadata
-                (linux-rooted-result-from-raw raw)
+                (linux-rooted-admission-result raw Inspection)
                 -1
                 false)
               (let

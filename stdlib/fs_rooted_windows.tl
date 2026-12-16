@@ -412,16 +412,19 @@
 (cfg
   windows
   (unsafe
-    (define (open-root-handle [name : (& (__tl_dyn-array u16))]) : i64
+    (define (open-root-handle [name : (__tl_dyn-array u16)]) : i64
       (unsafe
-        (open-wide
-          (ptr-cast (__tl_array-data (deref name)) : (Ptr u16))
-          root-access
-          (cast 7 : u32)
-          0
-          (cast 3 : u32)
-          (cast 0x02200000 : u32)
-          0)))))
+        (let
+          [path (io.windows-extended-wide-path name)]
+          (when (= (array-length path) 0) (return -1))
+          (open-wide
+            (ptr-cast (__tl_array-data path) : (Ptr u16))
+            root-access
+            (cast 7 : u32)
+            0
+            (cast 3 : u32)
+            (cast 0x02200000 : u32)
+            0))))))
 
 ;: Open and verify the caller-selected directory, rejecting a final reparse point.
 (cfg
@@ -433,7 +436,7 @@
         [(Encoded name)
           (when (cancel) (return (Directory (new-state -1 Cancelled))))
           (let
-            [handle (open-root-handle (& name))]
+            [handle (open-root-handle name)]
             (if (= handle -1)
               (Directory
                 (new-state
@@ -450,7 +453,7 @@
         [(Rejected reason) (Directory (new-state -1 reason))]
         [(Encoded name)
           (let
-            [handle (open-root-handle (& name))]
+            [handle (open-root-handle name)]
             (if (= handle -1)
               (Directory
                 (new-state
@@ -1629,6 +1632,7 @@
   windows
   (defenum DirectoryItem
     (Name (MutPtr u16) i64)
+    (Dot)
     (End)
     (QueryFailed i32)
     (Malformed)))
@@ -1641,57 +1645,55 @@
       [base : (MutPtr u8)]
       [cursor : (&mut DirectoryCursor)]) : DirectoryItem
       (unsafe
-        (while true
+        (when
+          (< cursor.offset 0)
           (when
-            (< cursor.offset 0)
-            (when
-              (= (query-tag handle cursor.class base (cast 32768 : u32)) 0)
-              (let
-                [error : i32 (io.io-win-get-last-error)]
-                (return
-                  (if (= error 18)
-                    End
-                    (QueryFailed error)))))
-            (set! cursor.offset 0)
-            (set! cursor.class (cast 14 : i32)))
-          (when (> cursor.offset (- 32768 68)) (return Malformed))
-          (let
-            [record : (MutPtr u8) (ptr-offset base cursor.offset)]
-            [next : i64 (cast (ptr-read (ptr-cast record : (Ptr u32))) : i64)]
-            [length : i64
-              (cast
-                (ptr-read (ptr-cast (ptr-offset record 60) : (Ptr u32)))
-                : i64)]
-            [extent : i64
-              (if (= next 0)
-                (- 32768 cursor.offset)
-                next)]
-            (when
-              (or
-                (> (+ cursor.offset extent) 32768)
-                (< length 2)
-                (> length 510)
-                (!= (% length 2) 0)
-                (> (+ 68 length) extent)
-                (!= (% next 8) 0))
-              (return Malformed))
-            (set!
-              cursor.offset
-              (if (= next 0)
-                -1
-                (+ cursor.offset next)))
+            (= (query-tag handle cursor.class base (cast 32768 : u32)) 0)
             (let
-              [name : (MutPtr u16)
-                (ptr-cast (ptr-offset record 68) : (MutPtr u16))]
-              (unless
-                (and
-                  (<= length 4)
-                  (= (ptr-read name) (cast 46 : u16))
-                  (or
-                    (= length 2)
-                    (= (ptr-read (ptr-offset name 1)) (cast 46 : u16))))
-                (return (Name name length))))))
-        Malformed))))
+              [error : i32 (io.io-win-get-last-error)]
+              (return
+                (if (= error 18)
+                  End
+                  (QueryFailed error)))))
+          (set! cursor.offset 0)
+          (set! cursor.class (cast 14 : i32)))
+        (when (> cursor.offset (- 32768 68)) (return Malformed))
+        (let
+          [record : (MutPtr u8) (ptr-offset base cursor.offset)]
+          [next : i64 (cast (ptr-read (ptr-cast record : (Ptr u32))) : i64)]
+          [length : i64
+            (cast
+              (ptr-read (ptr-cast (ptr-offset record 60) : (Ptr u32)))
+              : i64)]
+          [extent : i64
+            (if (= next 0)
+              (- 32768 cursor.offset)
+              next)]
+          (when
+            (or
+              (> (+ cursor.offset extent) 32768)
+              (< length 2)
+              (> length 510)
+              (!= (% length 2) 0)
+              (> (+ 68 length) extent)
+              (!= (% next 8) 0))
+            (return Malformed))
+          (set!
+            cursor.offset
+            (if (= next 0)
+              -1
+              (+ cursor.offset next)))
+          (let
+            [name : (MutPtr u16)
+              (ptr-cast (ptr-offset record 68) : (MutPtr u16))]
+            (if (and
+              (<= length 4)
+              (= (ptr-read name) (cast 46 : u16))
+              (or
+                (= length 2)
+                (= (ptr-read (ptr-offset name 1)) (cast 46 : u16))))
+              Dot
+              (Name name length))))))))
 
 (cfg
   windows
@@ -1711,6 +1713,7 @@
           (when (= handle -1) (return (Status Closed Closed)))
           (while true
             (match (next-directory-item! handle base (&mut cursor))
+              [(Dot) unit]
               [(Malformed) (return (Status IoFailure Closed))]
               [(QueryFailed code)
                 (return (Status (win32-outcome code IoFailure) Closed))]
@@ -1779,7 +1782,8 @@
   (define (directory-names
     [scan : (& Directory)]
     [byte-limit : i64]
-    [cancel : (-> fs.RootedReadStep bool)]) : (Tuple Outcome String)
+    [name-limit : i64]
+    [cancel : (-> fs.RootedReadStep bool)]) : (Tuple Outcome String i64)
     (let
       [handle : i64
         (unsafe
@@ -1794,10 +1798,15 @@
           [cursor (DirectoryCursor -1 (cast 15 : i32))]
           [utf8 : (__tl_dyn-array u8) (__tl_make-array u8 765)]
           [out (buffer.byte-buf-builder-new)]
+          [count : i64 0]
           (while true
-            (when (cancel fs.ReadPage) (set! result Cancelled) (break))
+            (when
+              (and (< cursor.offset 0) (cancel fs.ReadPage))
+              (set! result Cancelled)
+              (break))
             (match (unsafe
               (next-directory-item! handle base (&mut cursor)))
+              [(Dot) unit]
               [(Malformed)
                 (set! result IoFailure)
                 (break)]
@@ -1808,6 +1817,11 @@
                 (set! result Ok)
                 (break)]
               [(Name name length)
+                (when (cancel fs.CheckName) (set! result Cancelled) (break))
+                (when
+                  (>= count name-limit)
+                  (set! result LengthMismatch)
+                  (break))
                 (set!
                   result
                   (unsafe
@@ -1817,20 +1831,22 @@
                       (&mut utf8)
                       (&mut out)
                       byte-limit)))
-                (unless (ok-outcome? result) (break))]))
-          (tuple
-            result
-            (if (ok-outcome? result)
-              (buffer.byte-buf-builder-finish-string (& out))
-              "")))))))
+                (unless (ok-outcome? result) (break))
+                (+= count 1)]))
+          (if (ok-outcome? result)
+            (tuple result (buffer.byte-buf-builder-finish-string (& out)) count)
+            (tuple result "" 0)))))))
 
 (cfg
   windows
   (define (list-directory
     [dir : (& Directory)]
     [byte-limit : i64]
-    [cancel : (-> fs.RootedReadStep bool)]) : (Tuple Status String)
-    (when (cancel fs.OpenListing) (return (tuple (Status Cancelled Closed) "")))
+    [name-limit : i64]
+    [cancel : (-> fs.RootedReadStep bool)]) : (Tuple Status String i64)
+    (when
+      (cancel fs.OpenListing)
+      (return (tuple (Status Cancelled Closed) "" 0)))
     (with
       ([scan
           (unsafe
@@ -1838,11 +1854,14 @@
           drop-directory])
       (let
         [opened (directory-status (& scan))]
-        (unless (ok-outcome? opened.operation) (return (tuple opened "")))
+        (unless (ok-outcome? opened.operation) (return (tuple opened "" 0)))
         (let
-          [result (directory-names (& scan) byte-limit cancel)]
+          [result (directory-names (& scan) byte-limit name-limit cancel)]
           [closed (close-directory! (&mut scan))]
-          (tuple (Status (tuple-ref result 0) closed) (tuple-ref result 1)))))))
+          (tuple
+            (Status (tuple-ref result 0) closed)
+            (tuple-ref result 1)
+            (tuple-ref result 2)))))))
 
 ;: Supply a cancellation callback for operations that must run to completion.
 (define (never-cancel) : bool

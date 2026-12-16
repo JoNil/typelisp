@@ -2,6 +2,9 @@
 (import package_cache_core as cache)
 (import package_cache_transaction as tx)
 (import stdlib.fs_rooted as rooted)
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (import stdlib.fs_rooted_linux as native))
 (import package_cache_inventory as proof)
 (import git_checkout_inventory_core as inventory)
 (import stdlib.byte_buf_core as buffer)
@@ -278,6 +281,22 @@
     (if (string.eq (& name) "slot")
       (Unavailable "fixture read failure")
       (transaction-admit candidate key checkout))))
+
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (transaction-busy-reader
+    [candidate : (& str)]
+    [key : (& cache.PackageCacheKey)]
+    [checkout : (proof.Checkout dir)]) : tx.Admission
+    (when
+      (string.eq (& (fs.basename candidate)) "busy")
+      (let
+        [kind native.fs-linux-rooted-syscall-kind-reopen]
+        (native.linux-rooted-test-fail-on!
+          kind
+          (+ (native.linux-rooted-test-call-count kind) 1)
+          11)))
+    (transaction-admit candidate key checkout)))
 
 (define (transaction-require [condition : bool] [message : (& str)]) : unit
   (unless condition (io.panic message)))
@@ -896,6 +915,44 @@
                   "cache publish race: could not validate winner: fixture read failure")
                 "winner I/O failure was flattened")]
             [_ (io.panic "unreadable winner was reused or moved")])
+          (cfg
+            (all linux fs-rooted-linux-test-hooks)
+            (let
+              ;; Use an unpinned slot so an incorrect corruption verdict can
+              ;; actually quarantine the winner.
+              [busy (fs.path-join (& destination-path) "busy")]
+              (transaction-require
+                (= (fs.rename-status (& entry) (& busy)) 0)
+                "move to unpinned slot")
+              (match (tx.publish!
+                (&mut second)
+                (& staging)
+                (& destination)
+                (& destination-path)
+                "busy"
+                key
+                tx.never-cancelled
+                transaction-busy-reader)
+                [(Err reason)
+                  (transaction-require
+                    (and
+                      (string.contains (& reason) "could not validate winner")
+                      (string.contains
+                        (& reason)
+                        "cannot read file at `src/leaf`")
+                      (string.eq
+                        (&
+                          (transaction-read-file
+                            (fs.path-join (& busy) "target/out")))
+                        "generated")
+                      (not
+                        (io.file-exists?
+                          (fs.path-join (& destination-path) "busy.corrupt.1"))))
+                    (& reason))]
+                [_ (io.panic "EAGAIN replaced or reused a valid winner")])
+              (transaction-require
+                (= (fs.rename-status (& busy) (& entry)) 0)
+                "return unpinned winner")))
           (match (tx.publish!
             (&mut second)
             (& staging)

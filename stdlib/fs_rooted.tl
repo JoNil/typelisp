@@ -451,8 +451,12 @@
     [result
       (cfg
         windows
-        (native.list-directory (& dir.owner) byte-limit cancel)
-        (native.linux-rooted-list-directory (& dir.owner) byte-limit cancel))]
+        (native.list-directory (& dir.owner) byte-limit name-limit cancel)
+        (native.linux-rooted-list-directory
+          (& dir.owner)
+          byte-limit
+          name-limit
+          cancel))]
     [status
       (cfg
         windows
@@ -460,25 +464,7 @@
         (let
           [scan (tuple-ref result 0)]
           (Status (linux-outcome scan.operation) (linux-outcome scan.close))))]
-    [names (tuple-ref result 1)]
-    [start : i64 0]
-    [count : i64 0]
-    (unless (ok? status.operation) (return (Listing status "" 0)))
-    (while (< start (string.string-length (& names)))
-      (when
-        (cancel fs.CheckName)
-        (return (Listing (Status Cancelled status.close) "" 0)))
-      (when
-        (>= count name-limit)
-        (return (Listing (Status LengthMismatch status.close) "" 0)))
-      (let
-        [end (string.index-of-byte (& names) start (cast 0 : u8))]
-        (when
-          (<= end start)
-          (return (Listing (Status IoFailure status.close) "" 0)))
-        (set! start (+ end 1))
-        (+= count 1)))
-    (Listing status names count)))
+    (Listing status (tuple-ref result 1) (tuple-ref result 2))))
 
 ;: A move-only read cursor for one existing physical regular file.
 (cfg
