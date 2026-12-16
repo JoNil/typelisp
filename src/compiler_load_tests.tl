@@ -8003,3 +8003,118 @@
     (compiler-load-stamp-seen-provenance-ok?)
     (io.panic
       "provenance stamping must update seen holders and keep synthetic tags out of disk path checks")))
+
+(define (compiler-load-walker-includes-ok?
+  [result : load.ResultCompilerLoadWithPaths]
+  [pools : (& pools ast.AstNodePoolContext)]
+  [text : String]
+  [lzss-text : String]
+  [bin-text : String]) : bool
+  (match result
+    [(Ok decls _ _ _)
+      (match (ast.ast-decl-list-step decls)
+        [(Cons (Def _ text-name _ text-body) rest1)
+          (match (ast.ast-decl-list-step rest1)
+            [(Cons (DefMacro _ comptime-name params (String) _) rest2)
+              (match (ast.ast-decl-list-step rest2)
+                [(Cons (Def _ lzss-name _ lzss-body) rest3)
+                  (match (ast.ast-decl-list-step rest3)
+                    [(Cons (Def _ bin-name _ bin-body) rest4)
+                      (and
+                        (string.eq (ci.intern-str text-name) "text")
+                        (match (ast.ast-node-pool-context-expr-get
+                          pools
+                          text-body)
+                          [(Literal (String value))
+                            (string.eq (ci.intern-str value) text)]
+                          [_ false])
+                        (string.eq (ci.intern-str comptime-name) "comptime")
+                        (= params.len 0)
+                        (string.eq (ci.intern-str lzss-name) "lzss")
+                        (match (ast.ast-node-pool-context-expr-get
+                          pools
+                          lzss-body)
+                          [(BinaryData bytes)
+                            (string.eq
+                              bytes
+                              (lzss.compiler-lzss-encode "" (& lzss-text)))]
+                          [_ false])
+                        (string.eq (ci.intern-str bin-name) "bin")
+                        (match (ast.ast-node-pool-context-expr-get
+                          pools
+                          bin-body)
+                          [(BinaryData bytes) (string.eq bytes bin-text)]
+                          [_ false])
+                        (match (ast.ast-decl-list-step rest4)
+                          [(Cons (DefFn _ main-name _ _ _ _) rest5)
+                            (and
+                              (string.eq (ci.intern-str main-name) "main")
+                              (match (ast.ast-decl-list-step rest5)
+                                [(Nil) true]
+                                [_ false]))]
+                          [_ false]))]
+                    [_ false])]
+                [_ false])]
+            [_ false])]
+        [_ false])]
+    [_ false]))
+
+(test
+  compiler-load-include-kinds-through-walkers
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/compiler-load-include-walkers")
+  (let
+    [directory : String "target/exp/compiler-load-include-walkers"]
+    [text : String "text payload\n"]
+    [comptime-text : String "comptime payload\n"]
+    [lzss-text : String "lzss payload\n"]
+    [bin-text : String "bin payload\n"]
+    [text-path : String
+      (str_cat.str-cat (string.copy (& directory)) "/text.txt")]
+    [comptime-path : String
+      (str_cat.str-cat (string.copy (& directory)) "/comptime.txt")]
+    [lzss-path : String
+      (str_cat.str-cat (string.copy (& directory)) "/lzss.txt")]
+    [bin-path : String (str_cat.str-cat (string.copy (& directory)) "/bin.bin")]
+    [entry : String (str_cat.str-cat (string.copy (& directory)) "/entry.tl")]
+    [_write : unit
+      (begin
+        (compiler-load-write-file-text text-path (string.copy (& text)))
+        (compiler-load-write-file-text
+          comptime-path
+          (string.copy (& comptime-text)))
+        (compiler-load-write-file-text lzss-path (string.copy (& lzss-text)))
+        (compiler-load-write-file-text bin-path (string.copy (& bin-text)))
+        (compiler-load-write-file-text
+          (string.copy (& entry))
+          "(include-str text \"text.txt\")\n(include-str-comptime comptime \"comptime.txt\")\n(include-str-lzss lzss \"lzss.txt\")\n(include-bin bin \"bin.bin\")\n(define (main) : i64 0)\n"))]
+    [source-ok : bool
+      (let
+        [pools : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-capture-active)]
+        (compiler-load-walker-includes-ok?
+          (compiler-load-file-with-paths
+            (string.copy (& entry))
+            (sym_i64_env.sym-i64-empty))
+          (& pools)
+          (string.copy (& text))
+          (string.copy (& lzss-text))
+          (string.copy (& bin-text))))]
+    [package-ok : bool
+      (let
+        [pools : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-capture-active)]
+        (compiler-load-walker-includes-ok?
+          (compiler-load-package-file-with-paths-and-roots
+            (string.copy (& entry))
+            (sym_i64_env.sym-i64-empty)
+            (compiler-load-string-vec-one "stdlib")
+            (string.copy (& directory))
+            (load.compiler-pkg-deps-empty))
+          (& pools)
+          (string.copy (& text))
+          (string.copy (& lzss-text))
+          (string.copy (& bin-text))))]
+    (unless source-ok (io.panic "source walker include-kind mismatch"))
+    (unless package-ok (io.panic "package walker include-kind mismatch"))))
