@@ -19663,3 +19663,537 @@
             (string.eq message "typecheck: selected body lost its capability")
             "tc-selected-close still enforces linear Capture capability")]
         [_ (test.assert-true false "tc-selected-close must reject Query sink")]))))
+
+(cfg
+  test
+  (test
+    tc-spanned-fast-path-error-span-and-type-facts
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          job)]
+      [inner-id : i64
+        (ast.ast-node-pool-context-expr-push
+          pools
+          (ast.AstExpr.Literal (ast.AstLiteral.Int 42 "42")))]
+      [wrapper-id : i64
+        (ast.ast-node-pool-context-expr-push
+          pools
+          (ast.AstExpr.Spanned inner-id (ast.ast-source-span 7 12 7 14)))]
+      [inner-same-id : i64
+        (ast.ast-node-pool-context-expr-push
+          pools
+          (ast.AstExpr.Literal (ast.AstLiteral.Bool true)))]
+      [wrapper-same-id : i64
+        (ast.ast-node-pool-context-expr-push
+          pools
+          (ast.AstExpr.Spanned inner-same-id (ast.ast-source-span 9 4 9 8)))]
+      [body-state : tc_core.TcBodyState (tc_core.tc-context-body-state ctx)]
+      [intern-state : ci.InternCompatState
+        (ci.intern-compat-state-capture-active)]
+      [lease : (typed.TypedBodyLease intern-state)
+        (tc-selected-test-lease ctx (& intern-state))]
+      [bindings : tc_core.TcSelectedBindings
+        (tc_core.tc-selected-bindings-new (& lease))]
+      [store : typed.TypedStore (tc-selected-test-store (& lease))]
+      [env : tc_core.TcTypeEnv (tc_core.tc-empty-env-with-job-state job)]
+      [saved : tc_core.TcTypeEnvScopedRuntimeSave
+        (tc_core.tc-type-env-scoped-runtime-enter!
+          (tc_core.tc-type-env-scoped-carrier-from-env env))]
+      (tc_core.tc-body-type-fact-storage-start! body-state 16)
+      (tc_core.tc-body-type-facts-start-recording! body-state)
+      (let
+        [cap : (tc_core.TcSelectedCaptureCtx store lease intern-state)
+          (tc_core.TcSelectedCaptureCtx (&mut store) (& lease) bindings)]
+        (match (tc_core.tc-infer-selected-id
+          ctx
+          env
+          wrapper-id
+          ast.AstMaybeType.No
+          (ownership.OwnershipSource
+            (ownership.ownership-body-path "spanned.tl")
+            1
+            1
+            (ownership.ownership-expansion-none))
+          (tc_core.tc-selected-capture (&mut cap)))
+          [(tc_core.TcSelectedResult.Ok (ast.AstType.I32) occ _)
+            (test.assert-true
+              (tc_core.tc-selected-occurrence-selected? (& occ))
+              "fused spanned fast path produces selected occurrence")]
+          [_ (test.assert-true false "spanned int literal must infer i32")])
+        (match (tc_core.tc-infer-selected-id
+          ctx
+          env
+          wrapper-same-id
+          ast.AstMaybeType.No
+          (ownership.OwnershipSource
+            (ownership.ownership-body-path "spanned.tl")
+            9
+            4
+            (ownership.ownership-expansion-none))
+          (tc_core.tc-selected-capture (&mut cap)))
+          [(tc_core.TcSelectedResult.Ok (ast.AstType.Bool) occ _)
+            (test.assert-true
+              (tc_core.tc-selected-occurrence-selected? (& occ))
+              "same-start spanned fast path reuses source cleanly")]
+          [_ (test.assert-true false "spanned bool literal must infer bool")]))
+      (tc_core.tc-type-env-scoped-runtime-restore! saved)
+      (typed.typed-store-retire! (&mut store))
+      (tc_core.tc-body-type-facts-start-consuming! body-state)
+      (test.assert-true
+        (match (tc_core.tc-body-type-fact-lookup body-state wrapper-id)
+          [(tc_core.TcBodyTypeFact.Hit (ast.AstType.I32)) true]
+          [_ false])
+        "wrapper id records I32 type fact")
+      (test.assert-true
+        (match (tc_core.tc-body-type-fact-lookup body-state inner-id)
+          [(tc_core.TcBodyTypeFact.Hit (ast.AstType.I32)) true]
+          [_ false])
+        "inner id records I32 type fact")
+      (test.assert-true
+        (match (tc_core.tc-body-type-fact-lookup body-state wrapper-same-id)
+          [(tc_core.TcBodyTypeFact.Hit (ast.AstType.Bool)) true]
+          [_ false])
+        "same-start wrapper id records Bool type fact")
+      (test.assert-true
+        (match (tc_core.tc-body-type-fact-lookup body-state inner-same-id)
+          [(tc_core.TcBodyTypeFact.Hit (ast.AstType.Bool)) true]
+          [_ false])
+        "same-start inner id records Bool type fact")
+      (tc_core.tc-body-type-facts-clear! body-state)
+      ;; Verify deferred wrapper-span lookup locates errors with exact spans.
+      (match (check.compiler-check-source-with-roots-and-cfg-and-job-state
+        "spanned_err.tl"
+        "(define (main) : i64\n  (let [x : i64 1]\n    (+ x missing_var)))\n"
+        (svec.new)
+        (check.compiler-check-language-cfgs)
+        (tc_core.tc-job-state-new))
+        [(Err diagnostics _)
+          (let
+            [d : cdiag.CompilerDiagnostic
+              (cdiag.compiler-diagnostic-list-get (deref diagnostics) 0)]
+            (test.assert-true
+              (string.contains (& d.message) "unbound name missing_var")
+              "spanned error reports unbound name")
+            (test.assert-i64-eq d.primary.start-line 3 "error start line")
+            (test.assert-i64-eq d.primary.start-col 10 "error start col")
+            (test.assert-i64-eq d.primary.end-line 3 "error end line")
+            (test.assert-i64-eq d.primary.end-col 10 "error end col"))]
+        [_ (test.assert-true false "expected unbound name diagnostic")]))))
+
+(cfg
+  test
+  (test
+    tc-global-effect-collector-epoch-cache-invalidation-and-wrap
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 8 8)]
+      [mod-a : i64 (ci.intern "eff_mod_alpha")]
+      [mod-b : i64 (ci.intern "eff_mod_beta")]
+      [val-name : i64 (ci.intern "eff_shared_val")]
+      [fn-name : i64 (ci.intern "eff_shared_fn")]
+      [sv-name : i64 (ci.intern "slice-view")]
+      [h-val-a : i64
+        (csym.compiler-symbol-make-handle
+          (csym.compiler-symbol-kind-value-define)
+          1)]
+      [h-val-b : i64
+        (csym.compiler-symbol-make-handle
+          (csym.compiler-symbol-kind-value-define)
+          2)]
+      [h-fn-a : i64
+        (csym.compiler-symbol-make-handle
+          (csym.compiler-symbol-kind-function-define)
+          3)]
+      [h-fn-b : i64
+        (csym.compiler-symbol-make-handle
+          (csym.compiler-symbol-kind-function-define)
+          4)]
+      [s0 : csym.CompilerSymbols (csym.compiler-symbols-empty)]
+      [s1 : csym.CompilerSymbols
+        (match (csym.compiler-symbols-add-value-in-module-id
+          s0
+          mod-a
+          val-name
+          h-val-a)
+          [(Ok v) v]
+          [(Err msg) (io.panic msg)])]
+      [s2 : csym.CompilerSymbols
+        (match (csym.compiler-symbols-add-value-in-module-id
+          s1
+          mod-b
+          val-name
+          h-val-b)
+          [(Ok v) v]
+          [(Err msg) (io.panic msg)])]
+      [s3 : csym.CompilerSymbols
+        (match (csym.compiler-symbols-add-value-in-module-id
+          s2
+          mod-a
+          fn-name
+          h-fn-a)
+          [(Ok v) v]
+          [(Err msg) (io.panic msg)])]
+      [symbols : csym.CompilerSymbols
+        (match (csym.compiler-symbols-add-value-in-module-id
+          s3
+          mod-b
+          fn-name
+          h-fn-b)
+          [(Ok v) v]
+          [(Err msg) (io.panic msg)])]
+      [base-ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          symbols
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          (tc_core.tc-job-state-new))]
+      [ctx-a : tc_core.TcContext
+        (tc_core.tc-context-with-module-id base-ctx "eff_mod_alpha" mod-a)]
+      [ctx-b : tc_core.TcContext
+        (tc_core.tc-context-with-module-id base-ctx "eff_mod_beta" mod-b)]
+      [collector : tc_core.TcGlobalEffectCollector
+        (tc_core.tc-global-effect-collector
+          (global_effects.new 8)
+          (tc_i64_i64_map.with-capacity 0)
+          (__tl_make-array i64 9)
+          (tc_i64_i64_map.with-capacity 0)
+          false)]
+      (test.assert-i64-eq
+        (array-length collector.name-cache)
+        0
+        "name-cache allocates lazily")
+      (tc_core.tc-global-effect-sync-cache! ctx-a (&mut collector))
+      (let
+        [epoch-a : i64 collector.cache-epoch]
+        (test.assert-i64-eq
+          (tc_core.tc-global-effect-collector-handle!
+            (& ctx-a)
+            (&mut collector)
+            val-name)
+          h-val-a
+          "module alpha resolves alpha value handle")
+        (test.assert-i64-eq
+          (array-length collector.name-cache)
+          (* tc_core.tc-global-effect-cache-slots 4)
+          "first miss allocates fixed direct-mapped table")
+        (test.assert-i64-eq
+          (tc_core.tc-global-effect-collector-callee-var!
+            (& ctx-a)
+            (&mut collector)
+            fn-name)
+          (shl (+ 3 2) 1)
+          "module alpha resolves alpha callee")
+        (test.assert-true
+          (tc_core.tc-global-effect-slice-view-name? (& collector) sv-name)
+          "slice-view builtin ID matches slice-view")
+        (test.assert-true
+          (not
+            (tc_core.tc-global-effect-slice-view-name? (& collector) val-name))
+          "slice-view builtin ID rejects unrelated names")
+        ;; Local shadowing must bypass the cache without corrupting it.
+        (tc_core.tc-global-effect-bind-push!
+          (&mut collector)
+          val-name
+          (ast.AstMaybeType.No)
+          -1)
+        (test.assert-i64-eq
+          (tc_core.tc-global-effect-collector-handle!
+            (& ctx-a)
+            (&mut collector)
+            val-name)
+          -2
+          "local shadow bypasses cached handle")
+        (tc_core.tc-global-effect-unbind-to! (&mut collector) 0)
+        (test.assert-i64-eq
+          (tc_core.tc-global-effect-collector-handle!
+            (& ctx-a)
+            (&mut collector)
+            val-name)
+          h-val-a
+          "unbinding restores cached alpha handle")
+        ;; Module switch bumps epoch in O(1) and invalidates alpha entries.
+        (tc_core.tc-global-effect-sync-cache! ctx-b (&mut collector))
+        (test.assert-i64-eq
+          collector.cache-epoch
+          (+ epoch-a 1)
+          "module switch bumps cache-epoch by 1")
+        (test.assert-i64-eq
+          (tc_core.tc-global-effect-collector-handle!
+            (& ctx-b)
+            (&mut collector)
+            val-name)
+          h-val-b
+          "module beta resolves beta value handle after epoch bump")
+        (test.assert-i64-eq
+          (tc_core.tc-global-effect-collector-callee-var!
+            (& ctx-b)
+            (&mut collector)
+            fn-name)
+          (shl (+ 4 2) 1)
+          "module beta resolves beta callee after epoch bump")
+        ;; Provider switch bumps epoch even within the same module.
+        (let
+          [epoch-b : i64 collector.cache-epoch]
+          (tc_core.tc-context-restore-provider! ctx-b 77 77)
+          (tc_core.tc-global-effect-sync-cache! ctx-b (&mut collector))
+          (test.assert-i64-eq
+            collector.cache-epoch
+            (+ epoch-b 1)
+            "provider switch bumps cache-epoch"))
+        ;; Epoch wrap clears all epoch slots so pre-wrap epoch-1 entries cannot collide.
+        (let
+          [slot-base : i64 (tc_core.tc-global-effect-cache-base val-name)]
+          (set! (array-ref collector.name-cache slot-base) 1)
+          (set! (array-ref collector.name-cache (+ slot-base 1)) val-name)
+          (set! (array-ref collector.name-cache (+ slot-base 2)) 999999)
+          (set! collector.cache-epoch tc_core.tc-global-effect-cache-max-epoch)
+          (tc_core.tc-global-effect-sync-cache! ctx-a (&mut collector))
+          (test.assert-i64-eq
+            collector.cache-epoch
+            1
+            "epoch wrap resets cache-epoch to 1")
+          (test.assert-i64-eq
+            (array-ref collector.name-cache slot-base)
+            0
+            "epoch wrap zeroes pre-wrap epoch slots")
+          (test.assert-i64-eq
+            (tc_core.tc-global-effect-collector-handle!
+              (& ctx-a)
+              (&mut collector)
+              val-name)
+            h-val-a
+            "post-wrap lookup recomputes fresh handle instead of stale epoch-1 entry"))))))
+
+(cfg
+  test
+  (define (tc-prefix-test-rt-meta) : ast.AstDeclMeta
+    (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))))
+
+(cfg
+  test
+  (define (tc-prefix-test-ct-meta) : ast.AstDeclMeta
+    (ast.AstDeclMeta
+      (box (ast.AstDeclMetaValue.Comptime (ast.AstGeneratedDeclMeta.No) 0)))))
+
+(cfg
+  test
+  (test
+    tc-prefix-candidate-iterative-key-parity-and-15k-scaling
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [zero-expr : i64
+        (ast.ast-node-pool-context-expr-push
+          pools
+          (ast.AstExpr.Literal (ast.AstLiteral.Int 0 "0")))]
+      ;; (1) Exact byte-identical key format across stdlib, comptime, unsafe, and module-marked paths.
+      (let
+        [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+        [m-demo : i64 (ci.intern "stdlib.demo")]
+        [m-helper : i64 (ci.intern "helper")]
+        (ast.ast-decl-list-push (&mut decls) (ast.AstDecl.Module m-demo))
+        (ast.ast-decl-path-list-push-with-owner-id
+          (&mut paths)
+          "stdlib/demo.tl"
+          0)
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (ast.AstDecl.Def
+            (tc-prefix-test-rt-meta)
+            (ci.intern "a")
+            (ast.AstMaybeType.No)
+            zero-expr))
+        (ast.ast-decl-path-list-push-with-owner-id
+          (&mut paths)
+          "stdlib/demo.tl"
+          0)
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (ast.AstDecl.DefFn
+            (tc-prefix-test-ct-meta)
+            (ci.intern "c")
+            (ast.ast-param-list-new)
+            ast.AstType.I64
+            zero-expr
+            ast.AstFnMetadata.No))
+        (ast.ast-decl-path-list-push-with-owner-id
+          (&mut paths)
+          "stdlib/demo.tl"
+          0)
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (ast.AstDecl.Unsafe
+            (box
+              (ast.AstDecl.DefFn
+                (tc-prefix-test-rt-meta)
+                (ci.intern "u")
+                (ast.ast-param-list-new)
+                ast.AstType.I64
+                zero-expr
+                ast.AstFnMetadata.No))))
+        (ast.ast-decl-path-list-push-with-owner-id
+          (&mut paths)
+          "stdlib/demo.tl"
+          0)
+        (ast.ast-decl-list-push (&mut decls) (ast.AstDecl.Module m-helper))
+        (ast.ast-decl-path-list-push-with-owner-id
+          (&mut paths)
+          "pkg/helper.tl"
+          1)
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (ast.AstDecl.DefFn
+            (tc-prefix-test-rt-meta)
+            (ci.intern "h")
+            (ast.ast-param-list-new)
+            ast.AstType.I64
+            zero-expr
+            ast.AstFnMetadata.No))
+        (ast.ast-decl-path-list-push-with-owner-id
+          (&mut paths)
+          "pkg/helper.tl"
+          1)
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (ast.AstDecl.DefFn
+            (tc-prefix-test-rt-meta)
+            (ci.intern "main")
+            (ast.ast-param-list-new)
+            ast.AstType.I64
+            zero-expr
+            ast.AstFnMetadata.No))
+        (ast.ast-decl-path-list-push-with-owner-id (&mut paths) "app/main.tl" 2)
+        (match (tc_core.tc-prefix-candidate
+          (& decls)
+          (& paths)
+          (svec.new)
+          "direct")
+          [(Some key count mod-name mod-id)
+            (test.assert-i64-eq count 6 "prefix includes all 6 pre-entry decls")
+            (test.assert-true
+              (string.eq (& mod-name) "helper")
+              "final prefix module name matches")
+            (test.assert-i64-eq
+              mod-id
+              m-helper
+              "final prefix module id matches")
+            (test.assert-true
+              (string.eq
+                (& key)
+                "tc-prefix-v3;6:direct;14:stdlib/demo.tl:module:stdlib.demo;14:stdlib/demo.tl:def:a;14:stdlib/demo.tl:comptime:fn:c;14:stdlib/demo.tl:unsafe:fn:u;13:pkg/helper.tl:module:helper;13:pkg/helper.tl:fn:h;")
+              "prefix key bytes match exact v3 format")]
+          [(No) (test.assert-true false "expected prefix candidate")]))
+      ;; (2) Entry-module marker at count 0 and early stop on next entry decl.
+      (let
+        [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+        [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+        [m-entry : i64 (ci.intern "app.main")]
+        (ast.ast-decl-list-push (&mut decls) (ast.AstDecl.Module m-entry))
+        (ast.ast-decl-path-list-push-with-owner-id (&mut paths) "app/main.tl" 0)
+        (ast.ast-decl-list-push
+          (&mut decls)
+          (ast.AstDecl.DefFn
+            (tc-prefix-test-rt-meta)
+            (ci.intern "main")
+            (ast.ast-param-list-new)
+            ast.AstType.I64
+            zero-expr
+            ast.AstFnMetadata.No))
+        (ast.ast-decl-path-list-push-with-owner-id (&mut paths) "app/main.tl" 0)
+        (match (tc_core.tc-prefix-candidate
+          (& decls)
+          (& paths)
+          (svec.new)
+          "direct")
+          [(Some key count mod-name mod-id)
+            (test.assert-i64-eq count 1 "entry-module marker counts as 1")
+            (test.assert-true
+              (string.eq (& mod-name) "app.main")
+              "entry module name")
+            (test.assert-i64-eq mod-id m-entry "entry module id")
+            (test.assert-true
+              (string.eq
+                (& key)
+                "tc-prefix-v3;6:direct;entry-module:8:app.main;")
+              "entry-module key bytes match exact format")]
+          [(No) (test.assert-true false "expected entry-module candidate")]))
+      ;; (3) #11972: 15k-decl linear iterative walk without stack overflow or OOM.
+      (let
+        [fn-id : i64 (ci.intern "f_scale")]
+        [main-id : i64 (ci.intern "main")]
+        (with-arena
+          scratch
+          (let
+            [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+            [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+            (for [i (iterator.range 0 15000)]
+              (let
+                [path : String
+                  (str_cat.str-cat
+                    "stdlib/mod_"
+                    (string.int->string (/ i 500))
+                    ".tl")]
+                (ast.ast-decl-list-push
+                  (&mut decls)
+                  (ast.AstDecl.DefFn
+                    (tc-prefix-test-rt-meta)
+                    fn-id
+                    (ast.ast-param-list-new)
+                    ast.AstType.I64
+                    zero-expr
+                    ast.AstFnMetadata.No))
+                (ast.ast-decl-path-list-push-with-owner-id
+                  (&mut paths)
+                  path
+                  (/ i 500))))
+            (ast.ast-decl-list-push
+              (&mut decls)
+              (ast.AstDecl.DefFn
+                (tc-prefix-test-rt-meta)
+                main-id
+                (ast.ast-param-list-new)
+                ast.AstType.I64
+                zero-expr
+                ast.AstFnMetadata.No))
+            (ast.ast-decl-path-list-push-with-owner-id
+              (&mut paths)
+              "app/main.tl"
+              99)
+            (match (tc_core.tc-prefix-candidate
+              (& decls)
+              (& paths)
+              (svec.new)
+              "direct")
+              [(Some key count _ _)
+                (test.assert-i64-eq
+                  count
+                  15000
+                  "15k stdlib prefix decls counted")
+                (test.assert-true
+                  (string.eq
+                    (string.substring (& key) 0 52)
+                    "tc-prefix-v3;6:direct;15:stdlib/mod_0.tl:fn:f_scale;")
+                  "15k key starts with expected prefix")
+                (test.assert-true
+                  (> (string.string-length (& key)) 400000)
+                  "15k key contains all decl fragments")]
+              [(No) (test.assert-true false "expected 15k prefix candidate")])))))))
