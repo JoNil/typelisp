@@ -1585,7 +1585,9 @@
   (head i64)
   (syntax-pools CtfeMaybeSyntaxPools)
   (metadata u64)
-  (macro-state CompilerCtfeMacroState))
+  (macro-state CompilerCtfeMacroState)
+  ;; The boxed checked integer kinds of a comptime body's nodes, or 0.
+  (int-kinds i64))
 
 (define (ctfe-env-arena-box-new [store : CtfeEnvArena]) : u64
   (let
@@ -1647,7 +1649,8 @@
     (None)
     (ctfe-env-metadata-box-new
       (CtfeEnvMetadata pools layouts reflections source-names 0 representation))
-    macro-state))
+    macro-state
+    0))
 
 (define (ctfe-env-new
   [pools : ast.AstNodePoolContext]
@@ -1867,7 +1870,13 @@
       (ctfe-env-arena-push!
         (&mut (__tl-box-place store))
         (CtfeEnvBinding name-id value ty env.head mutable-local))]
-    (CtfeEnv env.arena-store index syntax-pools env.metadata env.macro-state)))
+    (CtfeEnv
+      env.arena-store
+      index
+      syntax-pools
+      env.metadata
+      env.macro-state
+      env.int-kinds)))
 
 (define (ctfe-env-extend-id
   [env : CtfeEnv]
@@ -3640,6 +3649,92 @@
   (set! ctfe-int-result-kind kind)
   (Ok (I64 (ctfe-int-normalize n kind)) fuel))
 
+;; The checker types a comptime body as run-time code first; each node other
+;; than a literal evaluates at the integer kind the checker gave it. A boxed
+;; map from expression id to kind, kept with the arena it grows in.
+(defstruct CtfeIntKinds
+  (arena i64)
+  (map ctfe_key_map.Map))
+
+;; A new kinds map, owned by the current arena.
+(define (ctfe-int-kinds-new) : i64
+  (let
+    [boxed : (Box CtfeIntKinds)
+      (box
+        (CtfeIntKinds (arena.tl_arena_current) (ctfe_key_map.with-capacity 8)))]
+    (unsafe
+      (ptr-read (ptr-cast (ptr-addr-of boxed) : (Ptr i64))))))
+
+;; The entry for KEY in KINDS (0 for none), else MISSING: 0 for no kind yet,
+;; else a kind, 16 once two checks disagree.
+(define (ctfe-int-kinds-get [kinds : i64] [key : i64] [missing : i64]) : i64
+  (if (= kinds 0)
+    missing
+    (let
+      [store : CtfeIntKinds
+        (unsafe
+          (ptr-read (int->ptr (cast kinds : u64) : (Ptr CtfeIntKinds))))]
+      (ctfe_key_map.get-value-or (& store.map) key missing))))
+
+;; Set KEY to VALUE in KINDS, growing it in its own arena.
+(define (ctfe-int-kinds-put! [kinds : i64] [key : i64] [value : i64]) : unit
+  (unsafe
+    (let
+      [cell : (MutPtr CtfeIntKinds)
+        (int->ptr (cast kinds : u64) : (MutPtr CtfeIntKinds))]
+      [store : CtfeIntKinds (ptr-read cell)]
+      (when
+        (ctfe_key_map.needs-grow? (&mut store.map))
+        (in-arena
+          (arena.from-raw-handle store.arena)
+          (ctfe_key_map.grow! (&mut store.map))))
+      (ctfe_key_map.insert-ref! (&mut store.map) key value)
+      (ptr-write! cell store))))
+
+;; Record KIND for KEY, if admitted (present) unless ANY?: 16 (no kind) once
+;; two checks disagree, as for one node spliced at two types. Kind 0 admits.
+(define (ctfe-int-kinds-set!
+  [kinds : i64]
+  [key : i64]
+  [kind : i64]
+  [any? : bool]) : unit
+  (let
+    [prev : i64 (ctfe-int-kinds-get kinds key -1)]
+    [next : i64
+      (cond
+        [(and (not any?) (< prev 0)) prev]
+        [(or (<= prev 0) (= prev kind)) kind]
+        [else 16])]
+    (when (!= next prev) (ctfe-int-kinds-put! kinds key next))))
+
+;; The checker's index of comptime checks keeps the static kind of a body whose
+;; check failed at this key less its id, so a walk reads it once.
+(define ctfe-int-static-kind-key : i64
+  -4611686018427387904)
+
+;; ENV for nested comptime body INNER-ID: the kinds map its own check recorded
+;; at key -2 - INNER-ID, or none if it failed or two checks disagree (16).
+(define (ctfe-env-for-nested-comptime [env : CtfeEnv] [inner-id : i64]) : CtfeEnv
+  (let
+    [out : CtfeEnv env]
+    [slot : i64 (ctfe-int-kinds-get env.int-kinds (- -2 inner-id) 0)]
+    (set!
+      out.int-kinds
+      (if (> slot 16)
+        slot
+        0))
+    out))
+
+;; The kind the checker gave EXPR-ID, or 0; a cast reads a literal as written.
+(define (ctfe-int-checked-kind [env : (& env CtfeEnv)] [expr-id : i64]) : i64
+  (if (= env.int-kinds 0)
+    0
+    (match (ast.ast-expr-unspan-with-pools
+      (& (ctfe-env-pools env))
+      (& (ctfe-ast-get env expr-id)))
+      [(Literal _) 0]
+      [_ (% (ctfe-int-kinds-get env.int-kinds expr-id 0) 16)])))
+
 (define (ctfe-int-typed-kind? [kind : i64]) : bool
   (and (> kind 0) (< kind ctfe-int-kind-literal)))
 
@@ -3657,7 +3752,15 @@
       (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)]
     (match (& unspanned)
       [(Comptime inner-box)
-        (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)]
+        (let
+          [known : i64
+            (ctfe-int-kinds-get
+              env.int-kinds
+              (- ctfe-int-static-kind-key inner-box)
+              -1)]
+          (if (>= known 0)
+            known
+            (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)))]
       [(Literal lit)
         (match lit
           [(Int _ _) ctfe-int-kind-untyped]
@@ -5765,6 +5868,24 @@
   [env : (& env CtfeEnv)]
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
+  (let
+    [kind : i64 (ctfe-int-checked-kind env expr-id)]
+    (if (= kind 0)
+      (ctfe-eval-id-at expr-id env fuel expected)
+      (match (ctfe-eval-id-at
+        expr-id
+        env
+        fuel
+        (& (ast.AstMaybeType.Some (ctfe-int-kind-type kind))))
+        [(Ok (I64 n) next-fuel) (ctfe-int-kind-result n kind next-fuel)]
+        [(Ok value next-fuel) (Ok value next-fuel)]
+        [(Err diag) (Err diag)]))))
+
+(define (ctfe-eval-id-at
+  [expr-id : i64]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (if (<= fuel 0)
     (ctfe-fuel-exhausted-id (& (ctfe-env-pools env)) expr-id)
     (let
@@ -5862,8 +5983,14 @@
       (match (ctfe-eval-id-expected inner-box (& env) fuel expected)
         [(Ok value next-fuel) (Ok value next-fuel)]
         [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
-    [(or (MacroExpansion inner-box _ _) (Comptime inner-box))
+    [(MacroExpansion inner-box _ _)
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
+    [(Comptime inner-box)
+      (ctfe-eval-id-expected
+        inner-box
+        (& (ctfe-env-for-nested-comptime env inner-box))
+        fuel
+        expected)]
     [(Ann inner-box ty-id)
       (let
         [ty : ast.AstType (ctfe-ty-get env ty-id)]

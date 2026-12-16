@@ -23,6 +23,9 @@
 ;;           macro (macro expansions within one module).
 ;;   wrap    one cold function with an early exit and three arms, each <size>
 ;;           call-free branches before a call (prologue placement, `build`).
+;;   comptime
+;;           <size> nested comptime bodies, each a match, an if and a let
+;;           around the next (comptime nesting depth, #11846).
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat)
@@ -209,9 +212,25 @@
       "(define (main) : i64\n  (let\n    [r1 : i64 (wrap 1 17 3)]\n    [r2 : i64 (wrap 2 17 3)]\n    [r3 : i64 (wrap 3 17 3)]\n    [r0 : i64 (wrap -1 5 6)]\n    (if (= (+ (+ r1 r2) (+ r3 r0)) {}) 42 1)))\n"
       expected)))
 
+;; comptime: the innermost body is 1 and each level adds the let's 1.
+(define (emit-comptime [size : i64]) : unit
+  (let
+    [index : i64 0]
+    (scaling-line "(define (nested) : i64")
+    (while (< index size)
+      (scaling-line "  (comptime (+ (match (+ 1 0) [1 (if true")
+      (set! index (+ index 1)))
+    (scaling-line "  1")
+    (while (> index 0)
+      (scaling-line "  0)] [_ 0]) (let [y (+ 1 0)] y)))")
+      (set! index (- index 1)))
+    (io.print-format
+      "  )\n(define (main) : i64\n  (if (= (nested) {}) 42 1))\n"
+      (+ size 1))))
+
 (define (scaling-usage) : i64
   (io.print-error
-    "usage: compiler-scaling <decls|cfg|fields|expansions|wrap> <size>\n  size is a decimal integer from 1 to 1000000\n")
+    "usage: compiler-scaling <decls|cfg|fields|expansions|wrap|comptime> <size>\n  size is a decimal integer from 1 to 1000000\n")
   2)
 
 ;; A size is digits only: `string.>int` alone would read "12x" as 12.
@@ -254,5 +273,8 @@
                 0]
               [(string.eq (& dimension) "wrap")
                 (emit-wrap size)
+                0]
+              [(string.eq (& dimension) "comptime")
+                (emit-comptime size)
                 0]
               [else (scaling-usage)])))))))
