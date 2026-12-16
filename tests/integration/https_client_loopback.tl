@@ -567,7 +567,6 @@
     [chunk (buf.from-array (__tl_make-array u8 16384))]
     [pending (buf.new)]
     [up-done? : bool false]
-    [down-done? : bool false]
     [deadline (+ (host.now-ms 0) 15000)]
     (while (< (host.now-ms 0) deadline)
       (let
@@ -589,22 +588,15 @@
                 (write-all server (buf.as-bytes (& chunk)) 0 up)
                 (return 64))]
             [else unit]))
-        (unless
-          down-done?
-          (set! down (read-some server (&mut chunk)))
-          (cond
-            [(= down -2)
-              (set! down-done? true)
-              (set! down 0)
-              (let
-                [_ (net.tcp-stream-shutdown! client (net.ShutdownWrite))]
-                unit)]
-            [(= down -1) (return 67)]
-            [(> down 0)
-              (set!
-                pending
-                (buf.append-bytes-range pending (buf.as-bytes (& chunk)) 0 down))]
-            [else unit]))
+        (set! down (read-some server (&mut chunk)))
+        (cond
+          [(= down -2) (return 67)]
+          [(= down -1) (return 67)]
+          [(> down 0)
+            (set!
+              pending
+              (buf.append-bytes-range pending (buf.as-bytes (& chunk)) 0 down))]
+          [else unit])
         (let
           [more? : bool true]
           (while (and more? (>= (buf.len (& pending)) 5))
