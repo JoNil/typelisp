@@ -1,0 +1,29 @@
+# A legal export occupies the name the first shared call would otherwise use.
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg closed-executable-image
+
+file export_case.tl
+(define visits : i64 0)
+
+(define (exported) (:export-symbol "_tl_outline_1") : i64 39)
+
+(define (probe [n : i64]) : i64
+  (if (= n 0)
+    (begin (set! visits (+ visits 1)) visits)
+    (+ 1 (probe (- n 1)))))
+
+(define (main) : i64
+  (let
+    [a (probe 3)]
+    [b (probe 3)]
+    [c (probe 3)]
+    (if (and (= a 4) (= b 5) (= c 6)) (+ visits (exported)) 1)))
+end-file
+
+case outline-keeps-exported-helper-name
+source {{work}}/export_case.tl
+target linux-x86_64
+opt s
+assemble
+in asm
+count = 1 ^_tl_outline_1:$
+count = 1 ^[.]globl _tl_outline_1$

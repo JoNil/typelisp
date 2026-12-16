@@ -54313,6 +54313,195 @@ entry:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
+  compiler-backend-machine-outline-call
+  (let
+    [output
+      (be_peephole.compiler-backend-machine-outline
+        "_tl_target:
+    ret
+_tl_caller:
+    movq %r10, %rcx
+    movq 120(%rsp), %rdi
+    movq %rsi, (%rsp)
+    call _tl_target
+    addq $1, %rax
+    movq %r10, %rcx
+    movq 120(%rsp), %rdi
+    movq %rsi, (%rsp)
+    call _tl_target
+    subq $2, %rax
+    movq 120(%rsp), %rdi
+    movq %rsi, (%rsp)
+.Lother_entry:
+    call _tl_target
+    ret
+"
+        false
+        true)]
+    (test.assert-true
+      (string.contains
+        (& output)
+        "    movq %rsi, (%rsp)\n.Lother_entry:\n    call _tl_target\n")
+      "an interleaved entry label separates setup from the call")
+    (test.assert-true
+      (string.contains
+        (& output)
+        "_tl_caller:\n    call _tl_outline_1\n    addq $1, %rax\n    call _tl_outline_1\n    subq $2, %rax\n")
+      "the callee returns to each original continuation")
+    (test.assert-true
+      (string.contains
+        (& output)
+        "_tl_outline_1:\n    movq %r10, %rcx\n    movq 128(%rsp), %rdi\n    movq %rsi, 8(%rsp)\n    jmp _tl_target\n    .size _tl_outline_1,")
+      "the helper rebases stack arguments and jumps without another return address")))
+
+;; Three distinct continuations keep tail sharing out of this fixture.
+(define (outline-call-fixture
+  [caller : (& str)]
+  [setup : (& str)]
+  [entry : (& str)]) : String
+  (let
+    [site (str_cat.str-cat "    " setup "\n    call _tl_callee\n")]
+    (be_peephole.compiler-backend-machine-outline
+      (str_cat.str-cat
+        caller
+        site
+        "    addq $1, %rax\n"
+        site
+        "    addq $2, %rax\n"
+        site
+        "    ret\n"
+        entry
+        "    ret\n")
+      false
+      true)))
+
+(test
+  machine-outline-call-entry
+  (let
+    [caller "_tl_first:\n"]
+    [setup "movq %r12, %rdi"]
+    [plain
+      (outline-call-fixture
+        (& caller)
+        (& setup)
+        "_tl_callee:\n.Lf4_entry:\n.Lentry:\n    nop\n1:\n")]
+    [entries
+      (array
+        "_tl_callee:\n.Lf4_entry:\n_tl_stdlib_crypto_alias:\n"
+        "_tl_stdlib_crypto_alias:\n.Lentry:\n    .globl _tl_callee\n_tl_callee:\n"
+        "    .if 1\n_tl_stdlib_crypto_alias:\n    .endif\n_tl_callee:\n"
+        "_tl_callee:\n.Lentry:\n1:\n"
+        "_tl_callee:\n.Lentry:\n    alias:\n"
+        "_tl_callee:\n.Lentry:\n    .quad 1\n"
+        "_tl_callee:\n.Lentry:\n    # barrier\n"
+        "    .set _tl_stdlib_crypto_alias, _tl_callee\n_tl_callee:\n"
+        "    .quad _tl_outline_1\n_tl_callee:\n"
+        "    .set _tl_outline_1, _tl_other\n_tl_callee:\n")]
+    [alias
+      (outline-call-fixture
+        "_tl_stdlib_crypto_alias:\n.Lentry:\n    .globl _tl_first\n_tl_first:\n"
+        (& setup)
+        "_tl_callee:\n")]
+    [opaque
+      (outline-call-fixture
+        "_tl_first:\n.Lentry:\n    .if 1\n_tl_stdlib_runtime_alias:\n    .endif\n"
+        (& setup)
+        "_tl_callee:\n")]
+    [stdlib
+      (outline-call-fixture
+        "_tl_stdlib_first:\n"
+        (& setup)
+        "_tl_callee:\n    ret\n_tl_stdlib_outline_1:\n")]
+    (test.assert-true
+      (string.contains (& plain) "    jmp _tl_callee\n")
+      "local entry labels and later numeric labels preserve a unique target")
+    (test.assert-true
+      (not (string.contains (& alias) "    jmp _tl_callee\n"))
+      "a protected alias also excludes the caller")
+    (test.assert-true
+      (not (string.contains (& opaque) "    jmp _tl_callee\n"))
+      "an opaque alias cannot acquire the caller's body")
+    (test.assert-true
+      (not (string.contains (& stdlib) "    call _tl_stdlib_outline_1\n"))
+      "a stdlib helper cannot capture an existing definition")
+    (for [entry (& entries)]
+      (let
+        [out (outline-call-fixture (& caller) (& setup) entry)]
+        (test.assert-true
+          (not (string.contains (& out) "    jmp _tl_callee\n"))
+          (str_cat.str-cat
+            "refuse ambiguous entry or occupied helper name: "
+            entry))))))
+
+(test
+  machine-outline-call-rebase
+  (let
+    [caller "_tl_first:\n"]
+    [entry "_tl_callee:\n"]
+    [limit
+      (outline-call-fixture (& caller) "leaq 2147483639(%rsp), %rdi" (& entry))]
+    [setups
+      (array
+        "leaq 2147483640(%rsp), %rdi"
+        "leaq 18446744073709551616(%rsp), %rdi"
+        "leaq 010(%rsp), %rdi"
+        "leaq alias + 8(%rsp), %rdi"
+        "vmovdqu64 (%rsp), %zmm0"
+        "vmovdqu64 (%rsp), %xmm0"
+        "vmovdqu32 (%rsp), %ymm17")]
+    (test.assert-true
+      (string.contains
+        (& limit)
+        "    leaq 2147483647(%rsp), %rdi\n    jmp _tl_callee\n")
+      "the largest representable rebased displacement is legal")
+    (for [setup (& setups)]
+      (let
+        [out (outline-call-fixture (& caller) setup (& entry))]
+        (test.assert-true
+          (not (string.contains (& out) "    jmp _tl_callee\n"))
+          (str_cat.str-cat "unproven displacement or encoding: " setup))))))
+
+(test
+  machine-outline-name-in-warm-gap
+  (let
+    [gaps (array "    .ascii \"_tl_outline_\"\n" "    .quad _tl_outline_1\n")]
+    [cold
+      "cold:
+    movabsq $1311768467463790320, %rax
+    movq %rax, %rdi
+    call a
+    movabsq $1311768467463790320, %rax
+    movq %rax, %rdi
+    call b
+    ret
+"]
+    [starts (__tl_make-array i64 1)]
+    [ends (__tl_make-array i64 1)]
+    [modes (__tl_make-array i64 1)]
+    [labels (backend_i64_i64_map.with-capacity 0)]
+    (set! (array-ref modes 0) 2)
+    (for [gap (& gaps)]
+      (set! (array-ref starts 0) (string.string-length gap))
+      (set!
+        (array-ref ends 0)
+        (+ (string.string-length gap) (string.string-length (& cold))))
+      (let
+        [out
+          (be_peephole.compiler-backend-machine-outline-ranges
+            (str_cat.str-cat gap cold)
+            false
+            1
+            (& starts)
+            (& ends)
+            (& modes)
+            (& labels))]
+        (test.assert-true
+          (=
+            (string.contains (& out) "    call _tl_outline_1\n")
+            (string.contains gap ".ascii"))
+          "a reference outside all cold ranges reserves the helper name")))))
+
+(test
   c60-cold-filtered-machine-outline-ranges
   (let
     [warm-fn : String

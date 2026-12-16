@@ -23964,14 +23964,8 @@
   [s : i64]
   [e : i64]
   [lit : (& str)]) : bool
-  (let
-    [n : i64 (string.string-length lit)]
-    [found : bool false]
-    [i : i64 s]
-    (while (and (not found) (<= (+ i n) e))
-      (set! found (asm-eq? data i (+ i n) lit))
-      (+= i 1))
-    found))
+  (any? [i (iterator.range s (+ 1 (- e (string.string-length lit))))]
+    (asm-prefix? data i e lit)))
 
 (define (compiler-backend-outline-hash [data : (Ptr u8)] [s : i64] [e : i64]) : i64
   (let
@@ -24595,52 +24589,27 @@
   [os : i64]
   [e : i64]) : bool
   (let
-    [found : bool false]
-    [i : i64 os]
-    (while (and (not found) (< i e))
+    [prev : i64 32]
+    ;; A run of digits that began outside a name or an immediate.
+    [local? false]
+    (for [i (iterator.range os e)]
       (let
-        [b : i64 (asm-byte data i)]
-        [prev : i64
-          (if (> i os)
-            (asm-byte data (- i 1))
-            32)]
-        [next : i64
-          (if (< (+ i 1) e)
-            (asm-byte data (+ i 1))
-            32)]
-        (cond
-          [(and
-              (= b 46)
-              (not (compiler-backend-outline-word? prev))
-              (not (= prev 46))
-              (not (compiler-backend-outline-word? next)))
-            (set! found true)]
-          [(and
-              (compiler-backend-outline-digit? b)
-              (not (compiler-backend-outline-word? prev))
-              (not (= prev 46))
-              (not (= prev 36)))
-            (let
-              [j : i64 i]
-              (while (and
-                (< j e)
-                (compiler-backend-outline-digit? (asm-byte data j)))
-                (+= j 1))
-              (when
-                (and
-                  (< j e)
-                  (let
-                    [c : i64 (asm-byte data j)]
-                    (or (= c 102) (= c 98)))
-                  (or
-                    (= (+ j 1) e)
-                    (not
-                      (compiler-backend-outline-word? (asm-byte data (+ j 1))))))
-                (set! found true))
-              (set! i (- j 1)))]
-          [else unit]))
-      (+= i 1))
-    found))
+        [b (asm-byte data i)]
+        [boundary? (not (or (= prev 46) (compiler-backend-outline-word? prev)))]
+        (when
+          (and
+            (or (and boundary? (= b 46)) (and local? (or (= b 102) (= b 98))))
+            (or
+              (= (+ i 1) e)
+              (not (compiler-backend-outline-word? (asm-byte data (+ i 1))))))
+          (return true))
+        (set!
+          local?
+          (and
+            (compiler-backend-outline-digit? b)
+            (or local? (and boundary? (!= prev 36)))))
+        (set! prev b)))
+    false))
 
 ;; A tail instruction runs unchanged at the shared copy's address.
 (define (compiler-backend-outline-tail-legal?
@@ -24655,8 +24624,29 @@
       (compiler-backend-outline-noreturn-call? data s me os e)
       (compiler-backend-outline-position-bound? data os e))))
 
+;; Only canonical nonnegative decimal stack slots reach the renderer.
+;; Bound the digit count before parsing, then leave room for the return PC.
+(define (outline-stack-slot? [data : (Ptr u8)] [os : i64] [open : i64]) : bool
+  (let
+    [ds (compiler-backend-rsp-rebase-int-start data os open)]
+    [start
+      (if (< ds 0)
+        open
+        ds)]
+    [prev (compiler-backend-cold-line-last data os start)]
+    (and
+      (or (= prev os) (asm-byte-is? data (- prev 1) 44))
+      (or
+        (< ds 0)
+        (and
+          (<= (- open ds) 10)
+          (not (asm-byte-is? data ds 45))
+          (or (= (- open ds) 1) (not (asm-byte-is? data ds 48)))
+          (<= (compiler-backend-rsp-rebase-parse-int data ds open) 2147483639))))))
+
 ;; Given a tail-legal instruction, also exclude branches, calls and implicit
-;; stack use. Only a decimal displacement from %rsp can be rebased.
+;; stack use. EVEX may scale disp8 even for narrow vectors, so never rebase
+;; a vector mnemonic using the scalar displacement model.
 (define (compiler-backend-outline-helper-legal?
   [data : (Ptr u8)]
   [s : i64]
@@ -24664,13 +24654,13 @@
   [os : i64]
   [e : i64]) : bool
   (and
-    (not (asm-byte-is? data s 106))
     (not
       (asm-any?
         asm-prefix?
         data
         s
         me
+        "j"
         "call"
         "ret"
         "ud2"
@@ -24686,20 +24676,10 @@
             (compiler-backend-outline-reg-bits data (+ i 1) e)
             compiler-backend-outline-reg-rsp))
         (and
+          (not (asm-byte-is? data s 118))
           (> i os)
-          (asm-byte-is? data (- i 1) 40)
-          (asm-prefix? data (+ i 1) e "rsp")
-          (let
-            [open : i64 (- i 1)]
-            [ds : i64 (compiler-backend-rsp-rebase-int-start data os open)]
-            [from : i64
-              (if (< ds 0)
-                open
-                ds)]
-            (or
-              (= from os)
-              (asm-byte-is? data (- from 1) 32)
-              (asm-byte-is? data (- from 1) 44))))))))
+          (asm-any? asm-prefix? data (- i 1) e "(%rsp)" "(%rsp,")
+          (outline-stack-slot? data os (- i 1)))))))
 
 (define (compiler-backend-outline-or!
   [v : (&mut outline_i64s.Vec)]
@@ -24873,6 +24853,7 @@
     [b0 : i64 (asm-byte data first)]
     (and
       (= first (+ pos 4))
+      (not (asm-byte-is? data (- last 1) 58))
       (>= b0 97)
       (<= b0 122)
       (all? [i (iterator.range first last)]
@@ -25022,6 +25003,35 @@
           f
           (compiler-backend-outline-number data (+ x 12) e -1))))))
 
+;; Check both helper namespaces while finding line ends. Definitions and
+;; references reserve the same names. Match at the first digit, looking back
+;; across range edges even when scanning an opaque gap. A literal prefix
+;; without a number (as in the compiler itself) cannot name a helper.
+(define (outline-scan-end
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]
+  [line? : bool]) : i64
+  (for [i (iterator.range start end)]
+    (let
+      [b (asm-byte data i)]
+      (when (and line? (= b 10)) (return i))
+      (when
+        (and line? (= b 61))
+        (let
+          [first (compiler-backend-cold-line-first data start i)]
+          (unless (asm-any? asm-prefix? data first i "." "#") (return -1))))
+      (when
+        (and
+          (>= i 12)
+          (compiler-backend-outline-digit? b)
+          (asm-byte-is? data (- i 1) 95)
+          (or
+            (asm-eq? data (- i 12) i "_tl_outline_")
+            (and (>= i 19) (asm-eq? data (- i 19) i "_tl_stdlib_outline_"))))
+        (return -1))))
+  end)
+
 ;; Lines, functions, blocks and tokens of one byte span [span-start, span-end).
 ;; `mode` controls block eligibility: 2 = all blocks (full -Os or `is_cold`
 ;; function), 1 = entry block plus labels in `cold-labels`, 0 = labels in
@@ -25033,9 +25043,10 @@
   [span-end : i64]
   [mode : i64]
   [cold-labels : (& backend_label_i64_map.Map)]
-  [complete? : bool]) : unit
+  [complete? : bool]) : bool
   (let
     [pos : i64 span-start]
+    [nl : i64 0]
     [code : bool true]
     [sections : outline_i64s.Vec (outline_i64s.with-capacity 8)]
     [opaque : i64 0]
@@ -25046,13 +25057,17 @@
     [prefix? : bool false]
     [eligible? : bool (= mode 2)]
     (while (< pos span-end)
-      (let
-        [nl : i64
+      (set!
+        nl
+        (if complete?
           (be_operand.compiler-backend-peephole-scan-byte-range
             data
             pos
             span-end
-            10)]
+            10)
+          (outline-scan-end data pos span-end true)))
+      (when (< nl 0) (return false))
+      (let
         [first : i64 (compiler-backend-cold-line-first data pos nl)]
         [last : i64 (compiler-backend-cold-line-last data first nl)]
         [line : i64 st.start.len]
@@ -25090,6 +25105,7 @@
                             quoted
                             ne)
                           compiler-backend-outline-fn-excluded]
+                        [(> opaque 0) compiler-backend-outline-fn-no-jump]
                         [(asm-any?
                             asm-prefix?
                             data
@@ -25198,6 +25214,18 @@
                 (when
                   (and (not code) (asm-eq? data first de ".rva"))
                   (compiler-backend-outline-note-xdata! st data f ns last)))
+              ;; Non-local assignments may hide a protected alias. Local
+              ;; constants and string offsets cannot add a global entry.
+              (when
+                (and
+                  (not complete?)
+                  (or
+                    (and
+                      (asm-prefix? data first de ".set")
+                      (not (asm-prefix? data ns last ".L")))
+                    (asm-any? asm-prefix? data first de ".equ" ".weakref")
+                    (asm-prefix? data first de ".symver")))
+                (return false))
               (cond
                 [(asm-any?
                     asm-prefix?
@@ -25313,11 +25341,8 @@
         (outline_i64s.push-ref! (&mut st.block) owner)
         (outline_i64s.push-ref! (&mut st.edit) 0)
         (outline_i64s.push-ref! (&mut st.mark) 0)
-        (set!
-          pos
-          (if (< nl span-end)
-            (+ nl 1)
-            span-end))))))
+        (set! pos (+ nl 1))))
+    true))
 
 (define (compiler-backend-outline-push-gap!
   [st : (&mut CompilerBackendOutline)]
@@ -25330,6 +25355,37 @@
   (outline_i64s.push-ref! (&mut st.block) -1)
   (outline_i64s.push-ref! (&mut st.edit) 0)
   (outline_i64s.push-ref! (&mut st.mark) 0))
+
+;; Only a real instruction separates entry addresses. Look back through
+;; directives and comments, including labels hidden by opaque barriers.
+;; Forward, only local labels can precede the first instruction in this block.
+(define (outline-single-entry?
+  [st : (& CompilerBackendOutline)]
+  [data : (Ptr u8)]
+  [line : i64]
+  [b : i64]) : bool
+  (let
+    [prev (- line 1)]
+    [next (+ line 1)]
+    (while (>= prev 0)
+      (let
+        [kind (compiler-backend-outline-at (& st.kind) prev)]
+        [end (compiler-backend-outline-at (& st.last) prev)]
+        (when (= kind compiler-backend-outline-line-insn) (break))
+        (when (and (> end 0) (asm-byte-is? data (- end 1) 58)) (return false)))
+      (-= prev 1))
+    (while (= (outline_i64s.get (& st.block) next -1) b)
+      (let
+        [kind (compiler-backend-outline-at (& st.kind) next)]
+        (unless
+          (= kind compiler-backend-outline-line-label)
+          (return (= kind compiler-backend-outline-line-insn)))
+        (when
+          (compiler-backend-outline-digit?
+            (asm-byte data (compiler-backend-outline-at (& st.first) next)))
+          (return false)))
+      (+= next 1))
+    false))
 
 (define (compiler-backend-outline-scan-finish!
   [st : (&mut CompilerBackendOutline)]
@@ -25358,27 +25414,34 @@
             (&mut st.block-flags)
             b
             compiler-backend-outline-block-taken))
-        ;; Index actual code entries only. Duplicate keys, including hash
-        ;; collisions, cannot prove a unique target. Never follow aliases.
+        ;; Only non-local labels start functions. Apply the same entry
+        ;; proof to callers and targets, including protected aliases.
         (when
-          (and calls? (asm-prefix? data s e "_tl_"))
+          (and
+            calls?
+            (not (asm-prefix? data s e ".L"))
+            (not (compiler-backend-outline-digit? (asm-byte data s))))
           (let
-            [f : i64 (compiler-backend-outline-at (& st.block-fn) b)]
+            [f (compiler-backend-outline-at (& st.block-fn) b)]
             (when
-              (asm-any?
-                asm-prefix?
-                data
-                s
-                e
-                "_tl_stdlib_runtime_"
-                "_tl_crypto_"
-                "_tl_stdlib_tls_"
-                "_tl_outline_"
-                "_tl_stdlib_outline_")
+              (or
+                (asm-byte-is? data s 34)
+                (not (outline-single-entry? st data line b))
+                (asm-any?
+                  asm-prefix?
+                  data
+                  s
+                  e
+                  "_tl_stdlib_runtime_"
+                  "_tl_crypto_"
+                  "_tl_stdlib_tls_"
+                  "_tl_outline_"
+                  "_tl_stdlib_outline_"))
               (compiler-backend-outline-or!
                 (&mut st.fn-flags)
                 f
                 compiler-backend-outline-fn-no-jump))
+            ;; Duplicate keys, including hash collisions, are ambiguous.
             (backend_label_i64_map.insert-ref!
               targets
               key
@@ -25393,13 +25456,6 @@
                   "_panic"
                   "_trap"
                   "_exit")
-                (=
-                  (compiler-backend-outline-at (& st.kind) (- line 1))
-                  compiler-backend-outline-line-label)
-                (!= (outline_i64s.get (& st.block) (+ line 1) -1) b)
-                (=
-                  (compiler-backend-outline-at (& st.kind) (+ line 1))
-                  compiler-backend-outline-line-barrier)
                 (has-bits?
                   (compiler-backend-outline-at (& st.fn-flags) f)
                   (bit-or
@@ -25461,9 +25517,8 @@
               0)))))))
 
 ;; Scan only sorted, non-overlapping eligible cold function/block byte ranges,
-;; representing untouched warm spans as single `kind = 0` gap entries so
-;; `compiler-backend-outline-render-into` copies them verbatim without walking
-;; warm assembly.
+;; representing warm spans as single gaps. Only check the helper
+;; namespaces there; no warm lines are parsed or rewritten.
 (define (compiler-backend-outline-scan-ranges!
   [st : (&mut CompilerBackendOutline)]
   [data : (Ptr u8)]
@@ -25472,7 +25527,7 @@
   [range-starts : (& (__tl_dyn-array i64))]
   [range-ends : (& (__tl_dyn-array i64))]
   [range-modes : (& (__tl_dyn-array i64))]
-  [cold-labels : (& backend_label_i64_map.Map)]) : unit
+  [cold-labels : (& backend_label_i64_map.Map)]) : bool
   (let
     [cursor : i64 0]
     (for [r (iterator.range 0 range-count)]
@@ -25481,17 +25536,23 @@
         [re : i64 (array-ref range-ends r)]
         (when
           (and (>= rs cursor) (< rs re) (<= re length))
-          (when (< cursor rs) (compiler-backend-outline-push-gap! st cursor))
-          (compiler-backend-outline-scan-span!
-            st
-            data
-            rs
-            re
-            (array-ref range-modes r)
-            cold-labels
-            false)
+          (when
+            (< cursor rs)
+            (when (< (outline-scan-end data cursor rs false) 0) (return false))
+            (compiler-backend-outline-push-gap! st cursor))
+          (unless
+            (compiler-backend-outline-scan-span!
+              st
+              data
+              rs
+              re
+              (array-ref range-modes r)
+              cold-labels
+              false)
+            (return false))
           (set! cursor re))))
-    (when (< cursor length) (compiler-backend-outline-push-gap! st cursor))))
+    (when (< cursor length) (compiler-backend-outline-push-gap! st cursor))
+    (>= (outline-scan-end data cursor length false) 0)))
 
 ;; The block of `b`'s direct branch target when it is in `b`'s function, or -1.
 (define (compiler-backend-outline-local-target
@@ -26386,93 +26447,69 @@
     [run-block : i64 -1]
     [prolog-block : i64 -1]
     [prolog-end : i64 -1]
-    [block-skip-mask : i64
-      (if skip-loops?
-        (bit-or
+    [block-skip-mask
+      (bit-or
+        compiler-backend-outline-block-ineligible
+        (if skip-loops?
           compiler-backend-outline-block-loop
-          compiler-backend-outline-block-ineligible)
-        compiler-backend-outline-block-ineligible)]
+          0))]
     (for [line (iterator.range 0 st.kind.len)]
       (let
-        [kind : i64 (compiler-backend-outline-at (& st.kind) line)]
-        (unless
-          (and (= kind 0) (not calls?))
-          (let
-            [b : i64 (compiler-backend-outline-at (& st.block) line)]
-            [tok : i64 (compiler-backend-outline-at (& st.token) line)]
-            [call? : bool
+        [kind (compiler-backend-outline-at (& st.kind) line)]
+        [s (compiler-backend-outline-at (& st.first) line)]
+        [e (compiler-backend-outline-at (& st.last) line)]
+        [b (compiler-backend-outline-at (& st.block) line)]
+        (when (and (= kind 0) (not calls?)) (continue))
+        (when (< b 0) (compiler-backend-outline-separate! st) (continue))
+        (let
+          [f (compiler-backend-outline-at (& st.block-fn) b)]
+          [flags (compiler-backend-outline-at (& st.fn-flags) f)]
+          [unwind? (has-bits? flags compiler-backend-outline-fn-unwind)]
+          [tok (compiler-backend-outline-at (& st.token) line)]
+          [call? (and calls? (asm-prefix? data s e "call "))]
+          (when
+            (and
+              coff?
+              unwind?
+              (!= b prolog-block)
+              (= b (compiler-backend-outline-at (& st.fn-block) f)))
+            (set! prolog-block b)
+            (set!
+              prolog-end
+              (compiler-backend-outline-win64-prolog-end st data b line)))
+          (if (and
+            (= kind compiler-backend-outline-line-insn)
+            (not (and (= b prolog-block) (< line prolog-end)))
+            (not
+              (has-bits?
+                (compiler-backend-outline-at (& st.block-flags) b)
+                block-skip-mask))
+            (not (compiler-backend-outline-fn-skip? st f coff?))
+            (not (has-bits? flags compiler-backend-outline-fn-numeric))
+            ;; A Win64 leaf without a `.pdata` row must not call a helper.
+            (or (not coff?) unwind?)
+            (= (compiler-backend-outline-at (& st.edit) line) 0)
+            (= (compiler-backend-outline-at (& st.mark) line) 0)
+            (if call?
               (and
-                calls?
-                (= kind compiler-backend-outline-line-insn)
-                (asm-prefix?
-                  data
-                  (compiler-backend-outline-at (& st.first) line)
-                  (compiler-backend-outline-at (& st.last) line)
-                  "call "))]
-            (when
-              (and coff? (>= b 0) (!= b prolog-block))
-              (let
-                [f : i64 (compiler-backend-outline-at (& st.block-fn) b)]
-                [fflags : i64 (compiler-backend-outline-at (& st.fn-flags) f)]
-                (when
-                  (and
-                    (= b (compiler-backend-outline-at (& st.fn-block) f))
-                    (has-bits? fflags compiler-backend-outline-fn-unwind))
-                  (set! prolog-block b)
-                  (set!
-                    prolog-end
-                    (compiler-backend-outline-win64-prolog-end
-                      (& st)
-                      data
-                      b
-                      line)))))
-            (if (and
-              (= kind compiler-backend-outline-line-insn)
-              (>= b 0)
-              (not (and (= b prolog-block) (< line prolog-end)))
-              (not
-                (has-bits?
-                  (compiler-backend-outline-at (& st.block-flags) b)
-                  block-skip-mask))
-              (let
-                [f : i64 (compiler-backend-outline-at (& st.block-fn) b)]
-                [fflags : i64 (compiler-backend-outline-at (& st.fn-flags) f)]
-                (and
-                  (not (compiler-backend-outline-fn-skip? (& st) f coff?))
-                  (not (has-bits? fflags compiler-backend-outline-fn-numeric))
-                  (not
-                    (and
-                      call?
-                      (has-bits?
-                        fflags
-                        (bit-or
-                          compiler-backend-outline-fn-no-jump
-                          compiler-backend-outline-fn-unwind))))
-                  ;; A Win64 leaf without a `.pdata` row must not call a helper.
-                  (or
-                    (not coff?)
-                    (has-bits? fflags compiler-backend-outline-fn-unwind))))
-              (= (compiler-backend-outline-at (& st.edit) line) 0)
-              (= (compiler-backend-outline-at (& st.mark) line) 0)
-              (if call?
-                (outline-direct-call? st targets data line)
-                (>= (compiler-backend-outline-at (& st.token-helper) tok) 0)))
-              (begin
-                (when
-                  (!= b run-block)
-                  (compiler-backend-outline-separate! st)
-                  (set! run-block b))
-                (outline_i64s.push-ref! (&mut st.seq) tok)
-                (outline_i64s.push-ref! (&mut st.seq-line) line)
-                ;; The miner already charges one byte for the helper ret.
-                ;; End the run here so the five-byte jump always replaces it.
-                (when
-                  call?
-                  (outline_i64s.set-ref! (&mut st.token-helper) tok 4)
-                  (compiler-backend-outline-separate! st)))
-              (begin
+                (not unwind?)
+                (not (has-bits? flags compiler-backend-outline-fn-no-jump))
+                (outline-direct-call? st targets data line))
+              (>= (compiler-backend-outline-at (& st.token-helper) tok) 0)))
+            (begin
+              (when
+                (!= b run-block)
                 (compiler-backend-outline-separate! st)
-                (set! run-block -1)))))))
+                (set! run-block b))
+              (outline_i64s.push-ref! (&mut st.seq) tok)
+              (outline_i64s.push-ref! (&mut st.seq-line) line)
+              ;; The miner already charges one byte for the helper ret.
+              ;; End the run here so the five-byte jump always replaces it.
+              (when
+                call?
+                (outline_i64s.set-ref! (&mut st.token-helper) tok 4)
+                (compiler-backend-outline-separate! st)))
+            (compiler-backend-outline-separate! st)))))
     (compiler-backend-outline-separate! st)))
 
 ;; One cursor for both the sizing and writing walks.
@@ -26655,9 +26692,11 @@
     [targets : backend_label_i64_map.Map
       (backend_label_i64_map.with-capacity 0)]
     [ranges? : bool false]
-    [size? : bool
+    [size? true]
+    [safe?
       (match selection
-        [(AllOutlineLines size?)
+        [(AllOutlineLines size-mode?)
+          (set! size? size-mode?)
           (compiler-backend-outline-scan-span!
             (&mut st)
             data
@@ -26665,8 +26704,7 @@
             length
             2
             (& targets)
-            (not size?))
-          size?]
+            (not size?))]
         [(OutlineRanges n from to modes labels)
           (set! ranges? true)
           (compiler-backend-outline-scan-ranges!
@@ -26677,9 +26715,10 @@
             from
             to
             modes
-            labels)
-          true])]
-    [calls? : bool (and size? (not coff?) (not ranges?))]
+            labels)])]
+    [calls? (and size? (not coff?) (not ranges?))]
+    ;; No edits have been selected yet, so materialization returns the input.
+    (unless safe? (return st))
     (compiler-backend-outline-scan-finish!
       (&mut st)
       data
@@ -26773,7 +26812,7 @@
   (outline-selected asm coff? (AllOutlineLines size?)))
 
 ;; Filtered -O2 Machine Outliner entry: scans only eligible cold function/block
-;; ranges without walking untouched warm assembly.
+;; ranges without parsing untouched warm assembly.
 (define (compiler-backend-machine-outline-ranges
   [asm : String]
   [coff? : bool]
@@ -26860,48 +26899,6 @@
     (compiler-backend-outline-test-bytes "movq %fs:0, %rax" 0)
     9
     "movq %fs:0, %rax"))
-
-(test
-  compiler-backend-machine-outline-call
-  (let
-    [output
-      (compiler-backend-machine-outline
-        "_tl_target:
-    ret
-_tl_caller:
-    movq %r10, %rcx
-    movq 120(%rsp), %rdi
-    movq %rsi, (%rsp)
-    call _tl_target
-    addq $1, %rax
-    movq %r10, %rcx
-    movq 120(%rsp), %rdi
-    movq %rsi, (%rsp)
-    call _tl_target
-    subq $2, %rax
-    movq 120(%rsp), %rdi
-    movq %rsi, (%rsp)
-.Lother_entry:
-    call _tl_target
-    ret
-"
-        false
-        true)]
-    (test.assert-true
-      (string.contains
-        (& output)
-        "    movq %rsi, (%rsp)\n.Lother_entry:\n    call _tl_target\n")
-      "an interleaved entry label separates setup from the call")
-    (test.assert-true
-      (string.contains
-        (& output)
-        "_tl_caller:\n    call _tl_outline_1\n    addq $1, %rax\n    call _tl_outline_1\n    subq $2, %rax\n")
-      "the callee returns to each original continuation")
-    (test.assert-true
-      (string.contains
-        (& output)
-        "_tl_outline_1:\n    movq %r10, %rcx\n    movq 128(%rsp), %rdi\n    movq %rsi, 8(%rsp)\n    jmp _tl_target\n    .size _tl_outline_1,")
-      "the helper rebases stack arguments and jumps without another return address")))
 
 (define compiler-backend-outline-test-input : String
   "f:
