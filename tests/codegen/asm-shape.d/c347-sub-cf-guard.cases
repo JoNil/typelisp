@@ -1,0 +1,177 @@
+# C347 1A: Unsigned Sub -> CF/ZF branch fusion for range-normal BCE guards.
+# - 1-family and 2-family range-normal guards place `room = Sub(len, start)`
+#   immediately before `Le(start, len) : U64` and fuse into `subq` + `jb` with
+#   no redundant `cmpq` on both Linux SysV and Windows x64.
+# - High register pressure spilling `d = x - y` onto a stack slot emits only
+#   a flag-preserving spill store (`movq`) between `subq` and `jb`.
+# - Constant RHS subtraction and signed ordered i64 comparisons refuse fusion
+#   and keep their explicit compare.
+
+args --stdlib-root {{root}}/stdlib
+
+file c347_sub_cf_guard.tl
+(define (one-fam-sum [a : (& (__tl_dyn-array i64))] [start : i64] [count : i64]) : i64
+  (let
+    [i : i64 0]
+    [acc : i64 0]
+    (while (< i count)
+      (set! acc (+ acc (array-ref a (+ start i))))
+      (set! i (+ i 1)))
+    acc))
+
+(define (two-fam-eq
+  [a : (& (__tl_dyn-array u8))]
+  [sa : i64]
+  [b : (& (__tl_dyn-array u8))]
+  [sb : i64]
+  [n : i64]) : i64
+  (let
+    [i : i64 0]
+    (while (< i n)
+      (unless (= (array-ref a (+ sa i)) (array-ref b (+ sb i)))
+        (return 0))
+      (set! i (+ i 1)))
+    1))
+
+(define (opaque-mix [x : u64] [y : u64]) (:cold) : u64
+  (bit-xor (+ x y) (cast 3 : u64)))
+
+;; 7 higher-weight values live across indirect calls occupy all 6 callee-saved
+;; registers so `d = x - y` is assigned a stack home, proving `subq` -> spill
+;; store `movq` -> `jb` preserves CF on both SysV and Win64.
+(define (spilled-sub-cf
+  [cb : (-> u64 u64 u64)]
+  [k0 : u64]
+  [k1 : u64]
+  [k2 : u64]
+  [k3 : u64]
+  [k4 : u64]
+  [k5 : u64]
+  [k6 : u64]
+  [x : u64]
+  [y : u64]) : u64
+  (let
+    [t0 : u64 (+ k0 (cast 1 : u64))]
+    [t1 : u64 (+ k1 (cast 2 : u64))]
+    [t2 : u64 (+ k2 (cast 3 : u64))]
+    [t3 : u64 (+ k3 (cast 4 : u64))]
+    [t4 : u64 (+ k4 (cast 5 : u64))]
+    [t5 : u64 (+ k5 (cast 6 : u64))]
+    [t6 : u64 (+ k6 (cast 7 : u64))]
+    [d : u64 (- x y)]
+    (if (<= y x)
+      (let
+        [c1 : u64 (cb t0 t1)]
+        [c2 : u64 (cb t2 t3)]
+        [c3 : u64 (cb t4 t5)]
+        [c4 : u64 (cb t6 c1)]
+        (+ d (+ (+ (+ t0 t1) (+ t2 t3)) (+ (+ (+ t4 t5) (+ t6 c2)) (+ c3 c4)))))
+      (let
+        [c1 : u64 (cb t1 t2)]
+        [c2 : u64 (cb t3 t4)]
+        [c3 : u64 (cb t5 t6)]
+        [c4 : u64 (cb t0 c1)]
+        (+ (+ d (cast 100 : u64))
+           (+ (+ (+ t0 t1) (+ t2 t3)) (+ (+ (+ t4 t5) (+ t6 c2)) (+ c3 c4))))))))
+
+(define (const-sub-cmp [x : u64] [y : u64]) : u64
+  (let
+    [d : u64 (- x (cast 1 : u64))]
+    (if (<= (cast 1 : u64) x)
+      (+ d y)
+      (+ d (cast 7 : u64)))))
+
+(define (signed-sub-cmp [x : i64] [y : i64] [z : i64]) : i64
+  (let
+    [d : i64 (- x y)]
+    (if (<= y x)
+      (+ d z)
+      (+ d 11))))
+
+(define (main) : i64
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [u : (__tl_dyn-array u8) (__tl_make-array u8 8)]
+    [v : (__tl_dyn-array u8) (__tl_make-array u8 8)]
+    [i : i64 0]
+    (while (< i 8)
+      (set! (array-ref a i) (+ i 10))
+      (set! (array-ref u i) (cast (+ i 65) : u8))
+      (set! (array-ref v i) (cast (+ i 65) : u8))
+      (set! i (+ i 1)))
+    (set! (array-ref v 5) (cast 90 : u8))
+    (let
+      [r1 : i64 (one-fam-sum (& a) 2 4)]
+      [r1z : i64 (one-fam-sum (& a) 8 0)]
+      [r1n : i64 (one-fam-sum (& a) -1 0)]
+      [r2a : i64 (two-fam-eq (& u) 0 (& v) 0 5)]
+      [r2b : i64 (two-fam-eq (& u) 0 (& v) 0 6)]
+      [r3a : u64
+        (spilled-sub-cf
+          opaque-mix
+          (cast 1 : u64) (cast 2 : u64) (cast 3 : u64) (cast 4 : u64)
+          (cast 5 : u64) (cast 6 : u64) (cast 7 : u64)
+          (cast 20 : u64) (cast 7 : u64))]
+      [r3b : u64
+        (spilled-sub-cf
+          opaque-mix
+          (cast 1 : u64) (cast 2 : u64) (cast 3 : u64) (cast 4 : u64)
+          (cast 5 : u64) (cast 6 : u64) (cast 7 : u64)
+          (cast 7 : u64) (cast 20 : u64))]
+      [r4a : u64 (const-sub-cmp (cast 0 : u64) (cast 5 : u64))]
+      [r4b : u64 (const-sub-cmp (cast 1 : u64) (cast 5 : u64))]
+      [r4c : u64 (const-sub-cmp (cast 9 : u64) (cast 5 : u64))]
+      [r5a : i64 (signed-sub-cmp 5 10 3)]
+      [r5b : i64 (signed-sub-cmp 10 5 3)]
+      [r5c : i64 (signed-sub-cmp -9223372036854775808 1 3)]
+      (if (and
+        (= r1 54)
+        (= r1z 0)
+        (= r1n 0)
+        (= r2a 1)
+        (= r2b 0)
+        (= r3a (cast 119 : u64))
+        (= r3b (cast 193 : u64))
+        (= r4a (cast 6 : u64))
+        (= r4b (cast 5 : u64))
+        (= r4c (cast 13 : u64))
+        (= r5a 6)
+        (= r5b 8)
+        (= r5c -9223372036854775798))
+        42
+        1))))
+end-file
+
+case c347-sub-cf-guard-shapes
+source {{work}}/c347_sub_cf_guard.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c347_sub_cf_guard_one_fam_sum
+after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+next-line ^[[:space:]]+jb [.]L
+count = 1 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+in fn _tl_c347_sub_cf_guard_two_fam_eq
+after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+next-line ^[[:space:]]+jb [.]L
+count = 2 ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+count = 2 ^[[:space:]]+jb [.]L
+in fn _tl_c347_sub_cf_guard_spilled_sub_cf
+after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+next-line ^[[:space:]]+movq %r[a-z0-9]+, [0-9]+\(%rsp\)$
+count = 1 ^[[:space:]]+jb [.]L
+not-contains cmpq
+not-contains testq
+in fn _tl_c347_sub_cf_guard_const_sub_cmp
+match ^[[:space:]]+cmpq \$1, %r[a-z0-9]+$
+in fn _tl_c347_sub_cf_guard_signed_sub_cmp
+after ^[[:space:]]+subq %r[a-z0-9]+, %r[a-z0-9]+$
+next-line ^[[:space:]]+cmpq %r[a-z0-9]+, %r[a-z0-9]+$
+
+case c347-sub-cf-guard-run
+hosts linux
+do none
+target -
+opt 0 1 2 s
+exec "{{compiler}}" build "{{work}}/c347_sub_cf_guard.tl" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/main"
+stderr empty
+sh "{{dir}}/main"; test "$?" = 42

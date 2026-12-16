@@ -7407,6 +7407,14 @@
   (LzssString)
   (Binary))
 
+(define (compiler-load-include-kind [decl : (& ast.AstDecl)]) : CompilerLoadIncludeKind
+  (match decl
+    [(IncludeStr _ _) RuntimeString]
+    [(IncludeStrComptime _ _) ComptimeString]
+    [(IncludeStrLzss _ _) LzssString]
+    [(IncludeBin _ _) Binary]
+    [_ (io.panic "compiler-load: expected include declaration")]))
+
 (define (compiler-load-include-str-def-with-pools
   [pools : ast.AstNodePoolContext]
   [name : i64]
@@ -14148,12 +14156,17 @@
                     import-root
                     cfgs
                     pools)]))]
-          [(IncludeStr name include-path)
+          [(or (IncludeStr name include-path)
+               (IncludeStrComptime name include-path)
+               (IncludeStrLzss name include-path)
+               (IncludeBin name include-path))
             (let
+              [kind : CompilerLoadIncludeKind
+                (compiler-load-include-kind (& decl))]
               [expanded
                 (try
                   (compiler-load-expand-include-with-pools
-                    RuntimeString
+                    kind
                     decls
                     (string.copy importer-path)
                     (string.copy include-path)
@@ -14161,106 +14174,7 @@
                     stdlib-roots
                     pools))]
               (compiler-load-prepend-include
-                RuntimeString
-                expanded
-                decls
-                (string.copy importer-path)
-                importer-decl-owner-id
-                importer-path-id
-                importer-source-module-id
-                (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-                  traversal
-                  rest
-                  (string.copy importer-path)
-                  importer-module
-                  importer-module-id
-                  (& (string.copy importer-source-module))
-                  importer-source-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy import-root)
-                  cfgs
-                  pools)))]
-          [(IncludeStrComptime name include-path)
-            (let
-              [expanded
-                (try
-                  (compiler-load-expand-include-with-pools
-                    ComptimeString
-                    decls
-                    (string.copy importer-path)
-                    (string.copy include-path)
-                    name
-                    stdlib-roots
-                    pools))]
-              (compiler-load-prepend-include
-                ComptimeString
-                expanded
-                decls
-                (string.copy importer-path)
-                importer-decl-owner-id
-                importer-path-id
-                importer-source-module-id
-                (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-                  traversal
-                  rest
-                  (string.copy importer-path)
-                  importer-module
-                  importer-module-id
-                  (& (string.copy importer-source-module))
-                  importer-source-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy import-root)
-                  cfgs
-                  pools)))]
-          [(IncludeStrLzss name include-path)
-            (let
-              [expanded
-                (try
-                  (compiler-load-expand-include-with-pools
-                    LzssString
-                    decls
-                    (string.copy importer-path)
-                    (string.copy include-path)
-                    name
-                    stdlib-roots
-                    pools))]
-              (compiler-load-prepend-include
-                LzssString
-                expanded
-                decls
-                (string.copy importer-path)
-                importer-decl-owner-id
-                importer-path-id
-                importer-source-module-id
-                (compiler-load-decls-with-module-and-roots-cfg-root-with-pools
-                  traversal
-                  rest
-                  (string.copy importer-path)
-                  importer-module
-                  importer-module-id
-                  (& (string.copy importer-source-module))
-                  importer-source-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy import-root)
-                  cfgs
-                  pools)))]
-          [(IncludeBin name include-path)
-            (let
-              [expanded
-                (try
-                  (compiler-load-expand-include-with-pools
-                    Binary
-                    decls
-                    (string.copy importer-path)
-                    (string.copy include-path)
-                    name
-                    stdlib-roots
-                    pools))]
-              (compiler-load-prepend-include
-                Binary
+                kind
                 expanded
                 decls
                 (string.copy importer-path)
@@ -17373,12 +17287,17 @@
                     source-root
                     deps
                     cfgs)]))]
-          [(IncludeStr name include-path)
+          [(or (IncludeStr name include-path)
+               (IncludeStrComptime name include-path)
+               (IncludeStrLzss name include-path)
+               (IncludeBin name include-path))
             (let
+              [kind : CompilerLoadIncludeKind
+                (compiler-load-include-kind (& decl))]
               [expanded
                 (try
                   (compiler-load-package-expand-include
-                    RuntimeString
+                    kind
                     decls
                     (string.copy importer-path)
                     (string.copy include-path)
@@ -17387,115 +17306,7 @@
                     (string.copy manifest-dir)
                     deps))]
               (compiler-load-prepend-include
-                RuntimeString
-                expanded
-                decls
-                (string.copy importer-path)
-                importer-path-id
-                importer-path-id
-                importer-module-id
-                (compiler-load-package-decls-with-module-and-roots
-                  (& rest)
-                  importer-scan-decls
-                  (string.copy importer-path)
-                  importer-path-id
-                  importer-module
-                  importer-module-id
-                  (& (string.copy importer-source-module))
-                  importer-source-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy manifest-dir)
-                  source-root
-                  deps
-                  cfgs)))]
-          [(IncludeStrComptime name include-path)
-            (let
-              [expanded
-                (try
-                  (compiler-load-package-expand-include
-                    ComptimeString
-                    decls
-                    (string.copy importer-path)
-                    (string.copy include-path)
-                    name
-                    stdlib-roots
-                    (string.copy manifest-dir)
-                    deps))]
-              (compiler-load-prepend-include
-                ComptimeString
-                expanded
-                decls
-                (string.copy importer-path)
-                importer-path-id
-                importer-path-id
-                importer-module-id
-                (compiler-load-package-decls-with-module-and-roots
-                  (& rest)
-                  importer-scan-decls
-                  (string.copy importer-path)
-                  importer-path-id
-                  importer-module
-                  importer-module-id
-                  (& (string.copy importer-source-module))
-                  importer-source-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy manifest-dir)
-                  source-root
-                  deps
-                  cfgs)))]
-          [(IncludeStrLzss name include-path)
-            (let
-              [expanded
-                (try
-                  (compiler-load-package-expand-include
-                    LzssString
-                    decls
-                    (string.copy importer-path)
-                    (string.copy include-path)
-                    name
-                    stdlib-roots
-                    (string.copy manifest-dir)
-                    deps))]
-              (compiler-load-prepend-include
-                LzssString
-                expanded
-                decls
-                (string.copy importer-path)
-                importer-path-id
-                importer-path-id
-                importer-module-id
-                (compiler-load-package-decls-with-module-and-roots
-                  (& rest)
-                  importer-scan-decls
-                  (string.copy importer-path)
-                  importer-path-id
-                  importer-module
-                  importer-module-id
-                  (& (string.copy importer-source-module))
-                  importer-source-module-id
-                  seen
-                  stdlib-roots
-                  (string.copy manifest-dir)
-                  source-root
-                  deps
-                  cfgs)))]
-          [(IncludeBin name include-path)
-            (let
-              [expanded
-                (try
-                  (compiler-load-package-expand-include
-                    Binary
-                    decls
-                    (string.copy importer-path)
-                    (string.copy include-path)
-                    name
-                    stdlib-roots
-                    (string.copy manifest-dir)
-                    deps))]
-              (compiler-load-prepend-include
-                Binary
+                kind
                 expanded
                 decls
                 (string.copy importer-path)

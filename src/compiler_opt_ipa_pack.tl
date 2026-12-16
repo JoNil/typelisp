@@ -70,11 +70,6 @@
 (define (ipa-mask-has? [mask : i64] [p : i64]) : bool
   (!= (bit-and mask (shl 1 p)) 0))
 
-(define (ipa-never-type? [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.Never) true]
-    [_ false]))
-
 (define (ipa-next-var! [nv : (&mut (__tl_dyn-array i64))]) : i64
   (let
     [v : i64 (array-ref nv 0)]

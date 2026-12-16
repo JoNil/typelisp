@@ -11960,13 +11960,13 @@
             env
             (tc-context-expr-get ctx arena-id)
             (& arena-ty))]
+        ;; An arena with no region is an explicit one, not the caller's: the
+        ;; arena-store summary does not count what its body allocates.
+        [_explicit : unit
+          (tc-arena-store-note! ctx arena-id 6 (tc-name-id-list-empty? regions))]
         [next : (TcSelectedSink store lease intern bind)
           (if (tc-name-id-list-empty? regions)
-            (begin
-              ;; An arena with no region is an explicit one, not the caller's:
-              ;; the arena-store summary does not count what its body allocates.
-              (tc-arena-store-mark! ctx (- -1 arena-id))
-              noted)
+            noted
             (let
               [acc : (TcSelectedSink store lease intern bind) noted]
               [cursor : TcNameIdList regions]
@@ -18485,15 +18485,11 @@
                               cap.lease
                               (& captures))]
                           [_captures : unit
-                            (tc-arena-store-mark!
+                            (tc-arena-store-note!
                               ctx
-                              (tc-arena-store-fact-key
-                                input.body-id
-                                (if (tc-arena-store-closed?
-                                  ctx
-                                  (& capture-types))
-                                  0
-                                  1)))]
+                              input.body-id
+                              0
+                              (tc-arena-store-closed? ctx (& capture-types)))]
                           [saved-return-ty : ast.AstType
                             (if tc-atomic-arena-owner-seen?
                               (deref (& return-ty))
@@ -19841,20 +19837,22 @@
                           (& source)
                           next)])])])])])))
 
+;; The expression a place expression's projections start from: a binder or
+;; any other value expression (a call, a deref).
+(define (tc-selected-place-root-id [ctx : TcContext] [id : i64]) : i64
+  (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx id)))
+    [(or (ast.AstExpr.StructGet receiver _) (ast.AstExpr.TupleRef receiver _)
+         (ast.AstExpr.ArrayRef receiver _) (ast.AstExpr.BoxGet receiver)
+         (ast.AstExpr.BoxTake receiver)
+         (ast.AstExpr.MacroExpansion receiver _ _))
+      (tc-selected-place-root-id ctx receiver)]
+    [_ id]))
+
 ;; The binder name a place expression is rooted at, or -1.
 (define (tc-selected-place-root-name [ctx : TcContext] [id : i64]) : i64
-  (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx id)))
+  (match (ast.ast-expr-unspan
+    (& (tc-context-expr-get ctx (tc-selected-place-root-id ctx id))))
     [(ast.AstExpr.Var name) name]
-    [(ast.AstExpr.StructGet receiver _)
-      (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.TupleRef receiver _)
-      (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.ArrayRef receiver _)
-      (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.BoxGet receiver) (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.BoxTake receiver) (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.MacroExpansion expanded _ _)
-      (tc-selected-place-root-name ctx expanded)]
     [_ -1]))
 
 ;; The tails of a store receiver that selects its place through control flow
@@ -60368,19 +60366,85 @@
       (tc-bind-unsafe-id env key ty)
       (tc-bind-id env key ty))))
 
-;; The parser rejects declared functions and parameters a bare call cannot
-;; reach. Any other value may take its function type from its initializer.
-(define (tc-callable-name-check [name : i64] [ty : (& ast.AstType)]) : ResultTcUnit
+;; A bare call to a macro's name always expands the macro, so nothing callable
+;; may take it (#11747). The expander's own lookup already lets the module's
+;; own declarations shadow what a flat generated import brings in (SPEC 4.4).
+(define (tc-macro-name-check [ctx : TcContext] [name : i64]) : ResultTcUnit
+  (let
+    [symbols (tc-context-symbols ctx)]
+    [handle : i64
+      (macro-visible-handle-in-module
+        symbols
+        (macro-source-module-id (tc-context-module-id ctx))
+        name)]
+    (if (not (csym.compiler-symbols-handle-found? handle))
+      Ok
+      (tc-err-unit
+        (TypeMismatch)
+        (str_cat.str-cat
+          "typecheck: `"
+          (tc-env-key-name-text name)
+          (if (parser.compiler-parse-declaration-name? name)
+            "` is a declaration keyword and cannot name an imported macro"
+            "` is a macro here and cannot be declared as a function"))))))
+
+;; The parser rejects declared names a form hides, but cannot type a value.
+(define (tc-callable-name-check
+  [ctx : TcContext]
+  [name : i64]
+  [ty : (& ast.AstType)]) : ResultTcUnit
   (unless (parser.compiler-parse-callable-type? ty) (return Ok))
   (let
     [form : i64 (parser.compiler-parse-form-name-id name)]
     (if (< form 0)
-      Ok
+      (tc-macro-name-check ctx name)
       (tc-err-unit
         (TypeMismatch)
         (str_cat.str-cat
           "typecheck: "
           (parser.compiler-parse-form-head-message (ci.intern-str form)))))))
+
+(define (tc-callable-params-check
+  [ctx : TcContext]
+  [params : (& params ast.AstParamList)]) : ResultTcUnit
+  (for [index (iterator.range 0 params.len)]
+    (match (& (array-ref params.slots index))
+      [(Param name ty _) (try (tc-callable-name-check ctx name ty))]))
+  Ok)
+
+(define (tc-declared-names-check
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decl : (& ast.AstDecl)]) : ResultTcUnit
+  (match (ast.ast-decl-unwrapped decl)
+    [(DefFn _ name params _ _ _)
+      (try (tc-callable-params-check ctx (& params)))
+      (tc-macro-name-check ctx name)]
+    [(or (DefDispatch _ name _) (DefStruct _ name _ _ _)
+         (DefStructLifetimes _ name _ _ _ _))
+      (tc-macro-name-check ctx name)]
+    [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
+      (for [index (iterator.range 0 variants.len)]
+        (match (& (array-ref variants.slots index))
+          [(Def name fields _)
+            (when (> fields.len 0) (try (tc-macro-name-check ctx name)))]))
+      Ok]
+    [(or (Def _ name _ _) (Extern _ name (Value) _ _))
+      (match (tc-lookup-id env (tc-check-decl-scoped-name-id ctx name))
+        [(Ok ty) (tc-callable-name-check ctx name (& ty))]
+        [(Err _) Ok])]
+    ;; A form name is the parser's check, and a function hydrated from an
+    ;; interface is an extern it never saw (`stdlib.byte_buf.set!`).
+    [(Extern _ name (Function) _ _) (tc-macro-name-check ctx name)]
+    [(Import _ (Spec (ModuleItem item) _ (Some target) (Some name) _))
+      (match (tc-import-alias-source-value-type env target item)
+        [(Ok ty) (tc-callable-name-check ctx name (& ty))]
+        ;; A bare top-level use would be that declaration (#11814).
+        [(Err _)
+          (if (parser.compiler-parse-declaration-name? name)
+            (tc-macro-name-check ctx name)
+            Ok)])]
+    [_ Ok]))
 
 (define (tc-build-top-env-bind-decl-in-module
   [ctx : TcContext]
@@ -60414,7 +60478,7 @@
                     inner))]
               (Ok (tc-bind-top-signature ctx env module-id name ty true)))]
           [_ (Ok env)]))]
-    [(Def decl-meta name _ expr-box)
+    [(Def decl-meta name _ _)
       (let
         [ty : ast.AstType
           (try
@@ -60422,12 +60486,7 @@
               (tc-context-with-module-id ctx module module-id)
               env
               decl))]
-        (match (tc-callable-name-check name (& ty))
-          [(Ok) (Ok (tc-bind-top-signature ctx env module-id name ty false))]
-          [(Err message)
-            (let
-              [init : ast.AstExpr (tc-context-expr-get ctx expr-box)]
-              (Err (tc-ctx-locate-error ctx init message)))]))]
+        (Ok (tc-bind-top-signature ctx env module-id name ty false)))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _))
       (let
         [dispatch? : bool (tc-decl-dispatch? (& decl))]
@@ -75960,7 +76019,7 @@
               init-ty
               resolved-want))]
         [(ast.AstMaybeType.No) init-ty])]
-    (match (tc-callable-name-check name (& binding-ty))
+    (match (tc-callable-name-check ctx name (& binding-ty))
       [(ResultTcUnit.Err message)
         (return (ResultTcLetBinding.Err (tc-ctx-locate-error ctx init message)))]
       [(ResultTcUnit.Ok) unit])
@@ -76382,8 +76441,9 @@
 ;; inferred once against the place's value type; the occurrence replaces the
 ;; formed place's value and yields the old one. That value is the place's own,
 ;; never a view of a reference on its path: `replace!` writes the place
-;; exclusively and the old value leaves it owned, so the occurrence, its
-;; replacement and its result have the formed place's own type.
+;; exclusively and the old value leaves it owned, so the occurrence and its
+;; replacement have the formed place's own type, and its result that type
+;; with the arena regions the place is read with.
 (define (tc-infer-selected-replace
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -76459,6 +76519,7 @@
                           (tc-infer-selected-replace-value
                             ctx
                             env
+                            place-id
                             place
                             place-ty
                             own-ty
@@ -76471,6 +76532,7 @@
                         (tc-infer-selected-replace-value
                           ctx
                           env
+                          place-id
                           place
                           (deref (& place-ty))
                           place-ty
@@ -76480,6 +76542,53 @@
                           formed
                           TcSelectedSink.Query)])]))]))])))
 
+;; The type of the value `replace!` takes out of place `place-id` of own type
+;; `own-ty`: it still lives where the place does, so it keeps every arena region
+;; of the place's read type `place-ty` and of its root's type, whose reference
+;; lifetime is the arena of an arena value it borrows, or a local whose arena
+;; regions it keeps (#11916). The root is a binder or a value such as a call
+;; returning `&mut`. Any other view tag is no arena and is not kept; a root
+;; whose type is unknown keeps the active arena.
+(define (tc-replace-old-value-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [place-id : i64]
+  [own-ty : ast.AstType]
+  [place-ty : (& place-ty ast.AstType)]) : ast.AstType
+  (let
+    [joined : ast.AstType (tc-type-join-regions env own-ty place-ty)]
+    [root-id : i64 (tc-selected-place-root-id ctx place-id)]
+    (match (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx root-id)))
+      [(ast.AstExpr.Var root)
+        (let
+          [leading : i64 (tc-global-effect-name-part ctx root true)]
+          (tc-lookup-id
+            env
+            (if (< leading 0)
+              root
+              leading)))]
+      [_ (tc-expr-id ctx env root-id)])
+      [(ResultTcType.Ok root-ty)
+        (let
+          [kept : ast.AstType (tc-type-join-regions env joined (& root-ty))]
+          ;; A borrow of an arena value has the arena as its lifetime; a
+          ;; borrow of a local has the local's, whose arena regions it keeps.
+          (match (tc-type-strip-region-ref (& root-ty))
+            [(or (Ref lifetime _) (MutRef lifetime _))
+              (cond
+                [(not (tc-selected-arena-region? env lifetime))
+                  (match (tc-lookup-id env lifetime)
+                    [(ResultTcType.Ok borrowed)
+                      (tc-type-join-regions env kept (& borrowed))]
+                    [(ResultTcType.Err _) kept])]
+                [(tc-type-contains-region kept lifetime) kept]
+                [else (ast.ast-ty-region lifetime (& kept))])]
+            [_ kept]))]
+      [(ResultTcType.Err _)
+        (match (tc-active-region env)
+          [(Some region) (ast.ast-ty-region region (& joined))]
+          [(No) joined])])))
+
 ;; The replacement of `replace!` into the formed place of own type `own-ty`
 ;; (`place-ty` is its typing): inferred against that type, validated, and
 ;; moved in. A replacement of another graph
@@ -76488,6 +76597,7 @@
 (define (tc-infer-selected-replace-value
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [place-id : i64]
   [place : ast.AstExpr]
   [place-ty : ast.AstType]
   [own-ty : ast.AstType]
@@ -76518,6 +76628,8 @@
     [(TcSelectedResult.Err message after) (TcSelectedResult.Err message after)]
     [(TcSelectedResult.Ok replacement-ty value after)
       (let
+        [old-ty : ast.AstType
+          (tc-replace-old-value-type ctx env place-id own-ty (& place-ty))]
         [direct-var-place? : bool
           (match (ast.ast-expr-unspan-with-segment-bases
             (tc-context-expr-bases ctx)
@@ -76591,7 +76703,7 @@
                     syntax
                     (& source)
                     (tc-selected-place-assign
-                      (ResultTcType.Ok own-ty)
+                      (ResultTcType.Ok old-ty)
                       true
                       syntax
                       (tc-ownership-source-copy (& source))
@@ -76599,14 +76711,14 @@
                       value
                       after)))
                 (tc-selected-place-assign
-                  (ResultTcType.Ok own-ty)
+                  (ResultTcType.Ok old-ty)
                   true
                   syntax
                   source
                   formed
                   value
                   after))
-              (tc-selected-unrepresented (ResultTcType.Ok own-ty) after))]))]))
+              (tc-selected-unrepresented (ResultTcType.Ok old-ty) after))]))]))
 
 ;; Validate the replacement after inference.
 ;; --- `with` resource scopes (SPEC 5.19, #8449) -------------------------------
@@ -89151,7 +89263,7 @@
   (match pattern
     [(Wildcard) (Ok env)]
     [(Binding name)
-      (try (tc-callable-name-check name (& scrut-ty)))
+      (try (tc-callable-name-check ctx name (& scrut-ty)))
       (Ok (tc-bind-pattern-var-id ctx env name scrut-ty))]
     [(Literal lit) (tc-bind-literal-pattern env lit scrut-ty)]
     [(Variant name _)
@@ -90816,7 +90928,7 @@
     [(Var name maybe-ty)
       (let
         [actual : ast.AstType (tc-resolve-type ctx scrut-ty)]
-        (try (tc-callable-name-check name (& actual)))
+        (try (tc-callable-name-check ctx name (& actual)))
         (match maybe-ty
           [(No) (Ok (tc-bind-pattern-var-id ctx env name actual))]
           [(Some annotation)
@@ -91797,7 +91909,7 @@
   [ctx : TcContext]
   [name-id : i64]
   [payload-ty : (& payload-ty ast.AstType)]) : ResultTcUnit
-  (try (tc-callable-name-check name-id payload-ty))
+  (try (tc-callable-name-check ctx name-id payload-ty))
   (let
     [enum-id : i64
       (if (or
@@ -96775,6 +96887,9 @@
               (ast.ast-expr-ref-span-wrapper-inner (& body)))
             (tc-global-shared-view params)
             ret))))
+    (match (tc-callable-params-check ctx (& params))
+      [(ResultTcUnit.Err message) (return (TcSelectedResult.Err message sink))]
+      [(ResultTcUnit.Ok) unit])
     (let
       [saved : TcTypeEnvScopedRuntimeSave (tc-type-env-scoped-runtime-save env)]
       [result : (TcSelectedResult store lease intern bind)
@@ -103618,22 +103733,26 @@
               [_ (return -1)]))]))
     -1))
 
-;; Keys of `tagged` facts about expression `id`: 0 and 1, the captures of the
-;; lambda with that body can not, or can, hold an allocation a call stores
-;; (macro copies of a body share its id and may disagree); 2, a query names
-;; local `id`.
+;; Keys of `tagged` facts about expression `id`. Macro copies of a body share
+;; its ids and may disagree, so fact `f` holds only where every typing of `id`
+;; found it; one that did not records `f + 1` (#11732). 0: the captures of the
+;; lambda with that body hold no allocation a call stores. 2: a query names
+;; local `id`. 4: stored value `id` is tagged with a region, so it is no
+;; allocation of the caller's arena. 6: `in-arena` arena `id` has no region, so
+;; it is an explicit arena, not the caller's.
 (define (tc-arena-store-fact-key [id : i64] [fact : i64]) : i64
-  (+ tc-arena-store-foreign-key (+ (* 4 id) fact)))
+  (+ tc-arena-store-foreign-key (+ (* 8 id) fact)))
 
 (define (tc-arena-store-fact?
-  [collector : (& collector TcGlobalEffectCollector)]
+  [tagged : (& tagged tc_i64_i64_map.Map)]
   [id : i64]
   [fact : i64]) : bool
-  (tc_i64_i64_map.contains?
-    (& collector.tagged)
-    (tc-arena-store-fact-key id fact)))
+  (and
+    (tc_i64_i64_map.contains? tagged (tc-arena-store-fact-key id fact))
+    (not
+      (tc_i64_i64_map.contains? tagged (tc-arena-store-fact-key id (+ fact 1))))))
 
-;; The graph key a lambda's node writes when fact 1 holds, or when a local
+;; The graph key a lambda's node writes unless fact 0 holds, or when a local
 ;; naming the lambda is assigned.
 (define tc-arena-store-open-key : i64
   tc-arena-store-foreign-key)
@@ -103659,7 +103778,7 @@
     (when (= collector.outside 0) (return unit)))
   (when
     (and
-      (or (< id 0) (tc-arena-store-fact? collector id 2))
+      (or (< id 0) (tc-arena-store-fact? (& collector.tagged) id 2))
       (tc-arena-store-own-nodes? ctx collector))
     (let
       [indirect : i64 collector.graph.indirect]
@@ -104835,9 +104954,10 @@
           (!= collector.outside 0)
           (>= value 0)
           (or
-            (tc_i64_i64_map.contains?
+            (tc-arena-store-fact?
               (& collector.tagged)
-              (tc-arena-store-node ctx value))
+              (tc-arena-store-node ctx value)
+              4)
             (tc-arena-store-explicit-result? ctx collector value)
             (and
               (>= collector.inarena 0)
@@ -104877,7 +104997,7 @@
     [(InArena target items)
       (if (and
         (> items.len 0)
-        (tc_i64_i64_map.contains? (& collector.tagged) (- -1 target)))
+        (tc-arena-store-fact? (& collector.tagged) target 6))
         (let
           [outer : i64 collector.inarena]
           (set! collector.inarena collector.bindings.len)
@@ -104985,7 +105105,9 @@
   (let
     [head : i64 (tc-global-effect-unwrapped-id collector.expr-bases func)]
     (unless
-      (or (> collector.scoped 0) (tc-arena-store-fact? collector head 2))
+      (or
+        (> collector.scoped 0)
+        (tc-arena-store-fact? (& collector.tagged) head 2))
       (return unit))
     (let
       [name : i64
@@ -105840,9 +105962,7 @@
                             own
                             (- -2 source-id))
                           (unless
-                            (and
-                              (tc-arena-store-fact? collector body 0)
-                              (not (tc-arena-store-fact? collector body 1)))
+                            (tc-arena-store-fact? (& collector.tagged) body 0)
                             (global_effects.add-write!
                               (&mut collector.graph)
                               own
@@ -106046,7 +106166,7 @@
         (let
           [outer : i64 collector.inarena]
           (when
-            (tc_i64_i64_map.contains? (& collector.tagged) (- -1 arena))
+            (tc-arena-store-fact? (& collector.tagged) arena 6)
             (set! collector.inarena collector.bindings.len))
           (+= collector.scoped 1)
           (let
@@ -109461,18 +109581,22 @@
         (arena.tl_arena_set enclosing))
       path)))
 
-;; Typing found stored value `value` tagged with a region: it is no
-;; allocation of the caller's arena (`tc-arena-store-not-ambient?`).
+;; Whether typing found stored value `node` tagged with a region (fact 4).
 (define (tc-arena-store-note-tagged!
   [ctx : TcContext]
   [node : i64]
   [value-ty : (& value-ty ast.AstType)]) : unit
   (when
-    (and (>= node 0) (tc-type-contains-any-region value-ty))
-    (tc-arena-store-mark! ctx node)))
+    (>= node 0)
+    (tc-arena-store-note! ctx node 4 (tc-type-contains-any-region value-ty))))
 
-;; Record `key` in the final check's `tagged` facts.
-(define (tc-arena-store-mark! [ctx : TcContext] [key : i64]) : unit
+;; Record in the final check's `tagged` facts whether `fact` holds of `id`
+;; in this typing of it (`tc-arena-store-fact-key`).
+(define (tc-arena-store-note!
+  [ctx : TcContext]
+  [id : i64]
+  [fact : i64]
+  [holds? : bool]) : unit
   (when
     (tc-arena-store-final? ctx)
     (let
@@ -109485,7 +109609,14 @@
         [tagged : tc_i64_i64_map.Map
           (unsafe
             (deref state).tagged)]
-        (tc_i64_i64_map.insert-ref! (&mut tagged) key 1)
+        (tc_i64_i64_map.insert-ref!
+          (&mut tagged)
+          (tc-arena-store-fact-key
+            id
+            (if holds?
+              fact
+              (+ fact 1)))
+          1)
         (unsafe
           (set! (deref state).tagged tagged)
           (arena.tl_arena_set enclosing))))))
@@ -109790,7 +109921,7 @@
     (cond
       [(or (< name 0) (< node 0)) node]
       [(tc-name-lexically-bound-id? env name)
-        (tc-arena-store-mark! ctx (tc-arena-store-fact-key node 2))
+        (tc-arena-store-note! ctx node 2 true)
         node]
       [else -1])))
 
@@ -110438,11 +110569,12 @@
       c.selected
       (bit-or
         (tc-arena-store-origin! ctx c arena)
-        (if (tc_i64_i64_map.contains?
+        (if (tc-arena-store-fact?
           (&
             (unsafe
               (deref (tc-global-call-effects-ensure! ctx)).tagged))
-          (- -1 arena))
+          arena
+          6)
           tc-flow-seen
           0)))))
 
@@ -117373,25 +117505,6 @@
       (- len drop)
       false)))
 
-(define (macro-segmented-decl-copy-current [decls : ast.AstDeclList]) : ast.AstDeclList
-  (let
-    [count : i64 (ast.ast-decl-list-len (& decls))]
-    [capacity : i64
-      (if (< count 1)
-        1
-        count)]
-    [slots : (__tl_dyn-array ast.AstDecl)
-      (__tl_make-array ast.AstDecl capacity)]
-    [src-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
-    [src-offset : i64 decls.offset]
-    [index : i64 0]
-    (while (< index count)
-      (set!
-        (array-ref slots index)
-        (owned_view.compiler-owned-element-view src-slots (+ src-offset index)))
-      (set! index (+ index 1)))
-    (ast.AstDeclList slots 0 count true)))
-
 (define (macro-segmented-program-splice-current-in-scratch!
   [state : TcJobState]
   [middle : ast.AstDeclList]
@@ -117424,7 +117537,15 @@
           node.next)
         node.next)]
     [middle-count : i64 (ast.ast-decl-list-len (& middle))]
-    [stable-middle : ast.AstDeclList (macro-segmented-decl-copy-current middle)]
+    [stable-middle : ast.AstDeclList
+      (macro-decl-list-append (& middle) (ast.ast-decl-list-new))]
+    ;; A generated declaration is located at the call that emitted it.
+    [_origins : unit
+      (when
+        macro-expansion?
+        (macro-segmented-program-register-current-origin!
+          state
+          (& stable-middle)))]
     [middle-events : (__tl_dyn-array i64)
       (macro-decl-list-events (& stable-middle))]
     [stable-paths : ast.AstDeclPathList
@@ -143170,6 +143291,50 @@
           incremental?)]
       [(Err diag) (ResultMacroSpliceApply.Err diag)])))
 
+;; Every macro is known and no template is specialized away yet.
+(define (macro-check-declared-names
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [result : ResultMacroDeclsWithPaths]) : ResultMacroDeclsWithPaths
+  (match (& result)
+    [(Ok decls paths)
+      (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+        (let
+          [decl (ast.ast-decl-list-ref-borrowed decls index)]
+          (match decl
+            [(Module next)
+              (set!
+                ctx
+                (tc-context-with-module-id
+                  ctx
+                  (if (csym.compiler-symbol-root-module-id? next)
+                    ""
+                    (tc-env-key-name-text next))
+                  next))]
+            [_ unit])
+          (match (tc-declared-names-check ctx env decl)
+            [(Err message)
+              ;; A name an import binds too is reported at the import.
+              (try
+                (cload.compiler-load-check-expanded-unqualified-imports
+                  ""
+                  decls
+                  paths))
+              (return
+                (Err
+                  (box
+                    (tc-typecheck-diag-with-origin-and-path
+                      (tc-context-pools-ref ctx)
+                      (parser.compiler-parse-decl-list-storage-key decls)
+                      (+ decls.offset index)
+                      decl
+                      (ast.ast-decl-path-list-get paths index "")
+                      ;; 1:1 stands for the declaration's own position.
+                      (tc-located-error (ast.ast-source-span 1 1 1 1) message)))))]
+            [(Ok) unit])))]
+    [(Err _) unit])
+  result)
+
 ;; context (stdlib-roots + cfgs) -- there is no deferred
 ;; fallback pass and no follow-up worklist.
 (define (macro-expand-decls
@@ -143253,18 +143418,21 @@
                   (ast.ast-decl-list-len (& final-decls)))
                 (set!
                   result
-                  (if (= (effect_words.len output-deferred) 0)
-                    (Ok final-decls final-paths)
-                    (macro-decl-output-finish
-                      cur-ctx
-                      cur-top-env
-                      (& cur-orig-decls)
-                      final-decls
-                      final-paths
-                      (& output-scopes)
-                      (& output-keys)
-                      (& output-deferred)
-                      cfgs)))
+                  (macro-check-declared-names
+                    cur-ctx
+                    cur-top-env
+                    (if (= (effect_words.len output-deferred) 0)
+                      (Ok final-decls final-paths)
+                      (macro-decl-output-finish
+                        cur-ctx
+                        cur-top-env
+                        (& cur-orig-decls)
+                        final-decls
+                        final-paths
+                        (& output-scopes)
+                        (& output-keys)
+                        (& output-deferred)
+                        cfgs))))
                 (set! done true)))]
           [else
             (let
@@ -152350,6 +152518,8 @@
   (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
   (match decl
     [(DefFn decl-meta name params ret body-box metadata)
+      ;; A template's parameter may be callable only in an instance.
+      (try (tc-callable-params-check ctx (& params)))
       (let
         [signature
           (try

@@ -36,8 +36,9 @@ printf 'fixture\n' > "$source/tests/data.txt"
 printf 'fixture|all|0,1,2|src/main.tl|42|-|-|-|-\n' > "$source/tests/integration/manifest.d/fixture.manifest"
 printf '*.tl text eol=lf\n*.sh text eol=lf\n' > "$source/.gitattributes"
 # A small gate table with the real role producers, and its lane assignment:
-# linux-1 isolates build-invariance with its consumer; both hosts duplicate
-# only the bootstrap; fixture-gate-c needs (is checked against) gate-b.
+# linux-1 isolates build-invariance with its consumer; Windows has three lanes;
+# every lane duplicates only the bootstrap; fixture-gate-c needs (is checked
+# against) gate-b.
 mkdir -p "$source/scripts/ci-gates.d" "$source/scripts/ci-affected-paths.d"
 printf 'path\trequired\tadvisory\treason\n@always\t-\t-\tFixture map.\n' > "$source/scripts/ci-affected-paths.d/fixture.tsv"
 write_fixture_gate() {
@@ -48,9 +49,9 @@ write_fixture_gate() {
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_wfg_id" "$@"
     } > "$source/scripts/ci-gates.d/$_wfg_id.tsv"
 }
-write_fixture_gate fixture-self-test 70 all 'fixture self-test' - - 256 - true linux-2 windows-2 - 'fixture self-test'
-write_fixture_gate bootstrap-compiler 60 all 'bootstrap compiler' - - 256 - true 'linux-2+linux-1' 'windows-1+windows-2' 'compiler,stdlib,corpus' 'fixture bootstrap'
-write_fixture_gate bootstrap-fixpoint 50 all 'bootstrap fixpoint' bootstrap-compiler - 256 - true 'linux-1+linux-2!' 'windows-1+windows-2!' 'compiler,stdlib,corpus' 'fixture fixpoint'
+write_fixture_gate fixture-self-test 70 all 'fixture self-test' - - 256 - true linux-2 windows-3 - 'fixture self-test'
+write_fixture_gate bootstrap-compiler 60 all 'bootstrap compiler' - - 256 - true 'linux-2+linux-1' 'windows-1+windows-2+windows-3' 'compiler,stdlib,corpus' 'fixture bootstrap'
+write_fixture_gate bootstrap-fixpoint 50 all 'bootstrap fixpoint' bootstrap-compiler - 256 - true 'linux-1+linux-2!' 'windows-1+windows-2!+windows-3!' 'compiler,stdlib,corpus' 'fixture fixpoint'
 write_fixture_gate stage2-opt1-opt2-build-invariance 40 linux 'stage2 opt1/opt2 build-invariance' 'bootstrap-compiler,bootstrap-fixpoint' stage2 256 - true linux-1 - 'compiler,stdlib,corpus' 'fixture invariance'
 write_fixture_gate fixture-opt2-cli 30 all 'fixture opt2 CLI' 'bootstrap-compiler,stage2-opt1-opt2-build-invariance@linux' stage2 256 - true linux-1 windows-2 'compiler,stdlib,corpus' 'fixture opt2 cli'
 write_fixture_gate fixture-gate-b 20 all 'fixture gate b' bootstrap-compiler stage2 256 - true linux-2 windows-1 'compiler,stdlib,corpus' 'fixture gate b'
@@ -165,7 +166,7 @@ for stage in stage3 stage4; do
         record_result "assembly-proof-$stage-sha256-marker-$mode" pass
     done
 done
-for lane in linux-2 windows-2; do
+for lane in linux-2 windows-2 windows-3; do
     [ "$(ci_bootstrap_parity_mode local "$lane")" = full ] || cica_fail 'local parity mode changed'
 done
 record_result local-envelope-requires-full-parity pass
@@ -179,7 +180,7 @@ record_result local-envelope-requires-full-parity pass
 build_lane() {
     host=$1 lane=$2 attempt=$3 variant=$4
     parity_mode=full
-    case "$lane" in linux-2 | windows-2) parity_mode=sibling ;; esac
+    case "$lane" in *-1) ;; *) parity_mode=sibling ;; esac
     CICA_HOST=$host
     case $host in linux) cfg='["linux","unix","target-linux","os-linux"]'; ext= ;; windows) cfg='["windows","target-windows","os-windows"]'; ext=.exe ;; esac
     dir=$source/target/lanes/$lane-a$attempt-$variant
@@ -329,10 +330,10 @@ artifacts_json() {
 T0=2026-10-27T00:00:00Z T5=2026-10-27T00:00:05Z T10=2026-10-27T00:00:10Z
 T20=2026-10-27T00:20:00Z T25=2026-10-27T00:20:05Z T30=2026-10-27T00:20:10Z
 envelope() { printf 'ci-stage-envelope-%s-r1234-a%s' "$1" "$2"; }
-for spec in linux:linux-1 linux:linux-2 windows:windows-1 windows:windows-2; do
+for spec in linux:linux-1 linux:linux-2 windows:windows-1 windows:windows-2 windows:windows-3; do
     build_lane "${spec%%:*}" "${spec#*:}" 2 base
 done
-for lane in linux-1 linux-2 windows-1 windows-2; do
+for lane in linux-1 linux-2 windows-1 windows-2 windows-3; do
     host=${lane%-*}
     dir=$source/target/lanes/$lane-a2-base
     jobs_json "$work/$lane.jobs.json" "CI lane $lane|2|success|$T0|$T10|runner-$lane"
@@ -558,10 +559,12 @@ lj1="CI lane linux-1|2|success|$T0|$T10|runner-linux-1"
 lj2="CI lane linux-2|2|success|$T0|$T10|runner-linux-2"
 wj1="CI lane windows-1|2|success|$T0|$T10|runner-windows-1"
 wj2="CI lane windows-2|2|success|$T0|$T10|runner-windows-2"
-jobs_json "$work/agg.jobs.json" "$lj1" "$lj2" "$wj1" "$wj2"
-artifacts_json "$work/agg.artifacts.json" "$(envelope linux-1 2)|$T5" "$(envelope linux-2 2)|$T5" "$(envelope windows-1 2)|$T5" "$(envelope windows-2 2)|$T5"
+wj3="CI lane windows-3|2|success|$T0|$T10|runner-windows-3"
+jobs_json "$work/agg.jobs.json" "$lj1" "$lj2" "$wj1" "$wj2" "$wj3"
+artifacts_json "$work/agg.artifacts.json" "$(envelope linux-1 2)|$T5" "$(envelope linux-2 2)|$T5" "$(envelope windows-1 2)|$T5" "$(envelope windows-2 2)|$T5" "$(envelope windows-3 2)|$T5"
 base_linux="linux-1=$L/linux-1-a2-base/complete@2 linux-2=$L/linux-2-a2-base/complete@2"
-base_windows="windows-1=$L/windows-1-a2-base/complete@2 windows-2=$L/windows-2-a2-base/complete@2"
+lane3_windows="windows-3=$L/windows-3-a2-base/complete@2"
+base_windows="windows-1=$L/windows-1-a2-base/complete@2 windows-2=$L/windows-2-a2-base/complete@2 $lane3_windows"
 # shellcheck disable=SC2086
 aggregate_case linux pass linux "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux
 out=$source/target/aggregate/linux/out
@@ -578,20 +581,30 @@ cica_jq -e --arg root "$source_real" '.status=="pass" and .gates==7 and (.lanes|
 record_result aggregate-merged-timing-and-proof pass
 # shellcheck disable=SC2086
 aggregate_case windows pass windows "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_windows
+cica_jq -e '.gates==6 and (.lanes|map(.lane))==["windows-1","windows-2","windows-3"] and
+  (.lanes|map(.bootstrap_parity.parity_mode))==["full","sibling","sibling"] and
+  (.lanes[]|select(.lane=="windows-3")|.duplicates)==["bootstrap-compiler","bootstrap-fixpoint"]' \
+    "$source/target/aggregate/windows/out/coverage.json" > /dev/null || cica_fail 'three-lane coverage proof incomplete'
+# Every lane the table names must prove its envelope, the third one too.
+aggregate_case windows-third-lane-missing rejected windows "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    "windows-1=$L/windows-1-a2-base/complete@2" "windows-2=$L/windows-2-a2-base/complete@2"
+# shellcheck disable=SC2086
 aggregate_case windows-stage4-producer-match pass windows "$work/agg.jobs.json" "$work/agg.artifacts.json" \
-    "windows-1=$fallback@2" "windows-2=$L/windows-2-a2-base/complete@2"
+    "windows-1=$fallback@2" "windows-2=$L/windows-2-a2-base/complete@2" $lane3_windows
 for proof_host in linux windows; do
+    lane3=
+    [ "$proof_host" = linux ] || lane3=$lane3_windows
     for variant in missing-parity-timing missing-parity-artifact; do
         build_lane "$proof_host" "$proof_host-1" 2 "$variant"
         aggregate_case "$proof_host-$variant" rejected "$proof_host" "$work/agg.jobs.json" "$work/agg.artifacts.json" \
-            "$proof_host-1=$L/$proof_host-1-a2-$variant/complete@2" "$proof_host-2=$L/$proof_host-2-a2-base/complete@2"
+            "$proof_host-1=$L/$proof_host-1-a2-$variant/complete@2" "$proof_host-2=$L/$proof_host-2-a2-base/complete@2" $lane3
     done
     grep -q 'missing successful embedded parity receipt' "$source/target/aggregate/$proof_host-missing-parity-timing/stderr"
     grep -q 'fixpoint/parity proof incomplete' "$source/target/aggregate/$proof_host-missing-parity-artifact/stderr"
     for variant in stage2-producer-mismatch stage3-assembly-mismatch; do
         build_lane "$proof_host" "$proof_host-2" 2 "$variant"
         aggregate_case "$proof_host-$variant" rejected "$proof_host" "$work/agg.jobs.json" "$work/agg.artifacts.json" \
-            "$proof_host-1=$L/$proof_host-1-a2-base/complete@2" "$proof_host-2=$L/$proof_host-2-a2-$variant/complete@2"
+            "$proof_host-1=$L/$proof_host-1-a2-base/complete@2" "$proof_host-2=$L/$proof_host-2-a2-$variant/complete@2" $lane3
         grep -q 'stage2 producer or stage3.s differs' "$source/target/aggregate/$proof_host-$variant/stderr"
     done
 done
@@ -725,7 +738,7 @@ aggregate_case seed-race-other-compiler rejected linux "$work/agg.jobs.json" "$w
 for variant in other-payload timestamp coff-before coff-after; do
     build_lane windows windows-2 2 "$variant"
     aggregate_case "windows-stage2-$variant" rejected windows "$work/agg.jobs.json" "$work/agg.artifacts.json" \
-        "windows-1=$L/windows-1-a2-base/complete@2" "windows-2=$L/windows-2-a2-$variant/complete@2"
+        "windows-1=$L/windows-1-a2-base/complete@2" "windows-2=$L/windows-2-a2-$variant/complete@2" "$lane3_windows"
 done
 # A compiler difference between lanes that ran different native toolchains
 # still fails, diagnosed as runner image skew.
@@ -763,7 +776,7 @@ aggregate_case stale-attempt-envelope rejected linux "$work/stale.jobs.json" "$w
 aggregate_case stale-envelope-renamed rejected linux "$work/stale.jobs.json" "$work/stale.artifacts.json" \
     "linux-1=$L/linux-1-a1-base/complete@2" "linux-2=$L/linux-2-a2-base/complete@2"
 # The assignment itself fails closed: unassigned, doubly assigned, unknown,
-# undeclared duplicate, stale declaration, a third lane, a gate on a host it
+# undeclared duplicate, stale declaration, a fourth lane, a lane-number gap, a gate on a host it
 # does not run on. Each variant is checked, then scripts/ci-gates.d is restored.
 lane_restore_gates() {
     git -C "$source" checkout -q -- scripts/ci-gates.d
@@ -788,7 +801,10 @@ lane_check_case unknown-gate fixture-gate-c '$1 == "fixture-gate-c" { $5 = $5 ",
 lane_check_case undeclared-duplicate bootstrap-fixpoint '$1 == "bootstrap-fixpoint" { $10 = "linux-2" } { print }'
 lane_check_case stale-duplicate-declaration fixture-self-test '$1 == "fixture-self-test" { $10 = "linux-2+linux-1" } { print }'
 lane_check_case moved-need-undeclared fixture-gate-c '$1 == "fixture-gate-c" { $10 = "linux-1" } { print }'
-lane_check_case third-lane fixture-self-test '$1 == "fixture-self-test" { $10 = "linux-3" } { print }'
+lane_check_case fourth-lane fixture-self-test '$1 == "fixture-self-test" { $11 = "windows-4" } { print }'
+grep -q 'more than 3 windows lanes' "$work/check-fourth-lane.stderr" || cica_fail 'a fourth lane was not the rejection reason'
+lane_check_case lane-gap fixture-self-test '$1 == "fixture-self-test" { $10 = "linux-4" } { print }'
+grep -q 'linux lanes are not linux-1..linux-3' "$work/check-lane-gap.stderr" || cica_fail 'a lane-number gap was not the rejection reason'
 lane_check_case wrong-host-lane fixture-gate-b '$1 == "fixture-gate-b" { $10 = "windows-1" } { print }'
 lane_check_case gate-not-on-host stage2-opt1-opt2-build-invariance '$1 == "stage2-opt1-opt2-build-invariance" { $11 = "windows-2" } { print }'
 # setup: four build-invariance workers on the lane that plans the gate.

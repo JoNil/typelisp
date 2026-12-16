@@ -37,16 +37,31 @@
   [parent : i64]
   [field : i64]) : core.OwnershipPlace
   (core.OwnershipPlace
-    (core.OwnershipLocalId (crosscheck-id) local)
-    (crosscheck-type type)
+    local
+    type
     (if (< parent 0)
-      core.OwnershipProjection.Root
-      (core.OwnershipProjection.Field (crosscheck-place parent) field))
-    (crosscheck-source 1)))
+      -1
+      parent)
+    (if (< parent 0)
+      -1
+      field)))
+
+(define (crosscheck-sources [count : i64] [line : i64]) : (__tl_dyn-array
+    core.OwnershipSource)
+  (let
+    [out : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource count)]
+    [i : i64 0]
+    (while (< i count)
+      (set! (array-ref out i) (crosscheck-source line))
+      (+= i 1))
+    out))
 
 ;; The six model places retain their ordering. A seventh, always initialized
 ;; Boolean parameter supplies control-flow branches without constraining them.
-(define (crosscheck-body [blocks : (__tl_dyn-array core.OwnershipBlock)]) : core.OwnershipBody
+(define (crosscheck-body-with-sources
+  [blocks : (__tl_dyn-array core.OwnershipBlock)]
+  [block-sources : (__tl_dyn-array core.OwnershipSource)]) : core.OwnershipBody
   (core.OwnershipBody
     (crosscheck-id)
     (__tl_make-array
@@ -63,9 +78,10 @@
             (__tl_make-array (crosscheck-type 0) (crosscheck-type 2))))
         false))
     (__tl_make-array
-      (core.OwnershipLocal (crosscheck-type 3) false (crosscheck-source 1))
-      (core.OwnershipLocal (crosscheck-type 0) false (crosscheck-source 1))
-      (core.OwnershipLocal (crosscheck-type 1) true (crosscheck-source 1)))
+      (core.OwnershipLocal 3 false)
+      (core.OwnershipLocal 0 false)
+      (core.OwnershipLocal 1 true))
+    (crosscheck-sources 3 1)
     (__tl_make-array
       (crosscheck-place-node 0 3 -1 0)
       (crosscheck-place-node 0 0 0 0)
@@ -74,19 +90,26 @@
       (crosscheck-place-node 0 0 2 1)
       (crosscheck-place-node 1 0 -1 0)
       (crosscheck-place-node 2 1 -1 0))
+    (crosscheck-sources 7 1)
     (__tl_make-array core.OwnershipLoan 0)
+    (__tl_make-array core.OwnershipSource 0)
     (__tl_make-array core.OwnershipCleanup 0)
     (__tl_make-array core.OwnershipObligation 0)
     blocks
+    block-sources
     (crosscheck-block 0)))
+
+(define (crosscheck-body [blocks : (__tl_dyn-array core.OwnershipBlock)]) : core.OwnershipBody
+  (let
+    [count : i64 (array-length blocks)]
+    (crosscheck-body-with-sources blocks (crosscheck-sources count 1))))
 
 (define (crosscheck-empty-block) : core.OwnershipBlock
   (core.OwnershipBlock
     (__tl_make-array core.OwnershipInstruction 0)
     (__tl_make-array core.OwnershipSource 0)
     (core.OwnershipTerminator.Return
-      (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0)))
-    (crosscheck-source 1)))
+      (core.OwnershipPlaceIds (__tl_make-array i64 0)))))
 
 ;; Representation conversion only: the expected transfer still comes from
 ;; model-step over independently represented Boolean concrete stores.
@@ -294,8 +317,7 @@
       (core.OwnershipBlock
         instructions
         sources
-        (core.OwnershipTerminator.Goto (crosscheck-block 1))
-        (crosscheck-source 1)))))
+        (core.OwnershipTerminator.Goto 1)))))
 
 (define (crosscheck-arm [code : i64] [exit : i64] [cleanup : bool]) : core.OwnershipBlock
   (let
@@ -319,11 +341,10 @@
             (core.OwnershipTerminator.Return
               (core.OwnershipPlaceIds
                 (if cleanup
-                  (__tl_make-array (crosscheck-place 2))
-                  (__tl_make-array core.OwnershipPlaceId 0))))]
-          [2 (core.OwnershipTerminator.Goto (crosscheck-block 5))]
-          [_ (core.OwnershipTerminator.Goto (crosscheck-block 1))])
-        (crosscheck-source 2)))))
+                  (__tl_make-array 2)
+                  (__tl_make-array i64 0))))]
+          [2 (core.OwnershipTerminator.Goto 5)]
+          [_ (core.OwnershipTerminator.Goto 1)])))))
 
 ;; A rejection must name an operation that independently has a concrete bad
 ;; execution. An unrelated error or a correct kind at the wrong source is not
@@ -409,33 +430,31 @@
         cleanup
         32)]
     [body : core.OwnershipBody
-      (crosscheck-body
+      (crosscheck-body-with-sources
         (__tl_make-array
           (crosscheck-entry initial)
           (core.OwnershipBlock
             (__tl_make-array core.OwnershipInstruction 0)
             (__tl_make-array core.OwnershipSource 0)
-            (core.OwnershipTerminator.Branch
-              (crosscheck-place 6)
-              (crosscheck-block 2)
-              (crosscheck-block 5))
-            (crosscheck-source 2))
+            (core.OwnershipTerminator.Branch 6 2 5))
           (core.OwnershipBlock
             (__tl_make-array core.OwnershipInstruction 0)
             (__tl_make-array core.OwnershipSource 0)
-            (core.OwnershipTerminator.Branch
-              (crosscheck-place 6)
-              (crosscheck-block 3)
-              (crosscheck-block 4))
-            (crosscheck-source 3))
+            (core.OwnershipTerminator.Branch 6 3 4))
           (crosscheck-arm (% left 24) (/ left 24) cleanup)
           (crosscheck-arm (% right 24) (/ right 24) cleanup)
           (core.OwnershipBlock
             (__tl_make-array core.OwnershipInstruction 0)
             (__tl_make-array core.OwnershipSource 0)
             (core.OwnershipTerminator.Return
-              (core.OwnershipPlaceIds (__tl_make-array (crosscheck-place 0))))
-            (crosscheck-source 6))))]
+              (core.OwnershipPlaceIds (__tl_make-array 0)))))
+        (__tl_make-array
+          (crosscheck-source 1)
+          (crosscheck-source 2)
+          (crosscheck-source 3)
+          (crosscheck-source 2)
+          (crosscheck-source 2)
+          (crosscheck-source 6)))]
     [expected : bool (and exact.complete (not exact.failed))]
     [state : i64 0]
     [matches : bool false]

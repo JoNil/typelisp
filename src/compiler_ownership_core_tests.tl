@@ -36,10 +36,7 @@
     out))
 
 (define (ownership-test-local [type-id : i64] [parameter? : bool]) : own.OwnershipLocal
-  (own.OwnershipLocal
-    (ownership-test-type-id type-id)
-    parameter?
-    (ownership-test-source 1)))
+  (own.OwnershipLocal type-id parameter?))
 
 (define (ownership-test-place
   [local : i64]
@@ -47,12 +44,25 @@
   [parent : i64]
   [field : i64]) : own.OwnershipPlace
   (own.OwnershipPlace
-    (own.OwnershipLocalId (ownership-test-id) local)
-    (ownership-test-type-id type-id)
+    local
+    type-id
     (if (< parent 0)
-      own.OwnershipProjection.Root
-      (own.OwnershipProjection.Field (ownership-test-place-id parent) field))
-    (ownership-test-source (+ field 2))))
+      -1
+      parent)
+    (if (< parent 0)
+      -1
+      field)))
+
+(define (ownership-test-sources [count : i64] [line : i64]) : (__tl_dyn-array
+    own.OwnershipSource)
+  (let
+    [out : (__tl_dyn-array own.OwnershipSource)
+      (__tl_make-array own.OwnershipSource count)]
+    [i : i64 0]
+    (while (< i count)
+      (set! (array-ref out i) (ownership-test-source line))
+      (set! i (+ i 1)))
+    out))
 
 ;; Places: root=0, head=1, tail=2, tail.left=3, tail.right=4,
 ;; separate shadow binding=5, Boolean condition=6. No source name is an ID.
@@ -62,8 +72,14 @@
       (__tl_make-array own.OwnershipType 4)]
     [locals : (__tl_dyn-array own.OwnershipLocal)
       (__tl_make-array own.OwnershipLocal 3)]
+    [local-sources : (__tl_dyn-array own.OwnershipSource)
+      (ownership-test-sources 3 1)]
     [places : (__tl_dyn-array own.OwnershipPlace)
       (__tl_make-array own.OwnershipPlace 7)]
+    [place-sources : (__tl_dyn-array own.OwnershipSource)
+      (__tl_make-array own.OwnershipSource 7)]
+    [block-sources : (__tl_dyn-array own.OwnershipSource)
+      (ownership-test-sources (array-length blocks) 40)]
     (set!
       (array-ref types 0)
       (own.OwnershipType own.OwnershipTypeKind.Scalar false))
@@ -92,15 +108,26 @@
     (set! (array-ref places 4) (ownership-test-place 0 0 2 1))
     (set! (array-ref places 5) (ownership-test-place 1 0 -1 0))
     (set! (array-ref places 6) (ownership-test-place 2 1 -1 0))
+    (set! (array-ref place-sources 0) (ownership-test-source 2))
+    (set! (array-ref place-sources 1) (ownership-test-source 2))
+    (set! (array-ref place-sources 2) (ownership-test-source 3))
+    (set! (array-ref place-sources 3) (ownership-test-source 2))
+    (set! (array-ref place-sources 4) (ownership-test-source 3))
+    (set! (array-ref place-sources 5) (ownership-test-source 2))
+    (set! (array-ref place-sources 6) (ownership-test-source 2))
     (own.OwnershipBody
       (ownership-test-id)
       types
       locals
+      local-sources
       places
+      place-sources
       (__tl_make-array own.OwnershipLoan 0)
+      (__tl_make-array own.OwnershipSource 0)
       (__tl_make-array own.OwnershipCleanup 0)
       (__tl_make-array own.OwnershipObligation 0)
       blocks
+      block-sources
       (ownership-test-block-id 0))))
 
 (define (ownership-test-op [kind : i64] [place : i64] [line : i64]) : own.OwnershipInstruction
@@ -116,13 +143,12 @@
 
 (define (ownership-test-return) : own.OwnershipTerminator
   (own.OwnershipTerminator.Return
-    (own.OwnershipPlaceIds (__tl_make-array own.OwnershipPlaceId 0))))
+    (own.OwnershipPlaceIds (__tl_make-array i64 0))))
 
 (define (ownership-test-return-place [place : i64]) : own.OwnershipTerminator
   (let
-    [uses : (__tl_dyn-array own.OwnershipPlaceId)
-      (__tl_make-array own.OwnershipPlaceId 1)]
-    (set! (array-ref uses 0) (ownership-test-place-id place))
+    [uses : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref uses 0) place)
     (own.OwnershipTerminator.Return (own.OwnershipPlaceIds uses))))
 
 (define (ownership-test-block
@@ -136,11 +162,7 @@
     (while (< i count)
       (set! (array-ref sources i) (ownership-test-source (+ 10 i)))
       (set! i (+ i 1)))
-    (own.OwnershipBlock
-      instructions
-      sources
-      terminator
-      (ownership-test-source 40))))
+    (own.OwnershipBlock instructions sources terminator)))
 
 (define (ownership-test-instructions1 [a : own.OwnershipInstruction]) : (__tl_dyn-array
     own.OwnershipInstruction)
@@ -294,10 +316,7 @@
       (array-ref blocks 0)
       (ownership-test-block
         (__tl_make-array own.OwnershipInstruction 0)
-        (own.OwnershipTerminator.Branch
-          (ownership-test-place-id 6)
-          (ownership-test-block-id 1)
-          (ownership-test-block-id 2))))
+        (own.OwnershipTerminator.Branch 6 1 2)))
     (set!
       (array-ref blocks 1)
       (ownership-test-block
@@ -310,12 +329,12 @@
           [1 (ownership-test-return)]
           [2 own.OwnershipTerminator.Abort]
           [4 (ownership-test-return-place 0)]
-          [_ (own.OwnershipTerminator.Goto (ownership-test-block-id 3))])))
+          [_ (own.OwnershipTerminator.Goto 3)])))
     (set!
       (array-ref blocks 2)
       (ownership-test-block
         (__tl_make-array own.OwnershipInstruction 0)
-        (own.OwnershipTerminator.Goto (ownership-test-block-id 3))))
+        (own.OwnershipTerminator.Goto 3)))
     (set!
       (array-ref blocks 3)
       (ownership-test-block
@@ -339,10 +358,7 @@
       (array-ref blocks 0)
       (ownership-test-block
         (__tl_make-array own.OwnershipInstruction 0)
-        (own.OwnershipTerminator.Branch
-          (ownership-test-place-id 6)
-          (ownership-test-block-id 1)
-          (ownership-test-block-id 2))))
+        (own.OwnershipTerminator.Branch 6 1 2)))
     (set!
       (array-ref blocks 1)
       (ownership-test-block
@@ -352,8 +368,8 @@
             (ownership-test-op 1 3 11))
           (ownership-test-instructions1 (ownership-test-op 2 3 10)))
         (if read-after?
-          (own.OwnershipTerminator.Goto (ownership-test-block-id 2))
-          (own.OwnershipTerminator.Goto (ownership-test-block-id 0)))))
+          (own.OwnershipTerminator.Goto 2)
+          (own.OwnershipTerminator.Goto 0))))
     (set!
       (array-ref blocks 2)
       (ownership-test-block
@@ -592,17 +608,11 @@
     ;; Repeated occurrences share the helper's static String storage. Each
     ;; occurrence expands independently in a dump and must consume budget.
     (set!
-      (array-ref body.locals 0)
-      (own.OwnershipLocal
-        (ownership-test-type-id 3)
-        true
-        (ownership-test-shared-provenance-source)))
+      (array-ref body.local-sources 0)
+      (ownership-test-shared-provenance-source))
     (set!
-      (array-ref body.locals 1)
-      (own.OwnershipLocal
-        (ownership-test-type-id 0)
-        false
-        (ownership-test-shared-provenance-source)))
+      (array-ref body.local-sources 1)
+      (ownership-test-shared-provenance-source))
     (and
       (match (own.ownership-check (& baseline) limits)
         [(own.OwnershipResult.Ok) true]
@@ -622,13 +632,12 @@
   [operands : i64]
   [instructions : i64]) : own.OwnershipBody
   (let
-    [uses : (__tl_dyn-array own.OwnershipPlaceId)
-      (__tl_make-array own.OwnershipPlaceId operands)]
+    [uses : (__tl_dyn-array i64) (__tl_make-array i64 operands)]
     [ops : (__tl_dyn-array own.OwnershipInstruction)
       (__tl_make-array own.OwnershipInstruction instructions)]
     [i : i64 0]
     (while (< i operands)
-      (set! (array-ref uses i) (ownership-test-place-id 0))
+      (set! (array-ref uses i) 0)
       (set! i (+ i 1)))
     (set! i 0)
     (while (< i instructions)
@@ -666,22 +675,18 @@
 
 (define (ownership-test-return-cycle-body [operands : i64]) : own.OwnershipBody
   (let
-    [uses : (__tl_dyn-array own.OwnershipPlaceId)
-      (__tl_make-array own.OwnershipPlaceId operands)]
+    [uses : (__tl_dyn-array i64) (__tl_make-array i64 operands)]
     [blocks : (__tl_dyn-array own.OwnershipBlock)
       (__tl_make-array own.OwnershipBlock 3)]
     [i : i64 0]
     (while (< i operands)
-      (set! (array-ref uses i) (ownership-test-place-id 0))
+      (set! (array-ref uses i) 0)
       (set! i (+ i 1)))
     (set!
       (array-ref blocks 0)
       (ownership-test-block
         (__tl_make-array own.OwnershipInstruction 0)
-        (own.OwnershipTerminator.Branch
-          (ownership-test-place-id 6)
-          (ownership-test-block-id 1)
-          (ownership-test-block-id 2))))
+        (own.OwnershipTerminator.Branch 6 1 2)))
     (set!
       (array-ref blocks 1)
       (ownership-test-block
@@ -691,7 +696,7 @@
       (array-ref blocks 2)
       (ownership-test-block
         (ownership-test-instructions1 (ownership-test-op 1 5 10))
-        (own.OwnershipTerminator.Goto (ownership-test-block-id 0))))
+        (own.OwnershipTerminator.Goto 0)))
     (ownership-test-body blocks)))
 
 (define (ownership-test-unsupported-budget? [terminator? : bool]) : bool
@@ -853,12 +858,16 @@
       (ownership-test-id)
       types
       locals
+      (ownership-test-sources 2 1)
       places
+      (ownership-test-sources (+ 2 (* 2 width)) 2)
       (__tl_make-array own.OwnershipLoan 0)
+      (__tl_make-array own.OwnershipSource 0)
       (__tl_make-array own.OwnershipCleanup 0)
       (__tl_make-array own.OwnershipObligation 0)
       (__tl_make-array
         (ownership-test-block instructions (ownership-test-return)))
+      (ownership-test-sources 1 40)
       (ownership-test-block-id 0))))
 
 ;; A thousand-level type/place chain exercises iterative ascent and descent.
@@ -899,12 +908,16 @@
       (ownership-test-id)
       types
       (__tl_make-array (ownership-test-local depth true))
+      (ownership-test-sources 1 1)
       places
+      (ownership-test-sources (+ depth 1) 2)
       (__tl_make-array own.OwnershipLoan 0)
+      (__tl_make-array own.OwnershipSource 0)
       (__tl_make-array own.OwnershipCleanup 0)
       (__tl_make-array own.OwnershipObligation 0)
       (__tl_make-array
         (ownership-test-block instructions (ownership-test-return)))
+      (ownership-test-sources 1 40)
       (ownership-test-block-id 0))))
 
 (define (ownership-test-index-visits?
@@ -1129,9 +1142,7 @@
     [wrong-rev : own.OwnershipBodyId
       (own.OwnershipBodyId (cast 11 : u64) (cast 3 : u64) (cast 3 : u64))]
     [block : own.OwnershipBlock
-      (own.ownership-block-empty
-        (ownership-test-return)
-        (ownership-test-source 40))]
+      (own.ownership-block-empty (ownership-test-return))]
     [good-op : own.OwnershipOperation
       (own.OwnershipOperation.Read (ownership-test-place-id 0))]
     [bad-owner-op : own.OwnershipOperation
@@ -1194,12 +1205,58 @@
             (& body-id)
             (own.OwnershipOperation.Read (own.OwnershipPlaceId wrong-rev 0))))
         (ownership-test-return))]
+    ;; Cross-body ID encoded via boundary encoders is rejected structurally.
+    [bad-local : own.OwnershipBody
+      (ownership-test-single
+        (__tl_make-array own.OwnershipInstruction 0)
+        (ownership-test-return))]
+    [bad-place : own.OwnershipBody
+      (ownership-test-single
+        (__tl_make-array own.OwnershipInstruction 0)
+        (ownership-test-return))]
+    [bad-term : own.OwnershipBody
+      (ownership-test-single
+        (__tl_make-array own.OwnershipInstruction 0)
+        (own.ownership-terminator-goto
+          (& body-id)
+          (& (own.OwnershipBlockId wrong-owner 0))))]
+    [bad-loan : own.OwnershipLoan
+      (own.ownership-loan-encode
+        (& body-id)
+        (& (ownership-test-place-id 0))
+        (& own.OwnershipLoanKind.Shared)
+        (& (own.OwnershipLoanOrigin.Parent (own.OwnershipLoanId wrong-gen 0))))]
+    [short-local-sources : own.OwnershipBody
+      (ownership-test-single
+        (__tl_make-array own.OwnershipInstruction 0)
+        (ownership-test-return))]
     (set!
       (array-ref short-sources.blocks 0).sources
       (__tl_make-array own.OwnershipSource 0))
+    (set!
+      (array-ref bad-local.locals 0)
+      (own.ownership-local-encode
+        (& body-id)
+        (& (own.OwnershipTypeId wrong-owner 3))
+        true))
+    (set!
+      (array-ref bad-place.places 1)
+      (own.ownership-place-encode
+        (& body-id)
+        (& (own.OwnershipLocalId body-id 0))
+        (& (ownership-test-type-id 0))
+        (& (own.OwnershipProjection.Field (own.OwnershipPlaceId wrong-gen 0) 0))))
+    (set!
+      short-local-sources.local-sources
+      (__tl_make-array own.OwnershipSource 0))
     (and
-      (<= (comptime (size-of (type own.OwnershipInstruction))) 32)
       (= (comptime (size-of (type own.OwnershipInstruction))) 24)
+      (= (comptime (size-of (type own.OwnershipLocal))) 16)
+      (= (comptime (size-of (type own.OwnershipPlace))) 32)
+      (= (comptime (size-of (type own.OwnershipLoan))) 24)
+      (= (comptime (size-of (type own.OwnershipTerminator))) 32)
+      (= (comptime (size-of (type own.OwnershipBlock))) 64)
+      (= bad-loan.parent -2)
       pushed-good?
       (not pushed-bad-owner?)
       (not pushed-bad-gen?)
@@ -1223,6 +1280,32 @@
         0
         0
         -1
+        -1)
+      (ownership-test-result-matches?
+        (own.ownership-validate
+          (& short-local-sources)
+          (own.ownership-default-limits))
+        0
+        -1
+        -1
+        -1)
+      (ownership-test-result-matches?
+        (own.ownership-validate (& bad-local) (own.ownership-default-limits))
+        0
+        -1
+        -1
+        -1)
+      (ownership-test-result-matches?
+        (own.ownership-validate (& bad-place) (own.ownership-default-limits))
+        0
+        -1
+        -1
+        1)
+      (ownership-test-result-matches?
+        (own.ownership-validate (& bad-term) (own.ownership-default-limits))
+        0
+        0
+        0
         -1)
       (ownership-test-result-matches?
         (own.ownership-validate (& encoded-bad) (own.ownership-default-limits))

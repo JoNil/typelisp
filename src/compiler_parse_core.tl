@@ -3104,24 +3104,41 @@
 
 ;; Add a tag-membership predicate to one dispatch table. Parsing needs to test
 ;; whether a name belongs to the declaration table without consulting the
-;; active interner during an owner-isolated parse.
+;; active interner during an owner-isolated parse. The spelling predicate asks
+;; the same of a source slice, for textual scans that run before any parse.
 (defmacro (define-parse-dispatch-with-tag-predicate
   [function : Expr]
   [tag-predicate : Expr]
+  [spelling-predicate : Expr]
   [rows : Expr ...]) : Decls
   (let
     [tag-checks : Expr `false]
+    [spelling-checks : Expr `false]
     [index : i64 (comptime.expr-list-length rows)]
     (while (> index 0)
       (set! index (- index 1))
       (match (comptime.expr-list-nth rows index)
         [(Expr.Call tag fields)
-          (set! tag-checks `(or (= tag (,tag)) ,tag-checks))]
+          (set! tag-checks `(or (= tag (,tag)) ,tag-checks))
+          (set!
+            spelling-checks
+            `(or
+              (lexer.symbol-slice-eq?
+                text
+                start
+                end
+                ,(comptime.expr-list-nth fields 0))
+              ,spelling-checks))]
         [_ (comptime-error "expected (tag spelling [value])")]))
     `(begin
       (define-parse-dispatch ,function ,@rows)
       (define (,tag-predicate [tag : i64]) : bool
-        ,tag-checks))))
+        ,tag-checks)
+      (define (,spelling-predicate
+        [text : (& text str)]
+        [start : i64]
+        [end : i64]) : bool
+        ,spelling-checks))))
 
 (define-parse-dispatch
   compiler-parse-dispatch-binops
@@ -3276,6 +3293,7 @@
 (define-parse-dispatch-with-tag-predicate
   compiler-parse-dispatch-decls
   compiler-parse-dispatch-decls-tag?
+  compiler-parse-decl-keyword-slice?
   (compiler-parse-tag-decl-define "define" 400)
   (compiler-parse-tag-decl-extern "extern" 401)
   (compiler-parse-tag-decl-defenum "defenum" 402)
@@ -3774,6 +3792,11 @@
       name-id)
       name-id
       -1)))
+
+(define (compiler-parse-declaration-name? [name : i64]) : bool
+  (compiler-parse-dispatch-decls-tag?
+    (compiler-parse-default-dispatch-tag-id
+      (ci.intern-active-syntax-source-name-id-or name true name))))
 
 (define (compiler-parse-callable-type? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -10953,177 +10976,55 @@
             (Err (parse-kind-message (MalformedForm) "parse: malformed import"))]))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed import"))]))
 
-(define (parse-ast-include-str
-  [dispatch : sym_i64_env.SymI64Env]
-  [rest : reader.SpannedSexpr]) : ResultAstDecl
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str expects name and string path"))]
-    [(List (slice (Sym name _) (Str path-id _)) _)
-      (Ok
-        (IncludeStr
-          (ci.intern-syntax-id-value name)
-          (compiler-parse-dispatch-copy-id-str dispatch path-id)))]
-    [(List (slice (Sym _ _) (Str _ _) & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str expects exactly two operands"))]
-    [(List (slice (Sym _ _) _ & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str path must be a string"))]
-    [(List (slice (Sym _ _)) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str expects name and string path"))]
-    [(List (slice (Sym _ _) & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str expects exactly two operands"))]
-    [(List (slice _ & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str name must be a symbol"))]
-    [_
-      (Err (parse-kind-message (MalformedForm) "parse: malformed include-str"))]))
+(define (parse-ast-include-name [tag : i64]) : String
+  (cond
+    [(= tag (compiler-parse-tag-decl-include-str)) "include-str"]
+    [(= tag (compiler-parse-tag-decl-include-str-comptime))
+      "include-str-comptime"]
+    [(= tag (compiler-parse-tag-decl-include-str-lzss)) "include-str-lzss"]
+    [else "include-bin"]))
 
-(define (parse-ast-include-str-comptime
-  [dispatch : sym_i64_env.SymI64Env]
-  [rest : reader.SpannedSexpr]) : ResultAstDecl
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-comptime expects name and string path"))]
-    [(List (slice (Sym name _) (Str path-id _)) _)
-      (Ok
-        (IncludeStrComptime
-          (ci.intern-syntax-id-value name)
-          (compiler-parse-dispatch-copy-id-str dispatch path-id)))]
-    [(List (slice (Sym _ _) (Str _ _) & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-comptime expects exactly two operands"))]
-    [(List (slice (Sym _ _) _ & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-comptime path must be a string"))]
-    [(List (slice (Sym _ _)) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-comptime expects name and string path"))]
-    [(List (slice (Sym _ _) & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-comptime expects exactly two operands"))]
-    [(List (slice _ & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-comptime name must be a symbol"))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: malformed include-str-comptime"))]))
+(define (parse-ast-include-error [tag : i64] [detail : String]) : ResultAstDecl
+  (Err
+    (parse-kind-message
+      (MalformedForm)
+      (str_cat.str-cat "parse: " (parse-ast-include-name tag) detail))))
 
-(define (parse-ast-include-str-lzss
-  [dispatch : sym_i64_env.SymI64Env]
-  [rest : reader.SpannedSexpr]) : ResultAstDecl
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-lzss expects name and string path"))]
-    [(List (slice (Sym name _) (Str path _)) _)
-      (Ok
-        (IncludeStrLzss
-          (ci.intern-syntax-id-value name)
-          (compiler-parse-dispatch-copy-id-str dispatch path)))]
-    [(List (slice (Sym _ _) (Str _ _) & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-lzss expects exactly two operands"))]
-    [(List (slice (Sym _ _) _ & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-lzss path must be a string"))]
-    [(List (slice (Sym _ _)) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-lzss expects name and string path"))]
-    [(List (slice (Sym _ _) & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-lzss expects exactly two operands"))]
-    [(List (slice _ & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-str-lzss name must be a symbol"))]
-    [_
-      (Err
-        (parse-kind-message (MalformedForm) "parse: malformed include-str-lzss"))]))
+(define (parse-ast-include-malformed [tag : i64]) : ResultAstDecl
+  (Err
+    (parse-kind-message
+      (MalformedForm)
+      (str_cat.str-cat "parse: malformed " (parse-ast-include-name tag)))))
 
-(define (parse-ast-include-bin
+(define (parse-ast-include
+  [tag : i64]
   [dispatch : sym_i64_env.SymI64Env]
   [rest : reader.SpannedSexpr]) : ResultAstDecl
   (match (reader.spanned-sexpr-view rest)
-    [(List (slice) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-bin expects name and string path"))]
     [(List (slice (Sym name _) (Str path-id _)) _)
-      (Ok
-        (IncludeBin
-          (ci.intern-syntax-id-value name)
-          (compiler-parse-dispatch-copy-id-str dispatch path-id)))]
+      (let
+        [name-id : i64 (ci.intern-syntax-id-value name)]
+        [path : String (compiler-parse-dispatch-copy-id-str dispatch path-id)]
+        (Ok
+          (cond
+            [(= tag (compiler-parse-tag-decl-include-str))
+              (IncludeStr name-id path)]
+            [(= tag (compiler-parse-tag-decl-include-str-comptime))
+              (IncludeStrComptime name-id path)]
+            [(= tag (compiler-parse-tag-decl-include-str-lzss))
+              (IncludeStrLzss name-id path)]
+            [else (IncludeBin name-id path)])))]
+    [(List (slice) _)
+      (parse-ast-include-error tag " expects name and string path")]
     [(List (slice (Sym _ _) (Str _ _) & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-bin expects exactly two operands"))]
+      (parse-ast-include-error tag " expects exactly two operands")]
     [(List (slice (Sym _ _) _ & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-bin path must be a string"))]
+      (parse-ast-include-error tag " path must be a string")]
     [(List (slice (Sym _ _)) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-bin expects name and string path"))]
-    [(List (slice (Sym _ _) & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-bin expects exactly two operands"))]
+      (parse-ast-include-error tag " expects name and string path")]
     [(List (slice _ & _) _)
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: include-bin name must be a symbol"))]
-    [_
-      (Err (parse-kind-message (MalformedForm) "parse: malformed include-bin"))]))
+      (parse-ast-include-error tag " name must be a symbol")]
+    [_ (parse-ast-include-malformed tag)]))
 
 (define (parse-ast-test-body
   [pools : ast.AstNodePoolContext]
@@ -11515,14 +11416,12 @@
                   rest
                   (ast-source-span-from-source-span
                     (reader.spanned-sexpr-span s)))]
-              [(= tag (compiler-parse-tag-decl-include-str))
-                (parse-ast-include-str dispatch rest)]
-              [(= tag (compiler-parse-tag-decl-include-str-comptime))
-                (parse-ast-include-str-comptime dispatch rest)]
-              [(= tag (compiler-parse-tag-decl-include-str-lzss))
-                (parse-ast-include-str-lzss dispatch rest)]
-              [(= tag (compiler-parse-tag-decl-include-bin))
-                (parse-ast-include-bin dispatch rest)]
+              [(or
+                  (= tag (compiler-parse-tag-decl-include-str))
+                  (= tag (compiler-parse-tag-decl-include-str-comptime))
+                  (= tag (compiler-parse-tag-decl-include-str-lzss))
+                  (= tag (compiler-parse-tag-decl-include-bin)))
+                (parse-ast-include tag dispatch rest)]
               [(= tag (compiler-parse-tag-decl-module))
                 (parse-ast-module dispatch pools rest)]
               [(parse-ast-removed-declaration-name?

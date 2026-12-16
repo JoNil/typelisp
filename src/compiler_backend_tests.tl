@@ -43414,10 +43414,6 @@ b_keep:
     [labels-a : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [labels-b : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [scratch-occupied-a : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [scratch-inject-labels-b : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [scratch-inject-texts-b : (__tl_dyn-array String)
-      (__tl_make-array String 1)]
-    [scratch-inject-pres-b : (__tl_dyn-array bool) (__tl_make-array bool 1)]
     [b-instrs : ir.CompilerIrInstrSeq
       (compiler-backend-inline-fast-alloc-reused-vreg-instrs)]
     [_configure : unit
@@ -43608,9 +43604,6 @@ b_keep:
       (begin
         (set! (array-ref scratch-occupied-a 0) scratch-all-mask-a)
         (set! (array-ref scratch-occupied-a 1) scratch-all-mask-a)
-        (set! (array-ref scratch-inject-labels-b 0) 73)
-        (set! (array-ref scratch-inject-texts-b 0) "B_CONST\n")
-        (set! (array-ref scratch-inject-pres-b 0) false)
         (be_state.compiler-backend-function-state-set-emit-instr-post-base!
           function-a
           0)
@@ -43646,22 +43639,24 @@ b_keep:
           function-b
           be_state.compiler-backend-scratch-i64-cycle-temp-used-count
           2)
+        ;; Interleave labels and placement to check that each side of the
+        ;; label gets only its own injections, in plan order.
         (be_state.compiler-backend-function-scratch-set-i64!
           function-b
           be_state.compiler-backend-scratch-i64-const-hoist-inject-count
-          1)
+          4)
         (be_state.compiler-backend-function-scratch-set-i64-array!
           function-b
           be_state.compiler-backend-scratch-i64-array-const-hoist-inject-labels
-          scratch-inject-labels-b)
+          (__tl_make-array 73 74 73 73))
         (be_state.compiler-backend-function-scratch-set-string-array!
           function-b
           be_state.compiler-backend-scratch-string-array-const-hoist-inject-texts
-          scratch-inject-texts-b)
+          (__tl_make-array "B_CONST\n" "OTHER\n" "PRE\n" "B_SECOND\n"))
         (be_state.compiler-backend-function-scratch-set-bool-array!
           function-b
           be_state.compiler-backend-scratch-bool-array-const-hoist-inject-pres
-          scratch-inject-pres-b))]
+          (__tl_make-array false false true false)))]
     [fixed-excludes : (__tl_dyn-array String)
       (__tl_make-array "%rcx" "%rax" "%rdx")]
     [scratch-gp-a : String
@@ -43707,7 +43702,19 @@ b_keep:
             function-a
             be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
           2)
-        (string.eq scratch-b-output-before "B_CONST\n"))]
+        (string.eq scratch-b-output-before "B_CONST\nB_SECOND\n")
+        (string.eq
+          (be_scalar.compiler-backend-const-hoist-injection-for
+            function-b
+            73
+            true)
+          "PRE\n")
+        (string.eq
+          (be_scalar.compiler-backend-const-hoist-injection-for
+            function-b
+            74
+            true)
+          ""))]
     [_reset-failed-a : unit
       (be_state.compiler-backend-function-state-reset! function-a)]
     [failure-result : be_state.ResultCompilerBackendBuffer
@@ -44343,6 +44350,56 @@ b_keep:
           [(Some _) false]
           [(No) true])])))
 
+;; Form (a)'s saving block carries the shrink-wrap prologue and (on Win64) the
+;; .pdata range start. A cold frontier makes the saving block cold through its
+;; jump; cold sinking must still leave it ahead of every framed body block or
+;; those blocks run (and would unwind) before the prologue spliced at it.
+(define compiler-backend-shrinkwrap-cold-save-source : String
+  "(define (cold [x : i64]) (:cold) : i64 (+ (* x 3) 7))
+(define (f [q : i64] [r : i64] [w : (MutPtr i64)]) : i64
+  (when (< q 0) (return 0))
+  (let [k : i64 (cold r)]
+    (let [j : i64 0]
+      (while (< j q) (set! r (bit-xor r (+ j k))) (set! j (+ j 1))))
+    (match (bit-and r 3)
+      [0 (cold k)]
+      [1 (cold (+ k 1))]
+      [2 (cold (+ k 2))]
+      [_ (unsafe (ptr-read w))])))
+(define (main) : i64
+  (f 1 4 (unsafe (int->ptr (cast 8 : u64) : (MutPtr i64)))))")
+
+(define (compiler-backend-shrinkwrap-cold-save-target-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (compiler-backend-emit-source-opt2-for-target
+    (string.copy (& compiler-backend-shrinkwrap-cold-save-source))
+    target)
+    [(Ok asm)
+      (let
+        [body : String (compiler-backend-asm-function-body asm "_tl_f")]
+        [save : i64
+          (backend.compiler-backend-string-find-from
+            body
+            "__shrinkwrap_save:\n"
+            0)]
+        (and
+          (> save 0)
+          (let
+            [prefix : String (string.substring body 0 save)]
+            (and
+              (not (string.contains (& prefix) "call "))
+              (not (string.contains (& prefix) "%rsp"))
+              (not (string.contains (& prefix) "subq $"))
+              (not (string.contains (& prefix) "addq $"))))))]
+    [(Err _) false]))
+
+(define (compiler-backend-shrinkwrap-cold-save-order-ok?) : bool
+  (and
+    (compiler-backend-shrinkwrap-cold-save-target-ok?
+      (be_state.CompilerBackendTarget.Windows))
+    (compiler-backend-shrinkwrap-cold-save-target-ok?
+      (be_state.CompilerBackendTarget.Linux))))
+
 ;; The Windows end of the pass, built at the IR level so no source-level
 ;; transform (the unroller renames this exact loop) can move the shape out from
 ;; under the check. One counting loop over a parameter bound, emitted for the
@@ -44478,6 +44535,7 @@ b_keep:
     (compiler-backend-placement-return-arm-veto-ok?)
     (compiler-backend-placement-return-heuristic-ok?)
     (compiler-backend-placement-return-arm-gates-ok?)
+    (compiler-backend-shrinkwrap-cold-save-order-ok?)
     (compiler-backend-placement-windows-seh-shape-ok?)))
 
 ;; ---------------------------------------------------------------------------
@@ -51352,7 +51410,7 @@ entry:
           (& (array-ref destinations at))
           (& (array-ref sources at))
           1
-          (compiler-backend-register-group-test-type)
+          (& (compiler-backend-register-group-test-type))
           index
           index.backend-state)
           [(Err _) true]

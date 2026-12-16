@@ -335,8 +335,8 @@ for mutation in consume-drop move-drop join-drop-predecessor; do
             expected='ownership-crosscheck move mismatch: abstract=1 source=1 destination=3'
             ;;
         join-drop-predecessor)
-            original='                                  (ownership-state-join'
-            replacement='                                  (ownership-mutant-ignore-predecessor'
+            original='                                      (ownership-state-join'
+            replacement='                                      (ownership-mutant-ignore-predecessor'
             obligation='Join includes every predecessor state'
             expected='ownership-crosscheck graph mismatch: initial=15 left=0 right=6 cleanup=false expected=false'
             ;;
@@ -437,13 +437,13 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
             ;;
         loan-join)
             original='(ownership-loan-state-join
-                                    prior
-                                    (array-ref loan-state i))'
+                                        prior
+                                        (array-ref loan-state i))'
             # Loan states are bit planes; a reached input never changes again,
             # as a nonzero per-loan code would never be replaced.
             replacement='(if (array-ref reached target)
-                                    prior
-                                    (array-ref loan-state i))'
+                                        prior
+                                        (array-ref loan-state i))'
             obligation='Loan authority includes every reachable predecessor'
             expected='ownership-loan-crosscheck graph facts mismatch: mode=0 path=1'
             ;;
@@ -468,7 +468,7 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
           body
           live
           state
-          loan.place.index
+          loan.place
           grant
           (ownership-loan-exclusive? loan)
           block
@@ -643,15 +643,13 @@ for mutation in copy-destination consume-copy move-source branch return; do
             expected='ownership-loan-value mismatch: family=1 case=70'
             ;;
         consume-copy)
-            original='(not
-            (array-ref body.types (array-ref body.places place).type.index).copy?)'
+            original='(not (array-ref body.types (array-ref body.places place).type).copy?)'
             replacement='true'
             obligation='Consuming Copy values needs only shared read authority'
             expected='ownership-loan-value mismatch: family=1 case=73'
             ;;
         move-source)
-            original='(not
-            (array-ref body.types (array-ref body.places source).type.index).copy?)'
+            original='(not (array-ref body.types (array-ref body.places source).type).copy?)'
             replacement='false'
             obligation='Moving non-Copy values conflicts with retained source loans'
             expected='ownership-loan-value mismatch: family=1 case=212'
@@ -661,12 +659,12 @@ for mutation in copy-destination consume-copy move-source branch return; do
                             body
                             (& liveness)
                             (& loan-state)
-                            condition.index
+                            condition
                             -1
                             false
                             block-id
                             j
-                            (& block.source)
+                            (& (array-ref body.block-sources block-id))
                             (&mut work)
                             limits.max-work)'
             replacement='OwnershipResult.Ok'
@@ -676,10 +674,10 @@ for mutation in copy-destination consume-copy move-source branch return; do
         return)
             original='(ownership-read
                                   (& state)
-                                  (array-ref operands.items k).index
+                                  (array-ref operands.items k)
                                   block-id
                                   j
-                                  (& block.source))'
+                                  (& (array-ref body.block-sources block-id)))'
             replacement='OwnershipResult.Ok'
             obligation='Returned values must be initialized'
             expected='ownership-loan-value terminator mismatch: kind=1 case=0'
@@ -928,15 +926,12 @@ for mutation in auto-use discharge partial-discharge construction-leak premature
             original='(define (ownership-cleanup-final-terminator
   [term : (& term OwnershipTerminator)]) : OwnershipTerminator
   (match term
-    [(OwnershipTerminator.Goto target)
-      (OwnershipTerminator.Goto (ownership-block-id-copy target))]'
+    [(OwnershipTerminator.Goto target) (OwnershipTerminator.Goto target)]'
             replacement='(define (ownership-cleanup-final-terminator
   [term : (& term OwnershipTerminator)]) : OwnershipTerminator
   (match term
     [(OwnershipTerminator.Goto target)
-      (OwnershipTerminator.Goto
-        (OwnershipBlockId (ownership-body-id-copy (& target.body))
-          (if (= target.index 1) 3 target.index)))]'
+      (OwnershipTerminator.Goto (if (= target 1) 3 target))]'
             source="$mutant_dir/cleanup_cfg_crosscheck.tl"
             obligation='Cleanup checking preserves loop backedges'
             expected='ownership-cleanup-cfg-crosscheck mismatch: graph=1'
@@ -974,7 +969,7 @@ for mutation in auto-use discharge partial-discharge construction-leak premature
                 owner
                 block
                 instruction
-                (& original.source)
+                original-source
                 work
                 limits))
             (return false))
@@ -1000,7 +995,7 @@ for mutation in auto-use discharge partial-discharge construction-leak premature
                   owner
                   block
                   instruction
-                  (& original.source)
+                  original-source
                   work
                   limits)))
             (return false))

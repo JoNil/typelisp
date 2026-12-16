@@ -5133,6 +5133,14 @@
     [(or (Pair.L x _) (Pair.M x) (Pair.R _ x))
       (+ (mix x 1) (mix x 2) (mix x 3) (mix x 4) (mix x 5) (mix x 6))]
     [Pair.N 0]))
+(defenum Runs (Start) (A i64) (B i64 i64) (Middle) (C i64) (D i64 i64) (End))
+(define (split-runs [value : Runs]) : i64
+  (match value
+    [Runs.Start (mix 1 2)]
+    [(or (Runs.A x) (Runs.B _ x)) x]
+    [Runs.Middle (mix 3 4)]
+    [(or (Runs.C y) (Runs.D _ y)) y]
+    [Runs.End (mix 5 6)]))
 (define (main) : i64 0)")
 
 ;; A refutable literal payload subpattern: `(Some 0)` tests the payload
@@ -8730,7 +8738,10 @@
         (= (lower-test-function-phi-count functions "shared") 0)
         ;; `x` comes from two payload slots: each slot's alternatives become
         ;; an or-arm of their own, which binds in its body block.
-        (= (lower-test-function-phi-count functions "split-groups") 0))]
+        (= (lower-test-function-phi-count functions "split-groups") 0)
+        ;; Keep the prefix, intervening arm and suffix exactly once.
+        (= (lower-test-function-phi-count functions "split-runs") 0)
+        (= (lower-test-function-tail-call-count functions "split-runs" "mix") 3))]
     [_ false]))
 
 (define (compiler-lower-enum-string-literal-payload-shape-ok?) : bool

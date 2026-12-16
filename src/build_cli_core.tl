@@ -2611,11 +2611,10 @@
                 (string.copy stage)
                 (build-git-dep-error alias reason))))])]
     (match (cache_inventory.package-inventory-verify
-      stage
+      (& (cache_tx.stage-checkout attempt cancel cache_tx.ValidateInventory))
       (& key.commit)
       (& data.raw)
-      (& inventory)
-      cache_inventory.Initial)
+      (& inventory))
       [(Err failure)
         (return
           (Err
@@ -2712,8 +2711,8 @@
 (define (build-package-cache-inventory-admission
   [entry : (& str)]
   [key : (& package_cache_core.PackageCacheKey)]
-  [policy : cache_inventory.CheckoutPolicy]) : cache_tx.Admission
-  (match (package_cache_core.package-cache-verify-entry entry key policy)
+  [checkout : (cache_inventory.Checkout dir)]) : cache_tx.Admission
+  (match (package_cache_core.package-cache-verify-checkout entry key checkout)
     [(Err failure)
       (let
         [message
@@ -2726,8 +2725,8 @@
 (define (build-package-cache-admission-error
   [entry : (& str)]
   [key : (& package_cache_core.PackageCacheKey)]
-  [policy : cache_inventory.CheckoutPolicy]) : cache_tx.Admission
-  (match (build-package-cache-inventory-admission entry key policy)
+  [checkout : (cache_inventory.Checkout dir)]) : cache_tx.Admission
+  (match (build-package-cache-inventory-admission entry key checkout)
     [(Invalid reason) (Invalid reason)]
     [(Unavailable reason) (Unavailable reason)]
     [(Admitted proof)
@@ -2802,6 +2801,7 @@
           (& component)
           (& entry)
           (& key)
+          cancel
           build-package-cache-inventory-admission)
           [(CompleteHit proof)
             (let
@@ -3065,6 +3065,7 @@
         (& component)
         (& entry)
         (& key)
+        fetch.cancel
         build-package-cache-inventory-admission)
         [(CompleteHit proof)
           (let

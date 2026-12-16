@@ -169,7 +169,7 @@
               (=
                 (array-length output.body.types)
                 norm.normalize-first-value-type)
-              (= (array-ref output.body.locals 0).type.index 5)
+              (= (array-ref output.body.locals 0).type 5)
               (match (dump.ownership-dump
                 (& output.body)
                 (own.ownership-default-limits)
@@ -1313,7 +1313,9 @@
     (let
       [body : own.OwnershipBody (core_fixture.ownership-test-body blocks)]
       (set! body.places (__tl_make-array own.OwnershipPlace 4096))
+      (set! body.place-sources (core_fixture.ownership-test-sources 4096 2))
       (set! body.locals (__tl_make-array own.OwnershipLocal 4096))
+      (set! body.local-sources (core_fixture.ownership-test-sources 4096 1))
       (set! index 0)
       (while (< index 4096)
         (set!
@@ -1489,10 +1491,7 @@
                   (array-ref blocks block)
                   (core_fixture.ownership-test-block
                     (__tl_make-array own.OwnershipInstruction 0)
-                    (own.OwnershipTerminator.Branch
-                      (core_fixture.ownership-test-place-id 0)
-                      (core_fixture.ownership-test-block-id yes)
-                      (core_fixture.ownership-test-block-id no)))))
+                    (own.OwnershipTerminator.Branch 0 yes no))))
               (set! bits (/ bits 4))
               (set! block (+ block 1)))
             (unless
@@ -1512,9 +1511,7 @@
           (array-ref blocks block)
           (core_fixture.ownership-test-block
             (__tl_make-array own.OwnershipInstruction 0)
-            (own.OwnershipTerminator.Goto
-              (core_fixture.ownership-test-block-id
-                (% (+ block (- size 1)) size)))))
+            (own.OwnershipTerminator.Goto (% (+ block (- size 1)) size))))
         (set! block (+ block 1)))
       ;; Definition 0 is overwritten in its block; 3 has no generator.
       (set! (array-ref last (- size 1)) 1)
@@ -3052,6 +3049,9 @@
             "normalizer retained snapshot mode "
             (string.int->string mode)))
         (set! mode (+ mode 1))))
+    (test.assert-true
+      (normalize-test-reassigned-view-alias?)
+      "normalizer reassigned view-alias path search reads only live blocks")
     42))
 
 ;; The body and values remain self-contained after store retirement. Parameter
@@ -3446,7 +3446,7 @@
   (and
     (< block (array-length body.blocks))
     (match (& (array-ref body.blocks block).terminator)
-      [(own.OwnershipTerminator.Goto dest) (= dest.index target)]
+      [(own.OwnershipTerminator.Goto dest) (= dest target)]
       [_ false])))
 
 ;; The selected graph contains each executable child once. The resulting graph
@@ -3765,3 +3765,310 @@
           (= mode 11)
           (= mode 12))]
       [_ false])))
+
+;; Multi-block body with a reassigned view-alias binder accessed after a join:
+;; `normalize-view-own!` -> `normalize-view-paths!` -> `normalize-block-predecessors`
+;; runs pre-trim while `state.block-count < (array-length state.body.blocks)`.
+;; Adding `pad` unreferenced occurrences inflates `state.body.blocks` capacity
+;; without changing the walked CFG; live-count-bounded traversal must succeed
+;; with identical normalized block count and work regardless of `pad`.
+(define (normalize-test-reassigned-view-alias-work [pad : i64]) : i64
+  (let
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    [lease : (typed.TypedBodyLease intern-state)
+      (fixture.typed-test-lease (& intern-state) (cast (+ 981 pad) : u64))]
+    [store : typed.TypedStore
+      (match (typed.typed-store-new
+        (& lease)
+        (typed.TypedLimits 512 64 8 1000000))
+        [(typed.TypedStoreResult.Ok s) s]
+        [(typed.TypedStoreResult.Err _)
+          (io.panic "normalize fixture view-alias store")])]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [bool-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.Bool)]
+    [int-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+    [unit-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.Unit)]
+    [text-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.String)]
+    [elements : ast.AstTypeList (ast.ast-type-list-new)]
+    [_elements : unit
+      (begin
+        (ast.ast-type-list-push
+          (&mut elements)
+          (ast.ty-node-push (& (ast.AstType.String))))
+        (ast.ast-type-list-push
+          (&mut elements)
+          (ast.ty-node-push (& (ast.AstType.I64)))))]
+    [pair-ast : ast.AstType (ast.ast-ty-tuple elements)]
+    [pair-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) pair-ast)]
+    [ref-pair-type : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.ast-ty-ref 1 (& pair-ast)))]
+    [view-pair-type : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.AstType.Region 1 (ast.ty-node-push (& pair-ast))))]
+    [flag : typed.TypedBinderId
+      (normalize-test-binder! (&mut store) (& lease) bool-type origin true)]
+    [src1 : typed.TypedBinderId
+      (normalize-test-binder! (&mut store) (& lease) ref-pair-type origin true)]
+    [src2 : typed.TypedBinderId
+      (normalize-test-binder! (&mut store) (& lease) ref-pair-type origin true)]
+    [view : typed.TypedBinderId
+      (normalize-test-binder!
+        (&mut store)
+        (& lease)
+        view-pair-type
+        origin
+        false)]
+    [_pad : unit
+      (let
+        [i : i64 0]
+        (while (< i pad)
+          (let
+            [_unused : typed.TypedOccurrenceId
+              (fixture.typed-test-literal!
+                (&mut store)
+                (& lease)
+                int-type
+                origin
+                typed.TypedSyntax.Generated
+                i)]
+            (set! i (+ i 1)))))]
+    [src1-root : typed.TypedPlaceId
+      (match (typed.typed-place-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedPlaceKind.Root
+          (typed.TypedBinderId (typed.typed-handle-copy (& src1.handle)))))
+        [(typed.TypedPlaceResult.Ok id) id]
+        [_ (io.panic "normalize fixture src1 root")])]
+    [src2-root : typed.TypedPlaceId
+      (match (typed.typed-place-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedPlaceKind.Root
+          (typed.TypedBinderId (typed.typed-handle-copy (& src2.handle)))))
+        [(typed.TypedPlaceResult.Ok id) id]
+        [_ (io.panic "normalize fixture src2 root")])]
+    [view-root : typed.TypedPlaceId
+      (match (typed.typed-place-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedPlaceKind.Root
+          (typed.TypedBinderId (typed.typed-handle-copy (& view.handle)))))
+        [(typed.TypedPlaceResult.Ok id) id]
+        [_ (io.panic "normalize fixture view root")])]
+    [deref-proj1 : typed.TypedProjectionId
+      (match (typed.typed-projection-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedTypeId (typed.typed-handle-copy (& ref-pair-type.handle)))
+        (typed.TypedTypeId (typed.typed-handle-copy (& pair-type.handle)))
+        typed.TypedProjectionKind.Deref
+        (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle))))
+        [(typed.TypedProjectionResult.Ok id) id]
+        [_ (io.panic "normalize fixture deref1")])]
+    [deref-place1 : typed.TypedPlaceId
+      (match (typed.typed-place-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedPlaceKind.Projection src1-root deref-proj1))
+        [(typed.TypedPlaceResult.Ok id) id]
+        [_ (io.panic "normalize fixture deref place 1")])]
+    [deref-proj2 : typed.TypedProjectionId
+      (match (typed.typed-projection-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedTypeId (typed.typed-handle-copy (& ref-pair-type.handle)))
+        (typed.TypedTypeId (typed.typed-handle-copy (& pair-type.handle)))
+        typed.TypedProjectionKind.Deref
+        (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle))))
+        [(typed.TypedProjectionResult.Ok id) id]
+        [_ (io.panic "normalize fixture deref2")])]
+    [deref-place2 : typed.TypedPlaceId
+      (match (typed.typed-place-add!
+        (&mut store)
+        (& lease)
+        (typed.TypedPlaceKind.Projection src2-root deref-proj2))
+        [(typed.TypedPlaceResult.Ok id) id]
+        [_ (io.panic "normalize fixture deref place 2")])]
+    [init-view : typed.TypedOccurrenceId
+      (normalize-test-borrow!
+        (&mut store)
+        (& lease)
+        (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+        (typed.TypedTypeId (typed.typed-handle-copy (& pair-type.handle)))
+        deref-place1
+        (typed.TypedTypeId (typed.typed-handle-copy (& view-pair-type.handle)))
+        false)]
+    [bind-view : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        unit-type
+        origin
+        (typed.TypedOperation.Initialize
+          (typed.TypedBinderId (typed.typed-handle-copy (& view.handle))))
+        (normalize-test-one init-view))]
+    [cond-read : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        bool-type
+        origin
+        (typed.TypedOperation.Read flag)
+        (normalize-test-empty))]
+    [reassign-val : typed.TypedOccurrenceId
+      (normalize-test-borrow!
+        (&mut store)
+        (& lease)
+        (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+        (typed.TypedTypeId (typed.typed-handle-copy (& pair-type.handle)))
+        deref-place2
+        (typed.TypedTypeId (typed.typed-handle-copy (& view-pair-type.handle)))
+        false)]
+    [then-assign : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        unit-type
+        origin
+        (typed.TypedOperation.Assign
+          (typed.TypedBinderId (typed.typed-handle-copy (& view.handle))))
+        (normalize-test-one reassign-val))]
+    [else-unit : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        unit-type
+        origin
+        (typed.TypedOperation.Literal ast.AstLiteral.Unit)
+        (normalize-test-empty))]
+    [branch : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        unit-type
+        origin
+        typed.TypedOperation.If
+        (__tl_make-array cond-read then-assign else-unit))]
+    [read-field : typed.TypedOccurrenceId
+      (normalize-test-field!
+        (&mut store)
+        (& lease)
+        (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
+        view-root
+        (typed.TypedTypeId (typed.typed-handle-copy (& view-pair-type.handle)))
+        (typed.TypedTypeId (typed.typed-handle-copy (& int-type.handle)))
+        1
+        false)]
+    [root : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        int-type
+        origin
+        typed.TypedOperation.Sequence
+        (__tl_make-array bind-view branch read-field))]
+    [classes : (__tl_dyn-array norm.OwnershipNormalizeTypeClass)
+      (__tl_make-array norm.OwnershipNormalizeTypeClass 0)]
+    [products : (__tl_dyn-array norm.OwnershipNormalizeProduct)
+      (__tl_make-array norm.OwnershipNormalizeProduct 0)]
+    [pair-fields : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [pair-names : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [view-fields : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [view-names : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [limits : norm.OwnershipNormalizeLimits
+      (norm.ownership-normalize-default-limits)]
+    [index : i64 0]
+    (set! limits.verify-ir? true)
+    (__tl_array-push! pair-fields (cast text-type.handle.index : i64))
+    (__tl_array-push! pair-fields (cast int-type.handle.index : i64))
+    (__tl_array-push! pair-names -1)
+    (__tl_array-push! pair-names -2)
+    (__tl_array-push! view-fields (cast text-type.handle.index : i64))
+    (__tl_array-push! view-fields (cast int-type.handle.index : i64))
+    (__tl_array-push! view-names -1)
+    (__tl_array-push! view-names -2)
+    ;; Key 0: pair-type; Key 1: text-type; Key 2: ref-pair-type; Key 3: view-pair-type.
+    (__tl_array-push!
+      products
+      (norm.OwnershipNormalizeProduct pair-fields pair-names false))
+    (__tl_array-push!
+      products
+      (norm.OwnershipNormalizeProduct
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        false))
+    (__tl_array-push!
+      products
+      (norm.OwnershipNormalizeProduct
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        false))
+    (__tl_array-push!
+      products
+      (norm.OwnershipNormalizeProduct view-fields view-names false))
+    (while (<= index (cast view-pair-type.handle.index : i64))
+      (let
+        [class : norm.OwnershipNormalizeTypeClass
+          (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false)]
+        (when
+          (= index (cast pair-type.handle.index : i64))
+          (set! class (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false)))
+        (when
+          (= index (cast text-type.handle.index : i64))
+          (set! class (norm.OwnershipNormalizeTypeClass 1 false 0 -1 false)))
+        (when
+          (= index (cast ref-pair-type.handle.index : i64))
+          (set!
+            class
+            (norm.OwnershipNormalizeTypeClass
+              2
+              true
+              1
+              (cast pair-type.handle.index : i64)
+              false)))
+        (when
+          (= index (cast view-pair-type.handle.index : i64))
+          (set!
+            class
+            (norm.OwnershipNormalizeTypeClass
+              3
+              false
+              1
+              (cast pair-type.handle.index : i64)
+              false)))
+        (__tl_array-push! classes class)
+        (set! index (+ index 1))))
+    (match (norm.ownership-normalize-with-products!
+      (&mut store)
+      (& lease)
+      root
+      int-type
+      classes
+      products
+      (norm.ownership-normalize-variances-empty)
+      (norm.ownership-normalize-global-writes-empty)
+      limits)
+      [(norm.OwnershipNormalizeResult.Ok output)
+        (if (= (array-length output.body.blocks) 4)
+          output.charged-work
+          -1)]
+      [_ -1])))
+
+(define (normalize-test-reassigned-view-alias?) : bool
+  (let
+    [compact : i64 (normalize-test-reassigned-view-alias-work 0)]
+    [padded : i64 (normalize-test-reassigned-view-alias-work 200)]
+    (and (> compact 0) (= compact padded))))

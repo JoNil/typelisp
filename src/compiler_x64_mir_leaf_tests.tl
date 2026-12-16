@@ -43,6 +43,7 @@
 (import (hashmap.hashmap i64 i64) as lmap)
 (import (vector.vector i64 core) as i64_vec)
 (import (vector.vector mir_obj.MirInstr core) as mir_instrs)
+(import (vector.vector mir_leaf.PhiTramp core) as phi_tramps)
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res
@@ -9471,3 +9472,534 @@ good:
       10
       "line row")
     (test.assert-i64-eq b.rows.len 4 "rows kept")))
+
+(define (encode-len [ins : (& mir_obj.MirInstr)]) : i64
+  (let
+    [code (mir_obj.mir-code-new)]
+    (mir_obj.mir-encode-instr! (&mut code) ins)
+    (if code.valid
+      code.len
+      -1)))
+
+;; Constant `shl $1` at width 8 uses one 3-address `lea (%lr,%lr,1), %tr` when
+;; `lhs` is live in a GP register `lr != tr` (other than `%rsp`, illegal as a
+;; SIB index); `lr == tr`, `c == 0/2/3`, width 4, `shr`, and deferred addresses
+;; keep their shift encoding. Every emitted instruction encodes validly.
+(test
+  mir-shift-left-one-three-address-lea-and-edge-regs
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [pi
+      (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        st
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (ir.compiler-ir-global-seq-empty))
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    [seq (ir.CompilerIrBlockSeq (__tl_make-array ir.CompilerIrBlock 0) 0)]
+    [tramps (phi_tramps.new)]
+    [lhs (ir.CompilerIrValue.Var 0)]
+    [ty-i64 (ast.AstType.I64)]
+    [ty-u64 (ast.AstType.U64)]
+    [ty-i32 (ast.AstType.I32)]
+    [ty-u32 (ast.AstType.U32)]
+    [op-shl64 (ir.CompilerIrBinOp.ShlI64)]
+    [op-shlu64 (ir.CompilerIrBinOp.ShlU64)]
+    [op-shl32 (ir.CompilerIrBinOp.ShlI32)]
+    [op-shlu32 (ir.CompilerIrBinOp.ShlU32)]
+    [op-shr64 (ir.CompilerIrBinOp.ShrU64)]
+    [c1 (ir.CompilerIrValue.I64 1)]
+    [lrs : (Array i64 4) (array 0 5 12 13)]
+    [inplaces : (Array i64 2) (array 0 5)]
+    ;; 3-address `shl $1` across normal, rbp/r13 (disp8=0), and r12 (REX.X/B).
+    (for [lr lrs]
+      (for [sgn (iterator.range 0 2)]
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          [ctx (division-ctx lr 3)]
+          [res : i64
+            (mir_leaf.emit-shift!
+              (&mut b)
+              (& ctx)
+              pi
+              (& seq)
+              (&mut tramps)
+              0
+              0
+              (if (= sgn 0)
+                (& op-shl64)
+                (& op-shlu64))
+              (if (= sgn 0)
+                (& ty-i64)
+                (& ty-u64))
+              (if (= sgn 0)
+                24
+                40)
+              3
+              (& lhs)
+              (& c1))]
+          (test.assert-i64-eq res 3 "3-address shift returns dst")
+          (test.assert-i64-eq b.instrs.len 1 "single lea emitted")
+          (let
+            [ins : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
+            (test.assert-i64-eq
+              (cast ins.op : i64)
+              mir_obj.mir-op-lea-idx
+              "shl $1 uses lea-idx")
+            (test.assert-i64-eq (cast ins.dst : i64) 3 "lea dst")
+            (test.assert-i64-eq (cast ins.src1 : i64) lr "lea base")
+            (test.assert-i64-eq (cast ins.src2 : i64) lr "lea index")
+            (test.assert-i64-eq (cast ins.scale : i64) 0 "lea scale 1")
+            (test.assert-i64-eq ins.imm 0 "lea disp 0")
+            (test.assert-i64-eq
+              (encode-len (& ins))
+              (if (= (bit-and lr 7) 5)
+                5
+                4)
+              "lea encodes validly at expected length")))))
+    ;; `%rsp` cannot be a SIB index: must fall back to `mov; shl $1`.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ctx (division-ctx mir_leaf.r-rsp 0)]
+      [res : i64
+        (mir_leaf.emit-shift!
+          (&mut b)
+          (& ctx)
+          pi
+          (& seq)
+          (&mut tramps)
+          0
+          0
+          (& op-shl64)
+          (& ty-i64)
+          24
+          0
+          (& lhs)
+          (& c1))]
+      (test.assert-i64-eq res 0 "rsp lhs still lowers")
+      (test.assert-i64-eq b.instrs.len 2 "rsp lhs emits mov + shl")
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-lea-idx)
+        0
+        "rsp never becomes SIB index")
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-shift-imm)
+        1
+        "rsp falls back to shift-imm")
+      (test.assert-true
+        (> (encode-len (& (array-ref b.instrs.slots 0))) 0)
+        "rsp mov encodes")
+      (test.assert-true
+        (> (encode-len (& (array-ref b.instrs.slots 1))) 0)
+        "rsp shl encodes"))
+    ;; In-place `lr == dr` stays 3-byte `shl $1`.
+    (for [r inplaces]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [ctx (division-ctx r r)]
+        [res : i64
+          (mir_leaf.emit-shift!
+            (&mut b)
+            (& ctx)
+            pi
+            (& seq)
+            (&mut tramps)
+            0
+            0
+            (& op-shl64)
+            (& ty-i64)
+            24
+            r
+            (& lhs)
+            (& c1))]
+        (test.assert-i64-eq res r "in-place returns r")
+        (test.assert-i64-eq b.instrs.len 1 "in-place is one instruction")
+        (test.assert-i64-eq
+          (cast (array-ref b.instrs.slots 0).op : i64)
+          mir_obj.mir-op-shift-imm
+          "in-place stays shift-imm")
+        (test.assert-i64-eq
+          (encode-len (& (array-ref b.instrs.slots 0)))
+          3
+          "in-place shl $1 is 3 bytes")))
+    ;; `w == 4` (i32/u32), `c == 0/2/3`, and `shr $1` must never emit `lea`.
+    (for [k (iterator.range 0 7)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [ctx (division-ctx 7 0)]
+        [cnt : i64
+          (cond [(or (= k 0) (= k 1)) 0] [(= k 4) 2] [(= k 5) 3] [else 1])]
+        [rhs (ir.CompilerIrValue.I64 cnt)]
+        [res : i64
+          (mir_leaf.emit-shift!
+            (&mut b)
+            (& ctx)
+            pi
+            (& seq)
+            (&mut tramps)
+            0
+            0
+            (cond
+              [(or (= k 1) (= k 2)) (& op-shl32)]
+              [(= k 3) (& op-shlu32)]
+              [(= k 6) (& op-shr64)]
+              [else (& op-shl64)])
+            (cond
+              [(or (= k 1) (= k 2)) (& ty-i32)]
+              [(= k 3) (& ty-u32)]
+              [(= k 6) (& ty-u64)]
+              [else (& ty-i64)])
+            (cond [(or (= k 1) (= k 2)) 20] [(= k 3) 36] [(= k 6) 40] [else 24])
+            0
+            (& lhs)
+            (& rhs))]
+        (test.assert-i64-eq res 0 "non-lea shift returns dst")
+        (test.assert-i64-eq
+          (count-ops (& b) mir_obj.mir-op-lea-idx)
+          0
+          "non-eligible shift emits no lea")
+        (test.assert-i64-eq
+          (count-ops (& b) mir_obj.mir-op-shift-imm)
+          (if (= k 0)
+            0
+            1)
+          "non-eligible shift keeps shift-imm")))
+    ;; A deferred address in `ctx.daddr` must materialize before shifting.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ctx (division-ctx 7 0)]
+      (set!
+        (array-ref ctx.daddr 0)
+        (mir_leaf.MirAddr true 7 mir_leaf.no-reg 0 16))
+      (test.assert-i64-eq
+        (mir_leaf.emit-shift!
+          (&mut b)
+          (& ctx)
+          pi
+          (& seq)
+          (&mut tramps)
+          0
+          0
+          (& op-shl64)
+          (& ty-i64)
+          24
+          0
+          (& lhs)
+          (& c1))
+        0
+        "deferred lhs shifts")
+      (test.assert-i64-eq b.instrs.len 2 "deferred lhs emits lea-addr + shl")
+      (test.assert-i64-eq
+        (array-ref b.instrs.slots 0).imm
+        16
+        "deferred address displacement preserved")
+      (test.assert-i64-eq
+        (cast (array-ref b.instrs.slots 1).op : i64)
+        mir_obj.mir-op-shift-imm
+        "deferred lhs shifts materialized value"))))
+
+;; `compact-block!` deletes redundant same-register `mov-ri` loads (preserving
+;; flags), reuses another register holding a large 64-bit constant as a 3-byte
+;; `movq`, propagates constants across 64-bit `mov-rr`, and invalidates across
+;; labels, branches, calls, register writes, implicit mul/div/cxt clobbers,
+;; 32-bit/narrow writes, stack ops, and block boundaries.
+(test
+  mir-compact-block-dedups-and-reuses-const-regs
+  (let
+    [c-big : i64 0x3333333333333333]
+    [c-other : i64 0x5555555555555555]
+    [c-neg : i64 (- 0 0x123456789abcdef0)]
+    [c-hi32 : i64 0x100000005]
+    [imms : (Array i64 7)
+      (array 0 42 0xffffffff -7 (- 0 2147483648) c-big c-neg)]
+    ;; Same-register dedup across all immediate encodings and non-writing ops.
+    (for [k (iterator.range 0 7)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [ends (mir_leaf.tail-ends-new)]
+        [imm : i64 (array-ref imms k)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 imm)
+        (push-ins! (&mut b) mir_obj.mir-op-alu-rr 8 0 11 0 0)
+        (push-ins! (&mut b) mir_obj.mir-op-cmp-rr 8 0 0 11 0)
+        (push-ins! (&mut b) mir_obj.mir-op-test-rr 8 0 11 11 0)
+        (push-ins! (&mut b) mir_obj.mir-op-store-r 8 mir_leaf.no-reg 7 11 0)
+        (push-ins! (&mut b) mir_obj.mir-op-xorps-zero 16 11 0 0 0)
+        (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 imm)
+        (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (test.assert-i64-eq
+          (count-ops (& b) mir_obj.mir-op-mov-ri)
+          1
+          "same-reg mov-ri deduped")))
+    ;; Keep-flags `mov-ri` (flags=1) is deduped safely too; different imm kept.
+    (for [same? (array true false)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [ends (mir_leaf.tail-ends-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-mov-ri
+          8
+          0
+          11
+          0
+          0
+          0
+          1
+          (if same?
+            c-big
+            c-other))
+        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (test.assert-i64-eq
+          (count-ops (& b) mir_obj.mir-op-mov-ri)
+          (if same?
+            1
+            2)
+          "same vs different mov-ri")))
+    ;; 64-bit `mov-rr` propagates known constant to the destination register.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ends (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
+      (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 10 11 0 0)
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
+      (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-mov-ri)
+        1
+        "mov-rr 8 propagates constant"))
+    ;; Invalidation matrix: reg, op, width, dst, src1, src2, imm (must keep 2).
+    (let
+      [rows : (Array (Array i64 7) 23)
+        (array
+          (array 11 mir_obj.mir-op-local 0 0 0 0 1)
+          (array 11 mir_obj.mir-op-label 0 0 0 0 0)
+          (array 11 mir_obj.mir-op-blk-label 0 0 0 0 0)
+          (array 11 mir_obj.mir-op-jcc 0 0 0 0 1)
+          (array 11 mir_obj.mir-op-jmp 0 0 0 0 1)
+          (array 11 mir_obj.mir-op-jcc-local 0 0 0 0 1)
+          (array 11 mir_obj.mir-op-call-sym 0 0 0 0 0)
+          (array 11 mir_obj.mir-op-call-helper 0 0 0 0 0)
+          (array 11 mir_obj.mir-op-alu-ri 8 11 0 0 1)
+          (array 11 mir_obj.mir-op-load 8 11 7 mir_leaf.no-reg 0)
+          (array 11 mir_obj.mir-op-lea-idx 8 11 7 mir_leaf.no-reg 8)
+          (array 11 mir_obj.mir-op-cmovcc 8 11 7 0 0)
+          (array 11 mir_obj.mir-op-inc 8 11 0 0 0)
+          (array 2 mir_obj.mir-op-muldiv 8 0 7 0 0)
+          (array 0 mir_obj.mir-op-muldiv 8 0 7 0 0)
+          (array 2 mir_obj.mir-op-cxt 8 2 0 0 0)
+          (array 11 mir_obj.mir-op-mov-rr 4 11 11 0 0)
+          (array 11 mir_obj.mir-op-alu-ri 4 11 0 0 0)
+          (array 11 mir_obj.mir-op-mov-zx 1 11 11 0 0)
+          (array 11 mir_obj.mir-op-setcc 1 11 0 0 0)
+          (array 11 mir_obj.mir-op-push-r 8 0 3 0 0)
+          (array 11 mir_obj.mir-op-pop-r 8 3 0 0 0)
+          (array 11 mir_obj.mir-op-leave 0 0 0 0 0))]
+      (for [k (iterator.range 0 23)]
+        (let
+          [row : (Array i64 7) (array-ref rows k)]
+          [reg : i64 (array-ref row 0)]
+          [b (mir_obj.mir-fn-builder-new)]
+          [ends (mir_leaf.tail-ends-new)]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 reg 0 0 c-hi32)
+          (push-ins!
+            (&mut b)
+            (array-ref row 1)
+            (array-ref row 2)
+            (array-ref row 3)
+            (array-ref row 4)
+            (array-ref row 5)
+            (array-ref row 6))
+          (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 reg 0 0 c-hi32)
+          (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+          (test.assert-i64-eq
+            (count-ops (& b) mir_obj.mir-op-mov-ri)
+            2
+            (str_cat.str-cat "invalidation row " (string.int->string k))))))
+    ;; 32-bit ALU write also invalidates a small constant; separate block too.
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ends (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 5)
+      (push-ins! (&mut b) mir_obj.mir-op-alu-ri 4 11 0 0 0)
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 5)
+      (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-mov-ri)
+        2
+        "32-bit write invalidates small const"))
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ends (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
+      (mir_leaf.compact-block! (&mut b) 1 true (&mut ends))
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-mov-ri)
+        2
+        "new block starts with empty const state"))
+    ;; Multi-reg large-imm reuse: 10B `movabs` -> 3B `movq`, then deduped.
+    (for [imm (array c-big (- 0 4294967297))]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [ends (mir_leaf.tail-ends-new)]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 imm)
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          mir_obj.mir-op-mov-ri
+          8
+          0
+          10
+          0
+          0
+          0
+          1
+          imm)
+        (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 imm)
+        (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+        (test.assert-i64-eq b.instrs.len 2 "third mov-ri dropped")
+        (test.assert-i64-eq
+          (cast (array-ref b.instrs.slots 0).op : i64)
+          mir_obj.mir-op-mov-ri
+          "first stays mov-ri")
+        (let
+          [m : mir_obj.MirInstr (array-ref b.instrs.slots 1)]
+          (test.assert-i64-eq
+            (cast m.op : i64)
+            mir_obj.mir-op-mov-rr
+            "second rewrites to mov-rr")
+          (test.assert-i64-eq (cast m.width : i64) 8 "64-bit movq")
+          (test.assert-i64-eq (cast m.dst : i64) 10 "dst reg")
+          (test.assert-i64-eq (cast m.src1 : i64) 11 "src reg")
+          (test.assert-i64-eq (cast m.flags : i64) 0 "clean flags")
+          (test.assert-i64-eq (encode-len (& m)) 3 "movq is 3 bytes"))))
+    ;; Small/imm32/u32 constants do not rewrite across registers; overwritten
+    ;; source and `%rsp` are never reused.
+    (let
+      [smalls : (Array i64 4) (array 0 42 0xffffffff (- 0 2147483648))]
+      (for [k (iterator.range 0 4)]
+        (let
+          [imm : i64 (array-ref smalls k)]
+          [b (mir_obj.mir-fn-builder-new)]
+          [ends (mir_leaf.tail-ends-new)]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 imm)
+          (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 imm)
+          (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+          (test.assert-i64-eq
+            (count-ops (& b) mir_obj.mir-op-mov-ri)
+            2
+            "small imm stays mov-ri")
+          (test.assert-i64-eq
+            (count-ops (& b) mir_obj.mir-op-mov-rr)
+            0
+            "small imm does not copy across regs"))))
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ends (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 11 0 0 c-big)
+      (push-ins! (&mut b) mir_obj.mir-op-inc 8 11 0 0 0)
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
+      (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-mov-ri)
+        2
+        "clobbered source not reused"))
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [ends (mir_leaf.tail-ends-new)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 mir_leaf.r-rsp 0 0 c-big)
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 mir_leaf.r-rsp 0 0 c-big)
+      (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 10 0 0 c-big)
+      (mir_leaf.compact-block! (&mut b) 0 true (&mut ends))
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-mov-ri)
+        3
+        "rsp is never tracked or reused"))))
+
+;; End-to-end MIR lowering and execution parity on Linux and Win64 for
+;; 3-address `shl $1 -> lea` (64-bit only) and block-local `movabs` dedup.
+(test
+  mir-const-shift-and-movabs-dedup-linux-and-windows-parity
+  (let
+    [src
+      "(define (shl1_i64 [x : i64]) (:cold) : i64 (bit-xor x (shl x 1)))
+(define (shl1_u64 [x : u64]) (:cold) : u64 (bit-xor x (shl x 1)))
+(define (shl1_i32 [x : i32]) (:cold) : i32 (bit-xor x (shl x 1)))
+(define (shl1_u32_raw [x : u32]) (:cold) : u64
+  (bit-xor (cast (shl x 1) : u64) (cast x : u64)))
+(define (shl2_i64 [x : i64]) (:cold) : i64 (bit-xor x (shl x 2)))
+(define (shl3_i64 [x : i64]) (:cold) : i64 (bit-xor x (shl x 3)))
+(define (mir_popcnt [x : u64]) (:cold) : i64
+  (let
+    [a : u64 (- x (bit-and (shr x 1) 0x5555555555555555))]
+    [b : u64 (+ (bit-and a 0x3333333333333333) (bit-and (shr a 2) 0x3333333333333333))]
+    [c : u64 (bit-and (+ b (shr b 4)) 0x0f0f0f0f0f0f0f0f)]
+    (cast (shr (* c 0x0101010101010101) 56) : i64)))
+(define (main) : i64
+  (if (!= (shl1_i64 19) 53) 1
+  (if (!= (shl1_i64 -1) 1) 2
+  (if (!= (shl1_i64 0x4000000000000000) (- 0 4611686018427387904)) 3
+  (if (!= (shl1_u64 0x8000000000000005) 0x800000000000000f) 4
+  (if (!= (cast (shl1_i32 (cast -1 : i32)) : i64) 1) 5
+  (if (!= (cast (shl1_i32 (cast (- 0 2147483647) : i32)) : i64) (- 0 2147483645)) 6
+  (if (!= (shl1_u32_raw (cast 0x80000005 : u32)) 0x8000000f) 7
+  (if (!= (shl2_i64 13) 57) 8
+  (if (!= (shl3_i64 13) 101) 9
+  (if (!= (mir_popcnt 0) 0) 10
+  (if (!= (mir_popcnt 0xffffffffffffffff) 64) 11
+  (if (!= (mir_popcnt 0x5555555555555555) 32) 12
+  (if (!= (mir_popcnt 0x123456789abcdef0) 32) 13
+  0))))))))))))))
+"]
+    (for [k (iterator.range 0 2)]
+      (let
+        [u
+          (src-unit
+            (& src)
+            (if (= k 0)
+              (be_state.CompilerBackendTarget.Linux)
+              (be_state.CompilerBackendTarget.Windows))
+            2)]
+        (for [name (array "shl1_i64" "shl1_u64")]
+          (test.assert-true (>= (unit-fn-frame (& u) name) 0) "on MIR")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) name mir_obj.mir-op-lea-idx)
+            1
+            "64-bit 3-addr shl $1 uses lea")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) name mir_obj.mir-op-shift-imm)
+            0
+            "64-bit 3-addr shl $1 drops shift-imm"))
+        (for [name (array "shl1_i32" "shl1_u32_raw" "shl2_i64" "shl3_i64")]
+          (test.assert-true (>= (unit-fn-frame (& u) name) 0) "on MIR")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) name mir_obj.mir-op-lea-idx)
+            0
+            "32-bit or c>1 shift does not emit lea")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) name mir_obj.mir-op-shift-imm)
+            1
+            "32-bit or c>1 shift stays shift-imm"))
+        (test.assert-true
+          (>= (unit-fn-frame (& u) "mir_popcnt") 0)
+          "mir_popcnt on MIR")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "mir_popcnt" mir_obj.mir-op-mov-ri)
+          4
+          "duplicate 0x3333... movabs deduped to 4 total")))
+    (assert-runs-like-legacy (& src) "0|")))

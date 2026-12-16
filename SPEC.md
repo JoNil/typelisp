@@ -1646,9 +1646,9 @@ reference path, for example `macro -> helper -> extern-name`.
 
 Expansion runs after parsing/import loading and before runtime typechecking.
 The expander resolves a list head in the macro namespace first; if no macro
-is found, the form is left for ordinary value-call checking. A module may not
-declare a local value/function and a local macro with the same unqualified
-name. Macro expansion is hygienic (section 3.7.2); parser-owned
+is found, the form is left for ordinary value-call checking. Nothing callable
+may therefore take the name of a macro its module sees (section 5.3). Macro
+expansion is hygienic (section 3.7.2); parser-owned
 guard/conditional forms such as `when`, `unless`, and `cond` introduce no
 user-visible bindings.
 
@@ -4145,7 +4145,8 @@ remain in separate namespaces.
 - Types: enum and struct type names.
 - Macros: top-level `defmacro` declarations. Macros live in a separate
   compile-time namespace and are looked up only while expanding expression
-  heads, so a macro and a value may share a spelling.
+  heads, so a macro and a value that is not callable may share a spelling
+  (section 5.3).
 - Enum variant constructors and struct constructors/field accessors.
 
 Cross-module access therefore requires only that the item exist and that the
@@ -4261,7 +4262,8 @@ path.
 The compile driver loads `stdlib.core_macros` as an implicit macro prelude.
 Bare `when`, `unless`, `and`, `or`, scalar `for`, `any?`, `all?`, `+=`, `-=`,
 and bracket-arm `cond` resolve to the prelude macros of `stdlib.core_macros`
-unless a local or imported macro with the same name takes precedence. The core `cond` surface is
+unless a local or imported macro with the same name takes precedence. A
+function with such a name is rejected (section 5.3). The core `cond` surface is
 `(cond [test expr ...] ... [else fallback ...])`; flat
 `(cond test expr ... fallback)` calls are rejected. The module can also be
 imported explicitly, for example `(import stdlib.core_macros as core)`, and its
@@ -6041,14 +6043,23 @@ the name. An item import may not bind one of these names, whatever the item is;
 a module alias may, because its members are called qualified.
 A `define` function or `defmacro` may be named `set!` or `replace!` so that a
 module can export it; it is reached only by a qualified call such as
-`byte_buf.set!`. Prelude macros such as `when` and `and` are not built-in forms.
-A program may declare the name, but only a `defmacro` replaces the prelude
-macro: a bare call still expands the macro when the name is a function.
+`byte_buf.set!`.
 Top-level declaration keywords (`define`, `test`, `defstruct`, ...) are
 reserved for macros: a `defmacro` with one of those names is an error, because
-a bare top-level use is that declaration and never expands. A function,
-parameter or other binding may use the name, since an expression-position call
-is not a declaration.
+a bare top-level use is that declaration and never expands. An item import may
+not bind a macro under one of those names. A function, parameter or other
+binding may use the name, since an expression-position call is not a
+declaration.
+
+A callable may not take the name of a macro that a bare call would expand
+either: one the module declares or imports, or a prelude macro such as `when` or
+`and`. A function (with or without `comptime` parameters), extern, dispatch,
+struct, variant with a payload, or binding or item import of a function value
+with that name is an error, also when a macro generated it or nothing uses it. A
+value that is not callable, a field, a variant without a payload or a module
+alias may use the name, and a `defmacro` or an imported macro may replace a
+prelude macro. A flat generated import is not checked: the module's own
+declarations shadow the macros it brings in (section 4.4).
 
 ### 5.4 Arithmetic and logical operators
 
@@ -6316,7 +6327,11 @@ projection rules:
   replaced while a disjoint sibling remains moved.
 - `replacement` has the place value type after expected-type, region, and
   lifetime coercion. The result has that same type and is the independent old
-  value. For move-only values ownership transfers once from the place to the
+  value, tagged with every arena region the place is read with (§3.9): the
+  region of the arena value it is a field or element of, or the arena a `&mut`
+  on its path borrows from, a call's `&mut` result included (#11916). It still
+  lives in that arena, so storing it in a global inside the scope is rejected
+  (E0205) as storing the field's read value is. For move-only values ownership transfers once from the place to the
   result and once from the replacement operand into the place.
 - Evaluation is ordered: evaluate and reserve the place exactly once, including
   every projection expression and bounds check; evaluate the replacement once
@@ -7893,7 +7908,9 @@ mutable reference is checked like one. A local bound to a lambda, directly or
 through other such locals, and never assigned or mutably borrowed reaches that
 lambda alone, and its call counts it as an argument only when it captures more
 than scalars and strings; a use that macro expansion copies into scopes where
-the name differs may reach any of them. A function that calls its own function
+the name differs may reach any of them. Likewise an exemption that typing gives
+a store, such as a stored value whose type carries a region, holds only when
+every macro copy of the store has it (#11732). A function that calls its own function
 parameter inside such a form is not checked there: each call that passes it a
 function value checks that function as if called under a scoped arena. A
 package dependency is checked against its own function values only, so its
@@ -11127,7 +11144,7 @@ scalarized extensions.
 | Feature | Status |
 |---------|--------|
 | Garbage collection / general `free` | Not planned: arenas are the reclamation model. |
-| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653), except arena content that `replace!` takes out of a local inside `with-escape` (#11916). Between distinct brand parameters the brands stay invariant (E0206). |
+| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653). Between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
 | Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |

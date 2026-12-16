@@ -108,35 +108,26 @@
       (own.OwnershipType own.OwnershipTypeKind.Boolean true))
     (while (< i 3)
       (let
-        [type : own.OwnershipTypeId
-          (cleanup-test-type
-            (if (= i 2)
-              1
-              0))]
-        (set!
-          (array-ref locals i)
-          (own.OwnershipLocal type (= i 2) (cleanup-test-source 0)))
-        (set!
-          (array-ref places i)
-          (own.OwnershipPlace
-            (own.OwnershipLocalId (cleanup-test-id) i)
-            type
-            own.OwnershipProjection.Root
-            (cleanup-test-source 0)))
+        [type : i64
+          (if (= i 2)
+            1
+            0)]
+        (set! (array-ref locals i) (own.OwnershipLocal type (= i 2)))
+        (set! (array-ref places i) (own.OwnershipPlace i type -1 -1))
         (set! i (+ i 1))))
     (own.OwnershipBody
       (cleanup-test-id)
       types
       locals
+      (cleanup-test-sources 3)
       places
+      (cleanup-test-sources 3)
       (if (or retained-source? retained-dest?)
-        (__tl_make-array
-          (own.OwnershipLoan
-            (cleanup-test-place 2)
-            own.OwnershipLoanKind.Shared
-            own.OwnershipLoanOrigin.Direct
-            (cleanup-test-source 0)))
+        (__tl_make-array (own.OwnershipLoan 2 -1 false))
         (__tl_make-array own.OwnershipLoan 0))
+      (if (or retained-source? retained-dest?)
+        (__tl_make-array (cleanup-test-source 0))
+        (__tl_make-array own.OwnershipSource 0))
       (__tl_make-array
         (own.OwnershipCleanup
           (cleanup-test-type 0)
@@ -151,8 +142,8 @@
           instructions
           sources
           (own.OwnershipTerminator.Return
-            (own.OwnershipPlaceIds (__tl_make-array own.OwnershipPlaceId 0)))
-          (cleanup-test-source 20)))
+            (own.OwnershipPlaceIds (__tl_make-array i64 0)))))
+      (__tl_make-array (cleanup-test-source 20))
       (own.OwnershipBlockId (cleanup-test-id) 0))))
 
 (define (cleanup-test-error?
@@ -378,35 +369,16 @@
             (own.OwnershipTypeIds
               (__tl_make-array (cleanup-test-type 0) (cleanup-test-type 1))))
           false)))
-    (set! (array-ref body.locals 0).type (cleanup-test-type 2))
+    (set! (array-ref body.locals 0).type 2)
     (set!
       body.places
       (__tl_make-array
-        (own.OwnershipPlace
-          (own.OwnershipLocalId (cleanup-test-id) 0)
-          (cleanup-test-type 2)
-          own.OwnershipProjection.Root
-          (cleanup-test-source 0))
-        (own.OwnershipPlace
-          (own.OwnershipLocalId (cleanup-test-id) 1)
-          (cleanup-test-type 0)
-          own.OwnershipProjection.Root
-          (cleanup-test-source 0))
-        (own.OwnershipPlace
-          (own.OwnershipLocalId (cleanup-test-id) 2)
-          (cleanup-test-type 1)
-          own.OwnershipProjection.Root
-          (cleanup-test-source 0))
-        (own.OwnershipPlace
-          (own.OwnershipLocalId (cleanup-test-id) 0)
-          (cleanup-test-type 0)
-          (own.OwnershipProjection.Field (cleanup-test-place 0) 0)
-          (cleanup-test-source 0))
-        (own.OwnershipPlace
-          (own.OwnershipLocalId (cleanup-test-id) 0)
-          (cleanup-test-type 1)
-          (own.OwnershipProjection.Field (cleanup-test-place 0) 1)
-          (cleanup-test-source 0))))
+        (own.OwnershipPlace 0 2 -1 -1)
+        (own.OwnershipPlace 1 0 -1 -1)
+        (own.OwnershipPlace 2 1 -1 -1)
+        (own.OwnershipPlace 0 0 0 0)
+        (own.OwnershipPlace 0 1 0 1)))
+    (set! body.place-sources (cleanup-test-sources 5))
     (when
       contract?
       (set!

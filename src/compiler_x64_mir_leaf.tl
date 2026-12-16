@@ -3439,7 +3439,23 @@
           (return -1))
         (let
           [tr : i64 (pick (>= dr 0) dr sc)]
-          (unless (and (>= tr 0) (load! b ctx pi lhs t tr)) (return -1))
+          (when (< tr 0) (return -1))
+          (when
+            (and (= kind mo.mir-shift-shl) (= w 8) (= c 1))
+            (match lhs
+              [(Var lid)
+                (let
+                  [lr : i64 (array-ref ctx.regs lid)]
+                  (when
+                    (and
+                      (not (deferred? ctx lid))
+                      (>= lr 0)
+                      (!= lr tr)
+                      (!= lr r-rsp))
+                    (mem! b mo.mir-op-lea-idx 8 tr lr lr 0 0 0)
+                    (return tr)))]
+              [_ unit]))
+          (unless (load! b ctx pi lhs t tr) (return -1))
           (when
             (or (!= c 0) (= w 4))
             (alu! b mo.mir-op-shift-imm w kind tr 0 c))
@@ -7138,6 +7154,14 @@
     (= (cast ld.src2 : i64) no-reg)
     (= st.imm ld.imm)))
 
+(define (find-const-reg [kmask : i64] [kval : (& (Array i64 16))] [imm : i64]) : i64
+  (for [r (it.range 0 16)]
+    (when (= (shr kmask r) 0) (break))
+    (when
+      (and (!= (bit-and kmask (shl 1 r)) 0) (= (array-ref kval r) imm))
+      (return r)))
+  -1)
+
 (define (compact-block!
   [b : (&mut mo.MirFnBuilder)]
   [start : i64]
@@ -7165,6 +7189,8 @@
     [wp : i64 start]
     [z32 : i64 0]
     [s32 : i64 0]
+    [kmask : i64 0]
+    [kval : (Array i64 16) (make-array i64 16)]
     [lc : i64 (mo.mir-fn-builder-loc-cursor b start)]
     [remap? : bool (< lc b.locs.len)]
     (for [i (it.range start end)]
@@ -7188,11 +7214,38 @@
               (= w 4)
               (= d s1)
               (!= (bit-and s32 (shl 1 d)) 0))
-            (and (= op mo.mir-op-mov-zx) (> wp start) (ins=? b i (- wp 1))))]
+            (and (= op mo.mir-op-mov-zx) (> wp start) (ins=? b i (- wp 1)))
+            (and
+              (= op mo.mir-op-mov-ri)
+              (< d 16)
+              (!= (bit-and kmask (shl 1 d)) 0)
+              (= (array-ref kval d) ins.imm)))]
+        [ksrc : i64
+          (if (and
+            (not drop)
+            (= op mo.mir-op-mov-ri)
+            (< d 16)
+            (!= d r-rsp)
+            (or (< ins.imm (- 0 2147483648)) (> ins.imm 0xffffffff)))
+            (find-const-reg kmask (& kval) ins.imm)
+            -1)]
         (unless
           drop
-          (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
+          (when
+            (>= ksrc 0)
+            (set! ins (mk-ins mo.mir-op-mov-rr 8 d ksrc 0 0 0))
+            (set! op mo.mir-op-mov-rr)
+            (set! w 8)
+            (set! s1 ksrc))
+          (when
+            (or (!= wp i) (>= ksrc 0))
+            (set! (array-ref b.instrs.slots wp) ins))
           (+= wp 1)
+          (when
+            (or
+              (>= op mo.mir-op-count)
+              (!= (bit-and const-reset-ops (shl 1 op)) 0))
+            (set! kmask 0))
           (if (or (= op mo.mir-op-call-sym) (= op mo.mir-op-muldiv))
             (begin
               (set! z32 0)
@@ -7204,8 +7257,10 @@
                 (let
                   [bit : i64 (shl 1 wr)]
                   [nb : i64 (bit-not bit)]
+                  [prev-k : i64 kmask]
                   (set! z32 (bit-and z32 nb))
                   (set! s32 (bit-and s32 nb))
+                  (set! kmask (bit-and kmask nb))
                   (cond
                     [(and (= op mo.mir-op-mov-rr) (= w 8))
                       (when
@@ -7213,7 +7268,14 @@
                         (set! z32 (bit-or z32 bit)))
                       (when
                         (!= (bit-and s32 (shl 1 s1)) 0)
-                        (set! s32 (bit-or s32 bit)))]
+                        (set! s32 (bit-or s32 bit)))
+                      (when
+                        (and
+                          (< s1 16)
+                          (!= wr r-rsp)
+                          (!= (bit-and prev-k (shl 1 s1)) 0))
+                        (set! kmask (bit-or kmask bit))
+                        (set! (array-ref kval wr) (array-ref kval s1)))]
                     [(or
                         (and (= op mo.mir-op-mov-rr) (= w 4))
                         (= op mo.mir-op-mov-zx)
@@ -7243,6 +7305,10 @@
                           (<= w 4)))
                       (set! s32 (bit-or s32 bit))]
                     [(= op mo.mir-op-mov-ri)
+                      (when
+                        (!= wr r-rsp)
+                        (set! kmask (bit-or kmask bit))
+                        (set! (array-ref kval wr) ins.imm))
                       (when
                         (and (>= ins.imm 0) (<= ins.imm 0xffffffff))
                         (set! z32 (bit-or z32 bit)))
@@ -7591,6 +7657,19 @@
     (bit-or
       (bit-or (shl 1 mo.mir-op-local) (shl 1 mo.mir-op-label))
       (shl 1 mo.mir-op-blk-label))))
+
+;; Control flow, labels, calls, stack ops, and implicit-clobber ops reset
+;; block-local GP constant tracking.
+(define const-reset-ops : i64
+  (bit-or
+    run-stop-ops
+    (bit-or
+      (bit-or
+        (bit-or (shl 1 mo.mir-op-call-sym) (shl 1 mo.mir-op-call-helper))
+        (bit-or (shl 1 mo.mir-op-muldiv) (shl 1 mo.mir-op-cxt)))
+      (bit-or
+        (bit-or (shl 1 mo.mir-op-push-r) (shl 1 mo.mir-op-pop-r))
+        (bit-or (shl 1 mo.mir-op-leave) (shl 1 mo.mir-op-ud2))))))
 
 ;; Every `ret` and tail `jmp sym` of a framed function, by position (`at`)
 ;; and the start of its block (`lo`), as `compact-block!` leaves them.
