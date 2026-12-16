@@ -9,6 +9,8 @@
 ;; interpreted CTFE (compiler_ctfe) and tested there. Refs #5212, #5475, #5503,
 ;; #4870, #6609.
 (import stdlib.iterator)
+(import stdlib.arena)
+(import compiler_allocation_profile as profile)
 (import compiler_embedded_stdlib_tlci as host)
 (import tlci_core as tlci)
 (import compiler_tlci_native_producer as producer)
@@ -263,6 +265,14 @@
           : i64)]
       [first : i64 (host-smoke-run-ops-outcome-at base len)]
       [replayed : i64 (host-smoke-run-ops-outcome-at base len)]
+      ;; Damage only the last byte of the partial word, then restore it.
+      (set! (array-ref bytes (- len 1)) (array-ref bytes 0))
+      (unless
+        (=
+          (host-smoke-run-ops-outcome-at base len)
+          (* tlci.tlci-host-callback-status-bad-request 1000))
+        (return false))
+      (set! (array-ref bytes (- len 1)) (array-ref bytes (- len 2)))
       ;; The record is the batch's last four bytes; its first is the op.
       (set! (array-ref bytes (- len 4)) (cast 49 : u8))
       (let
@@ -271,6 +281,60 @@
           (= first 1)
           (= replayed 1)
           (= changed (* tlci.tlci-host-callback-status-bad-request 1000)))))))
+
+(define (host-smoke-cache-record-ok?
+  [cache : (&mut host.HostBatchCache)]
+  [text : (& str)]
+  [argument : i64]) : bool
+  (let
+    [replay (host.HostBatchReplay 0 0 0 0 0 0)]
+    (and
+      (host.host-batch-cache-prepare!
+        cache
+        (host-smoke-name-ptr text)
+        (string.string-length text)
+        (&mut replay))
+      (host.host-batch-replay-next! cache (&mut replay))
+      (= replay.a argument)
+      (not (host.host-batch-replay-next! cache (&mut replay))))))
+
+;; Replace a stale key before growing the table. Check every key and its
+;; decoded argument after rehash, including the newest entry for that address.
+(define (host-smoke-cache-growth-ok?
+  [cache : (&mut host.HostBatchCache)]
+  [base : i64]
+  [len : i64]) : bool
+  (let
+    [replay (host.HostBatchReplay 0 0 0 0 0 0)]
+    [batches : (Array String 130) (make-array String 130)]
+    [capacity (array-length cache.slots)]
+    (unless
+      (and
+        (= (host.host-batch-cache-find cache base len) -1)
+        (host.host-batch-cache-prepare! cache base len (&mut replay)))
+      (return false))
+    (for [i (iterator.range 0 (length batches))]
+      (set!
+        (array-ref batches i)
+        (host-smoke-one
+          "push-operand"
+          (str_cat.str-cat "0" (host-smoke-int i) "@@")))
+      (unless
+        (host-smoke-cache-record-ok? cache (& (array-ref batches i)) i)
+        (return false)))
+    (let
+      [used (profile.compiler-allocation-profile-arena-bump-bytes cache.arena)]
+      (for [i (iterator.range 0 (length batches))]
+        (unless
+          (host-smoke-cache-record-ok? cache (& (array-ref batches i)) i)
+          (return false)))
+      (and
+        (> (array-length cache.slots) capacity)
+        (= (host.host-batch-cache-find cache base len) 1)
+        (= cache.entries.len (+ 2 (length batches)))
+        (=
+          (profile.compiler-allocation-profile-arena-bump-bytes cache.arena)
+          used)))))
 
 ;; Another well-formed batch of the same length at the same address (the same
 ;; op under a wrong row hint, which falls back to the name) replaces the first
@@ -301,7 +365,7 @@
     [len : i64 (string.string-length first)]
     [bytes : (__tl_dyn-array u8) (__tl_make-array u8 len)]
     [index : i64 0]
-    [entries : i64 host.compiler-comptime-host-batch-cache-entries]
+    [entries : i64 host.host-batch-cache.entries.len]
     (while (< index len)
       (set!
         (array-ref bytes index)
@@ -313,9 +377,24 @@
           (unsafe
             (ptr->int (__tl_array-data bytes)))
           : i64)]
+      [left-owner (arena.make)]
+      [right-owner (arena.make)]
+      [left (host.host-batch-cache-new)]
+      [right (host.host-batch-cache-new)]
+      [replay (host.HostBatchReplay 0 0 0 0 0 0)]
       [ran-first : i64 (host-smoke-run-ops-outcome-at base len)]
       [replayed-first : i64 (host-smoke-run-ops-outcome-at base len)]
       [same-length : bool (= (string.string-length second) len)]
+      (unless (and (= left.arena 0) (= right.arena 0)) (return false))
+      (set! left.arena (arena.raw-handle left-owner))
+      (set! right.arena (arena.raw-handle right-owner))
+      (unless
+        (and
+          (host.host-batch-cache-prepare! (&mut left) base len (&mut replay))
+          (= (host.host-batch-cache-find (& right) base len) -1)
+          (host.host-batch-cache-prepare! (&mut right) base len (&mut replay))
+          (!= left.arena right.arena))
+        (return false))
       (set! index 0)
       (while (and same-length (< index len))
         (set!
@@ -326,14 +405,22 @@
         [ran-second : i64 (host-smoke-run-ops-outcome-at base len)]
         [replayed-second : i64 (host-smoke-run-ops-outcome-at base len)]
         [again-second : i64 (host-smoke-run-ops-outcome-at base len)]
+        [grew
+          (and
+            (host-smoke-cache-growth-ok? (&mut left) base len)
+            (= right.entries.len 1)
+            (= (host.host-batch-cache-find (& right) base len) -1))]
+        (arena.destroy-safe! left-owner)
+        (arena.destroy-safe! right-owner)
         (and
+          grew
           same-length
           (= ran-first 1)
           (= replayed-first 1)
           (= ran-second 1)
           (= replayed-second 1)
           (= again-second 1)
-          (= (- host.compiler-comptime-host-batch-cache-entries entries) 2))))))
+          (= (- host.host-batch-cache.entries.len entries) 2))))))
 
 ;; A malformed batch is a bad request at the malformed token: the header
 ;; tokens resolve before any op runs, an earlier op in the same batch has
@@ -430,6 +517,13 @@
             (host-smoke-one "expr-list-empty" (host-smoke-zero-record 0))
             "@"))
         (+ rejected 1))
+      ;; The callback's own failure precedes the malformed trailing byte.
+      (=
+        (host-smoke-run-ops-outcome
+          (str_cat.str-cat
+            (host-smoke-one "diagnostic" (host-smoke-zero-record 0))
+            "@"))
+        (* tlci.tlci-host-callback-status-diagnostic 1000))
       (=
         (host-smoke-run-ops-outcome (host-smoke-one "expr-list-empty" "0@@"))
         rejected)
