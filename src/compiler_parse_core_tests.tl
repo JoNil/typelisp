@@ -753,16 +753,17 @@
       (let
         [decls : ast.AstDeclList (deref decls-box)]
         (match (ast.ast-decl-list-step decls)
-          [(Cons
-              (Import _ (Spec (MacroDecls call-expr _) path (No) (No) _))
-              rest)
+          [(Cons (Import _ (Spec (MacroDecls info) path (No) (No) _)) rest)
             (let
               [rest : ast.AstDeclList rest]
               (match (ast.ast-decl-list-step rest)
                 [(Nil)
                   (and
                     (string.eq path "")
-                    (compiler-parse-macro-call-node-ok? call-expr "point-vec" 1))]
+                    (compiler-parse-macro-call-node-ok?
+                      (deref info).call
+                      "point-vec"
+                      1))]
                 [_ false]))]
           [_ false]))]
     [(Err _) false]))
@@ -773,9 +774,7 @@
       (let
         [decls : ast.AstDeclList (deref decls-box)]
         (match (ast.ast-decl-list-step decls)
-          [(Cons
-              (Import _ (Spec (Macro call-expr _) path (No) (Some alias) _))
-              rest)
+          [(Cons (Import _ (Spec (Macro info) path (No) (Some alias) _)) rest)
             (let
               [rest : ast.AstDeclList rest]
               (match (ast.ast-decl-list-step rest)
@@ -784,7 +783,7 @@
                     (string.eq path "")
                     (string.eq (ci.intern-str alias) "svec")
                     (compiler-parse-macro-call-node-ok?
-                      call-expr
+                      (deref info).call
                       "vector.vector"
                       1))]
                 [_ false]))]
@@ -2626,9 +2625,7 @@
                 [(Nil)
                   (and
                     (= name (reader.stable-symbol-id "Resource"))
-                    (match repr
-                      [(Default) true]
-                      [_ false])
+                    (not (ast.ast-struct-repr-c? (& repr)))
                     (match cleanup
                       [(Fn cleanup-name)
                         (=
@@ -2725,8 +2722,10 @@
       (let
         [decls : ast.AstDeclList (deref decls-box)]
         (match (ast.ast-decl-list-get (& decls) 0 (ast.ast-decl-fallback))
-          [(DefStruct _ _ (C _ aligns) _ _)
-            (= (ast.ast-field-aligns-len aligns) want)]
+          [(DefStruct _ _ repr _ _)
+            (match (ast.ast-struct-repr-value-ref (& repr))
+              [(C _ aligns) (= (ast.ast-field-aligns-len aligns) want)]
+              [(Default) false])]
           [_ false]))]
     [(Err _) false]))
 

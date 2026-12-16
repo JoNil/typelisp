@@ -13,13 +13,25 @@
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
 ;; lint-allow: unused-import
+(import compiler_ast_types.AstDecl)
+
+;; lint-allow: unused-import
+(import compiler_ast_types.AstExpr)
+
+;; lint-allow: unused-import
 (import compiler_ast_types.AstExprBindingClause)
+
+;; lint-allow: unused-import
+(import compiler_ast_types.AstImportSpec)
 
 ;; lint-allow: unused-import
 (import compiler_ast_types.AstImportedSpmdCallable)
 
 ;; lint-allow: unused-import
 (import compiler_ast_types.AstImportedSpmdSpecialization)
+
+;; lint-allow: unused-import
+(import compiler_ast_types.AstStructRepr)
 (cfg test (import stdlib.io))
 
 ;; Destructive intern fixtures own a separate table. A captured caller view
@@ -854,6 +866,10 @@
       (and
         (= (intern_tests.intern-id-size) 4)
         (= (intern_tests.intern-syntax-id-size) 8)
+        (= (comptime (size-of (type AstDecl))) 96)
+        (= (comptime (size-of (type AstExpr))) 40)
+        (= (comptime (size-of (type AstStructRepr))) 8)
+        (= (comptime (size-of (type AstImportSpec))) 80)
         (= (comptime (size-of (type AstExprBindingClause))) 88)
         (= (comptime (size-of (type AstImportedSpmdSpecialization))) 40)
         (= (comptime (size-of (type AstImportedSpmdCallable))) 32))
@@ -863,6 +879,14 @@
           (string.int->string (intern_tests.intern-id-size))
           " InternSyntaxId="
           (string.int->string (intern_tests.intern-syntax-id-size))
+          " AstDecl="
+          (string.int->string (comptime (size-of (type AstDecl))))
+          " AstExpr="
+          (string.int->string (comptime (size-of (type AstExpr))))
+          " AstStructRepr="
+          (string.int->string (comptime (size-of (type AstStructRepr))))
+          " AstImportSpec="
+          (string.int->string (comptime (size-of (type AstImportSpec))))
           " binding-clause="
           (string.int->string (comptime (size-of (type AstExprBindingClause))))
           " specialization="
@@ -880,7 +904,7 @@
       [unmarked : ast.AstDecl
         (ast.ast-decl-def-struct-id
           (ci.intern-generated-name "Marked")
-          Default
+          (ast.ast-struct-repr-default)
           No
           (ast.ast-field-def-list-new))]
       [marked : ast.AstDecl

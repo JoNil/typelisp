@@ -2985,7 +2985,8 @@
         lint
         link-inputs)]
     [(Lowered lowered spans lower-state harness-entry?)
-      (match (compiler_driver_core.compiler-driver-emit-lowered-with-harness-entry
+      (match (compiler_driver_core.compiler-driver-emit-lowered-fresh
+        (compiler_driver_core.CompilerDriverOutputRoute.MirObject)
         source
         lowered
         spans
@@ -2996,17 +2997,15 @@
         lower-state
         harness-entry?
         (source-tool-linux-crt-entry? target link-inputs))
-        [(Ok asm advisories)
+        [(Emitted (MirObject unit-out) advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-          (Ok
-            (mir_obj.from-legacy-target
-              target
-              (source-tool-augment-assembly-for-target asm target)))]
-        [(Err diag advisories)
+          (Ok unit-out)]
+        [(Emitted (Err diag) advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Err
             (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-              (deref diag)))])]
+              (deref diag)))]
+        [_ (io.panic "build: unexpected mir object emit result")])]
     [(Assembly asm) (Ok (mir_obj.from-legacy-target target asm))]))
 
 ;; Compile once and assemble the same text that is staged beside the object.

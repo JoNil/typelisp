@@ -1337,9 +1337,9 @@
                             (&mut uses)))]))])
               unit)]))
       (set! (array-ref edge-starts fn-count) (i64_vec.len (& edge-targets)))
-      ;; Seed with every runtime-initialized global (`RuntimeGlobal`), matching
-      ;; source-stdlib dead-global pruning: a function that cannot transitively
-      ;; reach any runtime-initialized global never observes module startup inits.
+      ;; Seed the prebuilt stdlib's NO_MODULE_INITS analysis with every
+      ;; RuntimeGlobal. Source globals schedule their own startup calls
+      ;; regardless of whether a function reads their values.
       (for [gi (iterator.range 0 gl-count)]
         (match (ir.compiler-ir-global-seq-borrow whole-globals gi)
           [(ir.CompilerIrGlobal.Global gl-name _ gl-init _)

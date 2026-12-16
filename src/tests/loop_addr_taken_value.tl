@@ -880,7 +880,7 @@
         (opt.OptLoopCallRewriteState
           16
           false
-          context.index
+          context.doms.index
           (__tl_make-array opt.OptBoolBranchDef 0)
           false)]
       [_addr-taken (install-addr-taken (& func))]

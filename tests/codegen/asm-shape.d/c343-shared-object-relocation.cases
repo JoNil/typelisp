@@ -1,0 +1,21 @@
+# stage2-regalloc-backend-asm-shape-gates
+# A relocation modifier can also be the name of a different (or the same) import.
+file imports.tl
+(extern g (:symbol "GOTPCREL") : i64)
+(extern other (:symbol "other_symbol") : i64)
+(define (read-other) (:export-symbol "read_other") : i64 other)
+(define (read) (:export-symbol "read_g") : i64 g)
+end-file
+
+case shared-object-extern-relocation-name
+hosts linux
+do none
+target -
+opt 0 1 2 s
+exec env TYPELISP_BACKEND_CODE_MODEL=shared-object "{{compiler}}" compile "{{work}}/imports.tl" --no-entry --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o "{{dir}}/imports.s"
+stderr empty
+run assemble "{{dir}}/imports.s" -o "{{dir}}/imports.o"
+exec ld -shared -z text "{{dir}}/imports.o" -o "{{dir}}/imports.so"
+in file {{dir}}/imports.s
+contains movq other_symbol@GOTPCREL(%rip),
+contains movq GOTPCREL@GOTPCREL(%rip),

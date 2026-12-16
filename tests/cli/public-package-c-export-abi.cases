@@ -1,5 +1,5 @@
-# A C export with a bool parameter or a `(:repr c)` struct parameter or result
-# has a C entry that converts the values. An importer calls the function itself,
+# A C export with a bool parameter, a `(:repr c)` struct parameter or result, or
+# on Win64 a String (#11824) has a C entry that converts the values. An importer calls the function itself,
 # C calls the entry (#11901), and the importer still sees a C export: the arena
 # check and the duplicate-name check hold. Each main returns 0, or the number of
 # its first wrong check.
@@ -40,6 +40,15 @@ file provider/src/lib.tl
 
 (define (plain [x : i64] [y : i64]) (:export-symbol "cexports_plain") : i64
   (- x y))
+
+(define (string-size [x : i64] [s : String] [z : f64] [t : String] [y : i64])
+  (:export-symbol "cexports_string_size") : i64
+  (+ (* 10000 (cast z : i64))
+    (+ (* 1000 x) (+ (* 100 (length s)) (+ (* 10 (length t)) y)))))
+
+(define (string-pick [x : i64] [s : String] [t : String])
+  (:export-symbol "cexports_string_pick") : String
+  (if (= x 1) s t))
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -56,6 +65,9 @@ file app/src/main.tl
 
 (define (apply-make [f : (-> i64 dep.Wide)]) : i64
   (let [made (f 7)] (+ (* 100 made.a) (+ (* 10 made.b) made.c))))
+
+(define (apply-size [f : (-> i64 String f64 String i64 i64)]) : i64
+  (f 4 "ab" 3.0 "c" 5))
 
 (define (apply-pick [f : (-> bool i64 bool i64 i64)]) : i64
   (f true 5 false 9))
@@ -75,6 +87,10 @@ file app/src/main.tl
       [(!= (apply-make dep.wide-make) 789) 8]
       [(!= (apply-pick dep.pick) 5) 9]
       [(!= (held false 5 true 9) 9) 14]
+      [(!= (dep.string-size 4 "ab" 3.0 "c" 5) 34215) 15]
+      [(!= (length (dep.string-pick 1 "abc" "de")) 3) 16]
+      [(!= (length (dep.string-pick 2 "abc" "de")) 2) 17]
+      [(!= (apply-size dep.string-size) 34215) 18]
       [else (foreign.calls)])))
 end-file
 file app/src/foreign.tl
@@ -85,6 +101,11 @@ file app/src/foreign.tl
 (extern (wide-make [x : i64]) : dep.Wide (:symbol "cexports_wide_make"))
 (extern (pair-swap [p : forms.Pair] [x : i64]) : forms.Pair (:symbol "cexports_pair_swap"))
 (extern (plain [x : i64] [y : i64]) : i64 (:symbol "cexports_plain"))
+(extern (string-size [x : i64] [s : String] [z : f64] [t : String] [y : i64]) : i64 (:symbol "cexports_string_size"))
+(extern (string-pick [x : i64] [s : String] [t : String]) : String (:symbol "cexports_string_pick"))
+
+(define (apply-pick [f : (-> i64 String String String)]) : String
+  (f 1 "abc" "de"))
 
 (define (calls) : i64
   (let
@@ -95,11 +116,47 @@ file app/src/foreign.tl
       [(!= (+ (* 100 made.a) (+ (* 10 made.b) made.c)) 789) 11]
       [(or (!= pair.a 12) (!= pair.b 3.0)) 12]
       [(!= (plain 9 4) 5) 13]
+      [(!= (string-size 4 "ab" 3.0 "c" 5) 34215) 19]
+      [(!= (length (string-pick 2 "abc" "de")) 2) 20]
+      [(!= (length (apply-pick string-pick)) 3) 21]
       [else 0])))
 end-file
 step run
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 0
+
+# The C exports of stdlib/fs.tl that take or return a String (#11824), called in
+# a prebuilt and in a source stdlib.
+case stdlib-string-export-abi
+file main.tl
+(import stdlib.fs)
+
+(define (apply-get [f : (-> (& fs.FsStringVector) i64 String String)]
+  [items : (& fs.FsStringVector)] [index : i64]) : String
+  (f items index "none"))
+
+(define (main) : i64
+  (let
+    [items : fs.FsStringVector (fs.string-vector-new)]
+    (fs.string-vector-push! (&mut items) "ab")
+    (fs.string-vector-push! (&mut items) "cde")
+    (cond
+      [(!= (fs.string-vector-len (& items)) 2) 1]
+      [(!= (length (fs.string-vector-get (& items) 0 "none")) 2) 2]
+      [(!= (length (fs.string-vector-get (& items) 2 "fallback")) 8) 3]
+      [(not (fs.string-vector-contains? (& items) "cde")) 4]
+      [(fs.string-vector-contains? (& items) "cd") 5]
+      [(!= (length (apply-get fs.string-vector-get (& items) 1)) 3) 6]
+      [else 0])))
+end-file
+step prebuilt
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/pre{{exe}}"
+exec "{{dir}}/pre{{exe}}"
+exit 0
+step source
+run build "{{dir}}/main.tl" --target {{host-target}} --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/src{{exe}}"
+exec "{{dir}}/src{{exe}}"
 exit 0
 
 # C compiled by a C compiler calls the entries, in a program that also imports
@@ -248,6 +305,13 @@ step reject
 run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr contains error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+# The same provider with a String export.
+sh sed -i -e "s/(define (fire \[on : bool\])/(define (fire [on : String])/" -e "s/(if on$/(if (= (length on) 2)/" "{{dir}}/provider/src/lib.tl"
+sh grep -q "fire .on : String" "{{dir}}/provider/src/lib.tl"
+step reject-string
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
 
 # Two owners of one C symbol are an error, whether or not a wrapper defines it
 # and whether or not the program calls both.
@@ -345,6 +409,60 @@ file own-plaina/src/main.tl
 (define (mine [on : bool]) (:export-symbol "dup_export") : i64 (if on 1 0))
 (define (main) : i64 (+ (a.other) (mine true)))
 end-file
+file stringa/typelisp.pkg
+(package (name "stringa") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file stringa/src/lib.tl
+(module stringa.src.lib)
+(define (get [s : String]) (:export-symbol "dup_export") : i64 (length s))
+(define (call) : i64 (get "a"))
+(define (other) : i64 2)
+end-file
+file stringb/typelisp.pkg
+(package (name "stringb") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file stringb/src/lib.tl
+(module stringb.src.lib)
+(define (get [s : String]) (:export-symbol "dup_export") : i64 (length s))
+(define (call) : i64 (get "a"))
+(define (other) : i64 2)
+end-file
+file stringa-stringb/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (stringa "../stringa") (stringb "../stringb")))
+end-file
+file stringa-stringb/src/main.tl
+(import stringa.src.lib as a)
+(import stringb.src.lib as b)
+(define (main) : i64 (+ (a.call) (b.other)))
+end-file
+file stringa-plaina/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (stringa "../stringa") (plaina "../plaina")))
+end-file
+file stringa-plaina/src/main.tl
+(import stringa.src.lib as a)
+(import plaina.src.lib as b)
+(define (main) : i64 (+ (a.call) (b.other)))
+end-file
+file wrapa-stringa/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (wrapa "../wrapa") (stringa "../stringa")))
+end-file
+file wrapa-stringa/src/main.tl
+(import wrapa.src.lib as a)
+(import stringa.src.lib as b)
+(define (main) : i64 (+ (a.call) (b.other)))
+end-file
+file own-stringa/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (stringa "../stringa")))
+end-file
+file own-stringa/src/main.tl
+(import stringa.src.lib as a)
+(define (mine [on : bool]) (:export-symbol "dup_export") : i64 (if on 1 0))
+(define (main) : i64 (+ (a.other) (mine true)))
+end-file
 step wrapa-wrapb
 run build --manifest-path "{{dir}}/wrapa-wrapb/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 exit 1
@@ -367,5 +485,21 @@ exit 1
 stderr contains error[E0720]: backend: extern symbol collides with emitted symbol dup_export
 step own-plaina
 run build --manifest-path "{{dir}}/own-plaina/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: extern symbol collides with emitted symbol dup_export
+step stringa-stringb
+run build --manifest-path "{{dir}}/stringa-stringb/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: duplicate extern symbol dup_export
+step stringa-plaina
+run build --manifest-path "{{dir}}/stringa-plaina/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: duplicate extern symbol dup_export
+step wrapa-stringa
+run build --manifest-path "{{dir}}/wrapa-stringa/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains error[E0720]: backend: duplicate extern symbol dup_export
+step own-stringa
+run build --manifest-path "{{dir}}/own-stringa/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 exit 1
 stderr contains error[E0720]: backend: extern symbol collides with emitted symbol dup_export

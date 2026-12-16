@@ -1986,7 +1986,10 @@
             (let
               [_ (& (array-ref builder.slots len))]
               unit))]
-        [slots : (__tl_dyn-array ,T) (__tl_make-array ,T len)]
+        ;; Full-write: `0..len` overwritten by `string-runtime-copy-bytes!` below.
+        [slots : (__tl_dyn-array ,T)
+          (unsafe
+            (__tl_make-array-uninit ,T len))]
         (unsafe
           (string.string-runtime-copy-bytes!
             (ptr-cast (__tl_array-data slots) : (MutPtr u8))
@@ -2021,8 +2024,10 @@
             [_ (expr-list-empty)])])]
     `(begin
       (define (,with-capacity-name [capacity : i64]) : ,builder-type
+        ;; Full-write: `len` starts at 0 and bounds all reads; `push!` writes `0..len`.
         (,builder
-          (__tl_make-array ,T (compiler-ir-builder-capacity capacity))
+          (unsafe
+            (__tl_make-array-uninit ,T (compiler-ir-builder-capacity capacity)))
           0))
       (define (,copy-range-name
         [dst : (&mut dst (__tl_dyn-array ,T))]
@@ -2061,7 +2066,10 @@
             (if (< old-cap 1)
               1
               (* old-cap 2))]
-          [bigger : (__tl_dyn-array ,T) (__tl_make-array ,T new-cap)]
+          ;; Full-write: `0..builder.len` copied below; `>= builder.len` written by `push!`.
+          [bigger : (__tl_dyn-array ,T)
+            (unsafe
+              (__tl_make-array-uninit ,T new-cap))]
           (,copy-range-name (&mut bigger) (& builder.slots) builder.len)
           (set! builder.slots bigger)))
       (define (,push-name [builder : (&mut builder ,builder-type)] [item : ,T]) : unit
@@ -2088,7 +2096,8 @@
   [extra : CompilerIrSpmdCallArg]) : CompilerIrSpmdCallArgSeq
   (let
     [slots : (__tl_dyn-array CompilerIrSpmdCallArg)
-      (__tl_make-array CompilerIrSpmdCallArg (+ args.len 1))]
+      (unsafe
+        (__tl_make-array-uninit CompilerIrSpmdCallArg (+ args.len 1)))]
     (compiler-ir-spmd-call-arg-builder-copy-range!
       (&mut slots)
       (& args.slots)
@@ -5396,6 +5405,8 @@
     [(ast.AstType.Tuple _) true]
     [(ast.AstType.Array _ _) true]
     [(ast.AstType.DynArray _) true]
+    ;; A Win64 C call returns a `String` through a pointer.
+    [(ast.AstType.String) true]
     [_ false]))
 
 ;; Lowering retypes an inline aggregate storage pointer to the physical `u64`
@@ -6366,45 +6377,29 @@
   (CompilerIrValueSeq (__tl_make-array CompilerIrValue 0) 0))
 
 (define (compiler-ir-value-seq1 [a : CompilerIrValue]) : CompilerIrValueSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrValue)
-      (__tl_make-array CompilerIrValue 1)]
-    (set! (array-ref slots 0) a)
-    (CompilerIrValueSeq slots 1)))
+  (CompilerIrValueSeq (__tl_make-array a) 1))
 
 (define (compiler-ir-value-seq2 [a : CompilerIrValue] [b : CompilerIrValue]) : CompilerIrValueSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrValue)
-      (__tl_make-array CompilerIrValue 2)]
-    (set! (array-ref slots 0) a)
-    (set! (array-ref slots 1) b)
-    (CompilerIrValueSeq slots 2)))
+  (CompilerIrValueSeq
+    (__tl_make-array
+      (let
+        [x a]
+        x)
+      b)
+    2))
 
 (define (compiler-ir-value-seq3
   [a : CompilerIrValue]
   [b : CompilerIrValue]
   [c : CompilerIrValue]) : CompilerIrValueSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrValue)
-      (__tl_make-array CompilerIrValue 3)]
-    (set! (array-ref slots 0) a)
-    (set! (array-ref slots 1) b)
-    (set! (array-ref slots 2) c)
-    (CompilerIrValueSeq slots 3)))
+  (CompilerIrValueSeq (__tl_make-array a b c) 3))
 
 (define (compiler-ir-value-seq4
   [a : CompilerIrValue]
   [b : CompilerIrValue]
   [c : CompilerIrValue]
   [d : CompilerIrValue]) : CompilerIrValueSeq
-  (let
-    [slots : (__tl_dyn-array CompilerIrValue)
-      (__tl_make-array CompilerIrValue 4)]
-    (set! (array-ref slots 0) a)
-    (set! (array-ref slots 1) b)
-    (set! (array-ref slots 2) c)
-    (set! (array-ref slots 3) d)
-    (CompilerIrValueSeq slots 4)))
+  (CompilerIrValueSeq (__tl_make-array a b c d) 4))
 
 (define (compiler-ir-value-seq-count [values : (& values CompilerIrValueSeq)]) : i64
   values.len)
