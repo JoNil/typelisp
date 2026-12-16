@@ -10003,3 +10003,38 @@ good:
           4
           "duplicate 0x3333... movabs deduped to 4 total")))
     (assert-runs-like-legacy (& src) "0|")))
+
+;; C346: `bump` adds to its field in place though the store forms the address
+;; again; `keep` copies the call result back to %rax from nothing but the
+;; register it was just copied to.
+(test
+  mir-combine-copies-and-updates-in-place
+  (let
+    [src
+      "(defstruct Tally (seen i64) (count i64))
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (bump [t : (&mut Tally)]) (:cold) : unit
+  (set! t.count (+ t.count 1)))
+(define (keep [x : i64]) (:cold) : i64
+  (let [r : i64 (note x)] [t : i64 (bit-and (shr r 4) 15)]
+    (if (< t 4) (+ (note t) r) t)))
+(define (main) : i64
+  (let [t : Tally (Tally 1 2)]
+    (bump (&mut t))
+    (% (+ t.count (keep 100)) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "bump" mir_obj.mir-op-alu-mi)
+      1
+      "an increment in place")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "bump" mir_obj.mir-op-load)
+      0
+      "no load of the field")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "keep" mir_obj.mir-op-mov-rr)
+      3
+      "no copy back")
+    (assert-runs-like-legacy (& src) "9|")))
