@@ -2262,7 +2262,7 @@
 ;: destination and for destinations that are addresses (Alloc, AddrOf, Gep),
 ;: lane vectors or masks, or untyped machine results (Entry*, CpuId, Xgetbv,
 ;: Syscall).
-(define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
+(define (compiler-ir-instr-dst-type-borrowed [instr : (& CompilerIrInstr)]) : ast.AstMaybeType
   (match instr
     [(or (Mov _ _ ty) (Load _ _ ty) (UnOp _ _ _ ty) (Phi _ _ ty) (Pack _ _ ty)
          (Word _ _ _ ty))
@@ -2270,18 +2270,18 @@
     [(or (Cast _ _ _ ty) (Bitcast _ _ _ ty) (VectorReduce _ _ _ _ ty)
          (Call _ _ _ ty))
       (Some (ir-type-unpack ty))]
-    [(CallIndirect (box payload)) (Some payload.ty)]
-    [(CallIndirectC (box payload)) (Some payload.ty)]
+    [(CallIndirect payload) (Some (deref (& payload.ty)))]
+    [(CallIndirectC payload) (Some (deref (& payload.ty)))]
     [(BinOp _ op _ _ ty)
       (Some (compiler-ir-binop-result-type (& op) (ir-type-unpack ty)))]
     [(MaskReduce _ _ _ _) (Some (Bool))]
-    [(Select (box payload))
+    [(Select payload)
       (if (= payload.lanes 0)
-        (Some payload.ty)
+        (Some (deref (& payload.ty)))
         (No))]
-    [(FloatMulAdd (box payload)) (Some payload.ty)]
-    [(SpmdCall (box (fields result)))
-      (match result
+    [(FloatMulAdd payload) (Some (deref (& payload.ty)))]
+    [(SpmdCall payload)
+      (match (& payload.result)
         [(Unit) (No)]
         [(Value _ _ ty) (Some ty)])]
     [(or (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _) (StoreOwned _ _ _)
@@ -2296,6 +2296,9 @@
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
          (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       (No)]))
+
+(define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
+  (compiler-ir-instr-dst-type-borrowed (& instr)))
 
 ;; phi-inputs-map with an optional operand role passed to the value mapper
 ;; before the value (`_` passes none).
@@ -3293,6 +3296,24 @@
           ,(if has-second?
             `(compiler-ir-value-short-use-inline ,second)
             '-1))]
+      [(Expr.Var "symbols")
+        `(begin
+          ,(if has-first?
+            `(match ,first
+              [(or (Var _) (I64 _)) unit]
+              [_
+                (compiler-ir-use-borrowed-push-non-var! ,out ,first-role ,first)])
+            'unit)
+          ,(if has-second?
+            `(match ,second
+              [(or (Var _) (I64 _)) unit]
+              [_
+                (compiler-ir-use-borrowed-push-non-var!
+                  ,out
+                  ,second-role
+                  ,second)])
+            'unit)
+          true)]
       [_
         `(begin
           ,(if has-first?
@@ -3689,7 +3710,9 @@
 (define (compiler-ir-instr-symbol-uses-into!
   [instr : (& instr CompilerIrInstr)]
   [out : (&mut out CompilerIrUseList)]) : unit
-  (compiler-ir-instr-uses-with-into! instr false out))
+  (unless
+    (compiler-ir-instr-decode-short-uses instr symbols _ out false)
+    (compiler-ir-instr-complex-uses-into! instr false out)))
 
 ;: Whether a short instruction's operands are all vars and constants.
 (define (compiler-ir-short-var-uses-symbol-free?
@@ -7273,25 +7296,37 @@
     [mixed : i64 (* label -7046029254386353131)]
     (bit-and (bit-xor mixed (cast (shr (cast mixed : u64) 29) : i64)) mask)))
 
+(defmacro (compiler-ir-label-id-find-body
+  [slots : Expr]
+  [labels : Expr]
+  [label : Expr]) : Expr
+  `(let
+    [mask : i64 (- (array-length ,slots) 1)]
+    [slot : i64 (compiler-ir-label-id-slot ,label mask)]
+    (while true
+      (let
+        [entry : i64 (cast (array-ref ,slots slot) : i64)]
+        (if (= entry 0)
+          (return -1)
+          (let
+            [id : i64 (- entry 1)]
+            (if (= (array-ref ,labels id) ,label)
+              (return id)
+              (set! slot (bit-and (+ slot 1) mask)))))))
+    -1))
+
 ;; The block id `label` maps to in `slots`, or -1 when it has none.
 (define (compiler-ir-label-id-find
   [slots : (& slots (__tl_dyn-array i64))]
   [labels : (& labels (__tl_dyn-array i64))]
   [label : i64]) : i64
-  (let
-    [mask : i64 (- (array-length slots) 1)]
-    [slot : i64 (compiler-ir-label-id-slot label mask)]
-    (while true
-      (let
-        [entry : i64 (array-ref slots slot)]
-        (if (= entry 0)
-          (return -1)
-          (let
-            [id : i64 (- entry 1)]
-            (if (= (array-ref labels id) label)
-              (return id)
-              (set! slot (bit-and (+ slot 1) mask)))))))
-    -1))
+  (compiler-ir-label-id-find-body slots labels label))
+
+(define (compiler-ir-label-id-find-i32
+  [slots : (& slots (__tl_dyn-array i32))]
+  [labels : (& labels (__tl_dyn-array i64))]
+  [label : i64]) : i64
+  (compiler-ir-label-id-find-body slots labels label))
 
 (define (compiler-ir-block-builder-new) : CompilerIrBlockBuilder
   ;; Seed for the common small function: most lowered functions have four
@@ -8429,7 +8464,8 @@
 (define (clone-compiler-ir-instr-seq [seq : (& CompilerIrInstrSeq)]) : CompilerIrInstrSeq
   (let
     [slots : (__tl_dyn-array CompilerIrInstr)
-      (__tl_make-array CompilerIrInstr seq.len)]
+      (unsafe
+        (__tl_make-array-uninit CompilerIrInstr seq.len))]
     (for [index (iterator.range 0 seq.len)]
       (set!
         (array-ref slots index)
@@ -8443,7 +8479,8 @@
 (define (clone-compiler-ir-block-seq [seq : (& CompilerIrBlockSeq)]) : CompilerIrBlockSeq
   (let
     [slots : (__tl_dyn-array CompilerIrBlock)
-      (__tl_make-array CompilerIrBlock seq.len)]
+      (unsafe
+        (__tl_make-array-uninit CompilerIrBlock seq.len))]
     (for [index (iterator.range 0 seq.len)]
       (set!
         (array-ref slots index)
@@ -12156,8 +12193,7 @@
     ;; The index does not type indirect-call results or a scalar Select.
     [(or (CallIndirect _) (CallIndirectC _) (Select _)) unit]
     [_
-      (match (compiler-ir-instr-dst-type
-        (owned_view.compiler-owned-reference-shared-view instr))
+      (match (compiler-ir-instr-dst-type-borrowed instr)
         [(No) unit]
         [(Some ty)
           (compiler-ir-representation-var-type-set!
