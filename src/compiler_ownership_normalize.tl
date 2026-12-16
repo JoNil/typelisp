@@ -5528,7 +5528,7 @@
   [block : i64]
   [index : i64]) : NormalizeInt
   (let
-    [blocks : i64 (array-length state.body.blocks)]
+    [blocks : i64 state.block-count]
     [records : i64 (array-length state.view-reassign-places)]
     [bound : i64 -1]
     [at : i64 0]
@@ -11745,7 +11745,7 @@
 
 (define (normalize-block-predecessors [state : (& state NormalizeState)]) : NormalizePredecessors
   (let
-    [blocks : i64 (array-length state.body.blocks)]
+    [blocks : i64 state.block-count]
     [start : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
     [filled : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
     [block : i64 0]
@@ -19466,9 +19466,9 @@
           [kinds : (__tl_dyn-array i64)
             (replace!
               w.state.type-references
-              (__tl_make-array i64 (array-length w.state.type-references)))]
+              (__tl_make-array i64 w.state.type-count))]
           (set! index 0)
-          (while (< index (array-length kinds))
+          (while (< index w.state.type-count)
             (set! (array-ref w.state.type-references index) 1)
             (set! index (+ index 1)))
           (try
