@@ -17,6 +17,20 @@
 (defmacro (ct [x : Expr]) : Expr
   `(comptime ,x))
 
+;; One argument node spliced at two or three integer types: each splice keeps
+;; its own type, as at run time.
+(defmacro (splice-wide-narrow [x : Expr]) : Expr
+  `(+ (cast (ann ,x : i64) : i64) (cast (ann ,x : u8) : i64)))
+
+(defmacro (splice-narrow-wide [x : Expr]) : Expr
+  `(+ (cast (ann ,x : u8) : i64) (cast (ann ,x : i64) : i64)))
+
+(defmacro (splice-three [x : Expr]) : Expr
+  `(+
+    (cast (ann ,x : i32) : i64)
+    (cast (ann ,x : u8) : i64)
+    (cast (ann ,x : i64) : i64)))
+
 (define (main) : i64
   (let
     [mismatches : i64
@@ -76,7 +90,10 @@
         (agree
           "nested comptime left (#11942)"
           8589934592
-          (shl (comptime 1073741824) 3)))]
+          (shl (comptime 1073741824) 3))
+        (agree "splice i64 then u8" 254 (splice-wide-narrow (bit-not 0)))
+        (agree "splice u8 then i64" 254 (splice-narrow-wide (bit-not 0)))
+        (agree "splice i32, u8, i64" 253 (splice-three (bit-not 0))))]
     (if (= mismatches 0)
       42
       1)))

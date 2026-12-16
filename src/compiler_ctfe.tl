@@ -3657,7 +3657,8 @@
     (unsafe
       (ptr-read (ptr-cast (ptr-addr-of boxed) : (Ptr u64))))))
 
-;; Admit (ADD?) EXPR-ID, or record TY for an admitted one; the last wins.
+;; Admit (ADD?) EXPR-ID, or record TY's kind for an admitted one; 16 (no kind)
+;; once two checks disagree, as for one node spliced at two types.
 (define (ctfe-int-kinds-set!
   [kinds : u64]
   [expr-id : i64]
@@ -3668,12 +3669,17 @@
       [cell : (MutPtr ctfe_key_map.Map)
         (int->ptr kinds : (MutPtr ctfe_key_map.Map))]
       [map : ctfe_key_map.Map (ptr-read cell)]
+      [prev : i64 (ctfe_key_map.get-value-or (& map) expr-id -1)]
+      [kind : i64 (ctfe-int-type-kind ty)]
       (when
-        (or add? (ctfe_key_map.contains? (& map) expr-id))
+        (or add? (>= prev 0))
         (when
           (ctfe_key_map.needs-grow? (&mut map))
           (ctfe_key_map.grow! (&mut map)))
-        (ctfe_key_map.insert-ref! (&mut map) expr-id (ctfe-int-type-kind ty))
+        (ctfe_key_map.insert-ref!
+          (&mut map)
+          expr-id
+          (cond [add? 0] [(or (= prev 0) (= prev kind)) kind] [else 16]))
         (ptr-write! cell map)))))
 
 ;; The kind the checker gave EXPR-ID, or 0; a cast reads a literal as written.
@@ -3687,12 +3693,14 @@
         (& (ctfe-ast-get env expr-id)))
         [(Literal _) 0]
         [_
-          (ctfe_key_map.get-value-or
-            (&
-              (unsafe
-                (ptr-read (int->ptr kinds : (Ptr ctfe_key_map.Map)))))
-            expr-id
-            0)]))))
+          (%
+            (ctfe_key_map.get-value-or
+              (&
+                (unsafe
+                  (ptr-read (int->ptr kinds : (Ptr ctfe_key_map.Map)))))
+              expr-id
+              0)
+            16)]))))
 
 (define (ctfe-int-typed-kind? [kind : i64]) : bool
   (and (> kind 0) (< kind ctfe-int-kind-literal)))
