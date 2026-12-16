@@ -55736,23 +55736,24 @@
                 [_ unit])))]))
     defs))
 
-;; Unwrap a same-width 64-bit signed/unsigned reinterpret cast.
+;; A 64-bit reinterpret cast preserves bits, but a store through either
+;; local's address can make the two values differ.
 (define (opt-bounds-dom-strip-int-cast
   [_type-segment-bases : i64]
   [extra-defs : (& extra-defs (__tl_dyn-array OptBoolBranchDef))]
+  [sources : (& sources OptValueSources)]
   [copies : (& copies OptBoundsDomVarRows)]
   [value : ir.CompilerIrValue]) : ir.CompilerIrValue
   (match (& value)
     [(Var var)
-      (match (opt-bool-branch-def extra-defs var)
-        [(No) value]
-        [(Some instr _)
-          (match instr
-            [(Cast _ source from to)
-              (if (opt-bounds-dom-reinterpret-cast? from to)
-                (opt-bounds-dom-resolve copies source)
-                value)]
-            [_ value])])]
+      (match (opt-licm-deref-def extra-defs sources var)
+        [(Some (Cast _ source from to) _)
+          (if (and
+            (opt-bounds-dom-reinterpret-cast? from to)
+            (opt-gvn-value-stable? sources (& source)))
+            (opt-bounds-dom-resolve copies source)
+            value)]
+        [_ value])]
     [_ value]))
 
 ;; Do the facts in scope prove `len >= 1`?
@@ -56104,6 +56105,7 @@
                         (opt-bounds-dom-strip-int-cast
                           type-segment-bases
                           phi-defs
+                          sources
                           copies
                           (opt-bounds-dom-resolve copies len))]
                       (when
@@ -56124,6 +56126,7 @@
                         (match (opt-bounds-dom-strip-int-cast
                           type-segment-bases
                           phi-defs
+                          sources
                           copies
                           (opt-bounds-dom-resolve copies idx))
                           [(Var var)
@@ -56661,6 +56664,7 @@
               (opt-bounds-dom-strip-int-cast
                 env.type-segment-bases
                 env.phi-defs
+                env.sources
                 env.copies
                 (opt-bounds-dom-resolve env.copies (deref raw-value)))]
             (and
@@ -56921,12 +56925,14 @@
       (opt-bounds-dom-strip-int-cast
         env.type-segment-bases
         env.phi-defs
+        env.sources
         env.copies
         (deref lhs))]
     [bound : ir.CompilerIrValue
       (opt-bounds-dom-strip-int-cast
         env.type-segment-bases
         env.phi-defs
+        env.sources
         env.copies
         (deref rhs))]
     (if (and
@@ -57131,6 +57137,7 @@
   (opt-bounds-dom-strip-int-cast
     env.type-segment-bases
     env.phi-defs
+    env.sources
     env.copies
     (opt-bounds-dom-resolve env.copies (deref value))))
 
@@ -58429,12 +58436,14 @@
                 (opt-bounds-dom-strip-int-cast
                   env.type-segment-bases
                   env.phi-defs
+                  env.sources
                   env.copies
                   cidx)]
               [slen : ir.CompilerIrValue
                 (opt-bounds-dom-strip-int-cast
                   env.type-segment-bases
                   env.phi-defs
+                  env.sources
                   env.copies
                   clen)]
               (if (or

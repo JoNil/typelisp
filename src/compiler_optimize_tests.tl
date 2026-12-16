@@ -73685,6 +73685,72 @@ done:
     0
     "a stable descriptor and a copy of its length retain the constant bound"))
 
+;; le_a can be reset to different lengths. Only the guard on its Vec.len
+;; field proves that index 7 fits the slots length loaded into %6.
+(define (opt-le-field-cast-checks [tail : String]) : i64
+  (let
+    [symbols (opt-le-test-symbols)]
+    [cells (opt-le-test-cells symbols)]
+    [blocks
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             %1 = gep @le_a, 8 : u8
+             %2 = load %1 : i64
+             %9 = lt 7, %2 : i64
+             branch %9, guarded, exit
+           guarded:
+             %3 = gep @le_a, 0 : u8
+             %4 = load %3 : (__tl_dyn-array i64)
+             %5 = gep %4, 1 : i64
+             %6 = load %5 : i64
+             "
+          tail
+          "
+             jump exit
+           exit:
+             return %0"))]
+    [func (opt-le-blocks-function symbols.reader blocks)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "valid field guard input to bounds_dom")
+    (opt-le-check-count
+      (opt-le-bounds-dom
+        (& cells)
+        symbols.reader
+        (opt.opt-function-blocks (& func))))))
+
+(test
+  len-eq-mutated-cast-destination
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = cast %6 : i64 to u64
+       %8 = addr_of %7
+       store_ptr %8, 0 : u64
+       bounds_check 7, %7 message \"must-trap\"")
+    1
+    "the field guard cannot cover a cast result overwritten with zero"))
+
+(test
+  len-eq-mutated-cast-operand
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = addr_of %6
+       store_ptr %7, 0 : i64
+       %8 = cast %6 : i64 to u64
+       bounds_check 7, %8 message \"must-trap\"")
+    1
+    "the cast reads zero after the store to the loaded length"))
+
+(test
+  len-eq-stable-cast
+  (test.assert-i64-eq
+    (opt-le-field-cast-checks
+      "%7 = cast %6 : i64 to u64
+       bounds_check 7, %7 message \"in-range\"")
+    0
+    "the field guard covers a stable reinterpret cast of the slots length"))
+
 ;; Two boxed cells reset from hidden result slots filled by the same
 ;; constructor at one length. `between` runs after the second cell's slot is
 ;; filled and before it is copied into its box: the slot only keeps the
