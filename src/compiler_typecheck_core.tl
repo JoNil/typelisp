@@ -103678,9 +103678,10 @@
 ;; its ids and may disagree, so fact `f` holds only where every typing of `id`
 ;; found it; one that did not records `f + 1` (#11732). 0: the captures of the
 ;; lambda with that body hold no allocation a call stores. 2: a query names
-;; local `id`. 4: stored value `id` is tagged with a region, so it is no
-;; allocation of the caller's arena. 6: `in-arena` arena `id` has no region, so
-;; it is an explicit arena, not the caller's.
+;; local `id`; any copy records it, by design: it is only ever noted true, and
+;; a denial for it would open a hole. 4: stored value `id` is tagged with a
+;; region, so it is no allocation of the caller's arena. 6: `in-arena` arena
+;; `id` has no region, so it is an explicit arena, not the caller's.
 (define (tc-arena-store-fact-key [id : i64] [fact : i64]) : i64
   (+ tc-arena-store-foreign-key (+ (* 8 id) fact)))
 
@@ -104732,90 +104733,56 @@
                   (tc-arena-store-fresh? ctx collector init found)]))))]
       [_ false])))
 
-;; Whether stored value `value` is a Copy value of arena handles that no call
-;; other than a constructor or `arena.make` may give (`tc-arena-store-effect!`).
-(define (tc-arena-store-handed?
+;; The origin without flow (`tc-flow-origin!`) of value `id` when it is a Copy
+;; value that can hold arena handles, else -1.
+(define (tc-arena-store-handle-origin!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
-  [value : i64]) : bool
+  [id : i64]) : i64
   (let
-    [node : i64 (tc-arena-store-node ctx value)]
     [known : ast.AstMaybeType
-      (tc-global-effect-known-type ctx collector node collector.bindings.len)]
-    (and
-      (tc-arena-store-fresh-copy? ctx known)
+      (tc-global-effect-known-type ctx collector id collector.bindings.len)]
+    (if (and
       (match known
         [(Some ty) (tc-type-can-hold-arena-handle? ctx ty Nil)]
         [(No) false])
-      (not
-        (tc-arena-store-called-handle?
-          ctx
-          collector
-          node
-          collector.bindings.len)))))
+      (tc-arena-store-fresh-copy? ctx known))
+      (tc-arena-store-origin! ctx collector (tc-arena-store-node ctx id))
+      -1)))
 
-;; Whether value `id`, with the locals bound below `limit` in scope, may hold
-;; the result of a call other than a constructor or `arena.make`, through
-;; constructors, projections, branches and the initializers of locals.
-(define (tc-arena-store-called-handle?
+;; Whether a call handed both arena handles not all from parameters and storage
+;; it may write may store such a handle there (#11921).
+(define (tc-arena-store-hand-off?
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
-  [id : i64]
-  [limit : i64]) : bool
-  (match (tc-context-expr-get ctx (tc-context-semantic-id ctx id))
-    [(or (Ann inner _) (StructGet inner _) (TupleRef inner _))
-      (tc-arena-store-called-handle? ctx collector inner limit)]
-    [(If _ yes no)
-      (or
-        (tc-arena-store-called-handle? ctx collector yes limit)
-        (tc-arena-store-called-handle? ctx collector no limit))]
-    [(or (Begin items) (Unsafe items))
-      (and
-        (> items.len 0)
-        (tc-arena-store-called-handle?
-          ctx
-          collector
-          (ast.ast-expr-list-get (& items) (- items.len 1) -1)
-          limit))]
-    [(Call func args)
-      (if (tc-constructor-handle?
-        (tc-global-effect-collector-handle!
-          ctx
-          collector
-          (tc-expr-var-name-id
-            (tc-context-expr-bases ctx)
-            (& (tc-context-expr-get ctx func)))))
-        (let
-          [found : bool false]
-          (for [index (iterator.range 0 args.len)]
-            (when
-              (tc-arena-store-called-handle?
-                ctx
-                collector
-                (ast.ast-expr-list-get (& args) index -1)
-                limit)
-              (set! found true)
-              (break)))
-          found)
-        ;; A fresh owner is no handle of the arena active at the call.
-        (let
-          [callee : i64
-            (tc-flow-function ctx collector (tc-context-semantic-id ctx func))]
-          (not
-            (or
-              (tc-sync-stdlib-function? ctx callee "stdlib.arena/make")
-              (tc-sync-stdlib-function? ctx callee "stdlib.arena/make-atomic")))))]
-    [(Var name)
-      (let
-        [at : i64 (tc-global-effect-binding-index collector name limit)]
+  [args : (& args ast.AstExprList)]) : bool
+  (let
+    [given : i64 -1]
+    (for [index (iterator.range 0 args.len)]
+      (when
+        (>=
+          (tc-arena-store-handle-origin!
+            ctx
+            collector
+            (ast.ast-expr-list-get args index -1))
+          tc-flow-owner)
+        (set! given index)
+        (break)))
+    (when (< given 0) (return false))
+    (for [index (iterator.range 0 args.len)]
+      (when
         (and
-          (>= at 0)
-          (match (tc-global-effect-binding collector at)
-            [(Binding _ _ init)
-              (and
-                (>= init 0)
-                (tc-arena-store-called-handle? ctx collector init at))])))]
-    [_ false]))
+          (!= index given)
+          (match (tc-global-effect-known-type
+            ctx
+            collector
+            (ast.ast-expr-list-get args index -1)
+            collector.bindings.len)
+            [(Some ty)
+              (tc-type-reaches-writable-storage? ctx (& ty) -1 false false Nil)]
+            [(No) true]))
+        (return true)))
+    false))
 
 ;; Whether every argument brings no outside value into a call: a fresh value
 ;; (`tc-arena-store-fresh?`), a shared borrow, or a mutable borrow of a
@@ -104889,7 +104856,20 @@
               (tc-context-expr-bases ctx)
               (& (tc-context-expr-get ctx func)))))
           (tc-arena-store-origins! ctx collector (& args))
-          (tc-flow-origin! ctx collector semantic))]
+          ;; A fresh owner is no allocation of any arena (#11921).
+          (if (and
+            (= collector.flowing 0)
+            (let
+              [callee : i64
+                (tc-flow-function
+                  ctx
+                  collector
+                  (tc-context-semantic-id ctx func))]
+              (or
+                (tc-sync-stdlib-function? ctx callee "stdlib.arena/make")
+                (tc-sync-stdlib-function? ctx callee "stdlib.arena/make-atomic"))))
+            0
+            (tc-flow-origin! ctx collector semantic)))]
       [(Match payload)
         (match (& (deref payload))
           [(Match scrut arms)
@@ -104989,14 +104969,17 @@
               (>= collector.inarena 0)
               (tc-arena-store-fresh? ctx collector value collector.bindings.len))
             (tc-arena-store-copy? ctx slot)
-            ;; A Copy value of handles stored through an argument holds none
-            ;; of the active arena unless a call may give it one (#11921): what
-            ;; the callee is handed is its caller's to follow.
+            ;; A Copy value of handles stored through an argument that only
+            ;; parameters or `arena.make` give is its caller's to follow
+            ;; (#11921).
             (and
               (= sink 1)
               (= collector.flowing 0)
               (>= value 0)
-              (tc-arena-store-handed? ctx collector value))))]
+              (let
+                [origin : i64
+                  (tc-arena-store-handle-origin! ctx collector value)]
+                (and (>= origin 0) (< origin tc-flow-owner))))))]
       (cond
         [(> collector.flowing 0)
           (unless
@@ -106721,6 +106704,21 @@
                       -1
                       callee)
                     func)
+                  ;; Not replayed: the arena pass scans the body.
+                  (when
+                    (and
+                      (= collector.flowing 0)
+                      (> args.len 1)
+                      (or collector.arena collector.arena-pure)
+                      (tc-arena-store-hand-off? (deref ctx) collector (& args)))
+                    (set! collector.arena-pure false)
+                    (tc-arena-store-effect!
+                      (deref ctx)
+                      collector
+                      node
+                      -1
+                      -1
+                      (No)))
                   (when
                     collector.prefix-only
                     (for [index (iterator.range 0 args.len)]
@@ -111468,7 +111466,19 @@
   [ctx : TcContext]
   [c : (&mut c TcGlobalEffectCollector)]
   [id : i64]) : i64
-  (when (= c.flowing 0) (return tc-flow-unknown))
+  ;; Without flow, a parameter is its bit (`tc-arena-store-hand-off?`).
+  (when
+    (= c.flowing 0)
+    (return
+      (match (tc-context-expr-get ctx id)
+        [(or (TupleRef a _) (StructGet a _)) (tc-arena-store-origin! ctx c a)]
+        [(Var name)
+          (let
+            [param : i64 (tc-flow-param c name)]
+            (if (= param 0)
+              tc-flow-unknown
+              param))]
+        [_ tc-flow-unknown])))
   (match (tc-context-expr-get ctx id)
     [(or (TupleRef a _) (StructGet a _) (BoxGet a) (BoxTake a) (ArrayRef a _)
          (Replace a _))

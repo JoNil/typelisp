@@ -7872,10 +7872,12 @@ is rejected (E0205) when its callee may, directly or through the calls it makes:
   pointer, or a function value, held directly or inside a struct, tuple, enum,
   array or `Box`. A mutable reference to a Copy referent, or to a slice or
   array of one, receives no allocation, unless the referent can hold an arena
-  handle and the callee stores there a handle that a call gives it, such as
-  `(arena.current)`, which is the scope's arena itself (#11921); a handle the
-  callee is handed is followed in its caller. Growing a container declared
-  outside the arena receives one.
+  handle and the callee stores there a handle that neither a parameter nor
+  `(arena.make)` gives it, such as `(arena.current)`, which is the scope's
+  arena itself (#11921). A handle the callee is handed is followed in its
+  caller; a call the callee makes that hands on such a handle, together with
+  storage the call may write, counts as that store. Growing a container
+  declared outside the arena receives one.
 
 A by-value argument carrying a scratch region other than the active one is
 checked the same way at any call. A store of a literal or top-level function,
