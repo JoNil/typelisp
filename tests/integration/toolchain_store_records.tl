@@ -1,8 +1,10 @@
 ;; The sealed toolchain profile store (#11469): a record round-trips its
 ;; canonical profile frame and root bindings under its key; another key, a
 ;; changed store version, a flipped or truncated byte and a noncanonical frame
-;; are stale; a frame holding another tree fails to decode; a changed sealed file makes the record stale for reuse; a
-;; rewrite publishes the new record and leaves no stage, a killed writer's
+;; are stale; a frame holding another tree fails to decode; a noncanonical
+;; frame is never stored and an identical save is a no-op; a changed sealed
+;; file makes the record stale for reuse; a rewrite publishes the new record
+;; and leaves no stage, a killed writer's
 ;; included. No toolchain runs.
 (import native_link_manifest_types as n)
 (import native_link_manifest_codec as codec)
@@ -19,7 +21,6 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
-(import stdlib.process)
 (import stdlib.string)
 (import stdlib.str_cat)
 
@@ -77,6 +78,12 @@
   (match result
     [(Stale why) why]
     [(Loaded _) "loaded"]))
+
+(define (saved [result : profile_store.SaveResult]) : String
+  (match result
+    [(Saved) "saved"]
+    [(Unchanged) "unchanged"]
+    [(SaveFailed why) why]))
 
 (define (read-record [path : (& str)]) : byte_buf.ByteBuf
   (match (io.try-read-file path)
@@ -205,6 +212,24 @@
                 (wire.prepend-value (wire.Null) (wire.sequence-empty)))
               "serialize: enum payload length mismatch")))])))
 
+;; Bypass save! to exercise a correctly checksummed but unusable record.
+(define (bad-record
+  [path : (& str)]
+  [canonical : (& (__tl_dyn-array u8))]
+  [roots : rv.ToolchainRootBindings]
+  [expected : String]) : i64
+  (let
+    [record (profile_store.encode-record "key one" canonical (& roots))]
+    [write-result (profile_store.save! path "key one" canonical (& roots))]
+    [read-result (profile_store.decode-record (byte_buf.to-array record))]
+    (+
+      (check
+        (string.eq (& (saved write-result)) (& expected))
+        (str_cat.str-cat "save must reject " (string.copy (& expected))))
+      (check
+        (string.eq (& (stale-why read-result)) (& expected))
+        (str_cat.str-cat "decode must reject " expected)))))
+
 (define (cases [dir : (& str)]) : i64
   (let
     [failures : i64 0]
@@ -216,13 +241,104 @@
     [roots : rv.ToolchainRootBindings (bindings (& sys))]
     (+= failures (check (> (array-length canonical) 0) "profile frame encodes"))
     (+= failures (schema-cases (& canonical)))
+    ;; An arbitrary cache record can describe an unmeasured input. Exact
+    ;; file identities are a contract of the explicit import namespace.
+    (let
+      [loose (profile)]
+      (set! (array-ref loose.files 0).path.content (n.UnspecifiedContent))
+      (let
+        [unsealed (frame (& loose))]
+        [key "cache"]
+        (+=
+          failures
+          (check
+            (string.eq
+              (&
+                (saved
+                  (profile_store.save! (& entry) (& key) (& unsealed) (& roots))))
+              "saved")
+            "generic record can omit content"))
+        (+=
+          failures
+          (check
+            (string.eq
+              (& (stale-why (profile_store.load (& entry) (& key))))
+              "loaded")
+            "generic record reloads"))
+        (+=
+          failures
+          (check
+            (io.result-unit-ok? (fs.try-remove-file (& entry)))
+            "remove generic entry"))))
+    ;; Re-encode real profiles and recompute the outer digest. Both paths
+    ;; must reject the version itself, before creating a stage.
+    (set! value.schema-version (cast 99 : u32))
+    (+=
+      failures
+      (bad-record
+        (& entry)
+        (& (frame (& value)))
+        (bindings (& sys))
+        "unsupported profile version"))
+    (set! value.schema-version n.profile-schema-version)
+    (set! value.extension-version (cast 1 : u32))
+    (+=
+      failures
+      (bad-record
+        (& entry)
+        (& (frame (& value)))
+        (bindings (& sys))
+        "unsupported profile version"))
+    (+=
+      failures
+      (bad-record
+        (& entry)
+        (& canonical)
+        (bindings "relative")
+        "invalid-binding"))
+    (+=
+      failures
+      (bad-record
+        (& entry)
+        (& canonical)
+        (rv.ToolchainRootBindings
+          rv.bindings-version
+          (__tl_make-array n.NativeRootBinding 0))
+        "missing-binding"))
+    (+=
+      failures
+      (bad-record
+        (& entry)
+        (& canonical)
+        (rv.ToolchainRootBindings
+          rv.bindings-version
+          (__tl_make-array
+            (n.NativeRootBinding "sysroot" (string.copy (& sys)))
+            (n.NativeRootBinding "sysroot" (string.copy (& sys)))))
+        "duplicate-binding"))
+    (+=
+      failures
+      (check
+        (not (io.file-exists? (string.copy (& entry))))
+        "rejected saves publish nothing"))
     (+=
       failures
       (check
         (string.eq
-          (& (profile_store.save! (& entry) "key one" (& canonical) (& roots)))
-          "")
+          (&
+            (saved
+              (profile_store.save! (& entry) "key one" (& canonical) (& roots))))
+          "saved")
         "save"))
+    (+=
+      failures
+      (check
+        (string.eq
+          (&
+            (saved
+              (profile_store.save! (& entry) "key one" (& canonical) (& roots))))
+          "unchanged")
+        "an identical save leaves the entry untouched"))
     (+=
       failures
       (check
@@ -358,9 +474,16 @@
         failures
         (check
           (string.eq
-            (& (profile_store.save! (& entry) "key one" (& bogus) (& roots)))
-            "")
-          "save a bogus frame"))
+            (&
+              (saved
+                (profile_store.save! (& entry) "key one" (& bogus) (& roots))))
+            "profile frame is not canonical")
+          "a bogus frame is never stored"))
+      (+=
+        failures
+        (write-bytes!
+          (& entry)
+          (& (profile_store.encode-record "key one" (& bogus) (& roots)))))
       (+=
         failures
         (check
@@ -377,8 +500,13 @@
         (check
           (string.eq
             (&
-              (profile_store.save! (& entry) "key two" (& canonical) (& roots)))
-            "")
+              (saved
+                (profile_store.save!
+                  (& entry)
+                  "key two"
+                  (& canonical)
+                  (& roots))))
+            "saved")
           "rewrite"))
       (+=
         failures
@@ -417,18 +545,25 @@
             (& (str_cat.str-cat (string.copy (& dir)) "/sys/usr/lib/libc.a"))
             (& archive)))
         (+= failures (cases (& dir)))
-        (+=
-          failures
-          (check
-            (match (process.output
-              (process.command
-                "/bin/rm"
-                (process.args-cons
-                  "-rf"
-                  (process.args-single (string.copy (& dir))))))
-              [(process.OkProcessOutput out) (= out.status 0)]
-              [_ false])
-            "remove the temporary directory"))
+        (let
+          [files
+            (array
+              (profile_store.entry-path (& dir) "/usr/bin/cc" "dyn-nonpie")
+              (fs.path-join (& dir) "sys/usr/lib/libc.a"))]
+          [dirs (array "sys/usr/lib" "sys/usr" "sys" "")]
+          (for [file (& files)]
+            (+=
+              failures
+              (check
+                (io.result-unit-ok? (fs.try-remove-file file))
+                "remove the test file")))
+          (for [part (& dirs)]
+            (+=
+              failures
+              (check
+                (io.result-unit-ok?
+                  (fs.try-remove-dir (& (fs.path-join (& dir) part))))
+                "remove the temporary directory"))))
         (if (= failures 0)
           42
           1))]
