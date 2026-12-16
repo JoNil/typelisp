@@ -249,11 +249,6 @@
       [else
         (Ok (File input-paths options flags flat-output fix) baseline-options)])))
 
-(define (selfhost-lint-finding-diagnostic
-  [path : String]
-  [finding : lint_core.LintFinding]) : cdiag.CompilerDiagnostic
-  (lint_result.lint-result-finding-diagnostic (& path) (& finding) false))
-
 ;; Rich diagnostics are the human-facing default. `--format flat` preserves the
 ;; historical line-oriented form for scripts and editors that parse it. `source`
 ;; is the file's text, line-indexed once for all of its findings (#7895).
