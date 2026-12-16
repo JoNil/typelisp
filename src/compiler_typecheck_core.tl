@@ -602,8 +602,8 @@
   (slots (__tl_dyn-array TcTypeEnvScopedSlot))
   (slot-count i64)
   ;; Latest slot per out-of-range name. Dense intern ids use the shared
-  ;; epoch-keyed arrays below; this map preserves the unbounded fallback.
-  (lookup-cache (Box tc_i64_i64_map.Map))
+  ;; epoch-keyed arrays below; allocated lazily on first non-dense bind.
+  (lookup-cache (__tl_dyn-array tc_i64_i64_map.Map))
   (lookup-epoch i64)
   (marks (__tl_dyn-array TcTypeEnvScopedMark))
   (mark-count i64)
@@ -2656,7 +2656,7 @@
           state.address
           (__tl_make-array TcTypeEnvScopedSlot 1)
           0
-          (box (tc_i64_i64_map.with-capacity 1))
+          (__tl_make-array tc_i64_i64_map.Map 0)
           2
           (__tl_make-array TcTypeEnvScopedMark 1)
           0
@@ -36066,9 +36066,7 @@
         TcTypeEnvScopedSlot
         (tc-type-env-scoped-capacity slot-capacity))
       0
-      (box
-        (tc_i64_i64_map.with-capacity
-          (tc-type-env-scoped-capacity slot-capacity)))
+      (__tl_make-array tc_i64_i64_map.Map 0)
       lookup-epoch
       (__tl_make-array
         TcTypeEnvScopedMark
@@ -36125,17 +36123,19 @@
               (set!
                 (array-ref dense-lookup old-name-id).epoch
                 (cast (- 0 stack.lookup-epoch) : i32))))
-          (match (tc_i64_i64_map.get
-            (& (__tl-box-place stack.lookup-cache))
-            old-name-id)
-            [(LookupFound old-index)
-              (if (= old-index index)
-                (tc_i64_i64_map.insert-ref!
-                  (&mut (__tl-box-place stack.lookup-cache))
-                  old-name-id
-                  -1)
-                unit)]
-            [(LookupMissing) unit])))
+          (when
+            (> (array-length stack.lookup-cache) 0)
+            (match (tc_i64_i64_map.get
+              (& (array-ref stack.lookup-cache 0))
+              old-name-id)
+              [(LookupFound old-index)
+                (if (= old-index index)
+                  (tc_i64_i64_map.insert-ref!
+                    (&mut (array-ref stack.lookup-cache 0))
+                    old-name-id
+                    -1)
+                  unit)]
+              [(LookupMissing) unit]))))
       (set!
         (array-ref stack.slots index)
         (TcTypeEnvScopedSlot
@@ -36157,8 +36157,13 @@
           (if (>= name-id tc-type-env-scoped-dense-lookup-capacity)
             (set! stack.has-high-non-dense? true)
             (set! stack.has-neg-non-dense? true))
+          (when
+            (= (array-length stack.lookup-cache) 0)
+            (set!
+              stack.lookup-cache
+              (__tl_make-array (tc_i64_i64_map.with-capacity 16))))
           (tc_i64_i64_map.insert-ref!
-            (&mut (__tl-box-place stack.lookup-cache))
+            (&mut (array-ref stack.lookup-cache 0))
             name-id
             index)))
       (when
@@ -36398,14 +36403,12 @@
   [stack : (& stack TcTypeEnvScopedStack)]
   [name-id : i64]) : i64
   (let
-    ;; The lookup cache is interior-mutable through the shared stack: a view
-    ;; of its box shares the map storage it repairs.
-    [lookup-cache : (Box tc_i64_i64_map.Map)
-      (owned_view.compiler-owned-reference-shared-view (& stack.lookup-cache))]
     [index : i64
-      (tc-type-env-scoped-stack-map-cached-index
-        (& (__tl-box-place lookup-cache))
-        name-id)]
+      (if (= (array-length stack.lookup-cache) 0)
+        -2
+        (tc-type-env-scoped-stack-map-cached-index
+          (& (array-ref stack.lookup-cache 0))
+          name-id))]
     (if (= index -2)
       (begin
         (cfg
@@ -36431,10 +36434,15 @@
                 stack
                 name-id
                 (- stack.slot-count 1))]
-            (tc_i64_i64_map.insert-ref!
-              (&mut (__tl-box-place lookup-cache))
-              name-id
-              repaired-index)
+            (unsafe
+              (let
+                [cell : (MutPtr tc_i64_i64_map.Map)
+                  (ptr-cast
+                    (__tl_array-data stack.lookup-cache)
+                    : (MutPtr tc_i64_i64_map.Map))]
+                [cache : tc_i64_i64_map.Map (ptr-read cell)]
+                (tc_i64_i64_map.insert-ref! (&mut cache) name-id repaired-index)
+                (ptr-write! cell cache)))
             repaired-index))))))
 
 (define (tc-type-env-scoped-stack-lookup-index
@@ -114204,6 +114212,60 @@
   (Clean i64)
   (Pending i64 (Box tc_i64_i64_map.Map)))
 
+(defstruct MacroBodyEpochCache
+  (slots (__tl_dyn-array i64))
+  (bases i64)
+  (epoch i64))
+
+(define (macro-body-epoch-cache-invalidate!
+  [cache : (&mut cache MacroBodyEpochCache)]) : unit
+  (if (>= cache.epoch 2147483647)
+    (begin
+      (when
+        (> (array-length cache.slots) 0)
+        (unsafe
+          (runtime.mem-fill8
+            (ptr-cast (__tl_array-data cache.slots) : (MutPtr u8))
+            (array-length cache.slots)
+            0)))
+      (set! cache.epoch 1))
+    (+= cache.epoch 1)))
+
+(define (macro-body-epoch-cache-get!
+  [cache : (&mut cache MacroBodyEpochCache)]
+  [bases : i64]
+  [key : i64]) : i64
+  (when
+    (!= cache.bases bases)
+    (macro-body-epoch-cache-invalidate! cache)
+    (set! cache.bases bases))
+  (if (= (array-length cache.slots) 0)
+    -1
+    (let
+      [i : i64 (shl (bit-and (bit-xor key (shr key 11)) 2047) 1)]
+      [entry : i64 (array-ref cache.slots (+ i 1))]
+      (if (and (= (shr entry 4) cache.epoch) (= (array-ref cache.slots i) key))
+        (bit-and entry 15)
+        -1))))
+
+(define (macro-body-epoch-cache-put!
+  [owner-arena : i64]
+  [cache : (&mut cache MacroBodyEpochCache)]
+  [key : i64]
+  [value : i64]) : unit
+  (when
+    (= (array-length cache.slots) 0)
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle owner-arena))
+      (set! cache.slots (__tl_make-array i64 4096))))
+  (let
+    [i : i64 (shl (bit-and (bit-xor key (shr key 11)) 2047) 1)]
+    (set! (array-ref cache.slots i) key)
+    (set!
+      (array-ref cache.slots (+ i 1))
+      (bit-or (shl cache.epoch 4) (bit-and value 15)))))
+
 ;; Per-program traversal and CTFE handoff state. These fields have one owner and
 ;; lifetime, so keep one flat carrier and avoid compile-time dispatch through
 ;; artificial nested sections.
@@ -114218,6 +114280,7 @@
   (macro-expand-active-module String)
   (macro-expand-macro-name-set tc_i64_i64_map.Map)
   (macro-expand-macro-name-bits (__tl_dyn-array u64))
+  (macro-expand-macro-name-bits-dirty bool)
   (macro-expand-expr-type-macro-name-set tc_i64_i64_map.Map)
   (macro-expand-ctfe-env-ready bool)
   (macro-expand-ctfe-env-value ctfe_support.CtfeEnv)
@@ -114281,16 +114344,13 @@
   (macro-opaque-module-providers-decls i64)
   (macro-opaque-module-providers-decls-data u64)
   ;; Whether each transformer body, by expression id, has a qualified type
-  ;; literal (1) or not (0), for the expression pools at
-  ;; `macro-type-literal-body-bases` (#9633). Reset with the provider caches.
-  (macro-type-literal-bodies tc_i64_i64_map.Map)
-  (macro-type-literal-body-bases i64)
-  ;; The transformer bodies, by expression id in the pools at
-  ;; `macro-inert-body-bases`, in which no macro call can fire, each with the
-  ;; `macro-inert-body-stamp` it was read under. Cleared when the macro name
+  ;; literal (1) or not (0), keyed by expression pools (#9633). Reset with the
+  ;; provider caches.
+  (macro-type-literal-bodies MacroBodyEpochCache)
+  ;; Transformer bodies in which no macro call can fire, each with the
+  ;; `macro-inert-body-stamp` it was read under. Invalidated when the macro name
   ;; set changes, and with the provider caches.
-  (macro-inert-bodies tc_i64_i64_map.Map)
-  (macro-inert-body-bases i64)
+  (macro-inert-bodies MacroBodyEpochCache)
   ;; Canonical dependency-catalog route metrics. The fixed cell belongs to the
   ;; TcJobState's lazy macro-walk storage, so interleaved jobs and resets never
   ;; observe or erase one another's verification counters.
@@ -114402,8 +114462,9 @@
     0
     0
     ""
-    (tc_i64_i64_map.with-capacity 128)
+    (tc_i64_i64_map.with-capacity 0)
     (__tl_make-array u64 0)
+    false
     (tc_i64_i64_map.with-capacity 128)
     false
     (ctfe_support.ctfe-env-empty)
@@ -114456,10 +114517,8 @@
     (tc_i64_i64_map.with-capacity 16)
     -1
     (cast 0 : u64)
-    (tc_i64_i64_map.with-capacity 16)
-    0
-    (tc_i64_i64_map.with-capacity 16)
-    0
+    (MacroBodyEpochCache (__tl_make-array i64 0) 0 1)
+    (MacroBodyEpochCache (__tl_make-array i64 0) 0 1)
     (__tl_make-array i64 13)
     false
     (sym_i64_env.sym-i64-empty)
@@ -122422,6 +122481,18 @@
             out))))
     out))
 
+(define (macro-name-set-insert!
+  [state : TcMacroState]
+  [set : (&mut set tc_i64_i64_map.Map)]
+  [id : i64]) : unit
+  (when
+    (tc_i64_i64_map.needs-grow? set)
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle (tc-macro-state-owner-arena state)))
+      (tc_i64_i64_map.grow! set)))
+  (tc_i64_i64_map.insert-ref! set id 1))
+
 (define (macro-name-set-rebuild!
   [state : TcMacroState]
   [names : TcNameIdList]
@@ -122430,13 +122501,7 @@
   (let
     [cursor : TcNameIdList names]
     (while (not (tc-name-id-list-empty? cursor))
-      (if (tc_i64_i64_map.needs-grow? set)
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle (tc-macro-state-owner-arena state)))
-          (tc_i64_i64_map.grow! set))
-        unit)
-      (tc_i64_i64_map.insert-ref! set (tc-name-id-list-head cursor) 1)
+      (macro-name-set-insert! state set (tc-name-id-list-head cursor))
       (set! cursor (tc-name-id-list-rest cursor)))))
 
 (define (macro-expand-set-macro-names!
@@ -122447,39 +122512,43 @@
       [d : (MutPtr TcMacroWalkStateData) (tc-macro-walk-state-ptr state)]
       [set : tc_i64_i64_map.Map (deref d).macro-expand-macro-name-set]
       [bits : (__tl_dyn-array u64) (deref d).macro-expand-macro-name-bits]
+      [dirty : bool (deref d).macro-expand-macro-name-bits-dirty]
       [c : TcNameIdList names]
-      (if (> (array-length bits) 0)
-        (when
-          (> (tc_i64_i64_map.len (& set)) 0)
-          (runtime.mem-fill8
-            (ptr-cast (__tl_array-data bits) : (MutPtr u8))
-            4096
-            0))
-        (when
-          (not (tc-name-id-list-empty? names))
-          (in-arena
-            (arena.from-raw-handle (tc-macro-state-owner-arena state))
-            (set! bits (__tl_make-array u64 4096)))))
-      (macro-name-set-rebuild! state names (&mut set))
+      (tc-cache-map-clear! (&mut set))
+      (when
+        dirty
+        (runtime.mem-fill8
+          (ptr-cast (__tl_array-data bits) : (MutPtr u8))
+          4096
+          0)
+        (set! dirty false))
       (macro-inert-bodies-clear! state)
       (ctfe_support.ctfe-visible-macro-names-reset-for-state!
         (tc-macro-ctfe-state state))
       (while (not (tc-name-id-list-empty? c))
         (let
           [id : i64 (tc-name-id-list-head c)]
-          (when
-            (and (>= id 0) (< id 262144))
-            (set!
-              (array-ref bits (shr id 6))
-              (bit-or
+          (if (and (>= id 0) (< id 262144))
+            (begin
+              (when
+                (= (array-length bits) 0)
+                (in-arena
+                  (arena.from-raw-handle (tc-macro-state-owner-arena state))
+                  (set! bits (__tl_make-array u64 4096))))
+              (set!
                 (array-ref bits (shr id 6))
-                (shl (cast 1 : u64) (cast (bit-and id 63) : u64)))))
+                (bit-or
+                  (array-ref bits (shr id 6))
+                  (shl (cast 1 : u64) (cast (bit-and id 63) : u64))))
+              (set! dirty true))
+            (macro-name-set-insert! state (&mut set) id))
           (ctfe_support.ctfe-visible-macro-name-add-for-state!
             (tc-macro-ctfe-state state)
             id))
         (set! c (tc-name-id-list-rest c)))
       (set! (deref d).macro-expand-macro-name-set set)
-      (set! (deref d).macro-expand-macro-name-bits bits))))
+      (set! (deref d).macro-expand-macro-name-bits bits)
+      (set! (deref d).macro-expand-macro-name-bits-dirty dirty))))
 
 (define (macro-expand-set-expr-type-macro-names!
   [state : TcMacroState]
@@ -130927,11 +130996,11 @@
       (tc-macro-walk-field state macro-provider-cache)]
     [modules : tc_i64_i64_map.Map
       (tc-macro-walk-field state macro-opaque-module-providers)]
-    [bodies : tc_i64_i64_map.Map
+    [bodies : MacroBodyEpochCache
       (tc-macro-walk-field state macro-type-literal-bodies)]
     (tc-cache-map-clear! (&mut providers))
     (tc-cache-map-clear! (&mut modules))
-    (tc-cache-map-clear! (&mut bodies))
+    (macro-body-epoch-cache-invalidate! (&mut bodies))
     (macro-inert-bodies-clear! state)
     (tc-macro-walk-set! state macro-provider-cache providers)
     (tc-macro-walk-set! state macro-type-literal-bodies bodies)
@@ -132386,35 +132455,25 @@
     (let
       [state : TcMacroState (tc-context-macro-state ctx)]
       [bases : i64 (tc-context-expr-bases ctx)]
-      [bodies : tc_i64_i64_map.Map
+      [bodies : MacroBodyEpochCache
         (tc-macro-walk-field state macro-type-literal-bodies)]
-      (unless
-        (= (tc-macro-walk-field state macro-type-literal-body-bases) bases)
-        (tc-cache-map-clear! (&mut bodies))
-        (tc-macro-walk-set! state macro-type-literal-body-bases bases))
-      (let
-        [cached : i64 (tc_i64_i64_map.get-value-or (& bodies) body-id -1)]
-        (if (>= cached 0)
-          (= cached 1)
-          (let
-            [qualified : bool
-              (macro-expr-qualified-type-literal?
-                ctx
-                (ast.ast-expr-clone-node body))]
-            (when
-              (tc_i64_i64_map.needs-grow? (&mut bodies))
-              (in-arena
-                (unsafe
-                  (arena.from-raw-handle (tc-macro-state-owner-arena state)))
-                (tc_i64_i64_map.grow! (&mut bodies))))
-            (tc_i64_i64_map.insert-ref!
-              (&mut bodies)
-              body-id
-              (if qualified
-                1
-                0))
-            (tc-macro-walk-set! state macro-type-literal-bodies bodies)
-            qualified)))))
+      [cached : i64 (macro-body-epoch-cache-get! (&mut bodies) bases body-id)]
+      (if (>= cached 0)
+        (= cached 1)
+        (let
+          [qualified : bool
+            (macro-expr-qualified-type-literal?
+              ctx
+              (ast.ast-expr-clone-node body))]
+          (macro-body-epoch-cache-put!
+            (tc-macro-state-owner-arena state)
+            (&mut bodies)
+            body-id
+            (if qualified
+              1
+              0))
+          (tc-macro-walk-set! state macro-type-literal-bodies bodies)
+          qualified))))
     (let
       [module-ctx : TcContext
         (cond
@@ -140928,19 +140987,21 @@
               (= base-id cbi.compiler-builtin-id-fix-when)
               (= base-id cbi.compiler-builtin-id-fix-unless)
               (if (and (>= base-id 0) (< base-id 262144))
+                (and
+                  (tc-macro-walk-field state macro-expand-macro-name-bits-dirty)
+                  (!=
+                    (bit-and
+                      (array-ref
+                        (tc-macro-walk-field state macro-expand-macro-name-bits)
+                        (shr base-id 6))
+                      (shl (cast 1 : u64) (cast (bit-and base-id 63) : u64)))
+                    (cast 0 : u64)))
                 (let
-                  [b : (__tl_dyn-array u64)
-                    (tc-macro-walk-field state macro-expand-macro-name-bits)]
+                  [s : tc_i64_i64_map.Map
+                    (tc-macro-walk-field state macro-expand-macro-name-set)]
                   (and
-                    (> (array-length b) 0)
-                    (!=
-                      (bit-and
-                        (array-ref b (shr base-id 6))
-                        (shl (cast 1 : u64) (cast (bit-and base-id 63) : u64)))
-                      (cast 0 : u64))))
-                (tc_i64_i64_map.contains?
-                  (& (tc-macro-walk-field state macro-expand-macro-name-set))
-                  base-id)))]
+                    (> (tc_i64_i64_map.len (& s)) 0)
+                    (tc_i64_i64_map.contains? (& s) base-id)))))]
           [No
             (match (macro-call-callee-name
               expr-bases
@@ -141294,11 +141355,10 @@
 
 (define (macro-inert-bodies-clear! [state : TcMacroState]) : unit
   (let
-    [bodies : tc_i64_i64_map.Map (tc-macro-walk-field state macro-inert-bodies)]
-    (when
-      (> (tc_i64_i64_map.len (& bodies)) 0)
-      (tc_i64_i64_map.clear-ref! (&mut bodies))
-      (tc-macro-walk-set! state macro-inert-bodies bodies))))
+    [bodies : MacroBodyEpochCache
+      (tc-macro-walk-field state macro-inert-bodies)]
+    (macro-body-epoch-cache-invalidate! (&mut bodies))
+    (tc-macro-walk-set! state macro-inert-bodies bodies)))
 
 ;; `macro-expr-id-might-fire?` of a transformer body, which every expansion
 ;; of its macro asks. A body read as unable to fire is remembered when the
@@ -141309,16 +141369,11 @@
   [bases : i64]
   [body-id : i64]) : bool
   (let
-    [bodies : tc_i64_i64_map.Map (tc-macro-walk-field state macro-inert-bodies)]
+    [bodies : MacroBodyEpochCache
+      (tc-macro-walk-field state macro-inert-bodies)]
     [stamp : i64 (macro-inert-body-stamp)]
-    (unless
-      (= (tc-macro-walk-field state macro-inert-body-bases) bases)
-      (tc-cache-map-clear! (&mut bodies))
-      (tc-macro-walk-set! state macro-inert-body-bases bases))
-    (if (= (tc_i64_i64_map.get-value-or (& bodies) body-id -1) stamp)
-      (begin
-        (tc-macro-walk-set! state macro-inert-bodies bodies)
-        false)
+    (if (= (macro-body-epoch-cache-get! (&mut bodies) bases body-id) stamp)
+      false
       (let
         [observed : bool (tc-macro-walk-field state macro-expression-observed)]
         [_reset : unit
@@ -141331,13 +141386,11 @@
           (or observed pending))
         (unless
           (or fires pending)
-          (when
-            (tc_i64_i64_map.needs-grow? (&mut bodies))
-            (in-arena
-              (unsafe
-                (arena.from-raw-handle (tc-macro-state-owner-arena state)))
-              (tc_i64_i64_map.grow! (&mut bodies))))
-          (tc_i64_i64_map.insert-ref! (&mut bodies) body-id stamp))
+          (macro-body-epoch-cache-put!
+            (tc-macro-state-owner-arena state)
+            (&mut bodies)
+            body-id
+            stamp))
         (tc-macro-walk-set! state macro-inert-bodies bodies)
         fires))))
 

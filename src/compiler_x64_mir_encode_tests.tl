@@ -289,6 +289,10 @@
           (str_cat.str-cat "cmov" (cc-name cc) "q")
           (reg-name src1 8)
           (reg-name dst 8))]
+      [(= opcode mir_obj.mir-op-bt)
+        (if (= src1 mir_obj.mir-no-reg)
+          (line2 "btq" (imm-text imm) (reg-name dst 8))
+          (line2 "btq" (reg-name src1 8) (reg-name dst 8)))]
       [(= opcode mir_obj.mir-op-xorps-zero)
         (line2 "xorps" (reg-name dst 16) (reg-name dst 16))]
       [(= opcode mir_obj.mir-op-store-xmm)
@@ -571,3 +575,87 @@
     (test.assert-false
       (direct-valid? (mir_obj.MirInstr push 8 0 0 16 0 0 0 0))
       "push 16")))
+
+(define (bt-ins [mask : i64] [count : i64] [imm : i64]) : mir_obj.MirInstr
+  (mir_obj.MirInstr
+    (cast mir_obj.mir-op-bt : u8)
+    8
+    0
+    (cast mask : u8)
+    (cast count : u8)
+    0
+    0
+    0
+    imm))
+
+(define (bt-bytes-ok
+  [ins : mir_obj.MirInstr]
+  [exp : (& (Array i64 8))]
+  [n : i64]
+  [what : String]) : unit
+  (let
+    [c (mir_obj.mir-code-new)]
+    (mir_obj.mir-encode-instr! (&mut c) (& ins))
+    (test.assert-true c.valid (string.copy (& what)))
+    (test.assert-i64-eq c.len n (string.copy (& what)))
+    (for [i (iterator.range 0 n)]
+      (test.assert-i64-eq
+        (cast (array-ref c.bytes i) : i64)
+        (array-ref exp i)
+        (string.copy (& what))))))
+
+(test
+  x64-mir-bt-low-high-registers-and-imm8-encodings
+  (bt-bytes-ok
+    (bt-ins 7 0 0)
+    (& (array 0x48 0x0f 0xa3 0xc7 0 0 0 0))
+    4
+    "bt %rax, %rdi")
+  (bt-bytes-ok
+    (bt-ins 7 8 0)
+    (& (array 0x4c 0x0f 0xa3 0xc7 0 0 0 0))
+    4
+    "bt %r8, %rdi (REX.R)")
+  (bt-bytes-ok
+    (bt-ins 15 0 0)
+    (& (array 0x49 0x0f 0xa3 0xc7 0 0 0 0))
+    4
+    "bt %rax, %r15 (REX.B)")
+  (bt-bytes-ok
+    (bt-ins 12 13 0)
+    (& (array 0x4d 0x0f 0xa3 0xec 0 0 0 0))
+    4
+    "bt %r13, %r12 (REX.R/REX.B)")
+  (bt-bytes-ok
+    (bt-ins 5 12 0)
+    (& (array 0x4c 0x0f 0xa3 0xe5 0 0 0 0))
+    4
+    "bt %r12, %rbp")
+  (bt-bytes-ok
+    (bt-ins 4 13 0)
+    (& (array 0x4c 0x0f 0xa3 0xec 0 0 0 0))
+    4
+    "bt %r13, %rsp")
+  (bt-bytes-ok
+    (bt-ins 7 255 5)
+    (& (array 0x48 0x0f 0xba 0xe7 0x05 0 0 0))
+    5
+    "bt $5, %rdi")
+  (bt-bytes-ok
+    (bt-ins 12 255 63)
+    (& (array 0x49 0x0f 0xba 0xe4 0x3f 0 0 0))
+    5
+    "bt $63, %r12 (REX.B)")
+  (bt-bytes-ok
+    (bt-ins 4 255 0)
+    (& (array 0x48 0x0f 0xba 0xe4 0x00 0 0 0))
+    5
+    "bt $0, %rsp")
+  (bt-bytes-ok
+    (bt-ins 13 255 5)
+    (& (array 0x49 0x0f 0xba 0xe5 0x05 0 0 0))
+    5
+    "bt $5, %r13 (REX.B)")
+  (test.assert-false (direct-valid? (bt-ins 7 255 256)) "bt imm8 rejects 256")
+  (test.assert-false (direct-valid? (bt-ins 16 0 0)) "bt rejects mask 16")
+  (test.assert-false (direct-valid? (bt-ins 7 16 0)) "bt rejects count 16"))
