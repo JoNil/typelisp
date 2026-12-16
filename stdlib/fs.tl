@@ -238,16 +238,17 @@
 ;: descendant is open, which callers expect to see promptly.
 (cfg
   windows
-  (define fs-windows-transient-retry-attempts : i64
+  (define fs-windows-rename-retry-attempts : i64
     5))
 
-;: Attempts a Windows delete makes before it reports a transient failure.
-;: Something outside the process (a scanner, most likely) can hold a just-run
-;: executable open without delete sharing for over a second after its last
-;: handle closed (#11944, C353): 25 attempts sleep at most 3 s in all.
+;: Attempts a Windows file or directory delete makes before it reports a
+;: transient failure. Something outside the process (a scanner, most likely)
+;: can hold a just-run executable open without delete sharing for over a
+;: second after its last handle closed, and its directory stays non-empty
+;: until then (#11944, C353): 25 attempts sleep at most 3 s in all.
 (cfg
   windows
-  (define fs-windows-unlink-retry-attempts : i64
+  (define fs-windows-delete-retry-attempts : i64
     25))
 
 ;: Return true for Win32 errors that antivirus, the indexer or a pending delete
@@ -269,6 +270,23 @@
   windows
   (define (fs-windows-transient-retry-pause [attempt : i64]) : unit
     (fs-win-sleep (cast (fs-windows-transient-retry-pause-ms attempt) : u32))))
+
+;: After failed attempt `attempt` (1-based) of a Windows path operation allowed
+;: `attempts` tries, sleep and return true when the current Win32 error is
+;: transient and tries remain; otherwise record that error and return false.
+(cfg
+  windows
+  (define (fs-windows-retry-failed-attempt? [attempt : i64] [attempts : i64]) : bool
+    (let
+      [code : i64 (cast (fs-win-get-last-error) : i64)]
+      (if (and (fs-windows-transient-error-code? code) (< attempt attempts))
+        (begin
+          (fs-windows-transient-retry-pause attempt)
+          true)
+        (begin
+          (io.set-error-code
+            (fs-windows-nonzero-status (fs-windows-error-status code)))
+          false)))))
 
 (cfg
   windows
@@ -322,11 +340,12 @@
           (cast -1 : i32))
         (cast 0 : i32)))))
 
-;: Windows `_unlink` replacement via DeleteFileW, retrying transient failures.
+;: Delete one Windows entry with DeleteFileW, or RemoveDirectoryW when
+;: `directory?`, retrying transient failures; 0 on success, else -1.
 (cfg
   windows
   (unsafe
-    (define (fs-windows-unlink [path : (Ptr u8)]) : i32
+    (define (fs-windows-delete-entry [path : (Ptr u8)] [directory? : bool]) : i32
       (let
         [wide : (__tl_dyn-array u16)
           (unsafe
@@ -335,55 +354,48 @@
         [done : bool false]
         [result : i32 (cast -1 : i32)]
         (while (not done)
-          (if (or
-            (= (array-length wide) 0)
-            (=
-              (unsafe
-                (fs-win-delete-file
+          (cond
+            [(and
+              (> (array-length wide) 0)
+              (not
+                (=
                   (unsafe
-                    (ptr-cast (__tl_array-data wide) : (Ptr u16)))))
-              (cast 0 : i32)))
-            (let
-              [code : i64 (cast (fs-win-get-last-error) : i64)]
-              (if (and
-                (fs-windows-transient-error-code? code)
-                (< attempt fs-windows-unlink-retry-attempts))
-                (begin
-                  (fs-windows-transient-retry-pause attempt)
-                  (set! attempt (+ attempt 1)))
-                (begin
-                  (io.set-error-code
-                    (fs-windows-nonzero-status (fs-windows-error-status code)))
-                  (set! done true))))
-            (begin
+                    (let
+                      [wide-path : (Ptr u16)
+                        (unsafe
+                          (ptr-cast (__tl_array-data wide) : (Ptr u16)))]
+                      (if directory?
+                        (fs-win-remove-directory wide-path)
+                        (fs-win-delete-file wide-path))))
+                  (cast 0 : i32))))
               (set! result (cast 0 : i32))
-              (set! done true))))
+              (set! done true)]
+            ;; A path that failed to convert reports its error at once.
+            [(fs-windows-retry-failed-attempt?
+                attempt
+                (if (= (array-length wide) 0)
+                  1
+                  fs-windows-delete-retry-attempts))
+              (set! attempt (+ attempt 1))]
+            [else (set! done true)]))
         result))))
 
-;: Windows `_rmdir` replacement via RemoveDirectoryW.
+;: Windows `_unlink` replacement via DeleteFileW, retrying transient failures.
+(cfg
+  windows
+  (unsafe
+    (define (fs-windows-unlink [path : (Ptr u8)]) : i32
+      (unsafe
+        (fs-windows-delete-entry path false)))))
+
+;: Windows `_rmdir` replacement via RemoveDirectoryW, retrying transient
+;: failures.
 (cfg
   windows
   (unsafe
     (define (fs-windows-rmdir [path : (Ptr u8)]) : i32
-      (if (let
-        [wide : (__tl_dyn-array u16)
-          (unsafe
-            (io.windows-extended-path path))]
-        (or
-          (= (array-length wide) 0)
-          (=
-            (unsafe
-              (fs-win-remove-directory
-                (unsafe
-                  (ptr-cast (__tl_array-data wide) : (Ptr u16)))))
-            (cast 0 : i32))))
-        (begin
-          (let
-            [code : i64 (cast (fs-win-get-last-error) : i64)]
-            (io.set-error-code
-              (fs-windows-nonzero-status (fs-windows-error-status code))))
-          (cast -1 : i32))
-        (cast 0 : i32)))))
+      (unsafe
+        (fs-windows-delete-entry path true)))))
 
 ;: Windows `GetCurrentProcessId` binding for process ids.
 (extern (fs-windows-get-current-process-id) : u32 (:symbol "GetCurrentProcessId"))
@@ -757,18 +769,11 @@
                     (ptr-cast (__tl_array-data wide-destination) : (Ptr u16)))
                   (cast 1 : i32)))
               (cast 0 : i32)))
-            (let
-              [code : i64 (cast (fs-win-get-last-error) : i64)]
-              (if (and
-                (fs-windows-transient-error-code? code)
-                (< attempt fs-windows-transient-retry-attempts))
-                (begin
-                  (fs-windows-transient-retry-pause attempt)
-                  (set! attempt (+ attempt 1)))
-                (begin
-                  (io.set-error-code
-                    (fs-windows-nonzero-status (fs-windows-error-status code)))
-                  (set! done true))))
+            (if (fs-windows-retry-failed-attempt?
+              attempt
+              fs-windows-rename-retry-attempts)
+              (set! attempt (+ attempt 1))
+              (set! done true))
             (begin
               (set! result (cast 0 : i32))
               (set! done true))))
@@ -3917,6 +3922,22 @@
 
 (cfg
   (all test windows)
+  (extern (fs-test-win-tick-count) : u64 (:symbol "GetTickCount64")))
+
+;: Assert that at least 2 s passed since `started`: a delete that fails with a
+;: transient Win32 error first spends its 3 s retry budget (the rename budget
+;: is 100 ms). Sleep may end a timer tick early, hence the margin.
+(cfg
+  (all test windows)
+  (define (fs-test-assert-delete-retried
+    [started : u64]
+    [message : (& message str)]) : unit
+    (fs-test-assert-true
+      (>= (cast (- (fs-test-win-tick-count) started) : i64) 2000)
+      message)))
+
+(cfg
+  (all test windows)
   (define (fs-test-assert-windows-transient-retry) : unit
     (let
       [code : i64 0]
@@ -3929,10 +3950,10 @@
           (or (= code 5) (= code 32) (= code 33) (= code 145))
           "only Win32 5, 32, 33 and 145 retry")
         (+= code 1))
-      (while (< attempt fs-windows-unlink-retry-attempts)
+      (while (< attempt fs-windows-delete-retry-attempts)
         (+= slept (fs-windows-transient-retry-pause-ms attempt))
         (when
-          (< attempt fs-windows-transient-retry-attempts)
+          (< attempt fs-windows-rename-retry-attempts)
           (+= rename-slept (fs-windows-transient-retry-pause-ms attempt)))
         (+= attempt 1))
       (fs-test-assert-i64-eq slept 3000 "delete retries sleep at most 3 s")
@@ -3990,8 +4011,18 @@
         (fs-api-test-try-write-file file "data")
         "write windows status artifact: ")
       (let
+        [file-started : u64 (fs-test-win-tick-count)]
         [file-status : i64 (remove-file-status dir)]
+        [_file-retried : unit
+          (fs-test-assert-delete-retried
+            file-started
+            "windows file delete retries access denied")]
+        [dir-started : u64 (fs-test-win-tick-count)]
         [dir-status : i64 (remove-dir-status dir)]
+        [_dir-retried : unit
+          (fs-test-assert-delete-retried
+            dir-started
+            "windows directory delete retries directory-not-empty")]
         (fs-test-assert-i64-eq
           file-status
           io.io-status-permission-denied

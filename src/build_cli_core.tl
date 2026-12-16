@@ -6659,17 +6659,19 @@
         status
         (let
           [backup : String (str_cat.str-cat path ".previous")]
-          [result : io.ResultIoUnit (fs.try-remove-file-if-exists (& backup))]
-          (+
-            status
-            (build-package-report-stage-cleanup
-              (cfg
-                windows
-                (match result
-                  [(ErrIoUnit (IoPermissionDenied _))
-                    (fs.try-remove-read-only-file (& backup))]
-                  [_ result])
-                result))))))))
+          ;; The backup may be read-only; on Windows, delete it ignoring that
+          ;; attribute rather than retrying a lasting access denied.
+          [result : io.ResultIoUnit
+            (cfg
+              windows
+              (let
+                [removed : io.ResultIoUnit
+                  (fs.try-remove-read-only-file (& backup))]
+                (match removed
+                  [(ErrIoUnit (IoNotFound _)) OkIoUnit]
+                  [_ removed]))
+              (fs.try-remove-file-if-exists (& backup)))]
+          (+ status (build-package-report-stage-cleanup result)))))))
 
 (define (build-package-staged-pdb-path [artifact : (& str)])
   (:cold) : String

@@ -505,9 +505,11 @@ coverage	function:stdlib.fs/file-lock-acquire-shared	unreviewed
 coverage	function:stdlib.fs/file-lock-open-mode	unreviewed
 coverage	function:stdlib.fs/file-lock-try-acquire	unreviewed
 coverage	function:stdlib.fs/file-lock-try-acquire-mode	unreviewed
+coverage	function:stdlib.fs/fs-windows-delete-entry	unreviewed
 coverage	function:stdlib.fs/fs-windows-error-status	unreviewed
 coverage	function:stdlib.fs/fs-windows-file-kind-from-attributes	unreviewed
 coverage	function:stdlib.fs/fs-windows-nonzero-status	unreviewed
+coverage	function:stdlib.fs/fs-windows-retry-failed-attempt?	unreviewed
 coverage	function:stdlib.fs/fs-windows-transient-error-code?	unreviewed
 coverage	function:stdlib.fs/fs-windows-transient-retry-pause-ms	unreviewed
 coverage	function:stdlib.fs/last-separator-index	unreviewed
@@ -1737,6 +1739,7 @@ coverage	value:stdlib.fs/fs-read-dir-buffer-size	unreviewed
 coverage	value:stdlib.fs/fs-status-already-exists	unreviewed
 coverage	value:stdlib.fs/fs-status-range	unreviewed
 coverage	value:stdlib.fs/fs-temp-attempt-limit	unreviewed
+coverage	value:stdlib.fs/fs-windows-delete-retry-attempts	unreviewed
 coverage	value:stdlib.fs/fs-windows-file-attribute-data-size	unreviewed
 coverage	value:stdlib.fs/fs-windows-file-attribute-directory	unreviewed
 coverage	value:stdlib.fs/fs-windows-file-attribute-normal	unreviewed
@@ -1763,9 +1766,8 @@ coverage	value:stdlib.fs/fs-windows-find-name-byte-capacity	unreviewed
 coverage	value:stdlib.fs/fs-windows-obj-case-insensitive	unreviewed
 coverage	value:stdlib.fs/fs-windows-obj-dont-reparse	unreviewed
 coverage	value:stdlib.fs/fs-windows-rename-max-units	unreviewed
+coverage	value:stdlib.fs/fs-windows-rename-retry-attempts	unreviewed
 coverage	value:stdlib.fs/fs-windows-synchronize	unreviewed
-coverage	value:stdlib.fs/fs-windows-transient-retry-attempts	unreviewed
-coverage	value:stdlib.fs/fs-windows-unlink-retry-attempts	unreviewed
 coverage	value:stdlib.fs/owned-tree-max-depth	unreviewed
 coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-at-fdcwd	unreviewed
 coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-at-removedir	unreviewed
