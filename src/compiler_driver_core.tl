@@ -4688,27 +4688,24 @@
   [modules : (& compiler_ast_types.AstDeclModuleList)]
   [pools : compiler_ast_types.AstNodePoolContext]
   [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
-  (events.compiler-phase
-    "lower"
-    input-path
-    (let
-      [cache-scope : String
-        (compiler_load.compiler-load-prelude-cache-key
-          "typecheck-prefix-lower"
-          (& stdlib-roots)
-          cfgs)]
-      (compiler-driver-lower-loaded-program
-        state
-        (compiler_load.compiler-load-dirname input-path)
-        (string.copy input-path)
-        decls
-        (compiler_ast_types.ast-decl-path-list-with-modules paths modules)
-        (compiler-driver-lower-mode-for-target target mode)
-        stdlib-roots
-        cfgs
-        cache-scope
-        pools
-        source-names))))
+  (let
+    [cache-scope : String
+      (compiler_load.compiler-load-prelude-cache-key
+        "typecheck-prefix-lower"
+        (& stdlib-roots)
+        cfgs)]
+    (compiler-driver-lower-loaded-program
+      state
+      (compiler_load.compiler-load-dirname input-path)
+      (string.copy input-path)
+      decls
+      (compiler_ast_types.ast-decl-path-list-with-modules paths modules)
+      (compiler-driver-lower-mode-for-target target mode)
+      stdlib-roots
+      cfgs
+      cache-scope
+      pools
+      source-names)))
 
 (define (compiler-driver-load-and-lower-escaping-with-state-and-retirement
   [state : (& CompilerDriverState)]
@@ -4908,18 +4905,21 @@
                     pools
                     frontend-arena)]
                 [raw : compiler_lower.ResultCompilerLower
-                  (compiler-driver-lower-loaded-file
-                    state
+                  (events.compiler-phase
+                    "lower"
                     input-path
-                    target
-                    stdlib-roots
-                    mode
-                    cfgs
-                    decls
-                    paths
-                    (& modules)
-                    pools
-                    source-names)]
+                    (compiler-driver-lower-loaded-file
+                      state
+                      input-path
+                      target
+                      stdlib-roots
+                      mode
+                      cfgs
+                      decls
+                      paths
+                      (& modules)
+                      pools
+                      source-names))]
                 [checked : CompilerDriverCheckedLowerResult
                   (compiler-driver-state-finish-checked-lower!
                     state
@@ -5171,18 +5171,21 @@
             [handoff : CompilerDriverCheckedLowerHandoff
               (compiler-driver-state-begin-checked-lower! state pools 0)]
             [raw : compiler_lower.ResultCompilerLower
-              (compiler-driver-lower-loaded-file
-                state
+              (events.compiler-phase
+                "lower"
                 input-path
-                target
-                stdlib-roots
-                mode
-                cfgs
-                decls
-                paths
-                (& modules)
-                pools
-                source-names)]
+                (compiler-driver-lower-loaded-file
+                  state
+                  input-path
+                  target
+                  stdlib-roots
+                  mode
+                  cfgs
+                  decls
+                  paths
+                  (& modules)
+                  pools
+                  source-names))]
             [checked : CompilerDriverCheckedLowerResult
               (compiler-driver-state-finish-checked-lower!
                 state
@@ -6064,39 +6067,44 @@
     [verify-error : String
       (compiler_optimize.compiler-opt-debug-verification-error)]
     (if (> (string.string-length verify-error) 0)
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            ""
-            (str_cat.str-cat "IR verification failed: " verify-error)))
-        advisories)
+      (begin
+        (compiler-driver-release-optimize-output!)
+        (Err
+          (box
+            (compiler_diagnostic.compiler-diagnostic-at-start
+              ""
+              (str_cat.str-cat "IR verification failed: " verify-error)))
+          advisories))
       (let
+        [pass? : bool (> (string.string-length dump-pass) 0)]
         [text : String
-          (if (> (string.string-length dump-pass) 0)
+          (if pass?
             (compiler_optimize.compiler-opt-debug-dump-result)
             (compiler_ir_types.compiler-ir-program-render
               structural-session
               type-segment-bases
               (& optimized)))]
-        (if (and
-          (> (string.string-length dump-pass) 0)
-          (= (string.string-length text) 0))
-          (Err
-            (box
-              (compiler_diagnostic.compiler-diagnostic-at-start
-                ""
-                (str_cat.str-cat "optimizer pass '" dump-pass "' did not run")))
-            advisories)
-          (Ok
-            (if (compiler_lower.compiler-lower-state-debug-info lower-state)
-              (str_cat.str-cat
-                text
-                (compiler_lower.compiler-lower-debug-bindings-render
-                  lower-state
-                  (& optimized)
-                  (and (= opt-level 0) (= (string.string-length dump-pass) 0))))
-              text)
-            advisories))))))
+        (if (and pass? (= (string.string-length text) 0))
+          (begin
+            (compiler-driver-release-optimize-output!)
+            (Err
+              (box
+                (compiler_diagnostic.compiler-diagnostic-at-start
+                  ""
+                  (str_cat.str-cat "optimizer pass '" dump-pass "' did not run")))
+              advisories))
+          (let
+            [rendered : String
+              (if (compiler_lower.compiler-lower-state-debug-info lower-state)
+                (str_cat.str-cat
+                  text
+                  (compiler_lower.compiler-lower-debug-bindings-render
+                    lower-state
+                    (& optimized)
+                    (and (= opt-level 0) (not pass?))))
+                text)]
+            (compiler-driver-release-optimize-output!)
+            (Ok rendered advisories)))))))
 
 (define (compiler-driver-emit-ir-lowered-with-level
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -6124,27 +6132,23 @@
         (box (compiler-driver-ty-node-pool-exhausted-diagnostic ""))
         (compiler-driver-advisories-for-job typecheck-state))]
     [(Program optimized _)
-      (let
-        [out : ResultCompilerDriver
-          (if dump-ir
-            (compiler-driver-ir-text-result
-              (cis.intern-structural-session-handle-from-source-names
-                (compiler_typecheck_core.tc-macro-state-source-names
-                  (compiler_typecheck_core.tc-job-state-macro-state
-                    typecheck-state)))
-              (compiler_ast_types.ast-node-pool-context-type-segment-bases
-                pools)
-              optimized
-              dump-pass
-              opt-level
-              lower-state
-              (compiler-driver-advisories-for-job typecheck-state))
-            (Ok
-              (compiler-driver-ir-summary-render
-                (compiler_ir_types.compiler-ir-program-summary (& optimized)))
-              (compiler-driver-advisories-for-job typecheck-state)))]
-        (compiler-driver-release-optimize-output!)
-        out)]))
+      (if dump-ir
+        (compiler-driver-ir-text-result
+          (cis.intern-structural-session-handle-from-source-names
+            (compiler_typecheck_core.tc-macro-state-source-names
+              (compiler_typecheck_core.tc-job-state-macro-state typecheck-state)))
+          (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
+          optimized
+          dump-pass
+          opt-level
+          lower-state
+          (compiler-driver-advisories-for-job typecheck-state))
+        (let
+          [summary : String
+            (compiler-driver-ir-summary-render
+              (compiler_ir_types.compiler-ir-program-summary (& optimized)))]
+          (compiler-driver-release-optimize-output!)
+          (Ok summary (compiler-driver-advisories-for-job typecheck-state))))]))
 
 (define (compiler-driver-emit-ir-lowered-result-with-level
   [lowered : ResultCompilerDriverLowered]
