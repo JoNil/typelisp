@@ -11505,7 +11505,9 @@
     (let
       [out : NormalizeTransfers
         (NormalizeTransfers
-          (normalize_transfer_map.new)
+          (if (> total 0)
+            (normalize_transfer_map.with-capacity (* 2 total))
+            (normalize_transfer_map.new))
           (__tl_make-array i64 total)
           (__tl_make-array i64 total)
           (__tl_make-array i64 total))]
@@ -17040,9 +17042,11 @@
                       old-sources))
                   (let
                     [trimmed : (__tl_dyn-array own.OwnershipInstruction)
-                      (__tl_make-array own.OwnershipInstruction held)]
+                      (unsafe
+                        (__tl_make-array-uninit own.OwnershipInstruction held))]
                     [trimmed-sources : (__tl_dyn-array own.OwnershipSource)
-                      (__tl_make-array own.OwnershipSource held)]
+                      (unsafe
+                        (__tl_make-array-uninit own.OwnershipSource held))]
                     (when
                       (> held 0)
                       (unsafe

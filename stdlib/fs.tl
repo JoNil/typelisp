@@ -798,30 +798,6 @@
           (fs-windows-nonzero-status (fs-windows-last-error-status))
           0)))))
 
-;: Return the UTF-16 units, terminator included, of the full Win32 path that
-;: `path` names in the file-API code page, or zero when it does not resolve.
-(cfg
-  windows
-  (define (windows-full-path-units [path : (& str)]) : i64
-    (unsafe
-      (let
-        [bytes : (__tl_dyn-array u8) (io.c-string path)]
-        [wide : (__tl_dyn-array u16)
-          (io.windows-extended-path (io.array-const-ptr bytes))]
-        [units : i64 (array-length wide)]
-        (cond
-          [(<= units 1) 0]
-          ;; `\\?\UNC\` stands for the two leading separators of `\\server`.
-          [(and
-              (> units 8)
-              (= (array-ref wide 4) (cast 85 : u16))
-              (= (array-ref wide 5) (cast 78 : u16))
-              (= (array-ref wide 6) (cast 67 : u16))
-              (= (array-ref wide 7) (cast 92 : u16)))
-            (- units 6)]
-          [(= (array-ref wide 2) (cast 63 : u16)) (- units 4)]
-          [else units])))))
-
 ;; Both native statuses are captured at their calls. A primary rename error
 ;; survives cleanup. A negative status reports a close failure after commit.
 (cfg

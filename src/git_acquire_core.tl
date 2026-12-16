@@ -296,9 +296,13 @@
 
 (define (exact-want-permitted? [advert : (& proto.GitAdvertisement)]) : bool
   (match (& advert.version)
-    ;; These two permissions are defined by legacy upload-pack. V2's
-    ;; ref-in-want is a different request and does not authorize an exact ID.
-    [(V2) false]
+    ;; V2 advertises no want permissions: the server decides each want and
+    ;; refuses one it does not serve with ERR, which fails as Remote with no
+    ;; retry. The pin is already a canonical full ID of the advertised
+    ;; format, and the fetched pack must still verify as exactly that commit.
+    [(V2) true]
+    ;; Legacy upload-pack defines these two permissions. allow-any alone is
+    ;; not trusted to describe what the server will serve.
     [_
       (or
         (proto.git-advertisement-has-capability?
@@ -840,10 +844,10 @@
   [stage : (& rooted.Directory)]
   [limits : plan.Limits]
   [options : checkout.Options]
-  [cancel : (-> bool)]
+  [cancel : (-> checkout.Poll bool)]
   [report : (&mut Report)]
   [observe : (-> Event unit)]) : ResultInventory
-  (when (cancel) (return (Err (Cancelled))))
+  (when (cancel checkout.Polled) (return (Err (Cancelled))))
   (let
     [store : (& source pack.GitPackStore) (& source.store)]
     [verified : (& source git.GitVerifiedCommit) (& source.commit)]
@@ -856,7 +860,7 @@
           (ptr-cast (ptr-addr-of store) : (Ptr (Ptr pack.GitPackStore)))))]
     [read
       (lambda ([hex : String] [ceiling : i64]) : plan.SourceResult
-        (if (cancel)
+        (if (cancel checkout.Polled)
           (Missing)
           (unsafe
             (source-lookup
@@ -873,7 +877,7 @@
       read
       (checkout.native-digest format))
       [(Err error)
-        (if (cancel)
+        (if (cancel checkout.Polled)
           (Err (Cancelled))
           (Err (Plan error)))]
       [(Ok checked)
@@ -886,7 +890,7 @@
               (set! report.entries entries)
               (set! report.inventory-bytes (string.string-length encoded))
               (observe (CheckoutStaged entries))
-              (when (cancel) (return (Err (Cancelled))))
+              (when (cancel checkout.Polled) (return (Err (Cancelled))))
               (set! report.phase (Indexing))
               (match (inv.git-inventory-decode encoded)
                 [(Ok inventory) (Ok inventory)]
@@ -907,7 +911,7 @@
   [plan-limits : plan.Limits]
   [options : checkout.Options]
   [stage : (& rooted.Directory)]
-  [cancel : (-> bool)]
+  [cancel : (-> checkout.Poll bool)]
   [observe : (-> Event unit)]) : ResultAcquired
   (let
     [counted : Report report]

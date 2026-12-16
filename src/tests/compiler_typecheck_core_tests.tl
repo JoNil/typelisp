@@ -6194,11 +6194,13 @@
               [(Found (I64) _ _ _ _) true]
               [_ false])]
           [repaired-index : i64
-            (match (tc_i64_i64_map.get
-              (& (__tl-box-place stack.lookup-cache))
-              name-id)
-              [(LookupFound index) index]
-              [(LookupMissing) -1])]
+            (if (> (array-length stack.lookup-cache) 0)
+              (match (tc_i64_i64_map.get
+                (& (array-ref stack.lookup-cache 0))
+                name-id)
+                [(LookupFound index) index]
+                [(LookupMissing) -1])
+              -1)]
           [restored-again : bool
             (match (tc_core.tc-type-env-scoped-stack-lookup-id stack name-id)
               [(Found (I64) _ _ _ _) true]
@@ -20197,3 +20199,365 @@
                   (> (string.string-length (& key)) 400000)
                   "15k key contains all decl fragments")]
               [(No) (test.assert-true false "expected 15k prefix candidate")])))))))
+
+(cfg
+  test
+  (test
+    tc-macro-name-set-bitset-and-out-of-range-fallback-parity
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          (tc_core.tc-job-state-new))]
+      [state : tc_core.TcMacroState (tc_core.tc-context-macro-state ctx)]
+      [expr-bases : i64 (tc_core.tc-context-expr-bases ctx)]
+      [in-a : i64 (ci.intern "c356_macro_in_a")]
+      [in-b : i64 (ci.intern "c356_macro_in_b")]
+      [in-miss : i64 (ci.intern "c356_macro_in_miss")]
+      [high-a : i64 262144]
+      [high-b : i64 300001]
+      [high-miss : i64 300002]
+      [pair-high-a : i64 (csym.compiler-composite-pair-key-id in-a high-a)]
+      [pair-high-b : i64 (csym.compiler-composite-pair-key-id in-a high-b)]
+      [pair-high-miss : i64
+        (csym.compiler-composite-pair-key-id in-a high-miss)]
+      ;; (1) In-range names populate only the 32 KiB bitset; fallback map stays empty.
+      (tc_core.macro-expand-set-macro-names!
+        state
+        (tc_core.tc-name-id-list-add
+          (tc_core.tc-name-id-list-add (Nil) in-a)
+          in-b))
+      (let
+        [walk : tc_core.TcMacroWalkStateData
+          (tc_core.tc-macro-walk-state-data state)]
+        (test.assert-i64-eq
+          (tc_i64_i64_map.len (& walk.macro-expand-macro-name-set))
+          0
+          "in-range macro names must not enter fallback map")
+        (test.assert-true
+          walk.macro-expand-macro-name-bits-dirty
+          "in-range macro names mark bitset dirty")
+        (test.assert-i64-eq
+          (array-length walk.macro-expand-macro-name-bits)
+          4096
+          "bitset allocated at 4096 u64 words"))
+      (test.assert-true
+        (tc_core.macro-call-callee-maybe-macro-ref?
+          expr-bases
+          state
+          (& (ast.AstExpr.Var in-a)))
+        "in-range macro a matches")
+      (test.assert-true
+        (tc_core.macro-call-callee-maybe-macro-ref?
+          expr-bases
+          state
+          (& (ast.AstExpr.Var in-b)))
+        "in-range macro b matches")
+      (test.assert-true
+        (not
+          (tc_core.macro-call-callee-maybe-macro-ref?
+            expr-bases
+            state
+            (& (ast.AstExpr.Var in-miss))))
+        "absent in-range name does not match")
+      ;; (2) Rebuild with out-of-range + different in-range clears prior bitset bits.
+      (tc_core.macro-expand-set-macro-names!
+        state
+        (tc_core.tc-name-id-list-add
+          (tc_core.tc-name-id-list-add
+            (tc_core.tc-name-id-list-add (Nil) in-b)
+            high-a)
+          high-b))
+      (let
+        [walk : tc_core.TcMacroWalkStateData
+          (tc_core.tc-macro-walk-state-data state)]
+        (test.assert-i64-eq
+          (tc_i64_i64_map.len (& walk.macro-expand-macro-name-set))
+          2
+          "only out-of-range ids enter fallback map"))
+      (test.assert-true
+        (not
+          (tc_core.macro-call-callee-maybe-macro-ref?
+            expr-bases
+            state
+            (& (ast.AstExpr.Var in-a))))
+        "cleared in-range macro a no longer matches")
+      (test.assert-true
+        (tc_core.macro-call-callee-maybe-macro-ref?
+          expr-bases
+          state
+          (& (ast.AstExpr.Var in-b)))
+        "retained in-range macro b still matches")
+      (test.assert-true
+        (tc_core.macro-call-callee-maybe-macro-ref?
+          expr-bases
+          state
+          (& (ast.AstExpr.Var pair-high-a)))
+        "out-of-range >=262144 macro a matches via fallback map")
+      (test.assert-true
+        (tc_core.macro-call-callee-maybe-macro-ref?
+          expr-bases
+          state
+          (& (ast.AstExpr.Var pair-high-b)))
+        "out-of-range macro b matches via fallback map")
+      (test.assert-true
+        (not
+          (tc_core.macro-call-callee-maybe-macro-ref?
+            expr-bases
+            state
+            (& (ast.AstExpr.Var pair-high-miss))))
+        "absent out-of-range name misses")
+      ;; (3) Empty rebuild clears both bitset dirty flag and fallback map.
+      (tc_core.macro-expand-set-macro-names! state (Nil))
+      (let
+        [walk : tc_core.TcMacroWalkStateData
+          (tc_core.tc-macro-walk-state-data state)]
+        (test.assert-true
+          (not walk.macro-expand-macro-name-bits-dirty)
+          "empty rebuild clears bitset dirty flag")
+        (test.assert-i64-eq
+          (tc_i64_i64_map.len (& walk.macro-expand-macro-name-set))
+          0
+          "empty rebuild clears fallback map"))
+      (test.assert-true
+        (not
+          (tc_core.macro-call-callee-maybe-macro-ref?
+            expr-bases
+            state
+            (& (ast.AstExpr.Var in-b))))
+        "in-range name misses after empty rebuild")
+      (test.assert-true
+        (not
+          (tc_core.macro-call-callee-maybe-macro-ref?
+            expr-bases
+            state
+            (& (ast.AstExpr.Var pair-high-a))))
+        "out-of-range name misses after empty rebuild"))))
+
+(cfg
+  test
+  (test
+    tc-type-env-scoped-stack-dense-vs-lazy-non-dense-lookup-cache
+    (let
+      [stack : tc_core.TcTypeEnvScopedStack
+        (tc-type-env-scoped-stack-with-capacity 8 4)]
+      [d1 : i64 (ci.intern "c356_scoped_dense_1")]
+      [d2 : i64 (ci.intern "c356_scoped_dense_2")]
+      [high-id : i64 (+ tc_core.tc-type-env-scoped-dense-lookup-capacity 41)]
+      [neg-id : i64 -77]
+      ;; Fresh stack does not eagerly allocate lookup-cache.
+      (test.assert-i64-eq
+        (array-length stack.lookup-cache)
+        0
+        "fresh scoped stack leaves lookup-cache unallocated")
+      ;; Dense binds and lookups never allocate lookup-cache.
+      (tc_core.tc-type-env-scoped-stack-bind-id! (&mut stack) d1 (I64))
+      (tc_core.tc-type-env-scoped-stack-bind-id! (&mut stack) d2 (Bool))
+      (test.assert-i64-eq
+        (array-length stack.lookup-cache)
+        0
+        "dense binds keep lookup-cache unallocated")
+      (test.assert-true
+        (match (tc_core.tc-type-env-scoped-stack-lookup-id (& stack) d1)
+          [(Found (I64) _ _ _ _) true]
+          [_ false])
+        "dense lookup d1 succeeds")
+      (test.assert-true
+        (match (tc_core.tc-type-env-scoped-stack-lookup-id (& stack) high-id)
+          [(Missing) true]
+          [_ false])
+        "absent high non-dense lookup misses without allocating")
+      (test.assert-true
+        (match (tc_core.tc-type-env-scoped-stack-lookup-id (& stack) neg-id)
+          [(Missing) true]
+          [_ false])
+        "absent negative non-dense lookup misses without allocating")
+      (test.assert-i64-eq
+        (array-length stack.lookup-cache)
+        0
+        "non-dense misses do not allocate lookup-cache")
+      ;; First non-dense bind lazily allocates lookup-cache (len 1).
+      (let
+        [mark-before : tc_core.TcTypeEnvScopedMark
+          (tc-type-env-scoped-stack-save! (&mut stack))]
+        (tc_core.tc-type-env-scoped-stack-bind-id!
+          (&mut stack)
+          high-id
+          (String))
+        (test.assert-i64-eq
+          (array-length stack.lookup-cache)
+          1
+          "first high non-dense bind lazily allocates lookup-cache")
+        (test.assert-true
+          (match (tc_core.tc-type-env-scoped-stack-lookup-id (& stack) high-id)
+            [(Found (String) _ _ _ _) true]
+            [_ false])
+          "high non-dense lookup resolves")
+        ;; Negative non-dense bind reuses the same lazily allocated map.
+        (tc_core.tc-type-env-scoped-stack-bind-id! (&mut stack) neg-id (F64))
+        (test.assert-true
+          (match (tc_core.tc-type-env-scoped-stack-lookup-id (& stack) neg-id)
+            [(Found (F64) _ _ _ _) true]
+            [_ false])
+          "negative non-dense lookup resolves")
+        ;; Restore + overwrite with dense binding invalidates old non-dense cache slot.
+        (tc_core.tc-type-env-scoped-stack-restore! (&mut stack) mark-before)
+        (tc_core.tc-type-env-scoped-stack-bind-id! (&mut stack) d2 (String))
+        (test.assert-true
+          (match (tc_core.tc-type-env-scoped-stack-lookup-id (& stack) high-id)
+            [(Missing) true]
+            [_ false])
+          "restored and overwritten high non-dense id misses cleanly")
+        (test.assert-true
+          (match (tc_core.tc-type-env-scoped-stack-lookup-id (& stack) neg-id)
+            [(Missing) true]
+            [_ false])
+          "restored negative non-dense id misses cleanly")
+        (test.assert-true
+          (match (tc_core.tc-type-env-scoped-stack-lookup-id (& stack) d2)
+            [(Found (String) _ _ _ _) true]
+            [_ false])
+          "dense overwrite resolves new type")))))
+
+(cfg
+  test
+  (test
+    tc-macro-body-epoch-cache-invalidation-and-wrap
+    (let
+      [_builtins : unit (cbi.compiler-builtin-initialize-for-parse!)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          (tc_core.tc-job-state-new))]
+      [state : tc_core.TcMacroState (tc_core.tc-context-macro-state ctx)]
+      [owner : i64 (tc_core.tc-macro-state-owner-arena state)]
+      ;; (1) Direct epoch cache: lazy alloc, hit, bases-change invalidation, epoch wrap clear.
+      [cache : tc_core.MacroBodyEpochCache
+        (tc_core.MacroBodyEpochCache (__tl_make-array i64 0) 0 1)]
+      (test.assert-i64-eq
+        (array-length cache.slots)
+        0
+        "epoch cache starts unallocated")
+      (test.assert-i64-eq
+        (tc_core.macro-body-epoch-cache-get! (&mut cache) 100 7)
+        -1
+        "empty cache misses")
+      (test.assert-i64-eq
+        (array-length cache.slots)
+        0
+        "miss does not allocate slots")
+      (tc_core.macro-body-epoch-cache-put! owner (&mut cache) 7 3)
+      (tc_core.macro-body-epoch-cache-put! owner (&mut cache) 0 0)
+      (test.assert-i64-eq
+        (array-length cache.slots)
+        4096
+        "first put allocates 2048-slot table")
+      (test.assert-i64-eq
+        (tc_core.macro-body-epoch-cache-get! (&mut cache) 100 7)
+        3
+        "hit returns stored value")
+      (test.assert-i64-eq
+        (tc_core.macro-body-epoch-cache-get! (&mut cache) 100 0)
+        0
+        "key 0 with value 0 hits unambiguously")
+      ;; Bases change bumps epoch in O(1) and invalidates prior entries.
+      (let
+        [ep-before : i64 cache.epoch]
+        (test.assert-i64-eq
+          (tc_core.macro-body-epoch-cache-get! (&mut cache) 200 7)
+          -1
+          "bases change invalidates prior key")
+        (test.assert-i64-eq
+          cache.epoch
+          (+ ep-before 1)
+          "bases change bumps epoch by 1"))
+      ;; Wrap at max epoch clears slots so pre-wrap epoch-1 entries cannot collide.
+      (let
+        [idx : i64 (shl (bit-and (bit-xor 7 (shr 7 11)) 2047) 1)]
+        (set! (array-ref cache.slots idx) 7)
+        (set! (array-ref cache.slots (+ idx 1)) (bit-or (shl 1 4) 4))
+        (set! cache.epoch 2147483647)
+        (tc_core.macro-body-epoch-cache-invalidate! (&mut cache))
+        (test.assert-i64-eq cache.epoch 1 "epoch wrap resets epoch to 1")
+        (test.assert-i64-eq
+          (array-ref cache.slots (+ idx 1))
+          0
+          "epoch wrap zeroes pre-wrap slots")
+        (test.assert-i64-eq
+          (tc_core.macro-body-epoch-cache-get! (&mut cache) 200 7)
+          -1
+          "stale pre-wrap epoch-1 entry misses after wrap"))
+      ;; (2) End-to-end macro-inert-bodies and macro-type-literal-bodies invalidation.
+      (let
+        [lit-id : i64
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (ast.AstExpr.Literal (ast.AstLiteral.Int 1 "1")))]
+        [call-fn : i64 (ci.intern "c356_inert_macro_target")]
+        [callee-id : i64
+          (ast.ast-node-pool-context-expr-push pools (ast.AstExpr.Var call-fn))]
+        [call-id : i64
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (ast.AstExpr.Call callee-id (ast.ast-expr-list-new)))]
+        [bases : i64 (tc_core.tc-context-expr-bases ctx)]
+        (tc_core.macro-expand-set-macro-names! state (Nil))
+        (test.assert-true
+          (not (tc_core.macro-body-might-fire? state bases call-id))
+          "call to non-macro is inert and memoized")
+        (let
+          [walk : tc_core.TcMacroWalkStateData
+            (tc_core.tc-macro-walk-state-data state)]
+          (test.assert-true
+            (> (array-length walk.macro-inert-bodies.slots) 0)
+            "inert body stored in epoch cache")
+          (let
+            [ep-before : i64 walk.macro-inert-bodies.epoch]
+            ;; Adding call-fn to macro names invalidates macro-inert-bodies via epoch bump.
+            (tc_core.macro-expand-set-macro-names!
+              state
+              (tc_core.tc-name-id-list-add (Nil) call-fn))
+            (test.assert-i64-eq
+              (tc_core.tc-macro-walk-state-data state).macro-inert-bodies.epoch
+              (+ ep-before 1)
+              "macro-expand-set-macro-names! bumps inert-bodies epoch")
+            (test.assert-true
+              (tc_core.macro-body-might-fire? state bases call-id)
+              "previously inert body now fires after macro-name rebuild")))
+        ;; macro-type-literal-bodies populates lazily and bumps epoch on provider reset.
+        (let
+          [_env : ctfe_support.CtfeEnv
+            (tc_core.macro-transformer-type-literal-env
+              ctx
+              0
+              lit-id
+              (& (ast.AstExpr.Literal (ast.AstLiteral.Int 1 "1")))
+              (ctfe_support.ctfe-env-empty))]
+          [walk : tc_core.TcMacroWalkStateData
+            (tc_core.tc-macro-walk-state-data state)]
+          [ep-before : i64 walk.macro-type-literal-bodies.epoch]
+          (test.assert-true
+            (> (array-length walk.macro-type-literal-bodies.slots) 0)
+            "type-literal body cached in epoch cache")
+          (tc_core.macro-provider-caches-reset! state)
+          (test.assert-i64-eq
+            (tc_core.tc-macro-walk-state-data state).macro-type-literal-bodies.epoch
+            (+ ep-before 1)
+            "macro-provider-caches-reset! bumps type-literal-bodies epoch"))))))

@@ -246,7 +246,6 @@ function:stdlib.fs/try-remove-file	ordinary	unreviewed	linux-0 via function:stdl
 function:stdlib.fs/try-remove-file-if-exists	ordinary	addendum	linux-0 via function:stdlib.fs/remove-file-status-owned => function:stdlib.fs/remove-file-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/remove-file-status-owned => function:stdlib.fs/remove-file-status-owned surface:__tl_array-data	-	linux,windows
 function:stdlib.fs/try-remove-read-only-file	ordinary	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
 function:stdlib.fs/try-rename	ordinary	unreviewed	linux-0 via function:stdlib.fs/rename-status-owned => function:stdlib.fs/rename-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/rename-status-owned => function:stdlib.fs/rename-status-owned surface:__tl_array-data	-	linux,windows
-function:stdlib.fs/windows-full-path-units	ordinary	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
 function:stdlib.fs/windows-nt-create-file-relative	unsafe	original	-	windows-0 surface:ptr->int	-	-
 function:stdlib.fs/windows-nt-create-result-normalize	ordinary	unreviewed	present	present	host status and retry policy	-
 function:stdlib.fs/windows?	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	-

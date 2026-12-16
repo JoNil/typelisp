@@ -34,10 +34,14 @@ scratch scope.
 File completion writes all promised bytes, applies regular or executable mode
 on Linux, retains executable intent in the inventory on Windows, and closes
 the file. Pass `true` for `flush-files` to request file-data flush before
-close. The option controls file flushes. Pass `rooted.never-cancelled` when
-there is no cancellation source. The writer checks for cancellation before
-opening the stage, at entry boundaries, after lookup and after closing the
-root. Rooted calls also receive the callback for cancellable native work.
+close. The option controls file flushes. The cancellation callback has its
+own type, `(-> Poll bool)`: a prebuilt interface of the writer names that type
+for the arena checks of every program that imports it, so only functions
+written as polls are asked to store nothing. Pass `never-cancelled` when there
+is no cancellation source. The writer checks for cancellation before opening
+the stage, at entry boundaries, after lookup and after closing the root.
+Rooted calls also receive the callback, as `(-> bool)`, for cancellable native
+work.
 
 Success borrows the exact canonical inventory from the plan after all
 operations and closes succeed. Failures report the entry index and either

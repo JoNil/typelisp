@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/tlci/must-use-inventory.d/build-package.md	stage2-build-package-must-use	@docs	Build and package must-use inventory decisions and rationale.

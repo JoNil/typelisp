@@ -1591,8 +1591,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.fs/try-rename` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.fs/windows-full-path-units` (safe-wrapper, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
-
 - `function:stdlib.fs/windows-nt-create-file-relative` (unsafe-public-api, blocked). Applicability: G2. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.fs/windows?` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
@@ -2905,13 +2903,9 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.process/output` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
 
-- `function:stdlib.process/output-mask-shared-writes` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil/typelisp#7469.
-
 - `function:stdlib.process/output-stderr` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
 
 - `function:stdlib.process/output-stdout` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
-
-- `function:stdlib.process/output-with-creation-mask` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
 
 - `function:stdlib.process/process-checked-count-add` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
 
