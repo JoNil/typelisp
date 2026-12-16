@@ -238,7 +238,7 @@
       (+= swap-planted 1)]
     [else unit]))
 
-(define (swapping-cancel) : bool
+(define (swapping-cancel [_at : stage.Poll]) : bool
   (+= swap-calls 1)
   (when (= swap-trigger 0) (record-open! (observe-open)))
   (when
@@ -606,11 +606,14 @@
 (define race-toggles : i64
   400)
 
-(define (toggle-worker) : i64
-  (for [_ (iterator.range 0 race-toggles)]
-    (unsafe
-      (swap!)))
-  0)
+;; Unsafe: the worker swaps paths of the driver's armed stage without
+;; synchronization; the driver only joins it and never reads its globals
+;; while it runs.
+(unsafe
+  (define (toggle-worker) : i64
+    (for [_ (iterator.range 0 race-toggles)]
+      (swap!))
+    0))
 
 (define (concurrent-race [parent : (& str)] [checked : (& checked plan.Plan)]) : unit
   (for [_ (iterator.range 0 race-rounds)]
@@ -626,7 +629,8 @@
         false)
       (match (worker.spawn
         (lambda () : i64
-          (toggle-worker)))
+          (unsafe
+            (toggle-worker))))
         [(I64SpawnErr reason) (io.panic reason)]
         [(I64SpawnOk toggler)
           (let
@@ -635,7 +639,7 @@
                 checked
                 (& path)
                 suite.record-lookup
-                rooted.never-cancelled
+                stage.never-cancelled
                 (suite.options false))]
             (suite.require
               (= (worker.join-value-or (worker.join toggler) 10) 0)

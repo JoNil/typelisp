@@ -844,10 +844,10 @@
   [stage : (& rooted.Directory)]
   [limits : plan.Limits]
   [options : checkout.Options]
-  [cancel : (-> bool)]
+  [cancel : (-> checkout.Poll bool)]
   [report : (&mut Report)]
   [observe : (-> Event unit)]) : ResultInventory
-  (when (cancel) (return (Err (Cancelled))))
+  (when (cancel checkout.Polled) (return (Err (Cancelled))))
   (let
     [store : (& source pack.GitPackStore) (& source.store)]
     [verified : (& source git.GitVerifiedCommit) (& source.commit)]
@@ -860,7 +860,7 @@
           (ptr-cast (ptr-addr-of store) : (Ptr (Ptr pack.GitPackStore)))))]
     [read
       (lambda ([hex : String] [ceiling : i64]) : plan.SourceResult
-        (if (cancel)
+        (if (cancel checkout.Polled)
           (Missing)
           (unsafe
             (source-lookup
@@ -877,7 +877,7 @@
       read
       (checkout.native-digest format))
       [(Err error)
-        (if (cancel)
+        (if (cancel checkout.Polled)
           (Err (Cancelled))
           (Err (Plan error)))]
       [(Ok checked)
@@ -890,7 +890,7 @@
               (set! report.entries entries)
               (set! report.inventory-bytes (string.string-length encoded))
               (observe (CheckoutStaged entries))
-              (when (cancel) (return (Err (Cancelled))))
+              (when (cancel checkout.Polled) (return (Err (Cancelled))))
               (set! report.phase (Indexing))
               (match (inv.git-inventory-decode encoded)
                 [(Ok inventory) (Ok inventory)]
@@ -911,7 +911,7 @@
   [plan-limits : plan.Limits]
   [options : checkout.Options]
   [stage : (& rooted.Directory)]
-  [cancel : (-> bool)]
+  [cancel : (-> checkout.Poll bool)]
   [observe : (-> Event unit)]) : ResultAcquired
   (let
     [counted : Report report]

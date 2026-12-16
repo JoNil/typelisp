@@ -348,7 +348,7 @@
             (plan.v1-limits)
             (materialize.Options false)
             (& stage)
-            rooted.never-cancelled
+            materialize.never-cancelled
             record)]
         (fixture.require
           (rooted.ok? (rooted.close-directory! (&mut stage)))

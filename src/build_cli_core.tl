@@ -14,6 +14,7 @@
 (import package_profile_core as pkg_profile)
 (import package_dep_core)
 (import package_git_refs as git_refs)
+(import git_checkout_materialize_core as git_checkout)
 (import package_policy_core as pkg_policy)
 
 ;; build_cli_core.tl - Selfhost build command logic.
@@ -2393,8 +2394,8 @@
   [cancel : (-> cache_tx.Checkpoint bool)]
   [mask : i64])
   (:cold) : git_refs.ResultCheckout
-  ;; The connector and the checkout writer retain the poll callback for the
-  ;; lifetime of the fetch.
+  ;; The connector and the checkout writer retain their poll callbacks for
+  ;; the lifetime of the fetch.
   (git_refs.checkout!
     dns
     (& dep.remote)
@@ -2403,6 +2404,10 @@
     (& dep.pin-value)
     stage
     (lambda () : bool
+      (or
+        (cancel cache_tx.Checkout)
+        (build-package-publication-cancelled? mask)))
+    (lambda ([_at : git_checkout.Poll]) : bool
       (or
         (cancel cache_tx.Checkout)
         (build-package-publication-cancelled? mask)))))

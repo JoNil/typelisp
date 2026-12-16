@@ -406,7 +406,8 @@
 
 ;; One active package pin, fetched fresh and verified natively: its commit's
 ;; tree is written through STAGE, which the caller's cache transaction owns,
-;; admits and publishes. Exact IDs are requested as such: the server alone
+;; admits and publishes. CANCELLED? stops the exchange and POLL the checkout,
+;; which polls inside arenas of its own under the writer's own callback type. Exact IDs are requested as such: the server alone
 ;; decides whether it serves one, with no retry, weaker request or fallback.
 (define (checkout!
   [snapshot : (& SystemDns)]
@@ -415,7 +416,8 @@
   [kind : (& str)]
   [value : (& str)]
   [stage : (& rooted.Directory)]
-  [cancelled? : (-> bool)]) : ResultCheckout
+  [cancelled? : (-> bool)]
+  [poll : (-> materialize.Poll bool)]) : ResultCheckout
   (let
     [target (repository-target remote mirror)]
     [pin : git.GitRevSelector
@@ -463,8 +465,8 @@
       (plan.v1-limits)
       (materialize.Options false)
       stage
-      (lambda () : bool
-        (or (cancelled?) (>= (sockets.now-ms 0) deadline)))
+      (lambda ([at : materialize.Poll]) : bool
+        (or (poll at) (>= (sockets.now-ms 0) deadline)))
       (lambda ([_event : acquire.Event]) : unit
         unit))
       [(Err failure)

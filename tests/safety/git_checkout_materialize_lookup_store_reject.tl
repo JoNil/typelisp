@@ -3,7 +3,6 @@
 (import git_checkout_materialize_core as stage)
 (import git_checkout_materialize_tests as suite)
 (import git_checkout_plan_core as plan)
-(import stdlib.fs_rooted as rooted)
 (import stdlib.vector)
 (import (vector.vector i64) as ivec)
 
@@ -21,7 +20,7 @@
       (& checked)
       "stage"
       record-lookup
-      rooted.never-cancelled
+      stage.never-cancelled
       (stage.Options false))
       [(Ok _) 0]
       [(Err _) 1])))
