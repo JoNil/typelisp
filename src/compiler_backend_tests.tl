@@ -52671,12 +52671,14 @@ entry:
   (let
     [fresh : String
       (compiler-backend-sret-reuse-test-text
-        "function @proof() -> u64 vars 3 {
+        "function @proof() -> u64 vars 5 {
          entry:
          %0 = alloc i64
-         %1 = addr_of %0 storage 3
-         %2 = call make([sret arg 0] %1) : u64
-         return %1
+         %1 = alloc i64
+         %2 = alloc i64
+         %3 = addr_of %2 storage 3
+         %4 = call make([sret arg 0] %3) : u64
+         return %3
          }"
         false)]
     [param : String
@@ -52693,7 +52695,7 @@ entry:
          }"
         false)]
     (test.assert-true
-      (string.contains (& fresh) "return %2")
+      (string.contains (& fresh) "return %4")
       (str_cat.str-cat "a fresh slot's later read is the call result: " fresh))
     (test.assert-true
       (and
@@ -52705,32 +52707,36 @@ entry:
   sret-reuse-delayed-local
   (let
     [body : String
-      "function @proof() -> i64 vars 8 {
+      "function @proof() -> i64 vars 12 {
        entry:
        %0 = alloc i64
-       %1 = addr_of %0 storage 3
-       %2 = call make([sret arg 0] %1) : u64
-       %3 = alloc i64
-       %4 = addr_of %3 storage 3
-       %5 = call make([sret arg 0] %4) : u64
-       %6 = call use(%1, %4) : i64
-       store_ptr %1, %6 : i64
-       %7 = load %4 : i64
-       return %7
+       %1 = alloc i64
+       %2 = alloc i64
+       %3 = addr_of %2 storage 3
+       %4 = call make([sret arg 0] %3) : u64
+       %5 = alloc i64
+       %6 = alloc i64
+       %7 = alloc i64
+       %8 = addr_of %7 storage 3
+       %9 = call make([sret arg 0] %8) : u64
+       %10 = call use(%3, %8) : i64
+       store_ptr %3, %10 : i64
+       %11 = load %8 : i64
+       return %11
        }"]
     [small : String
       (compiler-backend-sret-reuse-test-text (string.copy (& body)) true)]
     [fast : String (compiler-backend-sret-reuse-test-text body false)]
     (test.assert-true
       (and
-        (string.contains (& small) "(%1, %5)")
-        (string.contains (& small) "store_ptr %1, %6")
-        (string.contains (& small) "load %5"))
+        (string.contains (& small) "(%3, %9)")
+        (string.contains (& small) "store_ptr %3, %10")
+        (string.contains (& small) "load %9"))
       (str_cat.str-cat
         "only the first pointer crosses a call before use: "
         small))
     (test.assert-true
-      (string.contains (& fast) "(%2, %5)")
+      (string.contains (& fast) "(%4, %9)")
       (str_cat.str-cat "speed mode keeps both returned pointers: " fast))))
 
 (define (compiler-backend-fuse-test-builtin-id [sym : i64]) : i64
