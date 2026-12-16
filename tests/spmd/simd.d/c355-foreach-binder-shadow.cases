@@ -1,5 +1,6 @@
 # A match-arm binder that shadows the foreach index is not read as the index
 # in array subscripts or `%` (#11819).
+target -
 case c355-foreach-binder-shadow-runtime
 source tests/spmd/c355_foreach_binder_shadow.tl
 opt 0 1 2 s
