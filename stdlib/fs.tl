@@ -358,17 +358,16 @@
           (cond
             [(and
               (> (array-length wide) 0)
-              (not
-                (=
-                  (unsafe
-                    (let
-                      [wide-path : (Ptr u16)
-                        (unsafe
-                          (ptr-cast (__tl_array-data wide) : (Ptr u16)))]
-                      (if directory?
-                        (fs-win-remove-directory wide-path)
-                        (fs-win-delete-file wide-path))))
-                  (cast 0 : i32))))
+              (!=
+                (unsafe
+                  (let
+                    [wide-path : (Ptr u16)
+                      (unsafe
+                        (ptr-cast (__tl_array-data wide) : (Ptr u16)))]
+                    (if directory?
+                      (fs-win-remove-directory wide-path)
+                      (fs-win-delete-file wide-path))))
+                (cast 0 : i32)))
               (set! result (cast 0 : i32))
               (set! done true)]
             ;; A path that failed to convert reports its error at once.
