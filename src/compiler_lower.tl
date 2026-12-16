@@ -10232,9 +10232,28 @@
   [body : (& ast.AstExpr)]) : bool
   (> (lower-spmd-inline-expr-cost ctx body) lower-spmd-inline-node-limit))
 
-;; Whether a match arm in EXPR binds a name the loop body around the call binds:
-;; the SIMD planners would read the binder as the loop's own name (#11819), so
-;; such a helper is called rather than spliced.
+;; NAMES with every variable the expressions ARGS read.
+(define (lower-spmd-expr-list-names
+  [ctx : tc_core.TcContext]
+  [args : (& ast.AstExprList)]
+  [names : LowerIdSet]) : LowerIdSet
+  (for [index (iterator.range 0 args.len)]
+    (let
+      [arg : ast.AstExpr
+        (lower-context-expr-get ctx (ast.ast-expr-list-get args index -1))]
+      (match (lower-context-unspan (& ctx) (& arg))
+        [(Var name) (set! names (lower-id-set-insert names name))]
+        [_ unit])
+      (let
+        [ids : ast.AstExprList (ast.ast-expr-list-with-capacity 0)]
+        (ast.ast-expr-child-ids-into! (lower-clone-ast-expr (& arg)) (&mut ids))
+        (set! names (lower-spmd-expr-list-names ctx (& ids) names)))))
+  names)
+
+;; Whether a match arm in EXPR binds a name the loop body around the call binds
+;; or the call's arguments read: the SIMD planners would read the binder as the
+;; loop's own name (#11819), and a substituted argument would read the binder.
+;; Such a helper is called rather than spliced.
 (define (lower-spmd-binds-caller-name?
   [ctx : tc_core.TcContext]
   [expr : (& ast.AstExpr)]
@@ -10833,9 +10852,13 @@
             (lower-spmd-binds-caller-name?
               ctx
               (& body)
-              (if children.spliced
-                (& children.outer)
-                (& shadowed))
+              (&
+                (lower-spmd-expr-list-names
+                  ctx
+                  (& rewritten-args)
+                  (if children.spliced
+                    (lower-id-set-copy (& children.outer) 0)
+                    (lower-id-set-copy (& shadowed) 0))))
               (& (lower-spmd-scope-type-env (& children.caller)))))
             (lower-spmd-preserve-call
               ctx

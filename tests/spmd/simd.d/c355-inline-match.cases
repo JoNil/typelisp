@@ -62,6 +62,39 @@ file c355_match_index_binder.tl
     0))
 end-file
 
+# A substituted argument `(& g)` reads a global the helper's arm binder `g`
+# shadows: the helper is called, so the argument keeps reading the global.
+file c355_match_arg_capture.tl
+(defstruct Pt (x i64) (y i64))
+(define g : Pt (Pt 1000 2000))
+(define g2 : Pt (Pt 1 2))
+(define (h [p : (& Pt)] [y : i64]) : i64 (match g2 [g (+ y (+ g.x p.y))]))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8]) (set! (array-ref out i) (h (& g) i)))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref out j) (h (& g) j)) (return (+ j 1)))
+        (set! j (+ j 1))))
+    (if (= (array-ref out 3) 2004) 0 100)))
+end-file
+
+# The same with a let binder, which inlining renames to a fresh local.
+file c355_let_arg_capture.tl
+(defstruct Pt (x i64) (y i64))
+(define g : Pt (Pt 1000 2000))
+(define g2 : Pt (Pt 1 2))
+(define (h [p : (& Pt)] [y : i64]) : i64 (let [g : Pt g2] (+ y (+ g.x p.y))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8]) (set! (array-ref out i) (h (& g) i)))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref out j) (h (& g) j)) (return (+ j 1)))
+        (set! j (+ j 1))))
+    (if (= (array-ref out 3) 2004) 0 100)))
+end-file
+
 case c355-inline-match-runtime
 source {{work}}/c355_inline_match.tl
 do link-run
@@ -69,5 +102,15 @@ exit 42
 
 case c355-match-index-binder
 source {{work}}/c355_match_index_binder.tl
+do link-run
+exit 0
+
+case c355-match-arg-capture
+source {{work}}/c355_match_arg_capture.tl
+do link-run
+exit 0
+
+case c355-let-arg-capture
+source {{work}}/c355_let_arg_capture.tl
 do link-run
 exit 0
