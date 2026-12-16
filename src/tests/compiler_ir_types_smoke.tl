@@ -2024,6 +2024,8 @@
     [pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 8 8)]
     [key : i64 4611686018427387905]
+    [bit63-key : i64 4611686018427387907]
+    [all-bits-key : i64 4611686018427387909]
     [next : compiler_ir_types.CompilerIrRepresentationIndex
       (compiler_ir_types.compiler-ir-representation-index-empty)]
     (set!
@@ -2050,6 +2052,18 @@
       (&mut next)
       key
       -1)
+    (compiler_ir_types.compiler-ir-representation-index-set-stable-mask!
+      (&mut next)
+      bit63-key
+      (shl 1 63))
+    (compiler_ir_types.compiler-ir-representation-index-set-stable-mask!
+      (&mut next)
+      all-bits-key
+      -1)
+    (compiler_ir_types.compiler-ir-representation-index-set-header-free-mask!
+      (&mut next)
+      bit63-key
+      (shl 1 63))
     (match (compiler_ir_types.compiler-ir-representation-index-kind-for-key
       (& next)
       key)
@@ -2086,7 +2100,28 @@
           (compiler_ir_types.compiler-ir-representation-index-header-free-mask
             (& next)
             777)
-          0))
+          0)
+        (=
+          (compiler_ir_types.compiler-ir-representation-index-stable-mask
+            (& next)
+            bit63-key)
+          (shl 1 63))
+        (compiler_ir_types.compiler-ir-representation-index-stable-mask-known?
+          (& next)
+          bit63-key)
+        (=
+          (compiler_ir_types.compiler-ir-representation-index-stable-mask
+            (& next)
+            all-bits-key)
+          -1)
+        (compiler_ir_types.compiler-ir-representation-index-stable-mask-known?
+          (& next)
+          all-bits-key)
+        (=
+          (compiler_ir_types.compiler-ir-representation-index-header-free-mask
+            (& next)
+            bit63-key)
+          (shl 1 63)))
       (return 3))
     (let
       [cloned : compiler_ir_types.CompilerIrRepresentationIndex
@@ -2123,7 +2158,20 @@
             (& cloned)
             9)
             [(Unknown) true]
-            [_ false]))
+            [_ false])
+          (=
+            (compiler_ir_types.compiler-ir-representation-index-stable-mask
+              (& cloned)
+              bit63-key)
+            (shl 1 63))
+          (compiler_ir_types.compiler-ir-representation-index-stable-mask-known?
+            (& cloned)
+            bit63-key)
+          (=
+            (compiler_ir_types.compiler-ir-representation-index-stable-mask
+              (& cloned)
+              all-bits-key)
+            -1))
         (return 4))
       (let
         [conflict : compiler_ir_types.CompilerIrRepresentationIndex next]

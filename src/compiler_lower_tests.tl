@@ -24515,3 +24515,86 @@
             (& precise)
             cbi.compiler-builtin-id-fix-dollar_lower_dot_precise_type_dce))
         "precise seed counts its builtin key once"))))
+
+(test
+  compiler-lower-id-set-spill-overflow-parity
+  (let
+    [bounded : lower.LowerIdSet (lower.lower-id-set-empty)]
+    (for [index (iterator.range 0 128)]
+      (lower.lower-id-set-add! (&mut bounded) index))
+    (test.assert-true
+      (and
+        (= bounded.len 128)
+        (= bounded.fallback.len 0)
+        (lower.lower-id-set-contains? (& bounded) 0)
+        (lower.lower-id-set-contains? (& bounded) 127)
+        (not (lower.lower-id-set-contains? (& bounded) 128)))
+      "128 entries stay inline with no fallback map")
+    (let
+      [grown : lower.LowerIdSet (lower.lower-id-set-insert-ref (& bounded) 128)]
+      (test.assert-true
+        (and
+          (= bounded.len 128)
+          (= bounded.fallback.len 0)
+          (= grown.len 129)
+          (> grown.fallback.len 0)
+          (lower.lower-id-set-contains? (& grown) 0)
+          (lower.lower-id-set-contains? (& grown) 128)
+          (not (lower.lower-id-set-contains? (& grown) 129)))
+        "insert-ref spills the 129th entry and preserves snapshots")
+      (let
+        [extended : lower.LowerIdSet
+          (lower.lower-id-set-insert-ref (& grown) 129)]
+        [ref-duplicate : lower.LowerIdSet
+          (lower.lower-id-set-insert-ref (& extended) 129)]
+        (test.assert-true
+          (and
+            (= extended.len 130)
+            (> extended.fallback.len 0)
+            (lower.lower-id-set-contains? (& extended) 129)
+            (= ref-duplicate.len 130)
+            (lower.lower-id-set-contains? (& ref-duplicate) 129))
+          "insert-ref preserves spill and dedup parity")
+        (let
+          [duplicate : lower.LowerIdSet
+            (lower.lower-id-set-insert extended 129)]
+          (test.assert-true
+            (and
+              (= duplicate.len 130)
+              (> duplicate.fallback.len 0)
+              (lower.lower-id-set-contains? (& duplicate) 129))
+            "insert preserves spill and dedup parity")))
+      (let
+        [inserted : lower.LowerIdSet
+          (lower.lower-id-set-insert
+            (lower.lower-id-set-copy (& bounded) 0)
+            128)]
+        (test.assert-true
+          (and
+            (= inserted.len 129)
+            (> inserted.fallback.len 0)
+            (lower.lower-id-set-contains? (& inserted) 128))
+          "insert spills a new 129th entry")))
+    (let
+      [items : lower.LowerIdSet (lower.lower-id-set-empty)]
+      [all-found : bool true]
+      [spurious : bool false]
+      (for [index (iterator.range 0 300)]
+        (lower.lower-id-set-add! (&mut items) (* index 3)))
+      (for [index (iterator.range 0 300)]
+        (lower.lower-id-set-add! (&mut items) (* index 3)))
+      (test.assert-i64-eq items.len 300 "len counts unique overflow entries")
+      (test.assert-true
+        (> items.fallback.len 0)
+        "past 128 entries allocate and use the fallback map")
+      (for [index (iterator.range 0 300)]
+        (unless
+          (lower.lower-id-set-contains? (& items) (* index 3))
+          (set! all-found false)))
+      (for [index (iterator.range 0 100)]
+        (when
+          (lower.lower-id-set-contains? (& items) (+ (* index 3) 1))
+          (set! spurious true)))
+      (test.assert-true
+        (and all-found (not spurious))
+        "overflow lookup matches all inserted keys and rejects absent keys"))))

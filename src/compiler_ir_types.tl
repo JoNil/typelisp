@@ -6183,8 +6183,8 @@
         externs)
       canonical)))
 
-;; `word-counts` maps each nominal key to a dense 5-word row in `class-masks`:
-;; count (-1 absent/0 conflict/1 one/>=2 group), class, stable (-1 unknown/present), header, header-free.
+;; `word-counts` maps each key to a dense 6-word row in `class-masks`:
+;; [count, class, stable, header, header-free, flags]; flags bit 0 marks stable known.
 (defstruct CompilerIrRepresentationIndex
   (word-counts ir_i64_i64_map.Map)
   (class-masks (__tl_dyn-array i64))
@@ -6278,7 +6278,7 @@
   [field : i64]
   [fallback : i64]) : i64
   (match (ir_i64_i64_map.get (& index.word-counts) key)
-    [(LookupFound row) (array-ref index.class-masks (+ (* row 5) field))]
+    [(LookupFound row) (array-ref index.class-masks (+ (* row 6) field))]
     [(LookupMissing) fallback]))
 
 (define (cir-rep-write-row!
@@ -6289,11 +6289,12 @@
     [(LookupMissing)
       (let
         [rows : (__tl_dyn-array i64) index.class-masks]
-        [row : i64 (/ (array-length rows) 5)]
+        [row : i64 (/ (array-length rows) 6)]
         (ir_i64_i64_map.insert-ref! (&mut index.word-counts) key row)
         (__tl_array-push! rows -1)
         (__tl_array-push! rows 0)
-        (__tl_array-push! rows -1)
+        (__tl_array-push! rows 0)
+        (__tl_array-push! rows 0)
         (__tl_array-push! rows 0)
         (__tl_array-push! rows 0)
         row)]))
@@ -6301,16 +6302,16 @@
 (define (compiler-ir-representation-index-stable-mask-known?
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : bool
-  (>= (cir-rep-field index key 2 -1) 0))
+  (!= (bit-and (cir-rep-field index key 5 0) 1) 0))
 
 (define (compiler-ir-representation-index-stable-mask
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : i64
   (let
-    [mask : i64 (cir-rep-field index key 2 -1)]
-    (if (< mask 0)
+    [flags : i64 (cir-rep-field index key 5 0)]
+    (if (= (bit-and flags 1) 0)
       0
-      mask)))
+      (cir-rep-field index key 2 0))))
 
 (define (compiler-ir-representation-index-set-stable-mask!
   [index : (&mut index CompilerIrRepresentationIndex)]
@@ -6318,7 +6319,10 @@
   [mask : i64]) : unit
   (let
     [row : i64 (cir-rep-write-row! index key)]
-    (set! (array-ref index.class-masks (+ (* row 5) 2)) mask)))
+    (set! (array-ref index.class-masks (+ (* row 6) 2)) mask)
+    (set!
+      (array-ref index.class-masks (+ (* row 6) 5))
+      (bit-or (array-ref index.class-masks (+ (* row 6) 5)) 1))))
 
 (define (compiler-ir-representation-index-header-mask
   [index : (& index CompilerIrRepresentationIndex)]
@@ -6331,7 +6335,7 @@
   [mask : i64]) : unit
   (let
     [row : i64 (cir-rep-write-row! index key)]
-    (set! (array-ref index.class-masks (+ (* row 5) 3)) mask)
+    (set! (array-ref index.class-masks (+ (* row 6) 3)) mask)
     (set! index.stable-word-masks 1)))
 
 (define (compiler-ir-representation-index-has-header-masks?
@@ -6349,17 +6353,22 @@
   [mask : i64]) : unit
   (let
     [row : i64 (cir-rep-write-row! index key)]
-    (set! (array-ref index.class-masks (+ (* row 5) 4)) mask)))
+    (set! (array-ref index.class-masks (+ (* row 6) 4)) mask)))
 
 (define (compiler-ir-representation-index-kind-for-key
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : CompilerIrRepresentationKind
-  (let
-    [count : i64 (cir-rep-field index key 0 -1)]
-    (cond
-      [(= count 1) KnownOneWord]
-      [(> count 1) (RegisterGroup count (cir-rep-field index key 1 0))]
-      [else Unknown])))
+  (match (ir_i64_i64_map.get (& index.word-counts) key)
+    [(LookupMissing) Unknown]
+    [(LookupFound row)
+      (let
+        [at : i64 (* row 6)]
+        [count : i64 (array-ref index.class-masks at)]
+        (cond
+          [(= count 1) KnownOneWord]
+          [(> count 1)
+            (RegisterGroup count (array-ref index.class-masks (+ at 1)))]
+          [else Unknown]))]))
 
 (define (compiler-ir-representation-index-kind
   [type-segment-bases : i64]
@@ -12134,7 +12143,7 @@
   [class-mask : i64]) : unit
   (let
     [row : i64 (cir-rep-write-row! index key)]
-    [at : i64 (* row 5)]
+    [at : i64 (* row 6)]
     [found : i64 (array-ref index.class-masks at)]
     (if (or
       (< word-count 2)
@@ -12171,7 +12180,7 @@
   [count : i64]) : unit
   (let
     [row : i64 (cir-rep-write-row! index key)]
-    [at : i64 (* row 5)]
+    [at : i64 (* row 6)]
     (when
       (< (array-ref index.class-masks at) 0)
       (set! (array-ref index.class-masks at) count)

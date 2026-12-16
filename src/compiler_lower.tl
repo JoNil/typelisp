@@ -388,13 +388,14 @@
     0))
 
 ;; Contiguous id set: `slots[0, len)` holds the members oldest first, so the old
-;; head-first cons walk is the descending index walk. `lower-id-set-insert` is
-;; persistent and copies into a right-sized array, because callers keep both a
-;; set and an extension of it live at the same time. Only the reach worklist,
-;; which threads one state linearly, uses the in-place push/pop pair.
+;; head-first cons walk is the descending index walk. Inline lookup scans at
+;; most 128 slots; membership past that spills into a lazy fallback map.
+;; `lower-id-set-insert` is persistent and copies into a right-sized array,
+;; because callers keep both a set and an extension of it live at the same time.
 (defstruct LowerIdSet
   (slots (__tl_dyn-array i64))
-  (len i64))
+  (len i64)
+  (fallback lower_i64_i64_map.Map))
 
 (defenum LowerSpmdScalarCallContext
   (No)
@@ -8856,19 +8857,27 @@
         (set! (array-ref epochs.arenas epoch) 0))
       (set! epochs.released (+ epoch 1)))))
 
+(define (lower-id-set-empty-fallback) : lower_i64_i64_map.Map
+  (lower_i64_i64_map.Map
+    (__tl_make-array lower_i64_i64_map.GeneratedHashmapSlot 0)
+    0
+    0))
+
 (define (lower-id-set-empty) : LowerIdSet
-  (LowerIdSet (__tl_make-array i64 0) 0))
+  (LowerIdSet (__tl_make-array i64 0) 0 (lower-id-set-empty-fallback)))
 
 (define (lower-id-set-contains? [items : (& items LowerIdSet)] [name : i64]) : bool
   (let
-    [index : i64 items.len]
-    [found : bool false]
-    (while (and (not found) (> index 0))
+    [index : i64
+      (if (> items.len 128)
+        128
+        items.len)]
+    (while (> index 0)
       (-= index 1)
-      (if (= (array-ref items.slots index) name)
-        (set! found true)
-        unit))
-    found))
+      (when (= (array-ref items.slots index) name) (return true)))
+    (and
+      (> items.fallback.len 0)
+      (lower_i64_i64_map.contains? (& items.fallback) name))))
 
 (define (lower-id-set-copy [items : (& LowerIdSet)] [extra : i64]) : LowerIdSet
   (let
@@ -8876,7 +8885,7 @@
     [slots : (__tl_dyn-array i64) (__tl_make-array i64 (+ len extra))]
     (for [index (iterator.range 0 len)]
       (set! (array-ref slots index) (array-ref items.slots index)))
-    (LowerIdSet slots len)))
+    (LowerIdSet slots len (lower_i64_i64_map.clone-map (& items.fallback)))))
 
 (define (lower-id-set-insert-ref [items : (& LowerIdSet)] [name : i64]) : LowerIdSet
   (if (lower-id-set-contains? items name)
@@ -8888,26 +8897,30 @@
     items
     (lower-id-set-push (lower-id-set-copy (& items) 1) name)))
 
+(define (lower-id-set-append! [items : (&mut items LowerIdSet)] [name : i64]) : unit
+  (let
+    [len : i64 items.len]
+    (if (< len (array-length items.slots))
+      (set! (array-ref items.slots len) name)
+      (__tl_array-push! items.slots name))
+    (when
+      (>= len 128)
+      (when
+        (= items.fallback.len 0)
+        (set! items.fallback (lower_i64_i64_map.with-capacity 256)))
+      (lower_i64_i64_map.insert-ref! (&mut items.fallback) name 1))
+    (set! items.len (+ len 1))))
+
 ;; Push on an exclusively owned set, reusing its backing array. Popping just shrinks `len`,
 ;; which is why the spare tail slot is overwritten in place when it exists.
 (define (lower-id-set-push [items : LowerIdSet] [name : i64]) : LowerIdSet
   (let
-    [slots : (__tl_dyn-array i64) items.slots]
-    [len : i64 items.len]
-    (if (< len (array-length slots))
-      (set! (array-ref slots len) name)
-      (__tl_array-push! slots name))
-    (LowerIdSet slots (+ len 1))))
+    [next : LowerIdSet items]
+    (lower-id-set-append! (&mut next) name)
+    next))
 
 (define (lower-id-set-add! [items : (&mut items LowerIdSet)] [name : i64]) : unit
-  (unless
-    (lower-id-set-contains? items name)
-    (let
-      [len : i64 items.len]
-      (if (< len (array-length items.slots))
-        (set! (array-ref items.slots len) name)
-        (__tl_array-push! items.slots name))
-      (set! items.len (+ len 1)))))
+  (unless (lower-id-set-contains? items name) (lower-id-set-append! items name)))
 
 (define (lower-spmd-inline-empty-helper-stack) : LowerIdSet
   (lower-id-set-empty))
