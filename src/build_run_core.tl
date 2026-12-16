@@ -3048,10 +3048,13 @@
 
 (define (source-tool-inherit-program [command : process.ProcessCommand])
   (:cold) : process.ResultProcessOutput
-  (process.inherit
-    (if (events.machine?)
-      (process.command-with-stdout-to-stderr command)
-      command)))
+  (let
+    [command : process.ProcessCommand
+      (process.command-with-kill-on-parent-exit command)]
+    (process.inherit
+      (if (events.machine?)
+        (process.command-with-stdout-to-stderr command)
+        command))))
 
 ;; Link `request` and run the executable with `args` and the env overrides
 ;; `env`, streaming its output when `inherit` and capturing it otherwise. The

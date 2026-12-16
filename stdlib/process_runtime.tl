@@ -128,7 +128,8 @@
   (inherit-stdout-to-stderr bool)
   (mask-shared-writes bool)
   ;; Sealed launch image descriptor (`-1` executes `executable` by path).
-  (exec-image i64))
+  (exec-image i64)
+  (kill-on-parent-exit bool))
 
 ;: Private captured output data.
 (defstruct ProcessRuntimeOutput
@@ -725,7 +726,8 @@
     stdin
     false
     false
-    -1))
+    -1
+    false))
 
 ;: Construct a private runtime command with an explicit environment policy
 ;: code (`process-runtime-env-inherit` or `process-runtime-env-exact`).
@@ -745,7 +747,8 @@
     stdin
     false
     false
-    -1))
+    -1
+    false))
 
 ;: Return the number of runtime argv entries.
 (define (args-count [args : (& args ProcessRuntimeStringList)]) : i64
@@ -1109,6 +1112,11 @@
       [arg7 : i64]
       [arg8 : i64]
       [arg9 : i64]) : i32 (:symbol "CreateProcessA"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-assign-process-to-job-object [job : i64] [process : i64]) : i32 (:symbol "AssignProcessToJobObject"))))
 
 (cfg
   windows
@@ -1548,7 +1556,9 @@
   ;; Address of an empty C string for `execveat(AT_EMPTY_PATH)`.
   (image-path-addr i64)
   (failed bool)
-  (failure-result i64))
+  (failure-result i64)
+  ;; Zero disables parent-death delivery; otherwise the pre-vfork parent PID.
+  (parent-pid i64))
 
 ;: Spawn state for a child that inherits the caller's stdout and stderr.
 ;: It omits capture descriptors while retaining the stdin and exec-failure
@@ -1569,7 +1579,8 @@
   (exec-w i64)
   (stdout-to-stderr bool)
   (failed bool)
-  (failure-result i64))
+  (failure-result i64)
+  (parent-pid i64))
 
 ;: Exact parent-side interpretation of the close-on-exec status channel.
 (defenum ProcessLinuxExecStatus
@@ -2794,7 +2805,7 @@
     [stdin-file : bool]) : ProcessLinuxSpawn
     (cfg
       windows
-      (ProcessLinuxSpawn 0 0 0 0 0 false 0 0 -1 -1 -1 -1 -1 -1 -1 0 true -38)
+      (ProcessLinuxSpawn 0 0 0 0 0 false 0 0 -1 -1 -1 -1 -1 -1 -1 0 true -38 0)
       (unsafe
         (let
           [exec-cstr : (__tl_dyn-array u8)
@@ -2926,7 +2937,10 @@
             command.exec-image
             (+ exec-addr (- (array-length exec-cstr) 1))
             failed
-            failure-result))))))
+            failure-result
+            (if command.kill-on-parent-exit
+              (syscall 39)
+              0)))))))
 
 ;: Assemble the Linux inherited-stream spawn state. This has the same command,
 ;: cwd, environment, stdin, and exec-failure setup as `linux-prepare`, but
@@ -2952,7 +2966,8 @@
         -1
         false
         true
-        -38)
+        -38
+        0)
       (unsafe
         (let
           [exec-cstr : (__tl_dyn-array u8)
@@ -3056,7 +3071,10 @@
             exec-w
             stdout-to-stderr
             failed
-            failure-result))))))
+            failure-result
+            (if command.kill-on-parent-exit
+              (syscall 39)
+              0)))))))
 
 ;: Record a close result as the next failure without retrying the descriptor.
 (define (linux-record-close [failure : ProcessLinuxFailure] [result : i64]) : ProcessLinuxFailure
@@ -3198,6 +3216,24 @@
           (linux-child-chdir-retry path false))
         result))))
 
+;: Arm parent-death delivery and reject a child whose parent already died.
+(unsafe
+  (define (linux-child-require-parent
+    [exec-w : i64]
+    [marker-addr : i64]
+    [parent-pid : i64]) : unit
+    (unsafe
+      (when
+        (and
+          (> parent-pid 0)
+          (not
+            (cfg
+              windows
+              false
+              (unsafe
+                (and (= (syscall 157 1 9 0 0 0) 0) (= (syscall 110) parent-pid))))))
+        (linux-child-fail exec-w marker-addr process-linux-child-stage-exec)))))
+
 ;: Issue execve once, or `execveat(image, "", AT_EMPTY_PATH)` for a sealed
 ;: image descriptor. A returned result is always a child failure.
 (unsafe
@@ -3323,6 +3359,10 @@
           section
           mask-shared-writes)
         (begin
+          (linux-child-require-parent
+            spawn.exec-w
+            spawn.marker-addr
+            spawn.parent-pid)
           (if (<
             (unsafe
               (linux-child-close
@@ -3527,6 +3567,10 @@
         windows
         (stdlib.process_runtime.linux-exec-child-inherit spawn)
         (begin
+          (linux-child-require-parent
+            spawn.exec-w
+            spawn.marker-addr
+            spawn.parent-pid)
           (if (<
             (unsafe
               (linux-child-close
@@ -4940,6 +4984,7 @@
           (let
             [nonblocking : i64 (syscall 72 spawn.stdin-w 4 2048)]
             (when (< nonblocking 0) (return nonblocking))))
+        (when (> spawn.parent-pid 0) (set! spawn.parent-pid (syscall 39)))
         (let
           [injected : i64 (linux-vfork-injected-result)]
           [leader : i64
@@ -6050,7 +6095,8 @@
     (stdout i64)
     (stderr i64)
     (process i64)
-    (thread i64)))
+    (thread i64)
+    (job i64)))
 
 ;: Keep the first operation failure and the first independent cleanup failure.
 (cfg
@@ -6781,7 +6827,7 @@
                         0
                         0
                         1
-                        (if (!= job 0)
+                        (if (or (!= job 0) command.kill-on-parent-exit)
                           0x80004
                           0x80000)
                         env
@@ -7114,7 +7160,20 @@
       [failure : (&mut ProcessWindowsFailure)]) : unit
       (unsafe
         (when
+          command.kill-on-parent-exit
+          (set! state.job (win-create-job 0 0))
+          (if (= state.job 0)
+            (windows-fail failure "CreateJobObjectA" (windows-last-error) true)
+            (when
+              (= (windows-set-job-limit state.job 0x2000) 0)
+              (windows-fail
+                failure
+                "SetInformationJobObject"
+                (windows-last-error)
+                true))))
+        (when
           (and
+            (= (__tl_string_length (& failure.operation)) 0)
             (windows-prepare-stdio
               state
               failure
@@ -7123,6 +7182,22 @@
               command.inherit-stdout-to-stderr
               false)
             (windows-create command 0 state.stdout state.stderr state failure))
+          (when
+            (and
+              command.kill-on-parent-exit
+              (= (__tl_string_length (& failure.operation)) 0))
+            (if (= (win-assign-process-to-job-object state.job state.process) 0)
+              (begin
+                (windows-fail
+                  failure
+                  "AssignProcessToJobObject"
+                  (windows-last-error)
+                  true)
+                (windows-abort-child state.process failure))
+              (when
+                (= (win-resume-thread state.thread) -1)
+                (windows-fail failure "ResumeThread" (windows-last-error) true)
+                (windows-abort-child state.process failure))))
           (windows-close-owned
             (&mut state.thread)
             failure
@@ -7749,7 +7824,8 @@
         (windows-close-owned
           (&mut state.process)
           failure
-          "CloseHandle(process)")))))
+          "CloseHandle(process)")
+        (windows-close-owned (&mut state.job) failure "CloseHandle(job)")))))
 
 ;: Read back settled capture and release the remaining native handles.
 (cfg
@@ -7818,7 +7894,7 @@
       [capture? : bool]) : ResultProcessRuntimeOutput
       (unsafe
         (let
-          [state : ProcessWindowsSpawn (ProcessWindowsSpawn 0 0 0 0 0 0)]
+          [state : ProcessWindowsSpawn (ProcessWindowsSpawn 0 0 0 0 0 0 0)]
           [failure : ProcessWindowsFailure
             (ProcessWindowsFailure "" 0 false "" 0)]
           [input : (& command ProcessRuntimeMaybeString)
@@ -8014,12 +8090,12 @@
       [section : i64]) : ResultProcessRuntimeChild
       (unsafe
         (let
-          [state : ProcessWindowsSpawn (ProcessWindowsSpawn 0 0 0 0 0 0)]
+          [state : ProcessWindowsSpawn (ProcessWindowsSpawn 0 0 0 0 0 0 0)]
           [failure : ProcessWindowsFailure
             (ProcessWindowsFailure "" 0 false "" 0)]
           [stdin-context : i64 0]
           [job : i64 0]
-          (if contained?
+          (if (or contained? command.kill-on-parent-exit)
             (set!
               job
               (windows-spawn-contained
@@ -8320,6 +8396,7 @@
               claim.stdout-handle
               claim.stderr-handle
               0
+              0
               0)]
           [failure : ProcessWindowsFailure
             (ProcessWindowsFailure "" 0 false "" 0)]
@@ -8342,6 +8419,7 @@
               claim.stdout-handle
               claim.stderr-handle
               claim.pid
+              0
               0)]
           [failure : ProcessWindowsFailure
             (ProcessWindowsFailure "" 0 false "" 0)]

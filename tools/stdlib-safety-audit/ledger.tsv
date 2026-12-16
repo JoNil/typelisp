@@ -313,6 +313,7 @@ coverage	extern:stdlib.process_harness/create-mapping	unreviewed
 coverage	extern:stdlib.process_harness/map-section-view	unreviewed
 coverage	extern:stdlib.process_harness/map-view	unreviewed
 coverage	extern:stdlib.process_harness_record/unmap-view	unreviewed
+coverage	extern:stdlib.process_runtime/win-assign-process-to-job-object	unreviewed
 coverage	extern:stdlib.process_runtime/win-close-handle	unreviewed
 coverage	extern:stdlib.process_runtime/win-create-file	unreviewed
 coverage	extern:stdlib.process_runtime/win-create-job	unreviewed
@@ -970,6 +971,7 @@ coverage	function:stdlib.process/command-with-cwd	unreviewed
 coverage	function:stdlib.process/command-with-env-list	unreviewed
 coverage	function:stdlib.process/command-with-env-unsets	unreviewed
 coverage	function:stdlib.process/command-with-exact-env-list	unreviewed
+coverage	function:stdlib.process/command-with-kill-on-parent-exit	unreviewed
 coverage	function:stdlib.process/command-with-stdin	unreviewed
 coverage	function:stdlib.process/command-with-stdout-to-stderr	unreviewed
 coverage	function:stdlib.process/cwd	unreviewed
@@ -1129,6 +1131,7 @@ coverage	function:stdlib.process_runtime/linux-child-dup2-retry	unreviewed
 coverage	function:stdlib.process_runtime/linux-child-execve	unreviewed
 coverage	function:stdlib.process_runtime/linux-child-fail	unreviewed
 coverage	function:stdlib.process_runtime/linux-child-injected-result	unreviewed
+coverage	function:stdlib.process_runtime/linux-child-require-parent	unreviewed
 coverage	function:stdlib.process_runtime/linux-child-window	unreviewed
 coverage	function:stdlib.process_runtime/linux-child-write-record	unreviewed
 coverage	function:stdlib.process_runtime/linux-children-waitable?	unreviewed

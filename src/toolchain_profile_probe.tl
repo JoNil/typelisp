@@ -851,6 +851,7 @@
         (string-list (& request.env-values)))
       (process.ProcessEnvExact)
       (process.stdin-string (string.copy (& request.stdin)))
+      false
       false)
     (& session.image)
     capture))

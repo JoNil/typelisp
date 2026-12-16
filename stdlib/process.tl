@@ -141,7 +141,8 @@
   (env ProcessEnvList)
   (env-policy ProcessEnvPolicy)
   (stdin ProcessMaybeString)
-  (inherit-stdout-to-stderr bool))
+  (inherit-stdout-to-stderr bool)
+  (kill-on-parent-exit bool))
 
 ;: Captured process result data.
 (defstruct ProcessOutput
@@ -657,6 +658,7 @@
     (env-empty)
     (ProcessEnvInherit)
     (ProcessNoString)
+    false
     false))
 
 ;: Construct a process command from an executable and a vector-backed argv
@@ -666,41 +668,23 @@
 
 ;: Return a copy of `command` with `arg` appended after existing argv entries.
 (define (command-with-arg [command : ProcessCommand] [arg : String]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    (args-append command.argv (args-single arg))
-    command.cwd
-    command.env
-    command.env-policy
-    command.stdin
-    command.inherit-stdout-to-stderr))
+  (set! command.argv (args-append command.argv (args-single arg)))
+  command)
 
 ;: Return a copy of `command` with `args` appended after existing argv entries.
 (define (command-with-args
   [command : ProcessCommand]
   [args : ProcessStringList]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    (args-append command.argv args)
-    command.cwd
-    command.env
-    command.env-policy
-    command.stdin
-    command.inherit-stdout-to-stderr))
+  (set! command.argv (args-append command.argv args))
+  command)
 
 ;: Return a copy of `command` with the full argv list replaced by a
 ;: vector-backed argv buffer converted once at the compatibility boundary.
 (define (command-with-argv-vec
   [command : ProcessCommand]
   [argv : (& argv svec.Vec)]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    (args-from-string-vec argv)
-    command.cwd
-    command.env
-    command.env-policy
-    command.stdin
-    command.inherit-stdout-to-stderr))
+  (set! command.argv (args-from-string-vec argv))
+  command)
 
 ;: Return a copy of `command` with vector-backed args appended after existing
 ;: argv entries through one dense conversion and one append.
@@ -717,18 +701,12 @@
   [cwd : ProcessMaybeString]
   [env : ProcessEnvList]
   [stdin : ProcessMaybeString]) : ProcessCommand
-  (ProcessCommand executable argv cwd env (ProcessEnvInherit) stdin false))
+  (ProcessCommand executable argv cwd env (ProcessEnvInherit) stdin false false))
 
 ;: Return a copy of `command` with cwd set to `cwd`.
 (define (command-with-cwd [command : ProcessCommand] [cwd : String]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    command.argv
-    (ProcessSomeString cwd)
-    command.env
-    command.env-policy
-    command.stdin
-    command.inherit-stdout-to-stderr))
+  (set! command.cwd (ProcessSomeString cwd))
+  command)
 
 ;: Return a copy of `command` with an additional env override, inheriting the
 ;: rest of the parent environment.
@@ -736,28 +714,18 @@
   [command : ProcessCommand]
   [name : String]
   [value : String]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    command.argv
-    command.cwd
-    (env-cons name value command.env)
-    (ProcessEnvInherit)
-    command.stdin
-    command.inherit-stdout-to-stderr))
+  (set! command.env (env-cons name value command.env))
+  (set! command.env-policy (ProcessEnvInherit))
+  command)
 
 ;: Return a copy of `command` with the full env override list replaced,
 ;: inheriting the rest of the parent environment.
 (define (command-with-env-list
   [command : ProcessCommand]
   [env : ProcessEnvList]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    command.argv
-    command.cwd
-    env
-    (ProcessEnvInherit)
-    command.stdin
-    command.inherit-stdout-to-stderr))
+  (set! command.env env)
+  (set! command.env-policy (ProcessEnvInherit))
+  command)
 
 ;: Filter the named entries out of the inherited environment. Explicit
 ;: overrides still apply. An exact environment already controls inheritance.
@@ -769,19 +737,19 @@
     (set! command.env-policy (ProcessEnvInheritWithout names)))
   command)
 
+;: Return a copy of `command` that terminates its child when this process exits.
+(define (command-with-kill-on-parent-exit [command : ProcessCommand]) : ProcessCommand
+  (set! command.kill-on-parent-exit true)
+  command)
+
 ;: Return a copy of `command` whose child environment is exactly `env`; the
 ;: parent environment is not inherited.
 (define (command-with-exact-env-list
   [command : ProcessCommand]
   [env : ProcessEnvList]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    command.argv
-    command.cwd
-    env
-    (ProcessEnvExact)
-    command.stdin
-    command.inherit-stdout-to-stderr))
+  (set! command.env env)
+  (set! command.env-policy (ProcessEnvExact))
+  command)
 
 ;: Return a copy of `command` with one more exact-environment row in front of
 ;: its existing rows; the parent environment is not inherited.
@@ -789,14 +757,9 @@
   [command : ProcessCommand]
   [name : String]
   [value : String]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    command.argv
-    command.cwd
-    (env-cons name value command.env)
-    (ProcessEnvExact)
-    command.stdin
-    command.inherit-stdout-to-stderr))
+  (set! command.env (env-cons name value command.env))
+  (set! command.env-policy (ProcessEnvExact))
+  command)
 
 ;: Return a copy of `command` whose child environment is exactly the
 ;: vector-backed rows, converted to dense public storage.
@@ -816,14 +779,8 @@
 ;: through a pipe. An empty string supplies immediate EOF. Without a stdin
 ;: setting, the child uses the caller's standard input.
 (define (command-with-stdin [command : ProcessCommand] [stdin : String]) : ProcessCommand
-  (ProcessCommand
-    command.executable
-    command.argv
-    command.cwd
-    command.env
-    command.env-policy
-    (ProcessSomeString stdin)
-    command.inherit-stdout-to-stderr))
+  (set! command.stdin (ProcessSomeString stdin))
+  command)
 
 ;: Route the child's stdout to the caller's stderr when using `inherit`.
 ;: Captured execution still returns both streams separately.
@@ -1361,6 +1318,7 @@
         env-policy
         (runtime-maybe-string command.stdin))]
     (set! runtime.inherit-stdout-to-stderr inherit-stdout-to-stderr)
+    (set! runtime.kill-on-parent-exit command.kill-on-parent-exit)
     runtime))
 
 ;: Convert a runtime captured-output result to the public result enum.
