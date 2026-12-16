@@ -1,5 +1,7 @@
 # A dependency's `:invalidate` call with its owner past parameter 62, where a
-# call's masks share one bit (#11953), and a dependency's store into its own
+# call's masks share one bit (#11953; with a function value, #11999's check
+# rejects it first), an owner at 0 next to a kept argument at 64, which once
+# shared its bit, and a dependency's store into its own
 # global under the caller's arena (#11678), and a dependency that gives C a
 # callback that C may call later under another arena (#11702). Each rejected
 # program would read freed memory.
@@ -32,6 +34,13 @@ file dep/src/lib.tl
 (define (wide64 [f : (-> String unit)] [x1 : i64] [x2 : i64] [x3 : i64] [x4 : i64] [x5 : i64] [x6 : i64] [x7 : i64] [x8 : i64] [x9 : i64] [x10 : i64] [x11 : i64] [x12 : i64] [x13 : i64] [x14 : i64] [x15 : i64] [x16 : i64] [x17 : i64] [x18 : i64] [x19 : i64] [x20 : i64] [x21 : i64] [x22 : i64] [x23 : i64] [x24 : i64] [x25 : i64] [x26 : i64] [x27 : i64] [x28 : i64] [x29 : i64] [x30 : i64] [x31 : i64] [x32 : i64] [x33 : i64] [x34 : i64] [x35 : i64] [x36 : i64] [x37 : i64] [x38 : i64] [x39 : i64] [x40 : i64] [x41 : i64] [x42 : i64] [x43 : i64] [x44 : i64] [x45 : i64] [x46 : i64] [x47 : i64] [x48 : i64] [x49 : i64] [x50 : i64] [x51 : i64] [x52 : i64] [x53 : i64] [x54 : i64] [x55 : i64] [x56 : i64] [x57 : i64] [x58 : i64] [x59 : i64] [x60 : i64] [x61 : i64] [x62 : i64] [x63 : i64]
   [o : (arena.Arena r) (:invalidate r)]) : unit
   (f (mks o))
+  (arena.destroy-safe! o))
+
+(define kept64 : String "")
+
+;; The owner at 0 must not exempt what the callee keeps of argument 64.
+(define (wide-own0 [o : (arena.Arena r) (:invalidate r)] [x1 : i64] [x2 : i64] [x3 : i64] [x4 : i64] [x5 : i64] [x6 : i64] [x7 : i64] [x8 : i64] [x9 : i64] [x10 : i64] [x11 : i64] [x12 : i64] [x13 : i64] [x14 : i64] [x15 : i64] [x16 : i64] [x17 : i64] [x18 : i64] [x19 : i64] [x20 : i64] [x21 : i64] [x22 : i64] [x23 : i64] [x24 : i64] [x25 : i64] [x26 : i64] [x27 : i64] [x28 : i64] [x29 : i64] [x30 : i64] [x31 : i64] [x32 : i64] [x33 : i64] [x34 : i64] [x35 : i64] [x36 : i64] [x37 : i64] [x38 : i64] [x39 : i64] [x40 : i64] [x41 : i64] [x42 : i64] [x43 : i64] [x44 : i64] [x45 : i64] [x46 : i64] [x47 : i64] [x48 : i64] [x49 : i64] [x50 : i64] [x51 : i64] [x52 : i64] [x53 : i64] [x54 : i64] [x55 : i64] [x56 : i64] [x57 : i64] [x58 : i64] [x59 : i64] [x60 : i64] [x61 : i64] [x62 : i64] [x63 : i64] [s : String] [x65 : i64]) : unit
+  (set! kept64 s)
   (arena.destroy-safe! o))
 
 (define (keep) : unit (set! kept.text (string.append "safe" "-text")))
@@ -69,6 +78,21 @@ file wide64/src/main.tl
 (define (main) : i64
   (L.wide64 hold 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 (arena.make))
   (string.string-length (& held)))
+end-file
+file ownlow/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file ownlow/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [a (arena.make)]
+    (L.wide-own0 (arena.make) 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 (L.mks a) 0)
+    (arena.destroy-safe! a)
+    (string.string-length (& L.kept64))))
 end-file
 file store/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -145,11 +169,15 @@ end-file
 step wide63
 run build --manifest-path "{{dir}}/wide63/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0212]: typecheck: an :invalidate call cannot pass a value tied to the arena it destroys
+stderr contains error[E0205]: typecheck: `hold` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
 step wide64
 run build --manifest-path "{{dir}}/wide64/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0212]: typecheck: an :invalidate call cannot pass a value tied to the arena it destroys
+stderr contains error[E0205]: typecheck: `hold` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step ownlow
+run build --manifest-path "{{dir}}/ownlow/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
 step store
 run build --manifest-path "{{dir}}/store/typelisp.pkg" --target {{host-target}}
 exit 1
