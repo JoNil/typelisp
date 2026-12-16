@@ -689,6 +689,7 @@ reaches-operation	function:stdlib.msvc/find-on-path	surface:string-ref
 reaches-operation	function:stdlib.msvc/find-on-path	surface:syscall
 reaches-operation	function:stdlib.msvc/find-on-path	surface:unsafe
 reaches-operation	function:stdlib.msvc/find-on-path	surface:while
+reaches-operation	function:stdlib.msvc/find-sdk	surface:!=
 reaches-operation	function:stdlib.msvc/find-sdk	surface:*
 reaches-operation	function:stdlib.msvc/find-sdk	surface:+
 reaches-operation	function:stdlib.msvc/find-sdk	surface:-
@@ -730,6 +731,7 @@ reaches-operation	function:stdlib.msvc/find-sdk	surface:string-ref
 reaches-operation	function:stdlib.msvc/find-sdk	surface:syscall
 reaches-operation	function:stdlib.msvc/find-sdk	surface:unsafe
 reaches-operation	function:stdlib.msvc/find-sdk	surface:while
+reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:!=
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:*
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:+
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:-
@@ -766,6 +768,7 @@ reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:string-ref
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:syscall
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:unsafe
 reaches-operation	function:stdlib.msvc/find-sdk-in-root	surface:while
+reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:!=
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:*
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:+
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:-
@@ -802,6 +805,7 @@ reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:string-ref
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:syscall
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:unsafe
 reaches-operation	function:stdlib.msvc/find-sdk-roots	surface:while
+reaches-operation	function:stdlib.msvc/find-tool	surface:!=
 reaches-operation	function:stdlib.msvc/find-tool	surface:*
 reaches-operation	function:stdlib.msvc/find-tool	surface:+
 reaches-operation	function:stdlib.msvc/find-tool	surface:-
@@ -843,6 +847,7 @@ reaches-operation	function:stdlib.msvc/find-tool	surface:string-ref
 reaches-operation	function:stdlib.msvc/find-tool	surface:syscall
 reaches-operation	function:stdlib.msvc/find-tool	surface:unsafe
 reaches-operation	function:stdlib.msvc/find-tool	surface:while
+reaches-operation	function:stdlib.msvc/find-tool-auto	surface:!=
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:*
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:+
 reaches-operation	function:stdlib.msvc/find-tool-auto	surface:-
@@ -921,6 +926,7 @@ reaches-operation	function:stdlib.msvc/find-tool-configured	surface:string-ref
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:syscall
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:unsafe
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:while
+reaches-operation	function:stdlib.msvc/find-toolset	surface:!=
 reaches-operation	function:stdlib.msvc/find-toolset	surface:*
 reaches-operation	function:stdlib.msvc/find-toolset	surface:+
 reaches-operation	function:stdlib.msvc/find-toolset	surface:-
@@ -961,6 +967,7 @@ reaches-operation	function:stdlib.msvc/find-toolset	surface:string-ref
 reaches-operation	function:stdlib.msvc/find-toolset	surface:syscall
 reaches-operation	function:stdlib.msvc/find-toolset	surface:unsafe
 reaches-operation	function:stdlib.msvc/find-toolset	surface:while
+reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:!=
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:*
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:+
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:-
@@ -996,6 +1003,7 @@ reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:string-ref
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:syscall
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:unsafe
 reaches-operation	function:stdlib.msvc/find-toolset-in-parent	surface:while
+reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:!=
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:*
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:+
 reaches-operation	function:stdlib.msvc/find-toolset-parents	surface:-
@@ -1823,6 +1831,7 @@ reaches-operation	function:stdlib.msvc/test-assert-i64-eq	surface:begin
 reaches-operation	function:stdlib.msvc/test-assert-i64-eq	surface:if
 reaches-operation	function:stdlib.msvc/test-assert-ok-unit	surface:/
 reaches-operation	function:stdlib.msvc/test-assert-ok-unit	surface:begin
+reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:!=
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:*
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:+
 reaches-operation	function:stdlib.msvc/test-assert-sdk-scan	surface:-
@@ -2065,6 +2074,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:string-ref
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:syscall
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:while
+reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:!=
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:*
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:+
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:-
@@ -2107,6 +2117,7 @@ reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:string-ref
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:syscall
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-sdk-scan-main	surface:while
+reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:!=
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:*
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:+
 reaches-operation	function:stdlib.msvc/test-toolset-find-main	surface:-
@@ -2185,6 +2196,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:string-
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:syscall
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:while
+reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:!=
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:*
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:+
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:-
@@ -2227,6 +2239,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:string
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:syscall
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:unsafe
 reaches-operation	function:stdlib.msvc/test-toolset-read-dir-main	surface:while
+reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:!=
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:*
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:+
 reaches-operation	function:stdlib.msvc/test-toolset-scan-entries-main	surface:-

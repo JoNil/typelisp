@@ -43414,10 +43414,6 @@ b_keep:
     [labels-a : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [labels-b : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [scratch-occupied-a : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-    [scratch-inject-labels-b : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [scratch-inject-texts-b : (__tl_dyn-array String)
-      (__tl_make-array String 1)]
-    [scratch-inject-pres-b : (__tl_dyn-array bool) (__tl_make-array bool 1)]
     [b-instrs : ir.CompilerIrInstrSeq
       (compiler-backend-inline-fast-alloc-reused-vreg-instrs)]
     [_configure : unit
@@ -43608,9 +43604,6 @@ b_keep:
       (begin
         (set! (array-ref scratch-occupied-a 0) scratch-all-mask-a)
         (set! (array-ref scratch-occupied-a 1) scratch-all-mask-a)
-        (set! (array-ref scratch-inject-labels-b 0) 73)
-        (set! (array-ref scratch-inject-texts-b 0) "B_CONST\n")
-        (set! (array-ref scratch-inject-pres-b 0) false)
         (be_state.compiler-backend-function-state-set-emit-instr-post-base!
           function-a
           0)
@@ -43646,22 +43639,24 @@ b_keep:
           function-b
           be_state.compiler-backend-scratch-i64-cycle-temp-used-count
           2)
+        ;; Interleave labels and placement to check that each side of the
+        ;; label gets only its own injections, in plan order.
         (be_state.compiler-backend-function-scratch-set-i64!
           function-b
           be_state.compiler-backend-scratch-i64-const-hoist-inject-count
-          1)
+          4)
         (be_state.compiler-backend-function-scratch-set-i64-array!
           function-b
           be_state.compiler-backend-scratch-i64-array-const-hoist-inject-labels
-          scratch-inject-labels-b)
+          (__tl_make-array 73 74 73 73))
         (be_state.compiler-backend-function-scratch-set-string-array!
           function-b
           be_state.compiler-backend-scratch-string-array-const-hoist-inject-texts
-          scratch-inject-texts-b)
+          (__tl_make-array "B_CONST\n" "OTHER\n" "PRE\n" "B_SECOND\n"))
         (be_state.compiler-backend-function-scratch-set-bool-array!
           function-b
           be_state.compiler-backend-scratch-bool-array-const-hoist-inject-pres
-          scratch-inject-pres-b))]
+          (__tl_make-array false false true false)))]
     [fixed-excludes : (__tl_dyn-array String)
       (__tl_make-array "%rcx" "%rax" "%rdx")]
     [scratch-gp-a : String
@@ -43707,7 +43702,19 @@ b_keep:
             function-a
             be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
           2)
-        (string.eq scratch-b-output-before "B_CONST\n"))]
+        (string.eq scratch-b-output-before "B_CONST\nB_SECOND\n")
+        (string.eq
+          (be_scalar.compiler-backend-const-hoist-injection-for
+            function-b
+            73
+            true)
+          "PRE\n")
+        (string.eq
+          (be_scalar.compiler-backend-const-hoist-injection-for
+            function-b
+            74
+            true)
+          ""))]
     [_reset-failed-a : unit
       (be_state.compiler-backend-function-state-reset! function-a)]
     [failure-result : be_state.ResultCompilerBackendBuffer
@@ -51352,7 +51359,7 @@ entry:
           (& (array-ref destinations at))
           (& (array-ref sources at))
           1
-          (compiler-backend-register-group-test-type)
+          (& (compiler-backend-register-group-test-type))
           index
           index.backend-state)
           [(Err _) true]

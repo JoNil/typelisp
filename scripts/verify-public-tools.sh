@@ -53,6 +53,7 @@ cli_transcripts_files() {
                 tests/cli/public-test-selected-import.cases \
                 tests/cli/public-test-entry-identity.cases \
                 tests/cli/public-test-path-deps.cases \
+                tests/cli/public-test-inline-discovery.cases \
                 tests/cli/public-macro-generated-test.cases \
                 tests/cli/public-inline-isolation.cases \
                 tests/cli/public-arena-early-exits.cases \
@@ -88,6 +89,7 @@ cli_transcripts_files() {
                 tests/cli/public-package-fetched-link-args.cases \
                 tests/cli/public-cond-diagnostics.cases \
                 tests/cli/public-reserved-form-names.cases \
+                tests/cli/public-macro-names.cases \
                 tests/cli/public-extern-value-types.cases \
                 tests/cli/public-constructor-function-value.cases
             ;;

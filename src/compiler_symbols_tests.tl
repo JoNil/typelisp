@@ -69,18 +69,20 @@
   (if (<= delta 0)
     unit
     (let
-      [capacity : i64 (array-length map.keys)]
+      [capacity : i64 (shr (array-length map.slots) 1)]
       (for [index (iterator.range 0 capacity)]
-        (if (> (array-ref map.keys index) 0)
-          (let
-            [handle : i64 (array-ref map.values index)]
-            (set!
-              (array-ref map.values index)
-              (compiler-registry-handle-shift-owner-index
-                handle
-                insertion-index
-                delta)))
-          unit)))))
+        (let
+          [at : i64 (shl index 1)]
+          (if (> (array-ref map.slots at) 0)
+            (let
+              [handle : i64 (array-ref map.slots (+ at 1))]
+              (set!
+                (array-ref map.slots (+ at 1))
+                (compiler-registry-handle-shift-owner-index
+                  handle
+                  insertion-index
+                  delta)))
+            unit))))))
 
 (define (compiler-registries-shift-owner-indices
   [registries : csym.CompilerRegistries]
@@ -2217,7 +2219,8 @@
     (csym.compiler-symbol-map-put! (&mut map) 4 21)
     (csym.compiler-symbol-map-put! (&mut map) 16 50)
     (and
-      (= (array-length map.keys) 8)
+      (= (array-length map.slots) 16)
+      (= map.shift 61)
       (= map.len 5)
       (= (csym.compiler-symbol-map-lookup-handle-id (& map) 0) 10)
       (= (csym.compiler-symbol-map-lookup-handle-id (& map) 4) 21)

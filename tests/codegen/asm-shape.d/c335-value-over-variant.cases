@@ -1,0 +1,85 @@
+# The value-or-variant integration programs at -Os; the manifest runs them at
+# -O0 to -O2 (gate stage2-regalloc-backend-asm-shape-gates, #11810, #11833).
+case value-over-variant-alias-os
+source tests/integration/value_over_variant/alias_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-bare-os
+source tests/integration/value_over_variant/bare_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-template-os
+source tests/integration/value_over_variant/template_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-macro-owner-first-os
+source tests/integration/macro_variant_owner/entry_first.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-macro-owner-macro-os
+source tests/integration/macro_variant_owner/entry_macro.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-star-alias-os
+source tests/integration/value_over_variant/star_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-module-os
+source tests/integration/value_over_variant/module_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-reach-module-os
+source tests/integration/value_over_variant/reach_module_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-reach-local-os
+source tests/integration/value_over_variant/reach_local_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-reach-macro-os
+source tests/integration/value_over_variant/reach_macro_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-reach-value-os
+source tests/integration/value_over_variant/reach_value_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case value-over-variant-macro-head-os
+source tests/integration/value_over_variant/macro_head_entry.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42

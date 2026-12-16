@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/macro_variant_owner/*	stage2-regalloc-backend-asm-shape-gates	@corpus	Runs the value-or-variant programs at -Os beside the integration manifest.
+tests/integration/value_over_variant/*	stage2-regalloc-backend-asm-shape-gates	@corpus	Runs the value-or-variant programs at -Os beside the integration manifest.

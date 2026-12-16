@@ -21,7 +21,7 @@ jobs:
   # published at or before the tested merge's main parent. It runs the
   # stage1->stage2->stage3 bootstrap fixpoint over src/main.tl (with a stage4
   # fallback when needed), then runs its gates on the converged compiler.
-  # Each host's gates run in two CI lanes (#7767 slice 2): scripts/ci-gates.d/*.tsv
+  # Each host's gates run in CI lanes (#7767 slice 2; two Linux, three Windows): scripts/ci-gates.d/*.tsv
   # defines every gate and assigns it to exactly one lane per host, and each
   # lane runs scripts/ci-verify.sh --gates with its own gates, their needs and
   # its own bootstrap. No compiler passes between jobs. The gate is
@@ -53,6 +53,10 @@ jobs:
             timeout_minutes: 120
             host_checks: true
           - lane: windows-2
+            os: windows-latest
+            timeout_minutes: 120
+            host_checks: false
+          - lane: windows-3
             os: windows-latest
             timeout_minutes: 120
             host_checks: false
@@ -499,8 +503,8 @@ jobs:
       # for the attempt that executed each lane, that every host gate passed in
       # its owning lane, reads each envelope against this lane's checkout bytes,
       # and matches the converged compiler and the disk parity inputs across
-      # the lanes (the first lane supplies the embedded parity result). Two
-      # lanes finishing together both prove the same envelopes.
+      # the lanes (the first lane supplies the embedded parity result). Lanes
+      # finishing together all prove the same envelopes.
       - name: Prove lane coverage and identity
         id: aggregate
         shell: bash
@@ -510,7 +514,7 @@ jobs:
           host=$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
           scripts/ci-lane.sh finish "$host" "$PWD/target/ci-lane-aggregate" >> "$GITHUB_OUTPUT"
 
-      # Evidence only: a lane finishing together with its sibling may lose the
+      # Evidence only: a lane finishing together with another may lose the
       # race to upload the same merged files, which must not fail the check.
       - name: Upload host CI timing artifact
         if: steps.aggregate.outputs.ready == '1'

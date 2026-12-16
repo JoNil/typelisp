@@ -8,10 +8,11 @@
 # File lists stream over stdin into a single awk process so Windows MSYS2
 # never spawns per-file subshells or hits ARG_MAX.
 
-# Only hosted sibling lanes defer embedded parity to the host aggregate.
+# Only hosted sibling lanes (every lane but HOST-1) defer embedded parity to
+# the host aggregate.
 ci_bootstrap_parity_mode() {
     case "$1:$2" in
-        github:linux-2 | github:windows-2) printf '%s\n' sibling ;;
+        github:linux-[2-9] | github:windows-[2-9]) printf '%s\n' sibling ;;
         *) printf '%s\n' full ;;
     esac
 }
@@ -100,7 +101,7 @@ ci_gates_load() {
         }
         BEGIN {
             expected_header = "id\tpriority\thosts\tlabel\tneeds\tcompiler\tmemory\tlocks\tcommand\tlinux_lane\twindows_lane\tinput_classes\tinput_reason"
-            max_lanes = 2
+            max_lanes = 3
         }
         {
             path = $0
