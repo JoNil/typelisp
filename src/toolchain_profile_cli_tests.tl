@@ -4,13 +4,13 @@
 (import native_link_manifest_core as core)
 (import native_link_manifest_codec as codec)
 (import toolchain_profile_store as store)
+(import toolchain_profile_store_tests as store_fixture)
 (import toolchain_profile_show as show)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_linux_import as li)
 (import tests.toolchain_profile_linux_import_tests as linux-fixture)
 (import toolchain_profile_windows_import_core as wi)
 (import toolchain_profile_windows_import_tests as fixture)
-(import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.fs)
 (import stdlib.io)
@@ -29,7 +29,7 @@
       (match (fs.try-create-temp-dir "typelisp-show")
         [(OkIoString path) path]
         [(ErrIoString why) (io.panic (io.error-message why))])]
-    [path (store.entry-path (& dir) (& profile.id) (& mode))]
+    [path (store.head-path (& dir) (& profile.id) (& mode))]
     [key (store.import-key (& profile.id) (& mode))]
     [limits (core.default-limits)]
     [frame
@@ -37,37 +37,46 @@
         [(NativeBytes bytes) bytes]
         [_ (io.panic "cannot encode fixture")])]
     [saved
-      (match (store.save! (& path) (& key) (& frame) bindings)
-        [(SaveFailed why) why]
+      (match (store.save!
+        (& dir)
+        (& profile.id)
+        (& mode)
+        (& key)
+        (& frame)
+        bindings
+        ""
+        true
+        (store.no-faults))
+        [(or (SaveFailed why) (Conflict why)) why]
         [(Saved) "listed"]
         [_ "unchanged"])]
-    ;; Bypass save admission with an independently checksummed record, using
-    ;; the matching key and file name even for the deliberately false modes.
-    [record (store.encode-record (& key) (& frame) bindings)]
+    [listed? (io.file-exists? (string.copy (& path)))]
+    ;; Bypass save admission with an independently checksummed generation,
+    ;; using the matching key and file name even for the deliberately false
+    ;; modes.
+    [fixture
+      (store_fixture.Fixture
+        (string.copy (& profile.id))
+        (string.copy (& mode))
+        (string.copy (& key))
+        frame
+        (rv.ToolchainRootBindings
+          rv.bindings-version
+          (rv.copy-roots (& bindings.roots))))]
+    [generation (store_fixture.plant! (& dir) (& fixture))]
     (test.assert-true
-      (=
-        (io.file-exists? (string.copy (& path)))
-        (string.eq (& expected) "listed"))
+      (= listed? (string.eq (& expected) "listed"))
       "only a valid import is published")
-    (test.assert-true
-      (io.result-unit-ok?
-        (io.try-write-file (& path) (byte_buf.as-bytes (& record))))
-      "write resealed fixture")
     (let
       [decoded
-        (match (store.decode-record (byte_buf.to-array record))
+        (match (store.load-generation (& dir) (& generation) (& key))
           [(Stale why) why]
           [(Loaded _) "listed"])]
       [actual
         (match (show.show-record (& dir) (& path) true false)
           [(ShowError why) why]
           [(ShowProfile _ _) "listed"])]
-      (test.assert-true
-        (io.result-unit-ok? (fs.try-remove-file (& path)))
-        "remove record")
-      (test.assert-true
-        (io.result-unit-ok? (fs.try-remove-dir (& dir)))
-        "remove directory")
+      (store_fixture.remove-tree (& dir))
       (test.assert-true
         (string.eq (& decoded) (& expected))
         (str_cat.str-cat "decode " (string.copy (& profile.id)) ": " decoded))

@@ -60,12 +60,32 @@ in one is read as written, and a tool whose name contains one is rejected.
 
 The store is the `toolchain-profiles` directory beside the
 [machine-local preferences](packages.md#machine-local-preferences). Each
-record holds a canonical profile frame and separate absolute root bindings
-under one checksum. Keep these records private to the machine. Reimport
-after a move or update. The filename uses the SHA-256 of the full profile
-ID and its mode suffix. An identical record keeps its timestamp. A changed
-record is staged, flushed, closed and atomically replaced. Each mode commits
-independently, so a failed import can leave earlier modes saved.
+import is an immutable generation, `generations/<G>`, of two versioned
+records: `profile` holds the canonical frame and `bindings` the absolute
+root bindings with the profile record's SHA-256. `<G>` is the SHA-256 of
+the bindings record, so it fixes both. A head file per profile ID and mode,
+named by the SHA-256 of the ID, names its current generation. Keep the store
+private to the machine. Reimport after a move or update: identical profile
+bytes under moved roots become a new generation.
+
+Writers hold the stable advisory lock `store.lock` for the whole commit.
+They write a generation in a unique create-only stage directory, flushing,
+closing and rereading each file, then rename it into place. The head or
+selection follows as a create-only stage that is atomically renamed over the
+old file. An import that would replace an entry changed after the import
+started reports a conflict and changes nothing. An identical import writes
+nothing, so its files keep their timestamps. A failed commit removes exactly
+what it created. Each mode commits independently, so a failed import can
+leave earlier modes saved. Readers take no lock and always get one complete
+generation, old or new, or a refusal.
+
+Every writer recovers under the lock: it removes every stage name a killed
+writer left, then, after its commit, every generation that no readable head
+or selection names. Unknown versions and swapped, partial or damaged records
+are refused by readers and never migrated, repaired or replaced by another
+generation. A writer replaces them only by committing that same entry.
+Recovery never runs a tool or discovery. Names outside this layout,
+including the single-file records of earlier versions, are left alone.
 
 `toolchain show` lists profile IDs and modes in byte order with schema,
 target, runtime, SHA-256, files, tools, search directories and logical roots.
@@ -75,7 +95,7 @@ UTF-8 byte displays as U+FFFD. The record retains the original path bytes.
 Import reports themselves include local paths.
 
 A missing store lists as empty. A directory error fails the command.
-An unreadable `.profile` produces a diagnostic on stderr and exit status 1,
+An unreadable head or generation produces a diagnostic on stderr and exit status 1,
 while valid records remain on stdout. Move stray backups out of the store
 and reimport damaged or unsupported records. Readers and writers share
 [record admission](../src/toolchain_profile_store.tl). They check the
@@ -104,20 +124,27 @@ typelisp toolchain select --clear linux
 ```
 
 `toolchain select <id>` (or `--select <mode>` after `--store`) checks every
-file the record seals, then writes `selected-linux.selection` or
-`selected-windows.selection` in the store. The selection pins the record's
-generation (the SHA-256 trailer of its bytes). `build`, `run` and `test`
+file the current generation seals, then writes `selected-linux.selection` or
+`selected-windows.selection` in the store under the same lock. The selection
+pins that generation. A reimport committed meanwhile is a conflict. The
+pinned generation stays stored until the target is selected again or
+cleared. `build`, `run` and `test`
 accept `--toolchain-profile <id>` for one invocation; it replaces the
 recorded selection, and a build for the other target is refused. `config
 show` reports the selected tools with origin `cli` for the flag and `user`
 for the record.
 
-A build resolves the selection once: it loads the record, at the pinned
-generation for a recorded selection, and checks the target. Before the first
-tool or file use in each process it revalidates every sealed file, tool and
-search directory against its row. A package worker receives the parent's
-profile ID, generation and store, and revalidates them again itself. The
-tools then come from the profile alone. The linker, archiver and driver are
+A build resolves the selection once. It loads the pinned generation of a
+recorded selection, or the current one for `--toolchain-profile`, and checks
+the target. Before the first tool or file use, the resolving process
+revalidates every sealed file, tool and search directory against its row. A
+package worker receives the parent's profile ID, generation and store. A
+worker that runs a tool loads and revalidates that generation again. One
+that runs no tool keeps the selection unresolved and refuses any tool use.
+The C-runtime link rereads the generation its process revalidated without
+hashing its files again. At its spawn, a freestanding link checks the
+linker's bytes against the profile's linker row. The tools then come from
+the profile alone. The linker, archiver and driver are
 the profile's tool rows, run with an exact empty environment. Windows links
 pass `/LIBPATH:` for the bound library roots. The Linux C-runtime link uses
 the profile's dyn-nonpie inventory. Under a selection, no `CC`,
@@ -129,18 +156,20 @@ generation.
 Each of these fails the build before any tool runs, naming the selection and
 its origin: an ID with no import mode or no record, a record for the other
 target, a changed or missing sealed file, a moved or unbound root, and a
-record replaced after it was selected. A recorded selection whose record was
-reimported, or a crash between writing the record and the selection, gives
-"the stored record was replaced after it was selected". Rerun `toolchain
-select <id>` to accept the new record. After moving or changing a toolchain,
-reimport it with `--store --select <mode>`. A damaged selection file is
+pinned generation that is gone or damaged. A reimport does not change what a
+recorded selection builds with. A crash between the reimport and its
+selection leaves the old selection, which still revalidates its own
+generation. Rerun `toolchain select <id>` to use the new generation. After
+moving or changing a toolchain, a stale digest asks you to reimport and
+reselect: `--store --select <mode>`. A damaged selection file is
 refused until it is selected again or cleared. Without a selection, builds
-keep the ambient tool lookup and the Linux driver discovery cache.
-
-The record and its selection are separate files, each atomically replaced.
-[#7368](https://github.com/JoNil/typelisp/issues/7368) tracks one-lock
-publication of profile, bindings and selection with crash recovery,
-capability reporting and installed-toolchain jobs.
+keep the ambient tool lookup and the Linux driver discovery cache, which
+uses the same generation store under the user cache root and skips a save
+when another build holds its lock. The ambient lookup reads `CC`,
+`TYPELISP_*` and `PATH` from the environment captured at startup, but MSVC
+discovery (`msvc.find-tool`) reads the live process environment when the
+Windows tools are first needed. Removing ambient lookup from ordinary builds
+is [#7424](https://github.com/JoNil/typelisp/issues/7424).
 
 ## Semantic and operational ownership
 

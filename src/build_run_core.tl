@@ -1756,7 +1756,8 @@
       (& (process.command-env (& tools.linker)))
       (& obj-path)
       (& (source-tool-link-inputs-archives link-inputs))
-      (& bin-path))
+      (& bin-path)
+      (& (native_tools.pinned-linker tools)))
     (external_exec.freestanding-transcript-command
       (& (process.command-executable (& tools.linker)))
       (& (process.command-env (& tools.linker)))

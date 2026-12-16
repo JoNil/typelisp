@@ -446,13 +446,41 @@
         (& (process.env-empty))
         (& (str_cat.str-cat (string.copy dir) "/main.o"))
         (& archives)
-        (& (str_cat.str-cat (string.copy dir) "/build-app")))
+        (& (str_cat.str-cat (string.copy dir) "/build-app"))
+        (& (n.UnspecifiedContent)))
         [(exec.ExternalHostReady command)
           (match (process.output command)
             [(OkProcessOutput output)
               (check! (process.success? (& output)) "build route link")]
             [_ (check! false "build route link must spawn")])]
         [(exec.ExternalHostRejected why) (check! false why)])
+      ;; A linker pinned to a selected profile's row is checked against that
+      ;; row's identity at the spawn, never resealed by its current bytes.
+      (for [i (iterator.range 0 2)]
+        (let
+          [matches : bool (= i 0)]
+          [pinned : n.ExpectedContent
+            (if matches
+              (clone.deep tools.ld.content)
+              (n.ExactContent
+                (n.ContentIdentity (cast 1 : u32) (make-array u8 32))))]
+          (match (exec.freestanding-command
+            (& tools.ld.host-path)
+            (& (process.env-empty))
+            (& (str_cat.str-cat (string.copy dir) "/main.o"))
+            (& archives)
+            (& (str_cat.str-cat (string.copy dir) "/pinned-app"))
+            (& pinned))
+            [(exec.ExternalHostReady _)
+              (check! matches "only the row's linker bytes are ready")]
+            [(exec.ExternalHostRejected why)
+              (check!
+                (and
+                  (not matches)
+                  (string.contains
+                    (& why)
+                    "tool bytes differ from the sealed identity"))
+                why)])))
       ;; The transcript rendering reads nothing: a missing linker still renders.
       (match (exec.freestanding-transcript-command
         "/nonexistent/ld"
