@@ -32391,7 +32391,11 @@
       (let
         [inner : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx inner-box)]
         [ctfe-env : ctfe.CtfeEnv
-          (tc_core.tc-ctfe-env-for-comptime scope.ctx (& inner))]
+          (tc_core.tc-ctfe-env-for-checked-comptime
+            scope.ctx
+            scope.type-env
+            inner-box
+            (ast.AstMaybeType.Some expr-ty))]
         (match (ctfe.compiler-ctfe-eval-at-type
           (& inner)
           ctfe-env

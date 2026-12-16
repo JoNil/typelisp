@@ -1585,7 +1585,9 @@
   (head i64)
   (syntax-pools CtfeMaybeSyntaxPools)
   (metadata u64)
-  (macro-state CompilerCtfeMacroState))
+  (macro-state CompilerCtfeMacroState)
+  ;; The boxed checked integer kinds of a comptime body's nodes, or 0.
+  (int-kinds u64))
 
 (define (ctfe-env-arena-box-new [store : CtfeEnvArena]) : u64
   (let
@@ -1647,7 +1649,8 @@
     (None)
     (ctfe-env-metadata-box-new
       (CtfeEnvMetadata pools layouts reflections source-names 0 representation))
-    macro-state))
+    macro-state
+    0))
 
 (define (ctfe-env-new
   [pools : ast.AstNodePoolContext]
@@ -1867,7 +1870,13 @@
       (ctfe-env-arena-push!
         (&mut (__tl-box-place store))
         (CtfeEnvBinding name-id value ty env.head mutable-local))]
-    (CtfeEnv env.arena-store index syntax-pools env.metadata env.macro-state)))
+    (CtfeEnv
+      env.arena-store
+      index
+      syntax-pools
+      env.metadata
+      env.macro-state
+      env.int-kinds)))
 
 (define (ctfe-env-extend-id
   [env : CtfeEnv]
@@ -3639,6 +3648,51 @@
 (define (ctfe-int-kind-result [n : i64] [kind : i64] [fuel : i64]) : ResultCtfe
   (set! ctfe-int-result-kind kind)
   (Ok (I64 (ctfe-int-normalize n kind)) fuel))
+
+;; The checker types a comptime body as run-time code first; each node other
+;; than a literal evaluates at the integer kind the checker gave it.
+(define (ctfe-int-kinds-new) : u64
+  (let
+    [boxed : (Box ctfe_key_map.Map) (box (ctfe_key_map.with-capacity 64))]
+    (unsafe
+      (ptr-read (ptr-cast (ptr-addr-of boxed) : (Ptr u64))))))
+
+;; Admit (ADD?) EXPR-ID, or record TY for an admitted one; the last wins.
+(define (ctfe-int-kinds-set!
+  [kinds : u64]
+  [expr-id : i64]
+  [ty : (& ast.AstType)]
+  [add? : bool]) : unit
+  (unsafe
+    (let
+      [cell : (MutPtr ctfe_key_map.Map)
+        (int->ptr kinds : (MutPtr ctfe_key_map.Map))]
+      [map : ctfe_key_map.Map (ptr-read cell)]
+      (when
+        (or add? (ctfe_key_map.contains? (& map) expr-id))
+        (when
+          (ctfe_key_map.needs-grow? (&mut map))
+          (ctfe_key_map.grow! (&mut map)))
+        (ctfe_key_map.insert-ref! (&mut map) expr-id (ctfe-int-type-kind ty))
+        (ptr-write! cell map)))))
+
+;; The kind the checker gave EXPR-ID, or 0; a cast reads a literal as written.
+(define (ctfe-int-checked-kind [env : (& env CtfeEnv)] [expr-id : i64]) : i64
+  (let
+    [kinds : u64 env.int-kinds]
+    (if (= kinds (cast 0 : u64))
+      0
+      (match (ast.ast-expr-unspan-with-pools
+        (& (ctfe-env-pools env))
+        (& (ctfe-ast-get env expr-id)))
+        [(Literal _) 0]
+        [_
+          (ctfe_key_map.get-value-or
+            (&
+              (unsafe
+                (ptr-read (int->ptr kinds : (Ptr ctfe_key_map.Map)))))
+            expr-id
+            0)]))))
 
 (define (ctfe-int-typed-kind? [kind : i64]) : bool
   (and (> kind 0) (< kind ctfe-int-kind-literal)))
@@ -5761,6 +5815,24 @@
   (ctfe-eval-id-expected expr-id env fuel (& (ast.AstMaybeType.No))))
 
 (define (ctfe-eval-id-expected
+  [expr-id : i64]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
+  (let
+    [kind : i64 (ctfe-int-checked-kind env expr-id)]
+    (if (= kind 0)
+      (ctfe-eval-id-at expr-id env fuel expected)
+      (match (ctfe-eval-id-at
+        expr-id
+        env
+        fuel
+        (& (ast.AstMaybeType.Some (ctfe-int-kind-type kind))))
+        [(Ok (I64 n) next-fuel) (ctfe-int-kind-result n kind next-fuel)]
+        [(Ok value next-fuel) (Ok value next-fuel)]
+        [(Err diag) (Err diag)]))))
+
+(define (ctfe-eval-id-at
   [expr-id : i64]
   [env : (& env CtfeEnv)]
   [fuel : i64]
