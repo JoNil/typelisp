@@ -6783,6 +6783,8 @@
   (let
     [uses : CompilerIrUseList (compiler-ir-use-list-new)]
     [changed : bool true]
+    [taken : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
+    [wrote : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
     (while changed
       (set! changed false)
       (for [b (iterator.range 0 seq.len)]
@@ -6803,45 +6805,72 @@
                       false))
                   (compiler-ir-frame-derived-add! derived dst)
                   (set! changed true))))])))
+    ;; An address-taken variable is memory: a derived value written to it can
+    ;; be loaded back through its address, which the marks above do not follow.
     (for [b (iterator.range 0 seq.len)]
       (match (& (array-ref seq.slots b))
         [(CompilerIrBlock.Block _ instrs)
           (for [i (iterator.range 0 instrs.len)]
             (let
               [instr (compiler-ir-instr-seq-borrow instrs i)]
+              [dst : i64 (compiler-ir-frame-propagating-dst instr)]
+              (match instr
+                [(CompilerIrInstr.AddrOf d src words)
+                  (for [k
+                    (iterator.range
+                      0
+                      (if (> words 1)
+                        words
+                        1))]
+                    (compiler-ir-frame-derived-add! (&mut taken) (- src k)))
+                  (when
+                    (compiler-ir-frame-derived? derived d)
+                    (compiler-ir-frame-derived-add! (&mut wrote) d))]
+                [_ unit])
               (when
                 (and
-                  (< (compiler-ir-frame-propagating-dst instr) 0)
+                  (compiler-ir-frame-derived? derived dst)
+                  (compiler-ir-frame-instr-uses?
+                    derived
+                    instr
+                    (&mut uses)
+                    false))
+                (compiler-ir-frame-derived-add! (&mut wrote) dst))
+              (when
+                (and
+                  (< dst 0)
                   (match instr
                     [(CompilerIrInstr.BoundsCheck _ _ _) false]
                     [_ true])
                   (compiler-ir-frame-instr-uses? derived instr (&mut uses) true))
                 (return true))))]))
-    false))
+    (any? [v (iterator.range 0 (array-length wrote.marks))]
+      (and (array-ref wrote.marks v) (compiler-ir-frame-derived? (& taken) v)))))
 
 (define (compiler-ir-blocks-capture-frame?
   [blocks : (& blocks CompilerIrBlockList)]) : bool
   (match blocks
-    [(CompilerIrBlockList.Array seq)
-      (if (or (< seq.len 0) (> seq.len (array-length seq.slots)))
-        true
-        (let
-          [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
-          [produced? : bool false]
-          (for [b (iterator.range 0 seq.len)]
-            (match (& (array-ref seq.slots b))
-              [(CompilerIrBlock.Block _ instrs)
-                (for [i (iterator.range 0 instrs.len)]
-                  (match (& (array-ref instrs.slots i))
-                    [(or (CompilerIrInstr.Alloc dst _)
-                         (CompilerIrInstr.AddrOf dst _ _))
-                      (compiler-ir-frame-derived-add! (&mut derived) dst)
-                      (set! produced? true)]
-                    [_ unit]))]))
-          ;; Without a producer nothing is derived and no use can escape.
-          (and
-            produced?
-            (compiler-ir-block-seq-vars-escape? (& seq) (&mut derived)))))]))
+    [(CompilerIrBlockList.Array seq) (compiler-ir-block-seq-capture-frame? seq)]))
+
+(define (compiler-ir-block-seq-capture-frame?
+  [seq : (& seq CompilerIrBlockSeq)]) : bool
+  (if (or (< seq.len 0) (> seq.len (array-length seq.slots)))
+    true
+    (let
+      [derived : CompilerIrFrameDerived (compiler-ir-frame-derived-new)]
+      [produced? : bool false]
+      (for [b (iterator.range 0 seq.len)]
+        (match (& (array-ref seq.slots b))
+          [(CompilerIrBlock.Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (match (& (array-ref instrs.slots i))
+                [(or (CompilerIrInstr.Alloc dst _)
+                     (CompilerIrInstr.AddrOf dst _ _))
+                  (compiler-ir-frame-derived-add! (&mut derived) dst)
+                  (set! produced? true)]
+                [_ unit]))]))
+      ;; Without a producer nothing is derived and no use can escape.
+      (and produced? (compiler-ir-block-seq-vars-escape? seq (&mut derived))))))
 
 ;; Whether any var id in `roots[0..root-count)` (or an address derived from
 ;; one via Mov/Gep/Phi/casts/arithmetic) escapes through a non-Address/Condition
@@ -6926,37 +6955,51 @@
     (match blocks
       [(CompilerIrBlockList.Array seq)
         (let
-          [count : i64 seq.len]
-          [positions : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity count)]
-          [walk : CompilerIrFrameWalk
-            (CompilerIrFrameWalk
-              (__tl_make-array bool count)
-              (__tl_make-array i64 count)
-              0
-              false)]
-          (for [index (iterator.range 0 count)]
+          [marks : (__tl_dyn-array bool)
+            (compiler-ir-block-seq-frame-reach seq)]
+          (for [index (iterator.range 0 seq.len)]
             (match (& (array-ref seq.slots index))
               [(CompilerIrBlock.Block block-label _)
-                (ir_i64_i64_map.insert-ref! (&mut positions) block-label index)]))
-          (for [index (iterator.range 0 count)]
-            (when
-              (compiler-ir-block-exposes-frame? (& (array-ref seq.slots index)))
-              (compiler-ir-frame-walk-push! (&mut walk) index)))
-          (while (> walk.depth 0)
-            (-= walk.depth 1)
-            (match (& (array-ref seq.slots (array-ref walk.stack walk.depth)))
-              [(CompilerIrBlock.Block _ instrs)
-                (for [pos (iterator.range 0 instrs.len)]
-                  (compiler-ir-instr-visit-successors
-                    (& (array-ref instrs.slots pos))
-                    compiler-ir-frame-walk-visit!
-                    (& positions)
-                    (&mut walk)))]))
-          (or
-            walk.unknown
-            (match (ir_i64_i64_map.get (& positions) label)
-              [(ir_i64_i64_map.LookupFound at) (array-ref walk.marks at)]
-              [(ir_i64_i64_map.LookupMissing) true])))])))
+                (when (= block-label label) (return (array-ref marks index)))]))
+          true)])))
+
+;; Per block of `seq`, whether a frame address may exist there: the walk of
+;; compiler-ir-blocks-expose-frame-at?, for all sites of a function at once.
+;; An edge to an unknown label marks every block.
+(define (compiler-ir-block-seq-frame-reach [seq : (& seq CompilerIrBlockSeq)]) : (__tl_dyn-array
+    bool)
+  (let
+    [count : i64 seq.len]
+    [positions : ir_i64_i64_map.Map (ir_i64_i64_map.with-capacity count)]
+    [walk : CompilerIrFrameWalk
+      (CompilerIrFrameWalk
+        (__tl_make-array bool count)
+        (__tl_make-array i64 count)
+        0
+        false)]
+    (for [index (iterator.range 0 count)]
+      (match (& (array-ref seq.slots index))
+        [(CompilerIrBlock.Block block-label _)
+          (ir_i64_i64_map.insert-ref! (&mut positions) block-label index)]))
+    (for [index (iterator.range 0 count)]
+      (when
+        (compiler-ir-block-exposes-frame? (& (array-ref seq.slots index)))
+        (compiler-ir-frame-walk-push! (&mut walk) index)))
+    (while (> walk.depth 0)
+      (-= walk.depth 1)
+      (match (& (array-ref seq.slots (array-ref walk.stack walk.depth)))
+        [(CompilerIrBlock.Block _ instrs)
+          (for [pos (iterator.range 0 instrs.len)]
+            (compiler-ir-instr-visit-successors
+              (& (array-ref instrs.slots pos))
+              compiler-ir-frame-walk-visit!
+              (& positions)
+              (&mut walk)))]))
+    (when
+      walk.unknown
+      (for [index (iterator.range 0 count)]
+        (set! (array-ref walk.marks index) true)))
+    walk.marks))
 
 (define (compiler-ir-instr-seq-phi?
   [instrs : (& instrs CompilerIrInstrSeq)]
