@@ -127795,38 +127795,27 @@
     [node-address : i64 data.head]
     [start : i64 data.cursor]
     [view-address : i64 (tc-job-state-macro-program-view-address job-state)]
+    [fresh? : bool false]
     [prefix-start : i64 0]
-    [record-snapshot? : bool false]
     (when
       index-module-aliases?
+      ;; Ensuring the stub owner may have invalidated an earlier source's
+      ;; table. Initialize after that boundary, before publishing any rows.
       (macro-alias-cache-ensure! state)
       (tc-macro-import-index-control-set! state 6 1)
-      (let
-        [entry-count : i64 (tc-macro-import-index-control state 0)]
-        [snap-events : i64 (tc-macro-import-index-control state 15)]
-        (if (= entry-count 0)
-          (begin
-            (set! record-snapshot? true)
-            (set!
-              prefix-start
-              (macro-alias-prefix-snapshot-restore!
-                state
-                view-address
-                data.prefix-event-count)))
-          (when
-            (and
-              (> snap-events 0)
-              (<= snap-events data.prefix-event-count)
-              (= (tc-macro-import-index-control state 20) view-address)
-              (= (tc-macro-import-index-control state 5) 1)
-              (= (tc-macro-import-index-control state 11) view-address))
-            (set! prefix-start snap-events)
-            (set!
-              record-snapshot?
-              (= entry-count (tc-macro-import-index-control state 17)))))
+      (set! fresh? (= (tc-macro-import-index-control state 0) 0))
+      (when
+        fresh?
+        (set!
+          prefix-start
+          (macro-alias-prefix-snapshot-restore!
+            state
+            view-address
+            data.prefix-event-count))
         (when
           (> prefix-start 0)
           (set! cur-module-id (tc-macro-import-index-control state 19)))))
+    ;; Only event rows carry what the index reads (macro-decl-list-events).
     (for [event (iterator.range prefix-start data.prefix-event-count)]
       (set!
         cur-module-id
@@ -127842,7 +127831,7 @@
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id))))
     (when
-      record-snapshot?
+      fresh?
       (macro-alias-prefix-snapshot-record!
         state
         view-address
