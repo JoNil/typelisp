@@ -3528,6 +3528,66 @@
           tr)]
       [_ -1])))
 
+(define (try-bt!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [tramps : (&mut phi_tramps.Vec)]
+  [from-lbl : i64]
+  [ins : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [cur : i64]) : i64
+  (match (& (array-ref ins.slots ii))
+    [(BinOp dst op lhs rhs raw-ty)
+      (unless
+        (and (ir.compiler-ir-binop-shr? (& op)) (= (array-ref ctx.uses dst) 1))
+        (return -2))
+      (let
+        [t : i64 (cty ctx pi (& (ir-ty raw-ty)))]
+        [w : i64 (ty-w t)]
+        [lm (resolve-val ctx (& lhs))]
+        [rm (resolve-val ctx (& rhs))]
+        [cid : i64 (ir.compiler-ir-value-var-or (copy-val rm) -1)]
+        [ccon : i64 (opt64.value-or (const-val rm) -1)]
+        [cnt : i64 (pick (>= cid 0) (var-home ctx rm) ccon)]
+        [ct : i64 (cty ctx pi (& (ir.compiler-ir-binop-shift-count-type op)))]
+        [g? : bool (and (>= cid 0) (not (shift-proven? (& ctx.sb) cid w)))]
+        [creg : i64 (pick (= cid -1) no-reg (pick g? r-rcx cnt))]
+        [mv : i64 (var-home ctx lm)]
+        [mr : i64 (pick (>= mv 0) mv (pick (= ctx.s1 creg) ctx.s2 ctx.s1))]
+        [tk : i64 (+ ii 1)]
+        [td : i64 -1]
+        [cc : i64 -1]
+        (match (& (array-ref ins.slots (+ ii 1)))
+          [(BinOp d (BitTestEq) (Var v) (I64 1) _)
+            (when (= v dst) (set! td d) (set! cc 3))]
+          [(BinOp d (BitTestNe) (Var v) (I64 1) _)
+            (when (= v dst) (set! td d) (set! cc 2))]
+          [(BinOp d (BitAnd) (Var v) (I64 1) _)
+            (when
+              (and (= v dst) (= (array-ref ctx.uses d) 1))
+              (match (& (array-ref ins.slots (+ ii 2)))
+                [(BinOp e (Eq) (Var u) (I64 0) _)
+                  (when (= u d) (set! tk (+ ii 2)) (set! td e) (set! cc 3))]
+                [(BinOp e (Ne) (Var u) (I64 0) _)
+                  (when (= u d) (set! tk (+ ii 2)) (set! td e) (set! cc 2))]
+                [_ unit]))]
+          [_ unit])
+        (when (or (< cc 0) (< mr 0) (< cnt 0) (= ct 0) (= t 0)) (return -2))
+        (when (and (< cid 0) (>= cnt (* w 8))) (return -2))
+        (when (and g? (not ctx.framed?)) (return -2))
+        (when
+          (and g? (!= cnt r-rcx) (!= (bit-and ctx.used (shl 1 r-rcx)) 0))
+          (return -2))
+        (when g? (rr! b r-rcx cnt))
+        (when g? (cmp! b mo.mir-op-cmp-ri (ty-w ct) r-rcx 0 (* w 8)))
+        (when g? (jcc-abort! b ctx seq tramps 3 cur ii 0))
+        (unless (or (>= mv 0) (load! b ctx pi lm t mr)) (return -1))
+        (mo.mir-fn-builder-push-instr! b mo.mir-op-bt 8 0 mr creg 0 0 0 cnt)
+        (return (cmp-result! b ctx pi seq tramps from-lbl ins tk cur td cc)))]
+    [_ -2]))
+
 (define (emit-test-var!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& LeafCtx)]
@@ -6413,12 +6473,13 @@
                 [(Rotr) true]
                 [_ false]))
             (let
+              [bt : i64 (try-bt! b ctx pi seq tramps from-lbl instrs ii cur)]
               [treg : i64
-                (if (= t 0)
+                (if (or (!= bt -2) (= t 0))
                   -1
                   (emit-shift! b ctx pi seq tramps cur ii op ty t dr lhs rhs))]
-              (when (< treg 0) (return -1))
-              (ok-next (store-var! b ctx dst treg) ii))]
+              (when (!= bt -2) (return bt))
+              (ok-next (and (>= treg 0) (store-var! b ctx dst treg)) ii))]
           [else
             (let
               [ak : i64 (alu-kind op)]

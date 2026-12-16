@@ -3666,6 +3666,23 @@
               (return (cast ins.cc : i64))))))))
   -1)
 
+;; The first condition code of MIR opcode `op` in function `needle`, or -1.
+(define (unit-fn-cc
+  [u : (& mir_obj.MirObjectUnit)]
+  [needle : (& str)]
+  [op : i64]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [istart : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [ilen : i64 (array-ref u.fn-units.slots fi).instr-len]
+        (for [ii (iterator.range istart (+ istart ilen))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+            (when (= (cast ins.op : i64) op) (return (cast ins.cc : i64))))))))
+  -1)
+
 ;; Every `mov $0` of function `needle` avoids the flag-clobbering `xor` form:
 ;; -1 without one, 1 if any would encode as `xor`, else 0.
 (define (unit-fn-zero-mov-ok [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
@@ -10186,3 +10203,332 @@ good:
       1
       "the outer counter bumped in its slot")
     (assert-runs-like-legacy (& src) "37|")))
+
+;; C346: `((mask >> d) & 1)` compared to zero feeding a Branch/Select lowers
+;; to `bt`; variable counts keep the shift-range guard.
+(test
+  mir-bit-test-branch-fusion-variable-constant-guard
+  (let
+    [src
+      "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-shift-at [site : (Ptr i64)] [c : i64] [w : i64] [s : i64])
+    (:export-symbol \"tl_shift_abort_at\") : never
+    (stub-exit (+ c w))))
+(define (bt_var_ne [m : u64] [d : i64]) (:cold) : i64
+  (if (!= (bit-and (shr m (cast (bit-and d 63) : u64)) 1) 0) 10 20))
+(define (bt_var_eq [m : u64] [d : i64]) (:cold) : i64
+  (if (= (bit-and (shr m (cast (bit-and d 63) : u64)) 1) 0) 10 20))
+(define (bt_const_ne [m : u64]) (:cold) : i64
+  (if (!= (bit-and (shr m 16) 1) 0) 10 20))
+(define (bt_const_eq [m : u64]) (:cold) : i64
+  (if (= (bit-and (shr m 5) 1) 0) 10 20))
+(define (bt_guard_ne [m : u64] [d : u64]) (:cold) : i64
+  (if (!= (bit-and (shr m d) 1) 0) 10 20))
+(define (bt_guard_eq [m : u64] [d : u64]) (:cold) : i64
+  (if (= (bit-and (shr m d) 1) 0) 10 20))
+(define (main) : i64
+  (let [m : u64 0x8000000000000001] [bad : i64 0]
+    (if (!= (bt_var_ne m 63) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_var_ne m 1) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_var_ne m 0) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_var_ne m 70) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_var_eq m 1) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_var_eq m 0) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_const_ne m) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_const_eq m) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_guard_ne m 63) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_guard_ne m 5) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_guard_eq m 5) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_guard_eq m 63) 20) (set! bad (+ bad 1)) unit)
+    bad))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (for [name
+      (array
+        "bt_var_ne"
+        "bt_var_eq"
+        "bt_const_ne"
+        "bt_const_eq"
+        "bt_guard_ne"
+        "bt_guard_eq")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-bt)
+        1
+        (str_cat.str-cat "one bt: " (string.copy (& name))))
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-shift-cl)
+        0
+        (str_cat.str-cat "no %cl shift: " (string.copy (& name)))))
+    (for [name (array "bt_const_ne" "bt_const_eq")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-shift-imm)
+        0
+        (str_cat.str-cat "no constant shift: " (string.copy (& name)))))
+    (for [name (array "bt_guard_ne" "bt_guard_eq")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-cmp-ri)
+        1
+        (str_cat.str-cat "range guard kept: " (string.copy (& name)))))
+    (assert-runs-like-legacy (& src) "0|")))
+
+;; Select consumers (the compare's mask is used only by the Select).
+(test
+  mir-bit-test-select-fusion-constant-variable-eq-ne
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @sel_const_ne(m=%0:u64, x=%1:i64, y=%2:i64) -> i64 vars 6 cold {
+entry:
+  %3 = shr %0, 5 : u64
+  %4 = bit_test_ne %3, 1 : u64
+  %5 = select %4, %1, %2 lanes 0 : i64
+  return %5
+}
+function @sel_const_eq(m=%0:u64, x=%1:i64, y=%2:i64) -> i64 vars 6 cold {
+entry:
+  %3 = shr %0, 41 : u64
+  %4 = bit_test_eq %3, 1 : u64
+  %5 = select %4, %1, %2 lanes 0 : i64
+  return %5
+}
+function @sel_var_ne(m=%0:u64, d=%1:u64, x=%2:i64, y=%3:i64) -> i64 vars 7 cold {
+entry:
+  %4 = shr %0, %1 : u64
+  %5 = bit_test_ne %4, 1 : u64
+  %6 = select %5, %2, %3 lanes 0 : i64
+  return %6
+}
+function @sel_var_eq(m=%0:u64, d=%1:u64, x=%2:i64, y=%3:i64) -> i64 vars 7 cold {
+entry:
+  %4 = shr %0, %1 : u64
+  %5 = bit_test_eq %4, 1 : u64
+  %6 = select %5, %2, %3 lanes 0 : i64
+  return %6
+}"]
+    [names : (Array String 4)
+      (array "sel_const_ne" "sel_const_eq" "sel_var_ne" "sel_var_eq")]
+    [ccs : (Array i64 4) (array 2 3 2 3)]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [k (iterator.range 0 4)]
+      (let
+        [name : String (string.copy (& (array-ref names k)))]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) (& name) mir_obj.mir-op-bt)
+          1
+          (str_cat.str-cat "one bt: " (string.copy (& name))))
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) (& name) mir_obj.mir-op-shift-cl)
+          0
+          (str_cat.str-cat "no %cl shift: " (string.copy (& name))))
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) (& name) mir_obj.mir-op-cmovcc)
+          1
+          (str_cat.str-cat "one cmov: " (string.copy (& name))))
+        (test.assert-i64-eq
+          (unit-fn-cmov-cc (& u) (& name))
+          (array-ref ccs k)
+          (str_cat.str-cat "flag cc: " (string.copy (& name))))))
+    (for [name (array "sel_const_ne" "sel_const_eq")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-shift-imm)
+        0
+        "constant shift folded"))
+    (for [name (array "sel_var_ne" "sel_var_eq")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-cmp-ri)
+        1
+        "variable shift guard kept"))))
+
+;; C346: cc mapping (Ne=b/2, Eq=ae/3), both branch layouts, Select, setcc
+;; materialization, and the raw And1+compare shape.
+(test
+  mir-bit-test-cc-branch-layouts-select-setcc-and-and-shape
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @br_ne_t(m=%0:u64) -> i64 vars 4 cold {
+entry:
+  %2 = shr %0, 5 : u64
+  %3 = bit_test_ne %2, 1 : u64
+  branch %3, yes, no
+yes:
+  return 10
+no:
+  return 20
+}
+function @br_ne_f(m=%0:u64) -> i64 vars 5 cold {
+entry:
+  %2 = shr %0, 5 : u64
+  %3 = bit_test_ne %2, 1 : u64
+  branch %3, yes, no
+no:
+  return 20
+yes:
+  %4 = add %0, 10 : u64
+  return %4
+}
+function @br_eq_t(m=%0:u64) -> i64 vars 4 cold {
+entry:
+  %2 = shr %0, 5 : u64
+  %3 = bit_test_eq %2, 1 : u64
+  branch %3, yes, no
+yes:
+  return 10
+no:
+  return 20
+}
+function @br_eq_f(m=%0:u64) -> i64 vars 5 cold {
+entry:
+  %2 = shr %0, 5 : u64
+  %3 = bit_test_eq %2, 1 : u64
+  branch %3, yes, no
+no:
+  return 20
+yes:
+  %4 = add %0, 10 : u64
+  return %4
+}
+function @set_ne(m=%0:u64, d=%1:u64, x=%2:i64, y=%3:i64) -> i64 vars 10 cold {
+entry:
+  %4 = shr %0, %1 : u64
+  %5 = bit_test_ne %4, 1 : u64
+  %6 = select %5, %2, %3 lanes 0 : i64
+  %7 = select %5, %3, %2 lanes 0 : i64
+  %8 = add %6, %7 : i64
+  return %8
+}
+function @set_eq(m=%0:u64, d=%1:u64, x=%2:i64, y=%3:i64) -> i64 vars 10 cold {
+entry:
+  %4 = shr %0, %1 : u64
+  %5 = bit_test_eq %4, 1 : u64
+  %6 = select %5, %2, %3 lanes 0 : i64
+  %7 = select %5, %3, %2 lanes 0 : i64
+  %8 = add %6, %7 : i64
+  return %8
+}
+function @and_ne(m=%0:u64, x=%1:i64, y=%2:i64) -> i64 vars 7 cold {
+entry:
+  %3 = shr %0, 5 : u64
+  %4 = bit_and %3, 1 : u64
+  %5 = ne %4, 0 : u64
+  %6 = select %5, %1, %2 lanes 0 : i64
+  return %6
+}
+function @and_eq(m=%0:u64, x=%1:i64, y=%2:i64) -> i64 vars 7 cold {
+entry:
+  %3 = shr %0, 41 : u64
+  %4 = bit_and %3, 1 : u64
+  %5 = eq %4, 0 : u64
+  %6 = select %5, %1, %2 lanes 0 : i64
+  return %6
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [name (array "br_ne_t" "br_ne_f" "br_eq_t" "br_eq_f")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-bt)
+        1
+        "branch bit test folded"))
+    (test.assert-i64-eq
+      (unit-fn-cc (& u) "br_ne_t" mir_obj.mir-op-jcc)
+      3
+      "Ne true-first layout inverts to jae")
+    (test.assert-i64-eq
+      (unit-fn-cc (& u) "br_ne_f" mir_obj.mir-op-jcc)
+      2
+      "Ne non-return true layout keeps jb")
+    (test.assert-i64-eq
+      (unit-fn-cc (& u) "br_eq_t" mir_obj.mir-op-jcc)
+      2
+      "Eq return true layout inverts to jb")
+    (test.assert-i64-eq
+      (unit-fn-cc (& u) "br_eq_f" mir_obj.mir-op-jcc)
+      3
+      "Eq non-return true layout keeps jae")
+    (for [k (iterator.range 0 2)]
+      (let
+        [name : String
+          (if (= k 0)
+            "set_ne"
+            "set_eq")]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) (& name) mir_obj.mir-op-bt)
+          1
+          "setcc bit test folded")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) (& name) mir_obj.mir-op-shift-cl)
+          0
+          "setcc path no %cl shift")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) (& name) mir_obj.mir-op-setcc)
+          1
+          "multi-use test materializes setcc")
+        (test.assert-i64-eq
+          (unit-fn-cc (& u) (& name) mir_obj.mir-op-setcc)
+          (if (= k 0)
+            2
+            3)
+          "setcc cc matches bit polarity")))
+    (for [k (iterator.range 0 2)]
+      (let
+        [name : String
+          (if (= k 0)
+            "and_ne"
+            "and_eq")]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) (& name) mir_obj.mir-op-bt)
+          1
+          "And1 shape folds to bt")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) (& name) mir_obj.mir-op-shift-imm)
+          0
+          "And1 shape drops constant shift")
+        (test.assert-i64-eq
+          (unit-fn-cmov-cc (& u) (& name))
+          (if (= k 0)
+            2
+            3)
+          "And1 Select cc matches polarity")))))
+
+;; C346: narrow masks may carry garbage in upper register bits; only the low
+;; w*8 bits are read.
+(test
+  mir-bit-test-narrow-masks-ignore-upper-register-bits
+  (let
+    [src
+      "(define (bt_i8_hi [x : i64] [d : i64]) (:cold) : i64
+  (if (!= (bit-and (shr (cast x : i8) (cast (bit-and d 7) : u8)) 1) 0) 10 20))
+(define (bt_i32_hi [x : i64] [d : i64]) (:cold) : i64
+  (if (!= (bit-and (shr (cast x : i32) (cast (bit-and d 31) : u32)) 1) 0) 10 20))
+(define (bt_u16_hi [x : i64] [d : i64]) (:cold) : i64
+  (if (= (bit-and (shr (cast x : u16) (cast (bit-and d 15) : u16)) 1) 0) 10 20))
+(define (main) : i64
+  (let [x8 : i64 0x7fffffff000000a5] [x32 : i64 0x12345678fffffff1]
+       [bad : i64 0]
+    (if (!= (bt_i8_hi x8 0) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_i8_hi x8 1) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_i8_hi x8 2) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_i8_hi x8 10) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_i32_hi x32 0) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_i32_hi x32 1) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_i32_hi x32 4) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_i32_hi x32 31) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_i32_hi x32 36) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_u16_hi x32 0) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_u16_hi x32 4) 20) (set! bad (+ bad 1)) unit)
+    (if (!= (bt_u16_hi x32 31) 20) (set! bad (+ bad 1)) unit)
+    bad))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (for [name (array "bt_i8_hi" "bt_i32_hi" "bt_u16_hi")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-bt)
+        1
+        "narrow bit test folded")
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-shift-cl)
+        0
+        "narrow bit test has no %cl shift"))
+    (assert-runs-like-legacy (& src) "0|")))
