@@ -7705,6 +7705,7 @@ all it is given or holds. So these are rejected although they are safe:
 | An `arena.current` handle that a call inside a `with-escape` body stores outside it, though that arena outlives the body | the handle counts as an allocation of the active arena | pass the `with-escape` arena itself |
 | The same inside an `in-arena` over an arena the function did not make, such as a parameter or a field, or by a function called inside any `in-arena` | the handle counts as content the function was handed, or as an allocation of the active arena | make the arena in the function and call `arena.current` there |
 | A function of a package dependency that stores an arena handle through a `&mut` argument, called inside an arena scope, even an `arena.make` handle it made itself | its interface says that it stores through the argument, not what | make the call outside the scope, or keep the function in the calling package |
+| A function that stores an allocation in a global, given to a function that passes it, inside a scoped arena, to a dependency's function or a function value that never calls it, or given to a dependency's function that stores or returns it, in a dependency that may run under an arena a function value from outside its functions' parameters, such as a global's or a field's, but never this one | the interface records only that the parameter may run under an arena, and a function value may be any function | pass it on outside the arena scope, or store a literal or scalar |
 
 A value allocated through a handle kept in a struct does not take the arena's
 brand, so it cannot flow where a type names that arena: allocate it through the
@@ -7921,13 +7922,22 @@ the name differs may reach any of them. Likewise an exemption that typing gives
 a store, such as a stored value whose type carries a region, holds only when
 every macro copy of the store has it (#11732). A function that calls its own function
 parameter inside such a form is not checked there: each call that passes it a
-function value checks that function as if called under a scoped arena. A
-package dependency is checked against its own function values only, so its
-interface names the types of the function values its checks took to store
-nothing, and the program that uses it checks its own functions and lambdas of
-those types again, as one package does (E0205 at the function, #11694). Not
-covered: a function value that a dependency's callee, rather than the call
-under its arena, calls, and the prebuilt standard library's own. The
+function value checks that function as if called under a scoped arena. So
+does one that passes such a parameter, or a value naming it (a lambda, a
+branch, a local holding it), to a function that does, through any
+chain of calls, mutual recursion included, or inside such a form to a function
+that calls it at all, to a dependency's function or to a function value
+(#12001, #12005); a value whose type cannot hold a function value names
+none. When the interface's code may run under an arena scope a function value
+from outside its functions' parameters (a global's, a field's, a call
+result's), it also marks a parameter whose value its function stores or
+returns, and the program checks what it passes there the same way. A package dependency is
+checked against its own function values only, so its interface names the
+types of the function values its checks took to store nothing, and the program
+that uses it checks its own functions and lambdas of those types again, as one
+package does (E0205 at the function, #11694). Not covered: such a parameter passed to a local bound to a function or
+to another function parameter outside an arena scope (#12028, #12037), or in a
+struct to a dependency's function that calls it from there. The
 answer comes from a summary of every checked body, so it is reported once the
 whole program is checked. A call inside `unsafe` is exempt: the caller states
 the store's lifetime obligation itself, and that exemption uses the block.
