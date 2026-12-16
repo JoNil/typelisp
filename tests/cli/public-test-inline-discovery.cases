@@ -750,3 +750,52 @@ exit 1
 stderr contains error[E0609]
 stderr contains discovered inline test marker but no inline tests
 stderr not-contains error[E0206]
+
+case package-inline-test-decls-macro-call-operand
+file typelisp.pkg
+(package (name "wrap_pkg") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(defmacro (wrap [d : Expr]) : Decls d)
+(wrap
+  (test t unit))
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests in wrap_pkg/src/x.tl
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0609]
+stderr contains discovered inline test marker but no inline tests in wrap_pkg/src/x.tl
+stdout not-contains passed:
+
+case package-inline-test-begin-operand
+file typelisp.pkg
+(package (name "begin_pkg") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/x.tl
+(begin
+  (test t (missing) unit))
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains parse: expected declaration
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0103]
+stderr contains parse: expected declaration
+stdout not-contains passed:

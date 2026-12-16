@@ -6104,7 +6104,19 @@
                         n
                         ')'
                         (> body-start 0)))]
-                  [else (tltest-inline-skip-list text (+ start 1) n ')' false)]))]
+                  [else
+                    ;; Any other non-declaration head may be a macro call
+                    ;; whose operands expand to a test.
+                    (tltest-inline-skip-list
+                      text
+                      (+ start 1)
+                      n
+                      ')'
+                      (not
+                        (parser.compiler-parse-decl-keyword-slice?
+                          text
+                          head-start
+                          head-end)))]))]
             [else -1]))))))
 
 (define (tltest-text-has-inline-tests? [text : (& str)]) : bool
