@@ -50,7 +50,7 @@
   (ErrLayout String))
 
 ;: A pinned host file, the root it must stay under ("" for an explicitly
-;: named tool, which may link anywhere) and its observation.
+;: named tool) and its observation. Stored tools require a non-link leaf.
 (defstruct Pin
   (host String)
   (root String)
@@ -134,8 +134,8 @@
             [(= (string.string-length (& found)) 0) (set! found name)]
             [(not
                 (same-identity?
-                  (& (fs.path-join dir (& found)))
-                  (& (fs.path-join dir (& name)))))
+                  (& (host.child dir (& found)))
+                  (& (host.child dir (& name)))))
               (return
                 (LeafError
                   (str_cat.str-cat
@@ -154,6 +154,25 @@
       (LeafFound found)
       (LeafMissing))))
 
+(define (regular-leaf? [path : (& str)]) : bool
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+    [_ false]))
+
+;; A stored tool is reopened by its leaf under the bound parent. Check the
+;; leaf without following links at both observations. Ordinary imports can
+;; still report a caller-named tool alias outside the library roots.
+(define (measure-pin [pin : (& Pin)] [seal-tools? : bool]) : probe.ImageFacts
+  (when
+    (and
+      seal-tools?
+      (string.eq (& pin.root) "")
+      (not (regular-leaf? (& pin.host))))
+    (return
+      (probe.image-failure
+        "stored tool must be a regular file without a symlink")))
+  (probe.measure-file (& pin.host) max-library-bytes))
+
 ;; "" when the pinned identity `device`/`file` of `path` is a non-link entry
 ;; under `root`: `path` itself, or the target of a link inside the root (xwin
 ;; trees link case variants), or `root` is "". A bounded no-follow walk; a
@@ -163,13 +182,7 @@
   [path : (& str)]
   [device : u64]
   [file : u64]) : String
-  (when
-    (or
-      (= (string.string-length root) 0)
-      (match (fs.try-file-kind-no-follow path)
-        [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
-        [(ErrFsFileKind _) false]))
-    (return ""))
+  (when (or (= (string.string-length root) 0) (regular-leaf? path)) (return ""))
   (let
     [dirs : svec.Vec (svec.new)]
     [next : i64 0]
@@ -191,8 +204,7 @@
               (string.copy path))))
         (for [i (iterator.range 0 (svec.len (& names)))]
           (let
-            [entry : String
-              (fs.path-join (& dir) (& (svec.get (& names) i "")))]
+            [entry : String (host.child (& dir) (& (svec.get (& names) i "")))]
             (match (fs.try-file-kind-no-follow (& entry))
               [(OkFsFileKind kind)
                 (cond
@@ -230,27 +242,6 @@
           : u8)))
     (n.ContentIdentity (cast 1 : u32) bytes)))
 
-(define (leaf-of [path : (& str)]) : String
-  (let
-    [length : i64 (string.string-length path)]
-    [start : i64 0]
-    (for [i (iterator.range 0 length)]
-      (let
-        [c : i64 (cast (string.string-ref path i) : i64)]
-        (when (or (= c 47) (= c 92)) (set! start (+ i 1)))))
-    (string.substring path start (- length start))))
-
-(define (parent-of [path : (& str)]) : String
-  (let
-    [leaf : String (leaf-of path)]
-    [cut : i64 (- (string.string-length path) (string.string-length (& leaf)))]
-    (string.substring
-      path
-      0
-      (if (> cut 1)
-        (- cut 1)
-        cut))))
-
 (define tool-keys : (Array String 4)
   (array "compiler" "linker" "archiver" "assembler"))
 
@@ -284,6 +275,7 @@
   [evidence : (__tl_dyn-array t.WindowsDirectiveEvidence)]
   [probed : (& p probe.ImageFacts)]
   [profile-id : (& str)]
+  [seal-tools? : bool]
   [hardening : (__tl_dyn-array n.HardeningRow)]) : ResultImport
   (let
     [dirs : (Array String 3)
@@ -359,7 +351,7 @@
           (set!
             (array-ref pins file-count)
             (Pin
-              (fs.path-join (& (array-ref dirs root)) (& leaf))
+              (host.child (& (array-ref dirs root)) (& leaf))
               (string.copy (& (array-ref dirs root)))
               (probe.image-failure "")))
           (set! file-count (+ file-count 1)))))
@@ -373,6 +365,8 @@
               (str_cat.str-cat
                 "tool-"
                 (string.copy (& (array-ref tool-keys k))))]
+            [parent (host.parent path)]
+            [leaf (host.leaf path)]
             (when
               (not (fs.path-absolute? path))
               (return
@@ -385,7 +379,7 @@
               (t.WindowsImportRoot (string.copy (& id)) (t.ToolRoot)))
             (set!
               (array-ref bindings root-count)
-              (n.NativeRootBinding (string.copy (& id)) (parent-of path)))
+              (n.NativeRootBinding (string.copy (& id)) parent))
             (set! root-count (+ root-count 1))
             (set!
               (array-ref files file-count)
@@ -393,7 +387,7 @@
                 (string.copy (& (array-ref tool-keys k)))
                 (tool-role k)
                 id
-                (leaf-of path)))
+                leaf))
             (set!
               (array-ref pins file-count)
               (Pin (string.copy path) "" (probe.image-failure "")))
@@ -419,7 +413,7 @@
       (for [i (iterator.range 0 file-count)]
         (let
           [facts : probe.ImageFacts
-            (probe.measure-file (& (array-ref pins i).host) max-library-bytes)]
+            (measure-pin (& (array-ref pins i)) seal-tools?)]
           (when
             (not facts.ok)
             (return
@@ -491,12 +485,11 @@
         [binding : t.WindowsImportBinding
           (t.WindowsImportBinding selected-bindings observations)]
         [outcome : t.WindowsImportOutcome
-          (wi.import-request (& request) (& binding))]
+          (wi.import-request (& request) (& binding) seal-tools?)]
         (for [i (iterator.range 0 file-count)]
           (let
             [pin (& (array-ref pins i))]
-            [again : probe.ImageFacts
-              (probe.measure-file (& pin.host) max-library-bytes)]
+            [again : probe.ImageFacts (measure-pin pin seal-tools?)]
             (when
               (or
                 (not again.ok)
@@ -547,7 +540,7 @@
   (let
     [path : String (string.copy base)]
     (for [part parts]
-      (set! path (fs.path-join (& path) part)))
+      (set! path (host.child (& path) part)))
     path))
 
 ;: Derive the layout of one Visual Studio installation and one Windows SDK
@@ -607,7 +600,7 @@
       (let
         [names : svec.Vec (svec.new)]
         [problem : String
-          (list-dir (& (fs.path-join sdk-root "Lib")) (&mut names))]
+          (list-dir (& (host.child sdk-root "Lib")) (&mut names))]
         [count : i64 0]
         (when
           (> (string.string-length (& problem)) 0)
@@ -666,7 +659,7 @@
       (for [k (iterator.range 0 4)]
         (let
           [path : String
-            (fs.path-join
+            (host.child
               (& bin)
               (& (str_cat.str-cat (wi.tool-stem (+ k 13) llvm) ".exe")))]
           (when (host.regular-file? (& path)) (set! (array-ref tools k) path))))
@@ -804,9 +797,9 @@
   [private : (& str)]
   [mode : i64]) : ResultEvidence
   (let
-    [source : String (fs.path-join private "probe.c")]
+    [source : String (host.child private "probe.c")]
     [object : String
-      (fs.path-join private (& (str_cat.str-cat (wi.mode-key mode) ".obj")))]
+      (host.child private (& (str_cat.str-cat (wi.mode-key mode) ".obj")))]
     [argv : svec.Vec (svec.new)]
     [fixed : (Array String 3) (array "/c" "/nologo" "/TC")]
     (for [item (& fixed)]
@@ -851,7 +844,7 @@
         "a private probe directory could not be created in scratch")]
     [(OkIoString private)
       (let
-        [source : String (fs.path-join (& private) "probe.c")]
+        [source : String (host.child (& private) "probe.c")]
         [limits : probe.ProbeLimits (probe.default-limits)]
         [rows : (__tl_dyn-array t.WindowsDirectiveEvidence)
           (__tl_make-array t.WindowsDirectiveEvidence 0)]
@@ -993,10 +986,9 @@
           (let
             [row (& (array-ref result.profiles i))]
             [key : String
-              (str_cat.str-cat
-                (wi.mode-key (wi.mode-index (& row.mode)))
-                "."
-                (wi.output-key (- i (* 5 (/ i 5)))))]
+              (wi.profile-mode
+                (wi.mode-index (& row.mode))
+                (% i wi.output-count))]
             (text_buf.append!
               out
               (match (& row.status)

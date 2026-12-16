@@ -1,0 +1,212 @@
+# `typelisp toolchain ... --store` and `toolchain show` (#7368): explicit
+# imports of the committed fake xwin tree persist in the configuration root
+# keyed by profile id and mode; an identical import leaves every record
+# untouched; `show` lists them by logical identity with local roots redacted
+# unless --local, in a human and a versioned machine form.
+do none
+target -
+opt -
+
+case toolchain-store-and-show
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show
+exit 0
+stdout empty
+stderr empty
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stdout is {"version":1,"profiles":[]}
+stderr empty
+sh cp "{{native-root}}/tests/toolchain/windows/xwin-tools/lld-link" "{{native-dir}}/lld-link"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{native-root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{native-dir}}/lld-link" --archiver "{{native-root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stderr empty
+stdout contains stored xwin.md.console md.console
+stdout contains stored xwin.md.dll md.dll
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{native-root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{native-dir}}/lld-link" --archiver "{{native-root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stdout contains unchanged xwin.md.console md.console
+stdout not-contains stored
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show
+exit 0
+stderr empty
+stdout contains profile xwin.md.console mode md.console schema 2 target x86_64-pc-windows-msvc runtime msvc sha256
+stdout contains   file msvcrt vc-lib "msvcrt.lib"
+stdout contains   tool linker tool-linker "lld-link"
+stdout contains   tool archiver tool-archiver "llvm-lib"
+stdout contains   root tool-linker <redacted>
+stdout contains   root vc-lib <redacted>
+stdout not-contains tests/toolchain/windows/xwin
+stdout not-contains {{native-dir}}
+stdout order profile xwin.md.console || profile xwin.md.dll || profile xwin.md.gui || profile xwin.md.wconsole || profile xwin.md.wgui
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --local
+exit 0
+stdout contains   root vc-lib "{{native-root}}/tests/toolchain/windows/xwin/crt/lib/x86_64"
+stdout contains   root tool-linker "{{native-dir}}"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stdout contains {"version":1,"profiles":[{"id":"xwin.md.console","mode":"md.console","schema":2,
+stdout contains {"id":"vc-lib","path":"<redacted>"}
+stdout contains {"id":"linker","root":"tool-linker","path":"lld-link"}
+stdout contains {"id":"tool-linker","path":"<redacted>"}
+stdout not-contains tests/toolchain/windows/xwin
+stdout not-contains {{native-dir}}
+# Same path and length, new content. The tool digest changes every frame.
+sh cp "{{native-root}}/tests/toolchain/windows/xwin-tools/llvm-lib" "{{native-dir}}/lld-link"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{native-root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{native-dir}}/lld-link" --archiver "{{native-root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stderr empty
+stdout contains stored xwin.md.console md.console
+stdout not-contains unchanged
+# Corrupt records and a valid copy under another name are diagnosed by
+# file name. Moving the original away leaves no console profile to show.
+sh CCV_store="{{native-dir}}/config/typelisp/toolchain-profiles"
+# sha256("xwin.md.console") followed by its mode suffix.
+sh CCV_console="{{store}}/868a5acb12386d3a31f24d885255e796e1e0e2a7c6f8b00c58ac3c133d6af03a.md.console.profile"
+sh touch "{{store}}/z.profile"
+sh cp "{{console}}" "{{store}}/backup.profile"
+sh touch "{{store}}/a.profile"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show
+exit 1
+stderr order unreadable record a.profile: record is truncated || unreadable record backup.profile: entry name differs || unreadable record z.profile: record is truncated
+stdout contains profile xwin.md.console
+sh mv "{{console}}" "{{native-dir}}/original"
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --machine
+exit 1
+stderr contains unreadable record backup.profile: entry name differs
+stdout not-contains xwin.md.console
+stdout contains xwin.md.dll
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --bogus
+exit nonzero
+stderr contains toolchain: unknown flag --bogus
+
+case toolchain-store-linux-host-bytes
+hosts linux
+# A backslash is part of the Linux filename. The other file under bin
+# must never be bound to the identity measured from that filename.
+sh CCV_literal="{{dir}}/bin\lld-link"
+sh mkdir "{{dir}}/bin" && cp "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" "{{literal}}" && printf 'other' > "{{dir}}/bin/lld-link"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{literal}}" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 1
+stderr contains path is not a normalized non-escaping relative path: linker
+stdout empty
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stdout is {"version":1,"profiles":[]}
+# Keep the root bytes in the record. Only the displayed local path gets
+# a replacement character, and the valid Unicode and quote survive JSON.
+sh export LC_ALL=C; CCV_local="{{dir}}/café-$(printf '\377')-\""
+sh mkdir "{{local}}" && cp "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" "{{local}}/lld-link"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{local}}/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stderr empty
+stdout contains stored xwin.md.console md.console
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stdout contains {"id":"tool-linker","path":"<redacted>"}
+stdout not-contains café
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --machine --local
+exit 0
+stdout contains {"id":"tool-linker","path":"{{dir}}/café-�-\""}
+exec env LC_ALL=C grep -aFq -- "{{local}}" "{{dir}}/config/typelisp/toolchain-profiles/868a5acb12386d3a31f24d885255e796e1e0e2a7c6f8b00c58ac3c133d6af03a.md.console.profile"
+exit 0
+
+case toolchain-store-linux-root-bytes
+hosts linux
+# The names ending in a backslash are directories. Each concatenation
+# without a slash also exists, with different bytes. Changing only those
+# siblings must leave the entire record unchanged on a second import.
+sh CCV_slash=$(printf '\134')
+sh CCV_vc="{{dir}}/vc{{slash}}"; CCV_ucrt="{{dir}}/ucrt{{slash}}"; CCV_um="{{dir}}/um{{slash}}"; CCV_bin="{{dir}}/bin{{slash}}"
+sh cp -r "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" "{{vc}}" && cp -r "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" "{{ucrt}}" && cp -r "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" "{{um}}" && cp -r "{{root}}/tests/toolchain/windows/xwin-tools" "{{bin}}"
+sh for d in "{{vc}}" "{{ucrt}}" "{{um}}" "{{bin}}"; do for f in "$d"/*; do printf 'sibling' > "$d$(basename "$f")"; done; done
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{ucrt}}" --um-lib "{{um}}" --linker "{{bin}}/lld-link" --archiver "{{bin}}/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stderr empty
+stdout contains file msvcrt vc-lib "msvcrt.lib" size 27 sha256
+stdout contains file vcruntime vc-lib "vcruntime.lib" size 30 sha256
+stdout contains file ucrt ucrt-lib "ucrt.lib" size 25 sha256
+stdout contains file kernel32 um-lib "kernel32.lib" size 29 sha256
+stdout contains file linker tool-linker "lld-link" size 17 sha256
+stdout contains file archiver tool-archiver "llvm-lib" size 17 sha256
+stdout contains stored xwin.md.console
+sh for d in "{{vc}}" "{{ucrt}}" "{{um}}" "{{bin}}"; do for f in "$d"/*; do printf 'changed' > "$d$(basename "$f")"; done; done
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{vc}}" --ucrt-lib "{{ucrt}}" --um-lib "{{um}}" --linker "{{bin}}/lld-link" --archiver "{{bin}}/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stderr empty
+stdout contains unchanged xwin.md.console
+stdout not-contains stored
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stderr empty
+stdout contains xwin.md.console
+stdout not-contains {{dir}}
+
+case toolchain-store-linux-derived-roots
+hosts linux
+sh CCV_vs="{{dir}}/vs$(printf '\134')"; CCV_sdk="{{dir}}/sdk$(printf '\134')"
+sh cp -r "{{root}}/tests/toolchain/windows/vs2022" "{{vs}}" && cp -r "{{root}}/tests/toolchain/windows/sdk10" "{{sdk}}"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain discover-windows --vs-root "{{vs}}" --sdk-root "{{sdk}}" --profile-id derived --store
+exit 0
+stderr empty
+stdout contains stored derived.md.console
+stdout contains stored derived.mtd.dll
+
+case toolchain-store-regular-file
+hosts linux
+sh mkdir -p "{{dir}}/config/typelisp"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show
+exit 0
+stdout empty
+stderr empty
+sh touch "{{dir}}/config/typelisp/toolchain-profiles"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show
+exit 1
+stdout empty
+stderr contains toolchain: cannot list the stored profiles: not a directory
+exec env XDG_CONFIG_HOME="{{dir}}/config/typelisp/toolchain-profiles" "{{compiler}}" toolchain show --machine
+exit 1
+stdout empty
+stderr contains toolchain: cannot list the stored profiles: not a directory
+
+# A relocated configuration root behind a symbolic link holds the same store;
+# one that cannot be listed or created is an error, never an empty store.
+case toolchain-store-symlinked-root
+hosts linux
+exec mkdir -p "{{dir}}/relocated" "{{dir}}/loop/typelisp"
+exit 0
+exec ln -s relocated "{{dir}}/config"
+exit 0
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stderr empty
+stdout contains stored xwin.md.console md.console
+exec env XDG_CONFIG_HOME="{{dir}}/relocated" "{{compiler}}" toolchain show
+exit 0
+stdout contains profile xwin.md.console mode md.console
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show
+exit 0
+stderr empty
+stdout contains profile xwin.md.console mode md.console
+exec ln -s toolchain-profiles "{{dir}}/loop/typelisp/toolchain-profiles"
+exit 0
+exec env XDG_CONFIG_HOME="{{dir}}/loop" "{{compiler}}" toolchain show
+exit 1
+stdout empty
+stderr contains toolchain: cannot list the stored profiles: io:
+exec env XDG_CONFIG_HOME="{{dir}}/loop" "{{compiler}}" toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 1
+stderr contains toolchain: cannot create profile store {{dir}}/loop/typelisp/toolchain-profiles
+
+case toolchain-store-discovered-windows
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain discover-windows --vs-root "{{native-root}}/tests/toolchain/windows/vs2022" --sdk-root "{{native-root}}/tests/toolchain/windows/sdk10" --profile-id selected --store
+exit 0
+stderr empty
+stdout contains stored selected.mtd.dll mtd.dll
+exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stderr empty
+stdout contains {"id":"compiler","root":"tool-compiler","path":"cl.exe"}
+stdout contains {"id":"assembler","root":"tool-assembler","path":"ml64.exe"}
+stdout contains {"id":"tool-compiler","path":"<redacted>"}
+stdout match "id":"selected[.]md[.]console".*"id":"selected[.]mdd[.]wgui".*"id":"selected[.]mt[.]console".*"id":"selected[.]mtd[.]wgui"
+stdout not-contains {{native-root}}

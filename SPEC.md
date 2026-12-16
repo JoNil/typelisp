@@ -7697,6 +7697,8 @@ all it is given or holds. So these are rejected although they are safe:
 | Arena content given to a function of a package dependency that calls a function value which is not its parameter, when it, or a function such a value can be, stores an allocation in a global | the dependency's interface does not say which argument the call keeps | take the function as a parameter |
 | Arena content in a `with` value whose cleanup stores it through a `&mut` field, if the arena ends in the same function, though nothing reads it after that | the cleanup is taken to keep it | let the cleanup store a `string.copy`, or call a function that has the `with` |
 | An argument that the callee keeps, right after a `(&mut x)` argument where `x` holds arena content | the borrow is taken to reach the next argument | bind the borrow to a local first |
+| A call with more than 63 arguments whose callee keeps, stores through, or ends any argument from position 59 on, or anything its interface does not know. For example, an `:invalidate` owner at 63 or later is not exempt (E0212), and a store through a `&mut` at 63 or later is taken to reach every other argument from 63 on (E0205) | from position 63 on all arguments share one fact, and a callee's summary records parameters from 59 on as unknown | pass the extra arguments in a struct, or move the owner or `&mut` before position 59 |
+| A function that stores an allocation in a global, of a type whose function values a package dependency calls inside an arena of its own, though it never reaches the dependency | the interface names the type, not the values, as one package checks them | give the function another type, or store a literal or scalar |
 
 A value allocated through a handle kept in a struct does not take the arena's
 brand, so it cannot flow where a type names that arena: allocate it through the
@@ -7918,7 +7920,13 @@ the name differs may reach any of them. Likewise an exemption that typing gives
 a store, such as a stored value whose type carries a region, holds only when
 every macro copy of the store has it (#11732). A function that calls its own function
 parameter inside such a form is not checked there: each call that passes it a
-function value checks that function as if called under a scoped arena. The
+function value checks that function as if called under a scoped arena. A
+package dependency is checked against its own function values only, so its
+interface names the types of the function values its checks took to store
+nothing, and the program that uses it checks its own functions and lambdas of
+those types again, as one package does (E0205 at the function, #11694). Not
+covered: a function value that a dependency's callee, rather than the call
+under its arena, calls, and the prebuilt standard library's own. The
 answer comes from a summary of every checked body, so it is reported once the
 whole program is checked. A call inside `unsafe` is exempt: the caller states
 the store's lifetime obligation itself, and that exemption uses the block.

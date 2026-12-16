@@ -90,13 +90,13 @@
 (define (slot-id [selected : (& svec.Vec)] [slot : i64]) : String
   (if (< slot runtime-roles)
     (role-id slot)
-    (str_cat.str-cat "runtime-" (fs.basename (& (svec.get selected slot ""))))))
+    (str_cat.str-cat "runtime-" (leaf-of (& (svec.get selected slot ""))))))
 
 ;; 0 object, 1 archive, 2 shared object, 3 executable.
 (define (slot-kind [selected : (& svec.Vec)] [slot : i64]) : i64
   (if (< slot runtime-roles)
     (import_core.role-kind slot)
-    (library-kind (& (fs.basename (& (svec.get selected slot "")))))))
+    (library-kind (& (leaf-of (& (svec.get selected slot "")))))))
 
 (define (library-kind [leaf : (& str)]) : i64
   (let
@@ -214,6 +214,14 @@
       (match (fs.file-identity b)
         [(ErrFsFileIdentity _) false]
         [(OkFsFileIdentity y) (and (= x.device y.device) (= x.file y.file))])]))
+
+;; The host split of a path into its directory and leaf, where only `/`
+;; separates components on Linux.
+(define (leaf-of [path : (& str)]) : String
+  (host.leaf path))
+
+(define (dir-of [path : (& str)]) : String
+  (host.parent path))
 
 ;; The lexical parent of an absolute path without its trailing name; the root
 ;; is the empty string.
@@ -340,16 +348,16 @@
           walk
           (str_cat.str-cat
             "two files claim one driver runtime library: "
-            (fs.basename host)))]
+            (leaf-of host)))]
       [(and (not (empty? (& prior))) (not (string.eq (& prior) host)))
         (fail!
           walk
-          (str_cat.str-cat "two files claim one role: " (fs.basename host)))]
+          (str_cat.str-cat "two files claim one role: " (leaf-of host)))]
       [(>= walk.count 64) (fail! walk "input rows exceed the bound")]
       [(and
           walk.static
           (>= slot runtime-roles)
-          (!= (library-kind (& (fs.basename host))) 1))
+          (!= (library-kind (& (leaf-of host))) 1))
         (fail! walk "a static link names a shared driver runtime library")]
       [(and (= position 0) walk.objects)
         (fail! walk "a startup file follows the caller objects")]
@@ -370,7 +378,7 @@
               (=
                 (if (< slot runtime-roles)
                   (import_core.role-kind slot)
-                  (library-kind (& (fs.basename host))))
+                  (library-kind (& (leaf-of host))))
                 2))]
           (when
             (and walk.group (= position 2) (< walk.group-count 8))
@@ -391,9 +399,7 @@
     (let
       [prior : String (svec.get (& walk.selected) slot "")]
       (when (string.eq (& prior) host) (return slot))
-      (when
-        (string.eq (& (fs.basename (& prior))) (& (fs.basename host)))
-        (return -1))))
+      (when (string.eq (& (leaf-of (& prior))) (& (leaf-of host))) (return -1))))
   (svec.len (& walk.selected)))
 
 ;; The `-l` operand as ld finds it: per directory, the shared object first
@@ -403,13 +409,11 @@
     (let
       [dir : String (svec.get (& walk.search) i "")]
       [shared : String
-        (fs.path-join
+        (host.child
           (& dir)
           (& (str_cat.str-cat "lib" (string.copy name) ".so")))]
       [archive : String
-        (fs.path-join
-          (& dir)
-          (& (str_cat.str-cat "lib" (string.copy name) ".a")))]
+        (host.child (& dir) (& (str_cat.str-cat "lib" (string.copy name) ".a")))]
       (when (and (not walk.static) (present? (& shared))) (return shared))
       (when (present? (& archive)) (return archive))))
   "")
@@ -418,7 +422,7 @@
 (define (find-file [walk : (& Walk)] [name : (& str)]) : String
   (for [i (iterator.range 0 (svec.len (& walk.search)))]
     (let
-      [path : String (fs.path-join (& (svec.get (& walk.search) i "")) name)]
+      [path : String (host.child (& (svec.get (& walk.search) i "")) name)]
       (when (present? (& path)) (return path))))
   "")
 
@@ -448,7 +452,7 @@
 ;; 0 ELF, 1 archive, 2 anything else, -1 unreadable, rooted at the file's
 ;; own (symlink-free) directory so no mount point is crossed.
 (define (head-kind [host : (& str)]) : i64
-  (match (observe-one (& (fs.dirname host)) (& (fs.basename host)) false)
+  (match (observe-one (& (dir-of host)) (& (leaf-of host)) false)
     [(rv.InventoryRejected _) -1]
     [(rv.InventoryAdmitted rows)
       (cond
@@ -475,7 +479,7 @@
       (return unit))
     (let
       [head : i64 (head-kind (& host))]
-      [leaf : String (fs.basename (& host))]
+      [leaf : String (leaf-of (& host))]
       [fixed : i64 (leaf-role (& leaf) walk.musl)]
       [role : i64
         (cond
@@ -566,17 +570,14 @@
         walk
         (str_cat.str-cat
           "input is neither ELF, an archive nor a bounded linker script: "
-          (fs.basename host)))
+          (leaf-of host)))
       (return unit))
     (match (io.try-read-file host)
       [(ErrIoBytes _) (fail! walk "linker script cannot be read")]
       [(OkIoBytes bytes)
         (let
           [data : (__tl_dyn-array u8) (byte_buf.to-array bytes)]
-          (match (lss.read-linker-script
-            (& (fs.basename host))
-            (& data)
-            (& limits))
+          (match (lss.read-linker-script (& (leaf-of host)) (& data) (& limits))
             [(lss.Err error)
               (fail!
                 walk
@@ -1338,7 +1339,7 @@
           (cond
             [(= (import_core.role-root role) 0)
               (svec.push-ref! (&mut system) host)]
-            [(empty? (& compiler)) (set! compiler (fs.dirname (& host)))]
+            [(empty? (& compiler)) (set! compiler (dir-of (& host)))]
             [else unit]))))
     ;; A driver runtime library belongs to the compiler-runtime root when it
     ;; lies beneath it (libatomic.a beside libgcc.a), else to the sysroot.
@@ -1384,7 +1385,7 @@
 ;; The deepest directory that holds every path of `paths`.
 (define (common-dir [paths : (& svec.Vec)]) : String
   (let
-    [dir : String (fs.dirname (& (svec.get paths 0 "/")))]
+    [dir : String (dir-of (& (svec.get paths 0 "/")))]
     (for [i (iterator.range 1 (svec.len paths))]
       (let
         [path : String (svec.get paths i "")]

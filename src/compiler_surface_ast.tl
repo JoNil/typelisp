@@ -189,12 +189,12 @@
       [count : i64 params.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (match (ast.ast-array-shared-view params.slots index)
+        (match (& (array-ref params.slots index))
           [(Param name ty variadic type-kinds)
             (codec.surface-ast-write-name! out context name)
             (codec.surface-ast-write-type! out context (& ty))
             (codec.surface-ast-write-bool! out variadic)
-            (surface-ast-write-macro-type-kind-list! out context (& type-kinds))])))))
+            (surface-ast-write-macro-type-kind-list! out context type-kinds)])))))
 
 (define (surface-ast-read-macro-param-list!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -258,7 +258,7 @@
       [count : i64 fields.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (match (ast.ast-array-shared-view fields.slots index)
+        (match (& (array-ref fields.slots index))
           [(Def name ty cleanup opaque?)
             (codec.surface-ast-write-name!
               out
@@ -438,7 +438,7 @@
       [count : i64 links.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (match (ast.ast-array-shared-view links.slots index)
+        (match (& (array-ref links.slots index))
           [(Lib text)
             (codec.surface-ast-write-i64! out 0)
             (codec.surface-ast-write-string! out text)]
@@ -496,7 +496,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-ast-write-spmd-param-class-list!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
-    [items : ast.AstSpmdParamClassList])
+    [items : (& ast.AstSpmdParamClassList)])
     (:cold) : unit
     (let
       [count : i64 items.len]
@@ -553,16 +553,12 @@
       [count : i64 items.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (let
-          [item : ast.AstSpmdSpecialization
-            (ast.ast-array-shared-view items.slots index)]
-          (codec.surface-ast-write-i64! out item.lanes)
-          (surface-ast-write-spmd-param-class-list!
-            out
-            (owned_view.compiler-owned-box-shared-view item.args))
-          (surface-ast-write-spmd-result-class! out item.result)
-          (codec.surface-ast-write-i64! out item.index-param)))
-      unit)))
+        (match (& (array-ref items.slots index))
+          [(AstSpmdSpecialization lanes args result index-param)
+            (codec.surface-ast-write-i64! out lanes)
+            (surface-ast-write-spmd-param-class-list! out args)
+            (surface-ast-write-spmd-result-class! out result)
+            (codec.surface-ast-write-i64! out index-param)])))))
 
 (define (surface-ast-read-spmd-specialization-list!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -597,7 +593,7 @@
         (codec.surface-ast-write-name! out context (ci.intern-id-value name))]
       [(SpmdCallable items)
         (codec.surface-ast-write-i64! out 2)
-        (surface-ast-write-spmd-specialization-list! out (& (deref items)))])))
+        (surface-ast-write-spmd-specialization-list! out items)])))
 
 (define (surface-ast-read-fn-metadata!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -622,15 +618,14 @@
   (define (surface-ast-write-imported-spmd-specialization-list!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [context : (&mut context codec.SurfaceAstWriteContext)]
-    [items : ast.AstImportedSpmdSpecializationList])
+    [items : (& ast.AstImportedSpmdSpecializationList)])
     (:cold) : unit
     (let
       [count : i64 items.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
         (let
-          [item : ast.AstImportedSpmdSpecialization
-            (array-ref items.slots index)]
+          [item (& (array-ref items.slots index))]
           (codec.surface-ast-write-name!
             out
             context
@@ -686,18 +681,16 @@
       [count : i64 items.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (let
-          [item : ast.AstImportedSpmdCallable
-            (ast.ast-array-shared-view items.slots index)]
-          (codec.surface-ast-write-name!
-            out
-            context
-            (ci.intern-id-value item.signature))
-          (surface-ast-write-imported-spmd-specialization-list!
-            out
-            context
-            item.specializations)))
-      unit)))
+        (match (& (array-ref items.slots index))
+          [(AstImportedSpmdCallable signature specializations)
+            (codec.surface-ast-write-name!
+              out
+              context
+              (ci.intern-id-value signature))
+            (surface-ast-write-imported-spmd-specialization-list!
+              out
+              context
+              specializations)])))))
 
 (define (surface-ast-read-imported-spmd-callable-list!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -726,10 +719,7 @@
       [(Package _ _ name callables)
         (codec.surface-ast-write-i64! out 1)
         (codec.surface-ast-write-name! out context (ci.intern-id-value name))
-        (surface-ast-write-imported-spmd-callable-list!
-          out
-          context
-          (& (deref callables)))])))
+        (surface-ast-write-imported-spmd-callable-list! out context callables)])))
 
 (define (surface-ast-read-imported-spmd-metadata!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -768,9 +758,9 @@
       [(Metadata abi symbol links flags imported)
         (surface-ast-write-extern-abi! out context (& abi))
         (codec.surface-ast-write-name! out context (ci.intern-id-value symbol))
-        (surface-ast-write-extern-link-list! out (& links))
+        (surface-ast-write-extern-link-list! out links)
         (codec.surface-ast-write-i64! out flags)
-        (surface-ast-write-imported-spmd-metadata! out context (& imported))])))
+        (surface-ast-write-imported-spmd-metadata! out context imported)])))
 
 (define (surface-ast-read-extern-metadata!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -827,10 +817,10 @@
       [count : i64 variants.len]
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 count)]
-        (match (ast.ast-array-shared-view variants.slots index)
+        (match (& (array-ref variants.slots index))
           [(Def name fields cleanups)
             (codec.surface-ast-write-name! out context name)
-            (codec.surface-ast-write-type-list! out (& fields))
+            (codec.surface-ast-write-type-list! out fields)
             (codec.surface-ast-write-i64! out cleanups.len)
             (for [cleanup-index (iterator.range 0 cleanups.len)]
               (surface-ast-write-variant-cleanup!
@@ -955,7 +945,7 @@
   (define (surface-ast-write-import-kind!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [context : (&mut context codec.SurfaceAstWriteContext)]
-    [kind : ast.AstImportKind])
+    [kind : (& ast.AstImportKind)])
     (:cold) : unit
     (match kind
       [(Module) (codec.surface-ast-write-i64! out 0)]
@@ -965,12 +955,16 @@
         (codec.surface-ast-write-name! out context item)]
       [(Macro info)
         (codec.surface-ast-write-i64! out 1)
-        (codec.surface-ast-write-i64! out (deref info).call)
-        (surface-ast-write-maybe-module-name! out context (deref info).context)]
+        (match info
+          [(AstMacroImport call module-name)
+            (codec.surface-ast-write-i64! out call)
+            (surface-ast-write-maybe-module-name! out context module-name)])]
       [(MacroDecls info)
         (codec.surface-ast-write-i64! out 2)
-        (codec.surface-ast-write-i64! out (deref info).call)
-        (surface-ast-write-maybe-module-name! out context (deref info).context)])))
+        (match info
+          [(AstMacroImport call module-name)
+            (codec.surface-ast-write-i64! out call)
+            (surface-ast-write-maybe-module-name! out context module-name)])])))
 
 (define (surface-ast-read-import-kind!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -1002,7 +996,7 @@
     [context : (&mut context codec.SurfaceAstWriteContext)]
     [spec : (& ast.AstImportSpec)])
     (:cold) : unit
-    (match (owned_view.compiler-owned-reference-shared-view spec)
+    (match spec
       [(Spec kind path module-name alias span)
         (surface-ast-write-import-kind! out context kind)
         (codec.surface-ast-write-string! out path)
@@ -1078,9 +1072,9 @@
   (define (surface-ast-write-decl-meta!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [_context : (&mut context codec.SurfaceAstWriteContext)]
-    [meta : ast.AstDeclMeta])
+    [meta : (& ast.AstDeclMeta)])
     (:cold) : unit
-    (match (deref meta.value)
+    (match (& (deref meta.value))
       [(Runtime markers)
         (codec.surface-ast-write-i64! out 0)
         (codec.surface-ast-write-i64!
@@ -1097,7 +1091,7 @@
             (codec.surface-ast-write-i64! out 1)
             (codec.surface-ast-write-string! out generator)
             (codec.surface-ast-write-string! out item)
-            (expr_codec.surface-ast-write-expr-list! out (& args))
+            (expr_codec.surface-ast-write-expr-list! out args)
             (codec.surface-ast-write-string! out key)])])))
 
 (define (surface-ast-read-decl-meta!
@@ -1149,9 +1143,9 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-ast-write-test-metadata!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
-    [metadata : ast.AstTestMetadata])
+    [metadata : (& ast.AstTestMetadata)])
     (:cold) : unit
-    (match (deref metadata.value)
+    (match (& (deref metadata.value))
       [(None) (codec.surface-ast-write-i64! out 0)]
       [(Metadata ignore-reason slow timeout-ms should-fail)
         (let
@@ -1251,14 +1245,14 @@
     [depth : i64])
     (:cold) : unit
     (unless (codec.surface-ast-writer-check-depth! context depth) (return unit))
-    (match (owned_view.compiler-owned-reference-shared-view decl)
+    (match decl
       [(Module name)
         (codec.surface-ast-write-i64! out 0)
         (codec.surface-ast-write-name! out context name)]
       [(ModuleBody name body)
         (codec.surface-ast-write-i64! out 1)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-decl-list! out context (& (deref body)) (+ depth 1))]
+        (surface-ast-write-decl-list! out context body (+ depth 1))]
       [(Def meta name maybe-ty value)
         (codec.surface-ast-write-i64! out 2)
         (surface-ast-write-decl-meta! out context meta)
@@ -1269,15 +1263,15 @@
         (codec.surface-ast-write-i64! out 3)
         (surface-ast-write-decl-meta! out context meta)
         (codec.surface-ast-write-name! out context name)
-        (expr_codec.surface-ast-write-param-list! out context (& params))
+        (expr_codec.surface-ast-write-param-list! out context params)
         (codec.surface-ast-write-type! out context (& ret))
         (codec.surface-ast-write-i64! out body)
-        (surface-ast-write-fn-metadata! out context (& metadata))]
+        (surface-ast-write-fn-metadata! out context metadata)]
       [(DefMacro meta name params ret body)
         (codec.surface-ast-write-i64! out 4)
         (surface-ast-write-decl-meta! out context meta)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-macro-param-list! out context (& params))
+        (surface-ast-write-macro-param-list! out context params)
         (codec.surface-ast-write-type! out context (& ret))
         (codec.surface-ast-write-i64! out body)]
       [(Extern meta name kind metadata ty)
@@ -1285,40 +1279,40 @@
         (surface-ast-write-decl-meta! out context meta)
         (codec.surface-ast-write-name! out context name)
         (surface-ast-write-extern-kind! out kind)
-        (surface-ast-write-extern-metadata! out context (& (deref metadata)))
+        (surface-ast-write-extern-metadata! out context metadata)
         (codec.surface-ast-write-type! out context (& ty))]
       [(DefEnum meta name cleanup variants)
         (codec.surface-ast-write-i64! out 6)
         (surface-ast-write-decl-meta! out context meta)
         (codec.surface-ast-write-name! out context name)
         (surface-ast-write-enum-cleanup! out context cleanup)
-        (surface-ast-write-variant-def-list! out context (& variants))]
+        (surface-ast-write-variant-def-list! out context variants)]
       [(DefEnumLifetimes meta name lifetimes cleanup variants)
         (codec.surface-ast-write-i64! out 7)
         (surface-ast-write-decl-meta! out context meta)
         (codec.surface-ast-write-name! out context name)
-        (codec.surface-ast-write-lifetime-list! out context (& lifetimes))
+        (codec.surface-ast-write-lifetime-list! out context lifetimes)
         (surface-ast-write-enum-cleanup! out context cleanup)
-        (surface-ast-write-variant-def-list! out context (& variants))]
+        (surface-ast-write-variant-def-list! out context variants)]
       [(DefStruct meta name repr cleanup fields)
         (codec.surface-ast-write-i64! out 8)
         (surface-ast-write-decl-meta! out context meta)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-struct-repr! out (& repr))
+        (surface-ast-write-struct-repr! out repr)
         (surface-ast-write-struct-cleanup! out context cleanup)
-        (surface-ast-write-field-def-list! out context (& fields))]
+        (surface-ast-write-field-def-list! out context fields)]
       [(DefStructLifetimes meta name lifetimes repr cleanup fields)
         (codec.surface-ast-write-i64! out 9)
         (surface-ast-write-decl-meta! out context meta)
         (codec.surface-ast-write-name! out context name)
-        (codec.surface-ast-write-lifetime-list! out context (& lifetimes))
-        (surface-ast-write-struct-repr! out (& repr))
+        (codec.surface-ast-write-lifetime-list! out context lifetimes)
+        (surface-ast-write-struct-repr! out repr)
         (surface-ast-write-struct-cleanup! out context cleanup)
-        (surface-ast-write-field-def-list! out context (& fields))]
+        (surface-ast-write-field-def-list! out context fields)]
       [(Import meta spec)
         (codec.surface-ast-write-i64! out 10)
         (surface-ast-write-decl-meta! out context meta)
-        (surface-ast-write-import-spec! out context (& spec))]
+        (surface-ast-write-import-spec! out context spec)]
       [(IncludeStr name path)
         (codec.surface-ast-write-i64! out 11)
         (codec.surface-ast-write-name! out context name)
@@ -1339,7 +1333,7 @@
         (codec.surface-ast-write-i64! out 15)
         (surface-ast-write-decl-meta! out context meta)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-dispatch-variant-list! out context (& variants))]
+        (surface-ast-write-dispatch-variant-list! out context variants)]
       [(Test name body metadata span)
         (codec.surface-ast-write-i64! out 16)
         (codec.surface-ast-write-name! out context name)
@@ -1348,7 +1342,7 @@
         (codec.surface-ast-write-span! out span)]
       [(Unsafe inner)
         (codec.surface-ast-write-i64! out 17)
-        (surface-ast-write-decl! out context (& (deref inner)) (+ depth 1))])))
+        (surface-ast-write-decl! out context inner (+ depth 1))])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -1516,7 +1510,7 @@
       (for [index (iterator.range 0 count)]
         (codec.surface-ast-write-string!
           out
-          (ast.ast-array-shared-view paths.slots (+ paths.offset index)))
+          (array-ref paths.slots (+ paths.offset index)))
         (codec.surface-ast-write-name!
           out
           context
@@ -1640,8 +1634,7 @@
           context
           (& (ast.ast-node-pool-context-expr-get pools index))))
       (match program
-        [(Program decls)
-          (surface-ast-write-decl-list! out context (& (deref decls)) 0)])
+        [(Program decls) (surface-ast-write-decl-list! out context decls 0)])
       (surface-ast-write-paths! out context paths)
       (surface-ast-write-modules! out context modules)
       (surface-ast-write-seen! out context seen))))

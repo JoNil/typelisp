@@ -1301,19 +1301,14 @@
         (clone.deep support.hardening)))))
 
 (define (admit-profile [profile : n.NativeToolchainProfile] [mode : i64]) : ModeResult
-  (let
-    [soname : String
-      (if (= mode 5)
-        (str_cat.str-cat "lib" (string.copy (& profile.id)) ".so")
-        "")]
-    (match (admit.admit profile (mode-output mode) soname)
-      [(admit.AdmitRejected field detail)
-        (ErrMode (t.LinuxImportError (t.ProfileInvalid) field detail))]
-      [(admit.Admitted admitted frame identity)
-        (OkMode
-          (t.LinuxModeOutcome
-            (mode-kind mode)
-            (t.ModeProfile admitted frame identity)))])))
+  (match (admit.admit profile)
+    [(admit.AdmitRejected field detail)
+      (ErrMode (t.LinuxImportError (t.ProfileInvalid) field detail))]
+    [(admit.Admitted admitted frame identity)
+      (OkMode
+        (t.LinuxModeOutcome
+          (mode-kind mode)
+          (t.ModeProfile admitted frame identity)))]))
 
 (define (import-mode
   [request : (& r t.LinuxImportRequest)]

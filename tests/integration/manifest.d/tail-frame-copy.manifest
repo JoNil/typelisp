@@ -1,0 +1,4 @@
+# Native integration case for a tail call after a local's address went through another address-taken local (#11978 review).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+tail_frame_copy|all|0,1,2|tests/integration/tail_frame_copy.tl|0|1406\n|-|stdlib/io.tl|-

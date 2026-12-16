@@ -26,6 +26,7 @@
 (import stdlib.arena)
 (import stdlib.hash)
 (import stdlib.string)
+(import stdlib.vector)
 
 ;; Native-comptime session cells are process-global owner slots. Read-only
 ;; callbacks intentionally share their live contents; make that shallow view
@@ -240,7 +241,7 @@
       (allocation_profile.compiler-allocation-profile-arena-bump-bytes
         compiler-embedded-stdlib-tlci-group-cache-owner)
       (allocation_profile.compiler-allocation-profile-arena-bump-bytes
-        host-batch-cache-arena)
+        host-batch-cache.arena)
       ;; The fixed LZSS model is built on the first embedded source decoded,
       ;; so its process-lifetime tables land inside the measured compile.
       (allocation_profile.compiler-allocation-profile-arena-bump-bytes
@@ -5443,85 +5444,63 @@
   [c : i64]) : i64
   (tlci.tlci-host-callback-table host-dispatch-range call 0 index session a b c))
 
-;; Replay the batch at `base`/`len` in one pass: its ops run through their
-;; callbacks in order, each with exactly the immediates the equivalent native
-;; call passes, so their effects (value stack, spans, hygiene marks, status
-;; latch) are those of the native chain. The first non-ok status ends the
-;; batch and is returned; a malformed token ends it with a bad request. Ops
-;; that already ran cannot be observed then, because a failed expansion
-;; commits nothing, exactly as when a native chain stops at a failing op.
-;; --- decoded run-ops batches --------------------------------------------------
-;;
-;; A `run-ops` batch is constant data the producer wrote into the image, so its
-;; decoding -- names resolved to callback rows, integers read digit by digit --
-;; comes out the same every time the native code passes it. The host decodes
-;; each distinct batch once and afterwards replays the decoded records. An entry
-;; is keyed by the batch's address and length and keeps a copy of its bytes,
-;; which a hit compares word by word before replaying, so an image mapped again
-;; at the same address with other bytes (or any caller's own buffer) decodes
-;; afresh, and that decoding replaces the stale entry for the key. Only
-;; well-formed batches are cached. A malformed one runs the records before its
-;; first malformed token and then reports a bad request, as a native chain
-;; would stop there.
-;;
-;; Entries live in one process-lifetime arena; a batch's words and records are
-;; contiguous runs of the flat lanes, located by the entry's start offsets.
-(define host-batch-cache-arena : i64
-  0)
-(define host-batch-cache-slots : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define compiler-comptime-host-batch-cache-entries : i64
-  0)
-(define host-batch-cache-bases : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define host-batch-cache-lens : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define host-batch-cache-word-starts : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define host-batch-cache-record-starts : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define host-batch-cache-record-counts : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define host-batch-cache-words-len : i64
-  0)
-(define host-batch-cache-words : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-(define host-batch-cache-records-len : i64
-  0)
+;; A run-ops batch is constant image data. The address and length locate a
+;; candidate, but a remapped image or a caller buffer can change every byte.
+;; Each entry owns a contiguous run of four-lane records (row, a, b, c)
+;; followed by the original bytes packed into words. The last entry ends the
+;; committed prefix. A malformed decode can use the tail without publishing it.
+(defstruct HostBatchEntry
+  (base i64)
+  (len i64)
+  (record-start i64)
+  (word-start i64))
 
-;; Four lanes per record: callback row, then its three immediates.
-(define host-batch-cache-records : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
+(import (vector.vector HostBatchEntry core) as batch_entries)
 
-(define (host-batch-cache-arena-ensure!) : i64
-  (when
-    (= host-batch-cache-arena 0)
-    (set! host-batch-cache-arena (arena.tl_arena_make_small)))
-  host-batch-cache-arena)
+(defstruct HostBatchCache
+  (arena i64)
+  (slots (__tl_dyn-array i64))
+  (entries batch_entries.Vec)
+  (lanes (__tl_dyn-array i64)))
 
-;; `lane` with room for `needed` elements, copied into a larger array in the
-;; cache arena when it has less.
+(define (host-batch-cache-new) : HostBatchCache
+  (HostBatchCache
+    0
+    (__tl_make-array i64 0)
+    (batch_entries.Vec (__tl_make-array HostBatchEntry 0) 0)
+    (__tl_make-array i64 0)))
+
+;; Only the callback boundary retains a cache across image lifetimes.
+(define host-batch-cache : HostBatchCache
+  (host-batch-cache-new))
+
+(define (host-batch-cache-end [cache : (& HostBatchCache)]) : i64
+  (if (= cache.entries.len 0)
+    0
+    (let
+      [last (& (array-ref cache.entries.slots (- cache.entries.len 1)))]
+      (+ last.word-start (/ (+ last.len 7) 8)))))
+
 (define (host-batch-cache-reserve!
-  [lane : (&mut (__tl_dyn-array i64))]
+  [cache : (&mut HostBatchCache)]
   [used : i64]
   [needed : i64]) : unit
   (when
-    (> needed (array-length lane))
+    (> needed (array-length cache.lanes))
+    (when (= cache.arena 0) (set! cache.arena (arena.tl_arena_make_small)))
     (let
-      [capacity : i64
-        (if (< (array-length lane) 64)
-          64
-          (array-length lane))]
+      [capacity : i64 (array-length cache.lanes)]
+      (when (= capacity 0) (set! capacity 64))
       (while (< capacity needed)
         (set! capacity (* capacity 2)))
       (in-arena
         (unsafe
-          (arena.from-raw-handle (host-batch-cache-arena-ensure!)))
+          (arena.from-raw-handle cache.arena))
         (let
           [next : (__tl_dyn-array i64) (__tl_make-array i64 capacity)]
           (for [index (iterator.range 0 used)]
-            (set! (array-ref next index) (array-ref lane index)))
-          (set! (deref lane) next))))))
+            (set! (array-ref next index) (array-ref cache.lanes index)))
+          (set! cache.lanes next))))))
 
 ;; The batch word at `word` (8 bytes from `base + 8 * word`), the final partial
 ;; word zero-padded; it never reads past `base + len`.
@@ -5546,86 +5525,82 @@
           (-= index 1))
         value))))
 
-;; The slot holding the entry for the batch at `base`/`len`, or the empty slot
-;; where it goes. A key has one slot: an entry decoded after the bytes at that
-;; address changed replaces the stale entry there, so a lookup never stops at
-;; the stale one and the cache gains one entry per change, not one per call.
-(define (host-batch-cache-key-slot [base : i64] [len : i64]) : i64
+;; A key has one slot. A new decoding replaces the stale entry there.
+(define (host-batch-cache-key-slot
+  [cache : (& HostBatchCache)]
+  [base : i64]
+  [len : i64]) : i64
   (let
-    [mask : i64 (- (array-length host-batch-cache-slots) 1)]
+    [mask : i64 (- (array-length cache.slots) 1)]
     [slot : i64
       (bit-and
         (bit-xor
           (* base -7046029254386353131)
           (* (+ len 1) 1442695040888963407))
-        (- (array-length host-batch-cache-slots) 1))]
-    [done : bool false]
-    (while (not done)
+        mask)]
+    (while true
       (let
-        [encoded : i64 (array-ref host-batch-cache-slots slot)]
-        (cond
-          [(= encoded 0) (set! done true)]
-          [(and
-              (= (array-ref host-batch-cache-bases (- encoded 1)) base)
-              (= (array-ref host-batch-cache-lens (- encoded 1)) len))
-            (set! done true)]
-          [else (set! slot (bit-and (+ slot 1) mask))])))
+        [encoded (array-ref cache.slots slot)]
+        (when (= encoded 0) (break))
+        (let
+          [entry (& (array-ref cache.entries.slots (- encoded 1)))]
+          (when (and (= entry.base base) (= entry.len len)) (break))))
+      (set! slot (bit-and (+ slot 1) mask)))
     slot))
 
-;; The cached entry for this batch whose bytes still match, or -1.
-(define (host-batch-cache-find [base : i64] [len : i64]) : i64
-  (if (= (array-length host-batch-cache-slots) 0)
-    -1
+(define (host-batch-cache-find
+  [cache : (& HostBatchCache)]
+  [base : i64]
+  [len : i64]) : i64
+  (when (= cache.entries.len 0) (return -1))
+  (let
+    [slot (host-batch-cache-key-slot cache base len)]
+    [found (- (array-ref cache.slots slot) 1)]
+    (when (< found 0) (return -1))
     (let
-      [found : i64
-        (-
-          (array-ref
-            host-batch-cache-slots
-            (host-batch-cache-key-slot base len))
-          1)]
-      (if (< found 0)
-        -1
-        (let
-          [start : i64 (array-ref host-batch-cache-word-starts found)]
-          [words : i64 (/ (+ len 7) 8)]
-          [word : i64 0]
-          [same : bool true]
-          (while (and same (< word words))
-            (unless
-              (=
-                (host-batch-word base len word)
-                (array-ref host-batch-cache-words (+ start word)))
-              (set! same false))
-            (+= word 1))
-          (if same
-            found
-            -1))))))
+      [start (array-ref cache.entries.slots found).word-start]
+      (for [word (iterator.range 0 (/ (+ len 7) 8))]
+        (when
+          (!=
+            (host-batch-word base len word)
+            (array-ref cache.lanes (+ start word)))
+          (return -1)))
+      found)))
 
-;; Rebuild the slot table at `capacity` over the entries so far, oldest first,
-;; so a later entry for the same key replaces the stale one again.
-(define (host-batch-cache-rehash! [capacity : i64]) : unit
+;; Grow both tables together, keeping the index at most half full. Reinsert
+;; oldest first so the newest decoding of a reused address still wins.
+(define (host-batch-cache-grow! [cache : (&mut HostBatchCache)]) : unit
   (in-arena
     (unsafe
-      (arena.from-raw-handle (host-batch-cache-arena-ensure!)))
-    (set! host-batch-cache-slots (__tl_make-array i64 capacity)))
-  (for [entry (iterator.range 0 compiler-comptime-host-batch-cache-entries)]
+      (arena.from-raw-handle cache.arena))
+    (if (= cache.entries.len 0)
+      (set! cache.entries (batch_entries.with-capacity 128))
+      (batch_entries.grow (&mut cache.entries)))
     (set!
-      (array-ref
-        host-batch-cache-slots
-        (host-batch-cache-key-slot
-          (array-ref host-batch-cache-bases entry)
-          (array-ref host-batch-cache-lens entry)))
-      (+ entry 1))))
+      cache.slots
+      (__tl_make-array i64 (* 2 (array-length cache.entries.slots)))))
+  (for [index (iterator.range 0 cache.entries.len)]
+    (let
+      [entry (& (array-ref cache.entries.slots index))]
+      [slot (host-batch-cache-key-slot cache entry.base entry.len)]
+      (set! (array-ref cache.slots slot) (+ index 1)))))
 
-;; A batch decoded without running it: the cache entry of a well-formed batch,
-;; or, for a malformed one, where its records' lanes start (past the cache's
-;; committed records) and how many leading records parsed whole.
-(defenum CompilerComptimeHostBatchDecoded
-  (Entry i64)
-  (Prefix i64 i64))
+;; Only scalar offsets and callback arguments survive a dispatch.
+(defstruct HostBatchReplay
+  (lane i64)
+  (end i64)
+  (row i64)
+  (a i64)
+  (b i64)
+  (c i64))
 
-;; Decode the whole batch without running it, caching it when well formed.
-(define (host-batch-cache-decode! [base : i64] [len : i64]) : CompilerComptimeHostBatchDecoded
+;; Decode without running any callbacks. On failure replay covers exactly
+;; the complete records before the first malformed token.
+(define (host-batch-cache-decode!
+  [cache : (&mut HostBatchCache)]
+  [base : i64]
+  [len : i64]
+  [replay : (&mut HostBatchReplay)]) : bool
   (let
     [batch : CompilerComptimeHostBatch
       (CompilerComptimeHostBatch base len 0 true)]
@@ -5652,8 +5627,7 @@
                 (+= index 1)))))))
     (let
       [record-count : i64 (compiler-comptime-host-batch-int! (&mut batch))]
-      [record-start : i64 host-batch-cache-records-len]
-      [record : i64 0]
+      [record-start : i64 (host-batch-cache-end cache)]
       [parsed : i64 0]
       ;; A record is at least four bytes (an op and three one-byte
       ;; immediates), so at most one record past the bytes left can start
@@ -5666,10 +5640,10 @@
       (when
         batch.ok
         (host-batch-cache-reserve!
-          (&mut host-batch-cache-records)
+          cache
           record-start
           (+ record-start (* lane-records 4))))
-      (while (and batch.ok (< record record-count))
+      (while (and batch.ok (< parsed record-count))
         (let
           [op : i64
             (if (< batch.pos batch.len)
@@ -5677,14 +5651,12 @@
               -1)]
           [byte-len : i64 -1]
           [arg : i64 0]
-          [lane : i64 (+ record-start (* record 4))]
+          [lane : i64 (+ record-start (* parsed 4))]
           (if (or (< op 0) (>= op name-count))
             (set! batch.ok false)
             (begin
               (+= batch.pos 1)
-              (set!
-                (array-ref host-batch-cache-records lane)
-                (array-ref resolved op))))
+              (set! (array-ref cache.lanes lane) (array-ref resolved op))))
           (while (and batch.ok (< arg 3))
             (if (and
               (< batch.pos batch.len)
@@ -5703,7 +5675,7 @@
                   (set! batch.ok false)
                   (begin
                     (set!
-                      (array-ref host-batch-cache-records (+ lane 1 arg))
+                      (array-ref cache.lanes (+ lane 1 arg))
                       (+ batch.base batch.pos))
                     (+= batch.pos count)
                     (set! byte-len count)
@@ -5721,112 +5693,73 @@
                   (and (>= byte-len 0) (not (= value byte-len)))
                   (set! batch.ok false))
                 (set! byte-len -1)
-                (set! (array-ref host-batch-cache-records (+ lane 1 arg)) value)
+                (set! (array-ref cache.lanes (+ lane 1 arg)) value)
                 (+= arg 1))))
-          (when batch.ok (set! parsed (+ record 1)))
-          (+= record 1)))
-      (if (not (and batch.ok (= record record-count) (= batch.pos batch.len)))
-        (Prefix record-start parsed)
-        (let
-          [entry : i64 compiler-comptime-host-batch-cache-entries]
-          [words : i64 (/ (+ len 7) 8)]
-          [word-start : i64 host-batch-cache-words-len]
-          (host-batch-cache-reserve!
-            (&mut host-batch-cache-words)
-            word-start
-            (+ word-start words))
-          (for [word (iterator.range 0 words)]
-            (set!
-              (array-ref host-batch-cache-words (+ word-start word))
-              (host-batch-word base len word)))
-          (host-batch-cache-reserve!
-            (&mut host-batch-cache-bases)
-            entry
-            (+ entry 1))
-          (host-batch-cache-reserve!
-            (&mut host-batch-cache-lens)
-            entry
-            (+ entry 1))
-          (host-batch-cache-reserve!
-            (&mut host-batch-cache-word-starts)
-            entry
-            (+ entry 1))
-          (host-batch-cache-reserve!
-            (&mut host-batch-cache-record-starts)
-            entry
-            (+ entry 1))
-          (host-batch-cache-reserve!
-            (&mut host-batch-cache-record-counts)
-            entry
-            (+ entry 1))
-          (set! (array-ref host-batch-cache-bases entry) base)
-          (set! (array-ref host-batch-cache-lens entry) len)
-          (set! (array-ref host-batch-cache-word-starts entry) word-start)
-          (set! (array-ref host-batch-cache-record-starts entry) record-start)
-          (set! (array-ref host-batch-cache-record-counts entry) record-count)
-          (set! host-batch-cache-words-len (+ word-start words))
-          (set!
-            host-batch-cache-records-len
-            (+ record-start (* record-count 4)))
-          (set! compiler-comptime-host-batch-cache-entries (+ entry 1))
-          ;; Keep the slot table at most half full.
-          (if (>=
-            (* compiler-comptime-host-batch-cache-entries 2)
-            (array-length host-batch-cache-slots))
-            (host-batch-cache-rehash!
-              (if (< (array-length host-batch-cache-slots) 128)
-                256
-                (* (array-length host-batch-cache-slots) 2)))
-            (set!
-              (array-ref
-                host-batch-cache-slots
-                (host-batch-cache-key-slot base len))
-              (+ entry 1)))
-          (Entry entry))))))
-
-;; Run `count` decoded records from lane `start` in order, stopping at the
-;; first non-ok status.
-(define (host-batch-replay [session : i64] [start : i64] [count : i64]) : i64
-  (let
-    [record : i64 0]
-    [status : i64 tlci.tlci-host-callback-status-ok]
-    (while (and (= status tlci.tlci-host-callback-status-ok) (< record count))
+          (when batch.ok (+= parsed 1))))
+      (set! replay.lane record-start)
+      (set! replay.end (+ record-start (* parsed 4)))
+      (unless (and batch.ok (= batch.pos batch.len)) (return false))
       (let
-        [lane : i64 (+ start (* record 4))]
-        (set!
-          status
-          (host-batch-call
-            (array-ref host-batch-cache-records lane)
-            session
-            (array-ref host-batch-cache-records (+ lane 1))
-            (array-ref host-batch-cache-records (+ lane 2))
-            (array-ref host-batch-cache-records (+ lane 3)))))
-      (+= record 1))
-    status))
+        [index cache.entries.len]
+        [words (/ (+ len 7) 8)]
+        [start replay.end]
+        (host-batch-cache-reserve! cache start (+ start words))
+        (for [word (iterator.range 0 words)]
+          (set!
+            (array-ref cache.lanes (+ start word))
+            (host-batch-word base len word)))
+        (when
+          (>= index (array-length cache.entries.slots))
+          (host-batch-cache-grow! cache))
+        (let
+          [slot (host-batch-cache-key-slot cache base len)]
+          (set!
+            (array-ref cache.entries.slots index)
+            (HostBatchEntry base len record-start start))
+          (set! cache.entries.len (+ index 1))
+          (set! (array-ref cache.slots slot) (+ index 1)))
+        true))))
 
-(define (host-batch-cache-replay [session : i64] [entry : i64]) : i64
-  (host-batch-replay
-    session
-    (array-ref host-batch-cache-record-starts entry)
-    (array-ref host-batch-cache-record-counts entry)))
+(define (host-batch-cache-prepare!
+  [cache : (&mut HostBatchCache)]
+  [base : i64]
+  [len : i64]
+  [replay : (&mut HostBatchReplay)]) : bool
+  (let
+    [found (host-batch-cache-find cache base len)]
+    (if (< found 0)
+      (host-batch-cache-decode! cache base len replay)
+      (let
+        [entry (& (array-ref cache.entries.slots found))]
+        (set! replay.lane entry.record-start)
+        (set! replay.end entry.word-start)
+        true))))
 
-;; Run the batch at `base`/`len`: replay its cached decoding, decoding and
-;; caching it first when it is well formed. A malformed batch runs the records
-;; before its first malformed token, then reports a bad request unless one of
-;; them failed first, which is what running it token by token returned.
+;; Reborrow for just one record. A callback can change the host state, so
+;; neither the cache nor its backing array is borrowed across host-batch-call.
+(define (host-batch-replay-next!
+  [cache : (& HostBatchCache)]
+  [replay : (&mut HostBatchReplay)]) : bool
+  (when (>= replay.lane replay.end) (return false))
+  (set! replay.row (array-ref cache.lanes replay.lane))
+  (set! replay.a (array-ref cache.lanes (+ replay.lane 1)))
+  (set! replay.b (array-ref cache.lanes (+ replay.lane 2)))
+  (set! replay.c (array-ref cache.lanes (+ replay.lane 3)))
+  (+= replay.lane 4)
+  true)
+
 (define (host-run-batch [session : i64] [base : i64] [len : i64]) : i64
   (let
-    [cached : i64 (host-batch-cache-find base len)]
-    (if (>= cached 0)
-      (host-batch-cache-replay session cached)
-      (match (host-batch-cache-decode! base len)
-        [(Entry entry) (host-batch-cache-replay session entry)]
-        [(Prefix start parsed)
-          (let
-            [status : i64 (host-batch-replay session start parsed)]
-            (if (= status tlci.tlci-host-callback-status-ok)
-              tlci.tlci-host-callback-status-bad-request
-              status))]))))
+    [replay (HostBatchReplay 0 0 0 0 0 0)]
+    [valid
+      (host-batch-cache-prepare! (&mut host-batch-cache) base len (&mut replay))]
+    (while (host-batch-replay-next! (& host-batch-cache) (&mut replay))
+      (let
+        [status (host-batch-call replay.row session replay.a replay.b replay.c)]
+        (when (!= status tlci.tlci-host-callback-status-ok) (return status))))
+    (if valid
+      tlci.tlci-host-callback-status-ok
+      tlci.tlci-host-callback-status-bad-request)))
 
 (define (compiler-comptime-host-callback-run-ops
   [session : i64]

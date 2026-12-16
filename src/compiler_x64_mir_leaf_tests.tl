@@ -1890,13 +1890,16 @@
   (found bool)
   (jmp-only-blocks i64)
   (addr-arith i64)
-  (calls i64))
+  (calls i64)
+  (pushes i64)
+  (tail-jmps i64))
 
 ;; Describe the MIR function of `u` whose symbol contains `needle`: its blocks
-;; that only `jmp`, its add/lea instructions and its direct calls.
+;; that only `jmp`, its add/lea instructions, its direct calls, its pushes and
+;; its direct tail jumps.
 (define (unit-fn-shape [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirFnShape
   (let
-    [shape : MirFnShape (MirFnShape false 0 0 0)]
+    [shape : MirFnShape (MirFnShape false 0 0 0 0 0)]
     (for [fi (iterator.range 0 u.fn-units.len)]
       (let
         [bstart : i64 (array-ref u.fn-units.slots fi).block-start]
@@ -1930,7 +1933,9 @@
                   (= op mir_obj.mir-op-alu-rr)
                   (= op mir_obj.mir-op-lea-idx))
                 (+= shape.addr-arith 1))
-              (when (= op mir_obj.mir-op-call-sym) (+= shape.calls 1)))))))
+              (when (= op mir_obj.mir-op-call-sym) (+= shape.calls 1))
+              (when (= op mir_obj.mir-op-push-r) (+= shape.pushes 1))
+              (when (= op mir_obj.mir-op-jmp-sym) (+= shape.tail-jmps 1)))))))
     shape))
 
 ;; The shape of function `needle` of `src`, built for Linux at `opt-lvl`.
@@ -1993,6 +1998,59 @@
           shape.addr-arith
           0
           "add+gep must fold into the access displacement")))))
+
+(test
+  mir-frame-addresses-keep-tail-calls-and-skip-saves
+  ;; `pick_r`: the sret temp of the `match` arm escapes only to its own call,
+  ;; which no path takes to the other arm, so that arm still forwards this
+  ;; frame's result pointer as a tail `jmp`. `neg_tail`: the address `bump`
+  ;; gets reaches the later tail call, which keeps its frame (call, ret).
+  ;; `depth_r`: the temp's address, live across the self call, is formed off
+  ;; %rsp again instead of taking a callee-saved register of its own.
+  (let
+    [src
+      "(defenum R
+  (Ok i64 i64 i64)
+  (Err i64))
+(define g_n : i64 3)
+(define (leaf_r [n : i64]) (:cold) : R
+  (if (< n 0) (Err n) (Ok n (+ n 1) (+ n 2))))
+(define (side [x : i64]) (:cold) : i64 (* x 3))
+(define (bump [p : (&mut i64)]) (:cold) : unit (set! (deref p) (+ (deref p) 1)))
+(define (pick_r [k : i64] [n : i64]) (:cold) : R
+  (if (= k 0)
+    (leaf_r n)
+    (match (leaf_r n)
+      [(Ok a b c) (Ok (side c) b a)]
+      [(Err e) (Err e)])))
+(define (neg_tail [x : i64]) : i64
+  (let [local : i64 x]
+    (bump (&mut local))
+    (side local)))
+(define (depth_r [n : i64]) : R
+  (if (<= n 0)
+    (Ok n 2 3)
+    (match (depth_r (- n 1))
+      [(Ok a b c) (Ok c b (+ a 1))]
+      [(Err e) (Err e)])))
+(define (main) : i64
+  (let [r : R (pick_r g_n 4)] [s : R (depth_r g_n)]
+    (+ (neg_tail g_n)
+       (+ (match r [(Ok a _ _) a] [(Err e) e]) (match s [(Ok a _ _) a] [(Err e) e])))))
+"]
+    [pick : MirFnShape (src-fn-shape src 2 "pick_r")]
+    [neg : MirFnShape (src-fn-shape src 2 "neg_tail")]
+    [depth : MirFnShape (src-fn-shape src 2 "depth_r")]
+    (test.assert-true
+      (and pick.found neg.found depth.found)
+      "all three emit via MIR")
+    (test.assert-i64-eq pick.tail-jmps 1 "pick_r keeps its tail jmp")
+    (test.assert-i64-eq
+      neg.tail-jmps
+      0
+      "an escaped local keeps neg_tail's frame")
+    (test.assert-i64-eq neg.calls 2 "neg_tail calls bump and side")
+    (test.assert-i64-eq depth.pushes 1 "depth_r saves only the result pointer")))
 
 ;; One typed function and a legacy main. The entry must use the front end's
 ;; builtin symbol ID, which the IR text reader cannot express.
@@ -2630,7 +2688,7 @@
       0
       false
       0
-      false
+      (__tl_make-array bool 0)
       0
       0
       (lmap.with-capacity 1)
@@ -3986,6 +4044,7 @@
         false
         false
         false
+        (__tl_make-array bool 0)
         false
         0
         false
@@ -6898,9 +6957,10 @@ entry:
           (>= (lowest-frame-load (& u) "stacked") (+ home args))
           "the object lies above the stack arguments")
         (lowest-frame-load (& u) "outside")
+        ;; The call argument, `%4` in one `lea` off %rsp, and `%6` off `%4`.
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "outside" lea)
-          4
+          3
           "an offset outside the object is computed, not addressed off %rsp")
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "twice" lea)
@@ -10003,3 +10063,38 @@ good:
           4
           "duplicate 0x3333... movabs deduped to 4 total")))
     (assert-runs-like-legacy (& src) "0|")))
+
+;; C346: `bump` adds to its field in place though the store forms the address
+;; again; `keep` copies the call result back to %rax from nothing but the
+;; register it was just copied to.
+(test
+  mir-combine-copies-and-updates-in-place
+  (let
+    [src
+      "(defstruct Tally (seen i64) (count i64))
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (bump [t : (&mut Tally)]) (:cold) : unit
+  (set! t.count (+ t.count 1)))
+(define (keep [x : i64]) (:cold) : i64
+  (let [r : i64 (note x)] [t : i64 (bit-and (shr r 4) 15)]
+    (if (< t 4) (+ (note t) r) t)))
+(define (main) : i64
+  (let [t : Tally (Tally 1 2)]
+    (bump (&mut t))
+    (% (+ t.count (keep 100)) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "bump" mir_obj.mir-op-alu-mi)
+      1
+      "an increment in place")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "bump" mir_obj.mir-op-load)
+      0
+      "no load of the field")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "keep" mir_obj.mir-op-mov-rr)
+      3
+      "no copy back")
+    (assert-runs-like-legacy (& src) "9|")))

@@ -86,9 +86,7 @@
   (define (surface-ast-write-invalid-name
     [context : (& SurfaceAstWriteContext)])
     (:cold) : i64
-    (array-ref
-      (owned_view.compiler-owned-reference-shared-view (& context.invalid-name))
-      0)))
+    (array-ref context.invalid-name 0)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -121,7 +119,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-ast-write-string!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
-    [text : String])
+    [text : (& str)])
     (:cold) : unit
     (surface-ast-write-i64! out (binary.surface-binary-string-length text))
     (binary.surface-binary-push-string! out text)))
@@ -303,43 +301,31 @@
   [reader : (&mut reader SurfaceAstReader)]
   [signature : i64])
   (:cold) : unit
-  (let
-    [signatures : ast.AstTypeList
-      (owned_view.compiler-owned-array-element-shared-view
-        reader.c-function-signatures
-        0)]
-    (ast.ast-type-list-push (&mut signatures) signature)
-    (set! (array-ref reader.c-function-signatures 0) signatures)))
+  (ast.ast-type-list-push
+    (&mut (array-ref reader.c-function-signatures 0))
+    signature))
 
 (define (surface-ast-validate-c-function-signatures!
   [reader : (&mut reader SurfaceAstReader)]
   [pools : ast.AstNodePoolContext])
   (:cold) : unit
   (let
-    [signatures : ast.AstTypeList
-      (owned_view.compiler-owned-array-element-shared-view
-        reader.c-function-signatures
-        0)]
     [count : i64 (ast.ast-node-pool-context-type-len pools)]
-    [index : i64 0]
-    (while (and
-      (surface-ast-reader-valid? reader)
-      (< index (ast.ast-type-list-len (& signatures))))
-      (let
-        [signature : i64 (ast.ast-type-list-get (& signatures) index -1)]
-        [valid : bool
-          (and
-            (>= signature 0)
-            (< signature count)
-            (match (ast.ast-node-pool-context-type-get pools signature)
-              [(Func _ _) true]
-              [_ false]))]
-        (unless
-          valid
-          (surface-ast-reader-fail!
-            reader
-            "surface ast: C function signature must reference a function type"))
-        (+= index 1)))))
+    (when
+      (and
+        (surface-ast-reader-valid? reader)
+        (any? [slot (& (array-ref reader.c-function-signatures 0))]
+          (let
+            [signature : i64 (deref slot)]
+            (or
+              (< signature 0)
+              (>= signature count)
+              (match (ast.ast-node-pool-context-type-get pools signature)
+                [(Func _ _) false]
+                [_ true])))))
+      (surface-ast-reader-fail!
+        reader
+        "surface ast: C function signature must reference a function type"))))
 
 (define (surface-ast-count-valid? [count : i64])
   (:cold) : bool
@@ -699,7 +685,7 @@
     [context : (&mut context SurfaceAstWriteContext)]
     [literal : (& ast.AstLiteral)])
     (:cold) : unit
-    (match (owned_view.compiler-owned-reference-shared-view literal)
+    (match literal
       [(Int value text)
         (surface-ast-write-i64! out 0)
         (surface-ast-write-i64! out value)

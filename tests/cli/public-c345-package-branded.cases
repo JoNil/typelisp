@@ -92,15 +92,17 @@ file spent-valid/src/main.tl
 (import stdlib.string)
 (import dep.src.lib as L)
 
-(define kept : String "")
+;; Not a copy: a value of keep's type that stores an allocation in a global
+;; is rejected as in one package (#11694).
+(define kept : i64 0)
 
 (define (keep [s : String]) : unit
-  (set! kept (string.copy s)))
+  (set! kept (string.string-length (& s))))
 
 (define (main) : i64
   (begin
     (L.spend (arena.make) keep)
-    (- (string.string-length kept) 4)))
+    (- kept 4)))
 end-file
 
 step kept
@@ -113,7 +115,7 @@ exit 0
 step spent
 run build --manifest-path "{{dir}}/spent/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0212]: typecheck: an :invalidate call cannot pass a value tied to the arena it destroys
+stderr contains error[E0205]: typecheck: `keep` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
 step spent-valid
 run run --manifest-path "{{dir}}/spent-valid/typelisp.pkg" --target {{host-target}}
 exit 0

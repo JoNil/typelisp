@@ -1990,7 +1990,8 @@
             (in-arena
               (unsafe
                 (arena.from-raw-handle storage-root))
-              (__tl_make-array AstExpr ast-expr-node-pool-segment-size))]
+              (unsafe
+                (__tl_make-array-uninit AstExpr ast-expr-node-pool-segment-size)))]
           [ub : i64 (ast-expr-pool-cursor-get bases 4098)]
           (ast-expr-pool-cursor-set!
             bases
@@ -3270,7 +3271,7 @@
         [new-segment : (__tl_dyn-array AstType)
           (in-arena
             (arena.from-raw-handle (ast-type-pool-cursor-storage! cursor))
-            (__tl_make-array AstType ast-type-node-pool-segment-size))]
+            (__tl_make-array-uninit AstType ast-type-node-pool-segment-size))]
         (ptr-write!
           (ptr-offset
             (int->ptr (deref cursor).segment-bases : (MutPtr i64))
@@ -5153,7 +5154,9 @@
           (= (comptime (size-of (type String))) 16)
           (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4))))
         (set! (deref cell).count (+ id 1))
-        (ast-expr-span-slot-store! (deref cell).span-slot-segment-bases id 0))
+        (when
+          (< id (ast-expr-pool-cursor-get segment-bases 4101))
+          (ast-expr-span-slot-store! (deref cell).span-slot-segment-bases id 0)))
       (if (ast-expr-unwrap-wrapper-tag? storage-tag)
         (ast-expr-node-pool-state-note-span-cell-ptr! cell id node)
         (ast-expr-unwrap-store-leaf! segment-bases id))
@@ -5793,10 +5796,13 @@
   (slots (__tl_dyn-array AstExprBindingClause))
   (len i64))
 
+(defmacro (ast-uninit-i64s [n : Expr]) : Expr
+  `(unsafe
+    (__tl_make-array-uninit i64 ,n)))
+
 (define (clone-ast-expr-list [items : (& AstExprList)]) : AstExprList
   (let
-    [slots : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length items.slots))]
+    [slots : (__tl_dyn-array i64) (ast-uninit-i64s (array-length items.slots))]
     (for [index (iterator.range 0 items.len)]
       (set! (array-ref slots index) (array-ref items.slots index)))
     (AstExprList slots items.len)))
@@ -6471,7 +6477,7 @@
 (define (ast-id-slots-with-capacity [capacity : i64]) : (__tl_dyn-array i64)
   (if (<= capacity 0)
     (ast-global-shared-view ast-empty-i64-slots)
-    (__tl_make-array i64 capacity)))
+    (ast-uninit-i64s capacity)))
 
 (define (ast-type-list-with-capacity [capacity : i64]) : AstTypeList
   (AstTypeList (ast-id-slots-with-capacity capacity) 0))
@@ -6525,7 +6531,7 @@
       (if (< old-cap 1)
         1
         (* old-cap 2))]
-    [bigger : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
+    [bigger : (__tl_dyn-array i64) (ast-uninit-i64s new-cap)]
     (ast-type-list-copy-range (&mut bigger) (& v.slots) 0 n)
     (set! v.slots bigger)))
 
@@ -6781,7 +6787,7 @@
       (if (< old-cap 1)
         1
         (* old-cap 2))]
-    [bigger : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
+    [bigger : (__tl_dyn-array i64) (ast-uninit-i64s new-cap)]
     (ast-lifetime-list-copy-range (&mut bigger) (& v.slots) 0 n)
     (set! v.slots bigger)))
 
@@ -7612,7 +7618,7 @@
       (if (< capacity 1)
         1
         capacity)]
-    (AstExprList (__tl_make-array i64 cap) 0)))
+    (AstExprList (ast-uninit-i64s cap) 0)))
 
 (define (ast-expr-list-new) : AstExprList
   (ast-expr-list-with-capacity 4))
@@ -7649,7 +7655,7 @@
       (if (< old-cap 1)
         1
         (* old-cap 2))]
-    [bigger : (__tl_dyn-array i64) (__tl_make-array i64 new-cap)]
+    [bigger : (__tl_dyn-array i64) (ast-uninit-i64s new-cap)]
     (ast-expr-list-copy-range (&mut bigger) (& v.slots) 0 n)
     (set! v.slots bigger)))
 
@@ -8697,7 +8703,7 @@
   (__tl_make-array i64 0))
 
 (define (ast-expr-child-id-push! [ids : (&mut ids AstExprList)] [child : i64]) : unit
-  (when (= (array-length ids.slots) 0) (set! ids.slots (__tl_make-array i64 4)))
+  (when (= (array-length ids.slots) 0) (set! ids.slots (ast-uninit-i64s 4)))
   (ast-expr-list-push ids child))
 
 ;; Through a shared reference a `(Box T)` payload already binds as `(& T)`.
@@ -11903,8 +11909,8 @@
       (unsafe
         (deref cell).span-slot-segment-bases)
       id
-      (& node)))
-  (ast-node-pool-compat-context-sync-installed!))
+      (& node))
+    unit))
 
 (define (ast-compaction-remap-dest-expr-push
   [remap : (& remap AstProgramCompactionRemap)]
@@ -11922,7 +11928,6 @@
     (if (not (= current-base-arena next-base-arena))
       (ast-compaction-remap-sync-dest-base-arena! remap next-base-arena)
       unit)
-    (ast-node-pool-compat-context-sync-installed!)
     id))
 
 (define (ast-compaction-copy-string [text : String]) : String
@@ -11930,8 +11935,7 @@
 
 (define (ast-lifetime-list-copy [items : (& AstLifetimeList)]) : AstLifetimeList
   (let
-    [slots : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length items.slots))]
+    [slots : (__tl_dyn-array i64) (ast-uninit-i64s (array-length items.slots))]
     (for [index (iterator.range 0 items.len)]
       (set! (array-ref slots index) (array-ref items.slots index)))
     (AstLifetimeList slots items.len)))
@@ -12437,14 +12441,32 @@
                   (cfg
                     compile-profile
                     (ast-compaction-profile-note-survivor-expr!)))]
-              [owned-expr : AstExpr
-                (ast-compaction-remap-expr
-                  remap
-                  (ast-expr-segment-bases-shared-view
-                    remap.source-expr-bases
-                    id))]
-              (ast-compaction-remap-dest-expr-set! remap id owned-expr)
-              id)
+              [src : AstExpr
+                (ast-expr-segment-bases-shared-view remap.source-expr-bases id)]
+              (match (& src)
+                [(or (Var _) (Literal (Bool _)) (Literal (Char _))
+                     (Literal (String _)) (Literal (Unit)) (Break) (Continue))
+                  id]
+                [(or (Spanned a _) (Unary _ a) (TupleRef a _) (Set _ a)
+                     (Borrow _ _ a) (StructGet a _) (BoxGet a) (Try a)
+                     (Return a))
+                  (ast-compaction-remap-expr-id remap a)
+                  id]
+                [(or (Binary _ a b) (ArrayRef a b) (StructSet a _ b))
+                  (ast-compaction-remap-expr-id remap a)
+                  (ast-compaction-remap-expr-id remap b)
+                  id]
+                [(or (If a b c) (ArraySet a b c))
+                  (ast-compaction-remap-expr-id remap a)
+                  (ast-compaction-remap-expr-id remap b)
+                  (ast-compaction-remap-expr-id remap c)
+                  id]
+                [_
+                  (ast-compaction-remap-dest-expr-set!
+                    remap
+                    id
+                    (ast-compaction-remap-expr remap src))
+                  id]))
             (let
               [new-expr : AstExpr
                 (ast-compaction-remap-expr
@@ -12818,6 +12840,7 @@
                     0)))))
           (unsafe
             (arena.tl_arena_set prev-arena))
+          (ast-node-pool-compat-context-sync-installed!)
           out))]
     (unsafe
       (arena.tl_arena_destroy map-arena))
@@ -12913,6 +12936,7 @@
           [out : AstProgram (ast-compaction-remap-program remap program)]
           (unsafe
             (arena.tl_arena_set prev-arena))
+          (ast-node-pool-compat-context-sync-installed!)
           out))]
     (AstProgramCompaction
       out-program
@@ -12981,6 +13005,14 @@
   (match expr
     [(Spanned inner _) inner]
     [_ -1]))
+
+(define (ast-expr-ref-span-wrapper-start [expr : (& AstExpr)]) : i64
+  (match expr
+    [(Spanned _ span)
+      (if (> span.start-line 0)
+        (ast-source-span-start-packed span)
+        0)]
+    [_ 0]))
 
 ;; The inner id of the source-span wrapper at ID, or -1 when ID is not one,
 ;; read through the row's tag and inner-id words without copying the row.
