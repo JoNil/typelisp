@@ -182,25 +182,21 @@
   [fallback : String]
   [cwd : (& str)]
   [path : (& env.EnvMaybeStringList)]) : SourceToolSelection
-  (begin
-    (if (not (string.eq override ""))
-      (SourceToolSelection
-        (source-tool-captured-command override cwd path)
-        variable)
-      (match (msvc.find-tool "x86_64-pc-windows-msvc" (& msvc-tool))
-        [(OkMsvcTool tool)
-          (SourceToolSelection
-            (process.command-with-env-list
-              (source-tool-captured-command
-                (msvc.tool-executable tool)
-                cwd
-                path)
-              (msvc.tool-process-env tool))
-            "MSVC toolchain discovery")]
-        [(ErrMsvcTool _)
-          (SourceToolSelection
-            (source-tool-captured-command fallback cwd path)
-            "target default")]))))
+  (if (not (string.eq override ""))
+    (SourceToolSelection
+      (source-tool-captured-command override cwd path)
+      variable)
+    (match (msvc.find-tool "x86_64-pc-windows-msvc" (& msvc-tool))
+      [(OkMsvcTool tool)
+        (SourceToolSelection
+          (process.command-with-env-list
+            (source-tool-captured-command (msvc.tool-executable tool) cwd path)
+            (msvc.tool-process-env tool))
+          "MSVC toolchain discovery")]
+      [(ErrMsvcTool _)
+        (SourceToolSelection
+          (source-tool-captured-command fallback cwd path)
+          "target default")])))
 
 (define (inherited-names) : (Array String 8)
   (array
