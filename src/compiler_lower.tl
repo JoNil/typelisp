@@ -9303,7 +9303,7 @@
 
 (define (lower-spmd-inline-subst-remove
   [subs : (& subs LowerSpmdInlineSubst)]
-  [name : i64]) : LowerSpmdInlineSubst
+  [bound : (& bound LowerIdSet)]) : LowerSpmdInlineSubst
   (let
     [len : i64 subs.len]
     [names : (__tl_dyn-array i64) (__tl_make-array i64 len)]
@@ -9311,7 +9311,7 @@
     [kept : i64 0]
     (for [index (iterator.range 0 len)]
       (unless
-        (= (array-ref subs.names index) name)
+        (lower-id-set-contains? bound (array-ref subs.names index))
         (set! (array-ref names kept) (array-ref subs.names index))
         (set!
           (array-ref values kept)
@@ -9677,19 +9677,25 @@
     [_ (No)]))
 
 ;; A literal argument keeps its parameter's declared type where the inlined body
-;; would otherwise read a bare literal at its default i32 or f64 type (#11789).
+;; would otherwise read the bare literal at a different default type, i32 or
+;; f64 (#11789).
 (define (lower-spmd-inline-typed-literal
   [ctx : tc_core.TcContext]
   [arg-id : i64]
   [declared : ast.AstType]) : ast.AstExpr
   (let
     [arg : ast.AstExpr (lower-context-expr-get ctx arg-id)]
-    (match (lower-context-unspan (& ctx) (& arg))
-      [(Literal (or (Int _ _) (Float _)))
-        (match (lower-spmd-inline-staged-type declared)
-          [(Some ty) (Ann arg-id (tc_core.tc-context-type-push-value ctx ty))]
-          [(No) arg])]
-      [_ arg])))
+    [default : ast.AstType
+      (match (lower-context-unspan (& ctx) (& arg))
+        [(Literal (Int _ _)) (I32)]
+        [(Literal (Float _)) (F64)]
+        [_ (tc_core.tc-type-without-regions (deref (& declared)))])]
+    (match (lower-spmd-inline-staged-type declared)
+      [(Some ty)
+        (if (tc_core.tc-type-eq default (tc_core.tc-type-without-regions ty))
+          arg
+          (Ann arg-id (tc_core.tc-context-type-push-value ctx ty)))]
+      [(No) arg])))
 
 ;; Call-by-value for an inlined helper (#7541). Every argument that cannot be
 ;; rematerialized is bound, in argument order, to a fresh hygienic
@@ -9780,9 +9786,8 @@
     false))
 
 ;; NAME, free in a helper body of module CTX spliced into a loop body: its
-;; declaration where the caller binds the spelling to a local or to another
-;; declaration (#11742). Every other name stays as it is, so one the caller
-;; cannot resolve keeps its diagnostic.
+;; declaration where the caller binds the spelling to a local, to another
+;; declaration or to none (#11742). A local of the helper stays as it is.
 (define (lower-spmd-spliced-name
   [ctx : tc_core.TcContext]
   [name : i64]
@@ -9813,9 +9818,8 @@
       (if (or
         (lower-id-set-contains? (& children.outer) root)
         (tc_core.tc-name-lexically-bound-id? caller-env root)
-        (and
-          (!= declared (lower-spmd-declared-name caller name))
-          (tc_core.tc-source-value-declared? caller caller-env name false)))
+        (!= declared (lower-spmd-declared-name caller name))
+        (not (tc_core.tc-source-value-declared? caller caller-env name false)))
         declared
         name))))
 
@@ -9965,12 +9969,14 @@
             env
             type-env
             bindings
-            (if renamed
-              (lower-spmd-inline-subst-cons
-                name
-                (Var bind-id)
-                (lower-spmd-inline-subst-remove subst name))
-              (lower-spmd-inline-subst-remove subst name))
+            (let
+              [rest : LowerSpmdInlineSubst
+                (lower-spmd-inline-subst-remove
+                  (& subst)
+                  (& (lower-id-set-insert (lower-id-set-empty) name)))]
+              (if renamed
+                (lower-spmd-inline-subst-cons name (Var bind-id) rest)
+                rest))
             (lower-id-set-insert shadowed name)
             (+ index 1)
             out
@@ -10920,7 +10926,7 @@
             -1
             children))]
       [(Match match-box)
-        (when (= subst.len 0) (return (Ok expr)))
+        (when (and (= subst.len 0) (not children.spliced)) (return (Ok expr)))
         (match (__tl-box-place match-box)
           [(Match scrutinee arms)
             (let
@@ -10941,14 +10947,14 @@
                   [(Arm pat body)
                     (let
                       [bs (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil)]
-                      [s (lower-spmd-inline-subst-remove subst -1)]
+                      [bound : LowerIdSet (lower-id-set-empty)]
                       [sh : LowerIdSet (lower-id-set-copy (& shadowed) 0)]
                       [rb : ast.AstExpr
                         (begin
                           (while (not (tc_core.tc-name-id-list-empty? bs))
                             (let
                               [name : i64 (tc_core.tc-name-id-list-head bs)]
-                              (set! s (lower-spmd-inline-subst-remove s name))
+                              (set! bound (lower-id-set-insert bound name))
                               (set! sh (lower-id-set-insert sh name)))
                             (set! bs (tc_core.tc-name-id-list-rest bs)))
                           (try
@@ -10958,7 +10964,8 @@
                               env
                               type-env
                               (lower-context-expr-get ctx body)
-                              (& s)
+                              (&
+                                (lower-spmd-inline-subst-remove subst (& bound)))
                               (& sh)
                               children)))]
                       (ast.ast-match-arm-list-push

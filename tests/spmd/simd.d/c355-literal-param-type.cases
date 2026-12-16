@@ -96,6 +96,37 @@ file i8_literal.tl
     (if (= bad 0) 42 1)))
 end-file
 
+# An i32 literal argument already has its parameter's type, so it is not
+# annotated and the masked foreach vectorizes in every mode.
+file i32_literal.tl
+(define (pick [p : i32] [z : i64]) : i64
+  (if (= (cast p : i64) 2147483646) z (+ z 2)))
+(define (main) : i64
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    [bad : i64 0]
+    (let
+      [i : i64 0]
+      (while (< i 19)
+        (set! (array-ref a i) (- (% (* i 7) 23) 5))
+        (set! i (+ i 1))))
+    (foreach ([i : i64 0 19])
+      (let
+        [y : i64 (array-ref a i)]
+        (set! (array-ref out i) (if (> y 4) (pick 1 y) (+ y 1)))))
+    (let
+      [i : i64 0]
+      (while (< i 19)
+        (let
+          [y : i64 (array-ref a i)]
+          (when
+            (!= (array-ref out i) (if (> y 4) (+ y 2) (+ y 1)))
+            (set! bad (+ bad 1))))
+        (set! i (+ i 1))))
+    (if (= bad 0) 42 1)))
+end-file
+
 case c355-issue-11789
 source {{work}}/issue_11789.tl
 do link-run
@@ -114,5 +145,10 @@ exit 42
 
 case c355-i8-literal-param
 source {{work}}/i8_literal.tl
+do link-run
+exit 42
+
+case c355-i32-literal-param
+source {{work}}/i32_literal.tl
 do link-run
 exit 42

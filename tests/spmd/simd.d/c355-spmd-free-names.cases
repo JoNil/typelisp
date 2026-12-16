@@ -1,8 +1,7 @@
 # A helper spliced into a foreach body keeps the meaning of its free names:
-# where the caller binds the same spelling to a local, the loop index or
-# another declaration, the name stays the helper module's declaration (#11742).
-# Every other name is spliced as it is, so a name the caller cannot resolve
-# keeps its diagnostic and a helper without a clash is unchanged.
+# where the caller binds the same spelling to a local, the loop index, another
+# declaration or nothing, the name stays the helper module's declaration
+# (#11742). A helper without a clash is unchanged.
 target -
 opt 0 1 2 s
 mode scalar sse2 avx2 avx512
@@ -151,7 +150,7 @@ file c355_free_kept.tl
     0))
 end-file
 
-# A name the caller cannot resolve keeps its diagnostic.
+# A name the caller does not declare is still the helper's (was E0201).
 file c355_free_unbound.tl
 (import c355_free_helper)
 (define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
@@ -225,9 +224,5 @@ not-contains call _tl_
 
 case c355-free-unbound
 source {{work}}/c355_free_unbound.tl
-opt 0 2
-mode scalar avx2
-do compile
-exit 1
-in stderr
-contains error[E0201]
+do link-run
+exit 42
