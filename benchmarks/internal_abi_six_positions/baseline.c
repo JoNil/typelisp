@@ -1,16 +1,19 @@
 #include <stdint.h>
 
 typedef struct { void *entry; void *environment; } Closure;
+typedef struct { const char *ptr; int64_t len; } String;
 extern int64_t tl_abi_four(int64_t, double, int64_t, double);
 extern int64_t tl_abi_five(int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tl_abi_six(int64_t, int64_t, int64_t, int64_t, double, float);
 extern int64_t tl_abi_eight(int64_t, double, int64_t, float, double, int64_t, int64_t, double);
 extern int64_t tl_abi_macro(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-extern void *tl_string_concat5(const void *, int64_t, const void *, int64_t, const void *, int64_t, const void *, int64_t, const void *, int64_t);
 extern int64_t tl_tlci_call_macro_entry(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tl_atomic_i64_load_ptr(int64_t *);
 extern int64_t tl_atomic_i64_cas_ptr(int64_t *, int64_t, int64_t);
 static volatile int64_t preserved = 1;
+/* The runtime returns a String as two words on both hosts: a System V struct,
+   but not a Win64 one, so there the interposer stores the second word. */
+static volatile int64_t concat5_len;
 
 #ifdef _WIN32
 /* clang's float-use marker for this fixture's CRT-free Windows link. */
@@ -40,8 +43,8 @@ __attribute__((naked)) static int64_t call_six(int64_t a U, int64_t b U, int64_t
 __attribute__((naked)) static int64_t call_eight(int64_t a U, double b U, int64_t c U, float d U, double e U, int64_t f U, int64_t g U, double h U) {
     __asm__(PROBE(72, COPY_WORD(128, 32) COPY_WORD(136, 40) COPY_WORD(144, 48) COPY_WORD(152, 56), "callq tl_abi_eight\n"));
 }
-__attribute__((naked)) static void *call_concat5(const void *a U, int64_t al U, const void *b U, int64_t bl U, const void *c U, int64_t cl U, const void *d U, int64_t dl U, const void *e U, int64_t el U) {
-    __asm__(PROBE(88, COPY_WORD(144, 32) COPY_WORD(152, 40) COPY_WORD(160, 48) COPY_WORD(168, 56) COPY_WORD(176, 64) COPY_WORD(184, 72), "callq tl_string_concat5\n"));
+__attribute__((naked)) static const char *call_concat5(const void *a U, int64_t al U, const void *b U, int64_t bl U, const void *c U, int64_t cl U, const void *d U, int64_t dl U, const void *e U, int64_t el U) {
+    __asm__(PROBE(88, COPY_WORD(144, 32) COPY_WORD(152, 40) COPY_WORD(160, 48) COPY_WORD(168, 56) COPY_WORD(176, 64) COPY_WORD(184, 72), "callq tl_string_concat5\nmovq %rdx, concat5_len(%rip)\n"));
 }
 __attribute__((naked)) static int64_t call_macro(int64_t a U, int64_t b U, int64_t c U, int64_t d U, int64_t e U, int64_t f U, int64_t g U) {
     __asm__(PROBE(56, COPY_WORD(112, 32) COPY_WORD(120, 40) COPY_WORD(128, 48), "callq tl_tlci_call_macro_entry\n"));
@@ -66,7 +69,12 @@ __attribute__((naked)) static int64_t internal_thread(void) {
 #define call_five tl_abi_five
 #define call_six tl_abi_six
 #define call_eight tl_abi_eight
-#define call_concat5 tl_string_concat5
+extern String tl_string_concat5(const void *, int64_t, const void *, int64_t, const void *, int64_t, const void *, int64_t, const void *, int64_t);
+static const char *call_concat5(const void *a, int64_t al, const void *b, int64_t bl, const void *c, int64_t cl, const void *d, int64_t dl, const void *e, int64_t el) {
+    String result = tl_string_concat5(a, al, b, bl, c, cl, d, dl, e, el);
+    concat5_len = result.len;
+    return result.ptr;
+}
 #define call_macro tl_tlci_call_macro_entry
 #define call_atomic_load tl_atomic_i64_load_ptr
 #define call_atomic_cas tl_atomic_i64_cas_ptr
@@ -82,8 +90,9 @@ int64_t tl_abi_c_exports(void) {
     int64_t loaded = call_atomic_load(&value);
     return preserved && small == 10 && a == 15 && b == 21 && c == 36 && old == 17 && loaded == 42;
 }
-void *tl_abi_c_concat5(const void *a, int64_t al, const void *b, int64_t bl, const void *c, int64_t cl, const void *d, int64_t dl, const void *e, int64_t el) {
-    return call_concat5(a, al, b, bl, c, cl, d, dl, e, el);
+String tl_abi_c_concat5(String a, String b, String c, String d, String e) {
+    const char *ptr = call_concat5(a.ptr, a.len, b.ptr, b.len, c.ptr, c.len, d.ptr, d.len, e.ptr, e.len);
+    return (String){ptr, concat5_len};
 }
 int64_t tl_abi_c_preserved(void) { return preserved; }
 int64_t tl_abi_c_touch(int64_t value) { return value + 1; }

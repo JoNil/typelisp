@@ -53,9 +53,11 @@ cli_transcripts_files() {
                 tests/cli/public-test-selected-import.cases \
                 tests/cli/public-test-entry-identity.cases \
                 tests/cli/public-test-path-deps.cases \
+                tests/cli/public-macro-generated-test.cases \
                 tests/cli/public-inline-isolation.cases \
                 tests/cli/public-arena-early-exits.cases \
                 tests/cli/public-arena-end-operator.cases \
+                tests/cli/public-git-refs.cases \
                 tests/cli/public-git.cases \
                 tests/cli/public-inline-dispatch.cases \
                 tests/cli/public-package-dispatch.cases \
@@ -98,6 +100,7 @@ cli_transcripts_files() {
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
                 tests/cli/public-extern-function-params.cases \
+                tests/cli/public-c-export-function-types.cases \
                 tests/cli/public-line-terminators.cases \
                 tests/cli/public-prebuilt-vector-macro.cases \
                 tests/cli/public-installed-stdlib.cases

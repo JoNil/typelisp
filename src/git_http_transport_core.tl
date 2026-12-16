@@ -178,6 +178,13 @@
   (GitHttpHead exchange.HttpExchangePending (:owned))
   (GitHttpBody exchange.HttpExchangeBody (:owned)))
 
+;: A listing flush may precede the end of the HTTP body. Keep it private
+;: until the exchange has accepted all framing, including chunk trailers.
+(defenum GitHttpAfterBody
+  (Reading)
+  (SendRequest)
+  (Listed (__tl_dyn-array proto.GitLsRef)))
+
 ;: Everything but the exchange owner. `request` is the session's POST body
 ;: once planned; `prefix` holds the first discovery bytes until the preamble
 ;: is decided; `drain` says the session may hold events not yet taken.
@@ -188,7 +195,7 @@
   (buffer byte_buf.ByteBuf)
   (trailers http.HttpHeaders)
   (upload bool)
-  (planned bool)
+  (after-body GitHttpAfterBody)
   (complete bool)
   (drain bool)
   (preamble bool)
@@ -204,7 +211,8 @@
 
 ;: Wait on `interest` (Advance: step again at once), supply a connection with
 ;: `git-http-connect`, supply wants with `git-http-want` after the listed
-;: `Refs` of an ls-refs session, take one session event, or finish. `Complete` hands
+;: `Refs` of an ls-refs session, take one session event, or finish. `Refs`
+;: requires both a final Git flush and HTTP body completion. `Complete` hands
 ;: back the upload-pack response's connection disposition.
 (defenum GitHttpStep
   (:cleanup git-http-drop-step)
@@ -259,7 +267,7 @@
         (byte_buf.from-array (__tl_make-array u8 io-bytes))
         (http.headers-empty)
         false
-        false
+        (Reading)
         false
         false
         false
@@ -612,7 +620,10 @@
         (set! error (GitHttpFaulted kind (GitHttpFaultIo)))]
       [(> state.received (git-http-body-limit (& state)))
         (set! error (GitHttpBodyLimit kind))]
-      [state.planned (set! error (GitHttpTrailingResponse))]
+      [(match (& state.after-body)
+          [(Reading) false]
+          [_ true])
+        (set! error (GitHttpTrailingResponse))]
       [else (set! failed false)])
     (when
       failed
@@ -664,24 +675,40 @@
 (define (git-http-end
   [state : GitHttpState]
   [disposition : exchange.HttpExchangeDisposition]) : GitHttpStep
-  (cond
-    [(and (not state.upload) (not state.preamble))
-      (exchange.exchange-drop-disposition disposition)
-      (GitHttpFailed (GitHttpServicePreamble))]
-    [state.planned
-      (set! state.upload true)
-      (set! state.planned false)
-      (set! state.received 0)
-      (match disposition
-        [(HttpExchangeReusable connection)
-          (git-http-advance state (GitHttpIdle connection))]
-        [(HttpExchangeClosed)
-          (GitHttpNeedConnection (GitHttpTransport state (GitHttpDisconnected)))])]
-    [(and state.upload state.complete)
-      (GitHttpComplete (proto.git-session-facts (& state.session)) disposition)]
-    [else
-      (exchange.exchange-drop-disposition disposition)
-      (git-http-truncated state)]))
+  (when
+    (and (not state.upload) (not state.preamble))
+    (exchange.exchange-drop-disposition disposition)
+    (return (GitHttpFailed (GitHttpServicePreamble))))
+  (let
+    [next : GitHttpAfterBody state.after-body]
+    (set! state.after-body (Reading))
+    (match next
+      [(Listed refs)
+        (set! state.upload true)
+        (set! state.drain true)
+        (GitHttpRefs
+          refs
+          (GitHttpTransport
+            state
+            (match disposition
+              [(HttpExchangeReusable connection) (GitHttpIdle connection)]
+              [(HttpExchangeClosed) (GitHttpDisconnected)])))]
+      [(SendRequest)
+        (set! state.upload true)
+        (match disposition
+          [(HttpExchangeReusable connection)
+            (git-http-advance state (GitHttpIdle connection))]
+          [(HttpExchangeClosed)
+            (GitHttpNeedConnection
+              (GitHttpTransport state (GitHttpDisconnected)))])]
+      [(Reading)
+        (if (and state.upload state.complete)
+          (GitHttpComplete
+            (proto.git-session-facts (& state.session))
+            disposition)
+          (begin
+            (exchange.exchange-drop-disposition disposition)
+            (git-http-truncated state)))])))
 
 (define (git-http-body
   [state : GitHttpState]
@@ -722,7 +749,10 @@
         (GitHttpFailed (GitHttpRequestLimit))]
       [else
         (set! state.request request)
-        (set! state.planned true)
+        ;; After a listing the connection is already idle or closed.
+        (match (& stage)
+          [(GitHttpBody _) (set! state.after-body (SendRequest))]
+          [_ unit])
         (set! state.drain false)
         (git-http-io state stage)])))
 
@@ -751,7 +781,10 @@
         (begin
           (git-http-drop-stage stage)
           (GitHttpFailed (GitHttpTrailingResponse)))
-        (GitHttpRefs refs (GitHttpTransport state stage)))]
+        (begin
+          (set! state.after-body (Listed refs))
+          (set! state.drain false)
+          (git-http-io state stage)))]
     [(NeedWants) (GitHttpNeedWants (GitHttpTransport state stage))]
     [(Complete _)
       (set! state.complete true)

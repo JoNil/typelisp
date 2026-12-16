@@ -317,23 +317,6 @@
       [(Present other) (string.eq (& other.hex) (& id.hex))]
       [(Absent) false])))
 
-(define (legacy-symbolic?
-  [advert : (& advert proto.GitAdvertisement)]
-  [name : (& str)]) : bool
-  (for [i (iterator.range 0 (array-length advert.capabilities))]
-    (let
-      [cap : (& advert proto.GitCapability)
-        (& (array-ref advert.capabilities i))]
-      (when
-        (and
-          (string.eq (& cap.key) "symref")
-          (proto.git-protocol-starts-with? (& cap.value) name)
-          (=
-            (proto.git-protocol-find (& cap.value) 58 0)
-            (string.string-length name)))
-        (return true))))
-  false)
-
 (define (select
   [pin : (& git.GitRevSelector)]
   [advert : (& proto.GitAdvertisement)]
@@ -364,35 +347,20 @@
                   (and
                     (advertises-id? ref (& id))
                     (not
-                      (or ref.has-symref (legacy-symbolic? advert (& ref.name)))))
+                      (or
+                        ref.has-symref
+                        (proto.git-legacy-symbolic? advert (& ref.name)))))
                   (return (Ok (Selection id (Absent) false))))]
               [(Unborn _ _) unit]))
           (if (exact-want-permitted? advert)
             (Ok (Selection id (Absent) false))
             (Err (Unadvertised))))]
       [_
-        ;; Exact comparison also filters servers that ignored ref-prefix.
-        ;; A selected alias may hide its target outside the listing.
-        (for [i (iterator.range 0 (array-length refs))]
-          (match (& (array-ref refs i))
-            [(Unborn ref-name _)
-              (when (string.eq ref-name (& name)) (return (Err (Unborn))))]
-            [(Ref ref)
-              (when
-                (string.eq (& ref.name) (& name))
-                (when
-                  (or ref.has-symref (legacy-symbolic? advert (& name)))
-                  (return (Err (SymbolicRef))))
-                (return
-                  (Ok
-                    (Selection
-                      (git.git-object-id-copy format (& ref.id))
-                      (match (& ref.peeled)
-                        [(Absent) (git.Absent)]
-                        [(Present id)
-                          (git.Present (git.git-object-id-copy format id))])
-                      allow-tag))))]))
-        (Err (Unadvertised))])))
+        (match (proto.git-named-ref advert refs (& name))
+          [(Found id peel) (Ok (Selection id peel allow-tag))]
+          [(Symbolic) (Err (SymbolicRef))]
+          [(UnbornRef) (Err (Unborn))]
+          [(Missing) (Err (Unadvertised))])])))
 
 (define (bounded-record
   [store : (& store pack.GitPackStore)]

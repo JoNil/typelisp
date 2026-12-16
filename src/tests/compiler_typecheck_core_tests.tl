@@ -11240,19 +11240,22 @@
 (test
   macro-import-kind-module-alias-classification
   (test.assert-true
-    (tc_core.macro-import-kind-module-alias? Module)
+    (tc_core.macro-import-kind-module-alias? (& (ast.AstImportKind.Module)))
     "file module imports bind module aliases")
   (test.assert-true
-    (tc_core.macro-import-kind-module-alias? (Macro 0 No))
+    (tc_core.macro-import-kind-module-alias?
+      (& (ast.ast-import-kind-macro 0 No)))
     "expression module macros bind module aliases")
   (test.assert-true
-    (tc_core.macro-import-kind-module-alias? (MacroDecls 0 No))
+    (tc_core.macro-import-kind-module-alias?
+      (& (ast.ast-import-kind-macro-decls 0 No)))
     "declaration module macros bind module aliases")
   (test.assert-false
-    (tc_core.macro-import-kind-module-alias? ModuleAll)
+    (tc_core.macro-import-kind-module-alias? (& (ast.AstImportKind.ModuleAll)))
     "wildcard imports do not bind module aliases")
   (test.assert-false
-    (tc_core.macro-import-kind-module-alias? (ModuleItem 0))
+    (tc_core.macro-import-kind-module-alias?
+      (& (ast.AstImportKind.ModuleItem 0)))
     "selected imports do not bind module aliases"))
 
 (define (tc-unused-unsafe-storage-lifetime-fill!
@@ -17659,14 +17662,14 @@
           (&mut decls)
           (ast.ast-decl-def-struct-id
             left
-            ast.AstStructRepr.Default
+            (ast.ast-struct-repr-default)
             ast.AstStructCleanup.No
             fields-a))
         (ast.ast-decl-list-push
           (&mut decls)
           (ast.ast-decl-def-struct-id
             right
-            ast.AstStructRepr.Default
+            (ast.ast-struct-repr-default)
             ast.AstStructCleanup.No
             fields-b)))]
     [program : ast.AstProgram (ast.ast-program decls)]
@@ -19354,7 +19357,7 @@
             (&mut decls)
             (ast.ast-decl-def-struct-id
               (ci.intern "QueryRefBox")
-              ast.AstStructRepr.Default
+              (ast.ast-struct-repr-default)
               ast.AstStructCleanup.No
               fields))]
         [program : ast.AstProgram (ast.ast-program decls)]

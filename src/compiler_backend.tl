@@ -2639,6 +2639,7 @@
           index
           lanes
           (be-ir-ty elem-ty)
+          (Move)
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(VectorStore (box (fields base index value lanes [elem-ty ty])))
@@ -2946,38 +2947,44 @@
                 (be_operand.compiler-backend-global-symbol-index
                   ctx.program-index
                   name)))]
-          [addr : String (str_cat.str-cat symbol "(%rip)")]
-          ;; Only word cells take a `Store`: an inline cell is written in place.
-          (if (be_facts.compiler-backend-group-type?
-            ctx.type-segment-bases
-            ctx.program-index
-            ty)
-            ;; An internal store must preserve live homes across both words.
-            (compiler-backend-with-instr-diagnostic
-              (be_scalar.compiler-backend-emit-group-copy
-                ctx.type-segment-bases
-                ctx.assignments
-                (& (Global name))
-                value
-                ctx.vars
-                ty
-                ctx.program-index
-                ctx.backend-state)
-              (compiler-backend-emission-instr-diagnostic ctx source-instr))
-            (let
-              [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
-              (compiler-backend-with-instr-diagnostic
+          (compiler-backend-with-instr-diagnostic
+            (cond
+              [(be_facts.compiler-backend-group-type?
+                  ctx.type-segment-bases
+                  ctx.program-index
+                  ty)
+                (be_scalar.compiler-backend-emit-group-copy
+                  ctx.type-segment-bases
+                  ctx.assignments
+                  (& (Global name))
+                  value
+                  ctx.vars
+                  ty
+                  ctx.program-index
+                  ctx.backend-state)]
+              [(be_operand.compiler-backend-remat-load-foldable?
+                  ctx.backend-state
+                  name)
                 (be_scalar.compiler-backend-emit-store-value-to-address
                   ctx.type-segment-bases
                   ctx.assignments
                   value
                   ty
-                  addr
+                  (str_cat.str-cat symbol "(%rip)")
                   ctx.program-index
-                  no-exclude
+                  (__tl_make-array String 0)
                   0
-                  ctx.backend-state)
-                (compiler-backend-emission-instr-diagnostic ctx source-instr)))))]
+                  ctx.backend-state)]
+              [else
+                (be_scalar.compiler-backend-emit-store-ptr
+                  ctx.type-segment-bases
+                  ctx.assignments
+                  (GlobalAddr name)
+                  value
+                  ty
+                  ctx.program-index
+                  ctx.backend-state)])
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)))]
       [(Jump target)
         (match (be_calls.compiler-backend-emit-trivial-phi-return-edge
           ctx.type-segment-bases
@@ -11001,8 +11008,73 @@
     (< cursor instrs.len)
     (let
       [next (compiler_ir_types.compiler-ir-instr-seq-ref instrs cursor)]
-      [after-binop : i64 (+ cursor 1)]
+      [after-next : i64 (+ cursor 1)]
       (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs cursor)
+        [(VectorUnOp (box (fields dst op src mask [unop-lanes lanes] ty)))
+          ;; Same-block adjacency fixes the reaching definition and keeps the
+          ;; read at the load's scratch point. SSE would require alignment.
+          (let
+            [mode (be_operand.compiler-backend-vector-mode (& elem-ty) lanes)]
+            [mnemonic
+              (be_simd.compiler-backend-vector-unop-mnemonic
+                mode
+                (& op)
+                (& elem-ty))]
+            (when
+              (and
+                (> (string.string-length mnemonic) 0)
+                (not (be_state.compiler-backend-mode-sse2? mode))
+                (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
+                (= unop-lanes lanes)
+                (be_operand.compiler-backend-branch-uses-var? src load-dst)
+                (be_simd.compiler-backend-var-single-use?
+                  ctx.use-counts
+                  load-dst)
+                (match (& mask)
+                  [(No) true]
+                  [_ false])
+                (compiler_optimize.opt-type-eq
+                  ctx.type-segment-bases
+                  elem-ty
+                  (& ty))
+                (match (& index)
+                  [(Var _) true]
+                  [(I64 n)
+                    (and
+                      (be_operand.compiler-backend-imm32? n)
+                      (be_operand.compiler-backend-imm32?
+                        (*
+                          n
+                          (be_operand.compiler-backend-type-size
+                            ctx.type-segment-bases
+                            elem-ty))))]
+                  [_ false]))
+              (match (be_simd.simd-output-register
+                mode
+                ctx.assignments
+                dst
+                "unop dst"
+                ctx.backend-state)
+                [(Err _) unit] ; let ordinary emission report the failing instruction
+                [(Ok reg)
+                  (return
+                    (compiler-backend-emit-fused-result-rest
+                      ctx.function-state
+                      ctx.backend-state
+                      (be_simd.compiler-backend-emit-vector-load
+                        mode
+                        ctx.type-segment-bases
+                        ctx.assignments
+                        load-dst
+                        base
+                        index
+                        lanes
+                        elem-ty
+                        (Unary dst reg mnemonic)
+                        (compiler-backend-emission-instr-diagnostic ctx instr)
+                        ctx.backend-state)
+                      after-next
+                      out))])))]
         [(VectorLoad load2-dst base2 index2 lanes2 elem-ty2)
           (match (if (and
             (< (+ cursor 2) instrs.len)
@@ -11087,7 +11159,7 @@
                   (compiler-backend-vector-sign-bit-mode-at
                     ctx.backend-state
                     (& instrs)
-                    after-binop)
+                    after-next)
                   0)))
               (be_simd.compiler-backend-vector-load-binop-fold-value
                 ctx.backend-state
@@ -11122,7 +11194,7 @@
                       bin-elem-ty
                       (compiler-backend-emission-instr-diagnostic ctx next)
                       ctx.backend-state)
-                    after-binop
+                    after-next
                     out))]
               [(LoadLhs reg-value)
                 (return
@@ -11143,7 +11215,7 @@
                       bin-elem-ty
                       (compiler-backend-emission-instr-diagnostic ctx next)
                       ctx.backend-state)
-                    after-binop
+                    after-next
                     out))]
               [(No) unit]))]
         [_ unit])))

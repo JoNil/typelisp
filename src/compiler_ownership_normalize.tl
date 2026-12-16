@@ -778,7 +778,8 @@
   [value : i64]) : (__tl_dyn-array i64)
   (let
     [out : (__tl_dyn-array i64)
-      (__tl_make-array i64 (+ (array-length cells) 1))]
+      (unsafe
+        (__tl_make-array-uninit i64 (+ (array-length cells) 1)))]
     [at : i64 0]
     (while (< at (array-length cells))
       (set! (array-ref out at) (array-ref cells at))
@@ -825,7 +826,9 @@
 (define (normalize-filled-i64s [count : i64] [value : i64]) : (__tl_dyn-array
     i64)
   (let
-    [cells : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [cells : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 count))]
     [index : i64 0]
     (while (< index count)
       (set! (array-ref cells index) value)
@@ -924,7 +927,10 @@
   `(when
     (< (array-length ,cells) ,size)
     (let
-      [grown : (__tl_dyn-array ,item-ty) (__tl_make-array ,item-ty ,size)]
+      ;; Full-write: the loop writes every slot `0..size`.
+      [grown : (__tl_dyn-array ,item-ty)
+        (unsafe
+          (__tl_make-array-uninit ,item-ty ,size))]
       [at : i64 0]
       (while (< at ,size)
         (set!
@@ -943,7 +949,10 @@
   ;; lint-allow: unused-variable
   [item-ty : Expr]) : Expr
   `(let
-    [exact : (__tl_dyn-array ,item-ty) (__tl_make-array ,item-ty ,count)]
+    ;; Full-write invariant: all `count` slots are copied before `exact` is returned.
+    [exact : (__tl_dyn-array ,item-ty)
+      (unsafe
+        (__tl_make-array-uninit ,item-ty ,count))]
     (when
       (> ,count 0)
       (ci.intern-structural-copy-array!

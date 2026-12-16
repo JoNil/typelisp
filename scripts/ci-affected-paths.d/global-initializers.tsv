@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/codegen/runtime.d/*	stage2-global-initializers	@corpus	The host-native startup tests run through the codegen case runner.

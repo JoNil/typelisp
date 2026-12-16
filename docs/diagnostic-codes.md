@@ -157,7 +157,7 @@ fuel exhaustion from the status value.
 | --- | --- |
 | E0501 | `compiler-symbols-duplicate-macro-message`; qualified/source/hygiene macro lookup; `macro-call-not-macro-diag`, including missing generated declarations and unfinished imported macro namespaces |
 | E0502 | identity-key and signature operand validation; type/module/clause/binding-clause strategies; variadic parameter capture and binding; macro call position and compatibility checks |
-| E0503 | `macro-output-syntax-diag` for non-parser output failures; expression result validation; `macro-module-incompatible-output-diag`; `macro-expand-module-generated-decls` module count/order validation |
+| E0503 | `macro-output-syntax-diag` for non-parser output failures; expression result validation; `macro-module-incompatible-output-diag`; `macro-expand-module-generated-decls` module count/order validation; `macro-decl-test-form?` generated `test` declaration rejection |
 | E0504 | `macro-expand-produced-node`, `macro-expand-node-with-fire-decision`, `macro-expand-expr` depth guards |
 | E0505 | `ctfe-eval-comptime-error-call` after its String argument succeeds; native `compiler-comptime-host-callback-diagnostic-from-value` |
 | E0506 | CTFE literal, variable, call, unary/binary, cast, local mutation, aggregate/array/string indexing, syntax construction/quotation, reflection and unsupported expression failures; native request/result/status failures other than fuel exhaustion |

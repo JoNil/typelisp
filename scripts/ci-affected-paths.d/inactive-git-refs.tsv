@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/package_git_refs.tl	stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-build-package-must-use	@compiler	Native inactive GitHub ref discovery for complete package locks.
+tests/cli/public-git-refs.cases	stage2-public-tool-cli-transcripts-1	@corpus	Production ref resolution, lock replay and wire faults with an empty client PATH.
+tests/fixtures/git_refs_server.tl	stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora,ci-affected-selector-self-test	@corpus	Loopback upload-pack server for the Git, package policy and tree transcripts.

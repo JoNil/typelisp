@@ -16,12 +16,12 @@
   (c-fn-check (ptr-null : (CFunc nullable (-> i32 i32)))))
 
 (defstruct Hooks
-  (on-step (-> i64 i64)))
+  (on-step (Box (-> i64 i64))))
 
 (extern hooks (:symbol "probe_hooks") : Hooks)
 
 (define (stash) : unit
-  (set! hooks.on-step leak))
+  (set! hooks.on-step (box leak)))
 
 (define (main) : i64
   (stash)

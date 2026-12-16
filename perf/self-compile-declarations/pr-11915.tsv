@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+10401.369	Native inactive Git branch and tag resolution imports Git ref parsing, DNS, HTTP, TLS and platform trust for verified HTTPS without a Git subprocess. Matched local opt1 self-compile on b4ae4408c4 and 406a14c013 measured 111947762166 and 113112172134 Ir. Pack and checkout remain outside the linked compiler.

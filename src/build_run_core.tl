@@ -238,29 +238,6 @@
       (process.args-cons remote (process.args-single root)))
     (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
 
-;; Resolve-only: lists the named refs of a remote without a repository,
-;; checkout, or cache. Locks record inactive tag/branch pins through it.
-;; The nonexistent --git-dir stops discovery of an enclosing repository, so
-;; its local config (url.*.insteadOf, core.sshCommand, http.*) is ignored
-;; exactly as it is for clone.
-(define (source-tool-git-ls-remote-command
-  [remote : String]
-  [refs : process.ProcessStringList])
-  (:cold) : process.ProcessCommand
-  (process.command-with-env-unsets
-    (process.command-with-args
-      (source-tool-command7
-        (source-tool-git-executable)
-        "-c"
-        "core.longpaths=true"
-        "--git-dir=.typelisp-ls-remote-no-repository"
-        "ls-remote"
-        "--exit-code"
-        "--"
-        remote)
-      refs)
-    (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
-
 (define (source-tool-git-checkout-command
   [root : String]
   [checkout-ref : String])
@@ -3008,7 +2985,8 @@
         lint
         link-inputs)]
     [(Lowered lowered spans lower-state harness-entry?)
-      (match (compiler_driver_core.compiler-driver-emit-lowered-with-harness-entry
+      (match (compiler_driver_core.compiler-driver-emit-lowered-fresh
+        (compiler_driver_core.CompilerDriverOutputRoute.MirObject)
         source
         lowered
         spans
@@ -3019,17 +2997,15 @@
         lower-state
         harness-entry?
         (source-tool-linux-crt-entry? target link-inputs))
-        [(Ok asm advisories)
+        [(Emitted (MirObject unit-out) advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-          (Ok
-            (mir_obj.from-legacy-target
-              target
-              (source-tool-augment-assembly-for-target asm target)))]
-        [(Err diag advisories)
+          (Ok unit-out)]
+        [(Emitted (Err diag) advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Err
             (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-              (deref diag)))])]
+              (deref diag)))]
+        [_ (io.panic "build: unexpected mir object emit result")])]
     [(Assembly asm) (Ok (mir_obj.from-legacy-target target asm))]))
 
 ;; Compile once and assemble the same text that is staged beside the object.
@@ -4053,7 +4029,7 @@
 ;; Keep only the subcommand, worker selector and header byte count on argv.
 ;; Manifest bytes follow the JSON header in the order declared by its options.
 (define worker-preference-count : i64
-  5)
+  6)
 
 (define (source-tool-frame-worker-command
   [command : process.ProcessCommand]
@@ -4084,6 +4060,7 @@
           [(not machine?) "human"]
           [(events.compiler-telemetry?) "json-telemetry"]
           [else "json"])))
+    (set! (array-ref items 5) (json.JsonString prefs.github-refs-origin))
     (for [i (iterator.range prefix count)]
       (set!
         (array-ref items (+ worker-preference-count (- i prefix)))
@@ -4133,7 +4110,8 @@
                 (string.>int (& (cli_svec.get (& args.framed) 0 "")))
                 (cli_svec.get (& args.framed) 1 "")
                 (cli_svec.get (& args.framed) 2 "")
-                (cli_svec.get (& args.framed) 3 "")))
+                (cli_svec.get (& args.framed) 3 "")
+                (cli_svec.get (& args.framed) 5 "")))
             (let
               [format : String (cli_svec.get (& args.framed) 4 "")]
               (cond

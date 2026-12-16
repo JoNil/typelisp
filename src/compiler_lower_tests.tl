@@ -14331,7 +14331,7 @@
               (ast.ast-decl-comptime-decl
                 (ast.ast-decl-def-struct-id
                   (lower-test-generated-name-id "ExprClauseList")
-                  Default
+                  (ast.ast-struct-repr-default)
                   No
                   (ast.ast-field-def-list-new))))
             (&
@@ -14376,7 +14376,7 @@
                     (ast.ast-decl-comptime-decl
                       (ast.ast-decl-def-struct-id
                         (lower-test-generated-name-id "ExprClauseList")
-                        Default
+                        (ast.ast-struct-repr-default)
                         No
                         (ast.ast-field-def-list-new))))
                   (&
@@ -14480,7 +14480,7 @@
                 (&
                   (ast.ast-decl-def-struct-id
                     used-box-id
-                    Default
+                    (ast.ast-struct-repr-default)
                     No
                     (ast.ast-field-def-cons
                       (&
@@ -14494,7 +14494,7 @@
                     (&
                       (ast.ast-decl-def-struct-id
                         (lower-test-generated-name-id "DeadBox")
-                        Default
+                        (ast.ast-struct-repr-default)
                         No
                         (ast.ast-field-def-cons
                           (&
@@ -14603,7 +14603,7 @@
             (ast.ast-decl-def-struct-id
               (ci.intern-dotted-tail-id
                 cbi.compiler-builtin-id-fix-arena_dot_Arena)
-              Default
+              (ast.ast-struct-repr-default)
               No
               (ast.ast-field-def-cons
                 (&
@@ -14617,7 +14617,7 @@
               (&
                 (ast.ast-decl-def-struct-id
                   cbi.compiler-builtin-id-fix-ArenaMark
-                  Default
+                  (ast.ast-struct-repr-default)
                   No
                   (ast.ast-field-def-cons
                     (&
@@ -14631,7 +14631,7 @@
                   (&
                     (ast.ast-decl-def-struct-id
                       (lower-test-generated-name-id "DeadArenaPeer")
-                      Default
+                      (ast.ast-struct-repr-default)
                       No
                       (ast.ast-field-def-cons
                         (&
@@ -14650,7 +14650,7 @@
                           (&
                             (ast.ast-decl-def-struct-id
                               cbi.compiler-builtin-id-fix-ThreadBox
-                              Default
+                              (ast.ast-struct-repr-default)
                               No
                               (ast.ast-field-def-cons
                                 (&
@@ -14717,7 +14717,7 @@
         (&
           (ast.ast-decl-def-struct-id
             cbi.compiler-builtin-id-fix-ImportedMark
-            Default
+            (ast.ast-struct-repr-default)
             No
             (ast.ast-field-def-list-new)))
         (&
@@ -14725,7 +14725,7 @@
             (&
               (ast.ast-decl-def-struct-id
                 (lower-test-generated-name-id "DeadMark")
-                Default
+                (ast.ast-struct-repr-default)
                 No
                 (ast.ast-field-def-list-new)))
             (&
@@ -14775,7 +14775,7 @@
           (&
             (ast.ast-decl-def-struct-id
               (load.compiler-load-parse-context-name-id "QPoint")
-              Default
+              (ast.ast-struct-repr-default)
               No
               (ast.ast-field-def-cons
                 (&
@@ -14796,7 +14796,7 @@
               (&
                 (ast.ast-decl-def-struct-id
                   (lower-test-generated-name-id "DeadGeom")
-                  Default
+                  (ast.ast-struct-repr-default)
                   No
                   (ast.ast-field-def-cons
                     (&

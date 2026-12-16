@@ -1673,7 +1673,7 @@
     ;; Point declares `(:align 16)` and its `flag` field `(:align 8)`.
     [point-repr : ast.AstStructRepr
       (ast.ast-struct-repr-with-field-align
-        (C 16 (ast.ast-no-field-aligns))
+        (ast.ast-struct-repr-c-with 16 (ast.ast-no-field-aligns))
         1
         8)]
     (ctfe-env-with-reflections
@@ -2459,7 +2459,7 @@
             (DefStruct
               (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 1)))
               cbi.compiler-builtin-id-fix-Record
-              (Default)
+              (ast.ast-struct-repr-default)
               (No)
               fields))
           (box

@@ -18483,44 +18483,32 @@
     (cis.intern-lower-private-identity-raw (lower-sret-param-marker-id state))
     -1))
 
-;; Convert a source-level structural value (always represented by a pointer in
-;; expression lowering) to the physical return value required by the internal
-;; classifier. The sret case performs only a shallow byte move into the hidden
-;; caller slot; ownership remains with the already-lowered source expression.
-(define (lower-internal-return-register-two
-  [ctx : tc_core.TcContext]
+;; Load a memory-backed aggregate into its one or two physical ABI registers.
+(define (lower-abi-load-registers
   [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [ret-ty : (& ast.AstType)]
-  [classification : (& LowerCAbiAggregate)]
-  [first : LowerCAbiSlot]
-  [second : LowerCAbiSlot]) : ResultLowerExpr
-  (match first
+  [base : (& ir.CompilerIrValue)]
+  [slots : (& LowerCAbiSlotList)]
+  [size : i64]
+  [transport-ty : (& ast.AstType)]) : LowerExpr
+  (match (lower-c-abi-slot-list-ref slots 0)
     [(Slot first-ty first-offset)
-      (match (lower-load-at-offset state value first-offset first-ty)
+      (match (lower-abi-load-slot state base first-offset size (& first-ty))
         [(Expr first-state first-value _)
-          (match second
-            [(Slot second-ty second-offset)
-              (match (lower-load-at-offset
-                first-state
-                value
-                second-offset
-                second-ty)
-                [(Expr second-state second-value _)
-                  (match (lower-emit-pack
-                    second-state
-                    (ir.compiler-ir-value-seq2 first-value second-value)
-                    (&
-                      (lower-internal-transport-type ctx ret-ty classification)))
-                    [(Expr packed-state packed-value _)
-                      (Ok
-                        (Expr
-                          packed-state
-                          packed-value
-                          (lower-internal-transport-type
-                            ctx
-                            ret-ty
-                            classification)))])])])])]))
+          (if (= (lower-c-abi-slot-list-count slots) 1)
+            (Expr first-state first-value first-ty)
+            (match (lower-c-abi-slot-list-ref slots 1)
+              [(Slot second-ty second-offset)
+                (match (lower-abi-load-slot
+                  first-state
+                  base
+                  second-offset
+                  size
+                  (& second-ty))
+                  [(Expr second-state second-value _)
+                    (lower-emit-pack
+                      second-state
+                      (ir.compiler-ir-value-seq2 first-value second-value)
+                      transport-ty)])]))])]))
 
 (define (lower-prepare-internal-return-value
   [ctx : tc_core.TcContext]
@@ -18541,25 +18529,16 @@
           (lower-state-current-function-id state)
           ret-ty)]
       (match (& class)
-        [(Integer scalar-ty _)
-          (match (lower-load-at-offset state value 0 scalar-ty)
-            [(Expr loaded loaded-value _)
-              (Ok (Expr loaded loaded-value scalar-ty))])]
-        [(Register slots _)
-          (if (= (lower-c-abi-slot-list-count slots) 1)
-            (match (lower-c-abi-slot-list-ref slots 0)
-              [(Slot scalar-ty offset)
-                (match (lower-load-at-offset state value offset (& scalar-ty))
-                  [(Expr loaded loaded-value _)
-                    (Ok (Expr loaded loaded-value scalar-ty))])])
-            (lower-internal-return-register-two
-              ctx
+        [(Integer scalar-ty size)
+          (Ok (lower-abi-load-slot state value 0 size scalar-ty))]
+        [(Register slots size)
+          (Ok
+            (lower-abi-load-registers
               state
               value
-              ret-ty
-              (& class)
-              (lower-c-abi-slot-list-ref slots 0)
-              (lower-c-abi-slot-list-ref slots 1)))]
+              slots
+              size
+              (& (lower-internal-transport-type ctx ret-ty (& class)))))]
         [(Sret size)
           (let
             [sret-var : i64 (lower-current-sret-var state env)]
@@ -22526,26 +22505,34 @@
             (& (ast.ast-extern-metadata-abi (deref metadata))))]
         [_ false]))))
 
-;; Whether the C extern `name-id` links to a volatile pointer helper.
-(define (lower-volatile-helper-extern?
-  [ctx : tc_core.TcContext]
-  [name-id : i64]) : bool
+;; The link symbol of the extern `name-id`.
+(define (lower-extern-link-symbol-id [ctx : tc_core.TcContext] [name-id : i64]) : i64
   (match (csym.compiler-symbols-decl-at-index
     (tc_core.tc-context-symbols ctx)
     (csym.compiler-symbol-handle-index
       (lower-top-level-value-handle-id ctx name-id)))
     [(Ok (Extern _ _ _ metadata _))
-      (cabi.compiler-abi-volatile-helper-symbol?
-        (ast.ast-extern-metadata-symbol (& (deref metadata))))]
-    [_ false]))
+      (ci.intern-id-value
+        (ast.ast-extern-metadata-symbol-id (& (deref metadata))))]
+    [_ cbi.compiler-builtin-id-fix-empty]))
+
+;; Whether `symbol-id` is an export of stdlib/runtime.tl that takes or returns a
+;; `String`. The backend calls these with the two words of a `String` on Win64
+;; too, so they and every extern that links to one keep that convention.
+(define (lower-runtime-string-symbol? [symbol-id : i64]) : bool
+  (or
+    (cbi.compiler-builtin-backend-runtime-concat-id? symbol-id)
+    (cbi.compiler-builtin-backend-tl-substring-id? symbol-id)
+    (cbi.compiler-builtin-backend-tl-int-to-string-id? symbol-id)
+    (string.eq (ci.intern-str symbol-id) "tl_abort_string")))
 
 ;; Whether `name-id`, a value of function type `ty`, is a C extern with an
 ;; aggregate parameter or result, a narrow integer parameter, which the C call
 ;; must extend, or a link to a volatile pointer helper, whose calls are emitted
 ;; inline (#11809). The closure adapter serves any other extern.
-;; No type is an aggregate on one target only, so any C target's class tells.
 (define (lower-c-extern-value-needs-wrapper?
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
   [name-id : i64]
   [ty : (& ast.AstType)]) : bool
   (and
@@ -22555,7 +22542,10 @@
       [(Func params ret)
         (let
           [count : i64 (tc_core.tc-context-type-list-len ctx params)]
-          (when (lower-volatile-helper-extern? ctx name-id) (return true))
+          (when
+            (cabi.compiler-abi-volatile-helper-symbol?
+              (ci.intern-str (lower-extern-link-symbol-id ctx name-id)))
+            (return true))
           (for [index (iterator.range 0 (+ count 1))]
             (let
               [value-ty : ast.AstType
@@ -22567,10 +22557,7 @@
                       (if (= index count)
                         ret
                         (tc_core.tc-context-type-list-get ctx params index)))))]
-              (match (lower-c-abi-aggregate-class
-                ctx
-                (LinuxScalar)
-                (& value-ty))
+              (match (lower-c-abi-aggregate-class ctx mode (& value-ty))
                 [(No)
                   (match (lower-c-abi-narrow-type (& value-ty))
                     [(Some _) (when (< index count) (return true))]
@@ -22662,7 +22649,11 @@
                     (lower-one-word-register-storage-type ctx (& ty))))
                 (Var var-id)
                 ty))])]
-      [(lower-c-extern-value-needs-wrapper? ctx name-id (& ty))
+      [(lower-c-extern-value-needs-wrapper?
+          ctx
+          (lower-state-mode state)
+          name-id
+          (& ty))
         (lower-c-extern-function-value scope state raw-name-id ty)]
       [(and
           (lower-function-type? ty)
@@ -34676,7 +34667,9 @@
   (and
     (lower-mode-c-abi? (lower-state-mode state))
     (not (sym_i64_env.sym-i64-contains-id env name-id))
-    (lower-c-extern-function-id? ctx name-id)))
+    (lower-c-extern-function-id? ctx name-id)
+    (not
+      (lower-runtime-string-symbol? (lower-extern-link-symbol-id ctx name-id)))))
 
 (define (lower-c-abi-integer-field-type?
   [ctx : tc_core.TcContext]
@@ -34763,6 +34756,83 @@
 (define (lower-c-abi-integer-scalar-type [size : i64]) : ast.AstType
   (cond [(<= size 1) (U8)] [(<= size 2) (U16)] [(<= size 4) (U32)] [else (U64)]))
 
+;; SysV rounds an INTEGER slot up to a register width, but the object may
+;; end after just 3, 5, 6 or 7 bytes. Split only these tails, low bytes first
+;; on x86-64. Full slots and SSE fields keep their classified scalar type.
+(define (lower-abi-partial-slot? [bytes : i64]) : bool
+  (and (< bytes 8) (> bytes (lower-copy-chunk-size bytes))))
+
+(define (lower-abi-load-slot
+  [state : LowerState]
+  [base : (& ir.CompilerIrValue)]
+  [offset : i64]
+  [size : i64]
+  [ty : (& ast.AstType)]) : LowerExpr
+  (let
+    [bytes : i64 (- size offset)]
+    (unless
+      (lower-abi-partial-slot? bytes)
+      (return (lower-load-at-offset state base offset ty)))
+    (let
+      [word : ir.CompilerIrValue (I64 0)]
+      [pos : i64 offset]
+      (while (< pos size)
+        (let
+          [chunk : i64 (lower-copy-chunk-size (- size pos))]
+          [part-ty : ast.AstType (lower-copy-chunk-type chunk)]
+          (match (lower-load-at-offset state base pos (& part-ty))
+            [(Expr loaded part _)
+              (match (lower-emit-cast loaded part (& part-ty) (deref ty))
+                [(Expr widened bits _)
+                  (if (= pos offset)
+                    (begin
+                      (set! state widened)
+                      (set! word bits))
+                    (match (lower-emit-binop
+                      widened
+                      ShlI64
+                      bits
+                      (I64 (* 8 (- pos offset)))
+                      (deref ty))
+                      [(Expr shifted high _)
+                        (match (lower-emit-binop
+                          shifted
+                          BitOr
+                          word
+                          high
+                          (deref ty))
+                          [(Expr combined result _)
+                            (set! state combined)
+                            (set! word result)])]))])])
+          (+= pos chunk)))
+      (Expr state word (deref ty)))))
+
+(define (lower-abi-store-slot
+  [state : LowerState]
+  [base : (& ir.CompilerIrValue)]
+  [offset : i64]
+  [size : i64]
+  [value : ir.CompilerIrValue]
+  [ty : ast.AstType]) : LowerState
+  (unless
+    (lower-abi-partial-slot? (- size offset))
+    (return (lower-store-at-offset state base offset value ty)))
+  (while (< offset size)
+    (let
+      [chunk : i64 (lower-copy-chunk-size (- size offset))]
+      [part-ty : ast.AstType (lower-copy-chunk-type chunk)]
+      (match (lower-emit-cast state value (& ty) part-ty)
+        [(Expr narrowed part _)
+          (set! state (lower-store-at-offset narrowed base offset part part-ty))])
+      (+= offset chunk)
+      (when
+        (< offset size)
+        (match (lower-emit-binop state ShrI64 value (I64 (* 8 chunk)) ty)
+          [(Expr shifted high _)
+            (set! state shifted)
+            (set! value high)]))))
+  state)
+
 (define (lower-c-abi-target-name [mode : CompilerLowerMode]) : String
   (if (lower-mode-windows-c-abi? mode)
     "windows-x86_64"
@@ -34801,11 +34871,6 @@
     " internal aggregate ABI for "
     (tc_core.tc-type-render ty)
     "; tuple/fixed-array parameters and returns require a non-zero finite inline layout"))
-
-(define (lower-c-abi-two-register-return-message [ty : ast.AstType]) : String
-  (str_cat.str-cat
-    "lower: unsupported linux-x86_64 C two-register aggregate return ABI for "
-    (tc_core.tc-type-render ty)))
 
 (define (lower-c-abi-sysv-slot-size [size : i64] [slot-index : i64]) : i64
   (if (= slot-index 0)
@@ -35342,6 +35407,13 @@
           resolved
           allow-sret?
           allow-byref?)]
+      ;; C's `struct { const char *ptr; int64_t len; }`. System V passes and
+      ;; returns it as the two words a `String` is, Win64 through a pointer.
+      [(String)
+        (cond
+          [(not (lower-mode-windows-c-abi? mode)) (No)]
+          [allow-sret? (Sret 16)]
+          [else (ByRef 16)])]
       [_ (No)])))
 
 (define (lower-c-abi-aggregate-class
@@ -35369,26 +35441,33 @@
     [(Bool) true]
     [_ false]))
 
-(define (lower-c-export-repr-c-struct?
+;; Whether a C export takes or returns `ty` as a C struct: a `(:repr c)` struct,
+;; or a Win64 `String`.
+(define (lower-c-export-c-struct?
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
   [ty : (& ast.AstType)]) : bool
   (match (tc_core.tc-type-strip-region
     (tc_core.tc-type-strip-invalidate (tc_core.tc-resolve-type ctx (deref ty))))
     [(or (Struct name) (StructArgs name _)) (lower-struct-repr-c-id? ctx name)]
+    [(String) (lower-mode-windows-c-abi? mode)]
     [_ false]))
 
 (define (lower-c-export-needs-wrapper?
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [symbol-id : i64]
   [params : (& ast.AstParamList)]
   [ret : (& ast.AstType)]) : bool
-  (when (lower-c-export-repr-c-struct? ctx ret) (return true))
+  (when (lower-runtime-string-symbol? symbol-id) (return false))
+  (when (lower-c-export-c-struct? ctx mode ret) (return true))
   (for [i (iterator.range 0 (ast.ast-param-list-len params))]
     (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
       [(Param _ ty _)
         (when
           (or
             (lower-c-export-bool-type? ctx (& ty))
-            (lower-c-export-repr-c-struct? ctx (& ty)))
+            (lower-c-export-c-struct? ctx mode (& ty)))
           (return true))]))
   false)
 
@@ -35463,7 +35542,7 @@
       (match (lower-cast-value state (& (Var var-id)) (& (U64)) (U8))
         [(Expr cast-state byte-val _)
           (Ok (lower-emit-binop cast-state Ne byte-val (I64 0) (U8)))])]
-    [(not (lower-c-export-repr-c-struct? ctx source-ty))
+    [(not (lower-c-export-c-struct? ctx (lower-state-mode state) source-ty))
       (Ok (Expr state (Var var-id) (deref source-ty)))]
     [else
       (let
@@ -35473,41 +35552,12 @@
             (match c-class
               [(or (Memory _) (ByRef _))
                 (Ok (Expr state (Var var-id) (deref source-ty)))]
-              [(Integer scalar-ty size)
-                (match (try (lower-reserve-inline-storage state size source-ty))
-                  [(Expr slot-state slot-ptr _)
-                    (Ok
-                      (Expr
-                        (lower-store-at-offset
-                          slot-state
-                          (& slot-ptr)
-                          0
-                          (& (Var var-id))
-                          scalar-ty)
-                        slot-ptr
-                        (deref source-ty)))])]
-              [(Register slots size)
-                (match (try (lower-reserve-inline-storage state size source-ty))
-                  [(Expr slot-state slot-ptr _)
-                    (if (= (lower-c-abi-slot-list-count slots) 1)
-                      (match (lower-c-abi-slot-list-ref slots 0)
-                        [(Slot scalar-ty offset)
-                          (Ok
-                            (Expr
-                              (lower-store-at-offset
-                                slot-state
-                                (& slot-ptr)
-                                offset
-                                (& (Var var-id))
-                                scalar-ty)
-                              slot-ptr
-                              (deref source-ty)))])
-                      (lower-internal-store-two-words
-                        (Var var-id)
-                        (deref source-ty)
-                        (lower-c-export-clone-slot-list slots)
-                        slot-ptr
-                        slot-state))])]
+              [(or (Integer _ _) (Register _ _))
+                (lower-abi-materialize-registers
+                  state
+                  (Var var-id)
+                  (deref source-ty)
+                  c-class)]
               [_
                 (Err
                   (lower-err
@@ -35606,20 +35656,6 @@
       (lower-c-export-sse-slot-type? (& (ast.ty-node-get inner)))]
     [_ false]))
 
-(define (lower-c-export-mask-partial-word
-  [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [ty : ast.AstType]
-  [byte-count : i64]) : LowerExpr
-  (if (or (= byte-count 3) (= byte-count 5) (= byte-count 6) (= byte-count 7))
-    (lower-emit-binop
-      state
-      BitAnd
-      value
-      (I64 (lower-low-bits-mask byte-count))
-      ty)
-    (Expr state value ty)))
-
 (define (lower-c-export-marshal-return
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -35630,7 +35666,7 @@
   [wrapper-ret-ir-ty : (& ast.AstType)]) : ResultLowerState
   (cond
     [(lower-never-type? ret-ty) (Ok state)]
-    [(not (lower-c-export-repr-c-struct? ctx ret-ty))
+    [(not (lower-c-export-c-struct? ctx (lower-state-mode state) ret-ty))
       (Ok
         (lower-state-emit state (Return (lower-return-maybe call-val ret-ty))))]
     [internal-sret?
@@ -35641,69 +35677,18 @@
               (lower-copy-return-bytes state (Var 0) call-val size)]
             (Ok (lower-state-emit copied (Return (Some (Var 0))))))]
         [(Integer scalar-ty size)
-          (match (lower-load-at-offset state (& call-val) 0 scalar-ty)
-            [(Expr loaded raw-val _)
-              (match (lower-c-export-mask-partial-word
-                loaded
-                raw-val
-                scalar-ty
-                size)
-                [(Expr masked out-val _)
-                  (Ok (lower-state-emit masked (Return (Some out-val))))])])]
+          (match (lower-abi-load-slot state (& call-val) 0 size scalar-ty)
+            [(Expr loaded value _)
+              (Ok (lower-state-emit loaded (Return (Some value))))])]
         [(Register slots size)
-          (if (= (lower-c-abi-slot-list-count slots) 1)
-            (match (lower-c-abi-slot-list-ref slots 0)
-              [(Slot scalar-ty offset)
-                (match (lower-load-at-offset
-                  state
-                  (& call-val)
-                  offset
-                  (& scalar-ty))
-                  [(Expr loaded raw-val _)
-                    (let
-                      [masked-expr : LowerExpr
-                        (if (lower-c-export-sse-slot-type? (& scalar-ty))
-                          (Expr loaded raw-val scalar-ty)
-                          (lower-c-export-mask-partial-word
-                            loaded
-                            raw-val
-                            scalar-ty
-                            size))]
-                      (match masked-expr
-                        [(Expr masked out-val _)
-                          (Ok (lower-state-emit masked (Return (Some out-val))))]))])])
-            (match (lower-c-abi-slot-list-ref slots 0)
-              [(Slot s0-ty o0)
-                (match (lower-load-at-offset state (& call-val) o0 (& s0-ty))
-                  [(Expr st0 v0 _)
-                    (match (lower-c-abi-slot-list-ref slots 1)
-                      [(Slot s1-ty o1)
-                        (match (lower-load-at-offset
-                          st0
-                          (& call-val)
-                          o1
-                          (& s1-ty))
-                          [(Expr st1 raw1 _)
-                            (let
-                              [m1-expr : LowerExpr
-                                (if (lower-c-export-sse-slot-type? (& s1-ty))
-                                  (Expr st1 raw1 s1-ty)
-                                  (lower-c-export-mask-partial-word
-                                    st1
-                                    raw1
-                                    s1-ty
-                                    (- size 8)))]
-                              (match m1-expr
-                                [(Expr st2 v1 _)
-                                  (match (lower-emit-pack
-                                    st2
-                                    (ir.compiler-ir-value-seq2 v0 v1)
-                                    wrapper-ret-ir-ty)
-                                    [(Expr packed-state packed-val _)
-                                      (Ok
-                                        (lower-state-emit
-                                          packed-state
-                                          (Return (Some packed-val))))])]))])])])]))]
+          (match (lower-abi-load-registers
+            state
+            (& call-val)
+            slots
+            size
+            wrapper-ret-ir-ty)
+            [(Expr loaded value _)
+              (Ok (lower-state-emit loaded (Return (Some value))))])]
         [_
           (Err
             (lower-err "lower: unsupported C-ABI export return classification"))])]
@@ -35918,7 +35903,7 @@
       [ret-ty : ast.AstType
         (tc_core.tc-type-without-regions
           (tc_core.tc-resolve-type ctx (deref ret)))]
-      [repr-c-ret? : bool (lower-c-export-repr-c-struct? ctx (& ret-ty))]
+      [repr-c-ret? : bool (lower-c-export-c-struct? ctx mode (& ret-ty))]
       [c-ret-class : LowerCAbiAggregate
         (if repr-c-ret?
           (lower-c-abi-return-aggregate-class ctx mode (& ret-ty))
@@ -36012,7 +35997,7 @@
                       (tc_core.tc-resolve-type ctx pty)))]
                 [var-id : i64 (+ c-param-start i)]
                 [c-class : LowerCAbiAggregate
-                  (if (lower-c-export-repr-c-struct? ctx (& source-ty))
+                  (if (lower-c-export-c-struct? ctx mode (& source-ty))
                     (lower-c-abi-aggregate-class ctx mode (& source-ty))
                     (No))]
                 (match (& c-class)
@@ -36026,7 +36011,7 @@
                           [(Bool) true]
                           [_ false])
                         (U64)]
-                      [(lower-c-export-repr-c-struct? ctx (& source-ty))
+                      [(lower-c-export-c-struct? ctx mode (& source-ty))
                         (lower-internal-transport-type
                           ctx
                           (& source-ty)
@@ -36333,6 +36318,30 @@
           [_ (return false)])
         (set! i (+ i 1))))
     true))
+
+;; The type of a C extern in IR. The backend places arguments by it, so a Win64
+;; struct or `String` parameter is the word that a call passes.
+(define (lower-c-extern-type
+  [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [ty : ast.AstType]) : ast.AstType
+  (match (& ty)
+    [(Func args ret-id)
+      (let
+        [params : ast.AstTypeList (ast.ast-type-list-new)]
+        (if (and
+          (lower-mode-windows-c-abi? mode)
+          (lower-return-storage-c-params!
+            ctx
+            mode
+            (& (tc_core.tc-context-type-list ctx args))
+            (&mut params)))
+          (ast.ast-ty-func-with-pools
+            (tc_core.tc-context-pools ctx)
+            params
+            (& (tc_core.tc-context-type-get ctx ret-id)))
+          ty))]
+    [_ ty]))
 
 (define (lower-return-storage-extern
   [ctx : tc_core.TcContext]
@@ -37051,7 +37060,7 @@
                     value
                     arg-ty
                     scalar-ty)
-                  (lower-load-at-offset arg-state value 0 scalar-ty))
+                  (lower-abi-load-slot arg-state value 0 size scalar-ty))
                   [(Expr scalar-state scalar-value _)
                     (match (lower-c-abi-args-as-at
                       scope
@@ -37069,20 +37078,22 @@
                             (& scalar-value)
                             (& rest-values)))]
                       [(Err message) (Err message)])])]
-              [(Register slots _)
+              [(Register slots size)
                 (match (if on-stack?
                   (lower-internal-call-register-two
                     scope.ctx
                     arg-state
                     value
                     (& arg-ty)
-                    slots)
+                    slots
+                    size)
                   (lower-c-abi-register-arg-slot-values
                     scope.ctx
                     arg-state
                     value
                     arg-ty
-                    slots))
+                    slots
+                    size))
                   [(Ok slot-state slot-values)
                     (match (lower-c-abi-args-as-at
                       scope
@@ -37169,6 +37180,7 @@
   [value : (& ir.CompilerIrValue)]
   [arg-ty : (& ast.AstType)]
   [slots : (& LowerCAbiSlotList)]
+  [size : i64]
   [index : i64]) : ResultLowerArgs
   (if (>= index (lower-c-abi-slot-list-count slots))
     (Ok state (ir.compiler-ir-value-seq-empty))
@@ -37178,7 +37190,7 @@
           (if (lower-type-register-group? ctx arg-ty)
             (lower-emit-word state value (/ offset 8) scalar-ty)
             (Expr state (deref value) scalar-ty))
-          (lower-load-at-offset state value offset scalar-ty))
+          (lower-abi-load-slot state value offset size scalar-ty))
           [(Expr slot-state slot-value _)
             (match (lower-c-abi-register-arg-slot-values-from
               ctx
@@ -37186,6 +37198,7 @@
               value
               arg-ty
               slots
+              size
               (+ index 1))
               [(Ok rest-state rest-values)
                 (Ok
@@ -37200,8 +37213,16 @@
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [arg-ty : (& ast.AstType)]
-  [slots : (& LowerCAbiSlotList)]) : ResultLowerArgs
-  (lower-c-abi-register-arg-slot-values-from ctx state (& value) arg-ty slots 0))
+  [slots : (& LowerCAbiSlotList)]
+  [size : i64]) : ResultLowerArgs
+  (lower-c-abi-register-arg-slot-values-from
+    ctx
+    state
+    (& value)
+    arg-ty
+    slots
+    size
+    0))
 
 (define (lower-value-seq-append
   [values : ir.CompilerIrValueSeq]
@@ -37246,15 +37267,7 @@
   [origin : i64]) : ResultLowerExpr
   (match abi
     [(No) (Ok (Expr state call-value result-ty))]
-    [(Integer scalar-ty size)
-      ;; A register-resident aggregate is carried as a single-word scalar --
-      ;; the C call returns the whole value in a register, which IS that word
-      ;; representation, so hand it back directly. Any other aggregate (a
-      ;; memory-backed value, e.g. a mixed int/float sub-word struct) is
-      ;; referenced by pointer, so spill the returned scalar
-      ;; into a fresh slot and return the pointer. Gate on the same residency
-      ;; predicate that chose the value representation -- not on `size`, since
-      ;; mixed sub-word float structs can still be memory-backed at 8 bytes.
+    [(Integer scalar-ty _)
       (if (lower-type-register-resident? ctx result-ty)
         (Ok
           (lower-c-abi-scalar-to-register-resident
@@ -37263,49 +37276,11 @@
             call-value
             scalar-ty
             result-ty))
-        (match (try (lower-reserve-inline-storage state size result-ty))
-          [(Expr base-state base _)
-            (Ok
-              (Expr
-                (lower-store-at-offset base-state base 0 call-value scalar-ty)
-                base
-                result-ty))]))]
-    [(Register slots size)
-      (let
-        [slot-count : i64 (lower-c-abi-slot-list-count slots)]
-        (cond
-          [(= slot-count 1)
-            (match (lower-c-abi-slot-list-ref slots 0)
-              [(Slot scalar-ty offset)
-                (if (lower-type-register-resident? ctx result-ty)
-                  (Ok (Expr state call-value result-ty))
-                  (match (try
-                    (lower-reserve-inline-storage state size result-ty))
-                    [(Expr base-state base _)
-                      (Ok
-                        (Expr
-                          (lower-store-at-offset
-                            base-state
-                            base
-                            offset
-                            call-value
-                            scalar-ty)
-                          base
-                          result-ty))]))])]
-          [(= slot-count 0)
-            (Err
-              (lower-err-at-id
-                ctx
-                origin
-                (lower-c-abi-unsupported-message
-                  (lower-state-mode state)
-                  result-ty)))]
-          [else
-            (Err
-              (lower-err-at-id
-                ctx
-                origin
-                (lower-c-abi-two-register-return-message result-ty)))]))]
+        (lower-abi-materialize-registers state call-value result-ty (& abi)))]
+    [(Register _ _)
+      (if (lower-type-register-resident? ctx result-ty)
+        (Ok (Expr state call-value result-ty))
+        (lower-abi-materialize-registers state call-value result-ty (& abi)))]
     [(or (ByRef _) (Memory _))
       (Err
         (lower-err-at-id
@@ -37506,7 +37481,9 @@
                   (lower-state-mode state)
                   result-ty)))]
           [else
-            (match (try (lower-reserve-inline-storage state size result-ty))
+            ;; Both C return registers spill into private full words. Any
+            ;; subsequent copy to the caller's object uses its exact size.
+            (match (lower-reserve-inline-words state 2 result-ty)
               [(Expr base-state base _)
                 (let
                   [instr : ir.CompilerIrInstr
@@ -37631,8 +37608,15 @@
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [source-ty : (& ast.AstType)]
-  [slots : (& LowerCAbiSlotList)]) : ResultLowerArgs
-  (match (lower-c-abi-register-arg-slot-values ctx state value source-ty slots)
+  [slots : (& LowerCAbiSlotList)]
+  [size : i64]) : ResultLowerArgs
+  (match (lower-c-abi-register-arg-slot-values
+    ctx
+    state
+    value
+    source-ty
+    slots
+    size)
     [(Ok slot-state slot-values)
       (if (= slot-values.len 2)
         (match (lower-emit-pack
@@ -37655,18 +37639,18 @@
   [origin : i64]) : ResultLowerArgs
   (match classification
     [(No) (Ok state (ir.compiler-ir-value-seq1 value))]
-    [(Integer scalar-ty _)
-      (match (lower-load-at-offset state value 0 scalar-ty)
+    [(Integer scalar-ty size)
+      (match (lower-abi-load-slot state value 0 size scalar-ty)
         [(Expr loaded loaded-value _)
           (Ok loaded (ir.compiler-ir-value-seq1 loaded-value))])]
-    [(Register slots _)
+    [(Register slots size)
       (if (= (lower-c-abi-slot-list-count slots) 1)
         (match (lower-c-abi-slot-list-ref slots 0)
           [(Slot scalar-ty offset)
-            (match (lower-load-at-offset state value offset scalar-ty)
+            (match (lower-abi-load-slot state value offset size scalar-ty)
               [(Expr loaded loaded-value _)
                 (Ok loaded (ir.compiler-ir-value-seq1 loaded-value))])])
-        (lower-internal-call-register-two ctx state value source-ty slots))]
+        (lower-internal-call-register-two ctx state value source-ty slots size))]
     [(Memory size)
       (let
         [physical-ty : ast.AstType
@@ -37746,79 +37730,66 @@
     (lower-internal-call-args-at ctx mode state values (& types) 0 origin)
     (Ok state values)))
 
-(define (lower-internal-store-two-words
-  [call-value : ir.CompilerIrValue]
-  [result-ty : ast.AstType]
-  [slots : LowerCAbiSlotList]
-  [storage : ir.CompilerIrValue]
-  [storage-state : LowerState]) : ResultLowerExpr
-  (match (lower-c-abi-slot-list-ref slots 0)
-    [(Slot first-ty first-offset)
-      (match (lower-emit-word storage-state (& call-value) 0 (& first-ty))
-        [(Expr first-state first-value _)
-          (match (lower-c-abi-slot-list-ref slots 1)
-            [(Slot second-ty second-offset)
-              (match (lower-emit-word first-state call-value 1 (& second-ty))
-                [(Expr second-state second-value _)
-                  (let
-                    [with0 : LowerState
-                      (lower-store-at-offset
-                        second-state
-                        storage
-                        first-offset
-                        first-value
-                        first-ty)]
-                    [with1 : LowerState
-                      (lower-store-at-offset
-                        with0
-                        storage
-                        second-offset
-                        second-value
-                        second-ty)]
-                    (Ok (Expr with1 storage result-ty)))])])])]))
-
-(define (lower-internal-materialize-call-result
+;; C and internal register arguments and returns share the same conversion
+;; back to a memory-backed value. Only write the bytes owned by each slot.
+(define (lower-abi-materialize-registers
   [state : LowerState]
-  [call-value : ir.CompilerIrValue]
-  [result-ty : ast.AstType]
-  [classification : LowerCAbiAggregate]) : ResultLowerExpr
+  [value : ir.CompilerIrValue]
+  [ty : ast.AstType]
+  [classification : (& LowerCAbiAggregate)]) : ResultLowerExpr
   (match classification
     [(Integer scalar-ty size)
-      (match (try (lower-reserve-inline-storage state size result-ty))
-        [(Expr storage-state storage _)
+      (match (try (lower-reserve-inline-storage state size ty))
+        [(Expr allocated base _)
           (Ok
             (Expr
-              (lower-store-at-offset
-                storage-state
-                storage
-                0
-                call-value
-                scalar-ty)
-              storage
-              result-ty))])]
+              (lower-abi-store-slot allocated base 0 size value scalar-ty)
+              base
+              ty))])]
     [(Register slots size)
-      (match (try (lower-reserve-inline-storage state size result-ty))
-        [(Expr storage-state storage _)
-          (if (= (lower-c-abi-slot-list-count slots) 1)
-            (match (lower-c-abi-slot-list-ref slots 0)
-              [(Slot scalar-ty offset)
+      (match (try (lower-reserve-inline-storage state size ty))
+        [(Expr allocated base _)
+          (match (lower-c-abi-slot-list-ref slots 0)
+            [(Slot first-ty first-offset)
+              (if (= (lower-c-abi-slot-list-count slots) 1)
                 (Ok
                   (Expr
-                    (lower-store-at-offset
-                      storage-state
-                      storage
-                      offset
-                      call-value
-                      scalar-ty)
-                    storage
-                    result-ty))])
-            (lower-internal-store-two-words
-              call-value
-              result-ty
-              slots
-              storage
-              storage-state))])]
-    [_ (Err (lower-err "lower: unsupported structural call result"))]))
+                    (lower-abi-store-slot
+                      allocated
+                      base
+                      first-offset
+                      size
+                      value
+                      first-ty)
+                    base
+                    ty))
+                (match (lower-c-abi-slot-list-ref slots 1)
+                  [(Slot second-ty second-offset)
+                    (match (lower-emit-word allocated (& value) 0 (& first-ty))
+                      [(Expr s0 v0 _)
+                        (match (lower-emit-word s0 value 1 (& second-ty))
+                          [(Expr s1 v1 _)
+                            (let
+                              [stored
+                                (lower-abi-store-slot
+                                  s1
+                                  base
+                                  first-offset
+                                  size
+                                  v0
+                                  first-ty)]
+                              (Ok
+                                (Expr
+                                  (lower-abi-store-slot
+                                    stored
+                                    base
+                                    second-offset
+                                    size
+                                    v1
+                                    second-ty)
+                                  base
+                                  ty)))])])]))])])]
+    [_ (Err (lower-err "lower: expected a register aggregate"))]))
 
 (define (lower-internal-call-values
   [ctx : tc_core.TcContext]
@@ -37875,11 +37846,11 @@
                         (ir.compiler-ir-call-args-from-seq (& physical-values))
                         physical-ret)
                       origin)]
-                  (lower-internal-materialize-call-result
+                  (lower-abi-materialize-registers
                     call-state
                     (Var call-var)
                     result-ty
-                    result-class))])])]
+                    (& result-class)))])])]
       [(Err message) (Err message)])))
 
 (define (lower-bytes-view-from-parts-result
@@ -72506,36 +72477,12 @@
   [written? : bool]
   [origin : i64]) : ResultLowerExpr
   (match classification
-    [(Integer scalar-ty size)
-      (match (try (lower-reserve-inline-storage state size source-ty))
-        [(Expr storage-state storage _)
-          (Ok
-            (Expr
-              (lower-store-at-offset storage-state storage 0 physical scalar-ty)
-              storage
-              source-ty))])]
-    [(Register slots size)
-      (match (try (lower-reserve-inline-storage state size source-ty))
-        [(Expr storage-state storage _)
-          (if (= (lower-c-abi-slot-list-count slots) 1)
-            (match (lower-c-abi-slot-list-ref slots 0)
-              [(Slot scalar-ty offset)
-                (Ok
-                  (Expr
-                    (lower-store-at-offset
-                      storage-state
-                      storage
-                      offset
-                      physical
-                      scalar-ty)
-                    storage
-                    source-ty))])
-            (lower-internal-store-two-words
-              physical
-              source-ty
-              slots
-              storage
-              storage-state))])]
+    [(or (Integer _ _) (Register _ _))
+      (lower-abi-materialize-registers
+        state
+        physical
+        source-ty
+        (& classification))]
     [(No)
       ;; Nominal memory-class aggregates arrive as the address of storage the
       ;; caller keeps unchanged for the whole call (`lower-call-argument-
@@ -73618,6 +73565,7 @@
 
 (define (lower-global-value-ref
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
   [names : (& LowerNameCache)]
   [expr : ast.AstExpr]
   [ty : ast.AstType]) : ResultLowerValue
@@ -73625,7 +73573,7 @@
     [(Ann inner-box _)
       (let
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-global-value-ref ctx names inner ty))]
+        (lower-global-value-ref ctx mode names inner ty))]
     [(Cast inner-box cast-ty-id)
       (let
         [inner : ast.AstExpr
@@ -73646,7 +73594,7 @@
             [(Literal (Int _ _)) (I64)]
             [(Literal lit) (tc_core.tc-literal-type lit)]
             [_ (deref (& to-ty))])]
-        (match (lower-global-value-ref ctx names inner from-ty)
+        (match (lower-global-value-ref ctx mode names inner from-ty)
           [(Ok value)
             (Ok (lower-static-cast-value value (& from-ty) (& to-ty)))]
           [(Err message) (Err message)]))]
@@ -73664,7 +73612,7 @@
         [logical-id : i64 (lower-name-cache-resolve-logical-id names name name)]
         ;; The caller lowers the wrapper this C extern's value names.
         (when
-          (lower-c-extern-value-needs-wrapper? ctx logical-id (& ty))
+          (lower-c-extern-value-needs-wrapper? ctx mode logical-id (& ty))
           (return (Ok (RuntimeGlobal logical-id))))
         (if (lower-symbol-function-value-id? ctx logical-id)
           (let
@@ -73717,10 +73665,11 @@
 
 (define (lower-global-value
   [ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
   [names : LowerNameCache]
   [expr : ast.AstExpr]
   [ty : ast.AstType]) : ResultLowerValue
-  (lower-global-value-ref ctx (& names) expr ty))
+  (lower-global-value-ref ctx mode (& names) expr ty))
 
 ;; A compile-time-constant fixed array is static data (#8369): the global's cell
 ;; points at the array's exact inline bytes instead of at storage a startup
@@ -73806,6 +73755,7 @@
         (lower-static-data-pad! data offset)
         (match (lower-global-value-ref
           ctx
+          (Scalar)
           names
           (lower-context-expr-get ctx id)
           (deref (& resolved)))
@@ -73887,7 +73837,7 @@
   [data : (&mut data LowerStaticData)]) : bool
   (match expr
     [(Literal (String _))
-      (match (lower-global-value-ref ctx names expr (ast.AstType.String))
+      (match (lower-global-value-ref ctx (Scalar) names expr (String))
         [(Ok (String payload))
           (let
             [text : String (ir.compiler-ir-payload-text payload)]
@@ -77033,15 +76983,23 @@
           (deref (& resolved-ty)))))
       false
       (let
-        ;; A C extern's return storage comes from its source signature; a
+        ;; A C extern's return storage comes from its own signature; a
         ;; TypeLisp extern's hidden result pointer is part of its internal
         ;; physical type (#8532).
+        [source-ty : ast.AstType
+          (tc_core.tc-type-without-regions (deref (& resolved-ty)))]
+        [c-mode : CompilerLowerMode
+          (if (lower-runtime-string-symbol?
+            (ci.intern-id-value
+              (ast.ast-extern-metadata-symbol-id (& (deref metadata)))))
+            (Scalar)
+            mode)]
+        [signature : ast.AstType
+          (if c-abi?
+            (lower-c-extern-type decl-ctx c-mode source-ty)
+            source-ty)]
         [storage : ir.CompilerIrReturnStorage
-          (lower-return-storage-extern
-            decl-ctx
-            mode
-            (& (tc_core.tc-type-without-regions (deref (& resolved-ty))))
-            abi)]
+          (lower-return-storage-extern decl-ctx c-mode (& signature) abi)]
         ;; C data, or another TypeLisp object's runtime-initialized global: a
         ;; memory-class value is that object's inline cell.
         [cell : ir.CompilerIrGlobalStorage
@@ -77058,7 +77016,7 @@
             (ir.CompilerIrGlobalStorage.Word))]
         [ir-ty : ast.AstType
           (if c-abi?
-            (tc_core.tc-type-without-regions resolved-ty)
+            signature
             (lower-internal-extern-type decl-ctx mode resolved-ty))]
         (ir.compiler-ir-extern-builder-push!
           cur-externs
@@ -77805,6 +77763,7 @@
                                 [static-value : ResultLowerValue
                                   (lower-global-value-ref
                                     decl-ctx
+                                    pass.mode
                                     (& decl-name-cache)
                                     (lower-global-shared-view expr)
                                     (deref (& global-ty)))]
@@ -78027,6 +77986,8 @@
                                                 (ci.intern-id-value symbol)]
                                               (if (lower-c-export-needs-wrapper?
                                                 decl-ctx
+                                                pass.mode
+                                                export-sym-id
                                                 (& params)
                                                 (& ret))
                                                 (let
