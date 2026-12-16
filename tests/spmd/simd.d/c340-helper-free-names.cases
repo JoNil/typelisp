@@ -41,7 +41,7 @@ file free_main.tl
 (defenum Op (C i64) (B) (A))
 (define (code [op : Op]) : i64 -1)
 (define (global [x : i64]) : i64 -2)
-(defmacro (large [x : Expr]) : Expr `(- 0 ,x))
+(define (large [x : i64]) : i64 (- 0 x))
 (define (local-helper [x : i64]) : i64 (+ x k))
 
 (define (loops [out : (&mut out (__tl_dyn-array i64))] [which : i64]) : unit
@@ -132,6 +132,22 @@ file free_masked.tl
     (array-ref out 2)))
 end-file
 
+# Until #11789 is fixed, a helper with a literal keeps a free name the caller
+# cannot resolve unbound: inlined, `4294967295` would compare as an `i32`.
+file free_literal_lib.tl
+(define bias : u32 5)
+(define (f [x : u32]) : u32 (if (< x 5) (+ bias 7) bias))
+end-file
+
+file free_literal.tl
+(import free_literal_lib as h)
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array u32) (__tl_make-array u32 4)]
+    (foreach ([i : i64 0 4]) (set! (array-ref out i) (h.f 4294967295)))
+    (cast (array-ref out 1) : i64)))
+end-file
+
 # Control: the same loop with nothing to capture stays inlined.
 file free_same.tl
 (define (one [x : i64]) : i64 (+ x 1))
@@ -175,6 +191,13 @@ mode sse2 avx2 avx512
 exit nonzero
 in stderr
 contains error[E0711]
+
+case c340-helper-free-names-literal-guard
+source {{work}}/free_literal.tl
+mode scalar sse2 avx2 avx512
+exit nonzero
+in stderr
+contains error[E0201]: typecheck: unbound name bias
 
 case c340-helper-free-names-inlined-shape
 source {{work}}/free_same.tl

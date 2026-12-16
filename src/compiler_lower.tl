@@ -9749,6 +9749,8 @@
   ;; Staged locals that hold the caller's variable of their parameter's name.
   (same LowerIdSet)
   (spliced bool)
+  ;; The innermost spliced helper or its arguments have a numeric literal (#11789).
+  (literal? bool)
   ;; A name of the spliced body would mean something else in the caller.
   (unsettled bool))
 
@@ -9798,6 +9800,15 @@
               (or
                 (= declared name)
                 (tc_core.tc-source-value-declared? caller caller-env name false)))))
+        name]
+      ;; Remove with the fix of #11789: a literal of an inlined helper loses its
+      ;; type, so a helper with one keeps a name the caller cannot resolve
+      ;; unbound, the E0201 that it always had.
+      [(and
+          children.literal?
+          (not (lower-id-set-contains? (& children.outer) root))
+          (not (tc_core.tc-name-lexically-bound-id? caller-env root))
+          (not (tc_core.tc-source-value-declared? caller caller-env name false)))
         name]
       [(tc_core.macro-hygiene-global-user-binding-id?
           (tc_core.tc-context-structural-session ctx)
@@ -9884,6 +9895,11 @@
                     (set! children.unsettled true))]))]
           [_ unit])
         (set! at (lower_i64_i64_map.next-occupied (& names) (+ at 1)))))))
+
+(define (lower-spmd-has-literal? [ctx : tc_core.TcContext] [expr : ast.AstExpr]) : bool
+  (match (lower-context-unspan (& ctx) (& expr))
+    [(Literal (or (Int _ _) (Float _))) true]
+    [_ (lower-spmd-any-child? ctx expr lower-spmd-has-literal? ctx)]))
 
 (define (lower-spmd-sets-name?
   [ctx : tc_core.TcContext]
@@ -10004,6 +10020,7 @@
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExpr
   (let
     [nested? : bool children.spliced]
+    [literal? : bool children.literal?]
     [staged : ast.AstLetBindingList (ast.ast-let-binding-list-with-capacity 0)]
     [helper-subst
       (try
@@ -10035,6 +10052,11 @@
       (lower-id-set-insert-ref (& previous) handle))
     (set! children.spliced true)
     (set!
+      children.literal?
+      (or
+        (lower-spmd-has-literal? ctx (lower-clone-ast-expr (& body)))
+        (lower-spmd-has-literal? ctx (Begin (ast.clone-ast-expr-list (& args))))))
+    (set!
       result
       (let
         [shadowed : LowerIdSet (lower-id-set-empty)]
@@ -10061,6 +10083,7 @@
       function-state
       previous)
     (set! children.spliced nested?)
+    (set! children.literal? literal?)
     (let
       [rewritten (try result)]
       (if (= (ast.ast-let-binding-list-len (& staged)) 0)
@@ -10807,6 +10830,7 @@
         index
         (lower-id-set-empty)
         (lower-id-set-empty)
+        false
         false
         false)]
     (lower-spmd-inline-expr-with-children
