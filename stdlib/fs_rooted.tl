@@ -13,7 +13,7 @@
 (import stdlib.fs)
 (cfg (not windows) (import stdlib.byte_buf))
 (cfg (not windows) (import stdlib.fs_rooted_linux as native))
-(import stdlib.string)
+(cfg (not windows) (import stdlib.string))
 (cfg (not windows) (import stdlib.string_utf8))
 (cfg windows (import stdlib.fs_rooted_windows as native))
 (cfg test (import stdlib.test))
