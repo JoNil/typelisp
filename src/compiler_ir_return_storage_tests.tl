@@ -236,14 +236,13 @@
           [ok? : bool true]
           (while (< b facts.blocks.len)
             (begin
-              (match (ir.compiler-ir-block-seq-ref facts.blocks b)
+              (match (ir.compiler-ir-block-seq-borrow facts.blocks b)
                 [(ir.CompilerIrBlock.Block _ instrs)
                   (let
                     [i : i64 0]
                     (while (< i (ir.compiler-ir-instr-seq-count instrs))
                       (let
-                        [instr : ir.CompilerIrInstr
-                          (ir.compiler-ir-instr-seq-ref instrs i)]
+                        [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
                         (match (storage.marked-pointer instr)
                           [(ir.CompilerIrMaybeValue.No) unit]
                           [(ir.CompilerIrMaybeValue.Some _)
@@ -370,6 +369,14 @@
         interns
         0
         canonical)]
+    [authorized
+      (ir.compiler-ir-return-storage-index-authorized
+        pools
+        interns
+        0
+        functions
+        externs
+        authority)]
     (match (ir.compiler-ir-function-seq-ref functions 0)
       [(ir.CompilerIrFunction.Function _ _ _ _ _ abi _)
         (match abi
@@ -385,9 +392,19 @@
           functions
           externs
           authority)]
-      (string.eq
-        result.problem
-        "return-storage ABI differs from canonical lowering evidence"))))
+      (and
+        (string.eq authorized.problem "")
+        (= authorized.len 1)
+        (match (& (array-ref authorized.declarations 0).storage)
+          [(ir.CompilerIrReturnStorage.Some saved) (= saved.bytes 24)]
+          [_ false])
+        (string.eq
+          result.problem
+          "return-storage ABI differs from canonical lowering evidence")
+        (= result.len 1)
+        (match (& (array-ref result.declarations 0).storage)
+          [(ir.CompilerIrReturnStorage.None) true]
+          [_ false])))))
 
 (define (authority-snapshot-handoff?) : bool
   (let
@@ -436,7 +453,7 @@
     [invalid-clone : ir.CompilerIrReturnStorageAuthority
       (ir.compiler-ir-clone-return-storage-authority
         copy
-        (ir.clone-compiler-ir-return-storage-authority (& authority)))]
+        (& (ir.clone-compiler-ir-return-storage-authority (& authority))))]
     [after-invalid-clone : ir.CompilerIrReturnStorageIndex
       (ir.compiler-ir-return-storage-index-authorized
         copy
@@ -730,6 +747,53 @@
     42
     "return storage signatures and ranges"))
 
+(test
+  return-storage-borrowed-visitors
+  (let
+    [program
+      (irt.program
+        "function @forward(out=%0:u64, f=%1:(-> u64 u64)) -> u64 vars 4 {
+         entry:
+           branch %0, direct, indirect
+         direct:
+           %2 = call make([sret arg 1] 7, %0) : u64
+           return %2
+         indirect:
+           %3 = call* %1(%0) : u64
+           return %3
+         }
+         function @join(arg=%0:u64) -> u64 vars 2 {
+         entry:
+         loop:
+           %1 = phi [%0, entry], [%1, loop] : u64
+           return %1
+         }")]
+    [summary (ir.compiler-ir-program-summary (& program))]
+    (test.assert-true
+      (and
+        (= (ir.compiler-ir-summary-functions summary) 2)
+        (= (ir.compiler-ir-summary-blocks summary) 5)
+        (= (ir.compiler-ir-summary-instructions summary) 7)
+        (= (ir.compiler-ir-summary-vars summary) 6)
+        (= (ir.compiler-ir-summary-empty-blocks summary) 1)
+        (= (ir.compiler-ir-summary-max-instructions-function summary) 5)
+        (= (ir.compiler-ir-summary-max-instructions-block summary) 2)
+        (= (ir.compiler-ir-summary-call-arg-entries summary) 3)
+        (= (ir.compiler-ir-summary-phi-input-entries summary) 2))
+      "summary counts empty blocks, physical arguments and phi inputs")
+    (match (& program)
+      [(ir.CompilerIrProgram.Program _ functions _ _)
+        (match (ir.compiler-ir-function-seq-borrow functions 0)
+          [(ir.CompilerIrFunction.Function _ _ _ vars blocks _ _)
+            (test.assert-i64-eq
+              (ir.compiler-ir-block-list-slot-return-violations blocks 0 vars)
+              0
+              "both marked and leading output arguments forward the slot")
+            (test.assert-i64-eq
+              (ir.compiler-ir-block-list-slot-return-violations blocks 1 vars)
+              2
+              "the indirect callee is not an output argument")])])))
+
 (define (incoming-identity-range? [body : String] [var : i64]) : bool
   (match (irt.func
     (str_cat.str-cat
@@ -821,15 +885,14 @@
               [code : i64 0]
               [b : i64 0]
               (while (< b facts.blocks.len)
-                (match (ir.compiler-ir-block-seq-ref facts.blocks b)
+                (match (ir.compiler-ir-block-seq-borrow facts.blocks b)
                   [(ir.CompilerIrBlock.Block _ instrs)
                     (let
                       [i : i64 0]
                       (while (< i (ir.compiler-ir-instr-seq-count instrs))
                         (let
-                          [instr : ir.CompilerIrInstr
-                            (ir.compiler-ir-instr-seq-ref instrs i)]
-                          (match (storage.marked-pointer (& instr))
+                          [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+                          (match (storage.marked-pointer instr)
                             [(ir.CompilerIrMaybeValue.Some _)
                               (set!
                                 code
@@ -839,7 +902,7 @@
                                     (& index)
                                     (& facts)
                                     (& cells)
-                                    (& instr))))]
+                                    instr)))]
                             [(ir.CompilerIrMaybeValue.No) unit])
                           (set! i (+ i 1)))))])
                 (set! b (+ b 1)))

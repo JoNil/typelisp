@@ -5005,12 +5005,10 @@
 ;; `compiler-ir-spmd-private-abi-program-error`.
 (define (compiler-ir-spmd-call-descriptor-error
   [payload : CompilerIrInstrSpmdCallPayload]) : String
-  (match (owned_view.compiler-owned-shared-view payload.origin)
-    [(Private private-box)
-      (compiler-ir-spmd-private-call-error payload (deref private-box))]
-    [(Imported selected-box)
+  (match (& payload.origin)
+    [(Private abi) (compiler-ir-spmd-private-call-error-ref (& payload) abi)]
+    [(Imported selected)
       (let
-        [selected : CompilerIrImportedSpmdCall (deref selected-box)]
         [backend : String
           (match payload.backend
             [(Scalar) "scalar"]
@@ -5060,9 +5058,7 @@
             (and
               (>= selected.index-param 0)
               (< selected.index-param payload.args.len)
-              (match (owned_view.compiler-owned-element-view
-                payload.args.slots
-                selected.index-param)
+              (match (& (array-ref payload.args.slots selected.index-param))
                 [(Arg class _ ty)
                   (and
                     (match class
@@ -5084,11 +5080,11 @@
           ""
           (str_cat.str-cat
             "IR SPMD catalog descriptor mismatch for package "
-            selected.package-owner
+            (& selected.package-owner)
             "@"
-            selected.package-version
+            (& selected.package-version)
             " helper "
-            selected.canonical-helper)))]))
+            (& selected.canonical-helper))))]))
 
 (defstruct CompilerIrInstrSeq
   (slots (__tl_dyn-array CompilerIrInstr))
@@ -5420,8 +5416,6 @@
   [type-count : i64]
   [abi : (& abi CompilerIrReturnStorageAbi)]) : String
   (let
-    [abi : CompilerIrReturnStorageAbi
-      (owned_view.compiler-owned-reference-shared-view abi)]
     [count : i64 (ast.ast-type-list-len abi.physical-params)]
     [budget : i64 4096]
     (cond
@@ -5432,19 +5426,19 @@
             (compiler-ir-return-storage-type-valid?
               bases
               type-count
-              abi.output
+              (deref (& abi.output))
               (&mut budget)
               64)
             (compiler-ir-return-storage-type-valid?
               bases
               type-count
-              abi.physical-result
+              (deref (& abi.physical-result))
               (&mut budget)
               64)
             (compiler-ir-return-storage-type-valid?
               bases
               type-count
-              abi.source-signature
+              (deref (& abi.source-signature))
               (&mut budget)
               64)
             (compiler-ir-return-storage-type-list-valid?
@@ -5486,12 +5480,12 @@
           (> abi.index 1))
         "internal return-storage hidden argument must lead"]
       [else
-        (match abi.source-signature
+        (match (& abi.source-signature)
           [(ast.AstType.Func _ result-id)
             (if (ast.ast-type-eq-with-seg-bases?
               bases
               (ast.ast-type-segment-bases-get bases result-id)
-              abi.output)
+              (deref (& abi.output)))
               (if (match (& abi.physical-result)
                 [(ast.AstType.U64) true]
                 [_
@@ -5499,8 +5493,8 @@
                     (not (compiler-ir-return-storage-c? abi))
                     (ast.ast-type-eq-with-seg-bases?
                       bases
-                      abi.physical-result
-                      abi.output))])
+                      (deref (& abi.physical-result))
+                      (deref (& abi.output))))])
                 ""
                 "return-storage physical result does not return its address")
               "return-storage source result differs from output type")]
@@ -5531,8 +5525,6 @@
   [result : ast.AstType]
   [abi : (& abi CompilerIrReturnStorageAbi)]) : String
   (let
-    [abi : CompilerIrReturnStorageAbi
-      (owned_view.compiler-owned-reference-shared-view abi)]
     [budget : i64 4096]
     [i : i64 0]
     (cond
@@ -5550,12 +5542,16 @@
         "invalid return-storage definition result type"]
       [(!= params.len (ast.ast-type-list-len abi.physical-params))
         "return-storage physical parameter count differs from definition"]
-      [(not (ast.ast-type-eq-with-seg-bases? bases result abi.physical-result))
+      [(not
+          (ast.ast-type-eq-with-seg-bases?
+            bases
+            result
+            (deref (& abi.physical-result))))
         "return-storage physical result differs from definition"]
       [else
         (while (< i params.len)
           (begin
-            (match (compiler-ir-param-seq-ref params i)
+            (match (compiler-ir-param-seq-borrow params i)
               [(CompilerIrParam.Param _ ty _)
                 (unless
                   (compiler-ir-return-storage-type-valid?
@@ -5620,10 +5616,6 @@
   [left : (& left CompilerIrReturnStorageAbi)]
   [right : (& right CompilerIrReturnStorageAbi)]) : bool
   (let
-    [left : CompilerIrReturnStorageAbi
-      (owned_view.compiler-owned-reference-shared-view left)]
-    [right : CompilerIrReturnStorageAbi
-      (owned_view.compiler-owned-reference-shared-view right)]
     [count : i64 (ast.ast-type-list-len left.physical-params)]
     [i : i64 0]
     (and
@@ -5631,17 +5623,22 @@
       (= left.bytes right.bytes)
       (= left.alignment right.alignment)
       (string.eq
-        (compiler-ir-return-storage-convention-render left.convention)
-        (compiler-ir-return-storage-convention-render right.convention))
-      (ast.ast-type-eq-with-seg-bases? bases left.output right.output)
+        (compiler-ir-return-storage-convention-render
+          (deref (& left.convention)))
+        (compiler-ir-return-storage-convention-render
+          (deref (& right.convention))))
       (ast.ast-type-eq-with-seg-bases?
         bases
-        left.physical-result
-        right.physical-result)
+        (deref (& left.output))
+        (deref (& right.output)))
       (ast.ast-type-eq-with-seg-bases?
         bases
-        left.source-signature
-        right.source-signature)
+        (deref (& left.physical-result))
+        (deref (& right.physical-result)))
+      (ast.ast-type-eq-with-seg-bases?
+        bases
+        (deref (& left.source-signature))
+        (deref (& right.source-signature)))
       (= count (ast.ast-type-list-len right.physical-params))
       (begin
         (while (< i count)
@@ -5668,30 +5665,23 @@
   [bases : i64]
   [left : (& left CompilerIrReturnStorageDeclaration)]
   [right : (& right CompilerIrReturnStorageDeclaration)]) : bool
-  (let
-    [left : CompilerIrReturnStorageDeclaration
-      (owned_view.compiler-owned-reference-shared-view left)]
-    [right : CompilerIrReturnStorageDeclaration
-      (owned_view.compiler-owned-reference-shared-view right)]
-    (and
-      (= left.name right.name)
-      (= left.c-abi? right.c-abi?)
-      (ast.ast-type-eq-with-seg-bases? bases left.signature right.signature)
-      (match left.storage
-        [(CompilerIrReturnStorage.None)
-          (match right.storage
-            [(CompilerIrReturnStorage.None) true]
-            [(CompilerIrReturnStorage.Some _) false])]
-        [(CompilerIrReturnStorage.Some left-boxed)
-          (match right.storage
-            [(CompilerIrReturnStorage.None) false]
-            [(CompilerIrReturnStorage.Some right-boxed)
-              (let
-                [left-abi : CompilerIrReturnStorageAbi
-                  (compiler-ir-box-shared-view left-boxed)]
-                [right-abi : CompilerIrReturnStorageAbi
-                  (compiler-ir-box-shared-view right-boxed)]
-                (compiler-ir-return-storage-abi-equal? bases left-abi right-abi))])]))))
+  (and
+    (= left.name right.name)
+    (= left.c-abi? right.c-abi?)
+    (ast.ast-type-eq-with-seg-bases?
+      bases
+      (deref (& left.signature))
+      (deref (& right.signature)))
+    (match (& left.storage)
+      [(CompilerIrReturnStorage.None)
+        (match (& right.storage)
+          [(CompilerIrReturnStorage.None) true]
+          [(CompilerIrReturnStorage.Some _) false])]
+      [(CompilerIrReturnStorage.Some left-abi)
+        (match (& right.storage)
+          [(CompilerIrReturnStorage.None) false]
+          [(CompilerIrReturnStorage.Some right-abi)
+            (compiler-ir-return-storage-abi-equal? bases left-abi right-abi)])])))
 
 ;; Call only after validating the complete declared type against its live pool.
 ;; An extern CFunc is a data symbol whose value has this C function signature;
@@ -5780,8 +5770,7 @@
             (match abi
               [(CompilerIrFunctionAbi.ReturnStorage storage)
                 (let
-                  [declaration : CompilerIrReturnStorageAbi
-                    (compiler-ir-box-shared-view storage)]
+                  [declaration (& (deref storage))]
                   ;; Reconciliation compares nested types. Never publish an
                   ;; invalid shape, even in a catalog that records the error.
                   [shape
@@ -5809,7 +5798,7 @@
                     (&mut index)
                     (CompilerIrReturnStorageDeclaration
                       name
-                      declaration.source-signature
+                      (deref (& declaration.source-signature))
                       false
                       (CompilerIrReturnStorage.Some storage))))]
               [_
@@ -5855,12 +5844,10 @@
                     64)
                   (set! index.problem "invalid foreign signature type identity")
                   (return index))
-                (match (compiler-ir-global-shared-view storage)
+                (match (& storage)
                   [(CompilerIrReturnStorage.None) unit]
-                  [(CompilerIrReturnStorage.Some boxed)
+                  [(CompilerIrReturnStorage.Some decl)
                     (let
-                      [decl : CompilerIrReturnStorageAbi
-                        (compiler-ir-box-shared-view boxed)]
                       [problem : String
                         (compiler-ir-return-storage-shape-error
                           bases
@@ -5880,7 +5867,7 @@
                                   (compiler-ir-return-storage-foreign-signature
                                     bases
                                     signature)
-                                  decl.source-signature)))
+                                  (deref (& decl.source-signature)))))
                             (set!
                               index.problem
                               "return-storage differs from foreign declaration"))]
@@ -5890,7 +5877,7 @@
                               (compiler-ir-return-storage-internal-extern-matches?
                                 bases
                                 (& signature)
-                                (& decl))))
+                                decl)))
                           (set!
                             index.problem
                             "return-storage differs from internal extern declaration")]
@@ -5901,7 +5888,7 @@
                       signature
                       (match (& storage)
                         [(CompilerIrReturnStorage.Some boxed)
-                          (deref (& (deref boxed).source-signature))]
+                          (deref (& boxed.source-signature))]
                         [(CompilerIrReturnStorage.None) signature]))]
                   (compiler-ir-return-storage-index-add!
                     bases
@@ -5931,8 +5918,7 @@
     [i : i64 0]
     (while (< i source.len)
       (let
-        [item : CompilerIrReturnStorageDeclaration
-          (compiler-ir-array-shared-view source.declarations i)]
+        [item (& (array-ref source.declarations i))]
         (compiler-ir-return-storage-index-add!
           bases
           (&mut out)
@@ -5975,20 +5961,17 @@
 
 (define (compiler-ir-clone-return-storage-authority
   [pools : ast.AstNodePoolContext]
-  [authority : CompilerIrReturnStorageAuthority]) : CompilerIrReturnStorageAuthority
+  [authority : (& CompilerIrReturnStorageAuthority)]) : CompilerIrReturnStorageAuthority
   (match authority
     [(CompilerIrReturnStorageAuthority.None)
       (CompilerIrReturnStorageAuthority.None)]
     [(CompilerIrReturnStorageAuthority.Invalid problem)
       (CompilerIrReturnStorageAuthority.Invalid (string.copy problem))]
-    [(CompilerIrReturnStorageAuthority.Captured boxed)
-      (let
-        [data : CompilerIrReturnStorageAuthorityData
-          (compiler-ir-box-shared-view boxed)]
-        (if (ast.ast-node-pool-context-type-stamp-valid? pools data.stamp)
-          (compiler-ir-rehome-return-storage-authority pools data)
-          (CompilerIrReturnStorageAuthority.Invalid
-            "stale return-storage type-pool authority")))]))
+    [(CompilerIrReturnStorageAuthority.Captured data)
+      (if (ast.ast-node-pool-context-type-stamp-valid? pools data.stamp)
+        (compiler-ir-rehome-return-storage-authority pools data)
+        (CompilerIrReturnStorageAuthority.Invalid
+          "stale return-storage type-pool authority"))]))
 
 ;; The caller has established an identical canonical type-id prefix in this
 ;; destination pool, either the same live pool or the driver's types-only copy.
@@ -6018,16 +6001,14 @@
 (define (compiler-ir-return-storage-authority-after-type-copy
   [old : ast.AstNodePoolContext]
   [next : ast.AstNodePoolContext]
-  [authority : CompilerIrReturnStorageAuthority]) : CompilerIrReturnStorageAuthority
+  [authority : (& CompilerIrReturnStorageAuthority)]) : CompilerIrReturnStorageAuthority
   (match authority
     [(CompilerIrReturnStorageAuthority.None)
       (CompilerIrReturnStorageAuthority.None)]
     [(CompilerIrReturnStorageAuthority.Invalid problem)
       (CompilerIrReturnStorageAuthority.Invalid (string.copy problem))]
-    [(CompilerIrReturnStorageAuthority.Captured boxed)
+    [(CompilerIrReturnStorageAuthority.Captured data)
       (let
-        [data : CompilerIrReturnStorageAuthorityData
-          (compiler-ir-box-shared-view boxed)]
         [i : i64 0]
         [bases : i64 (ast.ast-node-pool-context-type-segment-bases next)]
         (unless
@@ -6090,8 +6071,7 @@
           (string.copy canonical.problem))))
     (while (< i claims.len)
       (let
-        [claim : CompilerIrReturnStorageDeclaration
-          (compiler-ir-array-shared-view claims.declarations i)]
+        [claim (& (array-ref claims.declarations i))]
         [permission : CompilerIrReturnStorage (CompilerIrReturnStorage.None)]
         (match (ir_i64_i64_map.get canonical.names claim.name)
           [(ir_i64_i64_map.LookupFound at)
@@ -6106,36 +6086,25 @@
                     (ast.ast-type-eq-with-seg-bases?
                       bases
                       original.signature
-                      claim.signature))
+                      (deref (& claim.signature))))
                   (match original.storage
                     [(CompilerIrReturnStorage.Some expected)
-                      (match (compiler-ir-global-shared-view claim.storage)
+                      (match (& claim.storage)
                         [(CompilerIrReturnStorage.Some actual)
-                          (let
-                            [expected-value : CompilerIrReturnStorageAbi
-                              (compiler-ir-box-shared-view expected)]
-                            [actual-value : CompilerIrReturnStorageAbi
-                              (compiler-ir-box-shared-view actual)]
-                            (if (compiler-ir-return-storage-abi-equal?
-                              bases
-                              expected-value
-                              actual-value)
-                              (set!
-                                permission
-                                (CompilerIrReturnStorage.Some expected))
-                              (set!
-                                claims.problem
-                                "return-storage ABI differs from canonical lowering evidence")))]
+                          (if (compiler-ir-return-storage-abi-equal?
+                            bases
+                            (& (deref expected))
+                            actual)
+                            (set!
+                              permission
+                              (CompilerIrReturnStorage.Some expected))
+                            (set!
+                              claims.problem
+                              "return-storage ABI differs from canonical lowering evidence"))]
                         [(CompilerIrReturnStorage.None) unit])]
                     [(CompilerIrReturnStorage.None) unit]))))]
           [_ unit])
-        (set!
-          (array-ref claims.declarations i)
-          (CompilerIrReturnStorageDeclaration
-            claim.name
-            claim.signature
-            claim.c-abi?
-            permission))
+        (set! (array-ref claims.declarations i).storage permission)
         (set! i (+ i 1))))
     claims))
 
@@ -6157,33 +6126,30 @@
     [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
     [empty : CompilerIrReturnStorageIndex
       (compiler-ir-return-storage-index-empty)]
-    [canonical : CompilerIrReturnStorageIndex
-      (match (owned_view.compiler-owned-reference-shared-view authority)
-        [(CompilerIrReturnStorageAuthority.None) empty]
+    [canonical
+      (match authority
+        [(CompilerIrReturnStorageAuthority.None) (& empty)]
         [(CompilerIrReturnStorageAuthority.Invalid problem)
           (set! empty.problem (string.copy problem))
           (return empty)]
-        [(CompilerIrReturnStorageAuthority.Captured boxed)
-          (let
-            [data : CompilerIrReturnStorageAuthorityData
-              (compiler-ir-box-shared-view boxed)]
-            (unless
-              (and
-                (= data.intern-table (ci.intern-compat-state-table-id interns))
-                (=
-                  data.intern-generation
-                  (ci.intern-compat-state-generation interns)))
-              (set! empty.problem "stale return-storage source-name authority")
-              (return empty))
-            (unless
-              (ast.ast-node-pool-context-type-stamp-valid? pools data.stamp)
-              (set! empty.problem "stale return-storage type-pool authority")
-              (return empty))
-            (unless
-              (or (< target 0) (= target data.target))
-              (set! empty.problem "return-storage authority target mismatch")
-              (return empty))
-            data.catalog)])]
+        [(CompilerIrReturnStorageAuthority.Captured data)
+          (unless
+            (and
+              (= data.intern-table (ci.intern-compat-state-table-id interns))
+              (=
+                data.intern-generation
+                (ci.intern-compat-state-generation interns)))
+            (set! empty.problem "stale return-storage source-name authority")
+            (return empty))
+          (unless
+            (ast.ast-node-pool-context-type-stamp-valid? pools data.stamp)
+            (set! empty.problem "stale return-storage type-pool authority")
+            (return empty))
+          (unless
+            (or (< target 0) (= target data.target))
+            (set! empty.problem "return-storage authority target mismatch")
+            (return empty))
+          (& data.catalog)])]
     (compiler-ir-return-storage-index-reconcile
       bases
       (compiler-ir-return-storage-index-claims
@@ -6238,7 +6204,7 @@
         [types : (__tl_dyn-array ast.AstType)
           (__tl_make-array ast.AstType count)]
         (for [index (iterator.range 0 externs.len)]
-          (match (compiler-ir-extern-seq-ref externs index)
+          (match (compiler-ir-extern-seq-borrow externs index)
             [(Extern name _ _ ty _ _ _ _ _ _ _ _)
               (set! (array-ref types index) ty)
               (ir_i64_i64_map.insert-ref!
@@ -6246,7 +6212,7 @@
                 (compiler-ir-symbol-id name)
                 index)]))
         (for [index (iterator.range 0 globals.len)]
-          (match (compiler-ir-global-seq-ref globals index)
+          (match (compiler-ir-global-seq-borrow globals index)
             [(Global name ty _ _)
               (let
                 [slot : i64 (+ externs.len index)]
@@ -6265,8 +6231,7 @@
     [(Empty) (No)]
     [(Dense ids items)
       (match (ir_i64_i64_map.get ids (compiler-ir-symbol-id name))
-        [(LookupFound index)
-          (Some (owned_view.compiler-owned-element-view items index))]
+        [(LookupFound index) (Some (array-ref items index))]
         [(LookupMissing) (No)])]))
 
 (defenum CompilerIrRepresentationKind
@@ -7590,16 +7555,20 @@
 
 (define (compiler-ir-clone-spmd-call-arg-seq
   [pools : ast.AstNodePoolContext]
-  [seq : CompilerIrSpmdCallArgSeq]) : CompilerIrSpmdCallArgSeq
+  [seq : (& CompilerIrSpmdCallArgSeq)]) : CompilerIrSpmdCallArgSeq
   ;; A full IR clone must also deep-clone AstType. Keep this representation
   ;; traversal explicit instead of pretending the value-only SPMD mapper can
   ;; preserve metadata here.
   (let
     [count : i64 seq.len]
-    [src : (__tl_dyn-array CompilerIrSpmdCallArg) seq.slots]
     [dst : (__tl_dyn-array CompilerIrSpmdCallArg)
       (__tl_make-array CompilerIrSpmdCallArg count)]
-    (compiler-ir-clone-spmd-call-arg-seq-fill pools (& src) (&mut dst) 0 count)
+    (compiler-ir-clone-spmd-call-arg-seq-fill
+      pools
+      (& seq.slots)
+      (&mut dst)
+      0
+      count)
     (CompilerIrSpmdCallArgSeq dst count)))
 
 (define (compiler-ir-clone-spmd-call-result
@@ -7775,17 +7744,18 @@
 (define (compiler-ir-clone-instr
   [pools : ast.AstNodePoolContext]
   [instr : CompilerIrInstr]) : CompilerIrInstr
-  (match (compiler-ir-global-shared-view instr)
-    [(SpmdCall
-        (box (fields callee backend lanes active-mask args result origin)))
-      (ir-instr-spmd-call-with-origin
-        (compiler-ir-symbol-clone callee)
-        (compiler-ir-clone-spmd-backend backend)
-        lanes
-        active-mask
-        (compiler-ir-clone-spmd-call-arg-seq pools args)
-        (compiler-ir-clone-spmd-call-result pools (& result))
-        (compiler-ir-clone-spmd-call-origin pools (& origin)))]
+  (match (& instr)
+    [(SpmdCall payload)
+      (match payload
+        [(fields callee backend lanes active-mask args result origin)
+          (ir-instr-spmd-call-with-origin
+            (compiler-ir-symbol-clone callee)
+            (compiler-ir-clone-spmd-backend backend)
+            lanes
+            active-mask
+            (compiler-ir-clone-spmd-call-arg-seq pools args)
+            (compiler-ir-clone-spmd-call-result pools result)
+            (compiler-ir-clone-spmd-call-origin pools origin))])]
     [_
       (compiler-ir-instr-map
         instr
@@ -8589,27 +8559,26 @@
 ;; Relocate only the program shell whose lists are allocated by the enclosing
 ;; lowerer arena. Function payloads already live in lower-ir-arena and remain
 ;; valid until the optimizer's normal post-clone release.
-(define (compiler-ir-clone-function-seq-shell [seq : CompilerIrFunctionSeq]) : CompilerIrFunctionSeq
+(define (compiler-ir-clone-function-seq-shell [seq : (& CompilerIrFunctionSeq)]) : CompilerIrFunctionSeq
   (let
     [count : i64 seq.len]
-    [source : (__tl_dyn-array CompilerIrFunction) seq.slots]
     [dest : (__tl_dyn-array CompilerIrFunction)
       (__tl_make-array CompilerIrFunction count)]
     (for [i (iterator.range 0 count)]
       (set!
         (array-ref dest i)
-        (owned_view.compiler-owned-element-view source i)))
+        (owned_view.compiler-owned-element-view seq.slots i)))
     (CompilerIrFunctionSeq dest count)))
 
 (define (compiler-ir-clone-program-shell
   [pools : ast.AstNodePoolContext]
   [program : (& CompilerIrProgram)]) : CompilerIrProgram
-  (match (owned_view.compiler-owned-reference-shared-view program)
+  (match program
     [(Program globals functions externs authority)
       (Program
-        (compiler-ir-clone-global-seq pools (& globals))
+        (compiler-ir-clone-global-seq pools globals)
         (compiler-ir-clone-function-seq-shell functions)
-        (compiler-ir-clone-extern-seq pools (& externs))
+        (compiler-ir-clone-extern-seq pools externs)
         (compiler-ir-clone-return-storage-authority pools authority))]))
 
 (define (compiler-ir-type-list-render-at
@@ -9109,26 +9078,24 @@
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
   [origin : (& CompilerIrSpmdCallOrigin)]) : String
-  (match (owned_view.compiler-owned-reference-shared-view origin)
-    [(Private private-box)
+  (match origin
+    [(Private abi)
       (str_cat.str-cat
         " private "
         (compiler-ir-spmd-private-abi-render
           structural-session
           type-segment-bases
-          (& (deref private-box))))]
-    [(Imported selected-box)
-      (let
-        [selected : CompilerIrImportedSpmdCall (deref selected-box)]
-        (str_cat.str-cat
-          " imported "
-          selected.package-owner
-          "/"
-          selected.canonical-helper
-          " "
-          selected.abi
-          " "
-          selected.link-symbol))]))
+          abi))]
+    [(Imported selected)
+      (str_cat.str-cat
+        " imported "
+        (& selected.package-owner)
+        "/"
+        (& selected.canonical-helper)
+        " "
+        (& selected.abi)
+        " "
+        (& selected.link-symbol))]))
 
 (define (compiler-ir-spmd-call-render
   [structural-session : cis.InternStructuralSessionHandle]
@@ -9945,22 +9912,20 @@
   [index : i64]) : String
   (if (>= index params.len)
     ""
-    (let
-      [param (compiler-ir-param-seq-ref params index)]
-      (str_cat.str-cat
-        (compiler-ir-param-render
-          structural-session
-          type-segment-bases
-          (& param))
-        (if (= (+ index 1) params.len)
-          ""
-          (str_cat.str-cat
-            ", "
-            (compiler-ir-param-seq-render-from
-              structural-session
-              type-segment-bases
-              params
-              (+ index 1))))))))
+    (str_cat.str-cat
+      (compiler-ir-param-render
+        structural-session
+        type-segment-bases
+        (compiler-ir-param-seq-borrow params index))
+      (if (= (+ index 1) params.len)
+        ""
+        (str_cat.str-cat
+          ", "
+          (compiler-ir-param-seq-render-from
+            structural-session
+            type-segment-bases
+            params
+            (+ index 1)))))))
 
 (define (compiler-ir-param-seq-render
   [structural-session : cis.InternStructuralSessionHandle]
@@ -10049,43 +10014,23 @@
     ") source "
     (compiler-ir-type-render session bases storage.source-signature)))
 
-(define (compiler-ir-function-seq-render-into-from
-  [structural-session : cis.InternStructuralSessionHandle]
-  [type-segment-bases : i64]
-  [buf : text_buf.TextBuf]
-  [functions : (& CompilerIrFunctionSeq)]
-  [index : i64])
-  (:cold) : text_buf.TextBuf
-  (if (>= index functions.len)
-    buf
-    (compiler-ir-function-seq-render-into-from
-      structural-session
-      type-segment-bases
-      (let
-        [rendered : text_buf.TextBuf
-          (text_buf.append
-            buf
-            (compiler-ir-function-render
-              structural-session
-              type-segment-bases
-              (& (array-ref functions.slots index))))]
-        (if (= (+ index 1) functions.len)
-          rendered
-          (text_buf.append rendered "\n")))
-      functions
-      (+ index 1))))
-
 (define (compiler-ir-function-seq-render-into
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
-  [buf : (& text_buf.TextBuf)]
-  [functions : (& CompilerIrFunctionSeq)]) : text_buf.TextBuf
-  (compiler-ir-function-seq-render-into-from
-    structural-session
-    type-segment-bases
-    (owned_view.compiler-owned-reference-shared-view buf)
-    functions
-    0))
+  [buf : text_buf.TextBuf]
+  [functions : (& CompilerIrFunctionSeq)])
+  (:cold) : text_buf.TextBuf
+  (for [index (iterator.range 0 functions.len)]
+    (when (> index 0) (set! buf (text_buf.append buf "\n")))
+    (set!
+      buf
+      (text_buf.append
+        buf
+        (compiler-ir-function-render
+          structural-session
+          type-segment-bases
+          (compiler-ir-function-seq-borrow functions index)))))
+  buf)
 
 (define (compiler-ir-global-render
   [structural-session : cis.InternStructuralSessionHandle]
@@ -10225,7 +10170,7 @@
             structural-session
             type-segment-bases
             (text_buf.append (text_buf.empty) "typelisp-ir v1\n")
-            (& globals))]
+            globals)]
         [globals-sep-buf : text_buf.TextBuf
           (if (= (compiler-ir-global-seq-count globals) 0)
             globals-buf
@@ -10235,7 +10180,7 @@
             structural-session
             type-segment-bases
             globals-sep-buf
-            (& externs))]
+            externs)]
         [externs-sep-buf : text_buf.TextBuf
           (if (= (compiler-ir-extern-seq-count externs) 0)
             externs-buf
@@ -10244,8 +10189,8 @@
           (compiler-ir-function-seq-render-into
             structural-session
             type-segment-bases
-            (& externs-sep-buf)
-            (& functions))))]))
+            externs-sep-buf
+            functions)))]))
 
 (defenum CompilerIrEffect
   (Pure)
@@ -11607,82 +11552,9 @@
     [(Phi _ inputs _) (compiler-ir-phi-input-seq-count inputs)]
     [_ 0]))
 
-(define (compiler-ir-instr-seq-call-arg-count-from
-  [slots : (& (__tl_dyn-array CompilerIrInstr))]
-  [count : i64]
-  [acc : i64]) : i64
-  (for [index (iterator.range 0 count)]
-    (set!
-      acc
-      (+ acc (compiler-ir-instr-call-arg-count (& (array-ref slots index))))))
-  acc)
-
-(define (compiler-ir-instr-seq-call-arg-count [instrs : (& CompilerIrInstrSeq)]) : i64
-  (compiler-ir-instr-seq-call-arg-count-from (& instrs.slots) instrs.len 0))
-
-(define (compiler-ir-instr-seq-phi-input-count-from
-  [slots : (& (__tl_dyn-array CompilerIrInstr))]
-  [count : i64]
-  [acc : i64]) : i64
-  (for [index (iterator.range 0 count)]
-    (set!
-      acc
-      (+ acc (compiler-ir-instr-phi-input-count (& (array-ref slots index))))))
-  acc)
-
-(define (compiler-ir-instr-seq-phi-input-count
-  [instrs : (& CompilerIrInstrSeq)]) : i64
-  (compiler-ir-instr-seq-phi-input-count-from (& instrs.slots) instrs.len 0))
-
 (define (compiler-ir-block-list-count [blocks : (& blocks CompilerIrBlockList)]) : i64
   (match blocks
     [(Array seq) seq.len]))
-
-(define (compiler-ir-block-list-empty-count
-  [blocks : (& blocks (Slice CompilerIrBlock))]) : i64
-  (match blocks
-    [(slice) 0]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (+
-            (if (= (compiler-ir-instr-seq-count instrs) 0)
-              1
-              0)
-            (compiler-ir-block-list-empty-count rest))])]))
-
-(define (compiler-ir-block-list-max-instruction-count
-  [blocks : (& blocks (Slice CompilerIrBlock))]) : i64
-  (match blocks
-    [(slice) 0]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (compiler-ir-max-i64
-            (compiler-ir-instr-seq-count instrs)
-            (compiler-ir-block-list-max-instruction-count rest))])]))
-
-(define (compiler-ir-block-list-call-arg-count
-  [blocks : (& blocks (Slice CompilerIrBlock))]) : i64
-  (match blocks
-    [(slice) 0]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (+
-            (compiler-ir-instr-seq-call-arg-count (& instrs))
-            (compiler-ir-block-list-call-arg-count rest))])]))
-
-(define (compiler-ir-block-list-phi-input-count
-  [blocks : (& blocks (Slice CompilerIrBlock))]) : i64
-  (match blocks
-    [(slice) 0]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (+
-            (compiler-ir-instr-seq-phi-input-count (& instrs))
-            (compiler-ir-block-list-phi-input-count rest))])]))
 
 (define (compiler-ir-block-list-instruction-count
   [blocks : (& CompilerIrBlockList)]) : i64
@@ -11709,33 +11581,33 @@
 ;; The var a call passes as its hidden output: the marked `Sret` argument, or
 ;; else the leading argument (a forwarded slot rides there unmarked, in the
 ;; hidden result position); -1 when that argument is not a var.
-(define (compiler-ir-call-args-slot-var [args : CompilerIrCallArgs]) : i64
+(define (compiler-ir-call-args-slot-var [args : (& CompilerIrCallArgs)]) : i64
   (match args
     [(CompilerIrCallArgs.Nil) (- 0 1)]
     [(CompilerIrCallArgs.One a) (compiler-ir-value-var-or a (- 0 1))]
-    [(CompilerIrCallArgs.Two (box pair))
-      (compiler-ir-value-var-or pair.first (- 0 1))]
+    [(CompilerIrCallArgs.Two pair)
+      (compiler-ir-value-var-or (deref (& pair.first)) -1)]
     [(CompilerIrCallArgs.Array values)
       (if (> (array-length values) 0)
         (compiler-ir-value-var-or (array-ref values 0) (- 0 1))
         (- 0 1))]
-    [(CompilerIrCallArgs.Sret (box (fields values index)))
-      (if (and (>= index 0) (< index (array-length values)))
-        (compiler-ir-value-var-or (array-ref values index) (- 0 1))
+    [(CompilerIrCallArgs.Sret sret)
+      (if (and (>= sret.index 0) (< sret.index (array-length sret.values)))
+        (compiler-ir-value-var-or (array-ref sret.values sret.index) -1)
         (- 0 1))]))
 
 ;; The var `instr` defines by a call that received `slot-var` as its hidden
 ;; output, or -1.
 (define (compiler-ir-instr-slot-call-dst
-  [instr : CompilerIrInstr]
+  [instr : (& CompilerIrInstr)]
   [slot-var : i64]) : i64
   (match instr
     [(CompilerIrInstr.Call dst _ args _)
       (if (= (compiler-ir-call-args-slot-var args) slot-var)
         dst
         (- 0 1))]
-    [(CompilerIrInstr.CallIndirect (box payload))
-      (if (= (compiler-ir-call-args-slot-var payload.args) slot-var)
+    [(CompilerIrInstr.CallIndirect payload)
+      (if (= (compiler-ir-call-args-slot-var (& payload.args)) slot-var)
         payload.dst
         (- 0 1))]
     [_ (- 0 1)]))
@@ -11743,7 +11615,7 @@
 ;; 1 when `instr` returns something other than the slot or a marked call
 ;; result, else 0.
 (define (compiler-ir-instr-slot-return-violation
-  [instr : CompilerIrInstr]
+  [instr : (& CompilerIrInstr)]
   [slot-var : i64]
   [marks : (& marks (__tl_dyn-array i64))]) : i64
   (match instr
@@ -11765,67 +11637,32 @@
 
 ;; Pass 1 marks the calls that received the slot; pass 2 counts the returns
 ;; that hand back anything else.
-(define (compiler-ir-instr-seq-slot-scan
-  [instrs : CompilerIrInstrSeq]
+(define (compiler-ir-block-list-slot-scan
+  [blocks : (& CompilerIrBlockList)]
   [slot-var : i64]
   [marks : (&mut marks (__tl_dyn-array i64))]
   [check? : bool]) : i64
   (let
-    [count : i64 (compiler-ir-instr-seq-count instrs)]
-    [index : i64 0]
     [violations : i64 0]
-    (while (< index count)
-      (if check?
-        (set!
-          violations
-          (+
-            violations
-            (compiler-ir-instr-slot-return-violation
-              (compiler-ir-instr-seq-ref instrs index)
-              slot-var
-              marks)))
-        (let
-          [dst : i64
-            (compiler-ir-instr-slot-call-dst
-              (compiler-ir-instr-seq-ref instrs index)
-              slot-var)]
-          (if (and (>= dst 0) (< dst (array-length marks)))
-            (set! (array-ref marks dst) 1)
-            unit)))
-      (set! index (+ index 1)))
+    (for [block (compiler-ir-block-list-view blocks)]
+      (match block
+        [(CompilerIrBlock.Block _ instrs)
+          (for [instr instrs]
+            (if check?
+              (+=
+                violations
+                (compiler-ir-instr-slot-return-violation instr slot-var marks))
+              (let
+                [dst (compiler-ir-instr-slot-call-dst instr slot-var)]
+                (when
+                  (and (>= dst 0) (< dst (array-length marks)))
+                  (set! (array-ref marks dst) 1)))))]))
     violations))
-
-(define (compiler-ir-block-list-slot-scan
-  [blocks : CompilerIrBlockList]
-  [slot-var : i64]
-  [marks : (&mut marks (__tl_dyn-array i64))]
-  [check? : bool]) : i64
-  (match blocks
-    [(CompilerIrBlockList.Array seq)
-      (let
-        [count : i64 (compiler-ir-block-seq-count seq)]
-        [total : i64 0]
-        [index : i64 0]
-        (while (< index count)
-          (begin
-            (match (compiler-ir-block-seq-ref seq index)
-              [(CompilerIrBlock.Block _ instrs)
-                (set!
-                  total
-                  (+
-                    total
-                    (compiler-ir-instr-seq-slot-scan
-                      instrs
-                      slot-var
-                      marks
-                      check?)))])
-            (set! index (+ index 1))))
-        total)]))
 
 ;; The number of return points of a function with result slot `slot-var` (and
 ;; `var-count` vars) that violate the result-slot ABI.
 (define (compiler-ir-block-list-slot-return-violations
-  [blocks : CompilerIrBlockList]
+  [blocks : (& CompilerIrBlockList)]
   [slot-var : i64]
   [var-count : i64]) : i64
   (let
@@ -11834,16 +11671,8 @@
     (while (< index var-count)
       (set! (array-ref marks index) 0)
       (set! index (+ index 1)))
-    (compiler-ir-block-list-slot-scan
-      (compiler-ir-global-shared-view blocks)
-      slot-var
-      (&mut marks)
-      false)
-    (compiler-ir-block-list-slot-scan
-      (compiler-ir-global-shared-view blocks)
-      slot-var
-      (&mut marks)
-      true)))
+    (compiler-ir-block-list-slot-scan blocks slot-var (&mut marks) false)
+    (compiler-ir-block-list-slot-scan blocks slot-var (&mut marks) true)))
 
 (define (compiler-ir-function-block-count [func : (& CompilerIrFunction)]) : i64
   (match func
@@ -11852,155 +11681,70 @@
 (define (compiler-ir-function-instruction-count [func : (& CompilerIrFunction)]) : i64
   (match func
     [(Function _ _ _ _ blocks _ _)
-      (compiler-ir-block-list-instruction-count (& blocks))]))
-
-(define (compiler-ir-function-empty-block-count [func : (& CompilerIrFunction)]) : i64
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (compiler-ir-block-list-empty-count (compiler-ir-block-list-view blocks))]))
-
-(define (compiler-ir-function-max-instruction-count
-  [func : (& CompilerIrFunction)]) : i64
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (compiler-ir-block-list-instruction-count (& blocks))]))
-
-(define (compiler-ir-function-max-block-instruction-count
-  [func : (& CompilerIrFunction)]) : i64
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (compiler-ir-block-list-max-instruction-count
-        (compiler-ir-block-list-view blocks))]))
-
-(define (compiler-ir-function-call-arg-count [func : (& CompilerIrFunction)]) : i64
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (compiler-ir-block-list-call-arg-count
-        (compiler-ir-block-list-view blocks))]))
-
-(define (compiler-ir-function-phi-input-count [func : (& CompilerIrFunction)]) : i64
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (compiler-ir-block-list-phi-input-count
-        (compiler-ir-block-list-view blocks))]))
-
-(define (compiler-ir-function-var-count [func : (& CompilerIrFunction)]) : i64
-  (match func
-    [(Function _ _ _ vars _ _ _) vars]))
+      (compiler-ir-block-list-instruction-count blocks)]))
 
 (define (compiler-ir-function-seq-block-count
   [functions : (& CompilerIrFunctionSeq)]) : i64
   (let
-    [count : i64 functions.len]
     [acc : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+=
-        acc
-        (compiler-ir-function-block-count (& (array-ref functions.slots index)))))
+    (for [func functions]
+      (+= acc (compiler-ir-function-block-count func)))
     acc))
 
 (define (compiler-ir-function-seq-instruction-count
-  [functions : CompilerIrFunctionSeq]) : i64
+  [functions : (& CompilerIrFunctionSeq)]) : i64
   (let
-    [slots : (__tl_dyn-array CompilerIrFunction) functions.slots]
-    [count : i64 functions.len]
     [acc : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+=
-        acc
-        (compiler-ir-function-instruction-count (& (array-ref slots index)))))
-    acc))
-
-(define (compiler-ir-function-seq-empty-block-count
-  [functions : (& functions CompilerIrFunctionSeq)]) : i64
-  (let
-    [slots : (__tl_dyn-array CompilerIrFunction) functions.slots]
-    [count : i64 functions.len]
-    [acc : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+=
-        acc
-        (compiler-ir-function-empty-block-count (& (array-ref slots index)))))
-    acc))
-
-(define (compiler-ir-function-seq-max-instruction-count
-  [functions : (& functions CompilerIrFunctionSeq)]) : i64
-  (let
-    [slots : (__tl_dyn-array CompilerIrFunction) functions.slots]
-    [count : i64 functions.len]
-    [acc : i64 0]
-    (for [index (iterator.range 0 count)]
-      (set!
-        acc
-        (compiler-ir-max-i64
-          acc
-          (compiler-ir-function-max-instruction-count
-            (& (array-ref slots index))))))
-    acc))
-
-(define (compiler-ir-function-seq-max-block-instruction-count
-  [functions : (& functions CompilerIrFunctionSeq)]) : i64
-  (let
-    [slots : (__tl_dyn-array CompilerIrFunction) functions.slots]
-    [count : i64 functions.len]
-    [acc : i64 0]
-    (for [index (iterator.range 0 count)]
-      (set!
-        acc
-        (compiler-ir-max-i64
-          acc
-          (compiler-ir-function-max-block-instruction-count
-            (& (array-ref slots index))))))
-    acc))
-
-(define (compiler-ir-function-seq-call-arg-count
-  [functions : (& functions CompilerIrFunctionSeq)]) : i64
-  (let
-    [slots : (__tl_dyn-array CompilerIrFunction) functions.slots]
-    [count : i64 functions.len]
-    [acc : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+= acc (compiler-ir-function-call-arg-count (& (array-ref slots index)))))
-    acc))
-
-(define (compiler-ir-function-seq-phi-input-count
-  [functions : CompilerIrFunctionSeq]) : i64
-  (let
-    [slots : (__tl_dyn-array CompilerIrFunction) functions.slots]
-    [count : i64 functions.len]
-    [acc : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+=
-        acc
-        (compiler-ir-function-phi-input-count (& (array-ref slots index)))))
-    acc))
-
-(define (compiler-ir-function-seq-var-count [functions : CompilerIrFunctionSeq]) : i64
-  (let
-    [slots : (__tl_dyn-array CompilerIrFunction) functions.slots]
-    [count : i64 functions.len]
-    [acc : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+= acc (compiler-ir-function-var-count (& (array-ref slots index)))))
+    (for [func functions]
+      (+= acc (compiler-ir-function-instruction-count func)))
     acc))
 
 (define (compiler-ir-program-summary [program : (& CompilerIrProgram)]) : CompilerIrSummary
-  (match (owned_view.compiler-owned-reference-shared-view program)
-    [(Program globals functions externs _authority)
-      (Summary
-        (compiler-ir-global-seq-count globals)
-        (compiler-ir-function-seq-count functions)
-        (compiler-ir-extern-seq-count externs)
-        (compiler-ir-function-seq-block-count functions)
-        (compiler-ir-function-seq-instruction-count
-          (compiler-ir-global-shared-view functions))
-        (compiler-ir-function-seq-var-count
-          (compiler-ir-global-shared-view functions))
-        (compiler-ir-function-seq-empty-block-count functions)
-        (compiler-ir-function-seq-max-instruction-count functions)
-        (compiler-ir-function-seq-max-block-instruction-count functions)
-        (compiler-ir-function-seq-call-arg-count functions)
-        (compiler-ir-function-seq-phi-input-count functions))]))
+  (match program
+    [(Program globals functions externs _)
+      (let
+        [blocks : i64 0]
+        [instructions : i64 0]
+        [vars : i64 0]
+        [empty-blocks : i64 0]
+        [max-function : i64 0]
+        [max-block : i64 0]
+        [call-args : i64 0]
+        [phi-inputs : i64 0]
+        (for [func functions]
+          (match func
+            [(Function _ _ _ var-count body _ _)
+              (let
+                [count : i64 0]
+                (+= vars var-count)
+                (for [block (compiler-ir-block-list-view body)]
+                  (match block
+                    [(Block _ instrs)
+                      (+= blocks 1)
+                      (+= count instrs.len)
+                      (when (= instrs.len 0) (+= empty-blocks 1))
+                      (set!
+                        max-block
+                        (compiler-ir-max-i64 max-block instrs.len))
+                      (for [instr instrs]
+                        (+= call-args (compiler-ir-instr-call-arg-count instr))
+                        (+=
+                          phi-inputs
+                          (compiler-ir-instr-phi-input-count instr)))]))
+                (+= instructions count)
+                (set! max-function (compiler-ir-max-i64 max-function count)))]))
+        (Summary
+          (compiler-ir-global-seq-count globals)
+          (compiler-ir-function-seq-count functions)
+          (compiler-ir-extern-seq-count externs)
+          blocks
+          instructions
+          vars
+          empty-blocks
+          max-function
+          max-block
+          call-args
+          phi-inputs))]))
 
 (define (compiler-ir-type-list-name-at
   [type-segment-bases : i64]
@@ -12359,7 +12103,7 @@
   [params : (& CompilerIrParamSeq)]
   [types : (& types CompilerIrRepresentationVarTypes)]) : unit
   (for [position (iterator.range 0 params.len)]
-    (match (compiler-ir-param-seq-ref params position)
+    (match (compiler-ir-param-seq-borrow params position)
       [(Param _ ty var) (compiler-ir-representation-var-type-set! types var ty)])))
 
 (define (compiler-ir-representation-instr-def-type!
@@ -12392,7 +12136,7 @@
   (match blocks
     [(Array seq)
       (for [i (iterator.range 0 (compiler-ir-block-seq-count seq))]
-        (match (compiler-ir-block-seq-ref seq i)
+        (match (compiler-ir-block-seq-borrow seq i)
           [(Block _ instrs)
             (compiler-ir-representation-instr-types! instrs types)]))]))
 
@@ -12931,8 +12675,8 @@
   [callee : i64]
   [backend : CompilerIrSpmdBackend]
   [lanes : i64]
-  [args : CompilerIrSpmdCallArgSeq]
-  [result : CompilerIrSpmdCallResult]) : CompilerIrSpmdPrivateAbi
+  [args : (& CompilerIrSpmdCallArgSeq)]
+  [result : (& CompilerIrSpmdCallResult)]) : CompilerIrSpmdPrivateAbi
   (let
     [params : CompilerIrSpmdPrivateParamSeq
       (compiler-ir-spmd-private-param-seq-with-capacity (+ args.len 1))]
@@ -12940,7 +12684,7 @@
       (&mut params)
       (CompilerIrSpmdPrivateParam.Param 0 (ActiveMask) (Bool)))
     (for [index (iterator.range 0 args.len)]
-      (match (owned_view.compiler-owned-element-view args.slots index)
+      (match (& (array-ref args.slots index))
         [(Arg class _ ty)
           (compiler-ir-spmd-private-param-seq-push!
             (&mut params)
@@ -12978,8 +12722,8 @@
         callee
         (compiler-ir-clone-spmd-backend backend)
         lanes
-        (owned_view.compiler-owned-reference-shared-view args)
-        (owned_view.compiler-owned-reference-shared-view result))]
+        args
+        result)]
     (ir-instr-spmd-call-with-origin
       callee
       backend
@@ -13432,8 +13176,7 @@
           "\n"))]
     (for [id (iterator.range 0 graph.node-count)]
       (let
-        [node : CompilerDebugTypeNode
-          (owned_view.compiler-owned-array-element-shared-view graph.nodes id)]
+        [node (& (array-ref graph.nodes id))]
         (set!
           buf
           (text_buf.append
@@ -13444,7 +13187,7 @@
               " "
               (compiler-debug-type-kind-name node.kind)
               " "
-              node.name
+              (& node.name)
               " size="
               (string.int->string node.size)
               " align="
@@ -13466,10 +13209,7 @@
             node.first-member
             (+ node.first-member node.member-count))]
           (let
-            [row : CompilerDebugTypeMember
-              (owned_view.compiler-owned-array-element-shared-view
-                graph.members
-                member)]
+            [row (& (array-ref graph.members member))]
             (set!
               buf
               (text_buf.append
@@ -13477,7 +13217,7 @@
                 (if (< row.type 0)
                   (str_cat.str-cat
                     "  variant "
-                    row.name
+                    (& row.name)
                     " ="
                     (string.int->string row.variant)
                     "\n")
@@ -13485,7 +13225,7 @@
                     (if (< row.variant 0)
                       "  ."
                       "    .")
-                    row.name
+                    (& row.name)
                     " t"
                     (string.int->string row.type)
                     " @"
