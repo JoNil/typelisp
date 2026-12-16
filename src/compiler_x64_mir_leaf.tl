@@ -8238,12 +8238,36 @@
     (shl 1 r)
     0))
 
-;; Add `d` to the live count of each register of `m`.
-(define (busy-count! [cnt : (&mut (__tl_dyn-array i64))] [m : i64] [d : i64]) : unit
-  (for [r (it.range 0 16)]
-    (when
-      (!= (bit-and m (shl 1 r)) 0)
-      (set! (array-ref cnt r) (+ (array-ref cnt r) d)))))
+;; Registers `r0` and `r1` a byte each, one above the register; 0 for none.
+(define (reg-pair [r0 : i64] [r1 : i64]) : i64
+  (bit-or
+    (pick (= (reg-bit r0) 0) 0 (+ r0 1))
+    (shl (pick (= (reg-bit r1) 0) 0 (+ r1 1)) 8)))
+
+(define (pair-mask [p : i64]) : i64
+  (bit-or (reg-bit (- (bit-and p 0xff) 1)) (reg-bit (- (shr p 8) 1))))
+
+;; Add `d` to the live count of the registers of pair `p`: `live` with those
+;; whose count is above zero.
+(define (busy-count!
+  [cnt : (&mut (__tl_dyn-array i64))]
+  [p : i64]
+  [d : i64]
+  [live : i64]) : i64
+  (let
+    [l : i64 live]
+    (for [k (it.range 0 2)]
+      (let
+        [r : i64 (- (bit-and (shr p (* k 8)) 0xff) 1)]
+        (when
+          (>= r 0)
+          (set! (array-ref cnt r) (+ (array-ref cnt r) d))
+          (set!
+            l
+            (if (> (array-ref cnt r) 0)
+              (bit-or l (shl 1 r))
+              (bit-and l (bit-not (shl 1 r))))))))
+    l))
 
 (define (busy-build
   [ctx : (& LeafCtx)]
@@ -8268,8 +8292,8 @@
         (set!
           (array-ref hm v)
           (if a.ok
-            (bit-or (reg-bit a.base) (reg-bit a.idx))
-            (bit-or (reg-bit (array-ref ctx.regs v)) (reg-bit (array-ref g1 v)))))))
+            (reg-pair a.base a.idx)
+            (reg-pair (array-ref ctx.regs v) (array-ref g1 v))))))
     (for [bi (it.range 0 seq.len)]
       (let
         [ins (blk-instrs seq bi)]
@@ -8277,6 +8301,7 @@
         [lo (live.compiler-live-function-block-live-out-borrow (& lv) bi)]
         [k : i64 (- ins.len 1)]
         [m : i64 0]
+        [lm : i64 0]
         [cnt : (__tl_dyn-array i64) (__tl_make-array i64 16)]
         [to : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
         (for [wi (it.range 0 (array-length lo.words))]
@@ -8286,7 +8311,7 @@
               (when
                 (!= (bit-and (array-ref lo.words wi) (shl 1 j)) 0)
                 (set! (array-ref on v) (+ bi 1))
-                (busy-count! (&mut cnt) (array-ref hm v) 1)))))
+                (set! lm (busy-count! (&mut cnt) (array-ref hm v) 1 lm))))))
         (ir.compiler-ir-instr-labels-into!
           (& (array-ref ins.slots k))
           (&mut to))
@@ -8298,7 +8323,9 @@
               (let
                 [di (blk-instrs seq d)]
                 [pd : i64 (ir.compiler-ir-instr-dst (& (array-ref di.slots p)))]
-                (when (>= pd 0) (set! m (bit-or m (array-ref hm pd))))))))
+                (when
+                  (>= pd 0)
+                  (set! m (bit-or m (pair-mask (array-ref hm pd)))))))))
         ;; What is live out of an instruction is live into it or defined there.
         (while (>= k 0)
           (let
@@ -8309,21 +8336,21 @@
             (when (< n 0) (return (busy-none)))
             (when
               (>= d 0)
-              (set! m (bit-or m (array-ref hm d)))
+              (set! m (bit-or m (pair-mask (array-ref hm d))))
               (when
                 (= (array-ref on d) (+ bi 1))
                 (set! (array-ref on d) 0)
-                (busy-count! (&mut cnt) (array-ref hm d) -1)))
+                (set! lm (busy-count! (&mut cnt) (array-ref hm d) -1 lm))))
             (for [u (it.range 0 n)]
               (let
                 [v : i64 (array-ref ids u)]
                 (unless
                   (= (array-ref on v) (+ bi 1))
                   (set! (array-ref on v) (+ bi 1))
-                  (busy-count! (&mut cnt) (array-ref hm v) 1))))
-            (for [r (it.range 0 16)]
-              (when (> (array-ref cnt r) 0) (set! m (bit-or m (shl 1 r)))))
-            (set! (array-ref regs k) (bit-or m (shl (fixed-regs in) 16)))
+                  (set! lm (busy-count! (&mut cnt) (array-ref hm v) 1 lm)))))
+            (set!
+              (array-ref regs k)
+              (bit-or (bit-or m lm) (shl (fixed-regs in) 16)))
             (set! m 0)
             (-= k 1)))
         (set! (array-ref out bi) regs)))
