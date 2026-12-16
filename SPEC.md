@@ -6318,9 +6318,9 @@ projection rules:
   lifetime coercion. The result has that same type and is the independent old
   value, tagged with every arena region the place is read with (§3.9): the
   region of the arena value it is a field or element of, or the arena a `&mut`
-  on its path borrows from (#11916). It still lives in that arena, so storing it
-  in a global inside the scope is rejected (E0205) as storing the field's read
-  value is. For move-only values ownership transfers once from the place to the
+  on its path borrows from, a call's `&mut` result included (#11916). It still
+  lives in that arena, so storing it in a global inside the scope is rejected
+  (E0205) as storing the field's read value is. For move-only values ownership transfers once from the place to the
   result and once from the replacement operand into the place.
 - Evaluation is ordered: evaluate and reserve the place exactly once, including
   every projection expression and bounds check; evaluate the replacement once

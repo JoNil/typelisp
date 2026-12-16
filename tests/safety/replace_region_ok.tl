@@ -1,5 +1,5 @@
 ;; #11916: what replace! takes out of a field that no arena scope allocated may
-;; leave the scope.
+;; leave the scope, also when a call returning `&mut` reaches it.
 (import stdlib.arena)
 (import stdlib.string)
 
@@ -11,6 +11,9 @@
   "")
 (define gw : W
   (W "ef" 2))
+
+(define (getw [w : (&mut r W)]) : (&mut r W)
+  w)
 
 (define (take [w : (&mut W)]) : String
   (with-arena
@@ -27,6 +30,11 @@
       z
       (begin
         (set! g (replace! t.v "lit"))
+        unit))
+    (with-arena
+      z
+      (begin
+        (set! g (replace! (getw (&mut t)).v "lit"))
         unit))
     (with-arena
       z

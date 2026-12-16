@@ -7,3 +7,8 @@ replace_region_arena_reject|check-fail|tests/safety/replace_region_arena_reject.
 replace_region_scratch_reject|check-fail|tests/safety/replace_region_scratch_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
 replace_region_through_ref_reject|check-fail|tests/safety/replace_region_through_ref_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
 replace_region_ok|run-exit|tests/safety/replace_region_ok.tl|0|-
+replace_region_call_arena_reject|check-fail|tests/safety/replace_region_call_arena_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+replace_region_call_scratch_reject|check-fail|tests/safety/replace_region_call_scratch_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+replace_region_call_escape_reject|check-fail|tests/safety/replace_region_call_escape_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+replace_region_call_nested_reject|check-fail|tests/safety/replace_region_call_nested_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
+replace_region_call_array_reject|check-fail|tests/safety/replace_region_call_array_reject.tl|-|error[E0205]: typecheck: cannot store region-tagged value into assignment; region value would escape
