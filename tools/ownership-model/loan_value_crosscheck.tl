@@ -79,16 +79,19 @@
 
 (define (return-empty) : core.OwnershipTerminator
   (core.OwnershipTerminator.Return
-    (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0))))
+    (core.OwnershipPlaceIds (__tl_make-array i64 0))))
 
 (define (body
   [loans : (& loans (Array model.Loan 3))]
   [count : i64]
   [copy? : bool]
-  [blocks : (__tl_dyn-array core.OwnershipBlock)]) : core.OwnershipBody
+  [blocks : (__tl_dyn-array core.OwnershipBlock)]
+  [block-sources : (__tl_dyn-array core.OwnershipSource)]) : core.OwnershipBody
   (let
     [records : (__tl_dyn-array core.OwnershipLoan)
       (__tl_make-array core.OwnershipLoan count)]
+    [record-sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource count)]
     [index : i64 0]
     (begin
       (while (< index count)
@@ -96,12 +99,10 @@
           (set!
             (array-ref records index)
             (core.OwnershipLoan
-              (place (cell-index (array-ref loans index).cell))
-              (if (array-ref loans index).exclusive
-                core.OwnershipLoanKind.Exclusive
-                core.OwnershipLoanKind.Shared)
-              core.OwnershipLoanOrigin.Direct
-              (source (+ 2 index))))
+              (cell-index (array-ref loans index).cell)
+              -1
+              (array-ref loans index).exclusive))
+          (set! (array-ref record-sources index) (source (+ 2 index)))
           (+= index 1)))
       (core.OwnershipBody
         (id)
@@ -115,27 +116,19 @@
             (core.OwnershipTypeKind.Product
               (core.OwnershipTypeIds (__tl_make-array (type-id 0) (type-id 0))))
             copy?))
-        (__tl_make-array (core.OwnershipLocal (type-id 1) false (source 1)))
+        (__tl_make-array (core.OwnershipLocal 1 false))
+        (__tl_make-array (source 1))
         (__tl_make-array
-          (core.OwnershipPlace
-            (core.OwnershipLocalId (id) 0)
-            (type-id 1)
-            core.OwnershipProjection.Root
-            (source 1))
-          (core.OwnershipPlace
-            (core.OwnershipLocalId (id) 0)
-            (type-id 0)
-            (core.OwnershipProjection.Field (place 0) 0)
-            (source 1))
-          (core.OwnershipPlace
-            (core.OwnershipLocalId (id) 0)
-            (type-id 0)
-            (core.OwnershipProjection.Field (place 0) 1)
-            (source 1)))
+          (core.OwnershipPlace 0 1 -1 -1)
+          (core.OwnershipPlace 0 0 0 0)
+          (core.OwnershipPlace 0 0 0 1))
+        (__tl_make-array (source 1) (source 1) (source 1))
         records
+        record-sources
         (__tl_make-array core.OwnershipCleanup 0)
         (__tl_make-array core.OwnershipObligation 0)
         blocks
+        block-sources
         (block 0)))))
 
 (define (prefix [count : i64] [initial : i64]) : (__tl_dyn-array
@@ -235,7 +228,8 @@
           count
           (copy-type? operation)
           (__tl_make-array
-            (core.OwnershipBlock instructions sources (return-empty) (source 1))))))))
+            (core.OwnershipBlock instructions sources (return-empty)))
+          (__tl_make-array (source 1)))))))
 
 (define (event-instruction [event : i64] [count : i64] [operation : i64]) : i64
   (cond
@@ -461,6 +455,8 @@
   (let
     [blocks : (__tl_dyn-array core.OwnershipBlock)
       (__tl_make-array core.OwnershipBlock 0)]
+    [block-sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource 0)]
     (begin
       (let
         [entry-instructions : (__tl_dyn-array core.OwnershipInstruction)
@@ -473,10 +469,10 @@
             entry-instructions
             entry-sources
             (if branch?
-              (core.OwnershipTerminator.Branch (place 1) (block 1) (block 2))
+              (core.OwnershipTerminator.Branch 1 1 2)
               (core.OwnershipTerminator.Return
-                (core.OwnershipPlaceIds (__tl_make-array (place 1)))))
-            (source (+ 12 count)))))
+                (core.OwnershipPlaceIds (__tl_make-array 1))))))
+        (__tl_array-push! block-sources (source (+ 12 count))))
       (when
         branch?
         (begin
@@ -491,16 +487,16 @@
                 (if retained?
                   1
                   0))
-              (return-empty)
-              (source 20)))
+              (return-empty)))
+          (__tl_array-push! block-sources (source 20))
           (__tl_array-push!
             blocks
             (core.OwnershipBlock
               (__tl_make-array core.OwnershipInstruction 0)
               (__tl_make-array core.OwnershipSource 0)
-              (return-empty)
-              (source 21)))))
-      (body loans count true blocks))))
+              (return-empty)))
+          (__tl_array-push! block-sources (source 21))))
+      (body loans count true blocks block-sources))))
 
 (define (terminator-case? [branch? : bool] [code : i64]) : bool
   (let

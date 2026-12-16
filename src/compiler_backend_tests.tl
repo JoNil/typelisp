@@ -44350,6 +44350,56 @@ b_keep:
           [(Some _) false]
           [(No) true])])))
 
+;; Form (a)'s saving block carries the shrink-wrap prologue and (on Win64) the
+;; .pdata range start. A cold frontier makes the saving block cold through its
+;; jump; cold sinking must still leave it ahead of every framed body block or
+;; those blocks run (and would unwind) before the prologue spliced at it.
+(define compiler-backend-shrinkwrap-cold-save-source : String
+  "(define (cold [x : i64]) (:cold) : i64 (+ (* x 3) 7))
+(define (f [q : i64] [r : i64] [w : (MutPtr i64)]) : i64
+  (when (< q 0) (return 0))
+  (let [k : i64 (cold r)]
+    (let [j : i64 0]
+      (while (< j q) (set! r (bit-xor r (+ j k))) (set! j (+ j 1))))
+    (match (bit-and r 3)
+      [0 (cold k)]
+      [1 (cold (+ k 1))]
+      [2 (cold (+ k 2))]
+      [_ (unsafe (ptr-read w))])))
+(define (main) : i64
+  (f 1 4 (unsafe (int->ptr (cast 8 : u64) : (MutPtr i64)))))")
+
+(define (compiler-backend-shrinkwrap-cold-save-target-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (compiler-backend-emit-source-opt2-for-target
+    (string.copy (& compiler-backend-shrinkwrap-cold-save-source))
+    target)
+    [(Ok asm)
+      (let
+        [body : String (compiler-backend-asm-function-body asm "_tl_f")]
+        [save : i64
+          (backend.compiler-backend-string-find-from
+            body
+            "__shrinkwrap_save:\n"
+            0)]
+        (and
+          (> save 0)
+          (let
+            [prefix : String (string.substring body 0 save)]
+            (and
+              (not (string.contains (& prefix) "call "))
+              (not (string.contains (& prefix) "%rsp"))
+              (not (string.contains (& prefix) "subq $"))
+              (not (string.contains (& prefix) "addq $"))))))]
+    [(Err _) false]))
+
+(define (compiler-backend-shrinkwrap-cold-save-order-ok?) : bool
+  (and
+    (compiler-backend-shrinkwrap-cold-save-target-ok?
+      (be_state.CompilerBackendTarget.Windows))
+    (compiler-backend-shrinkwrap-cold-save-target-ok?
+      (be_state.CompilerBackendTarget.Linux))))
+
 ;; The Windows end of the pass, built at the IR level so no source-level
 ;; transform (the unroller renames this exact loop) can move the shape out from
 ;; under the check. One counting loop over a parameter bound, emitted for the
@@ -44485,6 +44535,7 @@ b_keep:
     (compiler-backend-placement-return-arm-veto-ok?)
     (compiler-backend-placement-return-heuristic-ok?)
     (compiler-backend-placement-return-arm-gates-ok?)
+    (compiler-backend-shrinkwrap-cold-save-order-ok?)
     (compiler-backend-placement-windows-seh-shape-ok?)))
 
 ;; ---------------------------------------------------------------------------

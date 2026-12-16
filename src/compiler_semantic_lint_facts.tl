@@ -12,7 +12,6 @@
 (import compiler_symbols as csym)
 (import compiler_intern as ci)
 (import compiler_parse_core as parser)
-(import compiler_abort as abort)
 (import stdlib.option)
 (import (option.option i64) as option_i64)
 (import compiler_owned_view as owned_view)
@@ -530,49 +529,43 @@
   (Missing)
   (Found CompilerSemanticFactIdentity))
 
-;; The public capability contains no writable buffers. Selected records are
-;; cloned into the consumer's active arena; reading the underlying storage
-;; directly requires the same unsafe proof as other compiler state handles.
-(unsafe
-  (define (compiler-semantic-facts-storage
-    [facts : (& facts CompilerSemanticFacts)]) : CompilerSemanticFactStorage
-    (let
-      [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
-        (compiler-semantic-fact-recorder-slot
-          (CompilerSemanticFactRecorder facts.address))]
-      (if (< (array-length slot) 1)
-        (abort.compiler-abort
-          "compiler semantic facts: recorder slot out of bounds\n")
-        (unsafe
-          (let
-            [data : (Ptr CompilerSemanticFactRecorderData)
-              (ptr-cast
-                (__tl_array-data slot)
-                : (Ptr CompilerSemanticFactRecorderData))]
-            (__tl-project-field (deref data) facts)))))))
+;; The one-element array that holds a snapshot's recorder data. Borrow
+;; `(& (array-ref slot 0).facts)` so readers inspect storage in place without
+;; copying `CompilerSemanticFactRecorderData` or `CompilerSemanticFactStorage`.
+;; Selected records are cloned into the consumer's active arena.
+(define (compiler-semantic-facts-slot [facts : (& facts CompilerSemanticFacts)]) : (__tl_dyn-array
+    CompilerSemanticFactRecorderData)
+  (compiler-semantic-fact-recorder-slot
+    (CompilerSemanticFactRecorder facts.address)))
 
 (define (compiler-semantic-facts-expression-count
   [facts : (& facts CompilerSemanticFacts)]) : i64
-  (unsafe
-    (compiler-semantic-facts-storage facts)).expression-count)
+  (let
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    (array-ref slot 0).facts.expression-count))
 
 (define (compiler-semantic-facts-function-count
   [facts : (& facts CompilerSemanticFacts)]) : i64
-  (unsafe
-    (compiler-semantic-facts-storage facts)).function-count)
+  (let
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    (array-ref slot 0).facts.function-count))
 
 (define (compiler-semantic-facts-binding-count
   [facts : (& facts CompilerSemanticFacts)]) : i64
-  (unsafe
-    (compiler-semantic-facts-storage facts)).binding-count)
+  (let
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    (array-ref slot 0).facts.binding-count))
 
 (define (compiler-semantic-facts-expression-at
   [facts : (& facts CompilerSemanticFacts)]
   [index : i64]) : CompilerSemanticFactLookup
   (let
-    [storage : CompilerSemanticFactStorage
-      (unsafe
-        (compiler-semantic-facts-storage facts))]
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    [storage (& (array-ref slot 0).facts)]
     (if (and (>= index 0) (< index storage.expression-count))
       (CompilerSemanticFactLookup.Found
         (clone-compiler-semantic-expression-fact
@@ -583,20 +576,20 @@
   [facts : (& facts CompilerSemanticFacts)]
   [expression : i64]) : CompilerSemanticFactLookup
   (let
-    [storage : CompilerSemanticFactStorage
-      (unsafe
-        (compiler-semantic-facts-storage facts))]
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    [storage (& (array-ref slot 0).facts)]
     (compiler-semantic-facts-expression-at
       facts
-      (compiler-semantic-facts-find-index (& storage) expression))))
+      (compiler-semantic-facts-find-index storage expression))))
 
 (define (compiler-semantic-facts-function-at
   [facts : (& facts CompilerSemanticFacts)]
   [index : i64]) : CompilerSemanticFunctionLookup
   (let
-    [storage : CompilerSemanticFactStorage
-      (unsafe
-        (compiler-semantic-facts-storage facts))]
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    [storage (& (array-ref slot 0).facts)]
     (if (and (>= index 0) (< index storage.function-count))
       (CompilerSemanticFunctionLookup.Found
         (clone-compiler-semantic-fact-function
@@ -607,9 +600,9 @@
   [facts : (& facts CompilerSemanticFacts)]
   [index : i64]) : CompilerSemanticBindingLookup
   (let
-    [storage : CompilerSemanticFactStorage
-      (unsafe
-        (compiler-semantic-facts-storage facts))]
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    [storage (& (array-ref slot 0).facts)]
     (if (and (>= index 0) (< index storage.binding-count))
       (CompilerSemanticBindingLookup.Found
         (clone-compiler-semantic-fact-identity
@@ -620,9 +613,9 @@
 (define (compiler-semantic-facts-coverage-table
   [facts : (& facts CompilerSemanticFacts)]) : CompilerSemanticCoverageTable
   (let
-    [storage : CompilerSemanticFactStorage
-      (unsafe
-        (compiler-semantic-facts-storage facts))]
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    [storage (& (array-ref slot 0).facts)]
     ;; Every array is allocated at its exact size and filled in place.
     [enums : (__tl_dyn-array CompilerSemanticCoverageEnum)
       (__tl_make-array
@@ -654,17 +647,18 @@
 
 (define (compiler-semantic-facts-coverage-count
   [facts : (& facts CompilerSemanticFacts)]) : i64
-  (array-length
-    (unsafe
-      (compiler-semantic-facts-storage facts)).coverage))
+  (let
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    (array-length (array-ref slot 0).facts.coverage)))
 
 (define (compiler-semantic-facts-coverage-at
   [facts : (& facts CompilerSemanticFacts)]
   [index : i64]) : CompilerSemanticCoverageFact
   (let
-    [storage : CompilerSemanticFactStorage
-      (unsafe
-        (compiler-semantic-facts-storage facts))]
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    [storage (& (array-ref slot 0).facts)]
     [span : ast.AstSourceSpan (array-ref storage.coverage index).span]
     (CompilerSemanticCoverageFact
       (string.copy (& (array-ref storage.coverage index).path))
@@ -677,17 +671,18 @@
 
 (define (compiler-semantic-facts-reborrow-count
   [facts : (& facts CompilerSemanticFacts)]) : i64
-  (array-length
-    (unsafe
-      (compiler-semantic-facts-storage facts)).reborrows))
+  (let
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    (array-length (array-ref slot 0).facts.reborrows)))
 
 (define (compiler-semantic-facts-reborrow-at
   [facts : (& facts CompilerSemanticFacts)]
   [index : i64]) : CompilerSemanticReborrowFact
   (let
-    [storage : CompilerSemanticFactStorage
-      (unsafe
-        (compiler-semantic-facts-storage facts))]
+    [slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
+      (compiler-semantic-facts-slot facts)]
+    [storage (& (array-ref slot 0).facts)]
     [span : ast.AstSourceSpan (array-ref storage.reborrows index).span]
     (CompilerSemanticReborrowFact
       (string.copy (& (array-ref storage.reborrows index).path))

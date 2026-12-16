@@ -13419,6 +13419,968 @@
       12]
     [else 42]))
 
+;; --- relational middle-conjunct elimination: (a >= K) && (b >= K) && (a <= b)
+(define (opt-rel-mid-check-case?
+  [params : ir.CompilerIrParamSeq]
+  [frame : i64]
+  [blocks : ir.CompilerIrBlockList]
+  [mid-var : i64]
+  [cmp-var : i64]
+  [expect-drop? : bool]
+  [expect-bounds : i64]) : bool
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [in-func : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        (opt-test-symbol "rel_mid_in")
+        (ir.clone-compiler-ir-param-seq (& params))
+        (I64)
+        frame
+        (ir.clone-compiler-ir-block-list (& blocks))
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false)]
+    (unless
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
+      (return false))
+    (match (opt.opt-bounds-dom-blocks-with-context-result
+      tsb
+      (opt.opt-cfg-context-build-borrowed (& blocks))
+      (& params)
+      frame
+      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-len-eq-use-empty))
+      (& blocks))
+      [(Result out out-frame)
+        (let
+          [out-func : ir.CompilerIrFunction
+            (ir.CompilerIrFunction.Function
+              (opt-test-symbol "rel_mid_out")
+              (ir.clone-compiler-ir-param-seq (& params))
+              (I64)
+              out-frame
+              (ir.clone-compiler-ir-block-list (& out))
+              (ir.CompilerIrFunctionAbi.Ordinary)
+              false)]
+          [sccp-ok? : bool
+            (match (opt.opt-sccp-blocks-with-context-result-raw
+              tsb
+              (opt.opt-cfg-context-build-borrowed (& out))
+              (& params)
+              (ir.clone-compiler-ir-block-list (& out))
+              out-frame)
+              [(Result sccp-out _ _)
+                (let
+                  [sccp-func : ir.CompilerIrFunction
+                    (ir.CompilerIrFunction.Function
+                      (opt-test-symbol "rel_mid_sccp")
+                      (ir.clone-compiler-ir-param-seq (& params))
+                      (I64)
+                      out-frame
+                      sccp-out
+                      (ir.CompilerIrFunctionAbi.Ordinary)
+                      false)]
+                  (opt.opt-verify-ok?
+                    (& (opt.opt-verify-function (& sccp-func)))))])]
+          (and
+            (= out-frame frame)
+            (opt.opt-cfg-successor-targets-known? out)
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& out-func))))
+            sccp-ok?
+            (=
+              (opt-range-merge-true?
+                (ir.compiler-ir-block-list-view out)
+                mid-var)
+              expect-drop?)
+            (not
+              (opt-range-merge-true?
+                (ir.compiler-ir-block-list-view out)
+                cmp-var))
+            (=
+              (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view out))
+              expect-bounds)))])))
+
+(define (opt-rel-mid-has-load?
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [dst : i64]) : bool
+  (match blocks
+    [(slice) false]
+    [(slice (Block _ instrs) & rest)
+      (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+        (when
+          (match (ir.compiler-ir-instr-seq-borrow instrs pos)
+            [(Load d _ _) (= d dst)]
+            [_ false])
+          (return true)))
+      (opt-rel-mid-has-load? rest dst)]))
+
+(define (compiler-optimize-rel-mid-conjunct-self-test) : i64
+  (let
+    [p-i64-ptr (irt.params "a=%0:i64, ptr=%1:u64, len=%2:i64")]
+    [p-i64 (irt.params "a=%0:i64, b=%1:i64, len=%2:i64")]
+    [p-u64 (irt.params "a=%0:u64, b=%1:u64")]
+    [p-i32-i64 (irt.params "a=%0:i32, b=%1:i32, c=%2:i64")]
+    [p-f64 (irt.params "a=%0:f64, b=%1:f64")]
+    [dom-load-blocks
+      (irt.blocks
+        "entry:
+           %3 = ge %0, 0 : i64
+           branch %3, mid, fail
+         mid:
+           %4 = load %1 : i64
+           %5 = ge %4, 0 : i64
+           branch %5, cmp, fail
+         cmp:
+           %6 = le %0, %4 : i64
+           branch %6, ok, fail
+         ok:
+           return %4
+         fail:
+           return -1")]
+    [dom-load-after
+      (match (opt.opt-bounds-dom-blocks-with-context-result
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt.opt-cfg-context-build-borrowed (& dom-load-blocks))
+        (& p-i64-ptr)
+        16
+        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-len-eq-use-empty))
+        (& dom-load-blocks))
+        [(Result out _) out])]
+    (cond
+      ;; 1. ssa-dominates?/cfg-dominates? shape: load of b in B stays in place, F no phis.
+      [(not
+          (and
+            (opt-rel-mid-check-case?
+              (ir.clone-compiler-ir-param-seq (& p-i64-ptr))
+              16
+              dom-load-blocks
+              5
+              6
+              true
+              0)
+            (opt-rel-mid-has-load?
+              (ir.compiler-ir-block-list-view dom-load-after)
+              4)))
+        1]
+      ;; 2. Identical F with agreeing phi from B and T; SCCP + CFG verify after edge drop.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64-ptr))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = load %1 : i64
+                 %5 = ge %4, 0 : i64
+                 branch %5, cmp, fail
+               cmp:
+                 %6 = le %0, %4 : i64
+                 branch %6, ok, fail
+               ok:
+                 return %4
+               fail:
+                 %7 = phi [-1, entry], [-1, mid], [-1, cmp] : i64
+                 return %7")
+            5
+            6
+            true
+            0))
+        2]
+      ;; 3. Symmetric and asymmetric 1-Jump forwarder false arms with agreeing phi.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail_mid
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail_cmp
+               fail_mid:
+                 jump fail
+               fail_cmp:
+                 jump fail
+               ok:
+                 return %1
+               fail:
+                 %6 = phi [-1, entry], [-1, fail_mid], [-1, fail_cmp] : i64
+                 return %6")
+            4
+            5
+            true
+            0))
+        3]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail_mid
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               fail_mid:
+                 jump fail
+               ok:
+                 return %1
+               fail:
+                 %6 = phi [-1, entry], [-1, fail_mid], [-1, cmp] : i64
+                 return %6")
+            4
+            5
+            true
+            0))
+        4]
+      ;; 4. Strict variants: (a >= 0 && b >= 0 && a < b), (a >= 0 && b > 0 && a < b),
+      ;;    (a > 0 && b > 0 && a <= b) plus reversed operand spelling.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = lt %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        5]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = le 0, %0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = gt %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = gt %1, %0 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        6]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = gt %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = lt 0, %1 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = ge %1, %0 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        7]
+      ;; 5. Symmetric upper bound: (a <= 0 && b <= 0 && b <= a) and (a <= 0 && b < 0 && b < a).
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = le %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = le %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %1, %0 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        8]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = le %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = lt %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = lt %1, %0 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        9]
+      ;; 6. Unsigned variant (u64, K = 10).
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-u64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 10 : u64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 10 : u64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : u64
+                 branch %5, ok, fail
+               ok:
+                 return 1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        10]
+      ;; 7. Non-zero signed K = -5 and K = 10.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, -5 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, -5 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        11]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 10 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 10 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        12]
+      ;; 8. Downstream `bounds_check b, len` in T2 still eliminated (round 1 & round 2).
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, lt_len, fail
+               lt_len:
+                 %4 = lt %1, %2 : i64
+                 branch %4, mid, fail
+               mid:
+                 %5 = ge %1, 0 : i64
+                 branch %5, cmp, fail
+               cmp:
+                 %6 = le %0, %1 : i64
+                 branch %6, ok, fail
+               ok:
+                 bounds_check %1, %2 message \"ok\"
+                 return %1
+               fail:
+                 return -1")
+            5
+            6
+            true
+            0))
+        13]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, lt_len, fail
+               lt_len:
+                 %4 = lt %1, %2 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %6 = le %0, %1 : i64
+                 branch %6, ok, fail
+               ok:
+                 bounds_check %1, %2 message \"ok\"
+                 return %1
+               fail:
+                 return -1")
+            3
+            6
+            false
+            0))
+        14]
+      ;; 9. Soundness: a == 0 drops middle b >= 0 WITHOUT leaking b >= 0 to fold a <= b!
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = eq %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            true
+            0))
+        15]
+      ;; --- NEGATIVE / REFUSAL CASES ---
+      ;; 10. T has a load before its compare.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64-ptr))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %2, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %7 = load %1 : i64
+                 %5 = le %0, %2 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %7
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        16]
+      ;; 11. T has a store before its compare.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64-ptr))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %2, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 store_ptr %1, %0 : i64
+                 %5 = le %0, %2 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %2
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        17]
+      ;; 12. T has a call before its compare.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %7 = call side_fx(%0) : i64
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %7
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        18]
+      ;; 13. T has a bounds_check before its compare.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 bounds_check %1, %2 message \"t\"
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            1))
+        19]
+      ;; 14. T has 2 predecessors.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, split, fail
+               split:
+                 %7 = eq %2, 0 : i64
+                 branch %7, mid, cmp
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        20]
+      ;; 15. F != F_T.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail1
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail1
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail2
+               ok:
+                 return %1
+               fail1:
+                 return -1
+               fail2:
+                 return -2")
+            4
+            5
+            false
+            0))
+        21]
+      ;; 16. F has phi with different values from B vs T.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 %6 = phi [0, entry], [1, mid], [2, cmp] : i64
+                 return %6")
+            4
+            5
+            false
+            0))
+        22]
+      ;; 17. cB has > 1 use.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 %6 = cast %4 : bool to i64
+                 return %6
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        23]
+      ;; 18. cD has > 1 use.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 %6 = cast %5 : bool to i64
+                 return %6
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        24]
+      ;; 19. Mixed signed/unsigned (i64 dominating fact vs u64 cB/cD, and i64 cB vs u64 cD).
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 10 : i64
+                 branch %3, mid, fail
+               mid:
+                 %6 = cast %0 : i64 to u64
+                 %7 = cast %1 : i64 to u64
+                 %4 = ge %7, 10 : u64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %6, %7 : u64
+                 branch %5, ok, fail
+               ok:
+                 return 1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        25]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 10 : i64
+                 branch %3, mid, fail
+               mid:
+                 %6 = cast %0 : i64 to u64
+                 %7 = cast %1 : i64 to u64
+                 %4 = ge %1, 10 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %6, %7 : u64
+                 branch %5, ok, fail
+               ok:
+                 return 1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        26]
+      ;; 20. Mismatched widths (i32 vs i64).
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i32-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i32
+                 branch %3, mid, fail
+               mid:
+                 %6 = cast %0 : i32 to i64
+                 %4 = ge %2, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %6, %2 : i64
+                 branch %5, ok, fail
+               ok:
+                 return 1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        27]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i32-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i32
+                 branch %3, mid, fail
+               mid:
+                 %6 = cast %0 : i32 to i64
+                 %7 = cast %1 : i32 to i64
+                 %4 = ge %1, 0 : i32
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %6, %7 : i64
+                 branch %5, ok, fail
+               ok:
+                 return 1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        28]
+      ;; 21. Float comparisons (f64) refused.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-f64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, float-bits:0 : f64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, float-bits:0 : f64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : f64
+                 branch %5, ok, fail
+               ok:
+                 return 1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        29]
+      ;; 22. Reversed directions: (a >= 10 && b >= 10 && b <= a) and (a <= 0 && b <= 0 && a <= b).
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 10 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 10 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %1, %0 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        30]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = le %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = le %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        31]
+      ;; 23. Strictness mismatch: (a >= 0 && b > 0 && a <= b) is NOT implied (a=b=0).
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, 0 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = gt %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        32]
+      ;; 24. Missing / weaker dominating a >= K.
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 jump mid
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        33]
+      [(not
+          (opt-rel-mid-check-case?
+            (ir.clone-compiler-ir-param-seq (& p-i64))
+            16
+            (irt.blocks
+              "entry:
+                 %3 = ge %0, -1 : i64
+                 branch %3, mid, fail
+               mid:
+                 %4 = ge %1, 0 : i64
+                 branch %4, cmp, fail
+               cmp:
+                 %5 = le %0, %1 : i64
+                 branch %5, ok, fail
+               ok:
+                 return %1
+               fail:
+                 return -1")
+            4
+            5
+            false
+            0))
+        34]
+      [else 42])))
+
 ;; --- whole-program non-negative scalar globals -------------------------------
 ;;
 ;; One program, eight `i64` globals, one function whose stores exercise each
@@ -94005,6 +94967,10 @@ return 5
     42
     "compiler-optimize-range-merge-self-test")
   (test.assert-i64-eq
+    (compiler-optimize-rel-mid-conjunct-self-test)
+    42
+    "compiler-optimize-rel-mid-conjunct-self-test")
+  (test.assert-i64-eq
     (compiler-optimize-nonneg-globals-self-test)
     42
     "compiler-optimize-nonneg-globals-self-test")
@@ -112091,3 +113057,339 @@ i0.cont:
           (and (= d 1) (opt-gc-test-is-global-named? lhs "gc_k"))]
         [_ false])
       "second entry read of @gc_k must remain a direct global read")))
+
+(define (opt-c347-block-ends-with-sub-u64-le-branch?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [name : String]) : bool
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label name))
+    [(No) false]
+    [(Some (Block _ instrs))
+      (let
+        [n (ir.compiler-ir-instr-seq-count instrs)]
+        (and
+          (>= n 3)
+          (match (ir.compiler-ir-instr-seq-borrow instrs (- n 3))
+            [(BinOp _ (Sub) (Var x) (Var y) sty)
+              (match (ir.compiler-ir-instr-seq-borrow instrs (- n 2))
+                [(BinOp c (Le) (Var p) (Var q) cty)
+                  (and
+                    (ir.ir-type-i64-or-u64? sty)
+                    (= cty.bits 9)
+                    (= x q)
+                    (= y p)
+                    (match (ir.compiler-ir-instr-seq-borrow instrs (- n 1))
+                      [(Branch (Var cond) _ _) (= cond c)]
+                      [_ false]))]
+                [_ false])]
+            [_ false])))]))
+
+(define (opt-c347-run-bool-chain [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (let
+    [types (ast.ast-node-pool-reader-type-segment-bases)]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))
+      "c347 input IR valid")
+    (match (opt-bool-branch-chain-function-with-context-result
+      types
+      (& ctx)
+      false
+      (& func))
+      [(Result next _ changed?)
+        (test.assert-true changed? "c347 bool-branch-chain must fire")
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+          "c347 bool-branch-chain output IR valid")
+        next])))
+
+(define (opt-c347-run-successor-sink [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (let
+    [types (ast.ast-node-pool-reader-type-segment-bases)]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (match (opt.opt-successor-sink-function-pass
+      types
+      (& ctx)
+      (&mut (opt.opt-use-cache-new))
+      false
+      func)
+      [(Result next _)
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+          "c347 successor-sink output IR valid")
+        next])))
+
+(test
+  c347-sub-cf-range-normal-1fam
+  (let
+    [bce
+      (opt.opt-bce-version-function
+        (& (opt-bce-version-test-function (opt-bce-version-test-blocks 34))))]
+    [split (opt-c347-run-bool-chain bce)]
+    [split-blocks (opt.opt-function-blocks split)]
+    [after-sink (opt-c347-run-successor-sink split)]
+    [sink-blocks (opt.opt-function-blocks after-sink)]
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch?
+        (& split-blocks)
+        "loop__bce_guard__bool_and.0")
+      "1-family range-normal guard must place Sub immediately before Le start,len : u64")
+    (test.assert-i64-eq
+      (opt-bce-version-test-block-binop-count
+        split-blocks
+        (ir.compiler-ir-label "loop__bce_guard__bool_and.1")
+        (Sub))
+      0
+      "1-family __bool_and.1 (Le count,room) must not hold Sub")
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch?
+        (& sink-blocks)
+        "loop__bce_guard__bool_and.0")
+      "successor-sink must preserve Sub immediately before unsigned Le + Branch")))
+
+(test
+  c347-sub-cf-two-family-sinking
+  (let
+    [func
+      (irt.func
+        "function @two_fam(s1=%0:i64, l1=%1:i64, s2=%2:i64, l2=%3:i64, n=%4:i64) -> i64 vars 16 {
+entry:
+  %5 = sub %1, %0 : i64
+  %6 = le %4, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = sub %3, %2 : i64
+  %9 = le %4, %8 : u64
+  %10 = le %2, %3 : u64
+  %11 = and %10, %9 : bool
+  %12 = and %11, %7 : bool
+  %13 = and %12, %6 : bool
+  branch %13, yes, no
+yes:
+  return 1
+no:
+  return 0
+}")]
+    [split (opt-c347-run-bool-chain func)]
+    [split-blocks (opt.opt-function-blocks split)]
+    [after-sink (opt-c347-run-successor-sink split)]
+    [sink-blocks (opt.opt-function-blocks after-sink)]
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch? (& split-blocks) "entry")
+      "2-family entry must sink room2 Sub before Le s2,l2 : u64")
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch?
+        (& split-blocks)
+        "entry__bool_and.1")
+      "2-family second guard block must sink room1 Sub before Le s1,l1 : u64")
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view split-blocks)
+        8
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "room2 stays at end of entry")
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view split-blocks)
+        5
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry__bool_and.1")
+      "room1 sinks into entry__bool_and.1")
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch? (& sink-blocks) "entry")
+      "successor-sink preserves room2 Sub in entry")
+    (test.assert-true
+      (opt-c347-block-ends-with-sub-u64-le-branch?
+        (& sink-blocks)
+        "entry__bool_and.1")
+      "successor-sink preserves room1 Sub in entry__bool_and.1")))
+
+(define (opt-c347-refusal-check
+  [ir-src : String]
+  [expected-label : String]
+  [msg : String]) : unit
+  (let
+    [split (opt-c347-run-bool-chain (irt.func ir-src))]
+    [blocks (opt.opt-function-blocks split)]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view blocks)
+        5
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label expected-label)
+      msg)))
+
+(test
+  c347-sub-cf-sinking-refusals
+  ;; Control: pure 1-use %5 in later moved conjunct sinks into entry__bool_and.0.
+  (opt-c347-refusal-check
+    "function @ctrl(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry__bool_and.0"
+    "control pure Sub must sink into entry__bool_and.0")
+  ;; External use in yes: %5 must remain in entry.
+  (opt-c347-refusal-check
+    "function @ext_yes(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return %5
+no:
+  return 0
+}"
+    "entry"
+    "Sub used in yes arm must not sink")
+  ;; External use in no: %5 must remain in entry.
+  (opt-c347-refusal-check
+    "function @ext_no(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return %5
+}"
+    "entry"
+    "Sub used in no arm must not sink")
+  ;; Earlier use in conjs[0]: %5 must remain in entry.
+  (opt-c347-refusal-check
+    "function @early_use(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %5 = sub %1, %0 : i64
+  %4 = lt %5, 100 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry"
+    "Sub used in earlier conjunct must not sink")
+  ;; Cloned later conjunct (%6 has an outside use): original %6 stays in entry, so %5 must stay.
+  (opt-c347-refusal-check
+    "function @cloned_conj(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %10 = mov %6 : bool
+  %7 = le %0, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry"
+    "Sub whose consumer conjunct is cloned must not sink")
+  ;; Constant RHS on Sub: must remain in entry.
+  (opt-c347-refusal-check
+    "function @const_rhs(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, 1 : i64
+  %6 = le %2, %5 : u64
+  %7 = le 1, %1 : u64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry"
+    "Sub with constant operand must not sink")
+  ;; Signed compare: must remain in entry.
+  (opt-c347-refusal-check
+    "function @signed_cmp(s=%0:i64, l=%1:i64, n=%2:i64, k=%3:i64) -> i64 vars 16 {
+entry:
+  %4 = lt %3, 100 : i64
+  %5 = sub %1, %0 : i64
+  %6 = le %2, %5 : u64
+  %7 = le %0, %1 : i64
+  %8 = and %4, %7 : bool
+  %9 = and %8, %6 : bool
+  branch %9, yes, no
+yes:
+  return 1
+no:
+  return 0
+}"
+    "entry"
+    "Sub before signed Le must not sink"))
+
+(test
+  c347-sub-cf-successor-sink-preserves-unsigned-only
+  (let
+    [u64-func
+      (irt.func
+        "function @keep_u64(s=%0:i64, l=%1:i64) -> i64 vars 8 {
+entry:
+  %2 = sub %1, %0 : i64
+  %3 = le %0, %1 : u64
+  branch %3, use, other
+use:
+  return %2
+other:
+  return 0
+}")]
+    [i64-func
+      (irt.func
+        "function @sink_i64(s=%0:i64, l=%1:i64) -> i64 vars 8 {
+entry:
+  %2 = sub %1, %0 : i64
+  %3 = le %0, %1 : i64
+  branch %3, use, other
+use:
+  return %2
+other:
+  return 0
+}")]
+    [u64-res (opt-c347-run-successor-sink u64-func)]
+    [u64-out (opt.opt-function-blocks u64-res)]
+    [i64-res (opt-c347-run-successor-sink i64-func)]
+    [i64-out (opt.opt-function-blocks i64-res)]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view u64-out)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "successor-sink must preserve Sub before unsigned Le + Branch")
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view i64-out)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "use")
+      "successor-sink still sinks Sub before signed Le + Branch")))

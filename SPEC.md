@@ -6327,7 +6327,11 @@ projection rules:
   replaced while a disjoint sibling remains moved.
 - `replacement` has the place value type after expected-type, region, and
   lifetime coercion. The result has that same type and is the independent old
-  value. For move-only values ownership transfers once from the place to the
+  value, tagged with every arena region the place is read with (§3.9): the
+  region of the arena value it is a field or element of, or the arena a `&mut`
+  on its path borrows from, a call's `&mut` result included (#11916). It still
+  lives in that arena, so storing it in a global inside the scope is rejected
+  (E0205) as storing the field's read value is. For move-only values ownership transfers once from the place to the
   result and once from the replacement operand into the place.
 - Evaluation is ordered: evaluate and reserve the place exactly once, including
   every projection expression and bounds check; evaluate the replacement once
@@ -7691,6 +7695,7 @@ all it is given or holds. So these are rejected although they are safe:
 | Arena content given to a function of a package dependency that calls a function value which is not its parameter, when it, or a function such a value can be, stores an allocation in a global | the dependency's interface does not say which argument the call keeps | take the function as a parameter |
 | Arena content in a `with` value whose cleanup stores it through a `&mut` field, if the arena ends in the same function, though nothing reads it after that | the cleanup is taken to keep it | let the cleanup store a `string.copy`, or call a function that has the `with` |
 | An argument that the callee keeps, right after a `(&mut x)` argument where `x` holds arena content | the borrow is taken to reach the next argument | bind the borrow to a local first |
+| A function that stores an allocation in a global, of a type whose function values a package dependency calls inside an arena of its own, though it never reaches the dependency | the interface names the type, not the values, as one package checks them | give the function another type, or store a literal or scalar |
 
 A value allocated through a handle kept in a struct does not take the arena's
 brand, so it cannot flow where a type names that arena: allocate it through the
@@ -7907,7 +7912,13 @@ the name differs may reach any of them. Likewise an exemption that typing gives
 a store, such as a stored value whose type carries a region, holds only when
 every macro copy of the store has it (#11732). A function that calls its own function
 parameter inside such a form is not checked there: each call that passes it a
-function value checks that function as if called under a scoped arena. The
+function value checks that function as if called under a scoped arena. A
+package dependency is checked against its own function values only, so its
+interface names the types of the function values its checks took to store
+nothing, and the program that uses it checks its own functions and lambdas of
+those types again, as one package does (E0205 at the function, #11694). Not
+covered: a function value that a dependency's callee, rather than the call
+under its arena, calls, and the prebuilt standard library's own. The
 answer comes from a summary of every checked body, so it is reported once the
 whole program is checked. A call inside `unsafe` is exempt: the caller states
 the store's lifetime obligation itself, and that exemption uses the block.
@@ -11133,7 +11144,7 @@ scalarized extensions.
 | Feature | Status |
 |---------|--------|
 | Garbage collection / general `free` | Not planned: arenas are the reclamation model. |
-| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653), except arena content that `replace!` takes out of a local inside `with-escape` (#11916). Between distinct brand parameters the brands stay invariant (E0206). |
+| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases end by identity at `arena.rewind-safe!`, and what calls move out of an arena is followed (#11653). Between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
 | Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |

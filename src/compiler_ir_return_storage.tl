@@ -2,7 +2,6 @@
 ;; from the current IR revision; storage facts are derived from the caller.
 (import compiler_ir_types as ir)
 (import compiler_ast_types as ast)
-(import compiler_owned_view as owned_view)
 (import stdlib.string)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as names)
@@ -221,7 +220,7 @@
 ;; Returns true when at least one `storage-owner` slot was claimed.
 (define (storage-declare!
   [facts : (&mut facts StorageFacts)]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [block : i64]
   [position : i64]
   [dst : i64]
   [source : i64]
@@ -242,6 +241,9 @@
             (set! (array-ref facts.storage-invalid dst) true)
             false)
           (let
+            [instrs
+              (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
+                [(ir.CompilerIrBlock.Block _ instrs) instrs])]
             [last (ir.compiler-ir-instr-seq-borrow instrs (- position 1))]
             [i : i64 0]
             [valid? : bool true]
@@ -285,40 +287,37 @@
 
 ;; A claimed storage slot cannot simultaneously be an independent scalar
 ;; value. Ordinary aliases created with AddrOf are checked separately below.
-(define (storage-value-use! [facts : (&mut facts StorageFacts)] [var : i64]) : unit
+(define (storage-value-use!
+  [owners : (& (__tl_dyn-array i64))]
+  [invalid : (&mut (__tl_dyn-array bool))]
+  [var : i64]) : unit
   (when
-    (and (>= var 0) (< var (array-length facts.storage-owner)))
+    (and (>= var 0) (< var (array-length owners)))
     (let
-      [owner : i64 (array-ref facts.storage-owner var)]
-      (when
-        (> owner 0)
-        (set! (array-ref facts.storage-invalid (- owner 1)) true)))))
+      [owner : i64 (array-ref owners var)]
+      (when (> owner 0) (set! (array-ref invalid (- owner 1)) true)))))
 
 (define (storage-facts!
   [facts : (&mut facts StorageFacts)]
   [extents : (& extents (__tl_dyn-array DeclaredExtent))]
   [extent-count : i64]) : unit
   (let
-    [blocks : ir.CompilerIrBlockSeq
-      (owned_view.compiler-owned-reference-shared-view (& facts.blocks))]
     [claimed? : bool false]
     [e : i64 0]
     ;; Pass 0: declare only the recorded non-zero AddrOf extents directly
     ;; without rescanning every instruction in the function.
     (while (< e extent-count)
       (let
-        [ext : DeclaredExtent (array-ref extents e)]
-        (match (ir.compiler-ir-block-seq-borrow blocks ext.block)
-          [(ir.CompilerIrBlock.Block _ instrs)
-            (when
-              (storage-declare!
-                facts
-                instrs
-                ext.pos
-                ext.dst
-                ext.source
-                ext.words)
-              (set! claimed? true))])
+        [ext (& (array-ref extents e))]
+        (when
+          (storage-declare!
+            facts
+            ext.block
+            ext.pos
+            ext.dst
+            ext.source
+            ext.words)
+          (set! claimed? true))
         (set! e (+ e 1))))
     ;; Pass 1 only reads `storage-owner`; if no extent claimed any slot,
     ;; nothing can be invalidated by value uses.
@@ -328,7 +327,7 @@
         [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
         [b : i64 0]
         (while (< b facts.blocks.len)
-          (match (ir.compiler-ir-block-seq-borrow blocks b)
+          (match (ir.compiler-ir-block-seq-borrow facts.blocks b)
             [(ir.CompilerIrBlock.Block _ instrs)
               (let
                 [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -355,19 +354,24 @@
                             (ir.compiler-ir-instr-short-var-uses instr)]
                           (if (>= short.second -2)
                             (begin
-                              (when
-                                (>= short.first 0)
-                                (storage-value-use! facts short.first))
-                              (when
-                                (>= short.second 0)
-                                (storage-value-use! facts short.second)))
+                              (storage-value-use!
+                                (& facts.storage-owner)
+                                (&mut facts.storage-invalid)
+                                short.first)
+                              (storage-value-use!
+                                (& facts.storage-owner)
+                                (&mut facts.storage-invalid)
+                                short.second))
                             (begin
                               (set! ids.len 0)
                               (ir.compiler-ir-instr-complex-use-var-ids-into!
                                 instr
                                 (&mut ids))
                               (for [id (& ids)]
-                                (storage-value-use! facts (deref id))))))])
+                                (storage-value-use!
+                                  (& facts.storage-owner)
+                                  (&mut facts.storage-invalid)
+                                  (deref id))))))])
                     (set! i (+ i 1)))))])
           (set! b (+ b 1)))))))
 
@@ -410,16 +414,13 @@
   [root : i64]
   [output : ast.AstType]) : bool
   (if (< root 0)
-    (let
-      [facts : StorageFacts
-        (owned_view.compiler-owned-reference-shared-view facts)]
-      (match facts.abi
-        [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
-          (let
-            [abi : ir.CompilerIrReturnStorageAbi
-              (ir.compiler-ir-box-shared-view boxed)]
-            (ast.ast-type-abi-eq-with-seg-bases? facts.bases output abi.output))]
-        [_ false]))
+    (match (& facts.abi)
+      [(ir.CompilerIrFunctionAbi.ReturnStorage abi)
+        (ast.ast-type-abi-eq-with-seg-bases?
+          facts.bases
+          output
+          (deref (& abi.output)))]
+      [_ false])
     (if (not (single? facts root))
       false
       (let
@@ -427,9 +428,9 @@
         [position : i64 (array-ref facts.definition-pos root)]
         (if (< block 0)
           false
-          (match (ir.compiler-ir-block-seq-ref facts.blocks block)
+          (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
             [(ir.CompilerIrBlock.Block _ instrs)
-              (match (ir.compiler-ir-instr-seq-ref instrs position)
+              (match (ir.compiler-ir-instr-seq-borrow instrs position)
                 [(ir.CompilerIrInstr.Alloc _ ty)
                   (ast.ast-type-abi-eq-with-seg-bases? facts.bases output ty)]
                 [_ false])]))))))
@@ -490,9 +491,9 @@
               [position : i64 (array-ref facts.definition-pos var)]
               (if (< block 0)
                 (incoming-range facts var)
-                (match (ir.compiler-ir-block-seq-ref facts.blocks block)
+                (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
                   [(ir.CompilerIrBlock.Block _ instrs)
-                    (match (ir.compiler-ir-instr-seq-ref instrs position)
+                    (match (ir.compiler-ir-instr-seq-borrow instrs position)
                       [(ir.CompilerIrInstr.AddrOf dst source _storage-words)
                         (addressed-range facts dst source)]
                       [(ir.CompilerIrInstr.Mov _ source _)
@@ -513,19 +514,21 @@
                           (if (<= count 0)
                             (StorageRange.Unknown)
                             (let
-                              [first : ir.CompilerIrPhiInput
-                                (ir.compiler-ir-phi-input-seq-ref inputs 0)]
+                              [first
+                                (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
                               [found : StorageRange
                                 (range-with-globals
                                   facts
                                   globals
-                                  first.value
+                                  (deref (& first.value))
                                   budget)]
                               [i : i64 1]
                               (while (and (< i count) (> (deref budget) 0))
                                 (let
-                                  [input : ir.CompilerIrPhiInput
-                                    (ir.compiler-ir-phi-input-seq-ref inputs i)]
+                                  [input
+                                    (ir.compiler-ir-phi-input-seq-borrow
+                                      inputs
+                                      i)]
                                   (set!
                                     found
                                     (range-join
@@ -533,17 +536,18 @@
                                       (range-with-globals
                                         facts
                                         globals
-                                        input.value
+                                        (deref (& input.value))
                                         budget)))
                                   (set! i (+ i 1))))
                               (if (= i count)
                                 found
                                 (StorageRange.Unknown)))))]
-                      [(ir.CompilerIrInstr.Select
-                          (box (fields on-true on-false)))
-                        (range-join
-                          (range-with-globals facts globals on-true budget)
-                          (range-with-globals facts globals on-false budget))]
+                      [(ir.CompilerIrInstr.Select payload)
+                        (match payload
+                          [(fields on-true on-false)
+                            (range-join
+                              (range-with-globals facts globals on-true budget)
+                              (range-with-globals facts globals on-false budget))])]
                       [_ (StorageRange.Unknown)])]))))]
         ;; When program globals are in scope, a `GlobalAddr` proves storage
         ;; only if it names an `Inline` global cell whose size and alignment
@@ -573,8 +577,7 @@
   [result : ast.AstType]
   [declaration : (Box ir.CompilerIrReturnStorageAbi)]) : ReturnStorageProof
   (let
-    [abi : ir.CompilerIrReturnStorageAbi
-      (ir.compiler-ir-box-shared-view declaration)]
+    [abi (& (deref declaration))]
     (match args
       [(ir.CompilerIrCallArgs.Sret sret)
         (cond
@@ -590,7 +593,7 @@
               (ast.ast-type-abi-eq-with-seg-bases?
                 bases
                 result
-                abi.physical-result))
+                (deref (& abi.physical-result))))
             (ReturnStorageProof.Invalid
               "sret physical result differs from callee ABI")]
           [else (ReturnStorageProof.Known declaration)])]
@@ -668,30 +671,27 @@
     [(ir.CompilerIrReturnStorage.Some a)
       (match right
         [(ir.CompilerIrReturnStorage.Some b)
-          (ir.compiler-ir-return-storage-abi-equal?
-            bases
-            (& (deref a))
-            (& (deref b)))]
+          (ir.compiler-ir-return-storage-abi-equal? bases a b)]
         [_ false])]))
 
 (define (function-abi-equal?
   [bases : i64]
   [left : ir.CompilerIrFunctionAbi]
   [right : ir.CompilerIrFunctionAbi]) : bool
-  (match left
+  (match (& left)
     [(ir.CompilerIrFunctionAbi.Ordinary)
-      (match right
+      (match (& right)
         [(ir.CompilerIrFunctionAbi.Ordinary) true]
         [_ false])]
     [(ir.CompilerIrFunctionAbi.ReturnStorage a)
-      (match right
+      (match (& right)
         [(ir.CompilerIrFunctionAbi.ReturnStorage b)
-          (ir.compiler-ir-return-storage-abi-equal? bases (deref a) (deref b))]
+          (ir.compiler-ir-return-storage-abi-equal? bases a b)]
         [_ false])]
     [(ir.CompilerIrFunctionAbi.SpmdPrivate a)
-      (match right
+      (match (& right)
         [(ir.CompilerIrFunctionAbi.SpmdPrivate b)
-          (ir.compiler-ir-spmd-private-abi-eq? bases (deref a) (deref b))]
+          (ir.compiler-ir-spmd-private-abi-eq-ref? bases a b)]
         [_ false])]))
 
 ;; Only a canonical non-null CFunc value signature establishes an indirect C
@@ -763,8 +763,8 @@
                                     (unless
                                       (ir.compiler-ir-return-storage-abi-equal?
                                         bases
-                                        (deref previous)
-                                        (deref abi))
+                                        previous
+                                        (& (deref abi)))
                                       (return
                                         (ReturnStorageProof.Invalid
                                           "conflicting indirect sret ABI declarations")))]
@@ -804,11 +804,11 @@
             [block : i64 (array-ref facts.definition-block var)]
             [position : i64 (array-ref facts.definition-pos var)]
             (if (< block 0)
-              (match (ir.compiler-ir-param-seq-ref facts.params position)
+              (match (ir.compiler-ir-param-seq-borrow facts.params position)
                 [(ir.CompilerIrParam.Param _ ty _) (CalleeEvidence.Typed ty)])
-              (match (ir.compiler-ir-block-seq-ref facts.blocks block)
+              (match (ir.compiler-ir-block-seq-borrow facts.blocks block)
                 [(ir.CompilerIrBlock.Block _ instrs)
-                  (match (ir.compiler-ir-instr-seq-ref instrs position)
+                  (match (ir.compiler-ir-instr-seq-borrow instrs position)
                     [(ir.CompilerIrInstr.Mov _ source _)
                       (callee-evidence facts source (- fuel 1))]
                     ;; A cast or raw load may produce the right physical bits
@@ -862,32 +862,31 @@
   [instr : (& instr ir.CompilerIrInstr)]) : ReturnStorageProof
   (if (> (string.string-length catalog.problem) 0)
     (ReturnStorageProof.Invalid "invalid return-storage declaration catalog")
-    (let
-      [instr : ir.CompilerIrInstr
-        (owned_view.compiler-owned-reference-shared-view instr)]
-      (match instr
-        [(ir.CompilerIrInstr.Call _ name args result)
-          (direct bases catalog name -1 args (ir.ir-type-unpack result))]
-        [(ir.CompilerIrInstr.CallIndirect (box (fields callee args ty)))
-          (indirect bases catalog facts callee false args ty)]
-        [(ir.CompilerIrInstr.CallIndirectC (box (fields callee args ty)))
-          (indirect bases catalog facts callee true args ty)]
-        [_ (ReturnStorageProof.Unavailable)]))))
+    (match instr
+      [(ir.CompilerIrInstr.Call _ name args result)
+        (direct bases catalog name -1 args (ir.ir-type-unpack result))]
+      [(ir.CompilerIrInstr.CallIndirect payload)
+        (match payload
+          [(fields callee args ty)
+            (indirect bases catalog facts callee false args ty)])]
+      [(ir.CompilerIrInstr.CallIndirectC payload)
+        (match payload
+          [(fields callee args ty)
+            (indirect bases catalog facts callee true args ty)])]
+      [_ (ReturnStorageProof.Unavailable)])))
 
 (define (marked-pointer [instr : (& instr ir.CompilerIrInstr)]) : ir.CompilerIrMaybeValue
   (let
-    [instr : ir.CompilerIrInstr
-      (owned_view.compiler-owned-reference-shared-view instr)]
-    [args : ir.CompilerIrCallArgs
+    [args
       (match instr
         [(ir.CompilerIrInstr.Call _ _ args _) args]
-        [(ir.CompilerIrInstr.CallIndirect (box (fields args))) args]
-        [(ir.CompilerIrInstr.CallIndirectC (box (fields args))) args]
-        [_ (ir.CompilerIrCallArgs.Nil)])]
+        [(ir.CompilerIrInstr.CallIndirect payload) (& payload.args)]
+        [(ir.CompilerIrInstr.CallIndirectC payload) (& payload.args)]
+        [_ (return (ir.CompilerIrMaybeValue.No))])]
     (match args
-      [(ir.CompilerIrCallArgs.Sret (box (fields values index)))
-        (if (and (>= index 0) (< index (array-length values)))
-          (ir.CompilerIrMaybeValue.Some (array-ref values index))
+      [(ir.CompilerIrCallArgs.Sret sret)
+        (if (and (>= sret.index 0) (< sret.index (array-length sret.values)))
+          (ir.CompilerIrMaybeValue.Some (array-ref sret.values sret.index))
           (ir.CompilerIrMaybeValue.No))]
       [_ (ir.CompilerIrMaybeValue.No)])))
 
@@ -930,10 +929,9 @@
             (match (instruction-contract bases catalog facts instr)
               [(ReturnStorageProof.Known boxed)
                 (let
-                  [abi : ir.CompilerIrReturnStorageAbi
-                    (ir.compiler-ir-box-shared-view boxed)]
+                  [abi (& (deref boxed))]
                   (cond
-                    [(not (range-output? facts root abi.output))
+                    [(not (range-output? facts root (deref (& abi.output))))
                       (ReturnStorageProof.Invalid
                         "sret allocation type differs from callee output")]
                     [(< bytes abi.bytes)

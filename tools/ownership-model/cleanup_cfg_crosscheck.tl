@@ -54,9 +54,22 @@
   (let
     [types : (__tl_dyn-array core.OwnershipType) (linear.types)]
     [locals : (__tl_dyn-array core.OwnershipLocal) (linear.locals)]
+    [local-sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array (source 0 0) (source 0 0) (source 0 0))]
     [places : (__tl_dyn-array core.OwnershipPlace) (linear.places)]
+    [place-sources : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array
+        (source 0 0)
+        (source 0 0)
+        (source 0 0)
+        (source 0 0)
+        (source 0 0)
+        (source 0 0)
+        (source 0 0))]
     [blocks : (__tl_dyn-array core.OwnershipBlock)
       (__tl_make-array core.OwnershipBlock 4)]
+    [block-srcs : (__tl_dyn-array core.OwnershipSource)
+      (__tl_make-array core.OwnershipSource 4)]
     [obligations : (__tl_dyn-array core.OwnershipObligation)
       (__tl_make-array
         (core.OwnershipObligation
@@ -79,16 +92,8 @@
       (__tl_array-push!
         types
         (core.OwnershipType core.OwnershipTypeKind.Boolean true))
-      (__tl_array-push!
-        locals
-        (core.OwnershipLocal (linear.type-id 2) true (source 0 0)))
-      (__tl_array-push!
-        places
-        (core.OwnershipPlace
-          (core.OwnershipLocalId (linear.id) 2)
-          (linear.type-id 2)
-          core.OwnershipProjection.Root
-          (source 0 0)))
+      (__tl_array-push! locals (core.OwnershipLocal 2 true))
+      (__tl_array-push! places (core.OwnershipPlace 2 2 -1 -1))
       (set!
         (array-ref blocks 0)
         (core.OwnershipBlock
@@ -97,12 +102,9 @@
               (core.OwnershipOperation.BindFresh (linear.obligation 0))))
           (block-sources 0 1)
           (if (< family 3)
-            (core.OwnershipTerminator.Goto (linear.block 1))
-            (core.OwnershipTerminator.Branch
-              (linear.place 6)
-              (linear.block 1)
-              (linear.block 2)))
-          (source 0 1)))
+            (core.OwnershipTerminator.Goto 1)
+            (core.OwnershipTerminator.Branch 6 1 2))))
+      (set! (array-ref block-srcs 0) (source 0 1))
       (if (< family 3)
         (begin
           (set!
@@ -113,11 +115,8 @@
               (__tl_make-array
                 (instruction (core.OwnershipOperation.Assign (linear.place 6))))
               (block-sources 1 1)
-              (core.OwnershipTerminator.Branch
-                (linear.place 6)
-                (linear.block 2)
-                (linear.block 3))
-              (source 1 1)))
+              (core.OwnershipTerminator.Branch 6 2 3)))
+          (set! (array-ref block-srcs 1) (source 1 1))
           (let
             [instructions : (__tl_dyn-array core.OwnershipInstruction)
               (__tl_make-array
@@ -150,12 +149,14 @@
                   (core.OwnershipBlock
                     instructions
                     block-src
-                    (core.OwnershipTerminator.Goto (linear.block 1))
-                    (source
-                      2
-                      (if (= family 1)
-                        1
-                        2))))))))
+                    (core.OwnershipTerminator.Goto 1))))
+              (set!
+                (array-ref block-srcs 2)
+                (source
+                  2
+                  (if (= family 1)
+                    1
+                    2))))))
         (begin
           (set!
             (array-ref blocks 1)
@@ -166,8 +167,8 @@
                     (linear.obligation 0)
                     (linear.cleanup 1))))
               (block-sources 1 1)
-              (core.OwnershipTerminator.Goto (linear.block 3))
-              (source 1 1)))
+              (core.OwnershipTerminator.Goto 3)))
+          (set! (array-ref block-srcs 1) (source 1 1))
           (let
             [instructions : (__tl_dyn-array core.OwnershipInstruction)
               (__tl_make-array
@@ -192,29 +193,35 @@
                   (core.OwnershipBlock
                     instructions
                     block-src
-                    (core.OwnershipTerminator.Goto (linear.block 3))
-                    (source
-                      2
-                      (if (= family 3)
-                        1
-                        0)))))))))
+                    (core.OwnershipTerminator.Goto 3))))
+              (set!
+                (array-ref block-srcs 2)
+                (source
+                  2
+                  (if (= family 3)
+                    1
+                    0)))))))
       (set!
         (array-ref blocks 3)
         (core.OwnershipBlock
           (__tl_make-array core.OwnershipInstruction 0)
           (__tl_make-array core.OwnershipSource 0)
           (core.OwnershipTerminator.Return
-            (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0)))
-          (source 3 0)))
+            (core.OwnershipPlaceIds (__tl_make-array i64 0)))))
+      (set! (array-ref block-srcs 3) (source 3 0))
       (core.OwnershipBody
         (linear.id)
         types
         locals
+        local-sources
         places
+        place-sources
         (__tl_make-array core.OwnershipLoan 0)
+        (__tl_make-array core.OwnershipSource 0)
         (linear.cleanups)
         obligations
         blocks
+        block-srcs
         (linear.block 0)))))
 
 (define (path [family : i64] [choice : i64]) : Path
@@ -610,14 +617,12 @@
                         (+= event 1)))
                     (+= index 1))))
               (match (& node.terminator)
-                [(core.OwnershipTerminator.Goto target)
-                  (set! block target.index)]
+                [(core.OwnershipTerminator.Goto target) (set! block target)]
                 [(core.OwnershipTerminator.Branch condition yes no)
                   (begin
                     (unless
                       (and
-                        (= condition.index 6)
-                        (core.ownership-body-id-equal? condition.body body.id)
+                        (= condition 6)
                         (=
                           block
                           (if (< family 3)
@@ -629,8 +634,8 @@
                       (if (if (< family 3)
                         (< branches choice)
                         (= choice 0))
-                        yes.index
-                        no.index))
+                        yes
+                        no))
                     (+= branches 1))]
                 [(core.OwnershipTerminator.Return operands)
                   (return

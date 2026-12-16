@@ -5,6 +5,7 @@
 ;# driver hooks. Unknown or malformed rows fail closed with a fixed reason that
 ;# quotes no transcript bytes.
 (import toolchain_profile_linux_discovery_types as d)
+(import toolchain_profile_host as host)
 (import stdlib.fs)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -368,9 +369,9 @@
       (match dialect
         [(DialectGcc)
           (cond
-            [(not (string.eq (& (fs.basename program)) "collect2"))
+            [(not (string.eq (& (host.leaf program)) "collect2"))
               "GCC link program is not the collect2 wrapper"]
-            [(not (program-dir? (& (fs.dirname program)) programs))
+            [(not (program-dir? (& (host.parent program)) programs))
               "collect2 is outside the driver program directories"]
             [else ""])]
         [(DialectClang)
@@ -405,7 +406,7 @@
   [loader : (& str)]
   [nonshared : (& str)]) : d.LinuxRuntimeFamily
   (let
-    [loader-name : String (fs.basename loader)]
+    [loader-name : String (host.leaf loader)]
     [glibc-triple : bool (has-suffix? triple "-gnu")]
     [musl-triple : bool (has-suffix? triple "-musl")]
     [glibc-loader : bool (string.eq (& loader-name) "ld-linux-x86-64.so.2")]

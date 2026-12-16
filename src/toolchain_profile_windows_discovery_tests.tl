@@ -367,6 +367,32 @@
       [(ErrIoUnit _) false])
     "remove fixture root"))
 
+(test
+  toolchain-host-paths-split-and-join-at-host-separators
+  (expect (host.parent "/lld-link") "/")
+  (expect (host.parent "/opt/bin/lld-link") "/opt/bin")
+  (expect (host.leaf "/opt/bin/lld-link") "lld-link")
+  (expect (host.child "/" "tool") "/tool")
+  (expect (host.child "/opt" "") "/opt")
+  (cfg
+    windows
+    (begin
+      (expect (host.child "C:\\bin" "cl.exe") "C:\\bin\\cl.exe")
+      (expect (host.parent "C:\\cl.exe") "C:\\")
+      (expect (host.parent "D:/link.exe") "D:/")
+      (expect (host.parent "C:\\bin\\cl.exe") "C:\\bin")
+      (expect (host.leaf "C:\\bin\\cl.exe") "cl.exe")
+      (expect (host.child "C:\\" "link.exe") "C:\\link.exe")
+      (expect (host.child "D:/" "lib.exe") "D:/lib.exe"))
+    (begin
+      ;; A backslash is an ordinary filename byte on this host.
+      (expect (host.child "/opt" "tool") "/opt/tool")
+      (expect (host.parent "/opt/tools\\lld-link") "/opt")
+      (expect (host.leaf "/opt/tools\\lld-link") "tools\\lld-link")
+      (expect (host.parent "/opt/tools\\/lld-link") "/opt/tools\\")
+      (expect (host.child "/sdk\\" "kernel32.lib") "/sdk\\/kernel32.lib")
+      (expect (host.child "/sdk" "\\name") "/sdk/\\name"))))
+
 (define (import-with [root : (& str)] [probed : (& p probe.ImageFacts)]) : String
   (match (discovery.import-layout
     (&
@@ -382,6 +408,7 @@
     (__tl_make-array t.WindowsDirectiveEvidence 0)
     probed
     "pin"
+    false
     (clone.deep (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
     [(ErrImport message) message]
     [(OkImport _) "imported"]))
@@ -408,3 +435,106 @@
         "compiler changed between the CRT probe and import: "
         compiler))
     (remove-fixture (& root))))
+
+;; On Linux a library root may end in a literal backslash. Each child must be
+;; measured beneath that root, never the sibling `root\leaf` beside it, which
+;; is written here with a different size.
+(cfg
+  (not windows)
+  (test
+    windows-import-reads-backslash-roots-as-written
+    (let
+      [root : String (fixture-root)]
+      [leaves : (Array String 4)
+        (array
+          "vc/msvcrt.lib"
+          "vc/vcruntime.lib"
+          "ucrt/ucrt.lib"
+          "um/kernel32.lib")]
+      [parents : (Array String 3) (array "vc" "ucrt" "um")]
+      (for [k (iterator.range 0 3)]
+        (must
+          (match (fs.try-mkdir
+            (&
+              (str_cat.str-cat
+                (string.copy (& root))
+                "/"
+                (string.copy (& (array-ref parents k)))
+                "\\")))
+            [(OkIoUnit) true]
+            [(ErrIoUnit _) false])
+          "mkdir backslash root"))
+      (for [k (iterator.range 0 4)]
+        (let
+          [spec (& (array-ref leaves k))]
+          [dir (host.parent spec)]
+          [leaf (host.leaf spec)]
+          [base
+            (str_cat.str-cat
+              (string.copy (& root))
+              "/"
+              (string.copy (& dir))
+              "\\")]
+          (must
+            (host.write-new (& (host.child (& base) (& leaf))) "child")
+            "write child")
+          (must
+            (host.write-new
+              (&
+                (str_cat.str-cat (string.copy (& base)) (string.copy (& leaf))))
+              "sibling with other bytes")
+            "write sibling")))
+      (match (discovery.import-layout
+        (&
+          (discovery.WindowsLayout
+            (t.FamilyMsvc)
+            "14.44.35207"
+            "10.0.26100.0"
+            (str_cat.str-cat (string.copy (& root)) "/vc\\")
+            (str_cat.str-cat (string.copy (& root)) "/ucrt\\")
+            (str_cat.str-cat (string.copy (& root)) "/um\\")
+            (array (fs.path-join (& root) "bin/cl.exe") "" "" "")))
+        (& (array true false false false))
+        (__tl_make-array t.WindowsDirectiveEvidence 0)
+        (& (probe.image-failure ""))
+        "pin"
+        false
+        (clone.deep (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
+        [(ErrImport message) (io.panic message)]
+        [(OkImport imported)
+          (let
+            [libraries : i64 0]
+            (for [observed (& imported.binding.observations)]
+              (unless
+                (string.eq (& observed.root-id) "tool-compiler")
+                (+= libraries 1)
+                (test.assert-true
+                  (= observed.size (cast 5 : u64))
+                  "the child beneath the root is measured")))
+            (test.assert-true (= libraries 4) "four libraries measured"))])
+      (for [k (iterator.range 0 4)]
+        (let
+          [spec (& (array-ref leaves k))]
+          [base
+            (str_cat.str-cat (string.copy (& root)) "/" (host.parent spec) "\\")]
+          (must
+            (and
+              (io.result-unit-ok?
+                (fs.try-remove-file
+                  (& (host.child (& base) (& (host.leaf spec))))))
+              (io.result-unit-ok?
+                (fs.try-remove-file
+                  (& (str_cat.str-cat (string.copy (& base)) (host.leaf spec))))))
+            "remove backslash fixture files")))
+      (for [k (iterator.range 0 3)]
+        (must
+          (io.result-unit-ok?
+            (fs.try-remove-dir
+              (&
+                (str_cat.str-cat
+                  (string.copy (& root))
+                  "/"
+                  (string.copy (& (array-ref parents k)))
+                  "\\"))))
+          "remove backslash root"))
+      (remove-fixture (& root)))))

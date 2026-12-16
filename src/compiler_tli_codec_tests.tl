@@ -345,6 +345,7 @@
         (set! (array-ref row 0) 0)
         (set! (array-ref sets 0) row)
         sets)
+      0
       (tli-test-write-sets reversed?)
       (tli.tli-template-payload-empty))))
 
@@ -398,6 +399,7 @@
       (__tl_make-array tli.TliDispatchDecl 0)
       (__tl_make-array tli.TliType 0)
       (__tl_make-array (__tl_dyn-array i64) 0)
+      -1
       (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
       (tli.tli-template-payload-empty))))
 
@@ -977,7 +979,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v13-wire-tags-and-digests
+  tli-v14-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -986,8 +988,8 @@
       (codec.tli-write-context-new
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
-    (test.assert-i64-eq (array-length wire) 423 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 13 "wire schema")
+    (test.assert-i64-eq (array-length wire) 427 "runtime-only exemplar length")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 14 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -1000,7 +1002,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "276405a99e62c4c386fe92a1ad6d1e0e62aae9155abd124ee828baef268668b8"
+            "3ba149d2165aa26d3e91fbd2ebadedf628e0bec5101a2cdf7acde25d001423b6"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -1010,11 +1012,11 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "743f7cd994eeabb9dd8061e19921ef7bb41222a605eab447248f114e33775878"
+              "62825488af6b679ce634e1075900473f6ebdc5a17120439954e4d50f538b5755"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
-            "f4718217cb44dd5901e45452240f9bda911ba0848ca9e181b584ac349069fb81"
+            "ccbd9d7300467c369892e1a9b0e3421e1a802ee35a008095f6d713be366b028f"
             "independently computed module digest"))])
     (for [tag (iterator.range 0 (array-length types))]
       (let

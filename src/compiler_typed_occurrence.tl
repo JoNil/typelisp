@@ -1138,19 +1138,6 @@
         (typed-grow-cells! store.types store.type-count capacity TypedType)])
     (TypedResult.Ok unit)))
 
-(define (typed-reserve-children!
-  [store : (&mut store TypedStore)]
-  [lease : (& lease (TypedBodyLease intern))]
-  [needed : i64]) : TypedResult
-  (typed-charge-fast! store lease 1)
-  (cond
-    [(or (< needed 0) (> needed store.limits.children))
-      (typed-resource-fail! store TypedError.Budget)]
-    [(> needed (array-length store.children))
-      (typed-grow-children! store lease needed)]
-    [else (TypedResult.Ok unit)]))
-
-;; Growth runs out of line, so a reservation that fits needs no frame for it.
 (define (typed-grow-children!
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
@@ -1174,19 +1161,6 @@
       TypedOccurrenceId)
     (TypedResult.Ok unit)))
 
-(define (typed-reserve-attempts!
-  [store : (&mut store TypedStore)]
-  [lease : (& lease (TypedBodyLease intern))]
-  [needed : i64]) : TypedResult
-  (typed-charge-fast! store lease 1)
-  (cond
-    [(or (< needed 0) (> needed store.limits.attempts))
-      (typed-resource-fail! store TypedError.Budget)]
-    [(> needed (array-length store.attempts))
-      (typed-grow-attempts! store lease needed)]
-    [else (TypedResult.Ok unit)]))
-
-;; Growth runs out of line, so a reservation that fits needs no frame for it.
 (define (typed-grow-attempts!
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]

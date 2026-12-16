@@ -4765,6 +4765,51 @@
         (compiler_ir_types.clone-compiler-ir-instr (& (array-ref slots index)))))
     out))
 
+(define (compiler-ir-smoke-frame-copy-blocks [via : i64]) : compiler_ir_types.CompilerIrBlockList
+  (let
+    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
+      (__tl_make-array compiler_ir_types.CompilerIrBlock 1)]
+    [instrs : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
+      (__tl_make-array
+        (compiler_ir_types.CompilerIrInstr.Alloc 1 (ast.AstType.I64))
+        (compiler_ir_types.CompilerIrInstr.AddrOf 2 1 0)
+        (compiler_ir_types.CompilerIrInstr.Mov
+          3
+          (compiler_ir_types.CompilerIrValue.Var 2)
+          (ast.AstType.I64))
+        (compiler_ir_types.CompilerIrInstr.AddrOf 4 via 0)
+        (compiler_ir_types.CompilerIrInstr.Load
+          5
+          (compiler_ir_types.CompilerIrValue.Var 4)
+          (ast.AstType.I64))
+        (compiler_ir_types.CompilerIrInstr.Return
+          (compiler_ir_types.CompilerIrMaybeValue.Some
+            (compiler_ir_types.CompilerIrValue.Var 5))))]
+    (set!
+      (array-ref slots 0)
+      (compiler_ir_types.CompilerIrBlock.Block
+        (compiler_ir_types.compiler-ir-label "frame.copy.entry")
+        (compiler_ir_types.CompilerIrInstrSeq instrs 6)))
+    (compiler_ir_types.CompilerIrBlockList.Array
+      (compiler_ir_types.CompilerIrBlockSeq slots 1))))
+
+;; A frame address moved into an address-taken variable is in memory: loaded
+;; back through that variable's address it reaches the return (#11978 review).
+;; Through the address of the alloc itself the load reads no frame address.
+(define (compiler-ir-smoke-frame-copy-failure) : i64
+  (let
+    [taken : compiler_ir_types.CompilerIrBlockList
+      (compiler-ir-smoke-frame-copy-blocks 3)]
+    [plain : compiler_ir_types.CompilerIrBlockList
+      (compiler-ir-smoke-frame-copy-blocks 1)]
+    (unless
+      (compiler_ir_types.compiler-ir-blocks-frame-may-escape? (& taken))
+      (return 1))
+    (when
+      (compiler_ir_types.compiler-ir-blocks-frame-may-escape? (& plain))
+      (return 2))
+    0))
+
 (define (compiler-ir-smoke-frame-site-failure) : i64
   (let
     [acyclic : compiler_ir_types.CompilerIrBlockList
@@ -5954,8 +5999,10 @@
   (let
     [frame-failure : i64 (compiler-ir-smoke-frame-exposure-failure)]
     [site-failure : i64 (compiler-ir-smoke-frame-site-failure)]
+    [copy-failure : i64 (compiler-ir-smoke-frame-copy-failure)]
     (unless (= frame-failure 0) (return (+ 150 frame-failure)))
-    (unless (= site-failure 0) (return (+ 180 site-failure))))
+    (unless (= site-failure 0) (return (+ 180 site-failure)))
+    (unless (= copy-failure 0) (return (+ 190 copy-failure))))
   (unless (compiler-ir-smoke-function-seq-roundtrip-ok?) (return 1))
   (unless (compiler-ir-smoke-reversed-compaction-ok?) (return 2))
   (unless (compiler-ir-smoke-spmd-call-shape-ok?) (return 3))

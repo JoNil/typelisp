@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `13` and there is no compatibility reader, so a newer
+  `schema_version` is `14` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -87,7 +87,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v13 wire format
+## `.tli` v14 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `13` |
+| `[4..8]` | `schema_version: u32` | `14` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -163,6 +163,7 @@ u32 module_flags
 list<import> list<s:global_init> list<type> list<fn>
 list<value> list<macro> list<dispatch>
 list<t:Func> arena_call_types list<list<u32>> arena_call_sets
+u32 assumed_call_set
 list<list<(s:global_symbol, u8 write_flags)>> global_write_sets
 [blob<surface_identity> blob<surface_ast>] ; when HAS_TEMPLATES
 ```
@@ -334,6 +335,13 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    each distinct set of those signatures once, as a row of `arena_call_types`
    indices in `arena_call_sets`; summaries that reach the same buckets share
    a row. A summary or row naming a missing row or type fails decoding.
+   `assumed_call_set` names the row of the buckets whose function values the
+   library's arena checks took to store nothing where it would outlive an
+   arena of its own, where it calls or passes on a value of the bucket's type
+   (`0` none, `k > 0` row `k - 1`). Which values they are is up to the
+   program, so a consumer checks its own functions and lambdas that a value
+   of those buckets may be, as a check of the library's bodies in one package
+   does ([#11694](https://github.com/JoNil-Botta/typelisp/issues/11694)).
    Likewise each distinct non-empty list of global writes, spawn writes or
    spawn reads is one row of `global_write_sets`, sorted by symbol, and
    summaries with the same list share it; an empty row or a summary naming a missing row fails
