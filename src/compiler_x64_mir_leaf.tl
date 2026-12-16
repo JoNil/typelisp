@@ -3948,7 +3948,8 @@
     true))
 
 ;; `t = load a; u = t op x; store a, u` with single-use t and u becomes one
-;; memory-destination `op x, a`, as the legacy read-modify-write form.
+;; memory-destination `op x, a`, as the legacy read-modify-write form. The
+;; store may take `a` from a fused Gep of its own just before it.
 (define (try-rmw!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -3957,13 +3958,15 @@
   [load-ii : i64]
   [ldst : i64]
   [lt : i64]
-  [addr : MirAddr]) : bool
-  (when (>= (+ load-ii 2) instrs.len) (return false))
+  [addr : MirAddr]) : i64
+  (when (>= (+ load-ii 2) instrs.len) (return -1))
   (match (& (array-ref instrs.slots (+ load-ii 1)))
     [(BinOp bdst op lhs rhs _)
       (let
         [ak : i64 (alu-kind op)]
         [w : i64 (ty-w lt)]
+        [gd : i64 -1]
+        [ga : MirAddr (no-addr)]
         (when
           (or
             (< ak 0)
@@ -3972,11 +3975,35 @@
             (match lhs
               [(Var lid) (!= lid ldst)]
               [_ true]))
-          (return false))
+          (return -1))
         (match (& (array-ref instrs.slots (+ load-ii 2)))
+          [(Gep g gb go gty)
+            (when
+              (and (= (array-ref ctx.uses g) 1) (< (+ load-ii 3) instrs.len))
+              (let
+                [o (resolve-val ctx go)]
+                [ety : ast.AstType (ir-ty gty)]
+                (set! gd g)
+                (set!
+                  ga
+                  (compose-gep
+                    (var-addr ctx gb)
+                    o
+                    (var-addr ctx o)
+                    (bo.compiler-backend-type-size ctx.bases (& ety))))))]
+          [_ unit])
+        (match (& (array-ref instrs.slots (+ load-ii (pick (>= gd 0) 3 2))))
           [(or (StorePtr sp sv sty) (StoreOwned sp sv sty))
             (let
-              [sa : MirAddr (var-addr ctx sp)]
+              [sa : MirAddr
+                (if (>= gd 0)
+                  (match sp
+                    [(Var q)
+                      (if (= q gd)
+                        ga
+                        (no-addr))]
+                    [_ (no-addr)])
+                  (var-addr ctx sp))]
               (when
                 (or
                   (not sa.ok)
@@ -3988,10 +4015,12 @@
                   (match sv
                     [(Var vid) (!= vid bdst)]
                     [_ true]))
-                (return false))
-              (emit-rmw! b ctx w ak addr rhs))]
-          [_ false]))]
-    [_ false]))
+                (return -1))
+              (if (emit-rmw! b ctx w ak addr rhs)
+                (+ load-ii (pick (>= gd 0) 4 3))
+                -1))]
+          [_ -1]))]
+    [_ -1]))
 
 ;; `%dst = op @g, rhs; store @g, %dst` in place, when nothing else reads `%dst`.
 (define (try-global-rmw!
@@ -4111,11 +4140,10 @@
     (when (or (= lt 0) (< addr.base 0)) (return -1))
     (when (grp? lt) (return (ok-next (emit-gload! b ctx ldst addr) load-ii)))
     (when
-      (and
-        ctx.framed?
-        (= (array-ref ctx.uses ldst) 1)
-        (try-rmw! b ctx pi instrs load-ii ldst lt addr))
-      (return (+ load-ii 3)))
+      (and ctx.framed? (= (array-ref ctx.uses ldst) 1))
+      (let
+        [next : i64 (try-rmw! b ctx pi instrs load-ii ldst lt addr)]
+        (when (>= next 0) (return next))))
     (when
       (and (= (array-ref ctx.uses ldst) 1) (< (+ load-ii 1) instrs.len))
       ;; Look through a widening Cast of the load: the load extends straight
@@ -5504,16 +5532,50 @@
 
 ;; Block `bi` computes `id` itself, and not as a copy: nothing that runs the
 ;; block again reads it, and no other value has its register.
-(define (fresh-def? [seq : (& ir.CompilerIrBlockSeq)] [bi : i64] [id : i64]) : bool
+;; Whether the switch ending block `bi` may overwrite `id`, its index in
+;; register `r`: `bi` sets `id` for the switch alone, or no block that may run
+;; after `bi` reads `id` or `r` through a deferred address. With no edge (a
+;; switch's too) into a block up to `bi` from one from it on, only later
+;; blocks may.
+(define (own-index?
+  [ctx : (& LeafCtx)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [bi : i64]
+  [id : i64]
+  [r : i64]) : bool
   (when (< bi 0) (return false))
-  (match (& (array-ref seq.slots bi))
-    [(Block _ instrs)
-      (for [i (it.range 0 instrs.len)]
-        (match (& (array-ref instrs.slots i))
-          [(or (BinOp d _ _ _ _) (UnOp d _ _ _) (Load d _ _))
-            (when (= d id) (return true))]
-          [_ unit]))])
-  false)
+  (let
+    [own (blk-instrs seq bi)]
+    (for [i (it.range 0 (pick (= (array-ref ctx.uses id) 1) own.len 0))]
+      (when
+        (= (ir.compiler-ir-instr-dst (& (array-ref own.slots i))) id)
+        (return true))))
+  (let
+    [to : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    (for [k (it.range bi seq.len)]
+      (let
+        [ins (blk-instrs seq k)]
+        (when
+          (> ins.len 0)
+          (ir.compiler-ir-instr-labels-into!
+            (& (array-ref ins.slots (- ins.len 1)))
+            (&mut to)))
+        (for [i (it.range (pick (= k bi) ins.len 0) ins.len)]
+          (let
+            [n : i64
+              (live.compiler-live-instr-use-ids! (& (array-ref ins.slots i)))]
+            [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+            (when (< n 0) (return false))
+            (for [u (it.range 0 n)]
+              (let
+                [v : i64 (array-ref ids u)]
+                [a : MirAddr (array-ref ctx.daddr v)]
+                (when
+                  (or (= v id) (and a.ok (or (= a.base r) (= a.idx r))))
+                  (return false))))))))
+    (for [e (it.range 0 to.len)]
+      (when (<= (lbl-blk ctx (array-ref to.slots e)) bi) (return false)))
+    true))
 
 ;; Dense-table dispatch through the legacy prefix table
 ;; (`compiler-backend-emit-switch-tables-functions-into`): its entries name
@@ -5558,18 +5620,14 @@
         (switch-join-dup? ctx seq cases))
       (return false))
     (let
-      ;; A wide index that this block computes for the dispatch alone is rebased,
-      ;; indexed and jumped through in place, as the legacy dying-index form
-      ;; does. One use is not enough: the block may run again for one index.
+      ;; A wide index that dies at the dispatch is rebased, indexed and jumped
+      ;; through in place, as the legacy dying-index form does.
       [own? : bool
         (and
           (>= vr 0)
           (= (ty-w t) 8)
           (match rv
-            [(Var id)
-              (and
-                (= (array-ref ctx.uses id) 1)
-                (fresh-def? seq (lbl-blk ctx from-lbl) id))]
+            [(Var id) (own-index? ctx seq (lbl-blk ctx from-lbl) id vr)]
             [_ false]))]
       [ir : i64
         (pick (and (>= vr 0) (= (ty-w t) 8) (or own? (= base 0))) vr s1)]
@@ -7191,6 +7249,9 @@
     [s32 : i64 0]
     [kmask : i64 0]
     [kval : (Array i64 16) (make-array i64 16)]
+    ;; The two registers the last kept 64-bit copy made equal, while both
+    ;; still are: a copy between them again is dropped.
+    [same : i64 0]
     [lc : i64 (mo.mir-fn-builder-loc-cursor b start)]
     [remap? : bool (< lc b.locs.len)]
     (for [i (it.range start end)]
@@ -7201,9 +7262,14 @@
         [w : i64 (cast ins.width : i64)]
         [d : i64 (cast ins.dst : i64)]
         [s1 : i64 (cast ins.src1 : i64)]
+        [copy? : bool (and framed? (= op mo.mir-op-mov-rr) (= w 8))]
+        [pair : i64
+          (if copy?
+            (bit-or (shl 1 d) (shl 1 s1))
+            -1)]
         [drop : bool
           (or
-            (and framed? (= op mo.mir-op-mov-rr) (= w 8) (= d s1))
+            (and copy? (or (= d s1) (= pair same)))
             (and
               (= op mo.mir-op-mov-rr)
               (= w 4)
@@ -7241,11 +7307,22 @@
             (or (!= wp i) (>= ksrc 0))
             (set! (array-ref b.instrs.slots wp) ins))
           (+= wp 1)
-          (when
-            (or
-              (>= op mo.mir-op-count)
-              (!= (bit-and const-reset-ops (shl 1 op)) 0))
-            (set! kmask 0))
+          (let
+            [wr : i64 (mo.mir-instr-written-reg ins)]
+            [reset? : bool
+              (or
+                (>= op mo.mir-op-count)
+                (!= (bit-and const-reset-ops (shl 1 op)) 0))]
+            (when reset? (set! kmask 0))
+            (set!
+              same
+              (cond
+                [copy? pair]
+                [(or
+                    reset?
+                    (and (>= wr 0) (< wr 16) (!= (bit-and same (shl 1 wr)) 0)))
+                  0]
+                [else same])))
           (if (or (= op mo.mir-op-call-sym) (= op mo.mir-op-muldiv))
             (begin
               (set! z32 0)

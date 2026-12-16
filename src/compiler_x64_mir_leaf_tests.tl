@@ -10003,3 +10003,58 @@ good:
           4
           "duplicate 0x3333... movabs deduped to 4 total")))
     (assert-runs-like-legacy (& src) "0|")))
+
+;; C346: `pick` rebases its parameter index in place where it dies, `wide`
+;; the index it widens in the loop, and `late` not the one its arms read;
+;; `bump` adds to its field in place though the store forms the address
+;; again; `keep` copies the call result back to %rax from nothing but the
+;; register it was just copied to.
+(test
+  mir-combine-copies-and-updates-in-place
+  (let
+    [src
+      "(defstruct Tally (seen i64) (count i64))
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (pick [k : i64]) (:cold) : i64
+  (if (= k 9) 0 (match k [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1])))
+(define (late [k : i64]) (:cold) : i64
+  (match k [1 (+ k 40)] [2 (* k 3)] [3 11] [4 (- k 1)] [5 17] [6 19] [_ k]))
+(define (wide [k : i32] [n : i32]) (:cold) : i64
+  (let [i : i32 0] [s : i64 0]
+    (while (< i n)
+      (set! s (+ (* s 3) (match (cast (+ k i) : i64) [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1])))
+      (set! i (+ i 1)))
+    s))
+(define (bump [t : (&mut Tally)]) (:cold) : unit
+  (set! t.count (+ t.count 1)))
+(define (keep [x : i64]) (:cold) : i64
+  (let [r : i64 (note x)] [t : i64 (bit-and (shr r 4) 15)]
+    (if (< t 4) (+ (note t) r) t)))
+(define (main) : i64
+  (let [t : Tally (Tally 1 2)]
+    (bump (&mut t))
+    (% (+ (+ (pick 3) (+ (late 4) (wide 2 3))) (+ t.count (keep 100))) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "pick" mir_obj.mir-op-mov-rr)
+      0
+      "the index rebased in place")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "wide" mir_obj.mir-op-mov-rr)
+      2
+      "the sum's copy and the result's")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "bump" mir_obj.mir-op-alu-mi)
+      1
+      "an increment in place")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "bump" mir_obj.mir-op-load)
+      0
+      "no load of the field")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "keep" mir_obj.mir-op-mov-rr)
+      3
+      "no copy back")
+    (assert-runs-like-legacy (& src) "132|")))
