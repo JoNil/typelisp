@@ -53818,10 +53818,10 @@ entry:
               (asm-has?
                 fn-plat
                 "call ext_c_touch"
-                "pushq %r13\n    .seh_pushreg %r13\n    pushq %r15\n    .seh_pushreg %r15\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue"
-                "addq $40, %rsp\n    popq %r15\n    popq %r13\n    ret"
+                "pushq %r14\n    .seh_pushreg %r14\n    pushq %r15\n    .seh_pushreg %r15\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue"
+                "addq $40, %rsp\n    popq %r15\n    popq %r14\n    ret"
                 ".seh_endproc")
-              (asm-lacks? fn-plat ".seh_pushreg %r12" ".seh_pushreg %r14"))
+              (asm-lacks? fn-plat ".seh_pushreg %r12" ".seh_pushreg %r13"))
             "Win64 Pair live across Platform extern call must keep CSR GP-pair and SEH unwind directives")
           (test.assert-true
             (and

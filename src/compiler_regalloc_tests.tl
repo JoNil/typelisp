@@ -8834,7 +8834,7 @@
               [(RegisterPair first second)
                 (and
                   (= first cabi.compiler-reg-id-r15)
-                  (= second cabi.compiler-reg-id-r13))]
+                  (= second cabi.compiler-reg-id-r14))]
               [_ false])]
           [(No) false])
         (match csr1
@@ -14198,8 +14198,8 @@
     [order
       (array
         cabi.compiler-reg-id-r15
-        cabi.compiler-reg-id-r13
         cabi.compiler-reg-id-r14
+        cabi.compiler-reg-id-r13
         cabi.compiler-reg-id-r12
         cabi.compiler-reg-id-rbx)]
     (for [abi (iterator.range 0 2)]
