@@ -9296,7 +9296,7 @@
       (Some (lower-global-array-element-shared-view subs.values found)))))
 
 (define (lower-spmd-inline-subst-remove
-  [subs : LowerSpmdInlineSubst]
+  [subs : (& subs LowerSpmdInlineSubst)]
   [name : i64]) : LowerSpmdInlineSubst
   (let
     [len : i64 subs.len]
@@ -10701,15 +10701,13 @@
 ;; The nodes `lower-spmd-inline-expr` rebuilds from their inlined expression
 ;; children. It hands every other node it has no rule for back as it is.
 (define (lower-spmd-inline-rebuilds? [expr : (& ast.AstExpr)]) : bool
-  (or
-    (string.eq (ast.ast-expr-kind-name expr) "spanned")
-    (match expr
-      [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _) (Cast _ _)
-           (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _) (Replace _ _)
-           (StructGet _ _) (StructSet _ _ _) (SpmdScan _) (SpmdCompact _)
-           (SpmdBroadcast _ _) (SpmdShuffle _ _))
-        true]
-      [_ false])))
+  (match expr
+    [(or (Spanned _ _) (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _)
+         (Cast _ _) (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _)
+         (Replace _ _) (StructGet _ _) (StructSet _ _ _) (Match _) (SpmdScan _)
+         (SpmdCompact _) (SpmdBroadcast _ _) (SpmdShuffle _ _))
+      true]
+    [_ false]))
 
 ;; Whether inlining handed BEFORE back as it is, so its parent can keep the
 ;; child's id: a variable that kept its name, or a node without a rule.
@@ -10806,6 +10804,58 @@
             shadowed
             -1
             children))]
+      [(Match match-box)
+        (when (= subst.len 0) (return (Ok expr)))
+        (match (__tl-box-place match-box)
+          [(Match scrutinee arms)
+            (let
+              [rewritten-scrutinee : ast.AstExpr
+                (try
+                  (lower-spmd-inline-expr-with-children
+                    ctx
+                    function-state
+                    env
+                    type-env
+                    (lower-context-expr-get ctx scrutinee)
+                    subst
+                    shadowed
+                    children))]
+              [out (ast.ast-match-arm-list-with-capacity arms.len)]
+              (for [index (iterator.range 0 arms.len)]
+                (match (owned_view.compiler-owned-element-view arms.slots index)
+                  [(Arm pat body)
+                    (let
+                      [bs (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil)]
+                      [s (lower-spmd-inline-subst-remove subst -1)]
+                      [sh : LowerIdSet (lower-id-set-copy (& shadowed) 0)]
+                      [rb : ast.AstExpr
+                        (begin
+                          (while (not (tc_core.tc-name-id-list-empty? bs))
+                            (let
+                              [name : i64 (tc_core.tc-name-id-list-head bs)]
+                              (set! s (lower-spmd-inline-subst-remove s name))
+                              (set! sh (lower-id-set-insert sh name)))
+                            (set! bs (tc_core.tc-name-id-list-rest bs)))
+                          (try
+                            (lower-spmd-inline-expr-with-children
+                              ctx
+                              function-state
+                              env
+                              type-env
+                              (lower-context-expr-get ctx body)
+                              (& s)
+                              (& sh)
+                              children)))]
+                      (ast.ast-match-arm-list-push
+                        (&mut out)
+                        (ast.ast-match-arm pat (lower-context-expr-push ctx rb))))]))
+              (Ok
+                (lower-context-expr-get
+                  ctx
+                  (ast.ast-expr-match-with-pools
+                    (tc_core.tc-context-pools ctx)
+                    (lower-context-expr-push ctx rewritten-scrutinee)
+                    out))))])]
       [(Let let-box)
         (match (__tl-box-place let-box)
           [(Let bindings body-box)
