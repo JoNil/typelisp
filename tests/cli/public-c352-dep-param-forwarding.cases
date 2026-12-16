@@ -3,8 +3,9 @@
 # is (from a body that does nothing else, too), in a lambda of another
 # type, or to a helper called inside its arena (#12001, #12005). The app's
 # function that may store an allocation is rejected at the call, as one
-# package does; one that stores a literal or a scalar is not. Each rejected
-# program would read freed memory.
+# package does; one that stores a literal or a scalar, or that mutually
+# recursive forwarders call outside any arena, is not. Each rejected program
+# would read freed memory.
 do none
 target -
 opt -
@@ -93,6 +94,65 @@ file ok/src/main.tl
 
 (define (main) : i64 (L.run num) (L.run2 lit) (L.fw lit) kk.n)
 end-file
+file dep2/typelisp.pkg
+(package (name "dep2") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep2/src/lib.tl
+(module dep2.src.lib)
+
+(define (ma [f : (-> unit)] [n : i64]) : unit (if (= n 0) (f) (mb f (- n 1))))
+
+(define (mb [f : (-> unit)] [n : i64]) : unit (ma f n))
+
+(define (mrun [f : (-> unit)]) : unit (mb f 2))
+end-file
+file dep3/typelisp.pkg
+(package (name "dep3") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep3/src/lib.tl
+(module dep3.src.lib)
+(import stdlib.arena)
+
+(define (wa [f : (-> unit)] [n : i64]) : unit
+  (if (= n 0) (with-arena z (f)) (wb f (- n 1))))
+
+(define (wb [f : (-> unit)] [n : i64]) : unit (wa f n))
+
+(define (wrun [f : (-> unit)]) : unit (wb f 2))
+end-file
+file mutual/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep2 "../dep2")))
+end-file
+file mutual/src/main.tl
+(import stdlib.string)
+(import dep2.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+
+(define (main) : i64 (L.mrun keep) (if (= (string.string-length (& kk.text)) 9) 3 7))
+end-file
+file mutual-arena/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep3 "../dep3")))
+end-file
+file mutual-arena/src/main.tl
+(import stdlib.string)
+(import dep3.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define (keep) : unit (set! kk.text (string.append "safe" "-text")))
+
+(define (main) : i64 (L.wrun keep) (string.string-length (& kk.text)))
+end-file
+
 step wrap
 run build --manifest-path "{{dir}}/wrap/typelisp.pkg" --target {{host-target}}
 exit 1
@@ -117,6 +177,20 @@ step pure-src
 run build --manifest-path "{{dir}}/pure/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
 exit 1
 stderr contains error[E0205]: typecheck: cannot pass `keep` to `fw`: it calls the function inside an arena scope
+step mutual-arena
+run build --manifest-path "{{dir}}/mutual-arena/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `wrun`: it calls the function inside an arena scope
+step mutual-arena-src
+run build --manifest-path "{{dir}}/mutual-arena/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `wrun`: it calls the function inside an arena scope
+step mutual
+run run --manifest-path "{{dir}}/mutual/typelisp.pkg" --target {{host-target}}
+exit 3
+step mutual-src
+run run --manifest-path "{{dir}}/mutual/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
 step ok
 run run --manifest-path "{{dir}}/ok/typelisp.pkg" --target {{host-target}}
 exit 3

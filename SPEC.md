@@ -7917,11 +7917,13 @@ parameter inside such a form is not checked there: each call that passes it a
 function value checks that function as if called under a scoped arena. So
 does one that passes the parameter, or a lambda naming it, to a function that
 calls it inside such a form, or to any function from inside one (#12001,
-#12005). A package dependency is checked against its own function
+#12005), mutually recursive forwarders included. A package dependency is checked against its own function
 values only, so its interface names the types of the other function values
 its checks took to store nothing, and the program that uses it checks its own
 functions and lambdas of those types again, as one package does (E0205 at the
-function, #11694). The
+function, #11694). Not covered: a dependency's lambda that names its function
+parameter and reaches such a form other than as a call's argument, through a
+local, a struct field, a global or a return. The
 answer comes from a summary of every checked body, so it is reported once the
 whole program is checked. A call inside `unsafe` is exempt: the caller states
 the store's lifetime obligation itself, and that exemption uses the block.

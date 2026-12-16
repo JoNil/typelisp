@@ -110347,8 +110347,8 @@
 
 ;; Whether `callee` writes arena-store key `key`, from a scan of its own body
 ;; and of those it passes its parameters on to (`tc-arena-store-forward!`).
-;; Inside a cycle of such calls, passing one on to where it is asked adds
-;; nothing; any other unfinished answer is taken as yes.
+;; Inside a cycle of such calls an unfinished answer is no, and a no that took
+;; one further out is not kept: that one's own scan still follows every call.
 (define (tc-arena-store-invokes
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -110361,14 +110361,22 @@
     [known : arena_store_nodes.Map
       (unsafe
         (deref state).arena-invokes)]
-    ;; Key (-1, 0) holds how many are unfinished; the nth is -2 - n.
+    ;; Key (-1, 0) holds how many are unfinished, the nth being -2 - n, and
+    ;; (-1, 1) the outermost one an unfinished scan took.
     [answer : i64
       (arena_store_nodes.get-value-or (& known) (tuple callee key) -1)]
     [depth : i64 (arena_store_nodes.get-value-or (& known) (tuple -1 0) 0)]
+    [took : i64 (arena_store_nodes.get-value-or (& known) (tuple -1 1) depth)]
     (when (>= answer 0) (return (= answer 1)))
-    (when (< answer -1) (return (!= answer (- -2 depth))))
+    (when
+      (< answer -1)
+      (when
+        (< (- -2 answer) took)
+        (tc-arena-store-invokes-put! state (tuple -1 1) (- -2 answer)))
+      (return false))
     (tc-arena-store-invokes-put! state (tuple callee key) (- -3 depth))
     (tc-arena-store-invokes-put! state (tuple -1 0) (+ depth 1))
+    (tc-arena-store-invokes-put! state (tuple -1 1) (+ depth 1))
     (set!
       answer
       (with-scratch
@@ -110395,8 +110403,24 @@
           (if (global_effects.direct-writer? (& collector.graph) callee key)
             1
             0))))
-    (tc-arena-store-invokes-put! state (tuple -1 0) depth)
-    (tc-arena-store-invokes-put! state (tuple callee key) answer)
+    (let
+      [after : arena_store_nodes.Map
+        (unsafe
+          (deref state).arena-invokes)]
+      [inner : i64 (arena_store_nodes.get-value-or (& after) (tuple -1 1) 0)]
+      (tc-arena-store-invokes-put! state (tuple -1 0) depth)
+      (tc-arena-store-invokes-put!
+        state
+        (tuple -1 1)
+        (if (< inner took)
+          inner
+          took))
+      (tc-arena-store-invokes-put!
+        state
+        (tuple callee key)
+        (if (and (= answer 0) (<= inner depth))
+          -1
+          answer)))
     (= answer 1)))
 
 ;; The key a declaration writes that passes its own parameter as argument
