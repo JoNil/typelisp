@@ -1,0 +1,12 @@
+# A local's address copied into another address-taken local and read back
+# through it keeps the frame of `via-copy` (#11978 review): the text backend
+# calls `peekp` rather than jumping to it (-O2 inlines `via-copy`). The
+# integration fixture runs it at -O0 to -O2.
+args --stdlib-root {{root}}/stdlib
+
+case c346-tail-frame-copy-text
+source tests/integration/tail_frame_copy.tl
+target linux-x86_64 windows-x86_64
+opt 0 1
+in fn _tl_tail_frame_copy_via_copy
+not-contains jmp _tl_tail_frame_copy_peekp
