@@ -233,12 +233,13 @@
   windows
   (extern (fs-win-sleep [milliseconds : u32]) : unit (:symbol "Sleep")))
 
-;: Attempts a Windows rename makes before it reports a transient failure (at
-;: most 100 ms of sleep). Windows refuses to move a directory while a
-;: descendant is open, which callers expect to see promptly.
+;: Attempts a Windows rename (or a caller's own short retry, such as a copy)
+;: makes before it reports a transient failure: at most 100 ms of sleep.
+;: Windows refuses to move a directory while a descendant is open, which
+;: callers expect to see promptly.
 (cfg
   windows
-  (define fs-windows-rename-retry-attempts : i64
+  (define fs-windows-transient-retry-attempts : i64
     5))
 
 ;: Attempts a Windows file or directory delete makes before it reports a
@@ -771,7 +772,7 @@
               (cast 0 : i32)))
             (if (fs-windows-retry-failed-attempt?
               attempt
-              fs-windows-rename-retry-attempts)
+              fs-windows-transient-retry-attempts)
               (set! attempt (+ attempt 1))
               (set! done true))
             (begin
@@ -3953,7 +3954,7 @@
       (while (< attempt fs-windows-delete-retry-attempts)
         (+= slept (fs-windows-transient-retry-pause-ms attempt))
         (when
-          (< attempt fs-windows-rename-retry-attempts)
+          (< attempt fs-windows-transient-retry-attempts)
           (+= rename-slept (fs-windows-transient-retry-pause-ms attempt)))
         (+= attempt 1))
       (fs-test-assert-i64-eq slept 3000 "delete retries sleep at most 3 s")
