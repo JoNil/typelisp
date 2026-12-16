@@ -233,13 +233,21 @@
   windows
   (extern (fs-win-sleep [milliseconds : u32]) : unit (:symbol "Sleep")))
 
-;: Attempts a Windows path operation makes before it reports a transient
-;: failure. Something outside the process (a scanner, most likely) can hold a
-;: just-run executable open without delete sharing for over a second after its
-;: last handle closed (#11944, C353): 25 attempts sleep at most 3 s in all.
+;: Attempts a Windows rename makes before it reports a transient failure (at
+;: most 100 ms of sleep). Windows refuses to move a directory while a
+;: descendant is open, which callers expect to see promptly.
 (cfg
   windows
   (define fs-windows-transient-retry-attempts : i64
+    5))
+
+;: Attempts a Windows delete makes before it reports a transient failure.
+;: Something outside the process (a scanner, most likely) can hold a just-run
+;: executable open without delete sharing for over a second after its last
+;: handle closed (#11944, C353): 25 attempts sleep at most 3 s in all.
+(cfg
+  windows
+  (define fs-windows-unlink-retry-attempts : i64
     25))
 
 ;: Return true for Win32 errors that antivirus, the indexer or a pending delete
@@ -339,7 +347,7 @@
               [code : i64 (cast (fs-win-get-last-error) : i64)]
               (if (and
                 (fs-windows-transient-error-code? code)
-                (< attempt fs-windows-transient-retry-attempts))
+                (< attempt fs-windows-unlink-retry-attempts))
                 (begin
                   (fs-windows-transient-retry-pause attempt)
                   (set! attempt (+ attempt 1)))
@@ -3914,16 +3922,24 @@
       [code : i64 0]
       [attempt : i64 1]
       [slept : i64 0]
+      [rename-slept : i64 0]
       (while (< code 200)
         (fs-test-assert-bool-eq
           (fs-windows-transient-error-code? code)
           (or (= code 5) (= code 32) (= code 33) (= code 145))
           "only Win32 5, 32, 33 and 145 retry")
         (+= code 1))
-      (while (< attempt fs-windows-transient-retry-attempts)
+      (while (< attempt fs-windows-unlink-retry-attempts)
         (+= slept (fs-windows-transient-retry-pause-ms attempt))
+        (when
+          (< attempt fs-windows-transient-retry-attempts)
+          (+= rename-slept (fs-windows-transient-retry-pause-ms attempt)))
         (+= attempt 1))
-      (fs-test-assert-i64-eq slept 3000 "transient retries sleep at most 3 s"))))
+      (fs-test-assert-i64-eq slept 3000 "delete retries sleep at most 3 s")
+      (fs-test-assert-i64-eq
+        rename-slept
+        100
+        "rename retries sleep at most 100 ms"))))
 
 (cfg
   (all test windows)

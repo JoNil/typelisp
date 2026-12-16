@@ -1765,6 +1765,7 @@ coverage	value:stdlib.fs/fs-windows-obj-dont-reparse	unreviewed
 coverage	value:stdlib.fs/fs-windows-rename-max-units	unreviewed
 coverage	value:stdlib.fs/fs-windows-synchronize	unreviewed
 coverage	value:stdlib.fs/fs-windows-transient-retry-attempts	unreviewed
+coverage	value:stdlib.fs/fs-windows-unlink-retry-attempts	unreviewed
 coverage	value:stdlib.fs/owned-tree-max-depth	unreviewed
 coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-at-fdcwd	unreviewed
 coverage	value:stdlib.fs_rooted_linux/fs-linux-rooted-at-removedir	unreviewed
