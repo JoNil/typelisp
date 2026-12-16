@@ -9783,6 +9783,7 @@
     (tc_core.tc-context-macro-state ctx)
     name
     (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id ctx) -1 ctx)
+    false
     false))
 
 ;; NAME, free in a helper body of module CTX spliced into a loop body: its
