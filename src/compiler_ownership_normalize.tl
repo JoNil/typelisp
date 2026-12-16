@@ -19112,6 +19112,15 @@
     (OwnershipArenaLender (typed.typed-handle-copy site) anchor kind region))
   (- (array-length lenders) 1))
 
+;; The bit of operand `at` in a call's `OwnershipNormalizeArena.moves` masks:
+;; from 63 on one bit stands for every operand, so none of them is exempt.
+(define (normalize-operand-bit [at : i64]) : i64
+  (shl
+    1
+    (if (< at 63)
+      at
+      63)))
+
 ;; The places (from, to) between which call node `index` may move content
 ;; (`OwnershipNormalizeArena.moves`), where -1 outlives the body, each with
 ;; the node if it may allocate through `from`, else -1.
@@ -19137,7 +19146,7 @@
           (let
             [operand : i64
               (normalize-lender-place (& w.state) (& w.store) index at)]
-            [bit : i64 (shl 1 (bit-and (- at first) 63))]
+            [bit : i64 (normalize-operand-bit (- at first))]
             [time : i64
               (if (= (bit-and bit (array-ref input.moves (+ record 4))) 0)
                 -1
@@ -19158,7 +19167,7 @@
                   (unless
                     (=
                       (bit-and
-                        (shl 1 (bit-and (- other first) 63))
+                        (normalize-operand-bit (- other first))
                         (array-ref input.moves (+ record 3)))
                       0)
                     (normalize-lender-moved!
@@ -19245,7 +19254,9 @@
                 (for [operand (iterator.range first count)]
                   (unless
                     (=
-                      (bit-and written (shl 1 (bit-and (- operand first) 63)))
+                      (bit-and
+                        written
+                        (normalize-operand-bit (- operand first)))
                       0)
                     (normalize-lender-moved!
                       (& w.state)
@@ -19795,9 +19806,9 @@
     [other : i64 0]
     (when (< ended 0) (return (Ok -1)))
     ;; What a call keeps past the body outlives this one: an arena that no
-    ;; `ArenaEnd` ends is found here. Past 63 operands a call's masks alias.
+    ;; `ArenaEnd` ends is found here.
     (when
-      (and (>= nodes.program 0) (< operand 63))
+      (>= nodes.program 0)
       (for [id (iterator.range 0 (* words 64))]
         (when
           (and

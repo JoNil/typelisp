@@ -150448,7 +150448,7 @@
               [param : ast.AstType
                 (ast.ty-node-get (ast.ty-node-list-get params at))]
               [parts : i64 (tc-flow-parts ctx (& param) false)]
-              [bit : i64 (shl 1 (bit-and at 63))]
+              [bit : i64 (ownership_normalize.normalize-operand-bit at)]
               (when
                 (!= (bit-and parts 16) 0)
                 (set! written (bit-or written bit)))
@@ -150459,9 +150459,9 @@
                 (!= (bit-and parts 14) 0)
                 (set! handles (bit-or handles bit)))
               (when (!= parts 0) (set! held (bit-or held bit)))
-              ;; Past 64 parameters a bit stands for several.
+              ;; From 63 on a bit stands for several, an owner among others.
               (when
-                (and (< at 64) (tc-call-flow-owner? (& param) (not construct?)))
+                (and (< at 63) (tc-call-flow-owner? (& param) (not construct?)))
                 (set! owners (bit-or owners bit)))
               ;; Anything can be allocated through a handle, or held by a function.
               (when
@@ -150643,7 +150643,7 @@
           0
           (array-ref store.occurrences node).child-count))]
       (unless
-        (= (bit-and called (shl 1 (bit-and at 63))) 0)
+        (= (bit-and called (ownership_normalize.normalize-operand-bit at)) 0)
         (let
           [child : i64
             (cast

@@ -1,0 +1,3 @@
+# Safety corpus cases: a call's masks past 63 parameters (#11953).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+call_flow_wide_owner_reject|check-fail|tests/safety/call_flow_wide_owner_reject.tl|tests/safety/call_flow_wide_owner_reject.tl:156:5|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later

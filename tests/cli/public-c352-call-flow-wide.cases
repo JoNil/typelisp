@@ -1,0 +1,164 @@
+# A dependency's `:invalidate` call with its owner past parameter 62, where a
+# call's masks share one bit (#11953), and a dependency's store into its own
+# global under the caller's arena (#11678), and a dependency that gives C a
+# callback that C may call later under another arena (#11702). Each rejected
+# program would read freed memory.
+do none
+target -
+opt -
+
+case call-flow-wide
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct H (a arena.Arena) (n i64))
+(defstruct Slot (text String))
+
+(define kept : Slot (Slot ""))
+
+(define (mks [a : arena.Arena]) : String
+  (let [h (H a 1)] (in-arena h.a (string.append "ab" "cd"))))
+
+(define (wide63 [f : (-> String unit)] [x1 : i64] [x2 : i64] [x3 : i64] [x4 : i64] [x5 : i64] [x6 : i64] [x7 : i64] [x8 : i64] [x9 : i64] [x10 : i64] [x11 : i64] [x12 : i64] [x13 : i64] [x14 : i64] [x15 : i64] [x16 : i64] [x17 : i64] [x18 : i64] [x19 : i64] [x20 : i64] [x21 : i64] [x22 : i64] [x23 : i64] [x24 : i64] [x25 : i64] [x26 : i64] [x27 : i64] [x28 : i64] [x29 : i64] [x30 : i64] [x31 : i64] [x32 : i64] [x33 : i64] [x34 : i64] [x35 : i64] [x36 : i64] [x37 : i64] [x38 : i64] [x39 : i64] [x40 : i64] [x41 : i64] [x42 : i64] [x43 : i64] [x44 : i64] [x45 : i64] [x46 : i64] [x47 : i64] [x48 : i64] [x49 : i64] [x50 : i64] [x51 : i64] [x52 : i64] [x53 : i64] [x54 : i64] [x55 : i64] [x56 : i64] [x57 : i64] [x58 : i64] [x59 : i64] [x60 : i64] [x61 : i64] [x62 : i64]
+  [o : (arena.Arena r) (:invalidate r)]) : unit
+  (f (mks o))
+  (arena.destroy-safe! o))
+
+(define (wide64 [f : (-> String unit)] [x1 : i64] [x2 : i64] [x3 : i64] [x4 : i64] [x5 : i64] [x6 : i64] [x7 : i64] [x8 : i64] [x9 : i64] [x10 : i64] [x11 : i64] [x12 : i64] [x13 : i64] [x14 : i64] [x15 : i64] [x16 : i64] [x17 : i64] [x18 : i64] [x19 : i64] [x20 : i64] [x21 : i64] [x22 : i64] [x23 : i64] [x24 : i64] [x25 : i64] [x26 : i64] [x27 : i64] [x28 : i64] [x29 : i64] [x30 : i64] [x31 : i64] [x32 : i64] [x33 : i64] [x34 : i64] [x35 : i64] [x36 : i64] [x37 : i64] [x38 : i64] [x39 : i64] [x40 : i64] [x41 : i64] [x42 : i64] [x43 : i64] [x44 : i64] [x45 : i64] [x46 : i64] [x47 : i64] [x48 : i64] [x49 : i64] [x50 : i64] [x51 : i64] [x52 : i64] [x53 : i64] [x54 : i64] [x55 : i64] [x56 : i64] [x57 : i64] [x58 : i64] [x59 : i64] [x60 : i64] [x61 : i64] [x62 : i64] [x63 : i64]
+  [o : (arena.Arena r) (:invalidate r)]) : unit
+  (f (mks o))
+  (arena.destroy-safe! o))
+
+(define (keep) : unit (set! kept.text (string.append "safe" "-text")))
+end-file
+file wide63/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file wide63/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define held : String "")
+
+(define (hold [s : String]) : unit (set! held s))
+
+(define (main) : i64
+  (L.wide63 hold 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 (arena.make))
+  (string.string-length (& held)))
+end-file
+file wide64/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file wide64/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define held : String "")
+
+(define (hold [s : String]) : unit (set! held s))
+
+(define (main) : i64
+  (L.wide64 hold 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 (arena.make))
+  (string.string-length (& held)))
+end-file
+file store/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file store/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [a (arena.make)]
+    (in-arena a (L.keep))
+    (arena.destroy-safe! a)
+    (string.string-length (& L.kept.text))))
+end-file
+
+file cdep/typelisp.pkg
+(package (name "cdep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file cdep/src/lib.tl
+(module cdep.src.lib)
+(extern (c-reg [cb : (-> unit)]) : unit (:symbol "c_reg"))
+(extern (c-fire) : unit (:symbol "c_fire"))
+(define (reg [cb : (-> unit)]) : unit (c-reg cb))
+(define (fire) : unit (c-fire))
+end-file
+file callback/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (cdep "../cdep")))
+end-file
+file callback/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import cdep.src.lib as L)
+(defstruct K (text String))
+(define kk : K (K ""))
+(define (save) : unit (set! kk.text (string.append "safe" "-text")))
+(define (main) : i64
+  (let [a (arena.make)]
+    (L.reg save)
+    (in-arena a (L.fire))
+    (arena.destroy-safe! a)
+    (string.string-length (& kk.text))))
+end-file
+
+file raw-callback.tl
+;; #11702: C may keep a callback and call it later under another arena, so a
+;; plain function value cannot be given to C at all; only a `CFunc` can.
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct K
+  (text String))
+
+(define kk : K
+  (K ""))
+
+(extern (c-reg [cb : (-> unit)]) : unit (:symbol "c_reg"))
+(extern (c-fire) : unit (:symbol "c_fire"))
+
+(define (save) : unit
+  (set! kk.text (string.append "safe" "-text")))
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    (c-reg save)
+    (in-arena a (c-fire))
+    (arena.destroy-safe! a)
+    (string.string-length (& kk.text))))
+end-file
+
+step wide63
+run build --manifest-path "{{dir}}/wide63/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0212]: typecheck: an :invalidate call cannot pass a value tied to the arena it destroys
+step wide64
+run build --manifest-path "{{dir}}/wide64/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0212]: typecheck: an :invalidate call cannot pass a value tied to the arena it destroys
+step store
+run build --manifest-path "{{dir}}/store/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot call `keep` here: it allocates in the active arena and may store an allocation into a global
+step callback
+run build --manifest-path "{{dir}}/callback/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0200]: typecheck: raw C function pointer requires an explicit CFunc type
+step raw-callback
+run check "{{dir}}/raw-callback.tl"
+exit 1
+stderr contains error[E0200]: typecheck: raw C function pointer requires an explicit CFunc type
