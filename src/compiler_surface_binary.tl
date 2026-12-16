@@ -18,7 +18,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-binary-push-string!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
-    [text : String])
+    [text : (& str)])
     (:cold) : unit
     (let
       [length : i64 (surface-binary-string-length text)]
