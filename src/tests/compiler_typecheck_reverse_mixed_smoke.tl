@@ -204,12 +204,11 @@
                     different-ref)
                     [(Ok _) false]
                     [(Err _) true])
-                  (match (compiler_typecheck_core.tc-enum-qualified-variant-lookup-key-id
-                    ctx
-                    other-constructor-id
-                    (compiler_typecheck_core.tc-context-module-id ctx))
-                    [(Some _) false]
-                    [(None) true])
+                  (=
+                    (compiler_typecheck_core.tc-dotted-source-variant-handle
+                      ctx
+                      other-constructor-id)
+                    -1)
                   (match (compiler_typecheck_core.tc-enum-qualified-variant-lookup-handle
                     ctx
                     other-constructor-id)
