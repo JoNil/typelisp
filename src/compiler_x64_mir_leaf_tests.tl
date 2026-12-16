@@ -8310,6 +8310,39 @@ out:
           "one prologue cannot serve both calling arms")))
     (assert-runs-like-legacy (& src) "37|")))
 
+;; The prologue of `gate` heads the block both frameless arms jump to, which
+;; only jumps on into its loop. A jump from an arm runs that prologue first.
+(test
+  mir-cold-jumps-into-the-wrap-entry-run-its-prologue
+  (let
+    [src
+      "(define seen : i64 1)
+(define flip : i64 0)
+(define (note [k : i64]) (:cold) : i64
+  (if (> k 1000) (note (- k 1000)) (begin (set! seen (% (+ (* seen 3) k) 1000003)) seen)))
+(define (gate [a : i64] [b : i64]) (:cold) : i64
+  (if (< a 0)
+    b
+    (begin
+      (if (> b 2) (set! flip (+ flip b)) (set! flip (- flip a)))
+      (while (< (note a) 500000) (set! flip (+ flip 1)))
+      (+ flip b))))
+(define (main) : i64
+  (let [t : i64 0] [i : i64 -2]
+    (while (< i 7)
+      (set! t (% (+ (* t 7) (gate i (- 5 i))) 1000003))
+      (set! i (+ i 1)))
+    (bit-and (+ t seen) 127)))
+"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (src-unit (& src) target 2)]
+        (test.assert-i64-eq (late-prologues (& u) "gate") 1 "gate is wrapped")))
+    (assert-runs-like-legacy (& src) "2|")))
+
 (test
   mir-warm-frames-home-a-value-in-rbp
   ;; `busy` keeps more values across its calls than there are other

@@ -2949,7 +2949,8 @@
 
 ;; Branch to block `bi` (not the fall-through), duplicating it in place when
 ;; it is a return-only block, as the legacy layout does. A block that only
-;; jumps on, with no moves on that edge, is branched past.
+;; jumps on, with no moves on that edge, is branched past, but for the wrap
+;; entry: its prologue runs first.
 (define (emit-jump-or-ret!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -2958,9 +2959,12 @@
   [bi : i64]) : bool
   (let
     [at : i64 bi]
+    [wrapped? : bool (> (array-length ctx.wr.group) 0)]
     (for [_ (it.range 0 seq.len)]
       (when
-        (!= (blk-instrs seq at).len (+ (array-ref ctx.blk-phi-end at) 1))
+        (or
+          (and wrapped? (= at ctx.wr.entry))
+          (!= (blk-instrs seq at).len (+ (array-ref ctx.blk-phi-end at) 1)))
         (break))
       (match (blk-only seq ctx at)
         [(Jump t)
@@ -2971,7 +2975,7 @@
                 (< tb 0)
                 (= tb at)
                 (and
-                  (> (array-length ctx.wr.group) 0)
+                  wrapped?
                   (!= (array-ref ctx.wr.group tb) (array-ref ctx.wr.group at)))
                 (phi-edge-moves?
                   ctx
@@ -8642,12 +8646,51 @@
       to-true?]
     [_ false]))
 
+;; Mark the block of label `l` in `hot`.
+(define (mark-hot!
+  [lbls : (& lmap.Map)]
+  [hot : (&mut (__tl_dyn-array bool))]
+  [l : i64]) : unit
+  (let
+    [t : i64 (lbl-of lbls l)]
+    (when (>= t 0) (set! (array-ref hot t) true))))
+
+;; Mark in `hot` the blocks of `seq` a jump, a switch or a branch predicted
+;; taken enters.
+(define (mark-hot-entries!
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [lbls : (& lmap.Map)]
+  [hot : (&mut (__tl_dyn-array bool))]) : unit
+  (for [k (it.range 0 seq.len)]
+    (set! (array-ref hot k) false))
+  (for [k (it.range 0 seq.len)]
+    (let
+      [bk (blk-instrs seq k)]
+      (when
+        (> bk.len 0)
+        (match (& (array-ref bk.slots (- bk.len 1)))
+          [(Jump t) (mark-hot! lbls hot t)]
+          [(or (Branch c t f) (TotalEnumBranch c t f))
+            (when (hot-edge? bk (& c) true) (mark-hot! lbls hot t))
+            (when
+              (and (!= f t) (hot-edge? bk (& c) false))
+              (mark-hot! lbls hot f))]
+          [(or (Switch _ _ cases dl) (TotalEnumSwitch _ _ cases dl _))
+            (mark-hot! lbls hot dl)
+            (for [c (it.range 0 cases.len)]
+              (match (ir.compiler-ir-switch-case-seq-borrow cases c)
+                [(Case _ cl) (mark-hot! lbls hot cl)]))]
+          [_ unit])))))
+
 ;; Whether block `bi` is a sentinel arm (the legacy layout's
 ;; `region-sentinel`): only a `jump` to its IR successor, a Phi join that
-;; takes at most two literals from it, entered by branches alone, after an arm
-;; that jumps to that join too, outside loops. Out of line, that arm falls
-;; into the join.
-(define (sentinel-arm? [seq : (& ir.CompilerIrBlockSeq)] [bi : i64]) : bool
+;; takes at most two literals from it, entered by branches alone (not `hot`),
+;; after an arm that jumps to that join too, outside loops. Out of line, that
+;; arm falls into the join.
+(define (sentinel-arm?
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [hot : (& (__tl_dyn-array bool))]
+  [bi : i64]) : bool
   (when (or (< bi 2) (>= (+ bi 1) seq.len)) (return false))
   (let
     [ins (blk-instrs seq bi)]
@@ -8662,6 +8705,7 @@
     [phis : i64 0]
     (unless
       (and
+        (not (array-ref hot bi))
         (= ins.len 1)
         (> prev.len 0)
         (match (& (array-ref ins.slots 0))
@@ -8684,25 +8728,7 @@
                   [(or (I64 _) (Bool _)) unit]
                   [_ (return false)]))))]
         [_ (break)]))
-    (when (or (= phis 0) (> phis 2)) (return false))
-    (for [k (it.range 0 seq.len)]
-      (let
-        [bk (blk-instrs seq k)]
-        (when
-          (> bk.len 0)
-          (match (& (array-ref bk.slots (- bk.len 1)))
-            [(Jump t) (when (= t lbl) (return false))]
-            [(or (Branch c t f) (TotalEnumBranch c t f))
-              (when
-                (and (or (= t lbl) (= f lbl)) (hot-edge? bk (& c) (= t lbl)))
-                (return false))]
-            [(or (Switch _ _ cases dl) (TotalEnumSwitch _ _ cases dl _))
-              (when (= dl lbl) (return false))
-              (for [c (it.range 0 cases.len)]
-                (match (ir.compiler-ir-switch-case-seq-borrow cases c)
-                  [(Case _ cl) (when (= cl lbl) (return false))]))]
-            [_ unit]))))
-    true))
+    (and (> phis 0) (<= phis 2))))
 
 ;; Fill `order` (and its inverse `pos`) with the layout of `seq`: frameless
 ;; blocks first, then the framed ones. The Win64 unwind range covers those,
@@ -8720,6 +8746,7 @@
     [back? : bool false]
     [span : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
     [sent : (__tl_dyn-array bool) (__tl_make-array bool n)]
+    [hot : (__tl_dyn-array bool) (__tl_make-array bool n)]
     (for [bi (it.range 0 (+ n 1))]
       (set! (array-ref span bi) 0))
     ;; IR order first: a block without a terminator keeps it whole.
@@ -8735,8 +8762,9 @@
       (set!
         (array-ref span bi)
         (+ (array-ref span bi) (array-ref span (- bi 1)))))
+    (mark-hot-entries! seq lbls (&mut hot))
     (for [bi (it.range 0 n)]
-      (set! (array-ref sent bi) (sentinel-arm? seq bi)))
+      (set! (array-ref sent bi) (sentinel-arm? seq (& hot) bi)))
     (for [pass (it.range 0 (pick wrapped? 4 2))]
       (for [bi (it.range 0 n)]
         (let
