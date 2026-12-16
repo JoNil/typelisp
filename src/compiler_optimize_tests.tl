@@ -211,6 +211,7 @@
             (&mut (opt.opt-use-cache-new))
             (& (opt.opt-cfg-context-empty))
             false
+            (&mut (opt.opt-fwd-scratch-empty 0 -1))
             (opt-ctor-adopt-loop-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-ctor-adopt-loop-test-blocks mode (>= mode 3))]
@@ -241,6 +242,7 @@
             (&mut (opt.opt-use-cache-new))
             (& (opt.opt-cfg-context-empty))
             false
+            (&mut (opt.opt-fwd-scratch-empty 0 -1))
             (opt-ctor-adopt-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-ctor-adopt-test-blocks mode (< mode 5))]
@@ -252,6 +254,7 @@
             (&mut (opt.opt-use-cache-new))
             (& (opt.opt-cfg-context-empty))
             false
+            (&mut (opt.opt-fwd-scratch-empty 0 -1))
             (ir.clone-compiler-ir-block-list (& out)))]
         (when
           (< mode 5)
@@ -418,7 +421,7 @@
             (ir.clone-compiler-ir-param-seq (& params))
             (opt-slot-fwd-test-blocks mode false))]
         [out : ir.CompilerIrBlockList
-          (opt.opt-slot-fwd-function-blocks
+          (opt-test-slot-fwd-function-blocks
             23
             (opt.opt-exclusive-sret-var (& input))
             (&mut (opt.opt-use-cache-new))
@@ -720,7 +723,7 @@
         [sret-var : i64 (opt.opt-exclusive-sret-var (& in-func))]
         [_at : unit (opt.opt-function-addr-taken-install! 48 (& in-blocks))]
         [out : ir.CompilerIrBlockList
-          (opt.opt-slot-fwd-function-blocks-with-clean
+          (opt-test-slot-fwd-function-blocks-with-clean
             48
             sret-var
             (& params)
@@ -995,7 +998,7 @@
             false)]
         [_at : unit (opt.opt-function-addr-taken-install! 16 (& in-blocks))]
         [out : ir.CompilerIrBlockList
-          (opt.opt-copy-fwd-function-blocks
+          (opt-test-copy-fwd-function-blocks
             16
             (& params)
             (& clean)
@@ -1357,7 +1360,7 @@
         [sret-bytes : i64 (opt.opt-exclusive-sret-bytes (& in-func))]
         [_at : unit (opt.opt-function-addr-taken-install! 16 (& in-blocks))]
         [out : ir.CompilerIrBlockList
-          (opt.opt-nrvo-function-blocks
+          (opt-test-nrvo-function-blocks
             16
             sret-var
             sret-bytes
@@ -1594,7 +1597,7 @@
             false)]
         [_at : unit (opt.opt-function-addr-taken-install! 40 (& in-blocks))]
         [out : ir.CompilerIrBlockList
-          (opt.opt-copy-fwd-function-blocks
+          (opt-test-copy-fwd-function-blocks
             40
             (& params)
             (& clean)
@@ -1819,7 +1822,7 @@
     [cells : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
     [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& folded))]
     [gvn : ir.CompilerIrBlockList
-      (match (opt.opt-dom-load-cse-blocks
+      (match (opt-test-dom-load-cse-blocks
         (profile_state.compiler-profile-state-metrics
           (profile_state.compiler-profile-state-new))
         type-segment-bases
@@ -2510,19 +2513,19 @@
       (if (opt.opt-sccp-env-any-const? env 0)
         (let
           [rewritten : ir.CompilerIrBlockList
-            (opt.opt-sccp-rewrite-blocks
+            (opt-test-sccp-rewrite-blocks
               type-segment-bases
               (& env)
               (& context)
               (& blocks))]
-          (opt.opt-cfg-simplify-blocks-with-context-result
+          (opt-test-cfg-simplify-blocks-with-context-result
             (Result
               rewritten
               context
               (not (opt.opt-sccp-blocks-change-successors? (& env) blocks)))))
         ;; No constants: the rewrite is the identity and no branch condition
         ;; can have folded to a literal, so the context is valid as-is.
-        (opt.opt-cfg-simplify-blocks-with-context-result
+        (opt-test-cfg-simplify-blocks-with-context-result
           (Result blocks context true)))]))
 
 (define (opt-gvn-blocks-with-context-and-call-memory
@@ -2554,7 +2557,7 @@
         (let
           [_addr-taken : unit
             (opt.opt-function-addr-taken-install! 0 (& blocks))]
-          (match (opt.opt-dom-load-cse-blocks
+          (match (opt-test-dom-load-cse-blocks
             profile-state
             type-segment-bases
             (& context)
@@ -8043,7 +8046,7 @@
     (match block
       [(Block _ block-instrs)
         (ir.compiler-ir-instr-seq-count
-          (opt.opt-dce-instr-seq-array used block-instrs))])))
+          (opt-test-dce-instr-seq-array used block-instrs))])))
 
 (define (compiler-optimize-dce-alloc-self-test) : i64
   (let
@@ -8107,10 +8110,10 @@
     [used : (__tl_dyn-array i32) (opt.opt-collect-blocks-uses-array 5 blocks)]
     [cleaned : ir.CompilerIrInstrSeq
       (cond
-        [(= mode 0) (opt.opt-dce-instr-seq-array used instrs)]
-        [(= mode 1) (opt.opt-dce-instr-seq-array-in-place! used instrs)]
+        [(= mode 0) (opt-test-dce-instr-seq-array used instrs)]
+        [(= mode 1) (opt-test-dce-instr-seq-array-in-place! used instrs)]
         [else
-          (opt.opt-dce-instr-seq-array-escape
+          (opt-test-dce-instr-seq-array-escape
             (ast.ast-node-pool-reader-context-current)
             used
             instrs)])]
@@ -11761,7 +11764,7 @@
     (match func
       [(Function _ p _ _ b _ _)
         (opt.opt-function-addr-taken-install! frame (& b))
-        (match (opt.opt-dom-load-cse-blocks
+        (match (opt-test-dom-load-cse-blocks
           profile
           (ast.ast-node-pool-reader-type-segment-bases)
           (& ctx)
@@ -13249,7 +13252,7 @@
        return -1"))
 
 (define (opt-range-merge-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (opt.opt-bounds-dom-blocks-with-context-result
+  (match (opt-test-bounds-dom-blocks-with-context-result
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt.opt-cfg-context-build-borrowed (& blocks))
     (& (opt-range-merge-params))
@@ -13260,7 +13263,7 @@
     [(Result result _) result]))
 
 (define (opt-range-merge-run-frame [blocks : ir.CompilerIrBlockList]) : i64
-  (match (opt.opt-bounds-dom-blocks-with-context-result
+  (match (opt-test-bounds-dom-blocks-with-context-result
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt.opt-cfg-context-build-borrowed (& blocks))
     (& (opt-range-merge-params))
@@ -13444,7 +13447,7 @@
     (unless
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& in-func))))
       (return false))
-    (match (opt.opt-bounds-dom-blocks-with-context-result
+    (match (opt-test-bounds-dom-blocks-with-context-result
       tsb
       (opt.opt-cfg-context-build-borrowed (& blocks))
       (& params)
@@ -13539,7 +13542,7 @@
          fail:
            return -1")]
     [dom-load-after
-      (match (opt.opt-bounds-dom-blocks-with-context-result
+      (match (opt-test-bounds-dom-blocks-with-context-result
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt.opt-cfg-context-build-borrowed (& dom-load-blocks))
         (& p-i64-ptr)
@@ -36734,7 +36737,7 @@
 (define (opt-thread-pass-result
   [blocks : (& ir.CompilerIrBlockList)]
   [fuel : i64]) : opt.OptBlockListPassResult
-  (opt.opt-thread-const-branch-blocks
+  (opt-test-thread-const-branch-blocks
     (ast.ast-node-pool-reader-type-segment-bases)
     blocks
     16
@@ -54377,7 +54380,7 @@ exit:
       (if change?
         (irt.blocks (str_cat.str-cat "entry:\n" expected "\nreturn"))
         (opt.opt-function-blocks (& func)))]
-    (match (opt.opt-gep-field-rewrite bases func)
+    (match (opt.opt-gep-field-rewrite bases (&mut (opt.opt-use-cache-new)) func)
       [(Result next changed?)
         (test.assert-true
           (and
@@ -62363,7 +62366,7 @@ done:
     (opt.opt-function-addr-taken-install!
       frame
       (& (opt.opt-function-blocks func)))
-    (opt.opt-rotate-ssa-loops
+    (opt-test-rotate-ssa-loops
       regions
       true
       func
@@ -65089,7 +65092,7 @@ done:
         type-segment-bases
         (& params)
         blocks))
-    (opt.opt-load-cse-state-with-caps-and-facts
+    (opt-test-load-cse-state-with-caps-and-facts
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new))
       (opt.opt-load-cse-table-cap-for-size
@@ -65126,7 +65129,7 @@ done:
     [seq : ir.CompilerIrInstrSeq instrs]
     [words : opt.OptExprTable (opt.opt-expr-table-new)]
     [load-state : opt.OptLoadCseState
-      (opt.opt-load-cse-state-with-caps-and-facts
+      (opt-test-load-cse-state-with-caps-and-facts
         (profile_state.compiler-profile-state-metrics
           (profile_state.compiler-profile-state-new))
         (opt.opt-load-cse-table-cap-for-size
@@ -65162,7 +65165,7 @@ done:
         blocks))
     (opt.opt-value-sources-new)
     call-memory
-    (opt.opt-load-cse-state-with-caps-and-facts
+    (opt-test-load-cse-state-with-caps-and-facts
       (profile_state.compiler-profile-state-metrics
         (profile_state.compiler-profile-state-new))
       (opt.opt-load-cse-table-cap-for-size
@@ -72467,7 +72470,11 @@ done:
   (match func
     [(Function name params ret-ty frame blocks function-abi cold?)
       (opt.opt-function-addr-taken-install! frame (& blocks))
-      (match (opt.opt-counter-sink-blocks (& params) frame (& blocks))
+      (match (opt.opt-counter-sink-blocks
+        (& params)
+        frame
+        (&mut (opt.opt-use-cache-new))
+        (& blocks))
         [(Result next changed)
           (Result
             (Function name params ret-ty frame next function-abi cold?)
@@ -74914,7 +74921,7 @@ done:
   [cells : (& cells opt.OptGlobalCellSummary)]
   [name : i64]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (opt.opt-bounds-dom-blocks-with-context-result
+  (match (opt-test-bounds-dom-blocks-with-context-result
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt.opt-cfg-context-build-borrowed (& blocks))
     (& (opt-le-params 1))
@@ -74942,7 +74949,7 @@ done:
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
     [func
-      (opt.opt-len-eq-late-sweep
+      (opt-test-len-eq-late-sweep
         (ast.ast-node-pool-reader-type-segment-bases)
         (& cells.len-eq)
         cells.len-eq-clean
@@ -78649,7 +78656,7 @@ return 0" true)
     [walked-blocks : ir.CompilerIrBlockList
       (let
         [func-2
-          (opt.opt-len-eq-late-sweep
+          (opt-test-len-eq-late-sweep
             (ast.ast-node-pool-reader-type-segment-bases)
             (& cells.len-eq)
             cells.len-eq-clean
@@ -85674,7 +85681,7 @@ done:
              return 0")]
     ;; Both edges reach the exit that reads the phi, so only the whole
     ;; compare chain can collapse.
-    (match (opt.opt-thread-const-branch-blocks
+    (match (opt-test-thread-const-branch-blocks
       (ast.ast-node-pool-reader-type-segment-bases)
       (& blocks)
       3
@@ -85694,7 +85701,7 @@ done:
 ;; passes outside the inliner's priced run), so every fixture is merged both
 ;; ways.
 (define (opt-pcm-run-loops [blocks : ir.CompilerIrBlockList] [loops? : bool]) : ir.CompilerIrBlockList
-  (match (opt.opt-cfg-merge-blocks
+  (match (opt-test-cfg-merge-blocks
     blocks
     32
     loops?
@@ -85954,7 +85961,7 @@ done:
     (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "b")))))
 
 (define (opt-pcm-run [blocks : ir.CompilerIrBlockList]) : opt.OptBlockListPassResult
-  (opt.opt-cfg-merge-blocks blocks 16 true (opt.opt-cfg-merge-blocks-fuel)))
+  (opt-test-cfg-merge-blocks blocks 16 true (opt.opt-cfg-merge-blocks-fuel)))
 
 (define (opt-pcm-changed? [blocks : ir.CompilerIrBlockList]) : bool
   (match (opt-pcm-run blocks)
@@ -88595,7 +88602,7 @@ done:
     false))
 
 (define (opt-t25-thread-result [blocks : ir.CompilerIrBlockList] [frame : i64]) : opt.OptBlockListPassResult
-  (opt.opt-thread-const-branch-blocks
+  (opt-test-thread-const-branch-blocks
     (ast.ast-node-pool-reader-type-segment-bases)
     (& blocks)
     frame
@@ -92997,7 +93004,10 @@ exit:
 (define (opt-late-total-switch-function
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (opt.opt-late-total-switch-function-rewrite type-segment-bases func)
+  (match (opt.opt-late-total-switch-function-rewrite
+    type-segment-bases
+    (&mut (opt.opt-use-cache-new))
+    func)
     [(Result rewritten _) rewritten]))
 
 (define (opt-switch-form-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
@@ -93207,7 +93217,7 @@ exit:
   [profile-state : profile_state.CompilerProfileMetrics]
   [table-cap : i64]
   [kinds-cap : i64]) : opt.OptLoadCseState
-  (opt.opt-load-cse-state-with-caps-and-facts
+  (opt-test-load-cse-state-with-caps-and-facts
     profile-state
     table-cap
     kinds-cap
@@ -105929,6 +105939,7 @@ i0.cont:
                   (&mut (opt.opt-use-cache-new))
                   (& (opt.opt-cfg-context-empty))
                   false
+                  (&mut (opt.opt-fwd-scratch-empty 0 -1))
                   (c290-rewrite-fill8-builtin blocks))]
               [after : ir.CompilerIrFunction
                 (ir.CompilerIrFunction.Function
@@ -105963,6 +105974,7 @@ i0.cont:
                   (&mut (opt.opt-use-cache-new))
                   (& (opt.opt-cfg-context-empty))
                   false
+                  (&mut (opt.opt-fwd-scratch-empty 0 -1))
                   (c290-rewrite-fill8-builtin blocks))]
               [after : ir.CompilerIrFunction
                 (ir.CompilerIrFunction.Function
@@ -105994,6 +106006,7 @@ i0.cont:
                   (&mut (opt.opt-use-cache-new))
                   (& (opt.opt-cfg-context-empty))
                   false
+                  (&mut (opt.opt-fwd-scratch-empty 0 -1))
                   (c290-rewrite-fill8-builtin blocks))]
               [after : ir.CompilerIrFunction
                 (ir.CompilerIrFunction.Function
@@ -107291,7 +107304,7 @@ i0.cont:
   [context : (& opt.OptCfgContext)]
   [verified? : bool]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (opt.opt-global-value-number-function-with-context-cached
+  (opt-test-global-value-number-function-with-context-cached
     type-segment-bases
     context
     verified?
@@ -107480,7 +107493,7 @@ i0.cont:
   [blocks : (& ir.CompilerIrBlockList)]
   [frame : i64]
   [remaining : i64]) : opt.OptBlockListPassResult
-  (opt.opt-bool-branch-fuse-blocks-raw
+  (opt-test-bool-branch-fuse-blocks-raw
     type-segment-bases
     (opt.opt-bool-branch-clone-blocks blocks)
     frame
@@ -107597,7 +107610,7 @@ i0.cont:
       (let
         [seed-facts : opt.OptAliasFacts (opt.opt-alias-empty)]
         [load-state : opt.OptLoadCseState
-          (opt.opt-load-cse-state-with-caps-and-facts
+          (opt-test-load-cse-state-with-caps-and-facts
             profile-state
             opt.opt-load-cse-table-cap-floor
             opt.opt-load-cse-kinds-cap-floor
@@ -109436,7 +109449,7 @@ i0.cont:
           (test.assert-true
             (= (opt.opt-pass-block-storage (& cl-out)) bstorage)
             "const_rewrite no-op must preserve block storage")
-          (match (opt.opt-dom-load-cse-blocks
+          (match (opt-test-dom-load-cse-blocks
             (profile_state.compiler-profile-state-metrics
               (profile_state.compiler-profile-state-new))
             tsb
@@ -109476,7 +109489,7 @@ i0.cont:
                 cached
                 (& fresh)
                 "bounds_dom warms OptUseCache identically to fresh scan")))
-          (match (opt.opt-cfg-simplify-blocks-with-context-result
+          (match (opt-test-cfg-simplify-blocks-with-context-result
             (opt.OptBlockCtxResult.Result
               (opt.opt-function-blocks (& round2.func))
               ctx
@@ -109882,7 +109895,7 @@ i0.cont:
             func
             false))]
       [gen0 : i64 state.body-gen]
-      (match (opt.opt-dom-load-cse-blocks
+      (match (opt-test-dom-load-cse-blocks
         (profile_state.compiler-profile-state-metrics
           (profile_state.compiler-profile-state-new))
         tsb
@@ -110109,6 +110122,7 @@ i0.cont:
           clean
           mem
           (&mut (opt.opt-use-cache-new))
+          (&mut (opt.opt-fwd-scratch-empty 0 sret))
           in-fn)]
       (when
         ssa?
@@ -110441,7 +110455,7 @@ i0.cont:
         (& (opt.opt-function-blocks sf-in)))
       (let
         [sf-out-blks
-          (opt.opt-slot-fwd-function-blocks-with-clean
+          (opt-test-slot-fwd-function-blocks-with-clean
             40
             0
             (& sf-params)
@@ -110725,6 +110739,7 @@ i0.cont:
           (&mut (opt.opt-use-cache-new))
           (& (opt.opt-cfg-context-empty))
           false
+          (&mut (opt.opt-fwd-scratch-empty 0 -1))
           src-over)]
       [out-dst
         (opt.opt-ctor-adopt-function-blocks
@@ -110734,6 +110749,7 @@ i0.cont:
           (&mut (opt.opt-use-cache-new))
           (& (opt.opt-cfg-context-empty))
           false
+          (&mut (opt.opt-fwd-scratch-empty 0 -1))
           dst-over)]
       (test.assert-i64-eq
         (opt-c319-copy-count
@@ -112061,7 +112077,7 @@ i0.cont:
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
-            (opt.opt-copy-fwd-function-blocks
+            (opt-test-copy-fwd-function-blocks
               before-frame
               (& params)
               (& clean)
@@ -112135,7 +112151,7 @@ i0.cont:
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
-            (opt.opt-nrvo-function-blocks
+            (opt-test-nrvo-function-blocks
               before-frame
               sret-var
               sret-bytes
@@ -112204,7 +112220,7 @@ i0.cont:
       (let
         [after : opt.OptPassState
           (opt.opt-pass-with-immutable-blocks
-            (opt.opt-slot-fwd-function-blocks-with-clean
+            (opt-test-slot-fwd-function-blocks-with-clean
               before-frame
               sret-var
               (& params)
@@ -112344,7 +112360,7 @@ i0.cont:
     [before-gen : i64 direct-state.body-gen]
     [after-cfg : opt.OptPassState
       (opt.opt-pass-with-block-ctx
-        (opt.opt-cfg-simplify-blocks-with-context-result
+        (opt-test-cfg-simplify-blocks-with-context-result
           (opt.OptBlockCtxResult.Result
             (opt.opt-function-blocks (& direct-state.func))
             (opt.opt-pass-ctx (& direct-state))
@@ -112813,8 +112829,7 @@ i0.cont:
       (& distinct)
       8
       false
-      (&mut cache1)
-      true)
+      (&mut cache1))
       [(Result _ changed?)
         (test.assert-true
           (not changed?)
@@ -112824,8 +112839,7 @@ i0.cont:
       (& matching)
       8
       true
-      (&mut cache2)
-      true)
+      (&mut cache2))
       [(Result merged changed?)
         (test.assert-true
           changed?
@@ -113451,7 +113465,7 @@ other:
     [t-before : String
       (irt.blocks-text (opt.opt-shallow-copy-blocks (& t-blocks)))]
     [t-res
-      (opt.opt-thread-const-branch-blocks
+      (opt-test-thread-const-branch-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& t-blocks)
         4
@@ -113545,7 +113559,7 @@ other:
         [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
         [ctx (opt.opt-cfg-context-build-borrowed (& blocks))]
         [res
-          (opt.opt-dom-load-cse-blocks
+          (opt-test-dom-load-cse-blocks
             (profile_state.compiler-profile-state-metrics
               (profile_state.compiler-profile-state-new))
             tsb
@@ -113566,3 +113580,698 @@ other:
               (test.assert-true
                 (string.contains (& txt) "add %3, %3")
                 "both arms reuse dominated load via dense kinds snapshot/restore"))]))]))
+
+(define (opt-test-slot-fwd-function-blocks-with-clean
+  [frame : i64]
+  [sret : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [cache : (&mut opt.OptUseCache)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame sret)]
+    (opt.opt-slot-fwd-run frame sret true params clean cache (&mut sc) blocks)))
+
+(define (opt-test-slot-fwd-function-blocks
+  [frame : i64]
+  [sret : i64]
+  [cache : (&mut opt.OptUseCache)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame sret)]
+    (opt.opt-slot-fwd-run
+      frame
+      sret
+      false
+      (& (ir.compiler-ir-param-seq-empty))
+      (& (opt_i64_i64_map.with-capacity 0))
+      cache
+      (&mut sc)
+      blocks)))
+
+(define (opt-test-copy-fwd-function-blocks
+  [frame : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [mem : (& mem opt_i64_i64_map.Map)]
+  [cache : (&mut cache opt.OptUseCache)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [fr : i64 frame]
+    [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+    (opt.opt-copy-fwd-core
+      (&mut fr)
+      -1
+      false
+      params
+      clean
+      mem
+      cache
+      (&mut sc)
+      blocks)))
+
+(define (opt-test-nrvo-function-blocks
+  [frame : i64]
+  [sret : i64]
+  [sret-bytes : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [mem : (& mem opt_i64_i64_map.Map)]
+  [cache : (&mut cache opt.OptUseCache)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame sret)]
+    (opt.opt-nrvo-run
+      frame
+      sret
+      sret-bytes
+      params
+      clean
+      mem
+      cache
+      (&mut sc)
+      blocks)))
+
+(define (opt-test-cfg-simplify-blocks-with-context-result
+  [input : opt.OptBlockCtxResult]) : opt.OptBlockCtxResult
+  (opt.opt-cfg-simplify-blocks-with-context-result-mode input false))
+
+(define (opt-test-cfg-merge-blocks
+  [blocks : ir.CompilerIrBlockList]
+  [frame : i64]
+  [loops? : bool]
+  [fuel : i64]) : opt.OptBlockListPassResult
+  (match (opt.opt-cfg-merge-blocks-try (& blocks) frame loops? fuel false)
+    [(Some next) (opt.OptBlockListPassResult.Result next true)]
+    [(No) (opt.OptBlockListPassResult.Result blocks false)]))
+
+(define (opt-test-bool-branch-fuse-blocks-raw
+  [type-segment-bases : i64]
+  [blocks : ir.CompilerIrBlockList]
+  [frame : i64]
+  [remaining : i64]
+  [cache : (&mut opt.OptUseCache)]) : opt.OptBlockListPassResult
+  (let
+    [built (opt.opt-cfg-index-build (& blocks))]
+    (opt.opt-bool-branch-fuse-blocks-with-index
+      type-segment-bases
+      (& blocks)
+      (& built)
+      frame
+      remaining
+      cache)))
+
+(define (opt-test-thread-const-branch-blocks
+  [type-segment-bases : i64]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [frame : i64]
+  [remaining : i64]) : opt.OptBlockListPassResult
+  (match (opt.opt-thread-const-branch-blocks-with-context
+    type-segment-bases
+    (& (opt.opt-cfg-context-build-borrowed blocks))
+    blocks
+    frame
+    remaining
+    (&mut (opt.opt-use-cache-new)))
+    [(Result next changed?)
+      (if changed?
+        (opt.OptBlockListPassResult.Result next true)
+        (opt.OptBlockListPassResult.Result
+          (opt.opt-shallow-copy-blocks blocks)
+          false))]))
+
+(define (opt-test-bounds-dom-blocks-with-context-result
+  [type-segment-bases : i64]
+  [context : opt.OptCfgContext]
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]
+  [nonneg : (& opt_i64_i64_map.Map)]
+  [len-eq : (& opt.OptLenEqUse)]
+  [blocks : (& ir.CompilerIrBlockList)]) : opt.OptBoundsDomResult
+  (let
+    [cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    (match (opt.opt-bounds-dom-blocks-with-borrowed-context
+      type-segment-bases
+      (& context)
+      params
+      frame
+      nonneg
+      len-eq
+      (&mut cache)
+      blocks)
+      [(Some out next-frame) (opt.OptBoundsDomResult.Result out next-frame)]
+      [(No)
+        (opt.OptBoundsDomResult.Result
+          (opt.opt-gvn-materialize-blocks
+            (& context.doms)
+            (& (__tl_make-array opt.OptGvnBlockResult 0))
+            blocks)
+          frame)])))
+
+(define (opt-test-len-eq-late-sweep
+  [type-segment-bases : i64]
+  [table : (& opt_i64_i64_map.Map)]
+  [clean : (& clean opt_i64_i64_map.Map)]
+  [nonneg : (& opt_i64_i64_map.Map)]
+  [arg-global : (& opt_i64_i64_map.Map)]
+  [context : (& opt.OptCfgContext)]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (let
+    [cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    (opt.opt-len-eq-late-sweep-verified
+      type-segment-bases
+      table
+      clean
+      nonneg
+      arg-global
+      context
+      false
+      (&mut cache)
+      func)))
+
+(define (opt-test-global-value-number-function-with-context-cached
+  [type-segment-bases : i64]
+  [context : (& opt.OptCfgContext)]
+  [verified? : bool]
+  [cache : (&mut opt.OptUseCache)]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (opt.opt-global-value-number-function-with-immutable
+    type-segment-bases
+    context
+    (& (opt_i64_i64_map.new))
+    verified?
+    cache
+    func))
+
+(define (opt-test-rotate-ssa-loops
+  [regions : (&mut regions opt.OptRoundRegions)]
+  [homed? : bool]
+  [func : (& func ir.CompilerIrFunction)]
+  [context : (& opt.OptCfgContext)]
+  [loops : (& loops (Slice opt.OptNaturalLoop))]) : opt.OptFunctionCtxMaybe
+  (for [i (iterator.range 0 (array-length loops))]
+    (match (opt.opt-rotate-ssa-loop-verified
+      regions
+      homed?
+      false
+      func
+      context
+      (& (array-ref loops i)))
+      [(Some next next-context) (return (Some next next-context))]
+      [(No) unit]))
+  (No))
+
+(define (opt-test-sccp-rewrite-blocks
+  [type-segment-bases : i64]
+  [env : (& opt.OptSccpEnv)]
+  [context : (& context opt.OptCfgContext)]
+  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (match (opt.opt-sccp-rewrite-blocks-maybe
+    type-segment-bases
+    env
+    context
+    blocks)
+    [(Some rewritten) rewritten]
+    [(No) (opt.opt-shallow-copy-blocks blocks)]))
+
+(define (opt-test-dce-instr-seq-array
+  [items : (__tl_dyn-array i32)]
+  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (opt.opt-dce-copy-instr-seq (opt.OptDceKeep.Copy) (&mut items) instrs))
+
+(define (opt-test-dce-instr-seq-array-escape
+  [pools : ast.AstNodePoolContext]
+  [items : (__tl_dyn-array i32)]
+  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (opt.opt-dce-copy-instr-seq (opt.OptDceKeep.Escape pools) (&mut items) instrs))
+
+(define (opt-test-dce-instr-seq-array-in-place!
+  [items : (__tl_dyn-array i32)]
+  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (opt.opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
+  instrs)
+
+(define (opt-test-dom-load-cse-blocks
+  [profile-state : profile_state.CompilerProfileMetrics]
+  [type-segment-bases : i64]
+  [context : (& context opt.OptCfgContext)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [call-memory : (& calls opt_i64_i64_map.Map)]
+  [cells : (& cells opt.OptGlobalCellSummary)]
+  [verified? : bool]
+  [frame : i64]
+  [blocks : ir.CompilerIrBlockList]) : opt.OptBlockRewriteResult
+  (match (opt.opt-dom-load-cse-blocks-with-analysis
+    profile-state
+    type-segment-bases
+    context
+    params
+    call-memory
+    cells
+    verified?
+    frame
+    blocks)
+    [(opt.OptDomLoadCseResult.Result out-blocks out-frame changed? _)
+      (opt.OptBlockRewriteResult.Result out-blocks out-frame changed?)]))
+
+(define (opt-test-load-cse-state-with-caps-and-facts
+  [profile-state : profile_state.CompilerProfileMetrics]
+  [table-cap : i64]
+  [kinds-cap : i64]
+  [facts : opt.OptAliasFacts]) : opt.OptLoadCseState
+  (opt.OptLoadCseState
+    facts
+    (opt.opt-load-table-empty)
+    (opt.opt-load-kinds-empty-with-cap (& profile-state) kinds-cap)
+    table-cap
+    0
+    (opt.opt-load-global-bases-empty)
+    profile-state))
+
+(test
+  c356-fwd-csr-mark-hits-parity
+  (match (irt.func
+    "function @csr_parity(a=%0:i64, b=%1:i64, c=%2:bool) -> i64 vars 12 {
+     entry:
+       %3 = add %0, %0 : i64
+       %4 = alloc i64
+       %5 = addr_of %4 storage 1
+       %6 = call callee(%0, %1, %0) : i64
+       branch %2, left, right
+     left:
+       jump join
+     right:
+       jump join
+     join:
+       %7 = phi [%0, left], [%1, right] : i64
+       %8 = add %3, %6 : i64
+       %9 = add %8, %7 : i64
+       return %9
+     }")
+    [(Function _ params _ frame blocks _ _)
+      (let
+        [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+        [view (ir.compiler-ir-block-list-view (& blocks))]
+        [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+        (opt.opt-fwd-ensure-csr! (&mut sc) (& params) (& blocks))
+        ;; Mark %0 (repeated short + Call + Phi) and %4 (AddrOf storage must be excluded).
+        (opt.opt-mark-reset! (&mut sc.marks) frame 8)
+        (opt.opt-mark-push! (&mut sc.marks) 0)
+        (opt.opt-mark-push! (&mut sc.marks) 4)
+        (let
+          [n : i64 (opt.opt-fwd-collect-hits! (&mut sc) 0 0)]
+          [seen-total : i64 0]
+          (test.assert-i64-eq
+            n
+            3
+            "CSR collects exactly 3 hit instructions (%3 add, %6 call, %7 phi; AddrOf excluded)")
+          (for [h (iterator.range 0 n)]
+            (match (opt.opt-fwd-hit-at (& sc) h)
+              [(OptFwdHit hb hp lin hh)
+                (+= seen-total hh)
+                (match (& (array-ref view hb))
+                  [(Block _ ins)
+                    (let
+                      [instr (ir.compiler-ir-instr-seq-borrow ins hp)]
+                      [short (ir.compiler-ir-instr-short-var-uses instr)]
+                      [ref-hits : i64 0]
+                      (if (>= short.second -2)
+                        (begin
+                          (when
+                            (opt.opt-mark-has? (& sc.marks) short.first)
+                            (+= ref-hits 1))
+                          (when
+                            (opt.opt-mark-has? (& sc.marks) short.second)
+                            (+= ref-hits 1)))
+                        (begin
+                          (set! ids.len 0)
+                          (ir.compiler-ir-instr-complex-use-var-ids-into!
+                            instr
+                            (&mut ids))
+                          (for [k (iterator.range 0 ids.len)]
+                            (when
+                              (opt.opt-mark-has?
+                                (& sc.marks)
+                                (array-ref ids.slots k))
+                              (+= ref-hits 1)))))
+                      (test.assert-i64-eq
+                        hh
+                        ref-hits
+                        "CSR hit count matches exact short+complex reference scan")
+                      (test.assert-i64-eq
+                        (- (shr (cast (array-ref sc.dst-at lin) : i64) 1) 1)
+                        (ir.compiler-ir-instr-dst-or instr -1)
+                        "dense dst-at matches compiler-ir-instr-dst-or"))])]))
+          (test.assert-i64-eq
+            seen-total
+            5
+            "repeated short (2) + repeated call args (2) + phi (1) = 5 total hits, AddrOf = 0")))]))
+
+(test
+  c356-cfg-no-mid-term-verified-and-cleared
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [clean-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @clean_cfg(x=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = add %0, 1 : i64
+           return %1
+         }")]
+    [dirty-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @dirty_cfg(x=%0:i64) -> i64 vars 4 {
+         entry:
+           jump done
+           %1 = add %0, 1 : i64
+         done:
+           return %0
+         }")]
+    [s : opt.OptPassState
+      (opt.opt-pass-state
+        tsb
+        (profile_state.compiler-profile-state-new)
+        false
+        clean-fn
+        false)]
+    (test.assert-true
+      (not s.no-mid-term?)
+      "OptPassState starts unverified with no-mid-term? = false")
+    (set! s (opt.opt-pass-ensure-context s))
+    (test.assert-true
+      s.no-mid-term?
+      "full CFG build on clean function sets no-mid-term? = true")
+    (opt.opt-pass-invalidate-body! (&mut s))
+    (test.assert-true
+      (not s.no-mid-term?)
+      "opt-pass-invalidate-body! clears no-mid-term? back to false")
+    (set! s.func dirty-fn)
+    (set! s.analysis (opt.OptAnalysisCache.Empty))
+    (set! s (opt.opt-pass-ensure-context s))
+    (test.assert-true
+      (not s.no-mid-term?)
+      "mid-block terminator keeps no-mid-term? = false after rebuild")
+    (let
+      [ctx (opt.opt-pass-ctx-ref s)]
+      (test.assert-true
+        (not (opt.opt-cfg-index-no-mid-term? (& ctx.doms.index)))
+        "full scan detects mid-block terminator instead of skipping via tail-only"))))
+
+(test
+  c356-addr-taken-monotonic-superset-within-round
+  (let
+    [frame : i64 2]
+    [quiet : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Jump 0))))]
+    [loud0 : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.AddrOf 1 0 1))))]
+    [loud1 : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.AddrOf 0 1 1))))]
+    (opt.opt-function-addr-taken-install! frame (& loud0))
+    (test.assert-true
+      (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0)
+      "installed set marks var 0")
+    ;; Effect stage deleting addr_of keeps monotonic superset valid within the round.
+    (opt.opt-addr-taken-stage-effect!)
+    (opt.opt-addr-taken-refresh! frame (& quiet))
+    (test.assert-true
+      (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0)
+      "within-round refresh retains conservative monotonic superset without rescan")
+    ;; Stage check accepts deleted addr_of under monotonic superset, still catches created addr_of.
+    (opt.opt-rewrite-ice-capture! true)
+    (opt.opt-addr-taken-check-stage! "dce" frame (& quiet))
+    (test.assert-true
+      (string.eq (opt.opt-rewrite-ice-last) "")
+      "monotonic superset accepts deleted addr_of after Effect stage")
+    (opt.opt-addr-taken-check-stage! "dce" frame (& loud1))
+    (test.assert-true
+      (string.eq
+        (opt.opt-rewrite-ice-last)
+        "optimizer: internal error: stage `dce` created addr_of")
+      "monotonic superset still catches newly created addr_of")
+    (opt.opt-rewrite-ice-capture! false)
+    ;; Round/function boundary invalidation clears superset and forces exact rescan.
+    (opt.opt-function-addr-taken-invalidate!)
+    (opt.opt-addr-taken-refresh! frame (& quiet))
+    (test.assert-true
+      (not (opt.opt-addr-taken-var? (& opt.opt-function-addr-taken.marks) 0))
+      "boundary invalidation rescans cleanly and clears dropped addr_of")))
+
+(test
+  c356-o1-ctor-adopt-zero-doms-lazy-csr
+  (match (irt.func
+    "function @o1_zero_doms(sret=%0:u64, src=%1:u64) -> u64 vars 12 {
+     entry:
+       %2 = alloc i64
+       %3 = alloc i64
+       %4 = addr_of %3 storage 2
+       copy_bytes %4, %1, 16
+       %5 = load %4 : i64
+       store_ptr %0, %5 : i64
+       return %0
+     }")
+    [(Function _ params _ frame blocks _ _)
+      (let
+        [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+        [cache : opt.OptUseCache (opt.opt-use-cache-new)]
+        [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty 0 -1)]
+        [empty-ctx : opt.OptCfgContext (opt.opt-cfg-context-empty)]
+        [b1 : ir.CompilerIrBlockList
+          (opt.opt-ctor-adopt-function-blocks
+            tsb
+            frame
+            (ir.clone-compiler-ir-param-seq (& params))
+            (&mut cache)
+            (& empty-ctx)
+            false
+            (&mut sc)
+            blocks)]
+        (test.assert-i64-eq
+          (array-length sc.doms)
+          0
+          "ctor_adopt with ctx-valid?=false builds CFG index only, zero doms")
+        (test.assert-i64-eq
+          (array-length sc.use-offsets)
+          0
+          "ctor_adopt does not build var->use CSR")
+        (test.assert-true
+          (not sc.ready)
+          "ctor_adopt leaves sc.ready=false so CSR stays lazy")
+        (test.assert-true
+          (> (array-length sc.defs) 0)
+          "ctor_adopt populates cheap def-counts")
+        (let
+          [b2 : ir.CompilerIrBlockList
+            (opt.opt-slot-fwd-run
+              frame
+              0
+              false
+              (& (ir.compiler-ir-param-seq-empty))
+              (& (opt_i64_i64_map.with-capacity 0))
+              (&mut cache)
+              (&mut sc)
+              b1)]
+          (test.assert-i64-eq
+            (array-length sc.doms)
+            0
+            "O1 sret-only slot_fwd keeps zero doms")
+          (test.assert-i64-eq
+            (array-length sc.use-offsets)
+            0
+            "O1 sret-only slot_fwd keeps CSR unbuilt")
+          (opt.opt-fwd-ensure-csr! (&mut sc) (& params) (& b2))
+          (test.assert-true
+            (and sc.ready (> (array-length sc.use-offsets) 0))
+            "CSR consumer builds var->use CSR lazily on demand")))]))
+
+(test
+  c356-fwd-same-round-root-and-derived-hit
+  (let
+    [clean : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    [s-ro2 : i64 (ir.compiler-ir-symbol "c356_ro_pair")]
+    [b0 : i64 (opt.opt-direct-call-param-deref-only-bit 0)]
+    [b1 : i64 (opt.opt-direct-call-param-deref-only-bit 1)]
+    (opt_i64_i64_map.insert-ref! (&mut mem) (ir.compiler-ir-symbol-id s-ro2) 0)
+    (opt_i64_i64_map.insert-ref!
+      (&mut clean)
+      (ir.compiler-ir-symbol-id s-ro2)
+      (bit-or (opt.opt-direct-call-clean-memory-bit) (bit-or b0 b1)))
+    ;; (1) opt-fwd-escape-ok?: gep %b -> %p1 followed by copy_bytes %b, %p1 and phi [%b], [%p1].
+    (match (irt.func
+      "function @escape_same_round(c=%0:bool) -> i64 vars 12 {
+       entry:
+         %1 = alloc i64
+         %2 = alloc i64
+         %3 = addr_of %2 storage 2
+         %4 = gep %3, 8 : u8
+         copy_bytes %3, %4, 8
+         branch %0, left, right
+       left:
+         jump join
+       right:
+         jump join
+       join:
+         %5 = phi [%3, left], [%4, right] : u64
+         %6 = load %5 : i64
+         return %6
+       }")
+      [(Function _ params _ frame blocks _ _)
+        (let
+          [sc : opt.OptFwdScratch (opt.opt-fwd-scratch-empty frame -1)]
+          [uses (opt.opt-collect-blocks-uses-array frame (& blocks))]
+          [ctx (opt.OptFwdCtx (& blocks) (& uses) (& clean) (& mem) true)]
+          (opt.opt-fwd-ensure-csr! (&mut sc) (& params) (& blocks))
+          (opt.opt-mark-reset! (&mut sc.marks) frame 16)
+          (opt.opt-mark-push! (&mut sc.marks) 3)
+          (test.assert-true
+            (opt.opt-fwd-escape-ok? ctx (&mut sc) 0 -1 0 0)
+            "same-round gep + copy_bytes(root, derived) + phi(root, derived) must not mismatch hh"))])
+    ;; (2) opt-copy-fwd-function: gep %dst -> %p1 followed by call ro(%dst, %p1).
+    (let
+      [params (irt.params "src=%0:u64, other=%1:u64, idx=%2:i64, cond=%3:bool")]
+      [out
+        (opt-c319-run-copy-fwd
+          -1
+          true
+          params
+          (& clean)
+          (& mem)
+          (str_cat.str-cat
+            "entry:\n"
+            (opt-c319-a2)
+            "copy_bytes %6, %0, 16\n"
+            "%7 = gep %6, 8 : u8\n"
+            "%8 = call c356_ro_pair(%6, %7) : i64\n"
+            "return %8"))]
+      (test.assert-i64-eq
+        (opt-c319-copy-count (& out))
+        0
+        "copy_fwd must forward when same-round RO call uses both root %6 and derived %7"))))
+
+(test
+  c356-block-ctx-no-mid-term-dirty-clears
+  (let
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [clean-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @clean_bctx(x=%0:i64) -> i64 vars 4 {
+         entry:
+           %1 = add %0, 1 : i64
+           return %1
+         }")]
+    [dirty-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @dirty_bctx(x=%0:i64) -> i64 vars 4 {
+         entry:
+           jump done
+           %1 = add %0, 1 : i64
+         done:
+           return %0
+         }")]
+    [dirty-blocks : ir.CompilerIrBlockList
+      (match (& dirty-fn)
+        [(Function _ _ _ _ bs _ _) (ir.clone-compiler-ir-block-list bs)])]
+    [dirty-ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& dirty-blocks))]
+    [s : opt.OptPassState
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          (ir.clone-compiler-ir-function (& clean-fn))
+          false))]
+    (test.assert-true
+      (> (array-ref dirty-ctx.doms.index.post-terminator-state 0) 0)
+      "full CFG build on dirty-blocks records post-terminator-state[0] > 0")
+    (test.assert-true
+      s.no-mid-term?
+      "starting state is clean (no-mid-term? = true)")
+    ;; Changed blocks + full-built dirty ctx must clear no-mid-term?.
+    (let
+      [next : opt.OptPassState
+        (opt.opt-pass-with-block-ctx
+          (opt.OptBlockCtxResult.Result dirty-blocks dirty-ctx true)
+          s)]
+      (test.assert-true
+        (not next.no-mid-term?)
+        "opt-pass-with-block-ctx must clear no-mid-term? when full ctx has post-terminator-state[0] > 0"))
+    ;; Same blocks with stale no-mid-term? = true + full-built dirty ctx must also clear no-mid-term?.
+    (let
+      [sd : opt.OptPassState
+        (opt.opt-pass-state
+          tsb
+          (profile_state.compiler-profile-state-new)
+          false
+          dirty-fn
+          false)]
+      (set! sd.no-mid-term? true)
+      (let
+        [same-blocks : ir.CompilerIrBlockList
+          (opt.opt-function-blocks (& sd.func))]
+        [dctx : opt.OptCfgContext
+          (opt.opt-cfg-context-build-borrowed (& same-blocks))]
+        [next : opt.OptPassState
+          (opt.opt-pass-with-block-ctx
+            (opt.OptBlockCtxResult.Result same-blocks dctx true)
+            sd)]
+        (test.assert-true
+          (not next.no-mid-term?)
+          "opt-pass-with-block-ctx clears no-mid-term? even when same? is true if ctx has post-terminator-state[0] > 0")))
+    ;; Tail-only ctx (post-terminator-state[0] == -1) preserves state.no-mid-term? faithfully.
+    (let
+      [sc-clean : opt.OptPassState
+        (opt.opt-pass-ensure-context
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            (ir.clone-compiler-ir-function (& clean-fn))
+            false))]
+      [cblocks : ir.CompilerIrBlockList
+        (match (& sc-clean.func)
+          [(Function _ _ _ _ bs _ _) (ir.clone-compiler-ir-block-list bs)])]
+      [tail-ctx : opt.OptCfgContext
+        (opt.opt-cfg-context-build-tail-only (& cblocks))]
+      (test.assert-i64-eq
+        (array-ref tail-ctx.doms.index.post-terminator-state 0)
+        -1
+        "tail-only CFG build records post-terminator-state[0] == -1")
+      (let
+        [kept : opt.OptPassState
+          (opt.opt-pass-with-block-ctx
+            (opt.OptBlockCtxResult.Result cblocks tail-ctx true)
+            sc-clean)]
+        (test.assert-true
+          kept.no-mid-term?
+          "opt-pass-with-block-ctx preserves no-mid-term?=true across tail-only ctx"))
+      (let
+        [sc-unver : opt.OptPassState
+          (opt.opt-pass-state
+            tsb
+            (profile_state.compiler-profile-state-new)
+            false
+            clean-fn
+            false)]
+        [cblocks2 : ir.CompilerIrBlockList
+          (match (& sc-unver.func)
+            [(Function _ _ _ _ bs _ _) (ir.clone-compiler-ir-block-list bs)])]
+        [tail-ctx2 : opt.OptCfgContext
+          (opt.opt-cfg-context-build-tail-only (& cblocks2))]
+        [unkept : opt.OptPassState
+          (opt.opt-pass-with-block-ctx
+            (opt.OptBlockCtxResult.Result cblocks2 tail-ctx2 true)
+            sc-unver)]
+        (test.assert-true
+          (not unkept.no-mid-term?)
+          "opt-pass-with-block-ctx keeps no-mid-term?=false across tail-only ctx")))))
