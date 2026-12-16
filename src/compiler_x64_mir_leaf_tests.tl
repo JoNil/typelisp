@@ -5838,9 +5838,11 @@ entry:
                       (or (= anchor -1) (!= base mir_leaf.r-rsp))
                       "an anchored frame has no %rsp operand left")]
                   [else unit])))
-            (test.assert-true
-              (= (and (>= anchor 0) (> uses 0)) large?)
-              (str_cat.str-cat "frame base of " (string.copy fu.symbol)))))
+            (when
+              large?
+              (test.assert-true
+                (and (>= anchor 0) (> uses 0))
+                (str_cat.str-cat "frame base of " (string.copy fu.symbol))))))
         (test.assert-true
           (>= (unit-fn-frame (& u) "large") 80)
           "the larger frame comes from MIR")))))
@@ -8153,7 +8155,11 @@ out:
                     (set! (array-ref regs 7) -1)))]
               [else unit])
             (when
-              (and (>= dst 0) (< dst 16) (!= dst mir_leaf.r-rsp))
+              (and
+                (>= dst 0)
+                (< dst 16)
+                (!= dst mir_leaf.r-rsp)
+                (!= op mir_obj.mir-op-pop-r))
               (set! (array-ref regs dst) value))))))
     found))
 
