@@ -3694,16 +3694,13 @@
   [controls : (& lock_controls.PackageLockTestControls)]
   [policy : (& pkg_policy.PackagePolicy)]
   [lock-state : BuildPackageLockState]
-  [resolved : (& BuildResolvedPkgDeps)])
+  [has-remote : bool]
+  [entries : package_lock_entry_vec.Vec])
   (:cold) : ResultBuildPackageString
   (if (and
     (not (pkg_policy.package-policy-locked? policy))
-    (or resolved.has-remote lock-state.has-lock))
-    (build-write-package-lock
-      controls
-      lock-state
-      (owned_view.compiler-owned-reference-shared-view
-        (& resolved.lock-entries)))
+    (or has-remote lock-state.has-lock))
+    (build-write-package-lock controls lock-state entries)
     (Ok "")))
 
 (define (build-package-resolve-deps-with-lock
@@ -3820,8 +3817,7 @@
     (let
       [policy : pkg_policy.PackagePolicy
         (pkg_policy.clone-package-policy (& paths.package-policy))]
-      [manifest-dir : String
-        (load.compiler-load-dirname (string.copy (& manifest-path)))]
+      [manifest-dir : String (load.compiler-load-dirname (& manifest-path))]
       [lock-state
         (try
           (build-load-package-lock
@@ -3852,7 +3848,7 @@
         (try
           (build-package-resolve-deps-with-lock
             (&mut paths.fetched-sources)
-            (string.copy (& manifest-dir))
+            manifest-dir
             (& lock-state.entries)
             (& policy)
             (load.compiler-pkg-deps-list active)
@@ -3868,7 +3864,8 @@
             (& paths.lock-controls)
             (& policy)
             lock-state
-            (& resolved)))]
+            resolved.has-remote
+            resolved.lock-entries))]
       (Ok
         (build-package-manifest-with-deps
           manifest
@@ -3925,36 +3922,18 @@
 
 (define (build-package-graph-node-vec-push
   [v : BuildPackageGraphNodeVec]
-  [node : (& BuildPackageGraphNode)])
+  [node : BuildPackageGraphNode])
   (:cold) : BuildPackageGraphNodeVec
   (if (<
     (build-package-graph-node-vec-len v)
     (build-package-graph-node-vec-capacity v))
     (let
       [index : i64 v.len]
-      (set!
-        (array-ref v.slots index)
-        (owned_view.compiler-owned-reference-shared-view node))
+      (set! (array-ref v.slots index) node)
       (BuildPackageGraphNodeVec v.slots (+ index 1)))
     (build-package-graph-node-vec-push
       (build-package-graph-node-vec-grow v)
       node)))
-
-(define (build-package-graph-state-mark
-  [state : BuildPackageGraphState]
-  [manifest-path : String]
-  [mark : i64])
-  (:cold) : BuildPackageGraphState
-  (BuildPackageGraphState
-    (build-string-index-map-put state.seen manifest-path mark)
-    state.order))
-
-(define (build-package-graph-state-add-order
-  [state : BuildPackageGraphState]
-  [node : BuildPackageGraphNode])
-  (:cold) : BuildPackageGraphState
-  (set! state.order (build-package-graph-node-vec-push state.order (& node)))
-  state)
 
 (define (build-package-read-graph-manifest
   [paths : (& cli_option.CompilerInvocationPaths)]
@@ -4068,17 +4047,16 @@
           (string.copy node.manifest-path)
           (build-package-acquired-library-dependency-message (& node) dep)))]
     [(NoDependency)
-      (let
-        [manifest-path : String (string.copy node.manifest-path)]
-        (match (build_string_i64_map.get
+      (unless
+        (build_string_i64_map.contains-borrowed?
           (& state.seen)
-          (owned_view.compiler-owned-shared-view manifest-path))
-          [(LookupFound _) (Ok state)]
-          [(LookupMissing)
-            (Ok
-              (build-package-graph-state-add-order
-                (build-package-graph-state-mark state manifest-path 1)
-                node))]))]))
+          (& node.manifest-path))
+        (build_string_i64_map.insert-ref!
+          (&mut state.seen)
+          (string.copy (& node.manifest-path))
+          1)
+        (set! state.order (build-package-graph-node-vec-push state.order node)))
+      (Ok state)]))
 
 (define (build-package-graph-add-deps
   [paths : (& cli_option.CompilerInvocationPaths)]
@@ -4415,17 +4393,14 @@
   [profile : pkg_profile.PackageProfile]
   [target : be_state.CompilerBackendTarget])
   (:cold) : BuildPackageArtifactPaths
-  (let
-    [manifest-path : String (string.copy (& node.manifest-path))]
-    [manifest : load.CompilerPkgManifest
-      (owned_view.compiler-owned-reference-shared-view (& node.manifest))]
-    [manifest-dir : String (load.compiler-load-dirname manifest-path)]
-    (build-package-artifact-paths
-      (& manifest-dir)
-      (& manifest.name)
-      manifest.kind
-      profile
-      target)))
+  (match (& node.manifest)
+    [(fields name kind)
+      (build-package-artifact-paths
+        (& (load.compiler-load-dirname (& node.manifest-path)))
+        name
+        kind
+        profile
+        target)]))
 
 (define (build-package-validate-graph-checkouts-from
   [nodes : (& BuildPackageGraphNodeVec)])
@@ -4435,7 +4410,7 @@
       [_
         (try
           (build-package-validate-graph-node-checkout
-            (& (build-package-graph-node-vec-at nodes index))))]
+            (& (array-ref nodes.slots index))))]
       unit))
   (Ok ""))
 
@@ -4462,16 +4437,14 @@
       (build_run_core.source-tool-link-inputs-empty)]
     (while (>= index 0)
       (let
-        [node : BuildPackageGraphNode
-          (build-package-graph-node-vec-at nodes index)]
+        [node (& (array-ref nodes.slots index))]
         [owner : String
           (build_run_core.build-package-link-owner
             (& node.manifest.name)
             (& node.manifest-path))]
         [archive : String
           (build-package-runtime-artifact-path
-            (&
-              (build-package-graph-node-artifact-paths (& node) profile target)))]
+            (& (build-package-graph-node-artifact-paths node profile target)))]
         ;; Validation-only nodes never reach the production link.
         (when
           (or node.production (not production-only?))
@@ -4749,8 +4722,7 @@
           -1)]
       [specialization : ast.AstSpmdSpecialization
         (ast.ast-spmd-specialization-list-get items index fallback)]
-      [classes : ast.AstSpmdParamClassList
-        (owned_view.compiler-owned-box-shared-view specialization.args)]
+      [classes : ast.AstSpmdParamClassList (deref specialization.args)]
       [args : String (lower.lower-spmd-ast-param-classes-code classes)]
       [result : String
         (lower.lower-spmd-ast-result-class-code specialization.result)]
@@ -4849,7 +4821,7 @@
 
 (define (build-package-tlci-collect-decl-callable
   [decl : (& ast.AstDecl)]
-  [owned-path : String]
+  [owned-path : (& str)]
   [module : (& str)]
   [package-name : (& str)]
   [manifest-dir : (& str)]
@@ -4879,7 +4851,7 @@
                     package-name
                     manifest-dir
                     stdlib-roots
-                    (& owned-path))]
+                    owned-path)]
                 (set!
                   collector.items
                   (build-package-tlci-callable-insert
@@ -4961,7 +4933,8 @@
 (define (build-package-tlci-collect-decl-macro!
   [context : (& context compiler_tlci_native_producer.TlciNativeSourceContext)]
   [decl : ast.AstDecl]
-  [owned-path : String]
+  [paths : (& ast.AstDeclPathList)]
+  [path-index : i64]
   [module : (& str)]
   [package-name : (& str)]
   [manifest-dir : (& str)]
@@ -4973,36 +4946,35 @@
   (:cold) : unit
   (match decl
     [(DefMacro decl-meta name params ret body)
-      (if (= (string.string-length owned-path) 0)
-        unit
-        (let
-          [eff-mod : String
-            (build-package-tlci-effective-module
-              module
-              package-name
-              manifest-dir
-              stdlib-roots
-              (& owned-path))]
-          [identity : String
-            (csym.compiler-symbol-module-key
-              eff-mod
-              (ci.intern-compat-state-str context.intern-state name))]
-          (when
-            (build-package-tlci-push-macro-name! out (& identity))
-            (compiler_tlci_native_producer.tlci-native-macro-captures-push!
-              captures
-              (compiler_tlci_native_producer.TlciNativeMacroCapture
-                identity
-                params
-                (compiler_tlci_native_producer.embedded-native-macro-result-kind
-                  context
-                  ret)
-                body)))))]
+      (let
+        [eff-mod : String
+          (build-package-tlci-effective-module
+            module
+            package-name
+            manifest-dir
+            stdlib-roots
+            (& (array-ref paths.slots (+ paths.offset path-index))))]
+        [identity : String
+          (csym.compiler-symbol-module-key
+            eff-mod
+            (ci.intern-compat-state-str context.intern-state name))]
+        (when
+          (build-package-tlci-push-macro-name! out (& identity))
+          (compiler_tlci_native_producer.tlci-native-macro-captures-push!
+            captures
+            (compiler_tlci_native_producer.TlciNativeMacroCapture
+              identity
+              params
+              (compiler_tlci_native_producer.embedded-native-macro-result-kind
+                context
+                ret)
+              body))))]
     [(Unsafe inner-box)
       (build-package-tlci-collect-decl-macro!
         context
         (deref inner-box)
-        owned-path
+        paths
+        path-index
         module
         package-name
         manifest-dir
@@ -5014,8 +4986,8 @@
       (build-package-tlci-collect-macros-into!
         context
         (& (deref body-box))
-        (ast.ast-decl-path-list-new)
-        owned-path
+        paths
+        path-index
         (ci.intern-compat-state-str context.intern-state nested-module)
         package-name
         manifest-dir
@@ -5047,11 +5019,26 @@
     [(LookupFound _) true]
     [(LookupMissing) false]))
 
+;; Module bodies inherit their enclosing declaration's path index. At the
+;; top level there is no parent, so a missing path has no package owner.
+(define (build-package-tlci-decl-owned?
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]
+  [owned-sources : (& build_string_i64_map.Map)])
+  (:cold) : bool
+  (and
+    (< index (ast.ast-decl-path-list-len paths))
+    (let
+      [path (& (array-ref paths.slots (+ paths.offset index)))]
+      (and
+        (> (string.string-length path) 0)
+        (build-package-tlci-source-owned? owned-sources path)))))
+
 (define (build-package-tlci-collect-macros-into!
   [context : (& context compiler_tlci_native_producer.TlciNativeSourceContext)]
   [decls : (& ast.AstDeclList)]
-  [paths : ast.AstDeclPathList]
-  [fallback-path : String]
+  [paths : (& ast.AstDeclPathList)]
+  [parent-index : i64]
   [initial-module : String]
   [package-name : (& str)]
   [manifest-dir : (& str)]
@@ -5062,66 +5049,52 @@
     : (&mut captures compiler_tlci_native_producer.TlciNativeMacroCaptures)])
   (:cold) : unit
   (let
-    [decl-cursor : ast.AstDeclList
-      (owned_view.compiler-owned-reference-shared-view decls)]
-    [path-cursor : ast.AstDeclPathList paths]
     [module : String initial-module]
-    [done : bool false]
-    (while (not done)
-      (match (ast.ast-decl-list-step decl-cursor)
-        [(Nil) (set! done true)]
-        [(Cons decl rest)
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module name)
+          (set! module (ci.intern-compat-state-str context.intern-state name))]
+        [(or (DefMacro _ _ _ _ _) (Unsafe _) (ModuleBody _ _))
           (let
-            [decl-path : String
-              (match (ast.ast-decl-path-list-step path-cursor)
-                [(Nil) (owned_view.compiler-owned-shared-view fallback-path)]
-                [(Cons path _) path])]
-            [owned-path : String
-              (if (build-package-tlci-source-owned? owned-sources decl-path)
-                decl-path
-                "")]
-            (match (owned_view.compiler-owned-shared-view decl)
-              [(Module name)
-                (set!
-                  module
-                  (ci.intern-compat-state-str context.intern-state name))]
-              [_
-                (build-package-tlci-collect-decl-macro!
-                  context
-                  decl
-                  owned-path
-                  (& module)
-                  package-name
-                  manifest-dir
-                  stdlib-roots
-                  owned-sources
-                  out
-                  captures)])
-            (set! decl-cursor rest)
-            (match (ast.ast-decl-path-list-step path-cursor)
-              [(Nil) unit]
-              [(Cons _ path-rest) (set! path-cursor path-rest)]))]))))
+            [path-index : i64
+              (if (< parent-index 0)
+                index
+                parent-index)]
+            (when
+              (build-package-tlci-decl-owned? paths path-index owned-sources)
+              ;; The capture takes the macro's parameter list by value.
+              (build-package-tlci-collect-decl-macro!
+                context
+                (ast.ast-decl-list-ref decls index)
+                paths
+                path-index
+                (& module)
+                package-name
+                manifest-dir
+                stdlib-roots
+                owned-sources
+                out
+                captures)))]
+        [_ unit]))))
 
 (define (build-package-tlci-macro-collector
   [context : (& context compiler_tlci_native_producer.TlciNativeSourceContext)]
   [manifest-dir : (& str)]
-  [sources : (& cli_svec.Vec)]
+  [owned-sources : (& build_string_i64_map.Map)]
   [manifest : (& manifest load.CompilerPkgManifest)]
   [stdlib-roots : (& cli_svec.Vec)]
   [decls : (& ast.AstDeclList)]
-  [paths : ast.AstDeclPathList])
+  [paths : (& ast.AstDeclPathList)])
   (:cold) : BuildPackageTlciMacroCollector
   (let
     [out : cli_svec.Vec (cli_svec.new)]
     [captures : compiler_tlci_native_producer.TlciNativeMacroCaptures
       (compiler_tlci_native_producer.tlci-native-macro-captures-new)]
-    [owned-sources : build_string_i64_map.Map
-      (build-package-tlci-source-map sources)]
     (build-package-tlci-collect-macros-into!
       context
       decls
       paths
-      ""
+      -1
       ""
       (& manifest.name)
       manifest-dir
@@ -5134,7 +5107,7 @@
 (define (build-package-tlci-collect-callables-into!
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
-  [fallback-path : String]
+  [parent-index : i64]
   [initial-module : String]
   [package-name : (& str)]
   [manifest-dir : (& str)]
@@ -5144,83 +5117,49 @@
   [collector : BuildPackageTlciCallableCollector])
   (:cold) : BuildPackageTlciCallableCollector
   (let
-    [decl-cursor : ast.AstDeclList
-      (owned_view.compiler-owned-reference-shared-view decls)]
-    [path-cursor : ast.AstDeclPathList
-      (owned_view.compiler-owned-reference-shared-view paths)]
     [module : String initial-module]
-    [done : bool false]
-    [current : BuildPackageTlciCallableCollector collector]
-    (while (and (not done) (= (string.string-length current.error) 0))
-      (match (ast.ast-decl-list-step decl-cursor)
-        [(Nil) (set! done true)]
-        [(Cons decl rest)
-          (let
-            [decl-path : String
-              (match (ast.ast-decl-path-list-step path-cursor)
-                [(Nil) (owned_view.compiler-owned-shared-view fallback-path)]
-                [(Cons path _) path])]
-            [owned-path : String
-              (if (build-package-tlci-source-owned? owned-sources decl-path)
-                decl-path
-                "")]
-            (match (owned_view.compiler-owned-shared-view decl)
-              [(Module name) (set! module (ci.intern-str name))]
-              [(ModuleBody nested-module body-box)
-                (set!
-                  current
-                  (build-package-tlci-collect-callables-into!
-                    (& (ast.ast-decl-list-box-shared-view body-box))
-                    (& (ast.ast-decl-path-list-new))
-                    owned-path
-                    (ci.intern-str nested-module)
-                    package-name
-                    manifest-dir
-                    stdlib-roots
-                    mode
-                    owned-sources
-                    current))]
-              [_
-                (set!
-                  current
-                  (build-package-tlci-collect-decl-callable
-                    (& decl)
-                    owned-path
-                    (& module)
-                    package-name
-                    manifest-dir
-                    stdlib-roots
-                    mode
-                    current))])
-            (set! decl-cursor rest)
-            (match (ast.ast-decl-path-list-step path-cursor)
-              [(Nil) unit]
-              [(Cons _ path-rest) (set! path-cursor path-rest)]))]))
-    current))
-
-(define (build-package-tlci-callable-collector
-  [manifest-dir : (& str)]
-  [sources : (& cli_svec.Vec)]
-  [manifest : (& manifest load.CompilerPkgManifest)]
-  [stdlib-roots : (& cli_svec.Vec)]
-  [mode : be_state.CompilerBackendMode]
-  [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)])
-  (:cold) : BuildPackageTlciCallableCollector
-  (let
-    [owned-sources : build_string_i64_map.Map
-      (build-package-tlci-source-map sources)]
-    (build-package-tlci-collect-callables-into!
-      decls
-      paths
-      ""
-      ""
-      (& manifest.name)
-      manifest-dir
-      stdlib-roots
-      mode
-      owned-sources
-      (BuildPackageTlciCallableCollector (tlci.tlci-spmd-callables-empty) ""))))
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
+        [path-index : i64
+          (if (< parent-index 0)
+            index
+            parent-index)]
+        (match decl
+          [(Module name) (set! module (ci.intern-str name))]
+          [(ModuleBody nested-module body)
+            (when
+              (build-package-tlci-decl-owned? paths path-index owned-sources)
+              (set!
+                collector
+                (build-package-tlci-collect-callables-into!
+                  body
+                  paths
+                  path-index
+                  (ci.intern-str nested-module)
+                  package-name
+                  manifest-dir
+                  stdlib-roots
+                  mode
+                  owned-sources
+                  collector)))]
+          [(or (DefFn _ _ _ _ _ _) (Unsafe _))
+            (when
+              (build-package-tlci-decl-owned? paths path-index owned-sources)
+              (set!
+                collector
+                (build-package-tlci-collect-decl-callable
+                  decl
+                  (& (array-ref paths.slots (+ paths.offset path-index)))
+                  (& module)
+                  package-name
+                  manifest-dir
+                  stdlib-roots
+                  mode
+                  collector)))]
+          [_ unit]))
+      (when (> (string.string-length (& collector.error)) 0) (break)))
+    collector))
 
 (define (build-package-tlci-image
   [metadata : tlci.TlciMetadata]
@@ -5318,39 +5257,46 @@
   [sources : (& cli_svec.Vec)])
   (:cold) : ResultBuildPackageTlciExports
   (let
+    [owned-sources : build_string_i64_map.Map
+      (build-package-tlci-source-map sources)]
     [collector : BuildPackageTlciCallableCollector
-      (build-package-tlci-callable-collector
+      (build-package-tlci-collect-callables-into!
+        decls
+        (& paths)
+        -1
+        ""
+        (& manifest.name)
         manifest-dir
-        sources
-        manifest
         stdlib-roots
         mode
-        decls
-        (& paths))]
-    [macro-collector : BuildPackageTlciMacroCollector
-      (build-package-tlci-macro-collector
-        context
-        manifest-dir
-        sources
-        manifest
-        stdlib-roots
-        decls
-        paths)]
-    [names : (__tl_dyn-array String) macro-collector.names]
-    [has-spmd : bool (> (tlci.tlci-spmd-callables-len (& collector.items)) 0)]
-    (if (> (string.string-length collector.error) 0)
-      (Err collector.error)
-      (Ok
+        (& owned-sources)
+        (BuildPackageTlciCallableCollector (tlci.tlci-spmd-callables-empty) ""))]
+    (when
+      (> (string.string-length (& collector.error)) 0)
+      (return (Err collector.error)))
+    (let
+      [macro-collector : BuildPackageTlciMacroCollector
+        (build-package-tlci-macro-collector
+          context
+          manifest-dir
+          (& owned-sources)
+          manifest
+          stdlib-roots
+          decls
+          (& paths))]
+      [names : (__tl_dyn-array String) macro-collector.names]
+      [has-spmd : bool (> (tlci.tlci-spmd-callables-len (& collector.items)) 0)]
+      [metadata : String
         (tlci.tlci-metadata-emit
-          (& (build-package-tlci-metadata manifest collector.items)))
-        (owned_view.compiler-owned-shared-view names)
+          (& (build-package-tlci-metadata manifest collector.items)))]
+      [source : String
         (if (= (array-length names) 0)
           ""
           (compiler_tlci_native_producer.embedded-native-source
             context
-            names
-            (& macro-collector.captures)))
-        has-spmd))))
+            (& names)
+            (& macro-collector.captures)))]
+      (Ok metadata names source has-spmd))))
 
 (defenum BuildPackageTlciEmitted
   (NoTlci)
@@ -7800,7 +7746,7 @@
             (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)))]
       [prepared : ResultBuildString
         (match (compiler_driver_core.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
-          (owned_view.compiler-owned-shared-view entry-path)
+          (& entry-path)
           lowered
           target
           true
@@ -9493,12 +9439,13 @@
               (source_overlay.compiler-source-overlay-empty
                 (string.copy (& request.invocation.cwd)))))]
         [loaded : load.ResultCompilerLoadWithPaths
-          (compiler_driver_core.compiler-driver-package-runtime-load
-            (owned_view.compiler-owned-shared-view scope)
-            (string.copy (& request.entry-path))
-            (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
-            (string.copy (& request.manifest-dir))
-            (load.clone-compiler-pkg-deps (& request.manifest.deps))
+          (compiler_driver_core.compiler-driver-package-runtime-load-entry
+            (&mut scope)
+            (& request.entry-path)
+            load.CompilerLoadMaybeString.CompilerLoadNoString
+            (& request.resolved.stdlib-bindings)
+            (& request.manifest-dir)
+            (& request.manifest.deps)
             request.emit-entry
             (compiler_check_core.compiler-check-observer-cfgs
               (& session.state)
@@ -9523,9 +9470,7 @@
             (and
               (>
                 (load.compiler-pkg-dep-list-count
-                  (&
-                    (load.compiler-pkg-deps-list
-                      (load.clone-compiler-pkg-deps (& request.manifest.deps)))))
+                  (& request.manifest.deps.ordered))
                 0)
               request.invocation.verify-dependency-tlci)
             false)]
@@ -10073,61 +10018,61 @@
 (define (build-package-worker-args-with-flag
   [paths : (& cli_option.CompilerInvocationPaths)]
   [worker-flag : String]
-  [manifest-path : String]
+  [manifest-path : (& str)]
   [config : (& load.ResolvedCompilerConfig)]
   [manifest : (& load.CompilerPkgManifest)])
   (:cold) : process.ProcessStringList
-  (let
-    [args0 : process.ProcessStringList
-      (if paths.unified-worker
-        (process.args-single "build")
-        (process.args-empty))]
-    [args1 : process.ProcessStringList
-      (build_run_core.source-tool-args-append args0 (& worker-flag))]
-    [args2 : process.ProcessStringList
-      (build_run_core.source-tool-worker-append-option
-        args1
-        "--manifest-path"
-        manifest-path)]
-    [args3 : process.ProcessStringList
-      (build_run_core.source-tool-worker-append-option
-        args2
-        "--target"
-        (cli_option.cli-option-target-name
-          (target_cfg.clone-compiler-target-cfg (& config.values.target))))]
-    [args4 : process.ProcessStringList
-      (build_run_core.source-tool-worker-append-option
-        args3
-        "--backend-mode"
-        (cli_option.cli-option-backend-mode-name
-          (cli_option.clone-cli-backend-mode (& config.values.backend-mode))))]
-    [args5 : process.ProcessStringList
-      (build_run_core.source-tool-worker-append-option
-        args4
-        "--profile"
-        (pkg_profile.package-profile-name
-          (pkg_profile.clone-package-profile (& config.values.profile))))]
-    [args6 : process.ProcessStringList
-      (build_run_core.source-tool-worker-append-option
-        args5
-        "--opt-level"
-        (cli_option.cli-option-opt-level-name config.values.opt-level))]
-    [debug-args : process.ProcessStringList
-      (if config.values.debug
-        (build_run_core.source-tool-args-append args6 "--debug")
-        args6)]
-    [args7 : process.ProcessStringList debug-args]
-    [args8 : process.ProcessStringList
-      (build_run_core.source-tool-worker-append-invocation
-        (build_run_core.source-tool-worker-append-manifest args7 manifest)
-        paths)]
-    (build_run_core.source-tool-worker-append-values
-      (build_run_core.source-tool-worker-append-values
-        (build_run_core.source-tool-worker-append-config-origins args8 config)
-        (& config.stdlib-bindings)
-        "--stdlib-root")
-      (& config.values.cfgs)
-      "--cfg")))
+  (match (& config.values)
+    [(fields target backend-mode profile)
+      (let
+        [args0 : process.ProcessStringList
+          (if paths.unified-worker
+            (process.args-single "build")
+            (process.args-empty))]
+        [args1 : process.ProcessStringList
+          (build_run_core.source-tool-args-append args0 (& worker-flag))]
+        [args2 : process.ProcessStringList
+          (build_run_core.source-tool-args-append
+            (build_run_core.source-tool-args-append args1 "--manifest-path")
+            manifest-path)]
+        [args3 : process.ProcessStringList
+          (build_run_core.source-tool-worker-append-option
+            args2
+            "--target"
+            (cli_option.cli-option-target-name target))]
+        [args4 : process.ProcessStringList
+          (build_run_core.source-tool-worker-append-option
+            args3
+            "--backend-mode"
+            (cli_option.cli-option-backend-mode-name backend-mode))]
+        [args5 : process.ProcessStringList
+          (build_run_core.source-tool-worker-append-option
+            args4
+            "--profile"
+            (pkg_profile.package-profile-name profile))]
+        [args6 : process.ProcessStringList
+          (build_run_core.source-tool-worker-append-option
+            args5
+            "--opt-level"
+            (cli_option.cli-option-opt-level-name config.values.opt-level))]
+        [debug-args : process.ProcessStringList
+          (if config.values.debug
+            (build_run_core.source-tool-args-append args6 "--debug")
+            args6)]
+        [args7 : process.ProcessStringList debug-args]
+        [args8 : process.ProcessStringList
+          (build_run_core.source-tool-worker-append-invocation
+            (build_run_core.source-tool-worker-append-manifest args7 manifest)
+            paths)]
+        (build_run_core.source-tool-worker-append-values
+          (build_run_core.source-tool-worker-append-values
+            (build_run_core.source-tool-worker-append-config-origins
+              args8
+              config)
+            (& config.stdlib-bindings)
+            "--stdlib-root")
+          (& config.values.cfgs)
+          "--cfg"))]))
 
 (define (build-package-worker-append-cache-remote
   [args : process.ProcessStringList]
@@ -10239,7 +10184,7 @@
 
 (define (build-package-worker-command
   [tools : (& native_tools.SourceToolBindings)]
-  [manifest-path : String]
+  [manifest-path : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
   [config : (& load.ResolvedCompilerConfig)]
   [graph-options : (& cli_option.CliCompileOptions)]
@@ -10251,7 +10196,7 @@
       (build-package-worker-append-proofs
         (process.args-empty)
         (& graph-options.paths)
-        (& manifest-path)
+        manifest-path
         true
         (& config.stdlib-bindings)
         (& graph-options.stdlib-roots))]
@@ -10465,46 +10410,31 @@
             (build-package-kind-entry? config.manifest.kind)
             config.resolved.values.debug)))]))
 
-(define (build-package-deps-built?
-  [manifest-dir : String]
-  [deps : load.CompilerPkgDepList]
-  [built : (& built build_string_i64_map.Map)])
-  (:cold) : bool
-  ;; A node waits only on its production dependencies. An acquired library's
-  ;; test-only declarations are never part of its consumer's graph.
-  (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
-    (let
-      [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
-      (unless
-        dep.activation.test-only
-        (match (build_string_i64_map.get
-          built
-          (build-package-dep-manifest-path (& manifest-dir) (& dep)))
-          [(LookupFound _) unit]
-          [(LookupMissing) (return false)]))))
-  true)
-
 (define (build-package-node-ready?
   [node : (& BuildPackageGraphNode)]
-  [built : (& built build_string_i64_map.Map)])
+  [built : (& build_string_i64_map.Map)])
   (:cold) : bool
+  ;; Only production dependencies participate in the consumer's graph.
   (let
-    [manifest-path : String (string.copy (& node.manifest-path))]
-    [manifest-dir : String (load.compiler-load-dirname manifest-path)]
-    [manifest : load.CompilerPkgManifest
-      (owned_view.compiler-owned-reference-shared-view (& node.manifest))]
-    (build-package-deps-built?
-      manifest-dir
-      (load.compiler-pkg-deps-list manifest.deps)
-      built)))
+    [manifest-dir : String (load.compiler-load-dirname (& node.manifest-path))]
+    [deps (& node.manifest.deps.ordered)]
+    (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
+      (let
+        [dep (& (array-ref deps.slots index))]
+        (unless
+          (or
+            dep.activation.test-only
+            (build_string_i64_map.contains?
+              built
+              (build-package-dep-manifest-path (& manifest-dir) dep)))
+          (return false))))
+    true))
 
 (define (build-package-node-scheduled?
-  [scheduled : (& scheduled build_string_i64_map.Map)]
+  [scheduled : (& build_string_i64_map.Map)]
   [manifest-path : (& str)])
   (:cold) : bool
-  (match (build_string_i64_map.get scheduled (string.copy manifest-path))
-    [(LookupFound _) true]
-    [(LookupMissing) false]))
+  (build_string_i64_map.contains-borrowed? scheduled manifest-path))
 
 (define (build-package-graph-worker-list-empty?
   [items : (& items BuildPackageGraphWorkerList)])
@@ -10531,37 +10461,31 @@
   [artifact-lint : bool])
   (:cold) : ResultBuildPackageGraphWorker
   (let
-    [manifest-path : String
-      (owned_view.compiler-owned-shared-view node.manifest-path)]
-    [manifest : load.CompilerPkgManifest
-      (owned_view.compiler-owned-shared-view node.manifest)]
-    [name : String (string.copy (& manifest.name))]
     [resolved : load.ResolvedCompilerConfig
       (load.compiler-pkg-resolve-dependency-config
-        (& manifest.settings)
-        (& (load.compiler-load-dirname (& manifest-path)))
+        (& node.manifest.settings)
+        (& (load.compiler-load-dirname (& node.manifest-path)))
         options)]
     [target : be_state.CompilerBackendTarget
-      (build_run_core.source-tool-backend-target
-        (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
+      (build_run_core.source-tool-backend-target resolved.values.target)]
     [artifacts : BuildPackageArtifactPaths
       (build-package-graph-node-artifact-paths
         (& node)
-        (pkg_profile.clone-package-profile (& resolved.values.profile))
+        resolved.values.profile
         target)]
     [artifact : BuildPackageNodeConfig
       (build-package-dependency-node
         artifact-lint
-        (& manifest)
-        (& manifest-path)
+        (& node.manifest)
+        (& node.manifest-path)
         resolved
         options
         (& node.provenance))]
     [command : process.ProcessCommand
       (build-package-worker-command
         tools
-        manifest-path
-        (& manifest)
+        (& node.manifest-path)
+        (& node.manifest)
         (build-package-node-compiler (& artifact))
         options
         (& node.provenance)
@@ -10579,7 +10503,7 @@
           (OperationalFailure
             (str_cat.str-cat
               "build: failed to start package dependency `"
-              name
+              node.manifest.name
               "`: "
               (process.error-message error))))])))
 
@@ -10601,13 +10525,10 @@
         scheduled
         (build-package-graph-worker-list-reverse-with workers (Empty))))
     (let
-      [node : BuildPackageGraphNode
-        (build-package-graph-node-vec-at nodes index)]
-      [manifest-path : String
-        (owned_view.compiler-owned-shared-view node.manifest-path)]
+      [node (& (array-ref nodes.slots index))]
       (if (or
-        (build-package-node-scheduled? scheduled (& manifest-path))
-        (not (build-package-node-ready? (& node) built)))
+        (build-package-node-scheduled? scheduled (& node.manifest-path))
+        (not (build-package-node-ready? node built)))
         (build-package-schedule-pass-with
           tools
           nodes
@@ -10619,13 +10540,20 @@
           count
           remaining
           artifact-lint)
-        (match (build-package-start-worker tools node options artifact-lint)
+        (match (build-package-start-worker
+          tools
+          (build-package-graph-node-vec-at nodes index)
+          options
+          artifact-lint)
           [(Err message)
             ;; Reap started children before the caller releases graph guards.
             (cleanup-build-package-graph-worker-list workers)
             (Err message)]
           [(Ok worker)
-            (build-string-index-map-put! (&mut scheduled) manifest-path 1)
+            (build-string-index-map-put!
+              (&mut scheduled)
+              (string.copy (& node.manifest-path))
+              1)
             (build-package-schedule-pass-with
               tools
               nodes
@@ -10666,20 +10594,10 @@
   [nodes : (& BuildPackageGraphNodeVec)]
   [built : (& built build_string_i64_map.Map)])
   (:cold) : bool
-  (let
-    [index : i64 0]
-    [count : i64 (build-package-graph-node-vec-len nodes)]
-    [all-built : bool true]
-    (while (and all-built (< index count))
-      (let
-        [node : BuildPackageGraphNode
-          (build-package-graph-node-vec-at nodes index)]
-        [manifest-path : String node.manifest-path]
-        (match (build_string_i64_map.get built manifest-path)
-          [(LookupFound _) unit]
-          [(LookupMissing) (set! all-built false)])
-        (+= index 1)))
-    all-built))
+  (all? [index (iterator.range 0 (build-package-graph-node-vec-len nodes))]
+    (build_string_i64_map.contains-borrowed?
+      built
+      (& (array-ref nodes.slots index).manifest-path))))
 
 (define (build-package-failure-status [failed-status : i64] [status : i64])
   (:cold) : i64
@@ -11120,12 +11038,10 @@
 (define (build-package-graph-options
   [manifest : (& load.CompilerPkgManifest)]
   [options : cli_option.CliCompileOptions]) : cli_option.CliCompileOptions
-  (let
-    [out : cli_option.CliCompileOptions options]
-    (set!
-      out.target
-      (load.compiler-pkg-graph-target (& manifest.settings) (& out)))
-    out))
+  (set!
+    options.target
+    (load.compiler-pkg-graph-target (& manifest.settings) (& options)))
+  options)
 
 (define (build-package-graph-manifest-inputs
   [manifest-path : (& str)]
@@ -11325,7 +11241,7 @@
           (pkg_profile.clone-package-profile profile)))
       1)))
 
-(define (build-package-emit-owned
+(define (build-package-emit
   [manifest-path : String]
   [manifest : load.CompilerPkgManifest]
   [graph-options : cli_option.CliCompileOptions]
@@ -11337,16 +11253,15 @@
     [normalized-path : String
       (build-package-normalize-manifest-path manifest-path)]
     [target : be_state.CompilerBackendTarget
-      (build_run_core.source-tool-backend-target
-        (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
+      (build_run_core.source-tool-backend-target resolved.values.target)]
     [tools : native_tools.SourceToolBindings
       (native_tools.bindings
         (& graph-options.paths.native-tools)
-        (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
+        resolved.values.target)]
     [sysroot-error : String
       (tli_cli.tli-build-sysroot-error
         (& graph-options.paths.sysroot)
-        (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
+        resolved.values.target)]
     (unless
       (build_run_core.source-tool-validate-package-target-cfg
         (& normalized-path)
@@ -11493,10 +11408,13 @@
                   resolved
                   (& graph-options.paths)
                   true)]
+              [validation : BuildPackageValidation
+                (ValidateRoot
+                  (load.clone-compiler-pkg-deps (& resolved-manifest.deps)))]
               (build-package-emit-one-mode
                 tools
                 normalized-path
-                (owned_view.compiler-owned-shared-view resolved-manifest)
+                resolved-manifest
                 artifact
                 graph-options
                 dep-link-inputs
@@ -11507,29 +11425,13 @@
                 producer-identity
                 announce
                 false
-                (ValidateRoot
-                  (load.clone-compiler-pkg-deps (& resolved-manifest.deps)))))])])))
+                validation))])])))
 
-(define (build-package-emit
-  [manifest-path : String]
-  [manifest : load.CompilerPkgManifest]
-  [graph-options : cli_option.CliCompileOptions]
-  [resolved : load.ResolvedCompilerConfig]
-  [producer-identity : String]
-  [announce : bool])
+(define (build-main-from [idx : i64] [producer-identity : String])
   (:cold) : i64
-  (build-package-emit-owned
-    manifest-path
-    manifest
-    graph-options
-    resolved
-    producer-identity
-    announce))
-
-(define (build-package [config : BuildConfig] [producer-identity : String])
-  (:cold) : i64
-  (match config
-    [(Package manifest-path has-manifest options)
+  (match (build-config-from idx (cli_option.cli-argv-count))
+    [(Ok (Source)) (build-source-direct-from idx (cli_option.cli-argv-count))]
+    [(Ok (Package manifest-path has-manifest options))
       (match (load.compiler-load-select-manifest-path
         manifest-path
         has-manifest)
@@ -11545,15 +11447,13 @@
               1]
             [(Ok manifest)
               (let
-                [graph-options : cli_option.CliCompileOptions
-                  (build-package-graph-options
-                    (& manifest)
-                    (cli_option.clone-cli-compile-options (& options)))]
                 [resolved : load.ResolvedCompilerConfig
                   (load.compiler-pkg-resolve-root-config
                     (& manifest.settings)
                     (& (load.compiler-load-dirname (& path)))
                     (& options))]
+                [graph-options : cli_option.CliCompileOptions
+                  (build-package-graph-options (& manifest) options)]
                 (build-package-emit
                   path
                   manifest
@@ -11561,15 +11461,6 @@
                   resolved
                   producer-identity
                   true))])])]
-    [_ 1]))
-
-(define (build-main-from [idx : i64] [producer-identity : String])
-  (:cold) : i64
-  (match (build-config-from idx (cli_option.cli-argv-count))
-    [(Ok config)
-      (match (owned_view.compiler-owned-shared-view config)
-        [(Source) (build-source-direct-from idx (cli_option.cli-argv-count))]
-        [(Package _ _ _) (build-package config producer-identity)])]
     [(Err message)
       (events.report-error message)
       1]))

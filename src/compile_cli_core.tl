@@ -697,7 +697,7 @@
 
 (define (compile-cli-run-compile-file
   [state : (& compiler_driver_core.CompilerDriverState)]
-  [input-path : String]
+  [input-path : (& str)]
   [output-path : String]
   [emit-ir : bool]
   [pic : bool]
@@ -736,7 +736,7 @@
     (let
       [doctest-status : i64
         (doc_test.doc-test-typecheck-file-status
-          (& input-path)
+          input-path
           (& stdlib-roots)
           target
           cfgs)]
@@ -748,9 +748,9 @@
             (if (and
               inline-preflight
               (test_cli_core.tltest-readable-source-has-inline-tests?
-                (& input-path)))
+                input-path))
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
-                (& input-path)
+                input-path
                 (& stdlib-roots)
                 (compiler_driver_core.compiler-driver-fresh-inline-test-cfgs
                   target
@@ -807,24 +807,16 @@
                       (if emit-ir
                         (compile-cli-write-result-with-ir-verification
                           state
-                          (if request.dump-ir
-                            (compiler_driver_core.compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
-                              state
-                              input-path
-                              target
-                              stdlib-roots
-                              opt-level
-                              backend-mode
-                              emit-cfgs
-                              (string.copy (& request.dump-ir-pass)))
-                            (compiler_driver_core.compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-                              state
-                              input-path
-                              target
-                              stdlib-roots
-                              opt-level
-                              backend-mode
-                              emit-cfgs))
+                          (compiler_driver_core.compiler-driver-state-emit-ir-file-with-target-roots-level-mode-and-cfg
+                            state
+                            input-path
+                            target
+                            stdlib-roots
+                            opt-level
+                            backend-mode
+                            emit-cfgs
+                            request.dump-ir
+                            (& request.dump-ir-pass))
                           output-path
                           target)
                         (if pic
@@ -1644,7 +1636,7 @@
             (if (= remove-status 0)
               (compile-cli-run-compile-file
                 state
-                (owned_view.compiler-owned-shared-view input-path)
+                (& input-path)
                 output-path
                 emit-ir
                 false
@@ -2519,8 +2511,8 @@
                 "load"
                 (& input-path)
                 (compiler_driver_core.compiler-driver-load-file-with-runtime
-                  (string.copy (& input-path))
-                  (cli_svec.clone-vec (& stdlib-roots))
+                  (& input-path)
+                  (& stdlib-roots)
                   emit-cfgs))
                 [(Err diag)
                   (compiler_driver_core.compiler-driver-emit-diagnostic!

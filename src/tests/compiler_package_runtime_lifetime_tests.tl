@@ -238,12 +238,13 @@
             home
             (match (unsafe
               ;; unsafe: publishes global surface facts; cleared before this arena ends
-              (driver.compiler-driver-package-runtime-load
-                (owned_view.compiler-owned-shared-view scope)
-                path
-                (roots_vec.new)
+              (driver.compiler-driver-package-runtime-load-entry
+                (&mut scope)
+                (& path)
+                load.CompilerLoadMaybeString.CompilerLoadNoString
+                (& (roots_vec.new))
                 "target/exp/package-runtime-lifetime"
-                (load.compiler-pkg-deps-empty)
+                (& (load.compiler-pkg-deps-empty))
                 false
                 (cfg_core.compiler-cfg-empty)))
               [(Ok _ _ _ _) "loaded"]

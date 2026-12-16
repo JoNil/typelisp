@@ -516,30 +516,23 @@
   [state : (& state CompilerDriverState)]) : bool
   (compiler_load.compiler-load-session-state-cache-enabled? state.load-session))
 
-(define (compiler-driver-state-profile [state : (& state CompilerDriverState)]) : profile_state.CompilerProfileState
-  (let
-    [state : CompilerDriverState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    state.profile-state))
+(define (compiler-driver-state-profile [state : (& CompilerDriverState)]) : profile_state.CompilerProfileState
+  (match state
+    [(fields profile-state) profile-state]))
 
 ;; The `--profile-allocations` session this job reports to.
 (define (compiler-driver-state-allocation-profile
-  [state : (& state CompilerDriverState)]) : allocation_profile.CompilerAllocationProfile
+  [state : (& CompilerDriverState)]) : allocation_profile.CompilerAllocationProfile
   (profile_state.compiler-profile-state-allocation-profile
     (& state.profile-state)))
 
-(define (compiler-driver-state-backend [state : (& state CompilerDriverState)]) : be_state.CompilerBackendState
-  (let
-    [state : CompilerDriverState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    state.backend-state))
+(define (compiler-driver-state-backend [state : (& CompilerDriverState)]) : be_state.CompilerBackendState
+  (match state
+    [(fields backend-state) backend-state]))
 
-(define (compiler-driver-state-typecheck
-  [state : (& state CompilerDriverState)]) : compiler_typecheck_core.TcJobState
-  (let
-    [state : CompilerDriverState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    state.typecheck-state))
+(define (compiler-driver-state-typecheck [state : (& CompilerDriverState)]) : compiler_typecheck_core.TcJobState
+  (match state
+    [(fields typecheck-state) typecheck-state]))
 
 (define (compiler-driver-state-advisory-sink [state : (& CompilerDriverState)]) : compiler_diagnostic.CompilerAdvisorySink
   (compiler_typecheck_core.tc-job-state-advisory-sink
@@ -966,15 +959,11 @@
           (be_state.compiler-backend-state-stream-state backend-state)))
       unit)))
 
-(define (compiler-driver-state-pool-context
-  [state : (& state CompilerDriverState)]) : compiler_ast_types.AstNodePoolContext
-  (let
-    [state : CompilerDriverState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (compiler_ast_types.ast-node-pool-context-from-cells
-      state.expr-pool
-      state.type-pool
-      (array-ref state.pool-arena 0))))
+(define (compiler-driver-state-pool-context [state : (& CompilerDriverState)]) : compiler_ast_types.AstNodePoolContext
+  (compiler_ast_types.ast-node-pool-context-from-cells
+    (& state.expr-pool)
+    (& state.type-pool)
+    (array-ref state.pool-arena 0)))
 
 (define (compiler-driver-state-owned-pool-arena
   [state : (& state CompilerDriverState)]) : i64
@@ -1234,10 +1223,8 @@
   (in-arena
     (unsafe
       (arena.from-raw-handle owner))
-    (let
-      [intern-state : ci.InternCompatState
-        (compiler-driver-state-owned-interns state)]
-      (ci.intern-source-name-session-handle-from-state (& intern-state)))))
+    (ci.intern-source-name-session-handle-from-state
+      (& (array-ref state.intern-state 0)))))
 
 (define (compiler-driver-state-entry-structural-session
   [state : (& CompilerDriverState)]) : cis.InternStructuralSessionHandle
@@ -3195,10 +3182,7 @@
       (in-arena
         (unsafe
           (arena.from-raw-handle output))
-        (compiler_optimize.optimize-program
-          (owned_view.compiler-owned-shared-view program)
-          spans
-          request))]
+        (compiler_optimize.optimize-program program spans request))]
     [startup-plan : tli_compact_ir.TliStartupInitPlan
       (compiler-driver-take-pending-startup-plan!)]
     (when
@@ -3680,7 +3664,7 @@
       (Emitted (Err diag) advisories)]))
 
 (define (compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
-  [input-path : String]
+  [input-path : (& str)]
   [lowered : ResultCompilerDriverLowered]
   [target : be_state.CompilerBackendTarget]
   [has-target : bool]
@@ -3691,7 +3675,7 @@
   [closed-executable : bool]) : ResultCompilerDriver
   (match (compiler-driver-emit-lowered-result
     (CompilerDriverOutputRoute.Assembly)
-    (& input-path)
+    input-path
     lowered
     target
     has-target
@@ -3705,7 +3689,7 @@
     [_ (io.panic "compiler driver: unexpected emit result")]))
 
 (define (compiler-driver-emit-lowered-result-buffer-with-level-mode-and-entry
-  [input-path : String]
+  [input-path : (& str)]
   [lowered : ResultCompilerDriverLowered]
   [target : be_state.CompilerBackendTarget]
   [has-target : bool]
@@ -3715,7 +3699,7 @@
   [closed-executable : bool]) : ResultCompilerDriverBuffer
   (match (compiler-driver-emit-lowered-result
     (CompilerDriverOutputRoute.Buffer)
-    (& input-path)
+    input-path
     lowered
     target
     has-target
@@ -3913,19 +3897,19 @@
                 pools)]))))))
 
 (define (compiler-driver-load-runtime-prelude-cold-and-profile-state
-  [stdlib-roots : svec.Vec]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-profile-note-prelude-source-pipeline! profile-state)
   (match (compiler_load.compiler-load-stdlib-prelude-file-with-roots-cfg
     (& compiler_load.compiler-load-runtime-prelude-path)
     (sym_i64_env.sym-i64-empty)
-    (& stdlib-roots)
+    stdlib-roots
     cfgs)
     [(Ok runtime-decls runtime-paths runtime-modules runtime-seen)
       (match (compiler_load.compiler-load-core-macro-prelude-with-roots-cfg
         runtime-seen
-        (& stdlib-roots)
+        stdlib-roots
         cfgs)
         [(Ok macro-decls macro-paths macro-modules macro-seen)
           (Ok
@@ -3944,7 +3928,7 @@
 
 (define (compiler-driver-load-runtime-prelude-cache-miss-and-profile-state
   [key : compiler_load.CompilerLoadPreludeCacheKey]
-  [stdlib-roots : svec.Vec]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (in-arena
@@ -3971,7 +3955,7 @@
       cold)))
 
 (define (compiler-driver-load-runtime-prelude-and-profile-state
-  [stdlib-roots : svec.Vec]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (if (and
@@ -3980,7 +3964,7 @@
     (let
       [key : compiler_load.CompilerLoadPreludeCacheKey
         (compiler_load.compiler-load-runtime-prelude-cache-key
-          (& stdlib-roots)
+          stdlib-roots
           cfgs)]
       (match (compiler-driver-runtime-prelude-cache-lookup-with-state
         (& compiler_load.compiler-load-active-session-state)
@@ -3998,21 +3982,20 @@
       cfgs
       profile-state)))
 
-(define (compiler-driver-load-file-with-runtime-and-profile-state
-  [input-path : String]
-  [stdlib-roots : svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]
-  [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
+(define (compiler-driver-load-file-with-runtime
+  [input-path : (& str)]
+  [stdlib-roots : (& svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
   ;; Prepend the implicit prelude (runtime + core macros), then load the entry.
   (match (compiler-driver-load-runtime-prelude-and-profile-state
-    (owned_view.compiler-owned-shared-view stdlib-roots)
+    stdlib-roots
     cfgs
-    profile-state)
+    (profile_state.compiler-profile-state-new))
     [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
       (match (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg
-        (& input-path)
+        input-path
         prelude-seen
-        (& stdlib-roots)
+        stdlib-roots
         cfgs)
         [(Ok entry-decls entry-paths entry-modules seen)
           (Ok
@@ -4038,16 +4021,6 @@
           (& compiler_load.compiler-load-active-session-state)
           (__tl-box-place diag))
         diag)]))
-
-(define (compiler-driver-load-file-with-runtime
-  [input-path : String]
-  [stdlib-roots : svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
-  (compiler-driver-load-file-with-runtime-and-profile-state
-    input-path
-    stdlib-roots
-    cfgs
-    (profile_state.compiler-profile-state-new)))
 
 (define (compiler-driver-load-file-for-pic-image
   [input-path : (& str)]
@@ -4315,15 +4288,15 @@
 
 (define (compiler-driver-load-source-with-runtime-with-state-and-pools
   [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [input-path : String]
-  [source : String]
-  [stdlib-roots : svec.Vec]
+  [input-path : (& str)]
+  [source : (& str)]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (match (compiler-driver-load-runtime-prelude-with-state-pools-and-surface
     load-state
-    (& stdlib-roots)
+    stdlib-roots
     cfgs
     pools
     0
@@ -4331,10 +4304,10 @@
     [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
       (match (compiler_load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
         (owned_view.compiler-owned-reference-shared-view load-state)
-        (& input-path)
-        (& source)
+        input-path
+        source
         prelude-seen
-        (& stdlib-roots)
+        stdlib-roots
         No
         cfgs
         pools)
@@ -4364,9 +4337,9 @@
         diag)]))
 
 (define (compiler-driver-load-source-with-runtime-with-pools
-  [input-path : String]
-  [source : String]
-  [stdlib-roots : svec.Vec]
+  [input-path : (& str)]
+  [source : (& str)]
+  [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : compiler_ast_types.AstNodePoolContext]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-load-source-with-runtime-with-state-and-pools
@@ -4442,45 +4415,51 @@
         (cfg
           compile-profile
           (compiler-driver-profile-start-phase profile-state))
-        (match (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache
-          (owned_view.compiler-owned-shared-view input-path)
-          (compiler_ast_types.ast-program decls)
-          (compiler_ast_types.ast-decl-path-list-with-modules paths (& modules))
-          (compiler-driver-lower-mode-for-target target mode)
-          (owned_view.compiler-owned-shared-view stdlib-roots)
-          cfgs
-          (compiler_load.compiler-load-prelude-cache-key
-            "typecheck-prefix-lower"
-            (& stdlib-roots)
-            cfgs))
-          [(Ok program spans lower-state)
-            (begin
-              (cfg
-                compile-profile
-                (compiler-driver-profile-finish-phase profile-state "lower"))
-              (if (compiler_ast_types.ast-node-pool-reader-type-exhausted?)
-                (begin
-                  (compiler-driver-release-lower-arenas-after-emit! lower-state)
-                  (Err
-                    (box
-                      (compiler-driver-ty-node-pool-exhausted-diagnostic
-                        (& input-path)))
-                    (compiler-driver-advisories-for-job
-                      (compiler_typecheck_core.tc-serial-job-state))))
-                (compiler-driver-lowered-from-active-pools-and-profile-state
-                  program
-                  spans
-                  profile-state
-                  lower-state)))]
-          [(Err diag)
-            (begin
-              (cfg
-                compile-profile
-                (compiler-driver-profile-finish-phase profile-state "lower"))
-              (Err
-                diag
-                (compiler-driver-advisories-for-job
-                  (compiler_typecheck_core.tc-serial-job-state))))]))]
+        (let
+          [cache-scope : String
+            (compiler_load.compiler-load-prelude-cache-key
+              "typecheck-prefix-lower"
+              (& stdlib-roots)
+              cfgs)]
+          (match (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache
+            (owned_view.compiler-owned-shared-view input-path)
+            (compiler_ast_types.ast-program decls)
+            (compiler_ast_types.ast-decl-path-list-with-modules
+              paths
+              (& modules))
+            (compiler-driver-lower-mode-for-target target mode)
+            stdlib-roots
+            cfgs
+            cache-scope)
+            [(Ok program spans lower-state)
+              (begin
+                (cfg
+                  compile-profile
+                  (compiler-driver-profile-finish-phase profile-state "lower"))
+                (if (compiler_ast_types.ast-node-pool-reader-type-exhausted?)
+                  (begin
+                    (compiler-driver-release-lower-arenas-after-emit!
+                      lower-state)
+                    (Err
+                      (box
+                        (compiler-driver-ty-node-pool-exhausted-diagnostic
+                          (& input-path)))
+                      (compiler-driver-advisories-for-job
+                        (compiler_typecheck_core.tc-serial-job-state))))
+                  (compiler-driver-lowered-from-active-pools-and-profile-state
+                    program
+                    spans
+                    profile-state
+                    lower-state)))]
+            [(Err diag)
+              (begin
+                (cfg
+                  compile-profile
+                  (compiler-driver-profile-finish-phase profile-state "lower"))
+                (Err
+                  diag
+                  (compiler-driver-advisories-for-job
+                    (compiler_typecheck_core.tc-serial-job-state))))])))]
     [(Err diag)
       (begin
         (cfg
@@ -4662,9 +4641,78 @@
       (& paths compiler_ast_types.AstDeclPathList)
       unit)))
 
+;; The lowerer still owns its load and prefix-cache handles by value. Keep
+;; that boundary here, borrowing the enclosing job on every route.
+(define (compiler-driver-lower-loaded-program
+  [state : (& CompilerDriverState)]
+  [source-root : String]
+  [entry-path : String]
+  [decls : compiler_ast_types.AstDeclList]
+  [paths : compiler_ast_types.AstDeclPathList]
+  [mode : compiler_lower.CompilerLowerMode]
+  [stdlib-roots : svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [cache-scope : String]
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
+  (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
+    (compiler-driver-state-owned-lower-state state)
+    (owned_view.compiler-owned-reference-shared-view (& state.load-session))
+    (owned_view.compiler-owned-reference-shared-view
+      (& state.typecheck-prefix-cache))
+    (compiler-driver-state-typecheck state)
+    source-root
+    entry-path
+    (compiler_ast_types.ast-program decls)
+    paths
+    mode
+    stdlib-roots
+    cfgs
+    cache-scope
+    pools
+    source-names
+    (compiler-driver-state-owned-interns state)
+    (compiler-driver-state-owned-builtins state)))
+
+;; Both file routes hand off the same loaded declarations. The caller chooses
+;; the source-name owner and whether the frontend arena can retire during lower.
+(define (compiler-driver-lower-loaded-file
+  [state : (& CompilerDriverState)]
+  [input-path : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [stdlib-roots : svec.Vec]
+  [mode : be_state.CompilerBackendMode]
+  [cfgs : sym_i64_env.SymI64Env]
+  [decls : compiler_ast_types.AstDeclList]
+  [paths : compiler_ast_types.AstDeclPathList]
+  [modules : (& compiler_ast_types.AstDeclModuleList)]
+  [pools : compiler_ast_types.AstNodePoolContext]
+  [source-names : ci.InternSourceNameSessionHandle]) : compiler_lower.ResultCompilerLower
+  (events.compiler-phase
+    "lower"
+    input-path
+    (let
+      [cache-scope : String
+        (compiler_load.compiler-load-prelude-cache-key
+          "typecheck-prefix-lower"
+          (& stdlib-roots)
+          cfgs)]
+      (compiler-driver-lower-loaded-program
+        state
+        (compiler_load.compiler-load-dirname input-path)
+        (string.copy input-path)
+        decls
+        (compiler_ast_types.ast-decl-path-list-with-modules paths modules)
+        (compiler-driver-lower-mode-for-target target mode)
+        stdlib-roots
+        cfgs
+        cache-scope
+        pools
+        source-names))))
+
 (define (compiler-driver-load-and-lower-escaping-with-state-and-retirement
   [state : (& CompilerDriverState)]
-  [input-path : String]
+  [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
   [mode : be_state.CompilerBackendMode]
@@ -4854,47 +4902,30 @@
                     (if (= compiler-driver-pending-frontend-return-arena 0)
                       (arena.tl_arena_current)
                       compiler-driver-pending-frontend-return-arena))]
-                [checked-handoff : CompilerDriverCheckedLowerHandoff
+                [handoff : CompilerDriverCheckedLowerHandoff
                   (compiler-driver-state-begin-checked-lower!
                     state
                     pools
-                    (if route-source-allocations?
-                      frontend-arena
-                      0))]
-                [lowered-raw : compiler_lower.ResultCompilerLower
-                  (events.compiler-phase
-                    "lower"
+                    frontend-arena)]
+                [raw : compiler_lower.ResultCompilerLower
+                  (compiler-driver-lower-loaded-file
+                    state
                     input-path
-                    (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
-                      (compiler-driver-state-owned-lower-state state)
-                      (owned_view.compiler-owned-reference-shared-view
-                        (& state.load-session))
-                      (owned_view.compiler-owned-reference-shared-view
-                        (& state.typecheck-prefix-cache))
-                      (compiler-driver-state-typecheck state)
-                      (compiler_load.compiler-load-dirname (& input-path))
-                      (string.copy input-path)
-                      (compiler_ast_types.ast-program decls)
-                      (compiler_ast_types.ast-decl-path-list-with-modules
-                        paths
-                        (& modules))
-                      (compiler-driver-lower-mode-for-target target mode)
-                      (owned_view.compiler-owned-shared-view stdlib-roots)
-                      cfgs
-                      (compiler_load.compiler-load-prelude-cache-key
-                        "typecheck-prefix-lower"
-                        (& stdlib-roots)
-                        cfgs)
-                      pools
-                      source-names
-                      (compiler-driver-state-owned-interns state)
-                      (compiler-driver-state-owned-builtins state)))]
+                    target
+                    stdlib-roots
+                    mode
+                    cfgs
+                    decls
+                    paths
+                    (& modules)
+                    pools
+                    source-names)]
                 [checked : CompilerDriverCheckedLowerResult
                   (compiler-driver-state-finish-checked-lower!
                     state
                     pools
-                    checked-handoff
-                    lowered-raw)]
+                    handoff
+                    raw)]
                 [lowered : compiler_lower.ResultCompilerLower checked.lowered]
                 [dest-committed? : bool checked.committed]
                 [frontend-released? : bool checked.frontend-released]
@@ -5137,42 +5168,27 @@
             [release-source-pools? : bool
               (compiler-driver-state-can-release-checked-lower-source-pools?
                 state)]
-            [checked-handoff : CompilerDriverCheckedLowerHandoff
+            [handoff : CompilerDriverCheckedLowerHandoff
               (compiler-driver-state-begin-checked-lower! state pools 0)]
-            [lowered-raw : compiler_lower.ResultCompilerLower
-              (events.compiler-phase
-                "lower"
+            [raw : compiler_lower.ResultCompilerLower
+              (compiler-driver-lower-loaded-file
+                state
                 input-path
-                (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
-                  (compiler-driver-state-owned-lower-state state)
-                  (owned_view.compiler-owned-reference-shared-view
-                    (& state.load-session))
-                  (owned_view.compiler-owned-reference-shared-view
-                    (& state.typecheck-prefix-cache))
-                  (compiler-driver-state-typecheck state)
-                  (compiler_load.compiler-load-dirname input-path)
-                  (string.copy input-path)
-                  (compiler_ast_types.ast-program decls)
-                  (compiler_ast_types.ast-decl-path-list-with-modules
-                    paths
-                    (& modules))
-                  (compiler-driver-lower-mode-for-target target mode)
-                  (owned_view.compiler-owned-shared-view stdlib-roots)
-                  cfgs
-                  (compiler_load.compiler-load-prelude-cache-key
-                    "typecheck-prefix-lower"
-                    (& stdlib-roots)
-                    cfgs)
-                  pools
-                  source-names
-                  (compiler-driver-state-owned-interns state)
-                  (compiler-driver-state-owned-builtins state)))]
+                target
+                stdlib-roots
+                mode
+                cfgs
+                decls
+                paths
+                (& modules)
+                pools
+                source-names)]
             [checked : CompilerDriverCheckedLowerResult
               (compiler-driver-state-finish-checked-lower!
                 state
                 pools
-                checked-handoff
-                lowered-raw)]
+                handoff
+                raw)]
             [lowered : compiler_lower.ResultCompilerLower checked.lowered]
             [dest-committed? : bool checked.committed]
             [result-pools : compiler_ast_types.AstNodePoolContext checked.pools]
@@ -5262,7 +5278,7 @@
 
 (define (compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
   [state : (& CompilerDriverState)]
-  [input-path : String]
+  [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [has-target : bool]
   [stdlib-roots : svec.Vec]
@@ -5274,7 +5290,7 @@
     [lowered : ResultCompilerDriverLowered
       (compiler-driver-load-and-lower-escaping-with-state-and-retirement
         state
-        (owned_view.compiler-owned-shared-view input-path)
+        input-path
         target
         stdlib-roots
         mode
@@ -5302,7 +5318,7 @@
 
 (define (compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
   [state : (& CompilerDriverState)]
-  [input-path : String]
+  [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [has-target : bool]
   [stdlib-roots : svec.Vec]
@@ -5313,7 +5329,7 @@
     [lowered : ResultCompilerDriverLowered
       (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
         state
-        (& input-path)
+        input-path
         target
         stdlib-roots
         mode
@@ -5322,7 +5338,7 @@
         opt-level)]
     ;; No builtin reinstall here; see the normal emit wrapper above.
     (compiler-driver-emit-lowered-result-pic-with-level-mode-entry-and-crt
-      (& input-path)
+      input-path
       lowered
       target
       has-target
@@ -5494,18 +5510,13 @@
   (compiler-driver-state-capture-active-interns! (& scope.state))
   (compiler-driver-state-capture-active-builtins! (& scope.state)))
 
-(define (compiler-driver-package-runtime-state
-  [scope : (& scope CompilerDriverPackageRuntimeScope)]) : CompilerDriverState
-  (owned_view.compiler-owned-reference-shared-view (& scope.state)))
-
 ;; Retire an entry's owners before its scratch scope ends. The replacement
 ;; selectors are installed from the driver's cells in the replacement pool
 ;; arena, so the next serial entry can load without retaining the last entry.
 (define (compiler-driver-package-runtime-release-entry!
   [scope : (&mut CompilerDriverPackageRuntimeScope)]) : unit
   (compiler-driver-package-runtime-capture-frontend! scope)
-  (compiler-driver-package-runtime-release-file-state!
-    (& (compiler-driver-package-runtime-state scope)))
+  (compiler-driver-package-runtime-release-file-state! (& scope.state))
   (compiler_load.compiler-load-transfer-frontend-handoff!)
   (in-arena
     (unsafe
@@ -5576,24 +5587,6 @@
           diag)]
       [(Ok decls paths modules seen) (Ok decls paths modules seen)])))
 
-(define (compiler-driver-package-runtime-load
-  [scope : CompilerDriverPackageRuntimeScope]
-  [path : String]
-  [roots : svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
-  [emit-entry : bool]
-  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
-  (compiler-driver-package-runtime-load-entry
-    (&mut scope)
-    (& path)
-    compiler_load.CompilerLoadMaybeString.CompilerLoadNoString
-    (& roots)
-    (& manifest-dir)
-    (& deps)
-    emit-entry
-    cfgs))
-
 (define (compiler-driver-package-runtime-lower
   [scope : (&mut CompilerDriverPackageRuntimeScope)]
   [package-name : String]
@@ -5605,10 +5598,9 @@
   [opt-level : i64]
   [source-root : String]) : ResultCompilerDriverLowered
   (let
-    [state : CompilerDriverState (compiler-driver-package-runtime-state scope)]
     [_configure-input : unit
       (compiler-driver-lower-state-configure-input!
-        (compiler-driver-state-owned-lower-state state)
+        (compiler-driver-state-owned-lower-state (& scope.state))
         opt-level)]
     [pools : compiler_ast_types.AstNodePoolContext
       (compiler_ast_types.ast-node-pool-context-capture-active)]
@@ -5623,15 +5615,16 @@
         ;; retirement; file-state reset clears it before this arena is destroyed.
         (in-arena
           (unsafe
-            (arena.from-raw-handle (compiler-driver-state-surface-arena state)))
+            (arena.from-raw-handle
+              (compiler-driver-state-surface-arena (& scope.state))))
           (surface_facts.surface-typecheck-facts-retain-current!))
         (compiler_lower.compiler-lower-state-set-spmd-package!
-          (compiler-driver-state-owned-lower-state state)
+          (compiler-driver-state-owned-lower-state (& scope.state))
           package-name)
         (compiler_load.compiler-load-transfer-frontend-handoff!))]
     [source-names : ci.InternSourceNameSessionHandle
       (compiler-driver-state-source-name-session-in-arena
-        (& state)
+        (& scope.state)
         (if (= compiler-driver-pending-frontend-return-arena 0)
           (arena.tl_arena_current)
           compiler-driver-pending-frontend-return-arena))]
@@ -5644,31 +5637,30 @@
           (arena.tl_arena_set (array-ref scope.frontend-arena 0))))]
     [handoff : CompilerDriverCheckedLowerHandoff
       (compiler-driver-state-begin-checked-lower!
-        (& state)
+        (& scope.state)
         pools
         (array-ref scope.frontend-arena 0))]
     [raw : compiler_lower.ResultCompilerLower
-      (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
-        (compiler-driver-state-owned-lower-state state)
-        (owned_view.compiler-owned-shared-view state.load-session)
-        (owned_view.compiler-owned-shared-view state.typecheck-prefix-cache)
-        (compiler-driver-state-typecheck state)
+      (compiler-driver-lower-loaded-program
+        (& scope.state)
         source-root
         ""
-        (compiler_ast_types.ast-program decls)
+        decls
         paths
         (compiler-driver-lower-mode-for-target target mode)
         (svec.new)
         cfgs
         (compiler_typecheck_core.tc-prefix-default-cache-scope)
         pools
-        source-names
-        (compiler-driver-state-owned-interns state)
-        (compiler-driver-state-owned-builtins (& state)))]
+        source-names)]
     [checked : CompilerDriverCheckedLowerResult
-      (compiler-driver-state-finish-checked-lower! (& state) pools handoff raw)]
+      (compiler-driver-state-finish-checked-lower!
+        (& scope.state)
+        pools
+        handoff
+        raw)]
     [_finish-tli : unit
-      (compiler-driver-finish-tli-hydrated-session! (& state))]
+      (compiler-driver-finish-tli-hydrated-session! (& scope.state))]
     [_frontend : unit
       (begin
         (unless
@@ -5682,11 +5674,11 @@
     (match checked.lowered
       [(Ok program spans lower-state)
         (compiler-driver-state-retain-lowered-types!
-          (& state)
+          (& scope.state)
           program
           spans
           checked.pools)]
-      [(Err diag) (Err diag (compiler-driver-state-advisories (& state)))])))
+      [(Err diag) (Err diag (compiler-driver-state-advisories (& scope.state)))])))
 
 (define (compiler-driver-load-package-file-with-runtime-cfg
   [input-path : (& str)]
@@ -6059,131 +6051,11 @@
         (compiler_ir_types.compiler-ir-summary-score summary))
       "")))
 
-(define (compiler-driver-emit-ir-summary-lowered-with-level
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [backend-state : be_state.CompilerBackendState]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [opt-level : i64]
-  [profile-state : profile_state.CompilerProfileState]
-  [typecheck-state : compiler_typecheck_core.TcJobState]
-  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriver
-  (match (compiler-driver-optimize-for-backend
-    (CompilerDriverOutputRoute.Ir)
-    pools
-    program
-    spans
-    opt-level
-    profile-state
-    backend-state
-    typecheck-state
-    lower-state)
-    [(Exhausted)
-      (Err
-        (box (compiler-driver-ty-node-pool-exhausted-diagnostic ""))
-        (compiler-driver-advisories-for-job typecheck-state))]
-    [(Program optimized _)
-      (let
-        [summary : String
-          (compiler-driver-ir-summary-render
-            (compiler_ir_types.compiler-ir-program-summary (& optimized)))]
-        (compiler-driver-release-optimize-output!)
-        (Ok summary (compiler-driver-advisories-for-job typecheck-state)))]))
-
-(define (compiler-driver-emit-ir-summary-lowered-result-with-level
-  [lowered : ResultCompilerDriverLowered]
-  [opt-level : i64]) : ResultCompilerDriver
-  (match lowered
-    [(Ok
-        program
-        spans
-        pools
-        profile-state
-        backend-state
-        typecheck-state
-        lower-state)
-      (let
-        [emit-program : compiler_ir_types.CompilerIrProgram
-          (if (compiler-driver-retirement-clone-shells? opt-level)
-            (compiler_ir_types.compiler-ir-clone-program-shell
-              pools
-              (& program))
-            program)]
-        [emit-spans : compiler_ir_types.CompilerSourceSpans
-          (if (compiler-driver-retirement-clone-shells? opt-level)
-            (clone-compiler-source-spans (& spans))
-            spans)]
-        [out : ResultCompilerDriver
-          (begin
-            (compiler_ast_types.ast-node-pool-reader-use! pools)
-            (if (>= opt-level 1)
-              (compiler-driver-retire-lowered-source-arena!)
-              unit)
-            (compiler-driver-emit-ir-summary-lowered-with-level
-              pools
-              backend-state
-              emit-program
-              emit-spans
-              opt-level
-              profile-state
-              typecheck-state
-              lower-state))]
-        (if (= opt-level 0)
-          (compiler-driver-retire-lowered-source-arena!)
-          unit)
-        (compiler-driver-release-lower-arenas-after-emit! lower-state)
-        (compiler_ast_types.ast-node-pool-reader-clear!)
-        (compiler-driver-restore-frontend-return-arena!)
-        out)]
-    [(Err diag advisories)
-      (compiler-driver-restore-frontend-return-arena!)
-      (Err diag advisories)]))
-
-(define (compiler-driver-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : svec.Vec]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerDriver
-  ;; Emit-IR needs the macro prelude but must remain runtime-free so
-  ;; target parity checks compare user IR rather than OS-specific runtime IR.
-  (compiler-driver-emit-ir-summary-lowered-result-with-level
-    (compiler-driver-load-and-lower-pic-image-and-profile-state
-      input-path
-      target
-      stdlib-roots
-      mode
-      (compiler-driver-target-cfgs target cfgs)
-      (profile_state.compiler-profile-state-new))
-    opt-level))
-
-(define (compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-  [state : (& CompilerDriverState)]
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : svec.Vec]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env])
-  (:cold) : ResultCompilerDriver
-  (compiler-driver-emit-ir-summary-lowered-result-with-level
-    (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
-      state
-      (& input-path)
-      target
-      stdlib-roots
-      mode
-      (compiler-driver-state-target-cfgs state target cfgs)
-      false
-      opt-level)
-    opt-level))
-
 (define (compiler-driver-ir-text-result
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
   [optimized : compiler_ir_types.CompilerIrProgram]
-  [dump-pass : String]
+  [dump-pass : (& str)]
   [opt-level : i64]
   [lower-state : compiler_lower.CompilerLowerState]
   [advisories : compiler_diagnostic.CompilerAdvisoryList])
@@ -6226,13 +6098,14 @@
               text)
             advisories))))))
 
-(define (compiler-driver-emit-ir-text-lowered-with-level
+(define (compiler-driver-emit-ir-lowered-with-level
   [pools : compiler_ast_types.AstNodePoolContext]
   [backend-state : be_state.CompilerBackendState]
   [program : compiler_ir_types.CompilerIrProgram]
   [spans : compiler_ir_types.CompilerSourceSpans]
   [opt-level : i64]
-  [dump-pass : String]
+  [dump-ir : bool]
+  [dump-pass : (& str)]
   [profile-state : profile_state.CompilerProfileState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriver
@@ -6253,24 +6126,31 @@
     [(Program optimized _)
       (let
         [out : ResultCompilerDriver
-          (compiler-driver-ir-text-result
-            (cis.intern-structural-session-handle-from-source-names
-              (compiler_typecheck_core.tc-macro-state-source-names
-                (compiler_typecheck_core.tc-job-state-macro-state
-                  typecheck-state)))
-            (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
-            optimized
-            dump-pass
-            opt-level
-            lower-state
-            (compiler-driver-advisories-for-job typecheck-state))]
+          (if dump-ir
+            (compiler-driver-ir-text-result
+              (cis.intern-structural-session-handle-from-source-names
+                (compiler_typecheck_core.tc-macro-state-source-names
+                  (compiler_typecheck_core.tc-job-state-macro-state
+                    typecheck-state)))
+              (compiler_ast_types.ast-node-pool-context-type-segment-bases
+                pools)
+              optimized
+              dump-pass
+              opt-level
+              lower-state
+              (compiler-driver-advisories-for-job typecheck-state))
+            (Ok
+              (compiler-driver-ir-summary-render
+                (compiler_ir_types.compiler-ir-program-summary (& optimized)))
+              (compiler-driver-advisories-for-job typecheck-state)))]
         (compiler-driver-release-optimize-output!)
         out)]))
 
-(define (compiler-driver-emit-ir-text-lowered-result-with-level
+(define (compiler-driver-emit-ir-lowered-result-with-level
   [lowered : ResultCompilerDriverLowered]
   [opt-level : i64]
-  [dump-pass : String]) : ResultCompilerDriver
+  [dump-ir : bool]
+  [dump-pass : (& str)]) : ResultCompilerDriver
   (match lowered
     [(Ok
         program
@@ -6297,12 +6177,13 @@
             (if (>= opt-level 1)
               (compiler-driver-retire-lowered-source-arena!)
               unit)
-            (compiler-driver-emit-ir-text-lowered-with-level
+            (compiler-driver-emit-ir-lowered-with-level
               pools
               backend-state
               emit-program
               emit-spans
               opt-level
+              dump-ir
               dump-pass
               profile-state
               typecheck-state
@@ -6318,20 +6199,21 @@
       (compiler-driver-restore-frontend-return-arena!)
       (Err diag advisories)]))
 
-(define (compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
+(define (compiler-driver-state-emit-ir-file-with-target-roots-level-mode-and-cfg
   [state : (& CompilerDriverState)]
-  [input-path : String]
+  [input-path : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : svec.Vec]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
-  [dump-pass : String])
+  [dump-ir : bool]
+  [dump-pass : (& str)])
   (:cold) : ResultCompilerDriver
-  (compiler-driver-emit-ir-text-lowered-result-with-level
+  (compiler-driver-emit-ir-lowered-result-with-level
     (compiler-driver-load-and-lower-pic-image-with-state-and-retirement
       state
-      (& input-path)
+      input-path
       target
       stdlib-roots
       mode
@@ -6339,7 +6221,29 @@
       false
       opt-level)
     opt-level
+    dump-ir
     dump-pass))
+
+(define (compiler-driver-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
+  [input-path : String]
+  [target : be_state.CompilerBackendTarget]
+  [stdlib-roots : svec.Vec]
+  [opt-level : i64]
+  [mode : be_state.CompilerBackendMode]
+  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerDriver
+  ;; Emit-IR needs the macro prelude but must remain runtime-free so
+  ;; target parity checks compare user IR rather than OS-specific runtime IR.
+  (compiler-driver-emit-ir-lowered-result-with-level
+    (compiler-driver-load-and-lower-pic-image-and-profile-state
+      input-path
+      target
+      stdlib-roots
+      mode
+      (compiler-driver-target-cfgs target cfgs)
+      (profile_state.compiler-profile-state-new))
+    opt-level
+    false
+    ""))
 
 ;; Outcome of publishing one compile output file (#7638). Committed and
 ;; CommittedWarning leave the complete new bytes at the destination; the

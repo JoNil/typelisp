@@ -373,7 +373,7 @@
       [ok : bool
         (match (driver.compiler-driver-load-and-lower-escaping-with-state-and-retirement
           (& scope.state)
-          (string.copy entry)
+          entry
           (Linux)
           roots
           (Scalar)
