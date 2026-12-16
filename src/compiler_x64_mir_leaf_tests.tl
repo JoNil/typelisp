@@ -2701,7 +2701,8 @@
       false
       (no-vars)
       (no-vars)
-      (wrap.wrap-new 0))))
+      (wrap.wrap-new 0)
+      (__tl_make-array i64 0))))
 
 ;; Every home of the dividend and the result, shared ones included, against
 ;; every divisor shape: the result is exact, the dividend is read before its
@@ -7872,6 +7873,43 @@ out:
         (test.assert-true
           (string.eq (& mir-out) (& txt-out))
           "a switch in a loop must match the legacy exit code")))))
+
+;; A wide switch index is rebased in place unless a value read after the
+;; switch shares its register: `cast_ix` and `param_ix` give theirs up, while
+;; `kept` and `again` read `k` again, which a 64-bit Cast index shares a
+;; register with (the review repros of #11968).
+(test
+  mir-switch-rebases-an-index-nothing-reads-after
+  (let
+    [src
+      "(define (cast_ix [k : i32]) (:cold) : i64
+  (match (cast k : i64) [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1]))
+(define (param_ix [k : i64]) (:cold) : i64
+  (match k [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1]))
+(define (kept [k : i64]) (:cold) : i64
+  (let [u : u64 (cast k : u64)]
+    (let [r : i64 (match u [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1])]
+      (+ (* r k) (+ (* k 7) (- r 3))))))
+(define (again [k : i64] [c : i64]) (:cold) : i64
+  (let [u : u64 (cast k : u64)]
+    (if (= c (cast (+ u 1) : i64)) 77
+      (let [r : i64 (match u [1 5] [2 7] [3 11] [4 13] [5 17] [6 19] [_ 1])]
+        (+ (* r k) (+ (* k 7) (- r 3)))))))
+(define (main) : i64
+  (% (+ (+ (cast_ix 3) (param_ix 6)) (+ (+ (kept 3) (kept 100)) (+ (again 5 1) (again 100 2)))) 251))
+"]
+    (for [target
+      (array
+        (be_state.CompilerBackendTarget.Linux)
+        (be_state.CompilerBackendTarget.Windows))]
+      (let
+        [u (src-unit (& src) target 2)]
+        (for [name (array "cast_ix" "param_ix")]
+          (test.assert-i64-eq
+            (unit-fn-width-count (& u) name mir_obj.mir-op-mov-rr 8)
+            0
+            "the index is rebased in its own register"))))
+    (assert-runs-like-legacy (& src) "65|")))
 
 ;; Prologues of the function named by `needle`, or 0 if one opens it. On Win64
 ;; one starts the unwind range, and no jump leaves that range.
