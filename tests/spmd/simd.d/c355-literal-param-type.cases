@@ -1,0 +1,118 @@
+# A literal argument to a helper inlined into a foreach keeps its parameter's
+# declared type (#11789). A bare literal would otherwise be read at i32 (or
+# f64), so a narrow or unsigned parameter wraps or compares wrongly.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+# The issue's program: both calls print 0.
+file issue_11789.tl
+(import stdlib.io)
+(define (h [x : u32] [y : u32]) : u32 (if (< x 5) (+ y 7) y))
+(define (run [out : (&mut (__tl_dyn-array u32))]) (:cold) : unit
+  (foreach ([i : i64 0 4]) (set! (array-ref out i) (h 4294967295 0))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array u32) (__tl_make-array u32 4)]
+    (run (&mut out))
+    (io.print "{} {}\n" (array-ref out 1) (h 4294967295 0))
+    0))
+end-file
+
+# u32 literal that wraps when read as i32: (< 4294967295 5) is false as u32.
+file u32_literal.tl
+(define (below-u32 [x : u32] [y : u32]) : u32 (if (< x 5) (+ y 7) y))
+(define (wrap-u32 [x : u32] [y : u32]) : u32 (if (> (- x 5) 3) (+ y 7) y))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array u32) (__tl_make-array u32 19)]
+    [xs : (__tl_dyn-array u32) (__tl_make-array u32 1)]
+    [bad : i64 0]
+    (set! (array-ref xs 0) 4294967295)
+    (foreach ([i : i64 0 19])
+      (set! (array-ref out i) (below-u32 4294967295 (cast i : u32))))
+    (let
+      [i : i64 0]
+      (while (< i 19)
+        (when
+          (!= (array-ref out i)
+            (below-u32 (array-ref xs 0) (cast i : u32)))
+          (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (set! (array-ref xs 0) 1)
+    (foreach ([i : i64 0 19])
+      (set! (array-ref out i) (wrap-u32 1 (cast i : u32))))
+    (let
+      [i : i64 0]
+      (while (< i 19)
+        (when
+          (!= (array-ref out i)
+            (wrap-u32 (array-ref xs 0) (cast i : u32)))
+          (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (if (= bad 0) 42 1)))
+end-file
+
+# A u8 literal argument: x + 100 wraps in the u8 parameter type.
+file u8_literal.tl
+(define (wrap-u8 [x : u8] [y : i32]) : i32 (if (> (+ x 100) 50) y (+ y 3)))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i32) (__tl_make-array i32 19)]
+    [x8 : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+    [bad : i64 0]
+    (set! (array-ref x8 0) 200)
+    (foreach ([i : i64 0 19])
+      (set! (array-ref out i) (wrap-u8 200 (cast i : i32))))
+    (let
+      [i : i64 0]
+      (while (< i 19)
+        (when
+          (!= (array-ref out i)
+            (wrap-u8 (array-ref x8 0) (cast i : i32)))
+          (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (if (= bad 0) 42 1)))
+end-file
+
+# A signed i8 literal argument compared with a wrapped i8 expression.
+file i8_literal.tl
+(define (cmp-i8 [x : i8]) : bool (> x (shr (+ 100 100) 1)))
+(define (main) : i64
+  (let
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 19)]
+    [xi : (__tl_dyn-array i8) (__tl_make-array i8 1)]
+    [bad : i64 0]
+    (set! (array-ref xi 0) 50)
+    (foreach ([i : i64 0 19])
+      (set! (array-ref out i) (if (cmp-i8 50) 1000 0)))
+    (let
+      [i : i64 0]
+      (while (< i 19)
+        (when
+          (!= (array-ref out i)
+            (if (cmp-i8 (array-ref xi 0)) 1000 0))
+          (set! bad (+ bad 1)))
+        (set! i (+ i 1))))
+    (if (= bad 0) 42 1)))
+end-file
+
+case c355-issue-11789
+source {{work}}/issue_11789.tl
+do link-run
+stdout is 0 0
+exit 0
+
+case c355-u32-literal-param
+source {{work}}/u32_literal.tl
+do link-run
+exit 42
+
+case c355-u8-literal-param
+source {{work}}/u8_literal.tl
+do link-run
+exit 42
+
+case c355-i8-literal-param
+source {{work}}/i8_literal.tl
+do link-run
+exit 42

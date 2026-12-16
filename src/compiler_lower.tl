@@ -9676,6 +9676,21 @@
       (Some param-ty)]
     [_ (No)]))
 
+;; A literal argument keeps its parameter's declared type where the inlined body
+;; would otherwise read a bare literal at its default i32 or f64 type (#11789).
+(define (lower-spmd-inline-typed-literal
+  [ctx : tc_core.TcContext]
+  [arg-id : i64]
+  [declared : ast.AstType]) : ast.AstExpr
+  (let
+    [arg : ast.AstExpr (lower-context-expr-get ctx arg-id)]
+    (match (lower-context-unspan (& ctx) (& arg))
+      [(Literal (or (Int _ _) (Float _)))
+        (match (lower-spmd-inline-staged-type declared)
+          [(Some ty) (Ann arg-id (tc_core.tc-context-type-push-value ctx ty))]
+          [(No) arg])]
+      [_ arg])))
+
 ;; Call-by-value for an inlined helper (#7541). Every argument that cannot be
 ;; rematerialized is bound, in argument order, to a fresh hygienic
 ;; local, and the parameter is substituted by that
@@ -9715,7 +9730,10 @@
               (if (and
                 (not stage-all)
                 (lower-spmd-inline-arg-stable? ctx (& arg)))
-                (lower-spmd-inline-subst-cons param-name arg subst)
+                (lower-spmd-inline-subst-cons
+                  param-name
+                  (lower-spmd-inline-typed-literal ctx arg-id param-ty)
+                  subst)
                 (let
                   [local : i64
                     (lower-spmd-inline-fresh-local-id function-state param-name)]
