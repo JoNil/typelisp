@@ -48,17 +48,21 @@ file three/src/lib.tl
 (extern (labs [x : i64]) : i64)
 (define (v) : i64 (labs -5))
 end-file
+# `labs` comes from the profile's own libc; the C-runtime link names libm,
+# which no profile runtime input provides. (Naming libc again resolves its
+# linker script to a second spelling of libc.so.6 on merged-/usr hosts and is
+# rejected as an ambiguous DT_NEEDED provider.)
 sh mkdir "{{dir}}/probes"
 sh CCV_env="XDG_CONFIG_HOME={{dir}}/config CC={{dir}}/missing-cc TYPELISP_LINUX_CC={{dir}}/missing-cc LIBRARY_PATH={{dir}}/missing PATH={{dir}}/missing"
 exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain discover-linux --driver /usr/bin/gcc --dialect gcc --scratch "{{dir}}/probes" --runtime-floor 2.17 --profile-id host-gcc --store --select dyn-nonpie
 exit 0
 stdout contains stored host-gcc.dyn-nonpie dyn-nonpie
 stdout contains selected host-gcc.dyn-nonpie
-exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib c --stdlib-root "{{root}}/stdlib" --link-explain "{{dir}}/labs.explain"
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib m --stdlib-root "{{root}}/stdlib" --link-explain "{{dir}}/labs.explain"
 exit 0
 exec "{{dir}}/labs"
 exit 7
-exec env {{env}} "{{compiler}}" run "{{dir}}/labs.tl" --link-lib c --stdlib-root "{{root}}/stdlib"
+exec env {{env}} "{{compiler}}" run "{{dir}}/labs.tl" --link-lib m --stdlib-root "{{root}}/stdlib"
 exit 7
 exec env {{env}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
 exit 0
@@ -67,11 +71,11 @@ exit 7
 exec env {{env}} "{{compiler}}" test --manifest-path "{{dir}}/app/typelisp.pkg" --stdlib-root "{{root}}/stdlib"
 exit 0
 stdout contains package tests passed: 1 test(s)
-exec env {{env}} "{{compiler}}" config show "{{dir}}/labs.tl" --link-lib c --stdlib-root "{{root}}/stdlib" --format json
+exec env {{env}} "{{compiler}}" config show "{{dir}}/labs.tl" --link-lib m --stdlib-root "{{root}}/stdlib" --format json
 exit 0
 stdout contains "key":"crt-linker","value":"<redacted>","origin":"user","reason":"toolchain profile host-gcc.dyn-nonpie (toolchain select)"
 # A profile of another mode cannot link the C runtime.
-exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs-pie" --link-lib c --stdlib-root "{{root}}/stdlib" --toolchain-profile host-gcc.pie
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs-pie" --link-lib m --stdlib-root "{{root}}/stdlib" --toolchain-profile host-gcc.pie
 exit nonzero
 stderr contains toolchain profile host-gcc.pie is not a dyn-nonpie import
 
@@ -88,11 +92,11 @@ exit 0
 stdout contains stored host-clang.dyn-nonpie dyn-nonpie
 stdout not-contains selected
 # No recorded selection: the flag alone selects the profile.
-exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib c --stdlib-root "{{root}}/stdlib" --toolchain-profile host-clang.dyn-nonpie
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib m --stdlib-root "{{root}}/stdlib" --toolchain-profile host-clang.dyn-nonpie
 exit 0
 exec "{{dir}}/labs"
 exit 9
 # Without a selection the poisoned ambient driver is used, and fails.
-exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib c --stdlib-root "{{root}}/stdlib"
+exec env {{env}} "{{compiler}}" build "{{dir}}/labs.tl" -o "{{dir}}/labs" --link-lib m --stdlib-root "{{root}}/stdlib"
 exit nonzero
 stderr contains missing-cc
