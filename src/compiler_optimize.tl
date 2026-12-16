@@ -24618,7 +24618,7 @@
 ;; Integrated pass walks call scan-note! directly.
 (define (opt-function-addr-taken-scan-instr!
   [scan : (&mut scan OptFunctionAddrTakenScan)]
-  [instr : ir.CompilerIrInstr]) : unit
+  [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
     [(AddrOf _ src _) (opt-function-addr-taken-scan-note! scan src)]
     [_ unit]))
