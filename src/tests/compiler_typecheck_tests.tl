@@ -1110,7 +1110,7 @@
         meta
         (ast.ast-decl-def-struct-id
           generated-name-id
-          (Default)
+          (ast.ast-struct-repr-default)
           (No)
           (ast.ast-field-def-list-new)))]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
@@ -4537,7 +4537,7 @@
       (&
         (ast.ast-decl-def-struct-id
           (ci.intern-generated-name "Bad")
-          (Default)
+          (ast.ast-struct-repr-default)
           (No)
           (ast.ast-field-def-cons
             (&

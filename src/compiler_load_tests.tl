@@ -1094,7 +1094,7 @@
       "src.compiler_intern")
     (string.eq
       (load.compiler-load-canonical-module-id-from-import
-        (Module)
+        (& (ast.AstImportKind.Module))
         "stdlib.some_name"
         "target/ignored/some_name.tl")
       "stdlib.some_name")))
@@ -2975,7 +2975,7 @@
     (and
       (match (load.compiler-load-resolve-package-import-spec
         "proj/src/main.tl"
-        (Module)
+        (& (ast.AstImportKind.Module))
         "app.lib"
         No
         (& (svec.new))
@@ -2985,7 +2985,7 @@
         [_ false])
       (match (load.compiler-load-resolve-package-import-spec
         "proj/src/main.tl"
-        (Module)
+        (& (ast.AstImportKind.Module))
         "math.src.add"
         No
         (& (svec.new))
@@ -2994,13 +2994,13 @@
         [(Ok path) (string.eq path "math/src/add.tl")]
         [_ false])
       (load.compiler-load-package-import-externs?
-        (Module)
+        (& (ast.AstImportKind.Module))
         "math.src.add"
         No
         (& deps))
       (not
         (load.compiler-load-package-import-externs?
-          (Module)
+          (& (ast.AstImportKind.Module))
           "stdlib.core_macros"
           No
           (& deps))))))
@@ -3022,7 +3022,7 @@
 (define dep-val : i64 1)")
     (match (load.compiler-load-resolve-package-import-spec
       entry
-      (Module)
+      (& (ast.AstImportKind.Module))
       "dep"
       No
       (& (svec.new))
@@ -3081,7 +3081,7 @@
       [order-ok : bool
         (match (load.compiler-load-resolve-package-import-spec
           (string.copy entry)
-          (Module)
+          (& (ast.AstImportKind.Module))
           "root_order"
           No
           (& roots)

@@ -660,10 +660,7 @@
 
 (define (ffi-abi-decl-repr-c-struct? [decl : (& ast.AstDecl)]) : bool
   (match decl
-    [(DefStruct _ _ repr _ _)
-      (match repr
-        [(C _ _) true]
-        [(Default) false])]
+    [(DefStruct _ _ repr _ _) (ast.ast-struct-repr-c? repr)]
     [_ false]))
 
 (define (ffi-abi-decl-enum? [decl : (& ast.AstDecl)]) : bool
@@ -801,7 +798,7 @@
 (define (ffi-abi-decl-struct-repr [decl : (& ast.AstDecl)]) : ast.AstStructRepr
   (match decl
     [(DefStruct _ _ repr _ _) (ast.ast-struct-repr-copy (& repr))]
-    [_ (ast.AstStructRepr.Default)]))
+    [_ (ast.ast-struct-repr-default)]))
 
 (define (ffi-abi-explicit-align-message) : String
   "declares (:align N): the C header has no _Alignas form yet, so C would lay it out differently")

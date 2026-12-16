@@ -2501,13 +2501,13 @@
 (define (gen-struct-repr-eq?
   [a : (& ast.AstStructRepr)]
   [b : (& ast.AstStructRepr)]) : bool
-  (match a
+  (match (ast.ast-struct-repr-value-ref a)
     [(Default)
-      (match b
+      (match (ast.ast-struct-repr-value-ref b)
         [(Default) true]
         [_ false])]
     [(C a-align a-fields)
-      (match b
+      (match (ast.ast-struct-repr-value-ref b)
         [(C b-align b-fields)
           (let
             [len : i64 (ast.ast-field-aligns-len a-fields)]
@@ -2617,7 +2617,9 @@
           (gen-spmd-specialization-list-eq? a-items b-items)]
         [_ false])]))
 
-(define (gen-import-kind-eq? [a : ast.AstImportKind] [b : ast.AstImportKind]) : bool
+(define (gen-import-kind-eq?
+  [a : (& ast.AstImportKind)]
+  [b : (& ast.AstImportKind)]) : bool
   (match a
     [(Module)
       (match b
@@ -2631,13 +2633,13 @@
       (match b
         [(ModuleItem b-item) (= a-item b-item)]
         [_ false])]
-    [(Macro _ _)
+    [(Macro _)
       (match b
-        [(Macro _ _) true]
+        [(Macro _) true]
         [_ false])]
-    [(MacroDecls _ _)
+    [(MacroDecls _)
       (match b
-        [(MacroDecls _ _) true]
+        [(MacroDecls _) true]
         [_ false])]))
 
 (define (gen-import-spec-eq?

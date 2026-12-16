@@ -8196,6 +8196,153 @@
             (& bare.slots)))))
     w))
 
+;; `regs[bi][ii]`: the registers busy at instruction `ii` of block `bi`, the
+;; homes of every value live into or defined there (both words of a pair, the
+;; address registers of a deferred value) and, at a block's end, those of the
+;; phis its edges write; `fixed-regs` above bit 16. A -O2 plan gives one
+;; register to values never live together: the walk counts per register.
+;; Empty when the whole function has two scratch registers.
+(defstruct Busy
+  (regs (__tl_dyn-array (__tl_dyn-array i64)))
+  ;; The homes of the whole function.
+  (used i64))
+
+(define (busy-none) : Busy
+  (Busy (__tl_make-array (__tl_dyn-array i64) 0) 0))
+
+;; The most instructions one `lower-ins!` takes: add, gep, load, op, store.
+(define fuse-span : i64
+  5)
+
+(define (reg-bit [r : i64]) : i64
+  (if (and (>= r 0) (< r 16))
+    (shl 1 r)
+    0))
+
+;; Add `d` to the live count of each register of `m`.
+(define (busy-count! [cnt : (&mut (__tl_dyn-array i64))] [m : i64] [d : i64]) : unit
+  (for [r (it.range 0 16)]
+    (when
+      (!= (bit-and m (shl 1 r)) 0)
+      (set! (array-ref cnt r) (+ (array-ref cnt r) d)))))
+
+(define (busy-build
+  [ctx : (& LeafCtx)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [vars : i64]) : Busy
+  (when (>= ctx.s2 0) (return (busy-none)))
+  (let
+    [lv : live.CompilerFunctionLiveness
+      (live.compiler-live-analyze-blocks-edge-precise blocks vars)]
+    [g1 : (__tl_dyn-array i64)
+      (word1-regs (& ctx.tys) (& ctx.regs) (& ctx.regs1))]
+    [hm : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [wb : i64 (live.compiler-live-set-word-bits)]
+    ;; `bi + 1` while live in the walk of block `bi`.
+    [on : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [out : (__tl_dyn-array (__tl_dyn-array i64))
+      (__tl_make-array (__tl_dyn-array i64) seq.len)]
+    (for [v (it.range 0 vars)]
+      (let
+        [a : MirAddr (array-ref ctx.daddr v)]
+        (set!
+          (array-ref hm v)
+          (if a.ok
+            (bit-or (reg-bit a.base) (reg-bit a.idx))
+            (bit-or (reg-bit (array-ref ctx.regs v)) (reg-bit (array-ref g1 v)))))))
+    (for [bi (it.range 0 seq.len)]
+      (let
+        [ins (blk-instrs seq bi)]
+        [regs : (__tl_dyn-array i64) (__tl_make-array i64 ins.len)]
+        [lo (live.compiler-live-function-block-live-out-borrow (& lv) bi)]
+        [k : i64 (- ins.len 1)]
+        [m : i64 0]
+        [cnt : (__tl_dyn-array i64) (__tl_make-array i64 16)]
+        [to : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+        (for [wi (it.range 0 (array-length lo.words))]
+          (for [j (it.range 0 (pick (= (array-ref lo.words wi) 0) 0 wb))]
+            (let
+              [v : i64 (+ (* wi wb) j)]
+              (when
+                (!= (bit-and (array-ref lo.words wi) (shl 1 j)) 0)
+                (set! (array-ref on v) (+ bi 1))
+                (busy-count! (&mut cnt) (array-ref hm v) 1)))))
+        (ir.compiler-ir-instr-labels-into!
+          (& (array-ref ins.slots k))
+          (&mut to))
+        (for [e (it.range 0 to.len)]
+          (let
+            [d : i64 (lbl-blk ctx (array-ref to.slots e))]
+            (for [p
+              (it.range 0 (pick (>= d 0) (array-ref ctx.blk-phi-end d) 0))]
+              (let
+                [di (blk-instrs seq d)]
+                [pd : i64 (ir.compiler-ir-instr-dst (& (array-ref di.slots p)))]
+                (when (>= pd 0) (set! m (bit-or m (array-ref hm pd))))))))
+        ;; What is live out of an instruction is live into it or defined there.
+        (while (>= k 0)
+          (let
+            [in (& (array-ref ins.slots k))]
+            [d : i64 (ir.compiler-ir-instr-dst in)]
+            [n : i64 (live.compiler-live-instr-use-ids-nophi! in)]
+            [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+            (when (< n 0) (return (busy-none)))
+            (when
+              (>= d 0)
+              (set! m (bit-or m (array-ref hm d)))
+              (when
+                (= (array-ref on d) (+ bi 1))
+                (set! (array-ref on d) 0)
+                (busy-count! (&mut cnt) (array-ref hm d) -1)))
+            (for [u (it.range 0 n)]
+              (let
+                [v : i64 (array-ref ids u)]
+                (unless
+                  (= (array-ref on v) (+ bi 1))
+                  (set! (array-ref on v) (+ bi 1))
+                  (busy-count! (&mut cnt) (array-ref hm v) 1))))
+            (for [r (it.range 0 16)]
+              (when (> (array-ref cnt r) 0) (set! m (bit-or m (shl 1 r)))))
+            (set! (array-ref regs k) (bit-or m (shl (fixed-regs in) 16)))
+            (set! m 0)
+            (-= k 1)))
+        (set! (array-ref out bi) regs)))
+    (Busy out ctx.used)))
+
+;; Registers the lowering of `ins` names besides its homes, kept from scratch.
+(define (fixed-regs [ins : (& ir.CompilerIrInstr)]) : i64
+  (match ins
+    [(BinOp _ op _ _ _)
+      (pick
+        (> (divmod-kind op) 0)
+        ar-div-mask
+        (pick (ir.compiler-ir-binop-shift? op) (shl 1 r-rcx) 0))]
+    [_ 0]))
+
+;; Scratch for the code of instructions `lo` until `hi` of block `bi`: what no
+;; home there holds and no instruction there names, caller-saved or saved
+;; already.
+(define (scratch-at!
+  [ctx : (&mut LeafCtx)]
+  [busy : (& Busy)]
+  [bi : i64]
+  [lo : i64]
+  [hi : i64]) : unit
+  (let
+    [regs (& (array-ref busy.regs bi))]
+    [m : i64 0]
+    (for [k
+      (it.range lo (pick (< hi (array-length regs)) hi (array-length regs)))]
+      (set! m (bit-or m (array-ref regs k))))
+    (let
+      [saved : i64 (bit-and busy.used callee-gp-mask)]
+      [free : i64
+        (bit-and (bit-or caller-gp-mask saved) (bit-not (bit-or m (shr m 16))))]
+      (set! ctx.used (bit-or (bit-and m 0xffff) saved))
+      (set! ctx.s1 (first-free free))
+      (set! ctx.s2 (first-free (bit-and free (- free 1)))))))
+
 (defmacro (swap! [a : Expr] [b : Expr]) : Expr
   `(let
     [old ,a]
@@ -8205,6 +8352,7 @@
 (define (emit-fn-body!
   [b : (&mut mo.MirFnBuilder)]
   [ctx-in : LeafCtx]
+  [busy : (& Busy)]
   [bare-in : Homes]
   [target : bs.CompilerBackendTarget]
   [st : bs.CompilerBackendState]
@@ -8225,6 +8373,7 @@
   [b0-hit? : bool]) : opt64.Option
   (let
     [ctx : LeafCtx ctx-in]
+    [per-ins? : bool (> (array-length busy.regs) 0)]
     [bare : Homes bare-in]
     [bare? : bool false]
     [tramps : phi_tramps.Vec (phi_tramps.new)]
@@ -8268,6 +8417,7 @@
                     (set!
                       (array-ref refs v)
                       (!= (bit-and (array-ref ctx.wr.args v) ctx.wr.ahead) 0))))
+                (when per-ins? (set! ctx.used busy.used))
                 (unless
                   (emit-frame!
                     b
@@ -8317,6 +8467,9 @@
                     ctx.fname
                     floc
                     (& (array-ref instrs.slots ii)))))
+              (when
+                (and per-ins? (not bare?))
+                (scratch-at! (&mut ctx) busy bi ii (+ ii fuse-span)))
               (let
                 [nxt : i64
                   (lower-ins!
@@ -8332,7 +8485,9 @@
                     instrs
                     ii
                     cur)]
-                (when (< nxt 0) (return (None)))
+                (when
+                  (or (< nxt 0) (and per-ins? (> nxt (+ ii fuse-span))))
+                  (return (None)))
                 (set! ii nxt)))
             (compact-block! b blk-start ctx.framed? (&mut tails))
             (unless
@@ -8349,6 +8504,17 @@
         (let
           [tstart : i64 b.instrs.len]
           ;; Frameless code leaves such blocks only if nothing has a frame.
+          (when
+            (and per-ins? (not bare?))
+            (let
+              [fb : i64
+                (pick tr.abort? tr.from-lbl (lbl-blk (& ctx) tr.from-lbl))]
+              [fi : i64
+                (pick
+                  tr.abort?
+                  tr.dst-bi
+                  (- (array-length (array-ref busy.regs fb)) 1))]
+              (scratch-at! (&mut ctx) busy fb fi (+ fi 1))))
           (unless
             (if tr.abort?
               (emit-abort-stub! b (& ctx) fa pi seq tr)
@@ -8503,18 +8669,10 @@
                 color
                 (&mut slots)
                 (&mut dparam))]
-            [need-scr? : bool
-              (or
-                (> local-bytes 0)
-                scan.has-calls?
-                scan.has-phis?
-                scan.var-div?
-                (> in-stack-args 0))]
             [free-caller : i64
               (bit-and
                 (bit-and caller-gp-mask (bit-not used))
                 (bit-not (pick scan.var-div? ar-div-mask 0)))]
-            [free-callee : i64 (bit-and callee-gp-mask (bit-not used))]
             [s1 : i64 (first-free free-caller)]
             [s2 : i64
               (if (>= s1 0)
@@ -8528,30 +8686,6 @@
             [saved-cnt : i64 (pick fp 1 0)]
             [anchor? : bool
               (and framed? cold? scan.has-calls? (>= local-bytes 80) (not dbg?))]
-            (when
-              (and (< s1 0) need-scr?)
-              (let
-                [c1 : i64 (first-free free-callee)]
-                (when
-                  (>= c1 0)
-                  (set! s1 c1)
-                  (set! saved-mask (bit-or saved-mask (shl 1 c1)))
-                  (set! free-callee (bit-and free-callee (bit-not (shl 1 c1)))))))
-            ;; The plan may take every register it knows; %rbp is not one.
-            (when
-              (and (< s1 0) need-scr? cold? framed? (not dbg?))
-              (set! s1 r-rbp)
-              (set! anchor? false)
-              (set! (array-ref saved-regs 0) r-rbp)
-              (set! saved-cnt 1))
-            (when
-              (and (< s2 0) need-scr?)
-              (let
-                [c2 : i64 (first-free free-callee)]
-                (when
-                  (>= c2 0)
-                  (set! s2 c2)
-                  (set! saved-mask (bit-or saved-mask (shl 1 c2))))))
             (for [ci
               (it.range
                 0
@@ -8568,8 +8702,8 @@
                   (!= (bit-and saved-mask (shl 1 cr)) 0)
                   (set! (array-ref saved-regs saved-cnt) cr)
                   (+= saved-cnt 1))))
-            ;; A planned %rbp (warm, no --debug) excludes the anchor and the
-            ;; cold scratch above; it is saved last like any other register.
+            ;; A planned %rbp (warm, no --debug) excludes the anchor; it is
+            ;; saved last like any other register.
             (when
               (or anchor? (!= (bit-and used (shl 1 r-rbp)) 0))
               (set! (array-ref saved-regs saved-cnt) r-rbp)
@@ -8747,9 +8881,11 @@
                       pos
                       order
                       wr)]
+                  [busy : Busy (busy-build (& ctx) seq use-blocks use-vars)]
                   (emit-fn-body!
                     (&mut b)
                     ctx
+                    (& busy)
                     bare
                     target
                     st
