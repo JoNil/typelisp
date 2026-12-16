@@ -93,6 +93,40 @@ file ok/src/main.tl
 
 (define (main) : i64 (L.run num) (L.run2 lit) (L.fw lit) kk.n)
 end-file
+step wrap
+run build --manifest-path "{{dir}}/wrap/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `run`: it calls the function inside an arena scope
+step wrap-src
+run build --manifest-path "{{dir}}/wrap/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `run`: it calls the function inside an arena scope
+step helper
+run build --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `run2`: it calls the function inside an arena scope
+step helper-src
+run build --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `run2`: it calls the function inside an arena scope
+step pure
+run build --manifest-path "{{dir}}/pure/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `fw`: it calls the function inside an arena scope
+step pure-src
+run build --manifest-path "{{dir}}/pure/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: cannot pass `keep` to `fw`: it calls the function inside an arena scope
+step ok
+run run --manifest-path "{{dir}}/ok/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-src
+run run --manifest-path "{{dir}}/ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+
+# The resolver reader and /dev/null are Linux only.
+case stdlib-param-forwarding
+hosts linux
 file std/main.tl
 (import stdlib.io)
 (import stdlib.string)
@@ -139,36 +173,7 @@ file std-ok/main.tl
     [(ErrIoFile _) 5]))
 end-file
 
-step wrap
-run build --manifest-path "{{dir}}/wrap/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains error[E0205]: typecheck: cannot pass `keep` to `run`: it calls the function inside an arena scope
-step wrap-src
-run build --manifest-path "{{dir}}/wrap/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains error[E0205]: typecheck: cannot pass `keep` to `run`: it calls the function inside an arena scope
-step helper
-run build --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains error[E0205]: typecheck: cannot pass `keep` to `run2`: it calls the function inside an arena scope
-step helper-src
-run build --manifest-path "{{dir}}/helper/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains error[E0205]: typecheck: cannot pass `keep` to `run2`: it calls the function inside an arena scope
-step pure
-run build --manifest-path "{{dir}}/pure/typelisp.pkg" --target {{host-target}}
-exit 1
-stderr contains error[E0205]: typecheck: cannot pass `keep` to `fw`: it calls the function inside an arena scope
-step pure-src
-run build --manifest-path "{{dir}}/pure/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 1
-stderr contains error[E0205]: typecheck: cannot pass `keep` to `fw`: it calls the function inside an arena scope
-step ok
-run run --manifest-path "{{dir}}/ok/typelisp.pkg" --target {{host-target}}
-exit 3
-step ok-src
-run run --manifest-path "{{dir}}/ok/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
-exit 3
+
 step std
 run build "{{dir}}/std/main.tl" -o "{{dir}}/std/main{{exe}}"
 exit 1
