@@ -3948,7 +3948,8 @@
     true))
 
 ;; `t = load a; u = t op x; store a, u` with single-use t and u becomes one
-;; memory-destination `op x, a`, as the legacy read-modify-write form.
+;; memory-destination `op x, a`, as the legacy read-modify-write form. The
+;; store may take `a` from a fused Gep of its own just before it.
 (define (try-rmw!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -3957,13 +3958,15 @@
   [load-ii : i64]
   [ldst : i64]
   [lt : i64]
-  [addr : MirAddr]) : bool
-  (when (>= (+ load-ii 2) instrs.len) (return false))
+  [addr : MirAddr]) : i64
+  (when (>= (+ load-ii 2) instrs.len) (return -1))
   (match (& (array-ref instrs.slots (+ load-ii 1)))
     [(BinOp bdst op lhs rhs _)
       (let
         [ak : i64 (alu-kind op)]
         [w : i64 (ty-w lt)]
+        [gd : i64 -1]
+        [ga : MirAddr (no-addr)]
         (when
           (or
             (< ak 0)
@@ -3972,11 +3975,35 @@
             (match lhs
               [(Var lid) (!= lid ldst)]
               [_ true]))
-          (return false))
+          (return -1))
         (match (& (array-ref instrs.slots (+ load-ii 2)))
+          [(Gep g gb go gty)
+            (when
+              (and (= (array-ref ctx.uses g) 1) (< (+ load-ii 3) instrs.len))
+              (let
+                [o (resolve-val ctx go)]
+                [ety : ast.AstType (ir-ty gty)]
+                (set! gd g)
+                (set!
+                  ga
+                  (compose-gep
+                    (var-addr ctx gb)
+                    o
+                    (var-addr ctx o)
+                    (bo.compiler-backend-type-size ctx.bases (& ety))))))]
+          [_ unit])
+        (match (& (array-ref instrs.slots (+ load-ii (pick (>= gd 0) 3 2))))
           [(or (StorePtr sp sv sty) (StoreOwned sp sv sty))
             (let
-              [sa : MirAddr (var-addr ctx sp)]
+              [sa : MirAddr
+                (if (>= gd 0)
+                  (match sp
+                    [(Var q)
+                      (if (= q gd)
+                        ga
+                        (no-addr))]
+                    [_ (no-addr)])
+                  (var-addr ctx sp))]
               (when
                 (or
                   (not sa.ok)
@@ -3988,10 +4015,12 @@
                   (match sv
                     [(Var vid) (!= vid bdst)]
                     [_ true]))
-                (return false))
-              (emit-rmw! b ctx w ak addr rhs))]
-          [_ false]))]
-    [_ false]))
+                (return -1))
+              (if (emit-rmw! b ctx w ak addr rhs)
+                (+ load-ii (pick (>= gd 0) 4 3))
+                -1))]
+          [_ -1]))]
+    [_ -1]))
 
 ;; `%dst = op @g, rhs; store @g, %dst` in place, when nothing else reads `%dst`.
 (define (try-global-rmw!
@@ -4111,11 +4140,10 @@
     (when (or (= lt 0) (< addr.base 0)) (return -1))
     (when (grp? lt) (return (ok-next (emit-gload! b ctx ldst addr) load-ii)))
     (when
-      (and
-        ctx.framed?
-        (= (array-ref ctx.uses ldst) 1)
-        (try-rmw! b ctx pi instrs load-ii ldst lt addr))
-      (return (+ load-ii 3)))
+      (and ctx.framed? (= (array-ref ctx.uses ldst) 1))
+      (let
+        [next : i64 (try-rmw! b ctx pi instrs load-ii ldst lt addr)]
+        (when (>= next 0) (return next))))
     (when
       (and (= (array-ref ctx.uses ldst) 1) (< (+ load-ii 1) instrs.len))
       ;; Look through a widening Cast of the load: the load extends straight
@@ -7191,6 +7219,9 @@
     [s32 : i64 0]
     [kmask : i64 0]
     [kval : (Array i64 16) (make-array i64 16)]
+    ;; The two registers the last kept 64-bit copy made equal, while both
+    ;; still are: a copy between them again is dropped.
+    [same : i64 0]
     [lc : i64 (mo.mir-fn-builder-loc-cursor b start)]
     [remap? : bool (< lc b.locs.len)]
     (for [i (it.range start end)]
@@ -7201,9 +7232,14 @@
         [w : i64 (cast ins.width : i64)]
         [d : i64 (cast ins.dst : i64)]
         [s1 : i64 (cast ins.src1 : i64)]
+        [copy? : bool (and framed? (= op mo.mir-op-mov-rr) (= w 8))]
+        [pair : i64
+          (if copy?
+            (bit-or (shl 1 d) (shl 1 s1))
+            -1)]
         [drop : bool
           (or
-            (and framed? (= op mo.mir-op-mov-rr) (= w 8) (= d s1))
+            (and copy? (or (= d s1) (= pair same)))
             (and
               (= op mo.mir-op-mov-rr)
               (= w 4)
@@ -7241,11 +7277,22 @@
             (or (!= wp i) (>= ksrc 0))
             (set! (array-ref b.instrs.slots wp) ins))
           (+= wp 1)
-          (when
-            (or
-              (>= op mo.mir-op-count)
-              (!= (bit-and const-reset-ops (shl 1 op)) 0))
-            (set! kmask 0))
+          (let
+            [wr : i64 (mo.mir-instr-written-reg ins)]
+            [reset? : bool
+              (or
+                (>= op mo.mir-op-count)
+                (!= (bit-and const-reset-ops (shl 1 op)) 0))]
+            (when reset? (set! kmask 0))
+            (set!
+              same
+              (cond
+                [copy? pair]
+                [(or
+                    reset?
+                    (and (>= wr 0) (< wr 16) (!= (bit-and same (shl 1 wr)) 0)))
+                  0]
+                [else same])))
           (if (or (= op mo.mir-op-call-sym) (= op mo.mir-op-muldiv))
             (begin
               (set! z32 0)
