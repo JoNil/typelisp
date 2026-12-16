@@ -65,13 +65,16 @@ in fn main
 count = 5 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*:$
 count = 5 ^[[:space:]]+jae \.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*\.cold$
 count = 4 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*\.cold:$
-# Inline 16-byte global DynArray (#7963): loop preheader takes its address via
-# leaq and the straight-line tail reads data_ptr and length directly.
-match ^[[:space:]]+leaq _tl_global_cursor_helper_gc_tokens\(%rip\), %r
-count = 1 ^[[:space:]]+movq _tl_global_cursor_helper_gc_tokens\(%rip\), %r
-count = 1 ^[[:space:]]+movq _tl_global_cursor_helper_gc_tokens\+8\(%rip\), %r
+# The loop preheader and straight-line tail each read both words directly.
+count = 2 ^[[:space:]]+movq _tl_global_cursor_helper_gc_tokens\(%rip\), %r
+count = 2 ^[[:space:]]+movq _tl_global_cursor_helper_gc_tokens\+8\(%rip\), %r
 count = 5 ^[[:space:]]+movq %r[a-z0-9]+, _tl_global_cursor_helper_gc_cursor\(%rip\)$
 count = 3 ^[[:space:]]+movq _tl_global_cursor_helper_gc_cursor\(%rip\), %r
+# Win64 still passes the storage address to the initializer before the loop.
+narrow block-after:^\.L[A-Za-z0-9_.]*while_header\.0__rotate_land:$
+count = 0 ^[[:space:]]+leaq _tl_global_cursor_helper_gc_tokens\(%rip\), %r
+count = 1 ^[[:space:]]+movq _tl_global_cursor_helper_gc_tokens\(%rip\), %r
+count = 1 ^[[:space:]]+movq _tl_global_cursor_helper_gc_tokens\+8\(%rip\), %r
 
 # ...and the multiblock guarded variant inlines into its three loop sites.
 case global-cursor-guarded
@@ -87,7 +90,10 @@ count = 3 ^[[:space:]]+jae \.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[
 count = 1 ^\.[A-Za-z0-9_.]*_i[0-9]+\.[A-Za-z0-9_.]*bounds_ok(\.[0-9]+|[A-Za-z0-9_]+)*\.cold:$
 count = 3 ^[[:space:]]+movq %r[a-z0-9]+, _tl_global_cursor_guarded_gcg_cursor\(%rip\)$
 count = 3 ^[[:space:]]+movq _tl_global_cursor_guarded_gcg_cursor\(%rip\), %r
-count = 1 ^[[:space:]]+leaq _tl_global_cursor_guarded_gcg_tokens\(%rip\), %r
+count = 0 ^[[:space:]]+leaq _tl_global_cursor_guarded_gcg_tokens\(%rip\), %r
+narrow block-after:^\.L[A-Za-z0-9_.]*while_header\.0__rotate_land:$
+count = 1 ^[[:space:]]+movq _tl_global_cursor_guarded_gcg_tokens\(%rip\), %r
+count = 1 ^[[:space:]]+movq _tl_global_cursor_guarded_gcg_tokens\+8\(%rip\), %r
 
 # The asm_render benchmark's fold accumulator is never homed in a frame slot.
 case asm-render-fold-accumulator
