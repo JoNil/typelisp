@@ -2019,6 +2019,139 @@
       (return 10))
     0))
 
+(define (compiler-ir-smoke-representation-index-consolidated-failure) : i64
+  (let
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [key : i64 4611686018427387905]
+    [next : compiler_ir_types.CompilerIrRepresentationIndex
+      (compiler_ir_types.compiler-ir-representation-index-empty)]
+    (set!
+      next
+      (compiler_ir_types.compiler-ir-representation-index-merge-group
+        next
+        key
+        2
+        5))
+    (set!
+      next
+      (compiler_ir_types.compiler-ir-representation-index-merge-one-word
+        next
+        777))
+    (compiler_ir_types.compiler-ir-representation-index-set-stable-mask!
+      (&mut next)
+      key
+      0)
+    (compiler_ir_types.compiler-ir-representation-index-set-header-mask!
+      (&mut next)
+      key
+      16)
+    (compiler_ir_types.compiler-ir-representation-index-set-header-free-mask!
+      (&mut next)
+      key
+      -1)
+    (match (compiler_ir_types.compiler-ir-representation-index-kind-for-key
+      (& next)
+      key)
+      [(RegisterGroup 2 5) unit]
+      [_ (return 1)])
+    (match (compiler_ir_types.compiler-ir-representation-index-kind-for-key
+      (& next)
+      777)
+      [(KnownOneWord) unit]
+      [_ (return 2)])
+    (unless
+      (and
+        (=
+          (compiler_ir_types.compiler-ir-representation-index-stable-mask
+            (& next)
+            key)
+          0)
+        (compiler_ir_types.compiler-ir-representation-index-stable-mask-known?
+          (& next)
+          key)
+        (=
+          (compiler_ir_types.compiler-ir-representation-index-header-mask
+            (& next)
+            key)
+          16)
+        (compiler_ir_types.compiler-ir-representation-index-has-header-masks?
+          (& next))
+        (=
+          (compiler_ir_types.compiler-ir-representation-index-header-free-mask
+            (& next)
+            key)
+          -1)
+        (=
+          (compiler_ir_types.compiler-ir-representation-index-header-free-mask
+            (& next)
+            777)
+          0))
+      (return 3))
+    (let
+      [cloned : compiler_ir_types.CompilerIrRepresentationIndex
+        (compiler_ir_types.compiler-ir-clone-representation-index
+          pools
+          (& next))]
+      [copy : compiler_ir_types.CompilerIrRepresentationIndex
+        (compiler_ir_types.compiler-ir-clone-representation-index
+          pools
+          (& next))]
+      (set!
+        copy
+        (compiler_ir_types.compiler-ir-representation-index-merge-one-word
+          copy
+          9))
+      (unless
+        (and
+          (=
+            (compiler_ir_types.compiler-ir-representation-index-header-free-mask
+              (& cloned)
+              key)
+            -1)
+          (match (compiler_ir_types.compiler-ir-representation-index-kind-for-key
+            (& cloned)
+            key)
+            [(RegisterGroup 2 5) true]
+            [_ false])
+          (match (compiler_ir_types.compiler-ir-representation-index-kind-for-key
+            (& copy)
+            9)
+            [(KnownOneWord) true]
+            [_ false])
+          (match (compiler_ir_types.compiler-ir-representation-index-kind-for-key
+            (& cloned)
+            9)
+            [(Unknown) true]
+            [_ false]))
+        (return 4))
+      (let
+        [conflict : compiler_ir_types.CompilerIrRepresentationIndex next]
+        (set!
+          conflict
+          (compiler_ir_types.compiler-ir-representation-index-merge-group
+            conflict
+            key
+            2
+            6))
+        (unless
+          (and
+            (match (compiler_ir_types.compiler-ir-representation-index-kind-for-key
+              (& conflict)
+              key)
+              [(Unknown) true]
+              [_ false])
+            (=
+              (compiler_ir_types.compiler-ir-representation-index-header-free-mask
+                (& conflict)
+                key)
+              -1)
+            (compiler_ir_types.compiler-ir-representation-index-stable-mask-known?
+              (& conflict)
+              key))
+          (return 5))))
+    0))
+
 ;; --- private SPMD ABI integrity (#7405) ---------------------------------------
 ;;
 ;; The base fixture is an AVX-512 helper `@helper` with physical parameters
@@ -6022,6 +6155,10 @@
     [representation-failure : i64
       (compiler-ir-smoke-representation-index-failure)]
     (unless (= representation-failure 0) (return (+ 11 representation-failure))))
+  (let
+    [consolidated-failure : i64
+      (compiler-ir-smoke-representation-index-consolidated-failure)]
+    (unless (= consolidated-failure 0) (return (+ 40 consolidated-failure))))
   (unless (compiler-ir-smoke-store-owned-ok?) (return 21))
   (unless (compiler-ir-smoke-call-arg-map-ok?) (return 22))
   (unless (compiler-ir-smoke-spmd-map-ok?) (return 23))

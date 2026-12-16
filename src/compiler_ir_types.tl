@@ -3,6 +3,7 @@
 ;; Shared IR and its supporting closure stay independent of consuming layers.
 ;; See docs/compiler-core-ir-dependencies.md and its required dependency guard.
 (import stdlib.iterator)
+(import stdlib.clone)
 (import stdlib.string)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
@@ -6182,27 +6183,14 @@
         externs)
       canonical)))
 
-;; Immutable, job-owned nominal representation facts captured from lowered
-;; whole-program IR before optimization. The count map uses 0 for conflicting
-;; evidence, 1 for a positively known one-word nominal handle, and >=2 for a
-;; register group. Absence is intentionally distinct from KnownOneWord: both an
-;; absent entry and an explicit conflict query as Unknown.
+;; `word-counts` maps each nominal key to a dense 5-word row in `class-masks`:
+;; count (-1 absent/0 conflict/1 one/>=2 group), class, stable (-1 unknown/present), header, header-free.
 (defstruct CompilerIrRepresentationIndex
   (word-counts ir_i64_i64_map.Map)
-  (class-masks ir_i64_i64_map.Map)
-  ;; Bit w proves that inline word w keeps its declared type across variants.
-  ;; Missing facts and words beyond the mask provide no speculation proof.
-  (stable-word-masks ir_i64_i64_map.Map)
-  ;; Bit w proves that inline words [w, w+1] unconditionally hold a DynArray
-  ;; descriptor header `{data_ptr, length}` at byte offset `w * 8`.
-  (header-word-masks ir_i64_i64_map.Map)
-  ;; Header-free buffer proofs for nominal types:
-  ;;   -1       => the nominal type itself contains no inline header anywhere
-  ;;               (safe element type for a header-free DynArray buffer).
-  ;;   mask > 0 => bit w proves the inline DynArray at byte offset `w * 8` has
-  ;;               a provably header-free element type.
-  ;;   0/absent => no proof.
-  (header-free-word-masks ir_i64_i64_map.Map)
+  (class-masks (__tl_dyn-array i64))
+  (stable-word-masks i64)
+  (header-word-masks unit)
+  (header-free-word-masks unit)
   (return-storage CompilerIrReturnStorageIndex)
   ;; Declared types of the program being emitted. Empty until the backend builds
   ;; its program index.
@@ -6265,10 +6253,10 @@
 (define (compiler-ir-representation-index-empty) : CompilerIrRepresentationIndex
   (CompilerIrRepresentationIndex
     (ir_i64_i64_map.with-capacity 1)
-    (ir_i64_i64_map.with-capacity 1)
-    (ir_i64_i64_map.with-capacity 1)
-    (ir_i64_i64_map.with-capacity 1)
-    (ir_i64_i64_map.with-capacity 1)
+    (__tl_make-array i64 0)
+    0
+    unit
+    unit
     (compiler-ir-return-storage-index-empty)
     (Empty)))
 
@@ -6277,74 +6265,101 @@
   [index : (& index CompilerIrRepresentationIndex)]) : CompilerIrRepresentationIndex
   (CompilerIrRepresentationIndex
     (ir_i64_i64_map.clone-map (& index.word-counts))
-    (ir_i64_i64_map.clone-map (& index.class-masks))
-    (ir_i64_i64_map.clone-map (& index.stable-word-masks))
-    (ir_i64_i64_map.clone-map (& index.header-word-masks))
-    (ir_i64_i64_map.clone-map (& index.header-free-word-masks))
+    (clone.deep index.class-masks)
+    index.stable-word-masks
+    unit
+    unit
     (compiler-ir-clone-return-storage-index pools (& index.return-storage))
     (Empty)))
+
+(define (cir-rep-field
+  [index : (& index CompilerIrRepresentationIndex)]
+  [key : i64]
+  [field : i64]
+  [fallback : i64]) : i64
+  (match (ir_i64_i64_map.get (& index.word-counts) key)
+    [(LookupFound row) (array-ref index.class-masks (+ (* row 5) field))]
+    [(LookupMissing) fallback]))
+
+(define (cir-rep-write-row!
+  [index : (&mut index CompilerIrRepresentationIndex)]
+  [key : i64]) : i64
+  (match (ir_i64_i64_map.get (& index.word-counts) key)
+    [(LookupFound row) row]
+    [(LookupMissing)
+      (let
+        [rows : (__tl_dyn-array i64) index.class-masks]
+        [row : i64 (/ (array-length rows) 5)]
+        (ir_i64_i64_map.insert-ref! (&mut index.word-counts) key row)
+        (__tl_array-push! rows -1)
+        (__tl_array-push! rows 0)
+        (__tl_array-push! rows -1)
+        (__tl_array-push! rows 0)
+        (__tl_array-push! rows 0)
+        row)]))
 
 (define (compiler-ir-representation-index-stable-mask-known?
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : bool
-  (ir_i64_i64_map.contains? (& index.stable-word-masks) key))
+  (>= (cir-rep-field index key 2 -1) 0))
 
 (define (compiler-ir-representation-index-stable-mask
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : i64
-  (match (ir_i64_i64_map.get (& index.stable-word-masks) key)
-    [(LookupFound mask) mask]
-    [(LookupMissing) 0]))
+  (let
+    [mask : i64 (cir-rep-field index key 2 -1)]
+    (if (< mask 0)
+      0
+      mask)))
 
 (define (compiler-ir-representation-index-set-stable-mask!
   [index : (&mut index CompilerIrRepresentationIndex)]
   [key : i64]
   [mask : i64]) : unit
-  (ir_i64_i64_map.insert-ref! (&mut index.stable-word-masks) key mask))
+  (let
+    [row : i64 (cir-rep-write-row! index key)]
+    (set! (array-ref index.class-masks (+ (* row 5) 2)) mask)))
 
 (define (compiler-ir-representation-index-header-mask
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : i64
-  (match (ir_i64_i64_map.get (& index.header-word-masks) key)
-    [(LookupFound mask) mask]
-    [(LookupMissing) 0]))
+  (cir-rep-field index key 3 0))
 
 (define (compiler-ir-representation-index-set-header-mask!
   [index : (&mut index CompilerIrRepresentationIndex)]
   [key : i64]
   [mask : i64]) : unit
-  (ir_i64_i64_map.insert-ref! (&mut index.header-word-masks) key mask))
+  (let
+    [row : i64 (cir-rep-write-row! index key)]
+    (set! (array-ref index.class-masks (+ (* row 5) 3)) mask)
+    (set! index.stable-word-masks 1)))
 
 (define (compiler-ir-representation-index-has-header-masks?
   [index : (& index CompilerIrRepresentationIndex)]) : bool
-  (> (ir_i64_i64_map.len (& index.header-word-masks)) 0))
+  (!= index.stable-word-masks 0))
 
 (define (compiler-ir-representation-index-header-free-mask
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : i64
-  (match (ir_i64_i64_map.get (& index.header-free-word-masks) key)
-    [(LookupFound mask) mask]
-    [(LookupMissing) 0]))
+  (cir-rep-field index key 4 0))
 
 (define (compiler-ir-representation-index-set-header-free-mask!
   [index : (&mut index CompilerIrRepresentationIndex)]
   [key : i64]
   [mask : i64]) : unit
-  (ir_i64_i64_map.insert-ref! (&mut index.header-free-word-masks) key mask))
+  (let
+    [row : i64 (cir-rep-write-row! index key)]
+    (set! (array-ref index.class-masks (+ (* row 5) 4)) mask)))
 
 (define (compiler-ir-representation-index-kind-for-key
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : CompilerIrRepresentationKind
-  (match (ir_i64_i64_map.get (& index.word-counts) key)
-    [(LookupMissing) Unknown]
-    [(LookupFound count)
-      (if (= count 1)
-        KnownOneWord
-        (if (> count 1)
-          (match (ir_i64_i64_map.get (& index.class-masks) key)
-            [(LookupFound mask) (RegisterGroup count mask)]
-            [(LookupMissing) (RegisterGroup count 0)])
-          Unknown))]))
+  (let
+    [count : i64 (cir-rep-field index key 0 -1)]
+    (cond
+      [(= count 1) KnownOneWord]
+      [(> count 1) (RegisterGroup count (cir-rep-field index key 1 0))]
+      [else Unknown])))
 
 (define (compiler-ir-representation-index-kind
   [type-segment-bases : i64]
@@ -12112,34 +12127,29 @@
 
 ;; A malformed or contradictory group observation is explicit unresolved
 ;; evidence, not a one-word proof: record both facts as zero.
-(define (compiler-ir-representation-index-merge-conflict!
-  [index : (&mut index CompilerIrRepresentationIndex)]
-  [key : i64]) : unit
-  (ir_i64_i64_map.insert-ref! (&mut index.word-counts) key 0)
-  (ir_i64_i64_map.insert-ref! (&mut index.class-masks) key 0))
-
-;; The collectors below thread one index through every function and update its
-;; maps in place, instead of copying the index into and out of each call.
 (define (compiler-ir-representation-index-merge-group!
   [index : (&mut index CompilerIrRepresentationIndex)]
   [key : i64]
   [word-count : i64]
   [class-mask : i64]) : unit
-  (if (< word-count 2)
-    ;; Preserve any prior conflict and fail closed deterministically.
-    (compiler-ir-representation-index-merge-conflict! index key)
-    (match (ir_i64_i64_map.get (& index.word-counts) key)
-      [(LookupMissing)
-        (ir_i64_i64_map.insert-ref! (&mut index.word-counts) key word-count)
-        (ir_i64_i64_map.insert-ref! (&mut index.class-masks) key class-mask)]
-      [(LookupFound found-count)
-        (match (ir_i64_i64_map.get (& index.class-masks) key)
-          [(LookupFound found-mask)
-            (unless
-              (and (= found-count word-count) (= found-mask class-mask))
-              (compiler-ir-representation-index-merge-conflict! index key))]
-          [(LookupMissing)
-            (compiler-ir-representation-index-merge-conflict! index key)])])))
+  (let
+    [row : i64 (cir-rep-write-row! index key)]
+    [at : i64 (* row 5)]
+    [found : i64 (array-ref index.class-masks at)]
+    (if (or
+      (< word-count 2)
+      (and
+        (>= found 0)
+        (or
+          (!= found word-count)
+          (!= (array-ref index.class-masks (+ at 1)) class-mask))))
+      (begin
+        (set! (array-ref index.class-masks at) 0)
+        (set! (array-ref index.class-masks (+ at 1)) 0))
+      (when
+        (< found 0)
+        (set! (array-ref index.class-masks at) word-count)
+        (set! (array-ref index.class-masks (+ at 1)) class-mask)))))
 
 (define (compiler-ir-representation-index-merge-group
   [index : CompilerIrRepresentationIndex]
@@ -12157,17 +12167,22 @@
 
 (define (compiler-ir-representation-index-merge-one-word!
   [index : (&mut index CompilerIrRepresentationIndex)]
-  [key : i64]) : unit
-  (unless
-    (ir_i64_i64_map.contains? (& index.word-counts) key)
-    (ir_i64_i64_map.insert-ref! (&mut index.word-counts) key 1)))
+  [key : i64]
+  [count : i64]) : unit
+  (let
+    [row : i64 (cir-rep-write-row! index key)]
+    [at : i64 (* row 5)]
+    (when
+      (< (array-ref index.class-masks at) 0)
+      (set! (array-ref index.class-masks at) count)
+      (set! (array-ref index.class-masks (+ at 1)) 0))))
 
 (define (compiler-ir-representation-index-merge-one-word
   [index : CompilerIrRepresentationIndex]
   [key : i64]) : CompilerIrRepresentationIndex
   (let
     [next : CompilerIrRepresentationIndex index]
-    (compiler-ir-representation-index-merge-one-word! (&mut next) key)
+    (compiler-ir-representation-index-merge-one-word! (&mut next) key 1)
     next))
 
 (define (compiler-ir-representation-var-type-set!
@@ -12448,11 +12463,12 @@
           type-segment-bases
           index
           ty)
-        (if (and
-          require-layout
-          (not (ir_i64_i64_map.contains? (& index.word-counts) key)))
-          (compiler-ir-representation-index-merge-group! index key 0 0)
-          (compiler-ir-representation-index-merge-one-word! index key)))]
+        (compiler-ir-representation-index-merge-one-word!
+          index
+          key
+          (if require-layout
+            0
+            1)))]
     [(None) unit])
   (match ty
     [(Func args ret)
@@ -12658,8 +12674,8 @@
             index.word-counts
             index.class-masks
             index.stable-word-masks
-            index.header-word-masks
-            index.header-free-word-masks
+            unit
+            unit
             storage
             (Empty))))]))
 
@@ -12695,8 +12711,8 @@
           base.word-counts
           base.class-masks
           base.stable-word-masks
-          base.header-word-masks
-          base.header-free-word-masks
+          unit
+          unit
           storage
           (Empty)))]))
 

@@ -61,7 +61,7 @@
     [owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [state : lower.LowerReachState
       (lower.LowerReachState
-        (lower_i64_i64_map.new)
+        (__tl_make-array bool 1)
         (lower.lower-id-set-empty)
         owner.address
         0
@@ -74,9 +74,8 @@
     ;; membership from relying on a particular empty bucket after probing.
     (lower_i64_i64_map.insert-ref! (&mut all-functions) -1 0)
     (lower.lower-reach-add-logical! (& all-functions) (&mut state) -1)
-    (test.assert-i64-eq
-      (lower_i64_i64_map.len (& state.reachable))
-      0
+    (test.assert-false
+      (array-ref state.reachable 0)
       "an unresolved ID never adds a reachable slot")
     (test.assert-i64-eq
       state.worklist.len
@@ -120,7 +119,7 @@
               (lower_i64_i64_map.with-capacity 1))]
           [state : lower.LowerReachState
             (lower.LowerReachState
-              (lower_i64_i64_map.new)
+              (__tl_make-array bool count)
               (lower.lower-id-set-empty)
               owner.address
               0
@@ -149,10 +148,13 @@
                 "slots follow first declaration order")
               (lower.lower-reach-add-logical! (& all-functions) (&mut state) id)
               (lower.lower-reach-add-logical! (& all-functions) (&mut state) id)))
-          (test.assert-i64-eq
-            (lower_i64_i64_map.len (& state.reachable))
-            count
-            "each slot is reached once")
+          (let
+            [reached : i64 0]
+            (for [index (iterator.range 0 count)]
+              (when
+                (array-ref state.reachable index)
+                (set! reached (+ reached 1))))
+            (test.assert-i64-eq reached count "each slot is reached once"))
           (test.assert-i64-eq
             state.worklist.len
             count
@@ -2180,8 +2182,8 @@
         address-budget
         carrier-budget
         carrier-budget
-        (lower_i64_i64_map.new)
-        (lower_i64_i64_map.new)
+        (lower.lower-id-set-empty)
+        (lower.lower-id-set-empty)
         (ast.ast-expr-list-empty-shared)
         (tc_core.tc-context-expr-segment-bases ctx)
         (ci.intern-capacity)
@@ -18516,7 +18518,7 @@
       (lower.compiler-lower-state-rvo-early-return-functions lower-state)]
     [runtime-paths : lower_i64_i64_map.Map
       (lower.compiler-lower-state-reach-active-runtime-paths lower-state)]
-    [used-types : lower_i64_i64_map.Map
+    [used-types : lower.LowerUsedTypes
       (lower.compiler-lower-state-reach-active-body-used-types lower-state)]
     [module-name-caches : lower.LowerModuleNameCacheStore
       (lower.compiler-lower-state-active-module-name-caches lower-state)]
@@ -18544,7 +18546,7 @@
         [_ false])
       (= (lower_i64_i64_map.len (& rvo)) 0)
       (= (lower_i64_i64_map.len (& runtime-paths)) 0)
-      (= (lower_i64_i64_map.len (& used-types)) 0)
+      (= used-types.len 0)
       (= (lower.compiler-lower-state-current-source-path-id lower-state) 0)
       (not (lower.compiler-lower-state-current-decl-generated lower-state))
       (= (csym.compiler-symbols-decl-count (& active-symbols-state)) 0)
@@ -24477,3 +24479,39 @@
           3
           "AVX2 vector loop limit uses scalar Select instead of bit-hack")]
       [_ (io.panic "AVX2 direct-map lowering failed")])))
+
+(test
+  compiler-lower-used-types-bitset-fallback-len
+  (let
+    [used : lower.LowerUsedTypes (lower.lower-used-types-empty)]
+    [structural : i64 4611686018427387905]
+    (lower.lower-used-types-add! (&mut used) 0)
+    (lower.lower-used-types-add! (&mut used) 42)
+    (lower.lower-used-types-add! (&mut used) 42)
+    (lower.lower-used-types-add! (&mut used) 262143)
+    (lower.lower-used-types-add! (&mut used) 262144)
+    (lower.lower-used-types-add! (&mut used) structural)
+    (lower.lower-used-types-add! (&mut used) structural)
+    (lower.lower-used-types-add! (&mut used) -7)
+    (test.assert-true
+      (and
+        (lower.lower-used-types-contains? (& used) 0)
+        (lower.lower-used-types-contains? (& used) 42)
+        (lower.lower-used-types-contains? (& used) 262143)
+        (lower.lower-used-types-contains? (& used) 262144)
+        (lower.lower-used-types-contains? (& used) structural)
+        (lower.lower-used-types-contains? (& used) -7)
+        (not (lower.lower-used-types-contains? (& used) 41))
+        (not (lower.lower-used-types-contains? (& used) 262142))
+        (not (lower.lower-used-types-contains? (& used) (+ structural 1))))
+      "bitset and structural fallback both retain membership")
+    (test.assert-i64-eq used.len 6 "len counts unique bitset and fallback keys")
+    (let
+      [precise : lower.LowerUsedTypes (lower.lower-used-types-precise-empty)]
+      (test.assert-true
+        (and
+          (= precise.len 1)
+          (lower.lower-used-types-contains?
+            (& precise)
+            cbi.compiler-builtin-id-fix-dollar_lower_dot_precise_type_dce))
+        "precise seed counts its builtin key once"))))
