@@ -23845,9 +23845,10 @@
 ;; it runs exactly as it would have in place.
 ;;
 ;; osC (ELF and COFF): repeated straight-line runs of non-loop blocks become
-;; `call _tl_outline_N` to one helper ending in `ret`. A helper holds only
-;; plain instructions; `%rsp` appears only as a memory base, rebased by the
-;; 8-byte return address. It neither pushes nor calls, so on Win64 it is a leaf
+;; `call _tl_outline_N`. A plain helper returns. Only full ELF -Os may end
+;; the run with a direct call, rendered as a jump so the callee sees the
+;; original continuation and stack. Rebase %rsp memory operands by 8 in
+;; either case. A helper neither pushes nor calls, so on Win64 it is a leaf
 ;; that needs no `.pdata` row; helpers follow the last function. A Win64 leaf
 ;; function without a `.pdata` row of its own is never rewritten to call one.
 ;;
@@ -23895,6 +23896,8 @@
   32)
 (define compiler-backend-outline-fn-fp-rbp : i64
   128)
+(define compiler-backend-outline-fn-no-jump : i64
+  256)
 
 ;; Block flags.
 (define compiler-backend-outline-block-taken : i64
@@ -24652,9 +24655,8 @@
       (compiler-backend-outline-noreturn-call? data s me os e)
       (compiler-backend-outline-position-bound? data os e))))
 
-;; A helper instruction runs one return address deeper: no control flow, no
-;; implicit stack use, and `%rsp` only as the base of a decimal displacement,
-;; which the helper rebases.
+;; Given a tail-legal instruction, also exclude branches, calls and implicit
+;; stack use. Only a decimal displacement from %rsp can be rebased.
 (define (compiler-backend-outline-helper-legal?
   [data : (Ptr u8)]
   [s : i64]
@@ -24662,78 +24664,48 @@
   [os : i64]
   [e : i64]) : bool
   (and
+    (not (asm-byte-is? data s 106))
     (not
+      (asm-any?
+        asm-prefix?
+        data
+        s
+        me
+        "call"
+        "ret"
+        "ud2"
+        "leave"
+        "push"
+        "pop"
+        "hlt"))
+    (all? [i (iterator.range os e)]
       (or
-        (asm-byte-is? data s 106)
-        (asm-any?
-          asm-prefix?
-          data
-          s
-          me
-          "call"
-          "ret"
-          "loop"
-          "int"
-          "iret"
-          "lret"
-          "sys"
-          "ud2"
-          "enter"
-          "leave"
-          "push"
-          "pop"
-          "hlt")
-        (compiler-backend-outline-position-bound? data os e)))
-    (let
-      [ok : bool true]
-      [i : i64 os]
-      (while (and ok (< i e))
-        (when
-          (and
-            (asm-byte-is? data i 37)
-            (has-bits?
-              (compiler-backend-outline-reg-bits data (+ i 1) e)
-              compiler-backend-outline-reg-rsp))
+        (not (asm-byte-is? data i 37))
+        (not
+          (has-bits?
+            (compiler-backend-outline-reg-bits data (+ i 1) e)
+            compiler-backend-outline-reg-rsp))
+        (and
+          (> i os)
+          (asm-byte-is? data (- i 1) 40)
+          (asm-prefix? data (+ i 1) e "rsp")
           (let
             [open : i64 (- i 1)]
             [ds : i64 (compiler-backend-rsp-rebase-int-start data os open)]
             [from : i64
-              (if (>= ds 0)
-                ds
-                open)]
-            [before : i64
-              (if (> from os)
-                (asm-byte data (- from 1))
-                32)]
-            (set!
-              ok
-              (and
-                (> i os)
-                (asm-byte-is? data open 40)
-                (asm-prefix? data (+ i 1) e "rsp")
-                (or (= before 32) (= before 44))))))
-        (+= i 1))
-      ok)))
+              (if (< ds 0)
+                open
+                ds)]
+            (or
+              (= from os)
+              (asm-byte-is? data (- from 1) 32)
+              (asm-byte-is? data (- from 1) 44))))))))
 
 (define (compiler-backend-outline-or!
   [v : (&mut outline_i64s.Vec)]
   [i : i64]
   [bits : i64]) : unit
   (outline_i64s.set-ref! v i (bit-or (outline_i64s.get v i 0) bits)))
-
-;; True when the `n` bytes at `a` equal the `n` bytes at `b`.
-(define (compiler-backend-outline-same?
-  [data : (Ptr u8)]
-  [a : i64]
-  [b : i64]
-  [n : i64]) : bool
-  (let
-    [same : bool true]
-    [i : i64 0]
-    (while (and same (< i n))
-      (set! same (asm-byte-is? data (+ a i) (asm-byte data (+ b i))))
-      (+= i 1))
-    same))
 
 ;; The token of the instruction text [s,e): equal texts share one token.
 (define (compiler-backend-outline-intern!
@@ -24753,6 +24725,7 @@
         (if (= entry 0)
           (let
             [token : i64 st.token-line.len]
+            [tail? : bool (compiler-backend-outline-tail-legal? data s me os e)]
             (backend_label_i64_map.insert-ref! (&mut st.tokens) h (+ token 1))
             (outline_i64s.push-ref! (&mut st.token-line) line)
             (outline_i64s.push-ref!
@@ -24760,12 +24733,14 @@
               (compiler-backend-outline-insn-bytes data s e 0))
             (outline_i64s.push-ref!
               (&mut st.token-helper)
-              (if (compiler-backend-outline-helper-legal? data s me os e)
+              (if (and
+                tail?
+                (compiler-backend-outline-helper-legal? data s me os e))
                 (compiler-backend-outline-insn-bytes data s e 8)
                 -1))
             (outline_i64s.push-ref!
               (&mut st.token-tail)
-              (if (compiler-backend-outline-tail-legal? data s me os e)
+              (if tail?
                 1
                 0))
             (set! found token))
@@ -24774,9 +24749,7 @@
               (compiler-backend-outline-at (& st.token-line) (- entry 1))]
             [os2 : i64 (compiler-backend-outline-at (& st.first) other)]
             [oe : i64 (compiler-backend-outline-at (& st.last) other)]
-            (if (and
-              (= (- oe os2) (- e s))
-              (compiler-backend-outline-same? data os2 s (- e s)))
+            (if (compiler-backend-layout-name-eq? data os2 oe s e)
               (set! found (- entry 1))
               (+= h 1))))))
     found))
@@ -25274,6 +25247,11 @@
                   (compiler-backend-outline-note-refs! st data ns last)]
                 [(asm-eq? data first de ".size")
                   (when code (set! f -1) (set! blk -1))]
+                [(and (>= f 0) (asm-prefix? data first de ".cfi_"))
+                  (compiler-backend-outline-or!
+                    (&mut st.fn-flags)
+                    f
+                    compiler-backend-outline-fn-no-jump)]
                 [(and (>= f 0) (asm-eq? data first de ".seh_endproc"))
                   (compiler-backend-outline-or!
                     (&mut st.fn-flags)
@@ -25358,7 +25336,9 @@
   [data : (Ptr u8)]
   [length : i64]
   [complete? : bool]
-  [mark-indirect-taken? : bool]) : unit
+  [mark-indirect-taken? : bool]
+  [calls? : bool]
+  [targets : (&mut backend_label_i64_map.Map)]) : unit
   (outline_i64s.push-ref! (&mut st.start) length)
   (outline_i64s.push-ref! (&mut st.fn-block) st.block-fn.len)
   ;; Address-taken blocks; a branch to a block of its own function is local.
@@ -25367,17 +25347,67 @@
       (=
         (compiler-backend-outline-at (& st.kind) line)
         compiler-backend-outline-line-label)
-      (when
-        (backend_label_i64_map.contains?
-          (& st.taken)
-          (compiler-backend-outline-hash
-            data
-            (compiler-backend-outline-at (& st.first) line)
-            (- (compiler-backend-outline-at (& st.last) line) 1)))
-        (compiler-backend-outline-or!
-          (&mut st.block-flags)
-          (compiler-backend-outline-at (& st.block) line)
-          compiler-backend-outline-block-taken))))
+      (let
+        [s : i64 (compiler-backend-outline-at (& st.first) line)]
+        [e : i64 (- (compiler-backend-outline-at (& st.last) line) 1)]
+        [key : i64 (compiler-backend-outline-hash data s e)]
+        [b : i64 (compiler-backend-outline-at (& st.block) line)]
+        (when
+          (backend_label_i64_map.contains? (& st.taken) key)
+          (compiler-backend-outline-or!
+            (&mut st.block-flags)
+            b
+            compiler-backend-outline-block-taken))
+        ;; Index actual code entries only. Duplicate keys, including hash
+        ;; collisions, cannot prove a unique target. Never follow aliases.
+        (when
+          (and calls? (asm-prefix? data s e "_tl_"))
+          (let
+            [f : i64 (compiler-backend-outline-at (& st.block-fn) b)]
+            (when
+              (asm-any?
+                asm-prefix?
+                data
+                s
+                e
+                "_tl_stdlib_runtime_"
+                "_tl_crypto_"
+                "_tl_stdlib_tls_"
+                "_tl_outline_"
+                "_tl_stdlib_outline_")
+              (compiler-backend-outline-or!
+                (&mut st.fn-flags)
+                f
+                compiler-backend-outline-fn-no-jump))
+            (backend_label_i64_map.insert-ref!
+              targets
+              key
+              (if (or
+                (backend_label_i64_map.contains? targets key)
+                (asm-any?
+                  compiler-backend-outline-contains?
+                  data
+                  s
+                  e
+                  "_abort"
+                  "_panic"
+                  "_trap"
+                  "_exit")
+                (=
+                  (compiler-backend-outline-at (& st.kind) (- line 1))
+                  compiler-backend-outline-line-label)
+                (!= (outline_i64s.get (& st.block) (+ line 1) -1) b)
+                (=
+                  (compiler-backend-outline-at (& st.kind) (+ line 1))
+                  compiler-backend-outline-line-barrier)
+                (has-bits?
+                  (compiler-backend-outline-at (& st.fn-flags) f)
+                  (bit-or
+                    compiler-backend-outline-fn-excluded
+                    compiler-backend-outline-fn-unwind
+                    compiler-backend-outline-fn-no-jump)))
+                -1
+                line)))))))
   ;; When scanning only cold function ranges (skipping `.rodata` switch tables),
   ;; conservatively treat every block of a function containing an indirect jump
   ;; as address-taken so loop detection over switch-bearing cycles stays sound.
@@ -25430,17 +25460,6 @@
               compiler-backend-outline-block-local-tail
               0)))))))
 
-;; Lines, functions, blocks and tokens of the whole program text.
-(define (compiler-backend-outline-scan!
-  [st : (&mut CompilerBackendOutline)]
-  [data : (Ptr u8)]
-  [length : i64]
-  [complete? : bool]) : unit
-  (let
-    [empty : backend_label_i64_map.Map (backend_label_i64_map.with-capacity 0)]
-    (compiler-backend-outline-scan-span! st data 0 length 2 (& empty) complete?)
-    (compiler-backend-outline-scan-finish! st data length complete? false)))
-
 ;; Scan only sorted, non-overlapping eligible cold function/block byte ranges,
 ;; representing untouched warm spans as single `kind = 0` gap entries so
 ;; `compiler-backend-outline-render-into` copies them verbatim without walking
@@ -25472,8 +25491,7 @@
             cold-labels
             false)
           (set! cursor re))))
-    (when (< cursor length) (compiler-backend-outline-push-gap! st cursor))
-    (compiler-backend-outline-scan-finish! st data length false true)))
+    (when (< cursor length) (compiler-backend-outline-push-gap! st cursor))))
 
 ;; The block of `b`'s direct branch target when it is in `b`'s function, or -1.
 (define (compiler-backend-outline-local-target
@@ -26232,13 +26250,7 @@
                           (compiler-backend-outline-at (& st.first) line)]
                         [e : i64
                           (- (compiler-backend-outline-at (& st.last) line) 1)]
-                        (and
-                          (= (- e s) (- end operand))
-                          (compiler-backend-outline-same?
-                            data
-                            s
-                            operand
-                            (- e s)))))
+                        (compiler-backend-layout-name-eq? data s e operand end)))
                     (outline_i64s.set-ref! (&mut st.edit) term (* 4 dest))))))))))))
 
 ;; True when [first, last) is a Win64 prologue instruction that anchors a
@@ -26319,12 +26331,57 @@
       (+= i 1))
     (cond [(>= seh-end 0) seh-end] [anchor? prefix-end] [else -1])))
 
+;; Require the exact spelling of an internal entry, with a normal
+;; continuation. No addends, local references, quoted entries or trap rows.
+(define (outline-direct-call?
+  [st : (& CompilerBackendOutline)]
+  [targets : (& backend_label_i64_map.Map)]
+  [data : (Ptr u8)]
+  [line : i64]) : bool
+  (let
+    [s : i64 (+ (compiler-backend-outline-at (& st.first) line) 5)]
+    [e : i64 (compiler-backend-outline-at (& st.last) line)]
+    [next : i64 (+ line 1)]
+    (and
+      (asm-prefix? data s e "_tl_")
+      (> (- e s) 4)
+      (all? [i (iterator.range (+ s 4) e)]
+        (compiler-backend-outline-word? (asm-byte data i)))
+      (=
+        (compiler-backend-outline-at (& st.kind) next)
+        compiler-backend-outline-line-insn)
+      (not
+        (asm-any?
+          asm-eq?
+          data
+          (compiler-backend-outline-at (& st.first) next)
+          (compiler-backend-outline-at (& st.last) next)
+          "ud2"
+          "hlt"
+          "int3"))
+      (let
+        [target : i64
+          (backend_label_i64_map.get-value-or
+            targets
+            (compiler-backend-outline-hash data s e)
+            -1)]
+        (and
+          (>= target 0)
+          (compiler-backend-layout-name-eq?
+            data
+            s
+            e
+            (compiler-backend-outline-at (& st.first) target)
+            (- (compiler-backend-outline-at (& st.last) target) 1)))))))
+
 ;; osC runs: helper-legal, unedited instructions of eligible blocks.
 (define (compiler-backend-outline-runs!
   [st : (&mut CompilerBackendOutline)]
   [data : (Ptr u8)]
   [coff? : bool]
-  [skip-loops? : bool]) : unit
+  [skip-loops? : bool]
+  [calls? : bool]
+  [targets : (& backend_label_i64_map.Map)]) : unit
   (let
     [run-block : i64 -1]
     [prolog-block : i64 -1]
@@ -26339,10 +26396,19 @@
       (let
         [kind : i64 (compiler-backend-outline-at (& st.kind) line)]
         (unless
-          (= kind 0)
+          (and (= kind 0) (not calls?))
           (let
             [b : i64 (compiler-backend-outline-at (& st.block) line)]
             [tok : i64 (compiler-backend-outline-at (& st.token) line)]
+            [call? : bool
+              (and
+                calls?
+                (= kind compiler-backend-outline-line-insn)
+                (asm-prefix?
+                  data
+                  (compiler-backend-outline-at (& st.first) line)
+                  (compiler-backend-outline-at (& st.last) line)
+                  "call "))]
             (when
               (and coff? (>= b 0) (!= b prolog-block))
               (let
@@ -26374,157 +26440,121 @@
                 (and
                   (not (compiler-backend-outline-fn-skip? (& st) f coff?))
                   (not (has-bits? fflags compiler-backend-outline-fn-numeric))
+                  (not
+                    (and
+                      call?
+                      (has-bits?
+                        fflags
+                        (bit-or
+                          compiler-backend-outline-fn-no-jump
+                          compiler-backend-outline-fn-unwind))))
                   ;; A Win64 leaf without a `.pdata` row must not call a helper.
                   (or
                     (not coff?)
                     (has-bits? fflags compiler-backend-outline-fn-unwind))))
               (= (compiler-backend-outline-at (& st.edit) line) 0)
               (= (compiler-backend-outline-at (& st.mark) line) 0)
-              (>= (compiler-backend-outline-at (& st.token-helper) tok) 0))
+              (if call?
+                (outline-direct-call? st targets data line)
+                (>= (compiler-backend-outline-at (& st.token-helper) tok) 0)))
               (begin
                 (when
                   (!= b run-block)
                   (compiler-backend-outline-separate! st)
                   (set! run-block b))
                 (outline_i64s.push-ref! (&mut st.seq) tok)
-                (outline_i64s.push-ref! (&mut st.seq-line) line))
+                (outline_i64s.push-ref! (&mut st.seq-line) line)
+                ;; The miner already charges one byte for the helper ret.
+                ;; End the run here so the five-byte jump always replaces it.
+                (when
+                  call?
+                  (outline_i64s.set-ref! (&mut st.token-helper) tok 4)
+                  (compiler-backend-outline-separate! st)))
               (begin
                 (compiler-backend-outline-separate! st)
                 (set! run-block -1)))))))
     (compiler-backend-outline-separate! st)))
 
-(define (compiler-backend-outline-put!
-  [out : (MutPtr u8)]
-  [write? : bool]
-  [at : i64]
-  [src : (Ptr u8)]
-  [n : i64]) : i64
-  (when
-    (and write? (> n 0))
-    (unsafe
-      (string.str-copy-bytes-into src out at n)))
-  (+ at n))
+;; One cursor for both the sizing and writing walks.
+(defstruct OutlineWriter
+  (out (MutPtr u8))
+  (write? bool)
+  (at i64))
 
-(define (compiler-backend-outline-put-text!
-  [out : (MutPtr u8)]
-  [write? : bool]
-  [at : i64]
-  [text : (& str)]) : i64
-  (compiler-backend-outline-put!
-    out
-    write?
-    at
-    (unsafe
-      (string-data text))
-    (string.string-length text)))
-
-(define (compiler-backend-outline-put-number!
-  [out : (MutPtr u8)]
-  [write? : bool]
-  [at : i64]
-  [value : i64]) : i64
-  (let
-    [start : i64
-      (if (< value 0)
-        (compiler-backend-outline-put-text! out write? at "-")
-        at)]
-    [v : i64
-      (if (< value 0)
-        (- 0 value)
-        value)]
-    [digits : i64 1]
-    [scale : i64 10]
-    (while (and (<= scale v) (< digits 18))
-      (+= digits 1)
-      (set! scale (* scale 10)))
-    (when
-      write?
-      (let
-        [rest : i64 v]
-        (for [i (iterator.range 0 digits)]
-          (unsafe
-            (ptr-write!
-              (ptr-offset out (- (+ start digits) (+ i 1)))
-              (cast (+ 48 (% rest 10)) : u8)))
-          (set! rest (/ rest 10)))))
-    (+ start digits)))
-
-;; Copies instruction text [s,e) with every `%rsp` displacement moved by the
-;; helper's return address.
-(define (compiler-backend-outline-put-rebased!
-  [out : (MutPtr u8)]
-  [write? : bool]
-  [at : i64]
+(define (outline-copy!
+  [w : (&mut OutlineWriter)]
   [data : (Ptr u8)]
   [s : i64]
-  [e : i64]) : i64
+  [e : i64]) : unit
+  (when
+    (and w.write? (> e s))
+    (unsafe
+      (string.str-copy-bytes-into (ptr-offset data s) w.out w.at (- e s))))
+  (set! w.at (+ w.at (- e s))))
+
+(define (outline-text! [w : (&mut OutlineWriter)] [text : (& str)]) : unit
+  (outline-copy!
+    w
+    (unsafe
+      (string-data text))
+    0
+    (string.string-length text)))
+
+(define (outline-number! [w : (&mut OutlineWriter)] [value : i64]) : unit
+  (let
+    [v : i64
+      (if (< value 0)
+        value
+        (- 0 value))]
+    [digits : i64 (string.int->string-negative-digit-count v)]
+    (when (< value 0) (outline-text! w "-"))
+    (when
+      w.write?
+      (unsafe
+        (string.int->string-write-negative-digits! w.out w.at v digits)))
+    (set! w.at (+ w.at digits))))
+
+;; Rebase every %rsp displacement past the helper's return address.
+(define (outline-rebased!
+  [w : (&mut OutlineWriter)]
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : unit
   (let
     [cursor : i64 s]
-    [pos : i64 at]
     [i : i64 s]
     (while (< i e)
       (if (asm-prefix? data i e "(%rsp")
         (let
           [ds : i64 (compiler-backend-rsp-rebase-int-start data s i)]
-          (if (>= ds 0)
-            (begin
-              (set!
-                pos
-                (compiler-backend-outline-put!
-                  out
-                  write?
-                  pos
-                  (unsafe
-                    (ptr-offset data cursor))
-                  (- ds cursor)))
-              (set!
-                pos
-                (compiler-backend-outline-put-number!
-                  out
-                  write?
-                  pos
-                  (+ (compiler-backend-rsp-rebase-parse-int data ds i) 8))))
-            (begin
-              (set!
-                pos
-                (compiler-backend-outline-put!
-                  out
-                  write?
-                  pos
-                  (unsafe
-                    (ptr-offset data cursor))
-                  (- i cursor)))
-              (set! pos (compiler-backend-outline-put-text! out write? pos "8"))))
+          (outline-copy!
+            w
+            data
+            cursor
+            (if (< ds 0)
+              i
+              ds))
+          (outline-number!
+            w
+            (if (< ds 0)
+              8
+              (+ 8 (compiler-backend-rsp-rebase-parse-int data ds i))))
           (set! cursor i)
           (+= i 5))
         (+= i 1)))
-    (compiler-backend-outline-put!
-      out
-      write?
-      pos
-      (unsafe
-        (ptr-offset data cursor))
-      (- e cursor))))
+    (outline-copy! w data cursor e)))
 
-(define (compiler-backend-outline-put-helper-name!
+(define (outline-helper-name!
+  [w : (&mut OutlineWriter)]
   [st : (& CompilerBackendOutline)]
-  [out : (MutPtr u8)]
-  [write? : bool]
-  [at : i64]
-  [h : i64]) : i64
-  (compiler-backend-outline-put-number!
-    out
-    write?
-    (compiler-backend-outline-put-text!
-      out
-      write?
-      at
-      (if (= (compiler-backend-outline-at (& st.helper-stdlib) (- h 1)) 1)
-        "_tl_stdlib_outline_"
-        "_tl_outline_"))
-    h))
+  [h : i64]) : unit
+  (outline-text!
+    w
+    (if (= (compiler-backend-outline-at (& st.helper-stdlib) (- h 1)) 1)
+      "_tl_stdlib_outline_"
+      "_tl_outline_"))
+  (outline-number! w h))
 
-;; One deterministic walk serves both the sizing and the writing pass.
 (define (compiler-backend-outline-render-into
   [st : (& CompilerBackendOutline)]
   [data : (Ptr u8)]
@@ -26533,7 +26563,7 @@
   [out : (MutPtr u8)]
   [write? : bool]) : i64
   (let
-    [at : i64 0]
+    [w (OutlineWriter out write? 0)]
     (for [line (iterator.range 0 st.kind.len)]
       (let
         [mark : i64 (compiler-backend-outline-at (& st.mark) line)]
@@ -26541,158 +26571,139 @@
         [s : i64 (compiler-backend-outline-at (& st.start) line)]
         (when
           (> mark 0)
-          (set!
-            at
-            (compiler-backend-outline-put-text! out write? at ".L_tl_tail_"))
-          (set! at (compiler-backend-outline-put-number! out write? at mark))
-          (set! at (compiler-backend-outline-put-text! out write? at ":\n")))
+          (outline-text! (&mut w) ".L_tl_tail_")
+          (outline-number! (&mut w) mark)
+          (outline-text! (&mut w) ":\n"))
         (cond
           [(= edit 0)
-            (set!
-              at
-              (compiler-backend-outline-put!
-                out
-                write?
-                at
-                (unsafe
-                  (ptr-offset data s))
-                (- (compiler-backend-outline-at (& st.start) (+ line 1)) s)))]
+            (outline-copy!
+              (&mut w)
+              data
+              s
+              (compiler-backend-outline-at (& st.start) (+ line 1)))]
           [(= edit 1) unit]
-          [(not (has-bits? edit 3))
-            (let
-              [end : i64 (compiler-backend-outline-at (& st.last) line)]
-              [first : i64 (compiler-backend-outline-at (& st.first) line)]
-              [op : i64
-                (compiler-backend-layout-skip-spaces
-                  data
-                  (compiler-backend-cold-token-end data first end)
-                  end)]
-              (set!
-                at
-                (compiler-backend-outline-put!
-                  out
-                  write?
-                  at
-                  (unsafe
-                    (ptr-offset data s))
-                  (- op s)))
-              (set!
-                at
-                (compiler-backend-outline-put-text! out write? at ".L_tl_tail_"))
-              (set!
-                at
-                (compiler-backend-outline-put-number!
-                  out
-                  write?
-                  at
-                  (shr edit 2)))
-              (set! at (compiler-backend-outline-put-text! out write? at "\n")))]
-          [(= (bit-and edit 3) 2)
-            (set!
-              at
-              (compiler-backend-outline-put-text!
-                out
-                write?
-                at
-                "    jmp .L_tl_tail_"))
-            (set!
-              at
-              (compiler-backend-outline-put-number! out write? at (shr edit 2)))
-            (set! at (compiler-backend-outline-put-text! out write? at "\n"))]
+          [(= (bit-and edit 3) 3)
+            (outline-text! (&mut w) "    call ")
+            (outline-helper-name! (&mut w) st (shr edit 2))
+            (outline-text! (&mut w) "\n")]
           [else
-            (set!
-              at
-              (compiler-backend-outline-put-text! out write? at "    call "))
-            (set!
-              at
-              (compiler-backend-outline-put-helper-name!
-                st
-                out
-                write?
-                at
-                (shr edit 2)))
-            (set! at (compiler-backend-outline-put-text! out write? at "\n"))])))
+            (if (has-bits? edit 3)
+              (outline-text! (&mut w) "    jmp ")
+              (let
+                [end : i64 (compiler-backend-outline-at (& st.last) line)]
+                [first : i64 (compiler-backend-outline-at (& st.first) line)]
+                [op : i64
+                  (compiler-backend-layout-skip-spaces
+                    data
+                    (compiler-backend-cold-token-end data first end)
+                    end)]
+                (outline-copy! (&mut w) data s op)))
+            (outline-text! (&mut w) ".L_tl_tail_")
+            (outline-number! (&mut w) (shr edit 2))
+            (outline-text! (&mut w) "\n")])))
     (when
       (> st.helper-pos.len 0)
       (when
         (and (> length 0) (!= (asm-byte data (- length 1)) 10))
-        (set! at (compiler-backend-outline-put-text! out write? at "\n")))
-      (set! at (compiler-backend-outline-put-text! out write? at "    .text\n"))
+        (outline-text! (&mut w) "\n"))
+      (outline-text! (&mut w) "    .text\n")
       (for [i (iterator.range 0 st.helper-pos.len)]
         (let
           [h : i64 (+ i 1)]
           [p : i64 (compiler-backend-outline-at (& st.helper-pos) i)]
+          [end : i64 (+ p (compiler-backend-outline-at (& st.helper-len) i))]
+          [jump? : bool false]
           (unless
             coff?
-            (set!
-              at
-              (compiler-backend-outline-put-text! out write? at "    .type "))
-            (set!
-              at
-              (compiler-backend-outline-put-helper-name! st out write? at h))
-            (set!
-              at
-              (compiler-backend-outline-put-text! out write? at ",@function\n")))
-          (set!
-            at
-            (compiler-backend-outline-put-helper-name! st out write? at h))
-          (set! at (compiler-backend-outline-put-text! out write? at ":\n"))
-          (for [q
-            (iterator.range
-              p
-              (+ p (compiler-backend-outline-at (& st.helper-len) i)))]
+            (outline-text! (&mut w) "    .type ")
+            (outline-helper-name! (&mut w) st h)
+            (outline-text! (&mut w) ",@function\n"))
+          (outline-helper-name! (&mut w) st h)
+          (outline-text! (&mut w) ":\n")
+          (for [q (iterator.range p end)]
             (let
               [line : i64 (compiler-backend-outline-at (& st.seq-line) q)]
-              (set!
-                at
-                (compiler-backend-outline-put-text! out write? at "    "))
-              (set!
-                at
-                (compiler-backend-outline-put-rebased!
-                  out
-                  write?
-                  at
-                  data
-                  (compiler-backend-outline-at (& st.first) line)
-                  (compiler-backend-outline-at (& st.last) line)))
-              (set! at (compiler-backend-outline-put-text! out write? at "\n"))))
-          (set!
-            at
-            (compiler-backend-outline-put-text! out write? at "    ret\n"))
+              [s : i64 (compiler-backend-outline-at (& st.first) line)]
+              [e : i64 (compiler-backend-outline-at (& st.last) line)]
+              (if (and (= (+ q 1) end) (asm-prefix? data s e "call "))
+                (begin
+                  (set! jump? true)
+                  (outline-text! (&mut w) "    jmp ")
+                  (outline-copy! (&mut w) data (+ s 5) e))
+                (begin
+                  (outline-text! (&mut w) "    ")
+                  (outline-rebased! (&mut w) data s e)))
+              (outline-text! (&mut w) "\n")))
+          (unless jump? (outline-text! (&mut w) "    ret\n"))
           (unless
             coff?
-            (set!
-              at
-              (compiler-backend-outline-put-text! out write? at "    .size "))
-            (set!
-              at
-              (compiler-backend-outline-put-helper-name! st out write? at h))
-            (set!
-              at
-              (compiler-backend-outline-put-text! out write? at ", . - "))
-            (set!
-              at
-              (compiler-backend-outline-put-helper-name! st out write? at h))
-            (set! at (compiler-backend-outline-put-text! out write? at "\n"))))))
-    at))
+            (outline-text! (&mut w) "    .size ")
+            (outline-helper-name! (&mut w) st h)
+            (outline-text! (&mut w) ", . - ")
+            (outline-helper-name! (&mut w) st h)
+            (outline-text! (&mut w) "\n")))))
+    w.at))
 
-(define (compiler-backend-outline-plan-finish!
-  [st : (&mut CompilerBackendOutline)]
+(define (compiler-backend-outline-plan
   [data : (Ptr u8)]
   [length : i64]
   [coff? : bool]
-  [size? : bool]
-  [ranges? : bool]) : unit
+  [selection : (OutlineSelection starts ends modes labels)]) : CompilerBackendOutline
   (let
+    [st : CompilerBackendOutline (compiler-backend-outline-empty)]
     [probe : (__tl_dyn-array u8) (__tl_make-array u8 1)]
-    (when ranges? (compiler-backend-outline-loops! st))
-    (unless size? (compiler-backend-outline-complete-tails! st data coff?))
-    (unless coff? (compiler-backend-outline-tails! st size?))
+    [targets : backend_label_i64_map.Map
+      (backend_label_i64_map.with-capacity 0)]
+    [ranges? : bool false]
+    [size? : bool
+      (match selection
+        [(AllOutlineLines size?)
+          (compiler-backend-outline-scan-span!
+            (&mut st)
+            data
+            0
+            length
+            2
+            (& targets)
+            (not size?))
+          size?]
+        [(OutlineRanges n from to modes labels)
+          (set! ranges? true)
+          (compiler-backend-outline-scan-ranges!
+            (&mut st)
+            data
+            length
+            n
+            from
+            to
+            modes
+            labels)
+          true])]
+    [calls? : bool (and size? (not coff?) (not ranges?))]
+    (compiler-backend-outline-scan-finish!
+      (&mut st)
+      data
+      length
+      (not size?)
+      ranges?
+      calls?
+      (&mut targets))
+    (when ranges? (compiler-backend-outline-loops! (&mut st)))
+    (unless
+      size?
+      (compiler-backend-outline-complete-tails! (&mut st) data coff?))
+    (unless coff? (compiler-backend-outline-tails! (&mut st) size?))
     (when
       size?
-      (compiler-backend-outline-intra-tails! st data coff?)
-      (compiler-backend-outline-runs! st data coff? ranges?)
-      (compiler-backend-outline-select! st))
+      (compiler-backend-outline-intra-tails! (&mut st) data coff?)
+      (compiler-backend-outline-runs!
+        (&mut st)
+        data
+        coff?
+        ranges?
+        calls?
+        (& targets))
+      (compiler-backend-outline-select! (&mut st)))
     (set!
       st.size
       (compiler-backend-outline-render-into
@@ -26702,52 +26713,7 @@
         coff?
         (unsafe
           (__tl_array-data probe))
-        false))))
-
-(define (compiler-backend-outline-plan
-  [data : (Ptr u8)]
-  [length : i64]
-  [coff? : bool]
-  [size? : bool]) : CompilerBackendOutline
-  (let
-    [st : CompilerBackendOutline (compiler-backend-outline-empty)]
-    (compiler-backend-outline-scan! (&mut st) data length (not size?))
-    (compiler-backend-outline-plan-finish!
-      (&mut st)
-      data
-      length
-      coff?
-      size?
-      false)
-    st))
-
-(define (compiler-backend-outline-plan-ranges
-  [data : (Ptr u8)]
-  [length : i64]
-  [coff? : bool]
-  [range-count : i64]
-  [range-starts : (& (__tl_dyn-array i64))]
-  [range-ends : (& (__tl_dyn-array i64))]
-  [range-modes : (& (__tl_dyn-array i64))]
-  [cold-labels : (& backend_label_i64_map.Map)]) : CompilerBackendOutline
-  (let
-    [st : CompilerBackendOutline (compiler-backend-outline-empty)]
-    (compiler-backend-outline-scan-ranges!
-      (&mut st)
-      data
-      length
-      range-count
-      range-starts
-      range-ends
-      range-modes
-      cold-labels)
-    (compiler-backend-outline-plan-finish!
-      (&mut st)
-      data
-      length
-      coff?
-      true
-      true)
+        false))
     st))
 
 (define (compiler-backend-outline-materialize
@@ -26794,19 +26760,7 @@
       (unsafe
         (in-arena
           (arena.from-raw-handle (arena.raw-handle scratch))
-          (match selection
-            [(AllOutlineLines size?)
-              (compiler-backend-outline-plan data length coff? size?)]
-            [(OutlineRanges n from to modes labels)
-              (compiler-backend-outline-plan-ranges
-                data
-                length
-                coff?
-                n
-                from
-                to
-                modes
-                labels)])))]
+          (compiler-backend-outline-plan data length coff? selection)))]
     [result : String
       (compiler-backend-outline-materialize asm data length coff? (& plan))]
     (arena.destroy-safe! scratch)
@@ -26906,6 +26860,48 @@
     (compiler-backend-outline-test-bytes "movq %fs:0, %rax" 0)
     9
     "movq %fs:0, %rax"))
+
+(test
+  compiler-backend-machine-outline-call
+  (let
+    [output
+      (compiler-backend-machine-outline
+        "_tl_target:
+    ret
+_tl_caller:
+    movq %r10, %rcx
+    movq 120(%rsp), %rdi
+    movq %rsi, (%rsp)
+    call _tl_target
+    addq $1, %rax
+    movq %r10, %rcx
+    movq 120(%rsp), %rdi
+    movq %rsi, (%rsp)
+    call _tl_target
+    subq $2, %rax
+    movq 120(%rsp), %rdi
+    movq %rsi, (%rsp)
+.Lother_entry:
+    call _tl_target
+    ret
+"
+        false
+        true)]
+    (test.assert-true
+      (string.contains
+        (& output)
+        "    movq %rsi, (%rsp)\n.Lother_entry:\n    call _tl_target\n")
+      "an interleaved entry label separates setup from the call")
+    (test.assert-true
+      (string.contains
+        (& output)
+        "_tl_caller:\n    call _tl_outline_1\n    addq $1, %rax\n    call _tl_outline_1\n    subq $2, %rax\n")
+      "the callee returns to each original continuation")
+    (test.assert-true
+      (string.contains
+        (& output)
+        "_tl_outline_1:\n    movq %r10, %rcx\n    movq 128(%rsp), %rdi\n    movq %rsi, 8(%rsp)\n    jmp _tl_target\n    .size _tl_outline_1,")
+      "the helper rebases stack arguments and jumps without another return address")))
 
 (define compiler-backend-outline-test-input : String
   "f:
