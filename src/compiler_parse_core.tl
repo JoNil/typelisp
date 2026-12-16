@@ -191,7 +191,8 @@
   (compiler-parse-origin-word-set! storage 2 mark.occurrences)
   (compiler-parse-origin-word-set! storage 3 mark.runs)
   (compiler-parse-origin-word-set! storage 4 mark.wide-spans)
-  (compiler-parse-semantic-origin-lookup-cache-reset!))
+  (compiler-parse-semantic-origin-lookup-cache-reset!
+    (&mut compiler-parse-serial-origin-index)))
 
 (define (compiler-parse-origin-reset! [storage : i64]) : unit
   (let
@@ -200,7 +201,8 @@
     (compiler-parse-origin-word-set! storage 1 generation)
     (for [slot (iterator.range 0 12)]
       (unless (= slot 1) (compiler-parse-origin-word-set! storage slot 0)))
-    (compiler-parse-semantic-origin-lookup-cache-reset!)
+    (compiler-parse-semantic-origin-lookup-cache-reset!
+      (&mut compiler-parse-serial-origin-index))
     (unless
       (= owner 0)
       (unsafe
@@ -322,8 +324,7 @@
   (domain i64)
   (key i64)
   (slot i64)
-  ;; 1 = direct semantic run, 2 = origin alias, 3 = direct declaration span.
-  (kind i64)
+  ;; Run directory index and count, or all four declaration span coordinates.
   (run-start i64)
   (run-count i64)
   (source-key i64)
@@ -331,11 +332,9 @@
   ;; Insertion order: the latest record for a slot wins.
   (order i64))
 
-;; One alias record: destination slots [target-start, target-start + count) of
-;; KEY map to SOURCE-KEY slots from SOURCE-START (all to SOURCE-START when
-;; REPEAT).
+;; Destination slots [target-start, target-start + count) of the head's key
+;; map to SOURCE-KEY slots from SOURCE-START (all to SOURCE-START when REPEAT).
 (defstruct CompilerParseOriginAliasRun
-  (key i64)
   (target-start i64)
   (count i64)
   (source-key i64)
@@ -350,10 +349,8 @@
   (generation i64)
   (key i64)
   (newest i64)
-  (runs i64)
-  ;; The oldest INDEXED-RUNS runs of the chain are covered by the key's
-  ;; segments, one range per domain in `compiler-parse-origin-segments`.
-  (indexed-runs i64)
+  ;; Only the newest PENDING runs still need a walk. Segments cover the rest.
+  (pending i64)
   (decl-segment-start i64)
   (decl-segment-len i64)
   (semantic-segment-start i64)
@@ -372,57 +369,50 @@
 (define compiler-parse-origin-chain-walk-limit : i64
   16)
 
-;; The tables share one arena that is never reset. A cache reset keeps them for
-;; reuse (entries of an older generation read as empty, run and segment counts
-;; restart at 0). Arrays and per-key segment reservations grow geometrically;
-;; rebuilding a key reuses its reservation instead of retaining each index.
-(define compiler-parse-semantic-origin-lookup-arena : i64
-  (arena.tl_arena_make))
-(define compiler-parse-semantic-origin-lookup-slots : (__tl_dyn-array
-    CompilerParseSemanticOriginLookupSlot)
-  (__tl_make-array CompilerParseSemanticOriginLookupSlot 0))
-(define compiler-parse-semantic-origin-lookup-len : i64
-  0)
-(define compiler-parse-semantic-origin-lookup-generation : i64
-  1)
-(define compiler-parse-semantic-origin-lookup-order : i64
-  0)
-(define compiler-parse-semantic-origin-lookup-reader-reset-generation : i64
-  0)
-
-;; Cache identity only; these words do not own or retain parser storage.
-(defstruct CompilerParseSemanticOriginLookupCursor
-  (storage i64)
+;; The two tables share a generation and one append cursor. Storage identifies
+;; the last typed directory, never an owner or a source of payload addresses.
+(defstruct CompilerParseOriginIndex
+  (arena-handle i64)
+  (generation i64)
+  (reader-generation i64)
   (indexed-len i64)
+  (storage i64)
   (run-count i64)
-  (run-serial i64))
+  (run-serial i64)
+  (slots (__tl_dyn-array CompilerParseSemanticOriginLookupSlot))
+  (len i64)
+  (heads (__tl_dyn-array CompilerParseOriginAliasHead))
+  (head-len i64)
+  (aliases (__tl_dyn-array CompilerParseOriginAliasRun))
+  (alias-len i64)
+  (segments (__tl_dyn-array CompilerParseOriginSegment))
+  (segment-len i64)
+  ;; Scratch for indexing one key: the newest covering run of each slot.
+  (paint (__tl_dyn-array i64)))
 
-(define compiler-parse-semantic-origin-lookup-cursor : CompilerParseSemanticOriginLookupCursor
-  (CompilerParseSemanticOriginLookupCursor 0 0 0 0))
-(define compiler-parse-origin-alias-runs : (__tl_dyn-array
-    CompilerParseOriginAliasRun)
-  (__tl_make-array CompilerParseOriginAliasRun 0))
-(define compiler-parse-origin-alias-run-len : i64
-  0)
-(define compiler-parse-origin-alias-heads : (__tl_dyn-array
-    CompilerParseOriginAliasHead)
-  (__tl_make-array CompilerParseOriginAliasHead 0))
-(define compiler-parse-origin-alias-head-len : i64
-  0)
-(define compiler-parse-origin-segments : (__tl_dyn-array
-    CompilerParseOriginSegment)
-  (__tl_make-array CompilerParseOriginSegment 0))
-(define compiler-parse-origin-segment-len : i64
-  0)
+(define (compiler-parse-origin-index-new [arena-handle : i64]) : CompilerParseOriginIndex
+  (CompilerParseOriginIndex
+    arena-handle
+    1
+    0
+    0
+    0
+    0
+    0
+    (__tl_make-array CompilerParseSemanticOriginLookupSlot 0)
+    0
+    (__tl_make-array CompilerParseOriginAliasHead 0)
+    0
+    (__tl_make-array CompilerParseOriginAliasRun 0)
+    0
+    (__tl_make-array CompilerParseOriginSegment 0)
+    0
+    (__tl_make-array i64 0)))
 
-;; Scratch for indexing one key: the newest covering run of each slot.
-(define compiler-parse-origin-paint : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-
-(define (compiler-parse-semantic-origin-lookup-slots-shared) : (__tl_dyn-array
-    CompilerParseSemanticOriginLookupSlot)
-  (unsafe
-    (ptr-read (ptr-addr-of compiler-parse-semantic-origin-lookup-slots))))
+;; Only the serial lookup and invalidation boundaries borrow this owner.
+;; Its arena survives parser resets so all tables retain their capacity.
+(define compiler-parse-serial-origin-index : CompilerParseOriginIndex
+  (compiler-parse-origin-index-new (arena.tl_arena_make)))
 
 (define (parse-semantic-origin-vec-with-capacity [capacity : i64]) : ParseSemanticOriginVec
   (let
@@ -807,55 +797,48 @@
   (unsafe
     (cast (ptr->int (ptr-cast (__tl_array-data decls.slots) : (Ptr u8))) : i64)))
 
-(define (compiler-parse-semantic-origin-lookup-cache-reset!) : unit
-  (+= compiler-parse-semantic-origin-lookup-generation 1)
-  (set! compiler-parse-semantic-origin-lookup-len 0)
-  (set! compiler-parse-origin-alias-run-len 0)
-  (set! compiler-parse-origin-alias-head-len 0)
-  (set! compiler-parse-origin-segment-len 0)
-  (set! compiler-parse-semantic-origin-lookup-cursor.indexed-len 0)
-  (set! compiler-parse-semantic-origin-lookup-cursor.run-count 0)
-  (set! compiler-parse-semantic-origin-lookup-cursor.run-serial 0))
+(define (compiler-parse-semantic-origin-lookup-cache-reset!
+  [index : (&mut CompilerParseOriginIndex)]) : unit
+  (+= index.generation 1)
+  (set! index.len 0)
+  (set! index.head-len 0)
+  (set! index.alias-len 0)
+  (set! index.segment-len 0)
+  (set! index.indexed-len 0)
+  (set! index.run-count 0)
+  (set! index.run-serial 0))
 
-(define (compiler-parse-semantic-origin-lookup-prepare! [storage : i64]) : unit
+(define (compiler-parse-semantic-origin-lookup-prepare!
+  [index : (&mut CompilerParseOriginIndex)]
+  [storage : i64]) : unit
   (let
     [reader-generation : i64 (reader.sp-node-pool-reset-generation-value)]
     [pool-len : i64 (reader.sp-node-pool-len)]
+    ;; A reader-only lookup neither accesses nor switches the typed directory.
     [runs : i64
       (if (= storage 0)
         0
         (compiler-parse-origin-word storage 3))]
     (when
       (or
+        (!= reader-generation index.reader-generation)
+        (< pool-len index.indexed-len)
         (and
           (!= storage 0)
           (or
-            (!= storage compiler-parse-semantic-origin-lookup-cursor.storage)
-            (< runs compiler-parse-semantic-origin-lookup-cursor.run-count)
+            (!= storage index.storage)
+            (< runs index.run-count)
             (and
-              (> compiler-parse-semantic-origin-lookup-cursor.run-count 0)
+              (> index.run-count 0)
               (!=
-                compiler-parse-semantic-origin-lookup-cursor.run-serial
-                (compiler-parse-origin-run-word
-                  storage
-                  (- compiler-parse-semantic-origin-lookup-cursor.run-count 1)
-                  5)))))
-        (!=
-          reader-generation
-          compiler-parse-semantic-origin-lookup-reader-reset-generation)
-        (< pool-len compiler-parse-semantic-origin-lookup-cursor.indexed-len))
-      (compiler-parse-semantic-origin-lookup-cache-reset!)
-      (unless
-        (= storage 0)
-        (set! compiler-parse-semantic-origin-lookup-cursor.storage storage))
-      (set!
-        compiler-parse-semantic-origin-lookup-reader-reset-generation
-        reader-generation))
-    (if (or
-      (< compiler-parse-semantic-origin-lookup-cursor.indexed-len pool-len)
-      (< compiler-parse-semantic-origin-lookup-cursor.run-count runs))
-      (compiler-parse-semantic-origin-lookup-build! storage)
-      unit)))
+                index.run-serial
+                (compiler-parse-origin-run-word storage (- index.run-count 1) 5))))))
+      (compiler-parse-semantic-origin-lookup-cache-reset! index)
+      (unless (= storage 0) (set! index.storage storage))
+      (set! index.reader-generation reader-generation))
+    (when
+      (or (< index.indexed-len pool-len) (< index.run-count runs))
+      (compiler-parse-semantic-origin-lookup-build! index storage pool-len runs))))
 
 (define (compiler-parse-semantic-origin-lookup-hash
   [domain : i64]
@@ -869,327 +852,252 @@
         (bit-xor (* (+ slot 1) 2246822519) (shr key 29)))]
     (bit-and (bit-xor mixed (shr mixed 31)) (- capacity 1))))
 
-(define (compiler-parse-semantic-origin-lookup-insert-no-grow!
+;; Both tables grow before reaching 70% load. A probe always reaches
+;; either the matching entry or the first slot outside this generation.
+(define (compiler-parse-semantic-origin-lookup-slot
+  [slots : (& (__tl_dyn-array CompilerParseSemanticOriginLookupSlot))]
+  [generation : i64]
+  [domain : i64]
+  [key : i64]
+  [slot : i64]) : i64
+  (let
+    [capacity : i64 (array-length slots)]
+    [cursor : i64
+      (compiler-parse-semantic-origin-lookup-hash domain key slot capacity)]
+    (for [probe (iterator.range 0 capacity)]
+      (let
+        [entry (& (array-ref slots cursor))]
+        (when
+          (or
+            (!= entry.generation generation)
+            (and (= entry.domain domain) (= entry.key key) (= entry.slot slot)))
+          (return cursor))
+        (set! cursor (bit-and (+ cursor 1) (- capacity 1)))))
+    cursor))
+
+(define (compiler-parse-origin-next-capacity [current : i64] [minimum : i64]) : i64
+  (if (> minimum (* current 2))
+    minimum
+    (* current 2)))
+
+(define (compiler-parse-semantic-origin-lookup-grow!
+  [index : (&mut CompilerParseOriginIndex)]) : unit
+  (let
+    [capacity
+      (compiler-parse-origin-next-capacity (array-length index.slots) 1024)]
+    [next
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle index.arena-handle))
+        (__tl_make-array CompilerParseSemanticOriginLookupSlot capacity))]
+    ;; Rehash live entries before replacing their owner. The count is unchanged.
+    (for [entry (& index.slots)]
+      (when
+        (= entry.generation index.generation)
+        (let
+          [dest
+            (compiler-parse-semantic-origin-lookup-slot
+              (& next)
+              index.generation
+              entry.domain
+              entry.key
+              entry.slot)]
+          (set! (array-ref next dest) (deref entry)))))
+    (set! index.slots next)))
+
+(define (compiler-parse-semantic-origin-lookup-insert!
+  [index : (&mut CompilerParseOriginIndex)]
   [domain : i64]
   [key : i64]
   [slot : i64]
-  [kind : i64]
   [run-start : i64]
   [run-count : i64]
   [source-key : i64]
   [source-slot : i64]
   [order : i64]) : unit
+  (when
+    (>= (* (+ index.len 1) 10) (* (array-length index.slots) 7))
+    (compiler-parse-semantic-origin-lookup-grow! index))
   (let
-    [capacity : i64 (array-length compiler-parse-semantic-origin-lookup-slots)]
-    [cursor : i64
-      (compiler-parse-semantic-origin-lookup-hash domain key slot capacity)]
-    [done : bool false]
-    (while (not done)
-      (let
-        [entry : CompilerParseSemanticOriginLookupSlot
-          (array-ref compiler-parse-semantic-origin-lookup-slots cursor)]
-        (if (!=
-          entry.generation
-          compiler-parse-semantic-origin-lookup-generation)
-          (begin
-            (set!
-              (array-ref compiler-parse-semantic-origin-lookup-slots cursor)
-              (CompilerParseSemanticOriginLookupSlot
-                compiler-parse-semantic-origin-lookup-generation
-                domain
-                key
-                slot
-                kind
-                run-start
-                run-count
-                source-key
-                source-slot
-                order))
-            (+= compiler-parse-semantic-origin-lookup-len 1)
-            (set! done true))
-          (if (and
-            (= entry.domain domain)
-            (= entry.key key)
-            (= entry.slot slot))
-            (begin
-              ;; Sidecar storage is append-only between resets. Replacing an
-              ;; existing slot therefore keeps latest-wins behavior when an
-              ;; address is reused.
-              (set!
-                (array-ref compiler-parse-semantic-origin-lookup-slots cursor)
-                (CompilerParseSemanticOriginLookupSlot
-                  compiler-parse-semantic-origin-lookup-generation
-                  domain
-                  key
-                  slot
-                  kind
-                  run-start
-                  run-count
-                  source-key
-                  source-slot
-                  order))
-              (set! done true))
-            (set! cursor (bit-and (+ cursor 1) (- capacity 1)))))))))
+    [cursor
+      (compiler-parse-semantic-origin-lookup-slot
+        (& index.slots)
+        index.generation
+        domain
+        key
+        slot)]
+    [entry (&mut (array-ref index.slots cursor))]
+    (when (!= entry.generation index.generation) (+= index.len 1))
+    ;; Appends replace the prior direct entry at the same address.
+    (set!
+      (deref entry)
+      (CompilerParseSemanticOriginLookupSlot
+        index.generation
+        domain
+        key
+        slot
+        run-start
+        run-count
+        source-key
+        source-slot
+        order))))
 
-(define (compiler-parse-semantic-origin-lookup-grow!) : unit
-  (let
-    [old : (__tl_dyn-array CompilerParseSemanticOriginLookupSlot)
-      (compiler-parse-semantic-origin-lookup-slots-shared)]
-    [old-capacity : i64 (array-length old)]
-    [next-capacity : i64
-      (if (< old-capacity 1)
-        1024
-        (* old-capacity 2))]
-    [next : (__tl_dyn-array CompilerParseSemanticOriginLookupSlot)
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle compiler-parse-semantic-origin-lookup-arena))
-        (__tl_make-array CompilerParseSemanticOriginLookupSlot next-capacity))]
-    (set! compiler-parse-semantic-origin-lookup-slots next)
-    (set! compiler-parse-semantic-origin-lookup-len 0)
-    (for [old-index (iterator.range 0 old-capacity)]
-      (let
-        [entry : CompilerParseSemanticOriginLookupSlot
-          (array-ref old old-index)]
-        (if (=
-          entry.generation
-          compiler-parse-semantic-origin-lookup-generation)
-          (compiler-parse-semantic-origin-lookup-insert-no-grow!
-            entry.domain
-            entry.key
-            entry.slot
-            entry.kind
-            entry.run-start
-            entry.run-count
-            entry.source-key
-            entry.source-slot
-            entry.order)
-          unit)))))
-
-(define (compiler-parse-semantic-origin-lookup-insert!
-  [domain : i64]
-  [key : i64]
-  [slot : i64]
-  [kind : i64]
-  [run-start : i64]
-  [run-count : i64]
-  [source-key : i64]
-  [source-slot : i64]) : unit
-  (if (or
-    (< (array-length compiler-parse-semantic-origin-lookup-slots) 1)
-    (>=
-      (* (+ compiler-parse-semantic-origin-lookup-len 1) 10)
-      (* (array-length compiler-parse-semantic-origin-lookup-slots) 7)))
-    (compiler-parse-semantic-origin-lookup-grow!)
-    unit)
-  (+= compiler-parse-semantic-origin-lookup-order 1)
-  (compiler-parse-semantic-origin-lookup-insert-no-grow!
-    domain
-    key
-    slot
-    kind
-    run-start
-    run-count
-    source-key
-    source-slot
-    compiler-parse-semantic-origin-lookup-order))
-
-;; The head slot of KEY: its occupied slot, or the free slot where it belongs.
-(define (compiler-parse-origin-alias-head-slot-in
+(define (compiler-parse-origin-alias-head-slot
   [heads : (& (__tl_dyn-array CompilerParseOriginAliasHead))]
+  [generation : i64]
   [key : i64]) : i64
   (let
     [capacity : i64 (array-length heads)]
     [cursor : i64 (compiler-parse-semantic-origin-lookup-hash 3 key 0 capacity)]
-    (for [probes (iterator.range 0 capacity)]
+    (for [probe (iterator.range 0 capacity)]
       (let
-        [head : CompilerParseOriginAliasHead (array-ref heads cursor)]
-        (if (or
-          (!= head.generation compiler-parse-semantic-origin-lookup-generation)
-          (= head.key key))
-          (return cursor)
-          (set! cursor (bit-and (+ cursor 1) (- capacity 1))))))
+        [head (& (array-ref heads cursor))]
+        (when
+          (or (!= head.generation generation) (= head.key key))
+          (return cursor))
+        (set! cursor (bit-and (+ cursor 1) (- capacity 1)))))
     cursor))
 
-(define (compiler-parse-origin-alias-head-slot [key : i64]) : i64
-  (compiler-parse-origin-alias-head-slot-in
-    (& compiler-parse-origin-alias-heads)
-    key))
-
-(define (compiler-parse-origin-alias-heads-grow!) : unit
+(define (compiler-parse-origin-alias-heads-grow!
+  [index : (&mut CompilerParseOriginIndex)]) : unit
   (let
-    [old-capacity : i64 (array-length compiler-parse-origin-alias-heads)]
-    [next-capacity : i64
-      (if (< old-capacity 1)
-        64
-        (* old-capacity 2))]
+    [capacity
+      (compiler-parse-origin-next-capacity (array-length index.heads) 64)]
     [next
       (in-arena
         (unsafe
-          (arena.from-raw-handle compiler-parse-semantic-origin-lookup-arena))
-        (__tl_make-array CompilerParseOriginAliasHead next-capacity))]
-    (for [old-index (iterator.range 0 old-capacity)]
-      (let
-        [head : CompilerParseOriginAliasHead
-          (array-ref compiler-parse-origin-alias-heads old-index)]
-        (when
-          (= head.generation compiler-parse-semantic-origin-lookup-generation)
-          (set!
-            (array-ref
-              next
-              (compiler-parse-origin-alias-head-slot-in (& next) head.key))
-            head))))
-    (set! compiler-parse-origin-alias-heads next)))
-
-(define (compiler-parse-origin-alias-runs-grow!) : unit
-  (let
-    [next-capacity : i64
-      (if (< (array-length compiler-parse-origin-alias-runs) 1)
-        64
-        (* (array-length compiler-parse-origin-alias-runs) 2))]
-    [next
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle compiler-parse-semantic-origin-lookup-arena))
-        (__tl_make-array CompilerParseOriginAliasRun next-capacity))]
-    (for [index (iterator.range 0 compiler-parse-origin-alias-run-len)]
-      (set!
-        (array-ref next index)
-        (array-ref compiler-parse-origin-alias-runs index)))
-    (set! compiler-parse-origin-alias-runs next)))
+          (arena.from-raw-handle index.arena-handle))
+        (__tl_make-array CompilerParseOriginAliasHead capacity))]
+    (for [head (& index.heads)]
+      (when
+        (= head.generation index.generation)
+        (let
+          [dest
+            (compiler-parse-origin-alias-head-slot
+              (& next)
+              index.generation
+              head.key)]
+          (set! (array-ref next dest) (deref head)))))
+    (set! index.heads next)))
 
 ;; Record one alias run as the newest run of KEY.
 (define (compiler-parse-origin-alias-insert!
+  [index : (&mut CompilerParseOriginIndex)]
   [key : i64]
   [target-start : i64]
   [count : i64]
   [source-key : i64]
   [source-start : i64]
-  [repeat : bool]) : unit
+  [repeat : bool]
+  [order : i64]) : unit
   (when
-    (>=
-      compiler-parse-origin-alias-run-len
-      (array-length compiler-parse-origin-alias-runs))
-    (compiler-parse-origin-alias-runs-grow!))
+    (>= index.alias-len (array-length index.aliases))
+    (let
+      [capacity (compiler-parse-origin-next-capacity index.alias-len 64)]
+      [next
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle index.arena-handle))
+          (__tl_make-array CompilerParseOriginAliasRun capacity))]
+      (for [i (iterator.range 0 index.alias-len)]
+        (set! (array-ref next i) (array-ref index.aliases i)))
+      (set! index.aliases next)))
   (when
-    (or
-      (< (array-length compiler-parse-origin-alias-heads) 1)
-      (>=
-        (* (+ compiler-parse-origin-alias-head-len 1) 10)
-        (* (array-length compiler-parse-origin-alias-heads) 7)))
-    (compiler-parse-origin-alias-heads-grow!))
-  (+= compiler-parse-semantic-origin-lookup-order 1)
+    (>= (* (+ index.head-len 1) 10) (* (array-length index.heads) 7))
+    (compiler-parse-origin-alias-heads-grow! index))
   (let
-    [head-slot : i64 (compiler-parse-origin-alias-head-slot key)]
-    [head : CompilerParseOriginAliasHead
-      (array-ref compiler-parse-origin-alias-heads head-slot)]
-    [present : bool
-      (= head.generation compiler-parse-semantic-origin-lookup-generation)]
-    [index : i64 compiler-parse-origin-alias-run-len]
+    [head-slot
+      (compiler-parse-origin-alias-head-slot
+        (& index.heads)
+        index.generation
+        key)]
+    [head (&mut (array-ref index.heads head-slot))]
+    [present (= head.generation index.generation)]
+    [older
+      (if present
+        head.newest
+        -1)]
     (set!
-      (array-ref compiler-parse-origin-alias-runs index)
+      (array-ref index.aliases index.alias-len)
       (CompilerParseOriginAliasRun
-        key
         target-start
         count
         source-key
         source-start
         repeat
-        compiler-parse-semantic-origin-lookup-order
-        (if present
-          head.newest
-          -1)))
-    (set!
-      (array-ref compiler-parse-origin-alias-heads head-slot)
-      (if present
-        (CompilerParseOriginAliasHead
-          compiler-parse-semantic-origin-lookup-generation
-          key
-          index
-          (+ head.runs 1)
-          head.indexed-runs
-          head.decl-segment-start
-          head.decl-segment-len
-          head.semantic-segment-start
-          head.semantic-segment-len
-          head.segment-capacity)
-        (CompilerParseOriginAliasHead
-          compiler-parse-semantic-origin-lookup-generation
-          key
-          index
-          1
-          0
-          0
-          0
-          0
-          0
-          0)))
-    (unless present (+= compiler-parse-origin-alias-head-len 1))
-    (+= compiler-parse-origin-alias-run-len 1)))
+        order
+        older))
+    (if present
+      (begin
+        (set! head.newest index.alias-len)
+        (+= head.pending 1))
+      (begin
+        (set!
+          (deref head)
+          (CompilerParseOriginAliasHead
+            index.generation
+            key
+            index.alias-len
+            1
+            0
+            0
+            0
+            0
+            0))
+        (+= index.head-len 1)))
+    (+= index.alias-len 1)))
 
-;; Whether RUN covers SLOT in DOMAIN. A repeat alias carries no semantic
-;; occurrence run, so domain 1 looks past it to older runs.
-(define (compiler-parse-origin-alias-run-covers?
-  [run : CompilerParseOriginAliasRun]
-  [domain : i64]
-  [slot : i64]) : bool
-  (and
-    (>= slot run.target-start)
-    (< slot (+ run.target-start run.count))
-    (or (!= domain 1) (not run.repeat))))
-
-(define (compiler-parse-origin-segments-reserve! [count : i64]) : unit
+(define (compiler-parse-origin-segments-reserve!
+  [index : (&mut CompilerParseOriginIndex)]
+  [count : i64]) : unit
   (when
-    (> count (array-length compiler-parse-origin-segments))
+    (> count (array-length index.segments))
     (let
       [capacity : i64
-        (if (< (array-length compiler-parse-origin-segments) 1)
+        (if (< (array-length index.segments) 1)
           64
-          (array-length compiler-parse-origin-segments))]
+          (array-length index.segments))]
       (while (< capacity count)
         (set! capacity (* capacity 2)))
       (let
         [next
           (in-arena
             (unsafe
-              (arena.from-raw-handle
-                compiler-parse-semantic-origin-lookup-arena))
+              (arena.from-raw-handle index.arena-handle))
             (__tl_make-array CompilerParseOriginSegment capacity))]
-        (for [index (iterator.range 0 compiler-parse-origin-segment-len)]
-          (set!
-            (array-ref next index)
-            (array-ref compiler-parse-origin-segments index)))
-        (set! compiler-parse-origin-segments next)))))
+        (for [i (iterator.range 0 index.segment-len)]
+          (set! (array-ref next i) (array-ref index.segments i)))
+        (set! index.segments next)))))
 
 (define (compiler-parse-origin-segments-push!
+  [index : (&mut CompilerParseOriginIndex)]
   [start : i64]
   [end : i64]
   [run : i64]) : unit
-  (compiler-parse-origin-segments-reserve!
-    (+ compiler-parse-origin-segment-len 1))
+  (compiler-parse-origin-segments-reserve! index (+ index.segment-len 1))
   (set!
-    (array-ref compiler-parse-origin-segments compiler-parse-origin-segment-len)
+    (array-ref index.segments index.segment-len)
     (CompilerParseOriginSegment start end run))
-  (+= compiler-parse-origin-segment-len 1))
+  (+= index.segment-len 1))
 
 ;; Append the segments of one domain of a chain whose runs cover slots
 ;; [LO, LO + WIDTH), and return the first appended segment's index.
 (define (compiler-parse-origin-alias-segments-build!
+  [index : (&mut CompilerParseOriginIndex)]
   [newest : i64]
   [domain : i64]
   [lo : i64]
   [width : i64]) : i64
   (let
-    [first : i64 compiler-parse-origin-segment-len]
+    [first : i64 index.segment-len]
     [cursor : i64 newest]
-    [index : i64 0]
+    [i : i64 0]
     (for [offset (iterator.range 0 width)]
-      (set! (array-ref compiler-parse-origin-paint offset) -1))
+      (set! (array-ref index.paint offset) -1))
     ;; Newest first: a slot keeps the first run that paints it.
     (while (>= cursor 0)
       (let
-        [run : CompilerParseOriginAliasRun
-          (array-ref compiler-parse-origin-alias-runs cursor)]
+        [run (& (array-ref index.aliases cursor))]
         (when
           (or (!= domain 1) (not run.repeat))
           (for [slot
@@ -1197,102 +1105,89 @@
               (- run.target-start lo)
               (- (+ run.target-start run.count) lo))]
             (when
-              (< (array-ref compiler-parse-origin-paint slot) 0)
-              (set! (array-ref compiler-parse-origin-paint slot) cursor))))
+              (< (array-ref index.paint slot) 0)
+              (set! (array-ref index.paint slot) cursor))))
         (set! cursor run.older)))
-    (while (< index width)
+    (while (< i width)
       (let
-        [run : i64 (array-ref compiler-parse-origin-paint index)]
-        [end : i64 (+ index 1)]
-        (if (< run 0)
-          (set! index end)
-          (begin
-            (while (and
-              (< end width)
-              (= (array-ref compiler-parse-origin-paint end) run))
-              (set! end (+ end 1)))
-            (compiler-parse-origin-segments-push! (+ lo index) (+ lo end) run)
-            (set! index end)))))
+        [run : i64 (array-ref index.paint i)]
+        [end : i64 (+ i 1)]
+        (when
+          (>= run 0)
+          (while (and (< end width) (= (array-ref index.paint end) run))
+            (+= end 1))
+          (compiler-parse-origin-segments-push! index (+ lo i) (+ lo end) run))
+        (set! i end)))
     first))
 
 ;; Index every run of the key at HEAD-SLOT into segments.
-(define (compiler-parse-origin-alias-index-key! [head-slot : i64]) : unit
+(define (compiler-parse-origin-alias-index-key!
+  [index : (&mut CompilerParseOriginIndex)]
+  [head-slot : i64]) : unit
   (let
-    [head : CompilerParseOriginAliasHead
-      (array-ref compiler-parse-origin-alias-heads head-slot)]
-    [lo : i64 0]
-    [hi : i64 0]
-    [seen : bool false]
-    [cursor : i64 head.newest]
+    [newest : i64 (array-ref index.heads head-slot).newest]
+    [lo : i64 (array-ref index.aliases newest).target-start]
+    [hi : i64 (+ lo (array-ref index.aliases newest).count)]
+    [cursor : i64 (array-ref index.aliases newest).older]
     (while (>= cursor 0)
       (let
-        [run : CompilerParseOriginAliasRun
-          (array-ref compiler-parse-origin-alias-runs cursor)]
+        [run (& (array-ref index.aliases cursor))]
+        (when (< run.target-start lo) (set! lo run.target-start))
         (when
-          (or (not seen) (< run.target-start lo))
-          (set! lo run.target-start))
-        (when
-          (or (not seen) (> (+ run.target-start run.count) hi))
+          (> (+ run.target-start run.count) hi)
           (set! hi (+ run.target-start run.count)))
-        (set! seen true)
         (set! cursor run.older)))
-    (when
-      (< (array-length compiler-parse-origin-paint) (- hi lo))
-      (set!
-        compiler-parse-origin-paint
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle compiler-parse-semantic-origin-lookup-arena))
-          (__tl_make-array
-            i64
-            (if (< (* (array-length compiler-parse-origin-paint) 2) (- hi lo))
-              (- hi lo)
-              (* (array-length compiler-parse-origin-paint) 2))))))
     (let
-      [decl-start : i64
-        (compiler-parse-origin-alias-segments-build! head.newest 2 lo (- hi lo))]
-      [semantic-start : i64
-        (compiler-parse-origin-alias-segments-build! head.newest 1 lo (- hi lo))]
-      [decl-len : i64 (- semantic-start decl-start)]
-      [semantic-len : i64 (- compiler-parse-origin-segment-len semantic-start)]
-      [count : i64 (+ decl-len semantic-len)]
-      [start : i64 head.decl-segment-start]
-      [capacity : i64 head.segment-capacity]
-      ;; Rebuild in the table's temporary tail, then reuse the key's reserved
-      ;; range. Only a geometric capacity increase retains a new range; an
-      ;; append/lookup sequence must not retain every superseded index.
-      (if (<= count capacity)
-        (begin
-          (for [index (iterator.range 0 count)]
-            (set!
-              (array-ref compiler-parse-origin-segments (+ start index))
-              (array-ref compiler-parse-origin-segments (+ decl-start index))))
-          (set! compiler-parse-origin-segment-len decl-start))
-        (begin
-          (set! start decl-start)
-          (set!
-            capacity
-            (if (> count (* capacity 2))
-              count
-              (* capacity 2)))
-          (compiler-parse-origin-segments-reserve! (+ start capacity))
-          (set! compiler-parse-origin-segment-len (+ start capacity))))
-      (set!
-        (array-ref compiler-parse-origin-alias-heads head-slot)
-        (CompilerParseOriginAliasHead
-          head.generation
-          head.key
-          head.newest
-          head.runs
-          head.runs
-          start
-          decl-len
-          (+ start decl-len)
-          semantic-len
-          capacity)))))
+      [width (- hi lo)]
+      (when
+        (< (array-length index.paint) width)
+        (set!
+          index.paint
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle index.arena-handle))
+            (__tl_make-array
+              i64
+              (compiler-parse-origin-next-capacity
+                (array-length index.paint)
+                width)))))
+      (let
+        [decl-start : i64
+          (compiler-parse-origin-alias-segments-build! index newest 2 lo width)]
+        [semantic-start : i64
+          (compiler-parse-origin-alias-segments-build! index newest 1 lo width)]
+        [decl-len : i64 (- semantic-start decl-start)]
+        [semantic-len : i64 (- index.segment-len semantic-start)]
+        [count : i64 (+ decl-len semantic-len)]
+        [start : i64 (array-ref index.heads head-slot).decl-segment-start]
+        [capacity : i64 (array-ref index.heads head-slot).segment-capacity]
+        ;; Rebuild in the table's temporary tail, then reuse the key's reserved
+        ;; range. Only a geometric capacity increase retains a new range; an
+        ;; append/lookup sequence must not retain every superseded index.
+        (if (<= count capacity)
+          (begin
+            (for [i (iterator.range 0 count)]
+              (set!
+                (array-ref index.segments (+ start i))
+                (array-ref index.segments (+ decl-start i))))
+            (set! index.segment-len decl-start))
+          (begin
+            (set! start decl-start)
+            (set! capacity (compiler-parse-origin-next-capacity capacity count))
+            (compiler-parse-origin-segments-reserve! index (+ start capacity))
+            (set! index.segment-len (+ start capacity))))
+        (let
+          [head (&mut (array-ref index.heads head-slot))]
+          (set! head.pending 0)
+          (set! head.decl-segment-start start)
+          (set! head.decl-segment-len decl-len)
+          (set! head.semantic-segment-start (+ start decl-len))
+          (set! head.semantic-segment-len semantic-len)
+          (set! head.segment-capacity capacity))))))
 
 ;; The run of the segment in [START, START + LEN) that covers SLOT, or -1.
 (define (compiler-parse-origin-segments-find
+  [index : (& CompilerParseOriginIndex)]
   [start : i64]
   [len : i64]
   [slot : i64]) : i64
@@ -1303,236 +1198,210 @@
     (while (< lo hi)
       (let
         [mid : i64 (/ (+ lo hi) 2)]
-        (if (<= (array-ref compiler-parse-origin-segments mid).start slot)
+        (if (<= (array-ref index.segments mid).start slot)
           (set! lo (+ mid 1))
           (set! hi mid))))
-    (if (and
-      (> lo start)
-      (< slot (array-ref compiler-parse-origin-segments (- lo 1)).end))
-      (array-ref compiler-parse-origin-segments (- lo 1)).run
+    (if (and (> lo start) (< slot (array-ref index.segments (- lo 1)).end))
+      (array-ref index.segments (- lo 1)).run
       -1)))
 
 ;; The newest alias run of KEY covering SLOT in DOMAIN, or -1.
 (define (compiler-parse-origin-alias-covering
+  [index : (&mut CompilerParseOriginIndex)]
   [domain : i64]
   [key : i64]
   [slot : i64]) : i64
-  (if (< (array-length compiler-parse-origin-alias-heads) 1)
-    -1
+  (when (= index.head-len 0) (return -1))
+  (let
+    [head-slot
+      (compiler-parse-origin-alias-head-slot
+        (& index.heads)
+        index.generation
+        key)]
     (let
-      [head-slot : i64 (compiler-parse-origin-alias-head-slot key)]
-      [head : CompilerParseOriginAliasHead
-        (array-ref compiler-parse-origin-alias-heads head-slot)]
-      (if (!= head.generation compiler-parse-semantic-origin-lookup-generation)
-        -1
-        (begin
+      [head (& (array-ref index.heads head-slot))]
+      (when (!= head.generation index.generation) (return -1))
+      (when
+        (> head.pending compiler-parse-origin-chain-walk-limit)
+        (compiler-parse-origin-alias-index-key! index head-slot)))
+    ;; Reacquire the head after a possible rebuild. Walk only the new suffix.
+    (let
+      [head (& (array-ref index.heads head-slot))]
+      [cursor : i64 head.newest]
+      (for [step (iterator.range 0 head.pending)]
+        (let
+          [run (& (array-ref index.aliases cursor))]
+          ;; Repeat aliases carry no semantic occurrences.
           (when
             (and
-              (> head.runs compiler-parse-origin-chain-walk-limit)
-              (>
-                (- head.runs head.indexed-runs)
-                compiler-parse-origin-chain-walk-limit))
-            (compiler-parse-origin-alias-index-key! head-slot)
-            (set! head (array-ref compiler-parse-origin-alias-heads head-slot)))
-          ;; Walk the runs newer than the segments (every run of a short chain).
-          (let
-            [cursor : i64 head.newest]
-            [left : i64 (- head.runs head.indexed-runs)]
-            (while (> left 0)
-              (let
-                [run : CompilerParseOriginAliasRun
-                  (array-ref compiler-parse-origin-alias-runs cursor)]
-                (when
-                  (compiler-parse-origin-alias-run-covers? run domain slot)
-                  (return cursor))
-                (set! cursor run.older)
-                (-= left 1))))
-          (cond
-            [(= head.indexed-runs 0) -1]
-            [(= domain 1)
-              (compiler-parse-origin-segments-find
-                head.semantic-segment-start
-                head.semantic-segment-len
-                slot)]
-            [else
-              (compiler-parse-origin-segments-find
-                head.decl-segment-start
-                head.decl-segment-len
-                slot)]))))))
+              (>= slot run.target-start)
+              (< slot (+ run.target-start run.count))
+              (or (!= domain 1) (not run.repeat)))
+            (return cursor))
+          (set! cursor run.older)))
+      (cond
+        [(= head.segment-capacity 0) -1]
+        [(= domain 1)
+          (compiler-parse-origin-segments-find
+            index
+            head.semantic-segment-start
+            head.semantic-segment-len
+            slot)]
+        [else
+          (compiler-parse-origin-segments-find
+            index
+            head.decl-segment-start
+            head.decl-segment-len
+            slot)]))))
 
-(define (compiler-parse-semantic-origin-lookup-build! [storage : i64]) : unit
-  (let
-    [cursor : i64 compiler-parse-semantic-origin-lookup-cursor.indexed-len]
-    [limit : i64 (reader.sp-node-pool-len)]
-    [run : i64 compiler-parse-semantic-origin-lookup-cursor.run-count]
-    [runs : i64
-      (if (= storage 0)
-        0
-        (compiler-parse-origin-word storage 3))]
-    (while (< cursor limit)
-      (set! compiler-parse-semantic-origin-lookup-order (+ (* cursor 2) 1))
-      (match (reader.sp-node-get cursor)
-        [(Int record-key marker marker-span)
-          (cond
-            [(and
-                (compiler-parse-marker? marker "__tl_decl_origin")
-                (< (+ cursor 2) limit))
-              (match (reader.sp-node-get (+ cursor 1))
-                [(Int run-slot run-marker _)
-                  (if (compiler-parse-marker?
-                    run-marker
-                    "__tl_decl_origin_start")
-                    (match (reader.sp-node-get (+ cursor 2))
-                      [(List _ 0 span)
-                        (compiler-parse-semantic-origin-lookup-insert!
-                          2
-                          record-key
-                          run-slot
-                          3
-                          (token.span-start-line span)
-                          (token.span-start-col span)
-                          (token.span-end-line span)
-                          (token.span-end-col span))]
-                      [_ unit])
-                    unit)]
-                [_ unit])]
-            [(or
-                (compiler-parse-marker? marker "__tl_decl_origin_alias")
-                (compiler-parse-marker? marker "__tl_decl_origin_alias_repeat"))
-              ;; One run per record: target start, count, source key and
-              ;; source start ride in the marker span.
-              (when
-                (> (token.span-start-col marker-span) 0)
-                (compiler-parse-origin-alias-insert!
-                  record-key
-                  (token.span-start-line marker-span)
-                  (token.span-start-col marker-span)
-                  (token.span-end-line marker-span)
-                  (token.span-end-col marker-span)
-                  (compiler-parse-marker?
-                    marker
-                    "__tl_decl_origin_alias_repeat")))]
-            [else unit])]
-        [_ unit])
-      (set! cursor (+ cursor 1)))
-    (set! compiler-parse-semantic-origin-lookup-cursor.indexed-len limit)
-    (unless
-      (= storage 0)
-      (while (< run runs)
+(define (compiler-parse-semantic-origin-lookup-build!
+  [index : (&mut CompilerParseOriginIndex)]
+  [storage : i64]
+  [limit : i64]
+  [runs : i64]) : unit
+  ;; Typed entries at boundary N precede reader row N. Entries at the same
+  ;; boundary replace one another in directory order.
+  (for [cursor (iterator.range index.indexed-len limit)]
+    (match (reader.sp-node-get cursor)
+      [(Int record-key marker marker-span)
+        (cond
+          [(and
+              (compiler-parse-marker? marker "__tl_decl_origin")
+              (< (+ cursor 2) limit))
+            (match (reader.sp-node-get (+ cursor 1))
+              [(Int run-slot run-marker _)
+                (if (compiler-parse-marker? run-marker "__tl_decl_origin_start")
+                  (match (reader.sp-node-get (+ cursor 2))
+                    [(List _ 0 span)
+                      (compiler-parse-semantic-origin-lookup-insert!
+                        index
+                        2
+                        record-key
+                        run-slot
+                        (token.span-start-line span)
+                        (token.span-start-col span)
+                        (token.span-end-line span)
+                        (token.span-end-col span)
+                        (+ (* cursor 2) 2))]
+                    [_ unit])
+                  unit)]
+              [_ unit])]
+          [(or
+              (compiler-parse-marker? marker "__tl_decl_origin_alias")
+              (compiler-parse-marker? marker "__tl_decl_origin_alias_repeat"))
+            ;; One run per record: target start, count, source key and
+            ;; source start ride in the marker span.
+            (when
+              (> (token.span-start-col marker-span) 0)
+              (compiler-parse-origin-alias-insert!
+                index
+                record-key
+                (token.span-start-line marker-span)
+                (token.span-start-col marker-span)
+                (token.span-end-line marker-span)
+                (token.span-end-col marker-span)
+                (compiler-parse-marker? marker "__tl_decl_origin_alias_repeat")
+                (+ (* cursor 2) 2)))]
+          [else unit])]
+      [_ unit]))
+  (set! index.indexed-len limit)
+  (when
+    (< index.run-count runs)
+    (for [run (iterator.range index.run-count runs)]
+      (let
+        [count (compiler-parse-origin-run-word storage run 3)]
         (when
-          (> (compiler-parse-origin-run-word storage run 3) 0)
-          ;; A typed entry at boundary N precedes reader row N. Entries at
-          ;; one boundary retain directory order; aliases at N are later.
-          (set!
-            compiler-parse-semantic-origin-lookup-order
-            (* (compiler-parse-origin-run-word storage run 4) 2))
+          (> count 0)
           (compiler-parse-semantic-origin-lookup-insert!
+            index
             1
             (compiler-parse-origin-run-word storage run 0)
             (compiler-parse-origin-run-word storage run 1)
-            1
             run
-            (compiler-parse-origin-run-word storage run 3)
+            count
             0
-            0))
-        (+= run 1))
-      (set! compiler-parse-semantic-origin-lookup-cursor.run-count run)
-      (set!
-        compiler-parse-semantic-origin-lookup-cursor.run-serial
-        (if (= run 0)
-          0
-          (compiler-parse-origin-run-word storage (- run 1) 5))))))
+            0
+            (+ (* (compiler-parse-origin-run-word storage run 4) 2) 1)))))
+    (set! index.run-count runs)
+    (set!
+      index.run-serial
+      (compiler-parse-origin-run-word storage (- runs 1) 5))))
 
-(define (compiler-parse-semantic-origin-lookup-direct
-  [domain : i64]
-  [key : i64]
-  [slot : i64]) : CompilerParseSemanticOriginLookupSlot
-  (let
-    [capacity : i64 (array-length compiler-parse-semantic-origin-lookup-slots)]
-    [cursor : i64
-      (if (> capacity 0)
-        (compiler-parse-semantic-origin-lookup-hash domain key slot capacity)
-        0)]
-    [fallback : CompilerParseSemanticOriginLookupSlot
-      (CompilerParseSemanticOriginLookupSlot 0 0 0 0 0 0 0 0 0 0)]
-    (if (< capacity 1)
-      fallback
-      (begin
-        (for [probes (iterator.range 0 capacity)]
-          (let
-            [entry : CompilerParseSemanticOriginLookupSlot
-              (array-ref compiler-parse-semantic-origin-lookup-slots cursor)]
-            (if (!=
-              entry.generation
-              compiler-parse-semantic-origin-lookup-generation)
-              (return fallback)
-              (if (and
-                (= entry.domain domain)
-                (= entry.key key)
-                (= entry.slot slot))
-                (return entry)
-                (set! cursor (bit-and (+ cursor 1) (- capacity 1)))))))
-        fallback))))
+;; A direct hit names a slot in this index. An alias gives the next key and
+;; slot to follow, without materializing a table entry for every covered slot.
+(defenum CompilerParseOriginHit
+  (Direct i64)
+  (Alias i64 i64)
+  (Missing))
 
-;; The latest record for SLOT of KEY in DOMAIN: its direct entry, or an alias
-;; entry (kind 2) built from the newest covering run when that run came later.
 (define (compiler-parse-semantic-origin-lookup
+  [index : (&mut CompilerParseOriginIndex)]
   [domain : i64]
   [key : i64]
-  [slot : i64]) : CompilerParseSemanticOriginLookupSlot
+  [slot : i64]) : CompilerParseOriginHit
   (let
-    [direct : CompilerParseSemanticOriginLookupSlot
-      (compiler-parse-semantic-origin-lookup-direct domain key slot)]
-    [alias-index : i64 (compiler-parse-origin-alias-covering domain key slot)]
-    (if (< alias-index 0)
-      direct
+    [alias (compiler-parse-origin-alias-covering index domain key slot)]
+    [direct : i64
+      (if (= index.len 0)
+        -1
+        (compiler-parse-semantic-origin-lookup-slot
+          (& index.slots)
+          index.generation
+          domain
+          key
+          slot))]
+    (when
+      (and
+        (>= direct 0)
+        (= (array-ref index.slots direct).generation index.generation)
+        (or
+          (< alias 0)
+          (>
+            (array-ref index.slots direct).order
+            (array-ref index.aliases alias).order)))
+      (return (Direct direct)))
+    (if (< alias 0)
+      Missing
       (let
-        [run : CompilerParseOriginAliasRun
-          (array-ref compiler-parse-origin-alias-runs alias-index)]
-        (if (and (!= direct.kind 0) (> direct.order run.order))
-          direct
-          (CompilerParseSemanticOriginLookupSlot
-            compiler-parse-semantic-origin-lookup-generation
-            domain
-            key
-            slot
-            2
-            0
-            0
-            run.source-key
-            (if run.repeat
-              run.source-start
-              (+ run.source-start (- slot run.target-start)))
-            run.order))))))
+        [run (& (array-ref index.aliases alias))]
+        (Alias
+          run.source-key
+          (if run.repeat
+            run.source-start
+            (+ run.source-start (- slot run.target-start))))))))
+
+(define (compiler-parse-origin-resolve
+  [index : (&mut CompilerParseOriginIndex)]
+  [storage : i64]
+  [domain : i64]
+  [key : i64]
+  [target : i64]) : i64
+  (compiler-parse-semantic-origin-lookup-prepare! index storage)
+  (for [depth (iterator.range 0 64)]
+    (match (compiler-parse-semantic-origin-lookup index domain key target)
+      [(Direct direct) (return direct)]
+      [(Alias source-key source-slot)
+        (set! key source-key)
+        (set! target source-slot)]
+      [(Missing) (break)]))
+  -1)
 
 ;; Declaration origins are cold records in the transient spanned-node pool.
-;; A run is marker(key), marker(start slot), then one Nil(span) per slot.
-(define (compiler-parse-decl-origin-span-key-slot-depth
-  [key : i64]
-  [target : i64]) : CompilerParseMaybeDeclSpan
-  (for [depth (iterator.range 0 64)]
-    (compiler-parse-semantic-origin-lookup-prepare! 0)
-    (let
-      [entry : CompilerParseSemanticOriginLookupSlot
-        (compiler-parse-semantic-origin-lookup 2 key target)]
-      (cond
-        [(= entry.kind 3)
-          (return
-            (Some
-              (ast-source-span-from-source-span
-                (token.SourceSpan
-                  entry.run-start
-                  entry.run-count
-                  entry.source-key
-                  entry.source-slot))))]
-        [(= entry.kind 2)
-          (set! key entry.source-key)
-          (set! target entry.source-slot)]
-        [else (break)])))
-  None)
-
 (define (compiler-parse-decl-origin-span-key-slot [key : i64] [target : i64]) : CompilerParseMaybeDeclSpan
-  (compiler-parse-decl-origin-span-key-slot-depth key target))
+  (let
+    [index (&mut compiler-parse-serial-origin-index)]
+    [direct (compiler-parse-origin-resolve index 0 2 key target)]
+    (if (< direct 0)
+      None
+      (let
+        [entry (& (array-ref index.slots direct))]
+        (Some
+          (ast-source-span-from-source-span
+            (token.SourceSpan
+              entry.run-start
+              entry.run-count
+              entry.source-key
+              entry.source-slot)))))))
 
 (define (compiler-parse-decl-origin-span
   [decls : (& decls ast.AstDeclList)]
@@ -1787,28 +1656,22 @@
   [key : i64]
   [target : i64]) : CompilerParseMaybeSemanticOriginRun
   (let
+    ;; Storage validation can reset the serial index. Borrow it afterwards.
     [storage : i64 (compiler-parse-origin-storage control)]
-    (compiler-parse-semantic-origin-lookup-prepare! storage)
-    (for [depth (iterator.range 0 64)]
+    [index (&mut compiler-parse-serial-origin-index)]
+    [direct (compiler-parse-origin-resolve index storage 1 key target)]
+    (if (< direct 0)
+      None
       (let
-        [entry : CompilerParseSemanticOriginLookupSlot
-          (compiler-parse-semantic-origin-lookup 1 key target)]
-        (cond
-          [(= entry.kind 1)
-            (return
-              (Some
-                (CompilerParseSemanticOriginRun
-                  storage
-                  (compiler-parse-origin-word storage 1)
-                  entry.run-start
-                  (compiler-parse-origin-run-word storage entry.run-start 5)
-                  (compiler-parse-origin-run-word storage entry.run-start 2)
-                  entry.run-count)))]
-          [(= entry.kind 2)
-            (set! key entry.source-key)
-            (set! target entry.source-slot)]
-          [else (break)])))
-    None))
+        [entry (& (array-ref index.slots direct))]
+        (Some
+          (CompilerParseSemanticOriginRun
+            storage
+            (compiler-parse-origin-word storage 1)
+            entry.run-start
+            (compiler-parse-origin-run-word storage entry.run-start 5)
+            (compiler-parse-origin-run-word storage entry.run-start 2)
+            entry.run-count))))))
 
 ;; Serial standalone adapters. Production consumers pass the parser capability
 ;; from their cfgs or checked context and returned runs retain that same owner.
@@ -1992,7 +1855,8 @@
               mark
               (- boundary (- records-start mark)))))
         (-= record 1)))
-    (compiler-parse-semantic-origin-lookup-cache-reset!)))
+    (compiler-parse-semantic-origin-lookup-cache-reset!
+      (&mut compiler-parse-serial-origin-index))))
 
 (defenum ResultAstType
   (:must-use)

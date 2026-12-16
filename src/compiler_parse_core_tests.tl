@@ -4885,196 +4885,278 @@
       "(define (f [x : i64]) (:spmd-callable (specialization (lanes 8) (lanes 16) (args varying) (result varying) (index-param 0))) : i64 x)"
       "parse: duplicate :spmd-callable lanes field")))
 
-(define (compiler-parse-origin-lookup-cache-tests-ok?) : bool
-  (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
-  (parser.compiler-parse-semantic-origin-lookup-insert! 1 101 7 1 11 2 0 0)
-  ;; Re-registering the same query must replace, rather than duplicate, the
-  ;; earlier value because append-order defines the authoritative sidecar.
-  (parser.compiler-parse-semantic-origin-lookup-insert! 1 101 7 1 29 3 0 0)
-  (parser.compiler-parse-semantic-origin-lookup-insert! 2 101 7 3 4 5 6 7)
-  (parser.compiler-parse-semantic-origin-lookup-insert! 1 202 9 2 0 0 101 7)
-  (let
-    [direct : parser.CompilerParseSemanticOriginLookupSlot
-      (parser.compiler-parse-semantic-origin-lookup 1 101 7)]
-    [separate-domain : parser.CompilerParseSemanticOriginLookupSlot
-      (parser.compiler-parse-semantic-origin-lookup 2 101 7)]
-    [alias : parser.CompilerParseSemanticOriginLookupSlot
-      (parser.compiler-parse-semantic-origin-lookup 1 202 9)]
-    [missing : parser.CompilerParseSemanticOriginLookupSlot
-      (parser.compiler-parse-semantic-origin-lookup 1 303 11)]
-    [ok : bool
-      (and
-        (= parser.compiler-parse-semantic-origin-lookup-len 3)
-        (= direct.kind 1)
-        (= direct.run-start 29)
-        (= direct.run-count 3)
-        (= separate-domain.kind 3)
-        (= separate-domain.run-start 4)
-        (= separate-domain.run-count 5)
-        (= separate-domain.source-key 6)
-        (= separate-domain.source-slot 7)
-        (= alias.kind 2)
-        (= alias.source-key 101)
-        (= alias.source-slot 7)
-        (= missing.kind 0))]
-    (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
-    ok))
-
-(define (compiler-parse-origin-lookup-alias-source-ok?
+;; Compare the index with a flat slot model. Kinds 1 and 3 are direct runs
+;; and spans, 2 is an alias and 0 is absent.
+(define (origin-matches?
+  [lookup : (&mut parser.CompilerParseOriginIndex)]
   [domain : i64]
   [key : i64]
   [slot : i64]
-  [source-key : i64]
-  [source-slot : i64]) : bool
-  (let
-    [found : parser.CompilerParseSemanticOriginLookupSlot
-      (parser.compiler-parse-semantic-origin-lookup domain key slot)]
-    (and
-      (= found.kind 2)
-      (= found.source-key source-key)
-      (= found.source-slot source-slot))))
+  [kind : i64]
+  [source : i64]
+  [position : i64]) : bool
+  (match (parser.compiler-parse-semantic-origin-lookup lookup domain key slot)
+    [(Missing) (and (= kind 0) (= source 0) (= position 0))]
+    [(Alias actual-key actual-slot)
+      (and (= kind 2) (= actual-key source) (= actual-slot position))]
+    [(Direct direct)
+      (let
+        [entry (& (array-ref lookup.slots direct))]
+        (and
+          (= entry.domain domain)
+          (=
+            kind
+            (if (= domain 1)
+              1
+              3))
+          (= entry.source-key source)
+          (= entry.run-start position)))]))
 
-;; Alias records stay runs (#8855): a lookup takes the latest of the slot's
-;; direct record and the newest run covering it, domain 1 skips repeat runs,
-;; and a chain longer than the walk limit answers through its segment index,
-;; also after runs are added to an indexed key.
-(define (compiler-parse-origin-lookup-alias-run-tests-ok?) : bool
-  (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
-  (parser.compiler-parse-semantic-origin-lookup-insert! 2 500 3 3 10 1 10 9)
-  (parser.compiler-parse-origin-alias-insert! 600 10 5 500 0 false)
-  (let
-    [plain : bool
-      (and
-        (compiler-parse-origin-lookup-alias-source-ok? 2 600 13 500 3)
-        (compiler-parse-origin-lookup-alias-source-ok? 1 600 13 500 3))]
-    [_repeat : unit
-      (parser.compiler-parse-origin-alias-insert! 600 12 2 700 4 true)]
-    [repeat : bool
-      (and
-        (compiler-parse-origin-lookup-alias-source-ok? 2 600 13 700 4)
-        (compiler-parse-origin-lookup-alias-source-ok? 1 600 13 500 3))]
-    [_direct-after : unit
-      (parser.compiler-parse-semantic-origin-lookup-insert!
-        2
-        600
-        14
-        3
-        20
-        1
-        20
-        5)]
-    [_direct-before : unit
-      (parser.compiler-parse-semantic-origin-lookup-insert! 2 800 1 3 1 1 1 2)]
-    [_alias-after : unit
-      (parser.compiler-parse-origin-alias-insert! 800 0 3 900 7 false)]
-    [latest : bool
-      (and
-        (= (parser.compiler-parse-semantic-origin-lookup 2 600 14).kind 3)
-        (= (parser.compiler-parse-semantic-origin-lookup 2 600 14).run-start 20)
-        (compiler-parse-origin-lookup-alias-source-ok? 2 600 12 700 4)
-        (compiler-parse-origin-lookup-alias-source-ok? 2 800 1 900 8)
-        (= (parser.compiler-parse-semantic-origin-lookup 2 600 15).kind 0)
-        (= (parser.compiler-parse-semantic-origin-lookup 2 600 9).kind 0))]
-    [_long-chain : unit
-      (begin
-        (for [index (iterator.range 0 40)]
-          (parser.compiler-parse-origin-alias-insert!
-            1000
-            (* index 2)
-            2
-            (+ 2000 index)
-            0
-            false))
-        (parser.compiler-parse-origin-alias-insert! 1000 3 4 3000 0 false))]
-    [indexed : bool
-      (and
-        (compiler-parse-origin-lookup-alias-source-ok? 2 1000 0 2000 0)
-        (compiler-parse-origin-lookup-alias-source-ok? 2 1000 5 3000 2)
-        (compiler-parse-origin-lookup-alias-source-ok? 2 1000 7 2003 1)
-        (compiler-parse-origin-lookup-alias-source-ok? 1 1000 79 2039 1)
-        (= (parser.compiler-parse-semantic-origin-lookup 2 1000 80).kind 0))]
-    [_newer : unit
-      (parser.compiler-parse-origin-alias-insert! 1000 79 1 4000 0 true)]
-    [newer : bool
-      (and
-        (compiler-parse-origin-lookup-alias-source-ok? 2 1000 79 4000 0)
-        (compiler-parse-origin-lookup-alias-source-ok? 1 1000 79 2039 1))]
-    [_reindex : unit
-      (for [index (iterator.range 0 20)]
-        (parser.compiler-parse-origin-alias-insert!
-          1000
-          (+ 100 index)
-          1
-          (+ 5000 index)
-          0
-          false))]
-    [reindexed : bool
-      (and
-        (compiler-parse-origin-lookup-alias-source-ok? 2 1000 110 5010 0)
-        (compiler-parse-origin-lookup-alias-source-ok? 2 1000 79 4000 0)
-        (compiler-parse-origin-lookup-alias-source-ok? 1 1000 79 2039 1)
-        (compiler-parse-origin-lookup-alias-source-ok? 2 1000 5 3000 2)
-        (= (parser.compiler-parse-semantic-origin-lookup 2 1000 99).kind 0))]
-    (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
-    (and plain repeat latest indexed newer reindexed)))
-
-(define (compiler-parse-origin-reindex-storage-tests-ok?) : bool
-  (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
-  (let
-    [ok : bool true]
-    (for [index (iterator.range 0 1000)]
-      (for [key (iterator.range 0 2)]
-        (parser.compiler-parse-origin-alias-insert!
-          (+ 100 key)
-          index
-          1
-          (+ 200 index)
-          key
-          false)
-        (set!
-          ok
+(define (compiler-parse-origin-lookup-cache-tests-ok?
+  [idx : (&mut parser.CompilerParseOriginIndex)]) : bool
+  (parser.compiler-parse-semantic-origin-lookup-insert! idx 1 101 7 11 2 0 0 1)
+  ;; Re-registering the same query must replace the earlier value.
+  (parser.compiler-parse-semantic-origin-lookup-insert! idx 1 101 7 29 3 0 0 2)
+  (parser.compiler-parse-semantic-origin-lookup-insert! idx 2 101 7 4 5 6 7 3)
+  (parser.compiler-parse-semantic-origin-lookup-insert! idx 1 202 9 10 1 0 0 4)
+  (parser.compiler-parse-origin-alias-insert! idx 202 9 1 101 7 false 5)
+  (and
+    (= idx.len 3)
+    (match (parser.compiler-parse-semantic-origin-lookup idx 1 101 7)
+      [(Direct direct)
+        (let
+          [entry (& (array-ref idx.slots direct))]
+          (and (= entry.domain 1) (= entry.run-start 29) (= entry.run-count 3)))]
+      [_ false])
+    (match (parser.compiler-parse-semantic-origin-lookup idx 2 101 7)
+      [(Direct direct)
+        (let
+          [entry (& (array-ref idx.slots direct))]
           (and
-            ok
-            (compiler-parse-origin-lookup-alias-source-ok?
-              2
-              (+ 100 key)
-              index
-              (+ 200 index)
-              key)))))
-    ;; Interleaved keys must keep each other's ranges while rebuilding into a
-    ;; temporary tail. Retained ranges grow geometrically, not per lookup.
-    (set! ok (and ok (< parser.compiler-parse-origin-segment-len 16000)))
-    (for [index (iterator.range 0 1000)]
-      (for [key (iterator.range 0 2)]
-        (for [domain (iterator.range 1 3)]
-          (set!
-            ok
-            (and
-              ok
-              (compiler-parse-origin-lookup-alias-source-ok?
-                domain
-                (+ 100 key)
-                index
-                (+ 200 index)
-                key))))))
-    (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
-    (set!
-      ok
-      (and ok (= (parser.compiler-parse-semantic-origin-lookup 2 100 0).kind 0)))
-    (parser.compiler-parse-origin-alias-insert! 100 0 1 9000 7 false)
-    (set!
-      ok
-      (and ok (compiler-parse-origin-lookup-alias-source-ok? 2 100 0 9000 7)))
-    (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
-    ok))
+            (= entry.domain 2)
+            (= entry.run-start 4)
+            (= entry.run-count 5)
+            (= entry.source-key 6)
+            (= entry.source-slot 7)))]
+      [_ false])
+    (origin-matches? idx 1 202 9 2 101 7)
+    (origin-matches? idx 1 303 11 0 0 0)))
 
-(define (compiler-parse-origin-lookup-model-tests-ok?) : bool
-  (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
+(test
+  compiler-parse-origin-independent-index-cursors
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (reader.sp-node-pool-reset!)
+  (let
+    [a (parser.compiler-parse-origin-index-new (arena.tl_arena_current))]
+    [b (parser.compiler-parse-origin-index-new (arena.tl_arena_current))]
+    [state
+      (parser.compiler-parse-state-new-with-intern-state
+        (ci.intern-compat-state-new))]
+    [storage
+      (parser.compiler-parse-origin-storage
+        (parser.compiler-parse-state-control-addr (& state)))]
+    [decls (ast.ast-decl-list-with-capacity 1)]
+    [origins (parser.parse-semantic-origin-vec-with-capacity 1)]
+    [marker (parser.compiler-parse-marker "__tl_decl_origin_alias")]
+    (parser.parse-semantic-origin-vec-push!
+      (&mut origins)
+      (compiler-parse-origin-column-fixture 0))
+    (parser.compiler-parse-semantic-origin-register-run!
+      storage
+      (& decls)
+      0
+      (& origins)
+      0
+      1)
+    (let
+      [mark (parser.compiler-parse-origin-checkpoint storage)]
+      (parser.compiler-parse-origin-append-reference! storage 101 7 0 1)
+      (reader.sp-node-push (Int 202 marker (token.SourceSpan 9 1 101 7)))
+      (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut a) storage)
+      (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut b) storage)
+      (test.assert-true
+        (and
+          (origin-matches? (&mut a) 1 101 7 1 0 1)
+          (origin-matches? (&mut b) 2 202 9 2 101 7))
+        "both owners see the original direct and alias records")
+      ;; Replace a suffix at the same run count. Only the serial differs.
+      (parser.compiler-parse-origin-rollback! storage mark)
+      (parser.compiler-parse-origin-append-reference! storage 303 7 0 1)
+      (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut a) 0)
+      (test.assert-true
+        (and
+          (= a.storage storage)
+          (= a.run-count 2)
+          (= a.run-serial b.run-serial))
+        "reader-only preparation leaves the typed cursor alone")
+      (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut a) storage)
+      (test.assert-true
+        (and
+          (!= a.run-serial b.run-serial)
+          (origin-matches? (&mut a) 1 101 7 0 0 0)
+          (origin-matches? (&mut a) 1 303 7 1 0 1))
+        "the replaced serial invalidates only the prepared index"))
+    ;; Reuse the same reader length with a different alias target.
+    (reader.sp-node-pool-reset!)
+    (reader.sp-node-push (Int 202 marker (token.SourceSpan 9 1 303 7)))
+    (parser.compiler-parse-semantic-origin-lookup-prepare! (&mut b) 0)
+    (test.assert-true
+      (and
+        (= b.run-count 0)
+        (= a.run-count 2)
+        (origin-matches? (&mut b) 2 202 9 2 303 7)
+        (origin-matches? (&mut a) 2 202 9 2 101 7))
+      "reader generations and alias tables advance independently")
+    (parser.compiler-parse-semantic-origin-lookup-cache-reset! (&mut b))
+    (test.assert-true
+      (and
+        (> (array-length b.slots) 0)
+        (> (array-length b.heads) 0)
+        (origin-matches? (&mut b) 2 202 9 0 0 0)
+        (>= (parser.compiler-parse-origin-resolve (&mut a) storage 1 202 9) 0))
+      "reset retains capacity while the other index refreshes and follows the alias")
+    (reader.sp-node-pool-reset!)
+    (parser.compiler-parse-origin-reset! storage)))
+
+;; Repeat aliases only cover the declaration domain. Later appends can
+;; supersede direct slots and indexed segments independently.
+(define (compiler-parse-origin-lookup-alias-run-tests-ok?
+  [idx : (&mut parser.CompilerParseOriginIndex)]) : bool
+  (parser.compiler-parse-semantic-origin-lookup-cache-reset! idx)
+  (parser.compiler-parse-semantic-origin-lookup-insert! idx 2 500 3 10 1 10 9 1)
+  (parser.compiler-parse-origin-alias-insert! idx 600 10 5 500 0 false 2)
+  (unless
+    (and
+      (origin-matches? idx 2 600 13 2 500 3)
+      (origin-matches? idx 1 600 13 2 500 3))
+    (return false))
+  (parser.compiler-parse-origin-alias-insert! idx 600 12 2 700 4 true 3)
+  (unless
+    (and
+      (origin-matches? idx 2 600 13 2 700 4)
+      (origin-matches? idx 1 600 13 2 500 3))
+    (return false))
+  (parser.compiler-parse-semantic-origin-lookup-insert!
+    idx
+    2
+    600
+    14
+    20
+    1
+    20
+    5
+    4)
+  (parser.compiler-parse-semantic-origin-lookup-insert! idx 2 800 1 1 1 1 2 5)
+  (parser.compiler-parse-origin-alias-insert! idx 800 0 3 900 7 false 6)
+  (unless
+    (and
+      (origin-matches? idx 2 600 14 3 20 20)
+      (origin-matches? idx 2 600 12 2 700 4)
+      (origin-matches? idx 2 800 1 2 900 8)
+      (origin-matches? idx 2 600 15 0 0 0)
+      (origin-matches? idx 2 600 9 0 0 0))
+    (return false))
+  (for [i (iterator.range 0 40)]
+    (parser.compiler-parse-origin-alias-insert!
+      idx
+      1000
+      (* i 2)
+      2
+      (+ 2000 i)
+      0
+      false
+      (+ 7 i)))
+  (parser.compiler-parse-origin-alias-insert! idx 1000 3 4 3000 0 false 47)
+  (unless
+    (and
+      (origin-matches? idx 2 1000 0 2 2000 0)
+      (origin-matches? idx 2 1000 5 2 3000 2)
+      (origin-matches? idx 2 1000 7 2 2003 1)
+      (origin-matches? idx 1 1000 79 2 2039 1)
+      (origin-matches? idx 2 1000 80 0 0 0))
+    (return false))
+  (parser.compiler-parse-origin-alias-insert! idx 1000 79 1 4000 0 true 48)
+  ;; Force both tables to rehash with indexed segments and a pending suffix.
+  (for [key (iterator.range 2000 3600)]
+    (parser.compiler-parse-semantic-origin-lookup-insert!
+      idx
+      1
+      key
+      0
+      key
+      1
+      0
+      0
+      49)
+    (parser.compiler-parse-origin-alias-insert! idx key 1 1 key 0 false 50))
+  (for [key (iterator.range 2000 3600)]
+    (unless
+      (and
+        (origin-matches? idx 1 key 0 1 0 key)
+        (origin-matches? idx 2 key 1 2 key 0))
+      (return false)))
+  (unless
+    (and
+      (origin-matches? idx 2 1000 79 2 4000 0)
+      (origin-matches? idx 1 1000 79 2 2039 1)
+      (origin-matches? idx 2 600 14 3 20 20)
+      (origin-matches? idx 2 800 1 2 900 8))
+    (return false))
+  (for [i (iterator.range 0 20)]
+    (parser.compiler-parse-origin-alias-insert!
+      idx
+      1000
+      (+ 100 i)
+      1
+      (+ 5000 i)
+      0
+      false
+      (+ 51 i)))
+  (and
+    (origin-matches? idx 2 1000 110 2 5010 0)
+    (origin-matches? idx 2 1000 79 2 4000 0)
+    (origin-matches? idx 1 1000 79 2 2039 1)
+    (origin-matches? idx 2 1000 5 2 3000 2)
+    (origin-matches? idx 2 1000 99 0 0 0)))
+
+(define (compiler-parse-origin-reindex-storage-tests-ok?
+  [idx : (&mut parser.CompilerParseOriginIndex)]) : bool
+  (parser.compiler-parse-semantic-origin-lookup-cache-reset! idx)
+  (for [i (iterator.range 0 1000)]
+    (for [key (iterator.range 0 2)]
+      (parser.compiler-parse-origin-alias-insert!
+        idx
+        (+ 100 key)
+        i
+        1
+        (+ 200 i)
+        key
+        false
+        i)
+      (unless
+        (origin-matches? idx 2 (+ 100 key) i 2 (+ 200 i) key)
+        (return false))))
+  ;; Interleaved keys must keep each other's ranges while rebuilding into a
+  ;; temporary tail. Retained ranges grow geometrically, not per lookup.
+  (when (>= idx.segment-len 16000) (return false))
+  (for [i (iterator.range 0 1000)]
+    (for [key (iterator.range 0 2)]
+      (for [domain (iterator.range 1 3)]
+        (unless
+          (origin-matches? idx domain (+ 100 key) i 2 (+ 200 i) key)
+          (return false)))))
+  (parser.compiler-parse-semantic-origin-lookup-cache-reset! idx)
+  (unless (origin-matches? idx 2 100 0 0 0 0) (return false))
+  (parser.compiler-parse-origin-alias-insert! idx 100 0 1 9000 7 false 1)
+  (origin-matches? idx 2 100 0 2 9000 7))
+
+(define (compiler-parse-origin-lookup-model-tests-ok?
+  [lookup : (&mut parser.CompilerParseOriginIndex)]) : bool
+  (parser.compiler-parse-semantic-origin-lookup-cache-reset! lookup)
   (let
     [kinds : (__tl_dyn-array i64) (__tl_make-array i64 256)]
     [sources : (__tl_dyn-array i64) (__tl_make-array i64 256)]
     [positions : (__tl_dyn-array i64) (__tl_make-array i64 256)]
-    [ok : bool true]
     ;; The oracle expands each alias into slots. Production keeps ranges;
     ;; compare their answers across overlaps, gaps, domains and rebuilds.
     (for [step (iterator.range 0 512)]
@@ -5096,25 +5178,28 @@
                 3)]
             [index : i64 (+ (* (- domain 1) 128) (* key 32) start)]
             (parser.compiler-parse-semantic-origin-lookup-insert!
+              lookup
               domain
               (+ 100 key)
               start
-              kind
               step
               1
               0
-              0)
+              0
+              step)
             (set! (array-ref kinds index) kind)
             (set! (array-ref sources index) 0)
             (set! (array-ref positions index) step))
           (begin
             (parser.compiler-parse-origin-alias-insert!
+              lookup
               (+ 100 key)
               start
               count
               (+ 9000 step)
               (* step 2)
-              repeat)
+              repeat
+              step)
             (for [domain (iterator.range 1 3)]
               (unless
                 (and (= domain 1) repeat)
@@ -5138,24 +5223,17 @@
               (for [slot (iterator.range 0 32)]
                 (let
                   [index : i64 (+ (* (- domain 1) 128) (* key 32) slot)]
-                  [found : parser.CompilerParseSemanticOriginLookupSlot
-                    (parser.compiler-parse-semantic-origin-lookup
+                  (unless
+                    (origin-matches?
+                      lookup
                       domain
                       (+ 100 key)
-                      slot)]
-                  (set!
-                    ok
-                    (and
-                      ok
-                      (= found.kind (array-ref kinds index))
-                      (= found.source-key (array-ref sources index))
-                      (=
-                        (if (= found.kind 2)
-                          found.source-slot
-                          found.run-start)
-                        (array-ref positions index)))))))))))
-    (parser.compiler-parse-semantic-origin-lookup-cache-reset!)
-    ok))
+                      slot
+                      (array-ref kinds index)
+                      (array-ref sources index)
+                      (array-ref positions index))
+                    (return false)))))))))
+    true))
 
 (define (compiler-parse-smoke) : i64
   (match (parser.parse-ast-source
@@ -5187,10 +5265,14 @@
         (compiler-parse-module-decl-ok?)
         (compiler-parse-module-body-ok?)
         (compiler-parse-module-body-malformed-ok?)
-        (compiler-parse-origin-lookup-cache-tests-ok?)
-        (compiler-parse-origin-lookup-alias-run-tests-ok?)
-        (compiler-parse-origin-reindex-storage-tests-ok?)
-        (compiler-parse-origin-lookup-model-tests-ok?)
+        (let
+          [lookup
+            (parser.compiler-parse-origin-index-new (arena.tl_arena_current))]
+          (and
+            (compiler-parse-origin-lookup-cache-tests-ok? (&mut lookup))
+            (compiler-parse-origin-lookup-alias-run-tests-ok? (&mut lookup))
+            (compiler-parse-origin-reindex-storage-tests-ok? (&mut lookup))
+            (compiler-parse-origin-lookup-model-tests-ok? (&mut lookup))))
         (compiler-parse-import-metadata-ok?)
         (compiler-parse-dotted-import-metadata-ok?)
         (compiler-parse-module-macro-surface-ok?)
