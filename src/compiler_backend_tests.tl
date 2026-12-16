@@ -52647,18 +52647,24 @@ entry:
 ;; parameter reassigned in a block that does not dominate its later reads has
 ;; a second, entry definition: renaming `return %0` in `done` would read the
 ;; call result on the path that skipped `fill`.
-(define (compiler-backend-sret-reuse-test-text [body : String]) : String
+(define (compiler-backend-sret-reuse-test-text [body : String] [size? : bool]) : String
   (match (irt.func body)
     [(ir.CompilerIrFunction.Function _ params _ vars blocks _ _)
-      (irt.blocks-text
-        (be_calls.compiler-backend-sret-reuse-blocks
+      (let
+        [index
           (compiler-backend-program-index-build
             (ast.ast-node-pool-reader-type-segment-bases)
             (ir.compiler-ir-function-seq-empty)
-            (ir.compiler-ir-extern-seq-empty))
-          (& params)
-          vars
-          blocks))]))
+            (ir.compiler-ir-extern-seq-empty))]
+        (be_state.compiler-backend-state-set-optimize-for-size!
+          index.backend-state
+          size?)
+        (irt.blocks-text
+          (be_calls.compiler-backend-sret-reuse-blocks
+            index
+            (& params)
+            vars
+            blocks)))]))
 
 (test
   sret-reuse-refuses-reassigned-parameter
@@ -52671,7 +52677,8 @@ entry:
          %1 = addr_of %0 storage 3
          %2 = call make([sret arg 0] %1) : u64
          return %1
-         }")]
+         }"
+        false)]
     [param : String
       (compiler-backend-sret-reuse-test-text
         "function @proof(p=%0:u64, c=%1:bool) -> u64 vars 4 {
@@ -52683,7 +52690,8 @@ entry:
          jump done
          done:
          return %0
-         }")]
+         }"
+        false)]
     (test.assert-true
       (string.contains (& fresh) "return %2")
       (str_cat.str-cat "a fresh slot's later read is the call result: " fresh))
@@ -52692,6 +52700,38 @@ entry:
         (string.contains (& param) "return %0")
         (not (string.contains (& param) "return %2")))
       (str_cat.str-cat "a reassigned parameter keeps its own reads: " param))))
+
+(test
+  sret-reuse-delayed-local
+  (let
+    [body : String
+      "function @proof() -> i64 vars 8 {
+       entry:
+       %0 = alloc i64
+       %1 = addr_of %0 storage 3
+       %2 = call make([sret arg 0] %1) : u64
+       %3 = alloc i64
+       %4 = addr_of %3 storage 3
+       %5 = call make([sret arg 0] %4) : u64
+       %6 = call use(%1, %4) : i64
+       store_ptr %1, %6 : i64
+       %7 = load %4 : i64
+       return %7
+       }"]
+    [small : String
+      (compiler-backend-sret-reuse-test-text (string.copy (& body)) true)]
+    [fast : String (compiler-backend-sret-reuse-test-text body false)]
+    (test.assert-true
+      (and
+        (string.contains (& small) "(%1, %5)")
+        (string.contains (& small) "store_ptr %1, %6")
+        (string.contains (& small) "load %5"))
+      (str_cat.str-cat
+        "only the first pointer crosses a call before use: "
+        small))
+    (test.assert-true
+      (string.contains (& fast) "(%2, %5)")
+      (str_cat.str-cat "speed mode keeps both returned pointers: " fast))))
 
 (define (compiler-backend-fuse-test-builtin-id [sym : i64]) : i64
   (let
