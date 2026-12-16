@@ -3528,6 +3528,103 @@
           tr)]
       [_ -1])))
 
+;; Where the bit test `((x >> d) & 1)` against zero of single-use shift `ii`
+;; ends: its `bit_test_*` or `eq`/`ne` instruction, else -1.
+(define (bt-tail
+  [ctx : (& c LeafCtx)]
+  [ins : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]) : i64
+  (match (& (array-ref ins.slots ii))
+    [(BinOp dst op _ _ _)
+      (unless
+        (and
+          (ir.compiler-ir-binop-shr? (& op))
+          (= (array-ref ctx.uses dst) 1)
+          (< (+ ii 2) ins.len))
+        (return -1))
+      (match (& (array-ref ins.slots (+ ii 1)))
+        [(BinOp _ (BitTestEq) (Var v) (I64 1) _) (pick (= v dst) (+ ii 1) -1)]
+        [(BinOp _ (BitTestNe) (Var v) (I64 1) _) (pick (= v dst) (+ ii 1) -1)]
+        [(BinOp d (BitAnd) (Var v) (I64 1) _)
+          (if (and (= v dst) (= (array-ref ctx.uses d) 1))
+            (match (& (array-ref ins.slots (+ ii 2)))
+              [(BinOp _ (Eq) (Var u) (I64 0) _) (pick (= u d) (+ ii 2) -1)]
+              [(BinOp _ (Ne) (Var u) (I64 0) _) (pick (= u d) (+ ii 2) -1)]
+              [_ -1])
+            -1)]
+        [_ -1])]
+    [_ -1]))
+
+;; One past the code of the bit test ending at `tk`: `cmp-result!` may take
+;; the Branch or Select after it.
+(define (bt-end [ins : (& c ir.CompilerIrInstrSeq)] [tk : i64]) : i64
+  (if (< (+ tk 1) ins.len)
+    (match (& (array-ref ins.slots (+ tk 1)))
+      [(or (Branch _ _ _) (TotalEnumBranch _ _ _) (Select _)) (+ tk 2)]
+      [_ (+ tk 1)])
+    (+ tk 1)))
+
+;; `bt` for the bit test of shift `ii` ending at `tk` (see `bt-tail`), its
+;; flags branched on, selected on or set: CF is the tested bit. A count not
+;; proven below the width keeps the `emit-shift!` guard on its copy in %rcx.
+;; -2 leaves the shift to `emit-shift!`.
+(define (try-bt!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [tramps : (&mut phi_tramps.Vec)]
+  [from-lbl : i64]
+  [ins : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [tk : i64]
+  [cur : i64]) : i64
+  (match (& (array-ref ins.slots ii))
+    [(BinOp dst op lhs rhs raw-ty)
+      (let
+        [t : i64 (cty ctx pi (& (ir-ty raw-ty)))]
+        [w : i64 (ty-w t)]
+        [lm (resolve-val ctx (& lhs))]
+        [rm (resolve-val ctx (& rhs))]
+        [cid : i64 (ir.compiler-ir-value-var-or (copy-val rm) -1)]
+        [ccon : i64 (opt64.value-or (const-val rm) -1)]
+        [cnt : i64 (pick (>= cid 0) (var-home ctx rm) ccon)]
+        [ct : i64 (cty ctx pi (& (ir.compiler-ir-binop-shift-count-type op)))]
+        [g? : bool (and (>= cid 0) (not (shift-proven? (& ctx.sb) cid w)))]
+        [creg : i64 (pick (= cid -1) no-reg (pick g? r-rcx cnt))]
+        [mv : i64 (var-home ctx lm)]
+        [mr : i64 (pick (>= mv 0) mv (pick (= ctx.s1 creg) ctx.s2 ctx.s1))]
+        [td : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots tk)))]
+        [cc : i64
+          (match (& (array-ref ins.slots tk))
+            [(BinOp _ (BitTestEq) _ _ _) 3]
+            [(BinOp _ (Eq) _ _ _) 3]
+            [_ 2])]
+        (when
+          (or
+            (reg-skip? (array-ref ctx.regs dst))
+            (deferred? ctx dst)
+            (reg-skip? (array-ref ctx.regs td))
+            (deferred? ctx td)
+            (< mr 0)
+            (< cnt 0)
+            (= ct 0)
+            (= t 0)
+            (> w 8)
+            (and (< cid 0) (>= cnt (* w 8)))
+            (and g? (not ctx.framed?))
+            (and g? (!= cnt r-rcx) (!= (bit-and ctx.used (shl 1 r-rcx)) 0)))
+          (return -2))
+        (when
+          g?
+          (rr! b r-rcx cnt)
+          (cmp! b mo.mir-op-cmp-ri (ty-w ct) r-rcx 0 (* w 8))
+          (jcc-abort! b ctx seq tramps 3 cur ii 0))
+        (unless (or (>= mv 0) (load! b ctx pi lm t mr)) (return -1))
+        (mo.mir-fn-builder-push-instr! b mo.mir-op-bt 8 0 mr creg 0 0 0 cnt)
+        (cmp-result! b ctx pi seq tramps from-lbl ins tk cur td cc))]
+    [_ -2]))
+
 (define (emit-test-var!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& LeafCtx)]
@@ -9000,34 +9097,64 @@
                     ctx.fname
                     floc
                     (& (array-ref instrs.slots ii)))))
-              (when
-                (and per-ins? (not bare?))
-                (scratch-at! (&mut ctx) busy bi ii (span-end instrs ii)))
+              ;; A bit test takes the scratch of its whole span; given up, its
+              ;; shift lowers alone.
               (let
-                [nxt : i64
-                  (lower-ins!
-                    b
-                    (& ctx)
-                    fa
-                    plan
-                    pi
-                    seq
-                    (&mut tramps)
-                    (&mut clob)
-                    blbl
-                    instrs
-                    ii
-                    cur)]
+                [tk : i64 (bt-tail (& ctx) instrs ii)]
+                [hi : i64
+                  (if (>= tk 0)
+                    (bt-end instrs tk)
+                    (span-end instrs ii))]
+                [nxt : i64 -2]
+                (when
+                  (and per-ins? (not bare?))
+                  (scratch-at! (&mut ctx) busy bi ii hi))
+                (when
+                  (>= tk 0)
+                  (set!
+                    nxt
+                    (try-bt!
+                      b
+                      (& ctx)
+                      pi
+                      seq
+                      (&mut tramps)
+                      blbl
+                      instrs
+                      ii
+                      tk
+                      cur))
+                  (when
+                    (= nxt -2)
+                    (set! hi (span-end instrs ii))
+                    (when
+                      (and per-ins? (not bare?))
+                      (scratch-at! (&mut ctx) busy bi ii hi))))
+                (when
+                  (= nxt -2)
+                  (set!
+                    nxt
+                    (lower-ins!
+                      b
+                      (& ctx)
+                      fa
+                      plan
+                      pi
+                      seq
+                      (&mut tramps)
+                      (&mut clob)
+                      blbl
+                      instrs
+                      ii
+                      cur)))
                 ;; Code past the span holds if its scratch would be the same.
                 (when
                   (or
                     (< nxt 0)
                     (and
                       per-ins?
-                      (> nxt (span-end instrs ii))
-                      (!=
-                        (busy-at busy bi ii nxt)
-                        (busy-at busy bi ii (span-end instrs ii)))))
+                      (> nxt hi)
+                      (!= (busy-at busy bi ii nxt) (busy-at busy bi ii hi))))
                   (return (None)))
                 (set! ii nxt)))
             (compact-block! b blk-start ctx.framed? (&mut tails))
