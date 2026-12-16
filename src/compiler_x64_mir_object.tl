@@ -206,10 +206,12 @@
 ;; labels, separate from every named function, extern and relocation.
 (define mir-op-call-helper : i64
   55)
+(define mir-op-bt : i64
+  56)
 
 ;; One past the last opcode.
 (define mir-op-count : i64
-  56)
+  57)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -952,6 +954,7 @@
           (= opcode mir-op-local)
           (= opcode mir-op-alu-mi)
           (= opcode mir-op-alu-mr)
+          (= opcode mir-op-bt)
           (= opcode mir-op-push-r)
           (= opcode mir-op-call-sym)
           (= opcode mir-op-call-helper)
@@ -2046,6 +2049,12 @@
         (mir-code-rr! c 1 1 (+ 0x90 (mir-condition cc)) 0 false dst true)]
       [(= opcode mir-op-cmovcc)
         (mir-code-rr! c 8 1 (+ 0x40 (mir-condition cc)) dst false src1 false)]
+      [(= opcode mir-op-bt)
+        (if (= src1 mir-no-reg)
+          (begin
+            (mir-code-rr! c 8 1 0xba 4 false dst false)
+            (mir-code-field! c imm 1 false))
+          (mir-code-rr! c 8 1 0xa3 src1 false dst false))]
       [(= opcode mir-op-xorps-zero)
         (mir-code-rr! c 16 1 0x57 dst false dst false)]
       [(= opcode mir-op-load-xmm)
