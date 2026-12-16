@@ -10231,6 +10231,51 @@
   [body : (& ast.AstExpr)]) : bool
   (> (lower-spmd-inline-expr-cost ctx body) lower-spmd-inline-node-limit))
 
+;; Whether a match arm in EXPR binds a name the loop body around the call binds:
+;; the SIMD planners would read the binder as the loop's own name (#11819), so
+;; such a helper is called rather than spliced.
+(define (lower-spmd-binds-caller-name?
+  [ctx : tc_core.TcContext]
+  [expr : (& ast.AstExpr)]
+  [caller : (& LowerIdSet)]
+  [caller-env : (& tc_core.TcTypeEnv)]) : bool
+  (match (lower-context-unspan (& ctx) expr)
+    [(Match match-box)
+      (match (__tl-box-place match-box)
+        [(Match _ arms)
+          (for [index (iterator.range 0 arms.len)]
+            (match (owned_view.compiler-owned-element-view arms.slots index)
+              [(Arm pat _)
+                (let
+                  [bs (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil)]
+                  (while (not (tc_core.tc-name-id-list-empty? bs))
+                    (when
+                      (or
+                        (lower-id-set-contains?
+                          caller
+                          (tc_core.tc-name-id-list-head bs))
+                        (tc_core.tc-name-lexically-bound-id?
+                          (deref caller-env)
+                          (tc_core.tc-name-id-list-head bs)))
+                      (return true))
+                    (set! bs (tc_core.tc-name-id-list-rest bs))))]))])]
+    [_ unit])
+  (let
+    [ids : ast.AstExprList (ast.ast-expr-list-with-capacity 0)]
+    (ast.ast-expr-child-ids-into! (lower-clone-ast-expr expr) (&mut ids))
+    (for [index (iterator.range 0 ids.len)]
+      (when
+        (lower-spmd-binds-caller-name?
+          ctx
+          (&
+            (lower-context-expr-get
+              ctx
+              (ast.ast-expr-list-get (& ids) index -1)))
+          caller
+          caller-env)
+        (return true)))
+    false))
+
 (define (lower-spmd-helper-out-of-line?
   [ctx : tc_core.TcContext]
   [body : ast.AstExpr]) : bool
@@ -10782,7 +10827,15 @@
             (& func)))]
       (match helper
         [(Some name params _ body)
-          (if (lower-spmd-helper-out-of-line?-ref ctx (& body))
+          (if (or
+            (lower-spmd-helper-out-of-line?-ref ctx (& body))
+            (lower-spmd-binds-caller-name?
+              ctx
+              (& body)
+              (if children.spliced
+                (& children.outer)
+                (& shadowed))
+              (& (lower-spmd-scope-type-env (& children.caller)))))
             (lower-spmd-preserve-call
               ctx
               (lower-spmd-spliced-ref ctx func (& shadowed) children)

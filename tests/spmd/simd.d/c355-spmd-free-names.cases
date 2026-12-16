@@ -127,8 +127,9 @@ file c355_free_ann.tl
     (+ (- (array-ref out 5) (g 5)) (- (array-ref out 2) (g 2)))))
 end-file
 
-# A kept `match` reads the helper's own `kk`, which the caller binds to the
-# same value; nested kept calls under a mask stay right. Exit 0.
+# A spliced `match` reads the helper's own global `kk`, not the caller's local
+# `kk` (equal here); nested calls under a mask stay right in scalar. The SIMD
+# masked if does not take the global's unbound value, so it rejects.
 file c355_free_kept_h.tl
 (define kk : i64 7)
 (define (f [x : i64]) : i64 (+ x (match kk [7 100] [_ 200])))
@@ -211,8 +212,18 @@ exit 0
 
 case c355-free-kept
 source {{work}}/c355_free_kept.tl
+mode scalar
 do build-run
 exit 0
+
+case c355-free-kept-simd
+source {{work}}/c355_free_kept.tl
+opt 0 2
+mode sse2 avx2 avx512
+do compile
+exit 1
+in stderr
+contains error[E0711]
 
 case c355-free-ann-shape
 source {{work}}/c355_free_ann.tl

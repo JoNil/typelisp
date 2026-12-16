@@ -48,7 +48,26 @@ file c355_inline_match.tl
     (if (= bad 0) 42 1)))
 end-file
 
+# An arm binder spelled like the foreach index: the helper is called, not
+# spliced, so no SIMD planner reads the binder as the index (#11819). Exit 0.
+file c355_match_index_binder.tl
+(define (f [i : i64]) : i64 (match (+ i i) [k (% (+ k 64) 7)]))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([k : i64 0 8]) (set! (array-ref out k) (f (+ k 1))))
+    (let [j : i64 0]
+      (while (< j 8)
+        (when (!= (array-ref out j) (f (+ j 1))) (return (+ j 1)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
 case c355-inline-match-runtime
 source {{work}}/c355_inline_match.tl
 do link-run
 exit 42
+
+case c355-match-index-binder
+source {{work}}/c355_match_index_binder.tl
+do link-run
+exit 0
