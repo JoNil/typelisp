@@ -282,10 +282,7 @@ public static class TypeLispBoundedProcess
             if (timedOut)
             {
                 if (!TerminateJobObject(job, 124)) ThrowLast("TerminateJobObject");
-                uint exitWait = WaitForSingleObject(pi.hProcess, 5000);
-                if (exitWait == WaitTimeout)
-                    throw new TimeoutException("WaitForSingleObject after timeout timed out");
-                if (exitWait != WaitObject0)
+                if (WaitForSingleObject(pi.hProcess, Infinite) != WaitObject0)
                     ThrowLast("WaitForSingleObject after timeout");
             }
             else if (wait != WaitObject0)
