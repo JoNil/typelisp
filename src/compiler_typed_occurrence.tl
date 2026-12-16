@@ -978,7 +978,10 @@
   ;; lint-allow: unused-variable
   [item-ty : Expr]) : Expr
   `(let
-    [grown : (__tl_dyn-array ,item-ty) (__tl_make-array ,item-ty ,capacity)]
+    ;; Full-write: `0..count` copied below; `>= count` never read before write.
+    [grown : (__tl_dyn-array ,item-ty)
+      (unsafe
+        (__tl_make-array-uninit ,item-ty ,capacity))]
     (when
       (> ,count 0)
       (unsafe

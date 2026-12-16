@@ -1409,12 +1409,14 @@
   (match decl
     [(Import _ (Spec kind _ _ _ _))
       (match kind
-        [(Macro call _)
+        [(Macro info)
           (and
             (not decls-kind?)
-            (compiler-ast-compaction-macro-call-ok? pools call))]
-        [(MacroDecls call _)
-          (and decls-kind? (compiler-ast-compaction-macro-call-ok? pools call))]
+            (compiler-ast-compaction-macro-call-ok? pools (deref info).call))]
+        [(MacroDecls info)
+          (and
+            decls-kind?
+            (compiler-ast-compaction-macro-call-ok? pools (deref info).call))]
         [_ false])]
     [_ false]))
 
@@ -1567,7 +1569,7 @@
                             (Import
                               (ast.AstDeclMeta (box (Runtime 0)))
                               (Spec
-                                (Macro macro-call No)
+                                (ast.ast-import-kind-macro macro-call No)
                                 ""
                                 No
                                 No
@@ -1578,7 +1580,9 @@
                                 (Import
                                   (ast.AstDeclMeta (box (Runtime 0)))
                                   (Spec
-                                    (MacroDecls macro-call No)
+                                    (ast.ast-import-kind-macro-decls
+                                      macro-call
+                                      No)
                                     ""
                                     No
                                     No
@@ -1596,7 +1600,7 @@
                                           (ast.AstDeclMeta (box (Runtime 0)))
                                           0
                                           lifetimes
-                                          (Default)
+                                          (ast.ast-struct-repr-default)
                                           (No)
                                           (ast.ast-field-def-list-new)))
                                       (&

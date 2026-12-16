@@ -376,12 +376,7 @@
                     [(Field _ _ n) n])
                   0)]
               [alignment : i64
-                (match repr
-                  [(Default) 0]
-                  [(C _ aligns)
-                    (if (< index (array-length aligns.slots))
-                      (array-ref aligns.slots index)
-                      0)])]
+                (ast.ast-struct-repr-field-declared-align repr index)]
               (set!
                 (array-ref out index)
                 (tli.TliField
@@ -664,13 +659,10 @@
               [(Fn fn-name)
                 (tli-extract-aggregate-cleanup (& module-name) fn-name)])]
           [repr-kind : i64
-            (match repr
-              [(Default) 0]
-              [(C _ _) 1])]
-          [repr-align : i64
-            (match repr
-              [(Default) 0]
-              [(C align _) align])]
+            (if (ast.ast-struct-repr-c? repr)
+              1
+              0)]
+          [repr-align : i64 (ast.ast-struct-repr-declared-align repr)]
           (types.push-ref!
             out
             (tli-extract-type-row
@@ -3245,29 +3237,33 @@
                   -1))]
             (when
               (>= slot 0)
-              (match (& spec)
+              (match spec
                 [(Spec kind path expected alias _)
                   (let
+                    [tag : i64
+                      (match (& kind)
+                        [(Module) 0]
+                        [(ModuleAll) 1]
+                        [(ModuleItem _) 2]
+                        [(Macro _) 3]
+                        [(MacroDecls _) 4])]
+                    [item-name : String
+                      (match (& kind)
+                        [(ModuleItem id) (tli-extract-name id)]
+                        [_ ""])]
                     [name : String
                       (match kind
-                        [(or (Macro call _) (MacroDecls call _))
+                        [(or (Macro info) (MacroDecls info))
                           (tli-extract-macro-import-name
                             decls
                             initial-owner
                             current
                             expr-bases
-                            call)]
+                            (deref info).call)]
                         [_
                           (match expected
                             [(Some id) (tli-extract-name id)]
                             [(No) (string.copy path)])])]
-                    [tag : i64
-                      (match kind
-                        [(Module) 0]
-                        [(ModuleAll) 1]
-                        [(ModuleItem _) 2]
-                        [(Macro _ _) 3]
-                        [(MacroDecls _ _) 4])]
                     (when
                       (> (string.string-length (& name)) 0)
                       (tli-extract-push-import!
@@ -3277,9 +3273,7 @@
                         (match alias
                           [(Some id) (tli-extract-name id)]
                           [(No) ""])
-                        (match kind
-                          [(ModuleItem id) (tli-extract-name id)]
-                          [_ ""]))))])))]
+                        item-name)))])))]
         [_ unit]))))
 
 (define (tli-extract-finish-module

@@ -4511,6 +4511,9 @@ after the first body expression are errors. Ignored and slow may be combined;
 an ignored test remains ignored until `--include-ignored`, after which its slow
 state still requires `--include-slow`.
 
+Macro expansions may not produce `test` forms; a `test` form in generated
+declarations is rejected at the macro invocation.
+
 Production commands (`check`, `compile`, `build`, and `run`) type-check inline
 tests owned by the explicitly named source. Package `check` and `build` check
 inline tests and doctests in package-owned modules reachable from the package

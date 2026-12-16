@@ -33,7 +33,9 @@
   (Import
     (ast.AstDeclMeta (box (Runtime 0)))
     (Spec
-      (Macro (compiler-load-decl-run-name-id macro-name) (No))
+      (ast.ast-import-kind-macro
+        (compiler-load-decl-run-name-id macro-name)
+        (No))
       path
       (No)
       (No)

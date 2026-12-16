@@ -87,7 +87,7 @@
       (ast.ast-decl-def-struct-lifetimes-id
         (ci.intern "Dag")
         lifetimes
-        ast.AstStructRepr.Default
+        (ast.ast-struct-repr-default)
         ast.AstStructCleanup.No
         fields))
     (variance-context (ast.ast-program decls) pools)))

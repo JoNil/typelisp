@@ -50067,14 +50067,21 @@
                             (ci.intern-str import-module))
                           (match kind
                             [(ast.AstImportKind.Module) false]
-                            [(or (ast.AstImportKind.ModuleItem item)
-                                 (ast.AstImportKind.Macro item _))
-                              (or
-                                (= item name)
-                                (match alias
-                                  [(ast.AstMaybeImportAlias.Some bound)
-                                    (= bound name)]
-                                  [(ast.AstMaybeImportAlias.No) false]))]
+                            [(or (ast.AstImportKind.ModuleItem _)
+                                 (ast.AstImportKind.Macro _))
+                              (let
+                                [item : i64
+                                  (match kind
+                                    [(ast.AstImportKind.ModuleItem id) id]
+                                    [(ast.AstImportKind.Macro info)
+                                      (deref info).call]
+                                    [_ -1])]
+                                (or
+                                  (= item name)
+                                  (match alias
+                                    [(ast.AstMaybeImportAlias.Some bound)
+                                      (= bound name)]
+                                    [(ast.AstMaybeImportAlias.No) false])))]
                             [_ true]))
                           (set! found true)
                           unit)]
@@ -99262,42 +99269,38 @@
 (define (tc-type-contains-plain-func?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
-  (tc-type-contains-plain-func-at? ctx ty Nil))
-
-(define (tc-type-list-contains-plain-func?
-  [ctx : TcContext]
-  [types : i64]
-  [seen : (& seen TcNameIdList)]) : bool
-  (for [i (iterator.range 0 (ast.ty-node-list-len types))]
-    (when
-      (tc-type-contains-plain-func-at?
-        ctx
-        (& (tc-context-type-get ctx (ast.ty-node-list-get types i)))
-        (tc-clone-name-id-list seen))
-      (return true)))
-  false)
+  (let
+    [seen : TcNameIdList Nil]
+    (tc-type-contains-plain-func-at? ctx ty (&mut seen))))
 
 (define (tc-type-contains-plain-func-at?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]
-  [seen : TcNameIdList]) : bool
+  [seen : (&mut seen TcNameIdList)]) : bool
   (let
     [resolved : ast.AstType (tc-type-strip-region (tc-resolve-type-ref ctx ty))]
     (match (& resolved)
       [(Func _ _) true]
-      [(Tuple elems) (tc-type-list-contains-plain-func? ctx elems (& seen))]
+      [(Tuple elems)
+        (for [i (iterator.range 0 (ast.ty-node-list-len elems))]
+          (when
+            (tc-type-contains-plain-func-at?
+              ctx
+              (& (tc-context-type-get ctx (ast.ty-node-list-get elems i)))
+              seen)
+            (return true)))
+        false]
       [(Array elem _)
         (tc-type-contains-plain-func-at?
           ctx
           (& (tc-context-type-get ctx elem))
           seen)]
       [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
-        (if (tc-name-id-list-contains (tc-clone-name-id-list (& seen)) name)
+        (if (tc-name-id-list-contains (deref seen) name)
           false
           (let
-            [next-seen : TcNameIdList
-              (tc-name-id-list-cons (tc-clone-name-id-list (& seen)) name)]
             [field-ctx : TcContext (tc-nominal-field-context ctx name)]
+            (set! (deref seen) (tc-name-id-list-cons (deref seen) name))
             (match (tc-struct-decl-id field-ctx name)
               [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
                 (for [i (iterator.range 0 fields.len)]
@@ -99310,7 +99313,7 @@
                         (tc-type-contains-plain-func-at?
                           field-ctx
                           (& field-ty)
-                          (tc-clone-name-id-list (& next-seen)))
+                          seen)
                         (return true))]))
                 false]
               [(ResultTcStructDecl.Err _)
@@ -99319,14 +99322,16 @@
                     (for [i (iterator.range 0 variants.len)]
                       (match (& (array-ref variants.slots i))
                         [(ast.AstVariantDef.Def _ payloads _)
-                          (when
-                            (tc-type-list-contains-plain-func?
-                              field-ctx
-                              (ast.ty-node-list-intern
-                                (& payloads.slots)
-                                payloads.len)
-                              (& next-seen))
-                            (return true))]))
+                          (for [j (iterator.range 0 payloads.len)]
+                            (when
+                              (tc-type-contains-plain-func-at?
+                                field-ctx
+                                (&
+                                  (tc-context-type-get
+                                    field-ctx
+                                    (array-ref payloads.slots j)))
+                                seen)
+                              (return true)))]))
                     false]
                   [(ResultTcEnumDecl.Err _) false])])))]
       [_ false])))
@@ -117986,22 +117991,22 @@
   [key : String]) : ast.AstGeneratedDeclMeta
   (Some generator item (ast.ast-expr-list-new) key))
 
-(define (macro-import-placeholder-kind? [kind : ast.AstImportKind]) : bool
+(define (macro-import-placeholder-kind? [kind : (& ast.AstImportKind)]) : bool
   (match kind
-    [(or (Macro _ _) (MacroDecls _ _)) true]
+    [(or (Macro _) (MacroDecls _)) true]
     [_ false]))
 
 (define (macro-decl-module-import-placeholder? [decl : ast.AstDecl]) : bool
   (match decl
     [(Import decl-meta (Spec kind _ _ _ _))
       (match kind
-        [(Macro _ _) true]
+        [(Macro _) true]
         [_ false])]
     [_ false]))
 
 (define (macro-decl-decls-placeholder? [decl : (& ast.AstDecl)]) : bool
   (match decl
-    [(Import _ (Spec (MacroDecls _ _) _ _ _ _)) true]
+    [(Import _ (Spec (MacroDecls _) _ _ _ _)) true]
     [_ false]))
 
 (define (macro-expansion-wrap-expr-id
@@ -118023,16 +118028,16 @@
   [macro-name-id : i64]
   [span : ast.AstSourceSpan]) : ast.AstDecl
   (match decl
-    [(Import meta (Spec (MacroDecls call-id context) path expected alias _))
+    [(Import meta (Spec (MacroDecls info) path expected alias _))
       (Import
         meta
         (Spec
-          (MacroDecls
+          (ast.ast-import-kind-macro-decls
             (ast.ast-expr-macro-expansion
-              call-id
+              (deref info).call
               (macro-expansion-provenance-id path-id origin-path-id)
               macro-name-id)
-            context)
+            (deref info).context)
           path
           expected
           alias
@@ -118202,14 +118207,20 @@
         decl-meta
         (Spec
           (match kind
-            [(Macro call-id context)
-              (match context
-                [(No) (Macro call-id (Some definition-module))]
-                [_ kind])]
-            [(MacroDecls call-id context)
-              (match context
-                [(No) (MacroDecls call-id (Some definition-module))]
-                [_ kind])]
+            [(Macro info)
+              (match (deref info).context
+                [(No)
+                  (ast.ast-import-kind-macro
+                    (deref info).call
+                    (Some definition-module))]
+                [_ (Macro info)])]
+            [(MacroDecls info)
+              (match (deref info).context
+                [(No)
+                  (ast.ast-import-kind-macro-decls
+                    (deref info).call
+                    (Some definition-module))]
+                [_ (MacroDecls info)])]
             [_ kind])
           path
           target
@@ -121161,6 +121172,35 @@
     (token.SourceSpan 1 1 1 1)
     origin))
 
+(define (macro-decl-test-form? [form : reader.SpannedSexpr]) : bool
+  (match (reader.spanned-sexpr-view form)
+    [(List (slice) _) false]
+    [(List (slice (Sym head _) & _) _)
+      (let
+        [raw : i64 (ci.intern-syntax-id-value head)]
+        [tag : i64 (parser.compiler-parse-default-dispatch-tag-id raw)]
+        (cond
+          [(= tag (parser.compiler-parse-tag-decl-test)) true]
+          [(or
+              (= tag (parser.compiler-parse-tag-expr-begin))
+              (= tag (parser.compiler-parse-tag-expr-unsafe))
+              (= tag (parser.compiler-parse-tag-decl-module))
+              (= raw (cbi.compiler-builtin-ctfe "cfg")))
+            (macro-decl-test-form?
+              (reader.spanned-sexpr-drop
+                form
+                (if (= tag (parser.compiler-parse-tag-decl-module))
+                  2
+                  (if (= raw (cbi.compiler-builtin-ctfe "cfg"))
+                    2
+                    1))))]
+          [else false]))]
+    [(List (slice first & _) _)
+      (or
+        (macro-decl-test-form? first)
+        (macro-decl-test-form? (reader.spanned-sexpr-drop form 1)))]
+    [_ false]))
+
 (define (macro-parse-decls-from-one-expr-id
   [owner : (& owner MacroSexprOwner)]
   [dispatch : sym_i64_env.SymI64Env]
@@ -121170,6 +121210,15 @@
     [mark : i64 (reader.sp-node-pool-len)]
     (match (macro-expr-id-to-spanned-sexpr owner expr-id origin)
       [(Ok form)
+        (when
+          (macro-decl-test-form? form)
+          (reader.sp-node-pool-truncate! mark)
+          (return
+            (Err
+              (macro-diag-box
+                (MacroOutput)
+                origin
+                "typecheck: macro output cannot declare a test"))))
         (let
           [pools : ast.AstNodePoolContext
             (ast.ast-node-pool-context-capture-active)]
@@ -126208,9 +126257,9 @@
 ;; name back to a fresh String (`intern-str` allocates) to string-compare it.
 ;; Import aliases still compare by
 ;; content, but only for imports declared in the current module.
-(define (macro-import-kind-module-alias? [kind : ast.AstImportKind]) : bool
+(define (macro-import-kind-module-alias? [kind : (& ast.AstImportKind)]) : bool
   (match kind
-    [(or (Module) (Macro _ _) (MacroDecls _ _)) true]
+    [(or (Module) (Macro _) (MacroDecls _)) true]
     [(or (ModuleAll) (ModuleItem _)) false]))
 
 (define (macro-import-alias-target-from-spec
@@ -131493,7 +131542,7 @@
         [(Import _ (Spec kind _ _ alias span))
           (when
             (match kind
-              [(or (Macro _ _) (MacroDecls _ _)) true]
+              [(or (Macro _) (MacroDecls _)) true]
               [_ false])
             (let
               [module : String (macro-decl-module-display current)]
@@ -131507,28 +131556,28 @@
                   (match (match (tc-context-program ctx)
                     [(Program program)
                       (match kind
-                        [(MacroDecls call context)
+                        [(MacroDecls info)
                           (macro-expand-decls-splice-at-call
                             local-ctx
                             env
                             (deref program)
                             module
                             current
-                            call
-                            context
+                            info.call
+                            (ast.clone-ast-maybe-module-name (& info.context))
                             (ast.clone-ast-source-span (& (deref span)))
                             cfgs
                             path
                             true)]
-                        [(Macro call context)
+                        [(Macro info)
                           (macro-expand-module-import
                             local-ctx
                             env
                             (deref program)
                             module
                             current
-                            call
-                            context
+                            info.call
+                            (ast.clone-ast-maybe-module-name (& info.context))
                             (match alias
                               [(Some name) (ast.AstMaybeImportAlias.Some name)]
                               [(No) ast.AstMaybeImportAlias.No])
@@ -133249,8 +133298,8 @@
   [env : ctfe_support.CtfeEnv]
   [kind : ast.AstImportKind]) : ast.AstImportKind
   (match kind
-    [(Macro call-id context)
-      (Macro
+    [(Macro info)
+      (ast.ast-import-kind-macro
         (macro-rewrite-generated-import-call-id
           ctx
           orig-decls
@@ -133258,10 +133307,10 @@
           module-id
           definition-module-id
           env
-          call-id)
-        context)]
-    [(MacroDecls call-id context)
-      (MacroDecls
+          (deref info).call)
+        (deref info).context)]
+    [(MacroDecls info)
+      (ast.ast-import-kind-macro-decls
         (macro-rewrite-generated-import-call-id
           ctx
           orig-decls
@@ -133269,8 +133318,8 @@
           module-id
           definition-module-id
           env
-          call-id)
-        context)]
+          (deref info).call)
+        (deref info).context)]
     [_ kind]))
 
 (define (macro-rewrite-generated-import-decl
@@ -133338,7 +133387,7 @@
 
 (define (macro-decl-has-macro-call-import? [decl : (& ast.AstDecl)]) : bool
   (match decl
-    [(Import _ (Spec (or (Macro _ _) (MacroDecls _ _)) _ _ _ _)) true]
+    [(Import _ (Spec (or (Macro _) (MacroDecls _)) _ _ _ _)) true]
     [(Unsafe inner-box)
       (macro-decl-has-macro-call-import? (& (deref inner-box)))]
     [(ModuleBody _ body-box)
@@ -137514,10 +137563,10 @@
                 body-id
                 0))]
           (Ok (DefMacro decl-meta name params ret expanded)))]
-      [(Import _ (Spec (Macro call-id _) _ _ _ _))
-        (macro-expand-module-call-position ctx decls call-id true)]
-      [(Import _ (Spec (MacroDecls call-id _) _ _ _ _))
-        (macro-expand-module-call-position ctx decls call-id false)]
+      [(Import _ (Spec (Macro info) _ _ _ _))
+        (macro-expand-module-call-position ctx decls (deref info).call true)]
+      [(Import _ (Spec (MacroDecls info) _ _ _ _))
+        (macro-expand-module-call-position ctx decls (deref info).call false)]
       [(Unsafe inner-box)
         (let
           [ninner : ast.AstDecl
@@ -137935,15 +137984,15 @@
           (ast.ast-decl-generated-meta decl))
         (macro-definition-path-note-decl! ctx module-id decl decl-path)
         (match (match decl
-          [(Import _ (Spec (Macro call-id context) _ _ _ _))
+          [(Import _ (Spec (Macro info) _ _ _ _))
             (macro-existing-module-import-target
               ctx
               top-env
               orig-decls
               module
               module-id
-              call-id
-              context)]
+              info.call
+              (ast.clone-ast-maybe-module-name (& info.context)))]
           [_ (TcMaybeNameId.No)])
           [(Some target-module-id)
             (match decl
@@ -138952,7 +139001,7 @@
       (match (& decl)
         [(Import decl-meta (Spec kind _ _ alias span))
           (match kind
-            [(Macro call-id context)
+            [(Macro info)
               (macro-expand-program-structural-change-note!
                 (tc-context-macro-state ctx)
                 2)
@@ -138962,14 +139011,14 @@
                 orig-decls
                 module
                 module-id
-                call-id
-                context
+                info.call
+                (ast.clone-ast-maybe-module-name (& info.context))
                 alias
                 (deref span)
                 cfgs
                 decl-path
                 false)]
-            [(MacroDecls call-id context)
+            [(MacroDecls info)
               (macro-expand-program-structural-change-note!
                 (tc-context-macro-state ctx)
                 2)
@@ -138979,8 +139028,8 @@
                 orig-decls
                 module
                 module-id
-                call-id
-                context
+                info.call
+                (ast.clone-ast-maybe-module-name (& info.context))
                 (deref span)
                 cfgs
                 decl-path)]
@@ -139856,7 +139905,7 @@
     [(Test _ _ _ _) true]
     [(Import decl-meta (Spec kind _ _ _ _))
       (match kind
-        [(or (Macro _ _) (MacroDecls _ _)) true]
+        [(or (Macro _) (MacroDecls _)) true]
         [_ false])]
     [(Unsafe inner-box)
       (macro-decl-uses-macro? ctx expr-bases decls (deref inner-box))]
@@ -139872,7 +139921,7 @@
     [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _) (DefMacro _ _ _ _ _)) true]
     [(Import _ (Spec kind _ _ _ _))
       (match kind
-        [(or (Macro _ _) (MacroDecls _ _)) true]
+        [(or (Macro _) (MacroDecls _)) true]
         [_ false])]
     [(Unsafe inner-box)
       (macro-decl-expansion-can-change-program? (& (deref inner-box)))]
@@ -140153,7 +140202,7 @@
       true]
     [(Import _ (Spec kind _ _ _ _))
       (match kind
-        [(or (Macro _ _) (MacroDecls _ _)) false]
+        [(or (Macro _) (MacroDecls _)) false]
         [_ true])]
     [(or (DefMacro _ _ _ _ body-box) (Def _ _ _ body-box))
       (match (ast.ast-expr-segment-bases-get expr-bases body-box)
@@ -141018,7 +141067,7 @@
       (return false))
     (unless
       (match (macro-segmented-program-current-decl job-state)
-        [(Import _ (Spec (MacroDecls _ _) _ _ (No) _)) true]
+        [(Import _ (Spec (MacroDecls _) _ _ (No) _)) true]
         [_ false])
       (return false))
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
@@ -143008,7 +143057,7 @@
     [(Test _ _ _ _) false]
     [(Import decl-meta (Spec kind _ _ _ _))
       (match kind
-        [(or (Macro _ _) (MacroDecls _ _)) true]
+        [(or (Macro _) (MacroDecls _)) true]
         [_ false])]
     [(Unsafe inner-box)
       (let

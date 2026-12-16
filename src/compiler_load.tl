@@ -7240,7 +7240,7 @@
                       (if (= (string.string-length message) 0)
                         (Err original-message)
                         (Err message))]))))]))]
-    [(or (Macro _ _) (MacroDecls _ _))
+    [(or (Macro _) (MacroDecls _))
       (Err
         "compiler-load: module macro imports must be expanded before import resolution")]))
 
@@ -7250,7 +7250,7 @@
 (define (compiler-load-resolve-import-spec-with-roots
   [importer-path : (& str)]
   [import-root : (& str)]
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [import-path : (& str)]
   [expected-module : ast.AstMaybeModuleName]
   [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
@@ -7269,7 +7269,7 @@
 
 (define (compiler-load-resolve-package-import-spec
   [importer-path : (& str)]
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [import-path : String]
   [expected-module : ast.AstMaybeModuleName]
   [stdlib-roots : (& svec.Vec)]
@@ -7349,7 +7349,7 @@
     alias))
 
 (define (compiler-load-package-import-externs?
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [import-path : (& str)]
   [expected-module : ast.AstMaybeModuleName]
   [deps : (& CompilerPkgDeps)]) : bool
@@ -7377,14 +7377,14 @@
             [(CompilerLoadNoPath) false])))]
     [(or (ModuleAll) (ModuleItem _))
       (compiler-load-package-import-externs?
-        Module
+        (& (ast.AstImportKind.Module))
         import-path
         expected-module
         deps)]
-    [(or (Macro _ _) (MacroDecls _ _)) false]))
+    [(or (Macro _) (MacroDecls _)) false]))
 
 (define (compiler-load-package-source-expected-module
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [expected-module : ast.AstMaybeModuleName]
   [package-externs : bool]) : ast.AstMaybeModuleName
   (if package-externs
@@ -7396,9 +7396,9 @@
       [_ expected-module])
     expected-module))
 
-(define (compiler-load-macro-import-kind? [kind : ast.AstImportKind]) : bool
+(define (compiler-load-macro-import-kind? [kind : (& ast.AstImportKind)]) : bool
   (match kind
-    [(or (Macro _ _) (MacroDecls _ _)) true]
+    [(or (Macro _) (MacroDecls _)) true]
     [_ false]))
 
 (defenum CompilerLoadIncludeKind
@@ -8848,7 +8848,7 @@
 ;; Dotted imports carry their canonical module identity directly. Macro imports
 ;; are expanded before resolution and retain the resolved-path fallback here.
 (define (compiler-load-canonical-module-id-from-import-rooted
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [import-path : String]
   [resolved-path : (& str)]
   [_ : (& str)]) : String
@@ -8857,7 +8857,7 @@
     [_ (compiler-load-canonical-module-id-from-path resolved-path)]))
 
 (define (compiler-load-canonical-module-id-from-import
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [import-path : String]
   [resolved-path : (& str)]) : String
   (compiler-load-canonical-module-id-from-import-rooted
@@ -8886,7 +8886,7 @@
       (compiler-load-module-id-from-path-text relative))))
 
 (define (compiler-load-canonical-source-module-from-import
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [import-path : String]
   [resolved-path : (& str)]
   [_ : ast.AstMaybeModuleName]
@@ -8996,7 +8996,7 @@
 (define (compiler-load-after-import-expected-module
   [state : (& CompilerLoadSessionState)]
   [source-path-id : i64]
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [expected : ast.AstMaybeModuleName]
   [_ : ast.AstMaybeImportAlias]
   [imported-decls : (& ast.AstDeclList)]) : ast.AstMaybeModuleName
@@ -9016,7 +9016,7 @@
 (define (compiler-load-after-import-alias
   [_ : (& CompilerLoadSessionState)]
   [_ : i64]
-  [_ : ast.AstImportKind]
+  [_ : (& ast.AstImportKind)]
   [_ : ast.AstMaybeModuleName]
   [alias : ast.AstMaybeImportAlias]
   [_ : (& ast.AstDeclList)]) : ast.AstMaybeImportAlias
@@ -9448,13 +9448,13 @@
                 [(PendingSelectedImports)
                   (not
                     (compiler-load-selected-item-present-or-pending?
-                      (ModuleItem source-item)
+                      (& (ast.AstImportKind.ModuleItem source-item))
                       (Some source-module)
                       decls))]
                 [(CompleteSelectedImports)
                   (not
                     (compiler-load-selected-item-present?
-                      (ModuleItem source-item)
+                      (& (ast.AstImportKind.ModuleItem source-item))
                       (Some source-module)
                       decls))])
               (return
@@ -9467,7 +9467,7 @@
                         (deref span)
                         (compiler-load-missing-selected-item-message
                           (ci.intern-str source-module)
-                          (ModuleItem source-item))))))))
+                          (& (ast.AstImportKind.ModuleItem source-item)))))))))
             (match (compiler-load-unqualified-import-note
               (&mut state)
               cur-module
@@ -12165,8 +12165,8 @@
         state
         (& (deref body))
         module-id)]
-    [(Import decl-meta (Spec (Macro call-expr _) _ _ _ _))
-      (compiler-load-lazy-module-macro-qualified-by? state call-expr module-id)]
+    [(Import decl-meta (Spec (Macro info) _ _ _ _))
+      (compiler-load-lazy-module-macro-qualified-by? state info.call module-id)]
     [(Unsafe inner)
       (compiler-load-lazy-decl-module-macro-qualified-by?
         state
@@ -12377,15 +12377,15 @@
           canonical
           summary
           locals))]
-    [(Import decl-meta (Spec (Macro call-expr _) _ _ _ _))
+    [(Import decl-meta (Spec (Macro info) _ _ _ _))
       (compiler-load-session-state-lazy-module-macro-demand
         state
-        call-expr
+        info.call
         alias
         canonical
         summary
         locals)]
-    [(Import decl-meta (Spec (MacroDecls _ _) _ _ _ _))
+    [(Import decl-meta (Spec (MacroDecls _) _ _ _ _))
       (compiler-load-lazy-alias-demand-unknown)]
     [(Import decl-meta _) (compiler-load-lazy-alias-demand-none)]
     [(Test _ body _ _)
@@ -12571,7 +12571,7 @@
 (define (compiler-load-session-state-lazy-import-preload-candidate?
   [load-state : (& CompilerLoadSessionState)]
   [importer-path : (& str)]
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [alias : ast.AstMaybeImportAlias]) : bool
   (and
     (compiler-load-session-state-lazy-imports-enabled? load-state)
@@ -12587,7 +12587,7 @@
 ;; session-explicit candidate above.
 (define (compiler-load-lazy-import-preload-candidate?
   [importer-path : (& str)]
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [alias : ast.AstMaybeImportAlias]) : bool
   (compiler-load-session-state-lazy-import-preload-candidate?
     (& compiler-load-active-session-state)
@@ -12656,7 +12656,7 @@
 (define (compiler-load-lazy-import-skip-with-state?
   [load-state : (& CompilerLoadSessionState)]
   [importer-path : (& str)]
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [resolved : (& str)]
   [resolved-id : i64]
   [expected-module : ast.AstMaybeModuleName]
@@ -12743,7 +12743,7 @@
 
 (define (compiler-load-lazy-import-skip?
   [importer-path : (& str)]
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [resolved : (& str)]
   [resolved-id : i64]
   [expected-module : ast.AstMaybeModuleName]
@@ -12779,19 +12779,20 @@
     [(No) (CompilerLoadSurfaceNoString)]
     [(Some name) (CompilerLoadSurfaceSomeString (ci.intern-str name))]))
 
-(define (compiler-load-surface-import-kind [kind : ast.AstImportKind]) : CompilerLoadSurfaceImportKind
+(define (compiler-load-surface-import-kind [kind : (& ast.AstImportKind)]) : CompilerLoadSurfaceImportKind
   (match kind
     [(or (Module) (ModuleAll) (ModuleItem _)) (CompilerLoadSurfaceImportModule)]
-    [(Macro _ _) (CompilerLoadSurfaceImportMacro)]
-    [(MacroDecls _ _) (CompilerLoadSurfaceImportMacroDecls)]))
+    [(Macro _) (CompilerLoadSurfaceImportMacro)]
+    [(MacroDecls _) (CompilerLoadSurfaceImportMacroDecls)]))
 
-(define (compiler-load-surface-import-decl-emitting? [kind : ast.AstImportKind]) : bool
+(define (compiler-load-surface-import-decl-emitting?
+  [kind : (& ast.AstImportKind)]) : bool
   (match kind
-    [(MacroDecls _ _) true]
+    [(MacroDecls _) true]
     [_ false]))
 
 (define (compiler-load-surface-import-default-alias
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [import-path : (& str)]) : CompilerLoadSurfaceMaybeString
   (match kind
     [(Module)
@@ -13454,7 +13455,7 @@
     false))
 
 (define (compiler-load-selected-item-present?
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [expected-module : ast.AstMaybeModuleName]
   [decls : (& ast.AstDeclList)]) : bool
   (match kind
@@ -13472,7 +13473,7 @@
   (match (ast.ast-decl-unwrapped decl)
     [(Import _ (Spec kind _ _ _ _))
       (match kind
-        [(or (Macro _ _) (MacroDecls _ _)) true]
+        [(or (Macro _) (MacroDecls _)) true]
         [_ false])]
     [_ false]))
 
@@ -13503,7 +13504,7 @@
 ;; program that contains a generator. A module without generators has its final
 ;; declarations now, so its missing items keep failing here.
 (define (compiler-load-selected-item-present-or-pending?
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [expected-module : ast.AstMaybeModuleName]
   [decls : (& ast.AstDeclList)]) : bool
   (if (compiler-load-selected-item-present? kind expected-module decls)
@@ -13525,7 +13526,7 @@
 
 (define (compiler-load-missing-selected-item-message
   [module-name : String]
-  [kind : ast.AstImportKind])
+  [kind : (& ast.AstImportKind)])
   (:cold) : String
   (match kind
     [(ModuleItem item)
@@ -13824,7 +13825,7 @@
                   (array-ref traversal.load-state.tli-catalog-ptr 0)
                   (& importer-path)
                   (& import-root)
-                  kind
+                  (ast.clone-ast-import-kind kind)
                   (string.copy import-path)
                   expected-module
                   alias
@@ -15514,7 +15515,7 @@
   [source-path-id : i64]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
-  [kind : ast.AstImportKind]
+  [kind : (& ast.AstImportKind)]
   [import-path : String]
   [expected-module : ast.AstMaybeModuleName]
   [import-root : (& str)]
@@ -16984,7 +16985,7 @@
               (match (compiler-load-resolved-import-beside-importer
                 (compiler-load-resolve-package-import-spec-classified
                   (& importer-path)
-                  kind
+                  (ast.clone-ast-import-kind kind)
                   (string.copy import-path)
                   expected-module
                   alias
