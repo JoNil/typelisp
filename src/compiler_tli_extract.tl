@@ -1372,6 +1372,38 @@
       (indices.push-ref! out (indices.get (& facts.arena-set-bucket) at -1))
       (set! at (indices.get (& facts.arena-set-parent) at 0)))))
 
+;; The buckets whose function values the library's arena checks took to
+;; store nothing where it would outlive an arena (`tc-arena-store-assume!`,
+;; #11694). Left out: what a function such a check names calls through a
+;; function value, and a value whose type no call names.
+(define (tli-extract-assumed
+  [ctx : tc.TcContext]
+  [count : i64]
+  [facts : (& facts TliExtractEffects)])
+  (:cold) : indices.Vec
+  (let
+    [state : (MutPtr tc.TcGlobalCallEffects)
+      (tc.tc-global-call-effects-ensure! ctx)]
+    [roots : effect_words.Vec
+      (unsafe
+        (deref state).arena-assumed)]
+    [out : indices.Vec (indices.new)]
+    (for [at (iterator.range 0 (effect_words.len (& roots)))]
+      (let
+        [bucket : i64
+          (-
+            (tc.tc-arena-store-remap-node
+              count
+              (&
+                (unsafe
+                  (deref state).arena-bucket-to-tli))
+              (effect_words.get (& roots) at 0))
+            (+ count 2))]
+        (when
+          (and (>= bucket 0) (< bucket (array-length facts.arena-bucket-calls)))
+          (indices.push-ref! (&mut out) bucket))))
+    out))
+
 ;; The record's call-set row of declaration `index`, else -1. Declarations
 ;; that reach the same buckets share it.
 (define (tli-extract-fn-call-set!
@@ -3296,6 +3328,7 @@
   [path : String]
   [cfg-digest : (& (Array u8 32))]
   [package-archive : bool]
+  [assumed : i64]
   [record : TliExtractModule])
   (:cold) : tli.TliModuleRecord
   (match record
@@ -3340,6 +3373,7 @@
           (tli-extract-finish-vector tli.TliDispatchDecl disps)
           (tli-extract-finish-vector tli.TliType calls)
           (tli-extract-finish-vector (__tl_dyn-array i64) sets)
+          assumed
           (tli-extract-finish-vector (__tl_dyn-array tli.TliGlobalWrite) wsets)
           (tli.tli-template-payload-empty)))]))
 
@@ -3869,15 +3903,33 @@
                   (& facts)))]
             [(Err message) (io.panic message)]))))
     (lower.lower-canonical-path-memo-reset! lower-state)
-    (for [slot (iterator.range 0 count)]
-      (set!
-        (array-ref modules slot)
-        (tli-extract-finish-module
-          (& (array-ref sources slot))
-          (string.copy (& (array-ref paths-out slot)))
-          cfg-digest
-          package-archive
-          (tuple-ref (__tl_array-take! records live slot) 1))))
+    (let
+      [assumed : indices.Vec (tli-extract-assumed ctx decl-count (& facts))]
+      [roots
+        (TliExtractRoots
+          (string.contains (& target) "windows")
+          sources
+          (& root-type-slots)
+          (& root-origins))]
+      (for [slot (iterator.range 0 count)]
+        (set!
+          (array-ref modules slot)
+          (tli-extract-finish-module
+            (& (array-ref sources slot))
+            (string.copy (& (array-ref paths-out slot)))
+            cfg-digest
+            package-archive
+            ;; The standard library names none: checking them again would
+            ;; collect every program's whole arena-store graph.
+            (if (or is-stdlib (= (indices.len (& assumed)) 0))
+              -1
+              (tli-extract-call-set!
+                (&mut (array-ref records slot))
+                ctx
+                (& roots)
+                (& facts)
+                (& assumed)))
+            (tuple-ref (__tl_array-take! records live slot) 1)))))
     (let
       [sorted : (__tl_dyn-array tli.TliModuleRecord)
         (__tl_make-array tli.TliModuleRecord count)]

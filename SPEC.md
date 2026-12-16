@@ -7680,6 +7680,7 @@ all it is given or holds. So these are rejected although they are safe:
 | Arena content given to a function of a package dependency that calls a function value which is not its parameter, when it, or a function such a value can be, stores an allocation in a global | the dependency's interface does not say which argument the call keeps | take the function as a parameter |
 | Arena content in a `with` value whose cleanup stores it through a `&mut` field, if the arena ends in the same function, though nothing reads it after that | the cleanup is taken to keep it | let the cleanup store a `string.copy`, or call a function that has the `with` |
 | An argument that the callee keeps, right after a `(&mut x)` argument where `x` holds arena content | the borrow is taken to reach the next argument | bind the borrow to a local first |
+| A function that stores an allocation in a global, of a type whose function values a package dependency calls inside an arena of its own, though it never reaches the dependency | the interface names the type, not the values, as one package checks them | give the function another type, or store a literal or scalar |
 
 A value allocated through a handle kept in a struct does not take the arena's
 brand, so it cannot flow where a type names that arena: allocate it through the
@@ -7894,7 +7895,13 @@ lambda alone, and its call counts it as an argument only when it captures more
 than scalars and strings; a use that macro expansion copies into scopes where
 the name differs may reach any of them. A function that calls its own function
 parameter inside such a form is not checked there: each call that passes it a
-function value checks that function as if called under a scoped arena. The
+function value checks that function as if called under a scoped arena. A
+package dependency is checked against its own function values only, so its
+interface names the types of the function values its checks took to store
+nothing, and the program that uses it checks its own functions and lambdas of
+those types again, as one package does (E0205 at the function, #11694). Not
+covered: a function value that a dependency's callee, rather than the call
+under its arena, calls, and the prebuilt standard library's own. The
 answer comes from a summary of every checked body, so it is reported once the
 whole program is checked. A call inside `unsafe` is exempt: the caller states
 the store's lifetime obligation itself, and that exemption uses the block.

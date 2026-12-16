@@ -1,0 +1,565 @@
+# A package dependency calls a function value under an arena of its own: it
+# forwards its function parameter, binds it to a local, keeps it as a hook,
+# in a struct, in a lambda or in another module, or gives it content of an
+# arena it ends (#11694, #11953). The app's function that may store an
+# allocation is rejected as in one package; one that stores a literal or a
+# scalar is not. Each rejected program would read freed memory.
+do none
+target -
+opt -
+
+case dep-fnvalue-assumptions
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/dep/src/inner.tl
+(module dep.src.inner)
+(import stdlib.arena)
+
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.inner as M)
+
+(defstruct H (a arena.Arena) (n i64))
+(defstruct Hk (f (-> unit)))
+
+(define (nop) : unit unit)
+
+(define hook : (-> unit) nop)
+
+(define (mks [a : arena.Arena]) : String
+  (let [h (H a 1)] (in-arena h.a (string.append "ab" "cd"))))
+
+(define (scoped [f : (-> unit)]) : unit (with-arena z (f)))
+
+(define (scoped2 [f : (-> unit)]) : unit (scoped f))
+
+(define (scopedl [f : (-> unit)]) : unit (let [g f] (with-arena z (g))))
+
+(define (reg [f : (-> unit)]) : unit (set! hook f))
+
+(define (fire) : unit (with-arena z (hook)))
+
+(define (runh [h : Hk]) : unit (with-arena z (h.f)))
+
+(define (scl [f : (-> unit)]) : unit (scoped (lambda () : unit (f))))
+
+(define (deep [f : (-> unit)]) : unit (M.scoped f))
+
+(define (relw [f : (-> String unit)] [o : (arena.Arena r) (:invalidate r)]) : unit
+  (f (mks o))
+  (arena.destroy-safe! o))
+
+(define (go [f : (-> String unit)]) : unit (relw f (arena.make)))
+
+(define (goa [f : (-> String unit)]) : unit (let [g f] (relw g (arena.make))))
+
+(define (own [f : (-> String unit)]) : unit
+  (let [o (arena.make)] (f (mks o)) (arena.destroy-safe! o)))
+end-file
+file fwd/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file fwd/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.scoped2 mine)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file alias/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file alias/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.scopedl mine)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file hook/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file hook/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.reg mine) (L.fire)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file field/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file field/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.runh (L.Hk mine))
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file lambda/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file lambda/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.scl mine)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file chain/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file chain/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.deep mine)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file inv-fwd/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file inv-fwd/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.go keep2)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file inv-alias/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file inv-alias/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.goa keep2)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file inv-own/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file inv-own/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.own keep2)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file app-lambda/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file app-lambda/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.scoped2 (lambda () : unit (set! kk.text (string.append "mine" "-text"))))
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file ok-lit/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file ok-lit/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.scoped2 lit) (L.reg lit) (L.fire) (L.deep lit)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file ok-num/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file ok-num/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.scoped2 num) (L.reg num) (L.fire) (L.scl num)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+file ok-look/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file ok-look/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(defstruct K (text String) (n i64))
+
+(define kk : K (K "" 0))
+
+(define g2 : String "")
+
+;; Each stores an allocation in a global.
+(define (mine) : unit (set! kk.text (string.append "mine" "-text")))
+
+(define (keep2 [s : String]) : unit (set! g2 s))
+
+;; These store a literal or a scalar.
+(define (lit) : unit (set! kk.text "lit"))
+
+(define (num) : unit (set! kk.n 5))
+
+(define (look [s : String]) : unit unit)
+
+(define (main) : i64
+  (L.go look) (L.own look)
+  (+ (string.string-length (& kk.text)) (string.string-length (& g2))))
+end-file
+
+step fwd
+run build --manifest-path "{{dir}}/fwd/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step fwd-src
+run build --manifest-path "{{dir}}/fwd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step alias
+run build --manifest-path "{{dir}}/alias/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step alias-src
+run build --manifest-path "{{dir}}/alias/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step hook
+run build --manifest-path "{{dir}}/hook/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step hook-src
+run build --manifest-path "{{dir}}/hook/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step field
+run build --manifest-path "{{dir}}/field/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step field-src
+run build --manifest-path "{{dir}}/field/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step lambda
+run build --manifest-path "{{dir}}/lambda/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step lambda-src
+run build --manifest-path "{{dir}}/lambda/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step chain
+run build --manifest-path "{{dir}}/chain/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step chain-src
+run build --manifest-path "{{dir}}/chain/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `mine` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step inv-fwd
+run build --manifest-path "{{dir}}/inv-fwd/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `keep2` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step inv-fwd-src
+run build --manifest-path "{{dir}}/inv-fwd/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `keep2` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step inv-alias
+run build --manifest-path "{{dir}}/inv-alias/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `keep2` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step inv-alias-src
+run build --manifest-path "{{dir}}/inv-alias/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `keep2` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step inv-own
+run build --manifest-path "{{dir}}/inv-own/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `keep2` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step inv-own-src
+run build --manifest-path "{{dir}}/inv-own/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `keep2` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step app-lambda
+run build --manifest-path "{{dir}}/app-lambda/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: `<indirect call/lambda>` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step app-lambda-src
+run build --manifest-path "{{dir}}/app-lambda/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 1
+stderr contains error[E0205]: typecheck: `<indirect call/lambda>` may store an allocation where it would outlive an arena, and a package dependency calls function values of its type inside an arena of its own
+step ok-lit
+run run --manifest-path "{{dir}}/ok-lit/typelisp.pkg" --target {{host-target}}
+exit 3
+step ok-lit-src
+run run --manifest-path "{{dir}}/ok-lit/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 3
+step ok-num
+run run --manifest-path "{{dir}}/ok-num/typelisp.pkg" --target {{host-target}}
+exit 0
+step ok-num-src
+run run --manifest-path "{{dir}}/ok-num/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 0
+step ok-look
+run run --manifest-path "{{dir}}/ok-look/typelisp.pkg" --target {{host-target}}
+exit 0
+step ok-look-src
+run run --manifest-path "{{dir}}/ok-look/typelisp.pkg" --target {{host-target}} --no-prebuilt-stdlib --opt-level 0
+exit 0
