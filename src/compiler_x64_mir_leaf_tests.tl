@@ -10098,3 +10098,53 @@ good:
       3
       "no copy back")
     (assert-runs-like-legacy (& src) "9|")))
+
+;; C346: `orin` reads its second word first and ors it into the first in place,
+;; `addin` adds in place with the field as the right operand, and `spin` bumps
+;; its spilled outer counter in its slot.
+(test
+  mir-updates-memory-in-place-from-a-load-either-operand-or-a-slot
+  (let
+    [src
+      "(defstruct Tally (seen i64) (count i64))
+(define seen : i64 0)
+(define (note [k : i64]) (:cold) : i64 (set! seen (% (+ (* seen 3) k) 1000003)) seen)
+(define (orin [p : (&mut (Array i64 8))] [i : i64]) (:cold) : unit
+  (let [k : i64 (bit-and i 3)] (set! (array-ref p k) (bit-or (array-ref p k) (array-ref p (+ k 4))))))
+(define (addin [t : (&mut Tally)] [k : i64]) (:cold) : unit (set! t.seen (+ k t.seen)))
+(define (spin [n : i64]) (:cold) : i64
+  (let [r : i64 0] [acc : i64 0]
+    (while (< r n)
+      (let [k : i64 0] [a : i64 0] [b : i64 1] [c : i64 2] [d : i64 3] [e : i64 4] [f : i64 5] [g : i64 6] [h : i64 7] [i : i64 8] [j : i64 9]
+        (while (< k n)
+          (set! a (+ a (note k))) (set! b (+ b (note k))) (set! c (+ c (note k))) (set! d (+ d (note k))) (set! e (+ e (note k)))
+          (set! f (+ f (note k))) (set! g (+ g (note k))) (set! h (+ h (note k))) (set! i (+ i (note k))) (set! j (+ j (note k)))
+          (set! k (+ k 1)))
+        (set! acc (+ acc a b c d e f g h i j)))
+      (set! r (+ r 1)))
+    acc))
+(define (main) : i64
+  (let [t : Tally (Tally 6 9)] [p : (Array i64 8) (make-array i64 8)]
+    (set! (array-ref p 5) 12)
+    (orin (&mut p) 1)
+    (addin (&mut t) 5)
+    (% (+ (array-ref p 1) t.count (* t.seen 7) (spin 9)) 251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "orin" mir_obj.mir-op-alu-mr)
+      1
+      "an or in place")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "orin" mir_obj.mir-op-load)
+      1
+      "only the second word loaded")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "addin" mir_obj.mir-op-alu-mr)
+      1
+      "an add in place")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "spin" mir_obj.mir-op-alu-mi)
+      1
+      "the outer counter bumped in its slot")
+    (assert-runs-like-legacy (& src) "37|")))
