@@ -234,11 +234,13 @@
   (extern (fs-win-sleep [milliseconds : u32]) : unit (:symbol "Sleep")))
 
 ;: Attempts a Windows path operation makes before it reports a transient
-;: failure.
+;: failure. Something outside the process (a scanner, most likely) can hold a
+;: just-run executable open without delete sharing for over a second after its
+;: last handle closed (#11944, C353): 25 attempts sleep at most 3 s in all.
 (cfg
   windows
   (define fs-windows-transient-retry-attempts : i64
-    5))
+    25))
 
 ;: Return true for Win32 errors that antivirus, the indexer or a pending delete
 ;: can cause for a short time: access denied (5), sharing violation (32), lock
@@ -248,12 +250,17 @@
   (define (fs-windows-transient-error-code? [code : i64]) : bool
     (or (= code 5) (= code 32) (= code 33) (= code 145))))
 
-;: Pause before retrying after failed attempt `attempt` (1-based): 10, 20, 30
-;: then 40 milliseconds.
+;: Milliseconds to wait after failed attempt `attempt` (1-based): 10, 20, 30
+;: and so on, so a success on the first attempt never sleeps.
+(cfg
+  windows
+  (define (fs-windows-transient-retry-pause-ms [attempt : i64]) : i64
+    (* attempt 10)))
+
 (cfg
   windows
   (define (fs-windows-transient-retry-pause [attempt : i64]) : unit
-    (fs-win-sleep (cast (* attempt 10) : u32))))
+    (fs-win-sleep (cast (fs-windows-transient-retry-pause-ms attempt) : u32))))
 
 (cfg
   windows
@@ -3902,6 +3909,24 @@
 
 (cfg
   (all test windows)
+  (define (fs-test-assert-windows-transient-retry) : unit
+    (let
+      [code : i64 0]
+      [attempt : i64 1]
+      [slept : i64 0]
+      (while (< code 200)
+        (fs-test-assert-bool-eq
+          (fs-windows-transient-error-code? code)
+          (or (= code 5) (= code 32) (= code 33) (= code 145))
+          "only Win32 5, 32, 33 and 145 retry")
+        (+= code 1))
+      (while (< attempt fs-windows-transient-retry-attempts)
+        (+= slept (fs-windows-transient-retry-pause-ms attempt))
+        (+= attempt 1))
+      (fs-test-assert-i64-eq slept 3000 "transient retries sleep at most 3 s"))))
+
+(cfg
+  (all test windows)
   (define (fs-test-assert-windows-status) : unit
     (fs-test-assert-i64-eq
       (fs-windows-error-status 2)
@@ -4395,7 +4420,9 @@
         (fs-test-assert-metadata-byte-decode)
         (cfg
           windows
-          (fs-test-assert-windows-status)
+          (begin
+            (fs-test-assert-windows-status)
+            (fs-test-assert-windows-transient-retry))
           (fs-test-assert-linux-dirent-bounds))
         (fs-test-assert-owned-string-eq
           joined

@@ -4960,50 +4960,22 @@
     (>= size 0)
     (<= size (- limits.bytes used))))
 
-;; Windows scanners can briefly hold a just-run image open without delete
-;; sharing after its last process, thread and Job handle closed (#11944):
-;; sharing violation (32), access denied (5) or a directory still holding
-;; that file (145). Every other error is final at once.
-(define (tltest-stage-remove-transient?
-  ;; lint-allow: unused-variable -- read only on Windows
-  [error : (& io.IoError)]) : bool
-  (cfg
-    windows
-    (match error
-      [(IoPermissionDenied _) true]
-      [(IoSystemCode code _) (or (= code 32) (= code 145))]
-      [_ false])
-    false))
-
-;; Remove a staged file or directory. Transient errors retry with linear
-;; backoff, at most 10 tries and 1.8 s of sleep; the last error is reported.
+;; Remove a staged file or directory, reporting a failure. The stdlib retries
+;; Windows transient locks on files (#11944).
 (define (tltest-stage-remove [path : (& str)] [dir? : bool]) : bool
-  (let
-    [attempt : i64 1]
-    [done? : bool false]
-    [removed? : bool false]
-    (while (not done?)
-      (match (if dir?
-        (fs.try-remove-dir-if-exists path)
-        (fs.try-remove-file-if-exists path))
-        [(OkIoUnit)
-          (set! removed? true)
-          (set! done? true)]
-        [(ErrIoUnit error)
-          (if (and (< attempt 10) (tltest-stage-remove-transient? (& error)))
-            (let
-              [_slept (time.sleep-ms (* attempt 40))]
-              (+= attempt 1))
-            (begin
-              (io.print-error
-                (str_cat.str-cat
-                  "test: cleanup failed: "
-                  (string.copy path)
-                  ": "
-                  (io.error-message error)
-                  "\n"))
-              (set! done? true)))]))
-    removed?))
+  (match (if dir?
+    (fs.try-remove-dir-if-exists path)
+    (fs.try-remove-file-if-exists path))
+    [(OkIoUnit) true]
+    [(ErrIoUnit error)
+      (io.print-error
+        (str_cat.str-cat
+          "test: cleanup failed: "
+          (string.copy path)
+          ": "
+          (io.error-message error)
+          "\n"))
+      false]))
 
 (define (tltest-stage-clean-files
   [files : (& build_run_core.SourceToolTempFiles)]) : bool

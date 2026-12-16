@@ -2607,25 +2607,6 @@
         (not (tltest.tltest-stage-fits? (& wide) 0x7fffffffffffffff 0 1)))
       (io.panic "test CLI staging ledger boundary mismatch"))))
 
-(test
-  test-cli-staging-cleanup-retries-only-windows-locks
-  (let
-    [windows? : bool (cfg windows true false)]
-    (unless
-      (and
-        (=
-          (tltest.tltest-stage-remove-transient? (& (IoSystemCode 32 "x")))
-          windows?)
-        (=
-          (tltest.tltest-stage-remove-transient? (& (IoSystemCode 145 "x")))
-          windows?)
-        (=
-          (tltest.tltest-stage-remove-transient? (& (IoPermissionDenied "x")))
-          windows?)
-        (not (tltest.tltest-stage-remove-transient? (& (IoSystemCode 33 "x"))))
-        (not (tltest.tltest-stage-remove-transient? (& (IoNotFound "x")))))
-      (io.panic "test CLI staging cleanup retry classification mismatch"))))
-
 (define (tltest-stage-fixture [text : String]) : build_run_core.SourceToolTempFiles
   (match (build_run_core.source-tool-create-temp-dir "tltest-stage-fixture")
     [(Err message) (io.panic message)]

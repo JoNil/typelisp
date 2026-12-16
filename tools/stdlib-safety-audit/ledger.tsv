@@ -509,6 +509,7 @@ coverage	function:stdlib.fs/fs-windows-error-status	unreviewed
 coverage	function:stdlib.fs/fs-windows-file-kind-from-attributes	unreviewed
 coverage	function:stdlib.fs/fs-windows-nonzero-status	unreviewed
 coverage	function:stdlib.fs/fs-windows-transient-error-code?	unreviewed
+coverage	function:stdlib.fs/fs-windows-transient-retry-pause-ms	unreviewed
 coverage	function:stdlib.fs/last-separator-index	unreviewed
 coverage	function:stdlib.fs/linux-dirent-next!	unreviewed
 coverage	function:stdlib.fs/linux-file-kind-from-mode	unreviewed
