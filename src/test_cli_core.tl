@@ -5762,7 +5762,8 @@
   [paths : ast.AstDeclPathList]
   [roots : cli_svec.Vec]
   [target : be_state.CompilerBackendTarget]
-  [invocation : (& TestInvocation)])
+  [invocation : (& TestInvocation)]
+  [report-success? : bool])
   (:cold) : i64
   (let
     [cache-scope : String
@@ -5778,8 +5779,10 @@
       (tltest-cfgs target invocation)
       cache-scope)
       [(Ok _)
-        (cli_option.cli-tool-write-report
-          "TypeLisp test typecheck passed: 0 test(s)\n")
+        (when
+          report-success?
+          (cli_option.cli-tool-write-report
+            "TypeLisp test typecheck passed: 0 test(s)\n"))
         0]
       [(Err diag)
         (io.print-error
@@ -5836,10 +5839,15 @@
   [text : (& text str)]
   [start : i64]
   [n : i64]
-  [close : char]) : i64
+  [close : char]
+  [macro? : bool]) : i64
   (let
     [j : i64 start]
-    [head? : bool (= close ')')]
+    [head? : bool
+      (and
+        (= close ')')
+        (> start 0)
+        (= (string.string-ref text (- start 1)) '('))]
     (while true
       (set! j (tltest-inline-trivia-end text j n))
       (if (>= j n)
@@ -5848,6 +5856,17 @@
           [c : char (string.string-ref text j)]
           (cond
             [(= c close) (return (+ j 1))]
+            [(and
+                macro?
+                head?
+                (lexer.is-symbol-char c)
+                (let
+                  [head-end : i64
+                    (tltest-inline-symbol-token-end text j n true)]
+                  (and
+                    (>= head-end 0)
+                    (lexer.symbol-slice-eq? text j head-end "test"))))
+              (return 0)]
             [(or (= c '(') (= c '['))
               (set!
                 j
@@ -5857,42 +5876,46 @@
                   n
                   (if (= c '(')
                     ')'
-                    ']')))]
+                    ']')
+                  macro?))]
             [(or (= c ')') (= c ']')) (return -1)]
-            [else (set! j (tltest-inline-skip-form text j n head?))])
+            [else (set! j (tltest-inline-skip-form text j n head? macro?))])
           (when (< j 0) (return -1))
+          (when (= j 0) (return 0))
           (set! head? false))))
     -1))
 
 (define (tltest-inline-skip-after-prefix
   [text : (& text str)]
   [after : i64]
-  [n : i64]) : i64
+  [n : i64]
+  [macro? : bool]) : i64
   (let
     [next : i64 (tltest-inline-trivia-end text after n)]
     (if (>= next n)
       -1
-      (tltest-inline-skip-form text next n false))))
+      (tltest-inline-skip-form text next n false macro?))))
 
 (define (tltest-inline-skip-form
   [text : (& text str)]
   [start : i64]
   [n : i64]
-  [list-head? : bool]) : i64
+  [list-head? : bool]
+  [macro? : bool]) : i64
   (if (>= start n)
     -1
     (let
       [c : char (string.string-ref text start)]
       (cond
-        [(= c '(') (tltest-inline-skip-list text (+ start 1) n ')')]
-        [(= c '[') (tltest-inline-skip-list text (+ start 1) n ']')]
+        [(= c '(') (tltest-inline-skip-list text (+ start 1) n ')' macro?)]
+        [(= c '[') (tltest-inline-skip-list text (+ start 1) n ']' macro?)]
         [(= c '\'')
           (match (lexer.apostrophe-char-literal-result text start n)
             [(Ok _ end) end]
             [(Err _ _) -1]
-            [(No) (tltest-inline-skip-after-prefix text (+ start 1) n)])]
+            [(No) (tltest-inline-skip-after-prefix text (+ start 1) n macro?)])]
         [(or (= c ')') (= c ']')) -1]
-        [(= c '`') (tltest-inline-skip-after-prefix text (+ start 1) n)]
+        [(= c '`') (tltest-inline-skip-after-prefix text (+ start 1) n macro?)]
         [(= c ',')
           (tltest-inline-skip-after-prefix
             text
@@ -5901,7 +5924,8 @@
               (= (string.string-ref text (+ start 1)) '@'))
               (+ start 2)
               (+ start 1))
-            n)]
+            n
+            macro?)]
         [else (tltest-inline-token-end text start n list-head?)]))))
 
 (define (tltest-inline-symbol-token-end
@@ -5916,6 +5940,48 @@
       [(= c ':') (lexer.colon-token-end text start n list-head?)]
       [(lexer.is-symbol-char c) (lexer.scan-symbol-end-in-bounds text start n)]
       [else -1])))
+
+;; Body start of a top-level declaration-output `defmacro` (`: Decls` or
+;; `: Module`), or -1 for other macros. Quoted test data in other macro kinds
+;; stays ignored.
+(define (tltest-inline-defmacro-body-start
+  [text : (& text str)]
+  [after-head : i64]
+  [n : i64]) : i64
+  (let
+    [sig-start : i64 (tltest-inline-trivia-end text after-head n)]
+    (if (>= sig-start n)
+      -1
+      (let
+        [sig-end : i64 (tltest-inline-skip-form text sig-start n false false)]
+        (if (< sig-end 0)
+          -1
+          (let
+            [colon : i64 (tltest-inline-trivia-end text sig-end n)]
+            (if (or (>= colon n) (!= (string.string-ref text colon) ':'))
+              -1
+              (let
+                [type-start : i64 (tltest-inline-trivia-end text (+ colon 1) n)]
+                (if (>= type-start n)
+                  -1
+                  (let
+                    [type-end : i64
+                      (tltest-inline-symbol-token-end text type-start n false)]
+                    (if (and
+                      (>= type-end 0)
+                      (or
+                        (lexer.symbol-slice-eq?
+                          text
+                          type-start
+                          type-end
+                          "Decls")
+                        (lexer.symbol-slice-eq?
+                          text
+                          type-start
+                          type-end
+                          "Module")))
+                      (tltest-inline-trivia-end text type-end n)
+                      -1)))))))))))
 
 ;; Declaration wrappers from the parser:
 ;;   cfg    - parse-ast-decl-maybe-with-pools (compiler_parse_core.tl:11470)
@@ -5939,7 +6005,8 @@
           (if (not predicate?)
             start
             (let
-              [pred-end : i64 (tltest-inline-skip-form text start n false)]
+              [pred-end : i64
+                (tltest-inline-skip-form text start n false false)]
               (if (< pred-end 0)
                 -1
                 (tltest-inline-trivia-end text pred-end n))))]
@@ -6028,7 +6095,19 @@
                     (tltest-inline-walk-module text head-end n)]
                   [(lexer.symbol-slice-eq? text head-start head-end "unsafe")
                     (tltest-inline-walk-wrapper text head-end n false)]
-                  [else (tltest-inline-skip-list text (+ start 1) n ')')]))]
+                  [(lexer.symbol-slice-eq? text head-start head-end "defmacro")
+                    (let
+                      [body-start : i64
+                        (tltest-inline-defmacro-body-start text head-end n)]
+                      (tltest-inline-skip-list
+                        text
+                        (if (> body-start 0)
+                          body-start
+                          (+ start 1))
+                        n
+                        ')'
+                        (> body-start 0)))]
+                  [else (tltest-inline-skip-list text (+ start 1) n ')' false)]))]
             [else -1]))))))
 
 (define (tltest-text-has-inline-tests? [text : (& str)]) : bool
@@ -6217,19 +6296,31 @@
               1)
             listed))
         (if (= count 0)
-          (begin
-            (if (tltest-selection-set? invocation)
-              unit
-              (io.print-error
-                (cdiag.compiler-diagnostic-tool-message
-                  (TestHarness)
-                  (str_cat.str-cat
-                    "test: discovered inline test marker but no inline tests in "
-                    source
-                    "\n"))))
-            (if (tltest-selection-set? invocation)
-              (Ok 0 0)
-              (Err 1)))
+          (let
+            [checked : i64
+              (tltest-no-tests-check
+                (string.copy (& source))
+                decls
+                paths
+                (cli_svec.clone-vec (& roots))
+                backend-target
+                invocation
+                false)]
+            (if (!= checked 0)
+              (Err checked)
+              (begin
+                (if (tltest-selection-set? invocation)
+                  unit
+                  (io.print-error
+                    (cdiag.compiler-diagnostic-tool-message
+                      (TestHarness)
+                      (str_cat.str-cat
+                        "test: discovered inline test marker but no inline tests in "
+                        source
+                        "\n"))))
+                (if (tltest-selection-set? invocation)
+                  (Ok 0 0)
+                  (Err 1)))))
           (begin
             (unless
               invocation.staging.active
@@ -6940,7 +7031,8 @@
                 paths
                 roots
                 backend-target
-                invocation)
+                invocation
+                true)
               (tltest-check-only
                 (string.copy (& source))
                 (tltest-diagnostic-source source (& decls) (& paths))

@@ -454,6 +454,34 @@ run check "{{dir}}/src/main.tl" --target {{host-target}} --stdlib-root "{{root}}
 stdout contains Type checking passed!
 stderr empty
 
+case package-inline-test-decls-macro-body-marker
+file typelisp.pkg
+(package (name "macro_body_marker") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/extra.tl
+(defmacro (m) : Decls (quote
+  (test hidden (missing) unit)))
+(m)
+(define (extra) : i64 0)
+end-file
+step package-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/extra.tl:3:1
+stdout not-contains passed:
+step package-run
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0503]
+stderr contains typecheck: macro output cannot declare a test
+stderr contains src/extra.tl:3:1
+stdout not-contains passed:
+
 case package-inline-test-cfg-wrapper-broken
 file typelisp.pkg
 (package (name "lib") (version "1") (kind lib) (entry "src/main.tl"))
