@@ -2293,35 +2293,40 @@
       (test.assert-true
         (>= fns min-fns)
         "checked-op functions must route through -O1 MIR"))
+    (link-run-object (& bytes))))
+
+;; Link object `bytes`, run it on Linux, and return the exit code with stderr
+;; appended after a `|`.
+(define (link-run-object [bytes : (& str)]) : String
+  (let
+    [_mk (fs.mkdir-status "target")]
+    [_mk2 (fs.mkdir-status "target/exp")]
+    [_mk3 (fs.mkdir-status "target/exp/c288")]
+    [obj "target/exp/c288/checked_ops.o"]
+    [bin "target/exp/c288/checked_ops.bin"]
+    [out : String ""]
+    (match (io.try-write-file obj (buf.str-as-bytes bytes))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit e) (io.panic (io.error-message e))])
+    (match (elf_link.link obj "" bin (elf_link.compiler-link-origins) true)
+      [(Linked) unit]
+      [(Failed f) (io.panic f.message)])
+    (when
+      (cfg linux true false)
+      (match (process.run
+        (process.command (string.copy bin) (process.args-empty)))
+        [(OkProcessOutput o)
+          (set!
+            out
+            (str_cat.str-cat
+              (string.int->string o.status)
+              "|"
+              (string.copy (& o.stderr))))]
+        [(ErrProcessOutput err) (io.panic (process.error-message err))]))
     (let
-      [_mk (fs.mkdir-status "target")]
-      [_mk2 (fs.mkdir-status "target/exp")]
-      [_mk3 (fs.mkdir-status "target/exp/c288")]
-      [obj "target/exp/c288/checked_ops.o"]
-      [bin "target/exp/c288/checked_ops.bin"]
-      [out : String ""]
-      (match (io.try-write-file obj (buf.str-as-bytes (& bytes)))
-        [(OkIoUnit) unit]
-        [(ErrIoUnit e) (io.panic (io.error-message e))])
-      (match (elf_link.link obj "" bin (elf_link.compiler-link-origins) true)
-        [(Linked) unit]
-        [(Failed f) (io.panic f.message)])
-      (when
-        (cfg linux true false)
-        (match (process.run
-          (process.command (string.copy bin) (process.args-empty)))
-          [(OkProcessOutput o)
-            (set!
-              out
-              (str_cat.str-cat
-                (string.int->string o.status)
-                "|"
-                (string.copy (& o.stderr))))]
-          [(ErrProcessOutput err) (io.panic (process.error-message err))]))
-      (let
-        [_r1 (fs.remove-file-status bin)]
-        [_r2 (fs.remove-file-status obj)]
-        out))))
+      [_r1 (fs.remove-file-status bin)]
+      [_r2 (fs.remove-file-status obj)]
+      out)))
 
 (test
   mir-checked-ops-copy-divmod-switch-execution-parity
@@ -10907,3 +10912,94 @@ out:
       1
       "the argument is one lea")
     (assert-runs-like-legacy (& src) "53|")))
+
+;; Build the functions of IR `text` and a `main` of one var running `body` at
+;; -O2 through MIR (mir? true) or the text backend, link them, run them on
+;; Linux, and return the exit code with stderr appended after a `|`. The entry
+;; is the front end's `main`, which the IR text reader cannot name.
+(define (ir-build-run [text : (& str)] [body : (& str)] [mir? : bool]) : String
+  (let
+    [prog
+      (match (irt.program (string.copy text))
+        [(Program globals fns exts auth)
+          (let
+            [all (__tl_make-array ir.CompilerIrFunction (+ fns.len 1))]
+            (for [i (iterator.range 0 fns.len)]
+              (set!
+                (array-ref all i)
+                (ir.compiler-ir-function-seq-ref (& fns) i)))
+            (set!
+              (array-ref all fns.len)
+              (ir.CompilerIrFunction.Function
+                cbi.compiler-builtin-id-fix-main
+                (ir.compiler-ir-param-seq-empty)
+                (ast.AstType.I64)
+                1
+                (irt.blocks (string.copy body))
+                (ir.CompilerIrFunctionAbi.Ordinary)
+                false))
+            (ir.CompilerIrProgram.Program
+              globals
+              (ir.CompilerIrFunctionSeq all (+ fns.len 1))
+              exts
+              auth))])]
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [ps (profile_state.compiler-profile-state-new)]
+    [spans (ir.compiler-source-spans-empty)]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! st 2)
+    (be_state.compiler-backend-state-set-closed-link! st true)
+    (link-run-object
+      (&
+        (if mir?
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            st
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            ps)
+            [(Ok u)
+              (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes]
+            [(Err d) (io.panic (deref d).message)])
+          (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+            st
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            ps)
+            [(Ok s)
+              (unwrap-object (linux_asm.assemble-linux-x64-object (& s) false)).bytes]
+            [(Err d) (io.panic (deref d).message)]))))))
+
+;; `%3 = mul x, 2` is reassigned by the first sum, which the second reads, so
+;; the pair is not folded into two `lea`s off `x`: `f` is `y + 2x + 1`.
+(test
+  mir-mul-add-fold-keeps-a-reassigned-product
+  (let
+    [text
+      "function @f(x=%0:i64, y=%1:i64) -> i64 vars 8 cold {
+entry:
+  %3 = mul %0, 2 : i64
+  %3 = add %3, 1 : i64
+  %7 = add %3, %1 : i64
+  return %7
+}"]
+    [body "entry:\n  %0 = call f(5, 3) : i64\n  return %0"]
+    [mir-out (ir-build-run (& text) (& body) true)]
+    [txt-out (ir-build-run (& text) (& body) false)]
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "the program must match the legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true (string.eq (& mir-out) "14|") "program exit code"))))

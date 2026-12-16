@@ -3852,7 +3852,10 @@
 (define (spill-base [ctx : (& c LeafCtx)] [rb : (& c ir.CompilerIrValue)]) : i64
   (match (resolve-val ctx rb)
     [(Var id)
-      (if (and (= (array-ref ctx.regs id) reg-spill) (>= ctx.s2 0))
+      (if (and
+        (= (array-ref ctx.regs id) reg-spill)
+        (>= ctx.s1 0)
+        (>= ctx.s2 0))
         (array-ref ctx.slots id)
         -1)]
     [_ -1]))
@@ -4852,9 +4855,12 @@
       [u1 : i64
         (ir.compiler-ir-instr-dst (& (array-ref instrs.slots (+ ii 1))))]
       [d1 : i64 (array-ref ctx.regs u1)]
-      ;; The first sum may not overwrite what the second reads.
+      ;; The first sum may not overwrite what the second reads: `x`, `y`, or
+      ;; `t` itself, which the second then reads as the sum.
       (when
-        (and (= nu 2) (or (not a2.ok) (= d1 xr) (= d1 a2.base) (= d1 a2.idx)))
+        (and
+          (= nu 2)
+          (or (not a2.ok) (= u1 dst) (= d1 xr) (= d1 a2.base) (= d1 a2.idx)))
         (return -2))
       (for [k (it.range 1 (+ nu 1))]
         (let
