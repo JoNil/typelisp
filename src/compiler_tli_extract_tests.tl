@@ -288,8 +288,8 @@
       (test.assert-i64-eq caller.summary.arena-arg-store-mask 0 "plain caller")
       (test.assert-i64-eq
         forward.summary.arena-arg-store-mask
-        0
-        "forwarded callback")
+        2
+        "callback forwarded to an arena-scoped call")
       (test.assert-i64-eq
         wrap.summary.arena-arg-store-mask
         2
