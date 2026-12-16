@@ -24267,7 +24267,18 @@
         ;; text that comes out.
         ;; Exit and return-arm sinking are full-speed only (not -O1, not -Os),
         ;; and never move the prefix the early-exit shrink-wrap renders by
-        ;; index. Scalar registers are on exactly at the full levels.
+        ;; index. The saving block that carries the shrink-wrapped prologue is
+        ;; pinned too: if cold sinking moved it behind framed blocks, those
+        ;; blocks would run (and unwind) before the prologue spliced at it.
+        ;; Scalar registers are on exactly at the full levels.
+        [placement-pin : i64
+          (let
+            [prefix : i64
+              (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)]
+            (if (compiler_ir_types.compiler-ir-label-some?
+              (compiler_regalloc.compiler-reg-early-exit-saving-label-current))
+              (+ prefix 1)
+              prefix))]
         [emit-blocks-list : compiler_ir_types.CompilerIrBlockList
           (if (and
             compiler-backend-program-has-cold?
@@ -24284,7 +24295,7 @@
                 assignments
                 colored-blocks
                 true
-                (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
+                placement-pin
                 (be_operand.compiler-backend-plan-uses-callee-regs?
                   assignments
                   backend-state)
@@ -24301,7 +24312,7 @@
                     (be_state.compiler-backend-state-optimize-for-size?
                       backend-state)
                     cold?)))
-              (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
+              placement-pin
               (be_operand.compiler-backend-plan-uses-callee-regs?
                 assignments
                 backend-state)
