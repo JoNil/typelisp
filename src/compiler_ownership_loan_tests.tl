@@ -11,14 +11,11 @@
 
 (define (loan-test-loan [place : i64] [exclusive? : bool] [parent : i64]) : own.OwnershipLoan
   (own.OwnershipLoan
-    (fixture.ownership-test-place-id place)
-    (if exclusive?
-      own.OwnershipLoanKind.Exclusive
-      own.OwnershipLoanKind.Shared)
+    place
     (if (< parent 0)
-      own.OwnershipLoanOrigin.Direct
-      (own.OwnershipLoanOrigin.Parent (loan-test-id parent)))
-    (fixture.ownership-test-source 5)))
+      -1
+      parent)
+    exclusive?))
 
 (define (loan-test-op [kind : i64] [loan : i64] [place : i64]) : own.OwnershipInstruction
   (match kind
@@ -65,6 +62,9 @@
           (& (array-ref (array-ref body.blocks 0).instructions i))))
       (set! i (+ i 1)))
     (set! body.loans loans)
+    (set!
+      body.loan-sources
+      (fixture.ownership-test-sources (array-length body.loans) 5))
     body))
 
 (define (loan-test-result [body : own.OwnershipBody]) : i64
@@ -248,16 +248,14 @@
       (__tl_make-array own.OwnershipBlock 4)]
     [body : own.OwnershipBody (fixture.ownership-test-body blocks)]
     (set! body.loans (__tl_make-array (loan-test-loan 3 true -1)))
+    (set! body.loan-sources (fixture.ownership-test-sources 1 5))
     (set!
       (array-ref body.blocks 0)
       (fixture.ownership-test-block
         (if (or (= mode 0) (= mode 1))
           (__tl_make-array own.OwnershipInstruction 0)
           (__tl_make-array (loan-test-op 0 0 0)))
-        (own.OwnershipTerminator.Branch
-          (fixture.ownership-test-place-id 6)
-          (fixture.ownership-test-block-id 1)
-          (fixture.ownership-test-block-id 2))))
+        (own.OwnershipTerminator.Branch 6 1 2)))
     (set!
       (array-ref body.blocks 1)
       (fixture.ownership-test-block
@@ -271,18 +269,15 @@
           [(= mode 4) (__tl_make-array (loan-test-op 3 0 0))]
           [else (__tl_make-array (loan-test-op 4 0 3))])
         (if (= mode 1)
-          (own.OwnershipTerminator.Branch
-            (fixture.ownership-test-place-id 6)
-            (fixture.ownership-test-block-id 1)
-            (fixture.ownership-test-block-id 3))
-          (own.OwnershipTerminator.Goto (fixture.ownership-test-block-id 3)))))
+          (own.OwnershipTerminator.Branch 6 1 3)
+          (own.OwnershipTerminator.Goto 3))))
     (set!
       (array-ref body.blocks 2)
       (fixture.ownership-test-block
         (if (= mode 2)
           (__tl_make-array (loan-test-op 7 0 3))
           (__tl_make-array own.OwnershipInstruction 0))
-        (own.OwnershipTerminator.Goto (fixture.ownership-test-block-id 3))))
+        (own.OwnershipTerminator.Goto 3)))
     (set!
       (array-ref body.blocks 3)
       (fixture.ownership-test-block
@@ -324,16 +319,14 @@
           [stale : own.OwnershipLoanId (loan-test-id 0)]
           (set! stale.body.owner (cast 99 : u64))
           (set!
-            (array-ref body.loans 1).origin
-            (own.OwnershipLoanOrigin.Parent stale)))]
-      [(= mode 2)
-        (set!
-          (array-ref body.loans 1).origin
-          (own.OwnershipLoanOrigin.Parent (loan-test-id 1)))]
-      [(= mode 3)
-        (set!
-          (array-ref body.loans 1).place
-          (fixture.ownership-test-place-id 5))]
+            (array-ref body.loans 1)
+            (own.ownership-loan-encode
+              (& body.id)
+              (& (fixture.ownership-test-place-id 3))
+              (& own.OwnershipLoanKind.Exclusive)
+              (& (own.OwnershipLoanOrigin.Parent stale)))))]
+      [(= mode 2) (set! (array-ref body.loans 1).parent 1)]
+      [(= mode 3) (set! (array-ref body.loans 1).place 5)]
       [(= mode 4)
         (set!
           (array-ref (array-ref body.blocks 0).instructions 2)
@@ -342,10 +335,7 @@
         (set!
           (array-ref (array-ref body.blocks 0).instructions 0)
           (loan-test-op 2 0 0))]
-      [else
-        (set!
-          (array-ref body.loans 1).place
-          (fixture.ownership-test-place-id 99))])
+      [else (set! (array-ref body.loans 1).place 99)])
     body))
 
 (define (loan-test-resource?
@@ -609,10 +599,7 @@
       (__tl_make-array
         (fixture.ownership-test-block
           (__tl_make-array (loan-test-op 0 0 0))
-          (own.OwnershipTerminator.Branch
-            (fixture.ownership-test-place-id 6)
-            (fixture.ownership-test-block-id 1)
-            (fixture.ownership-test-block-id 2)))
+          (own.OwnershipTerminator.Branch 6 1 2))
         (fixture.ownership-test-block
           (__tl_make-array (loan-test-op 2 0 0))
           (fixture.ownership-test-return))
@@ -621,6 +608,7 @@
           (fixture.ownership-test-return)))]
     [body : own.OwnershipBody (fixture.ownership-test-body blocks)]
     (set! body.loans (__tl_make-array (loan-test-loan 6 true -1)))
+    (set! body.loan-sources (fixture.ownership-test-sources 1 5))
     body))
 
 (define (loan-test-end-backedge) : own.OwnershipBody
@@ -629,21 +617,19 @@
       (__tl_make-array
         (fixture.ownership-test-block
           (__tl_make-array (loan-test-op 0 0 0))
-          (own.OwnershipTerminator.Goto (fixture.ownership-test-block-id 1)))
+          (own.OwnershipTerminator.Goto 1))
         (fixture.ownership-test-block
           (__tl_make-array own.OwnershipInstruction 0)
-          (own.OwnershipTerminator.Branch
-            (fixture.ownership-test-place-id 6)
-            (fixture.ownership-test-block-id 2)
-            (fixture.ownership-test-block-id 3)))
+          (own.OwnershipTerminator.Branch 6 2 3))
         (fixture.ownership-test-block
           (__tl_make-array (loan-test-op 2 0 0) (loan-test-op 3 0 0))
-          (own.OwnershipTerminator.Goto (fixture.ownership-test-block-id 1)))
+          (own.OwnershipTerminator.Goto 1))
         (fixture.ownership-test-block
           (__tl_make-array own.OwnershipInstruction 0)
           (fixture.ownership-test-return)))]
     [body : own.OwnershipBody (fixture.ownership-test-body blocks)]
     (set! body.loans (__tl_make-array (loan-test-loan 3 false -1)))
+    (set! body.loan-sources (fixture.ownership-test-sources 1 5))
     body))
 
 (define (compiler-ownership-loan-mixed-self-test) : i64
@@ -665,18 +651,15 @@
       (__tl_make-array
         (fixture.ownership-test-block
           (__tl_make-array own.OwnershipInstruction 0)
-          (own.OwnershipTerminator.Goto (fixture.ownership-test-block-id 1)))
+          (own.OwnershipTerminator.Goto 1))
         (fixture.ownership-test-block
           (__tl_make-array (loan-test-op 0 0 0))
-          (own.OwnershipTerminator.Branch
-            (fixture.ownership-test-place-id 6)
-            (fixture.ownership-test-block-id 2)
-            (fixture.ownership-test-block-id 3)))
+          (own.OwnershipTerminator.Branch 6 2 3))
         (fixture.ownership-test-block
           (if end?
             (__tl_make-array (loan-test-op 1 1 0) (loan-test-op 3 0 0))
             (__tl_make-array (loan-test-op 1 1 0)))
-          (own.OwnershipTerminator.Goto (fixture.ownership-test-block-id 1)))
+          (own.OwnershipTerminator.Goto 1))
         (fixture.ownership-test-block
           (__tl_make-array (loan-test-op 2 1 0))
           (fixture.ownership-test-return)))]
@@ -684,6 +667,7 @@
     (set!
       body.loans
       (__tl_make-array (loan-test-loan 0 false -1) (loan-test-loan 3 false 0)))
+    (set! body.loan-sources (fixture.ownership-test-sources 2 5))
     body))
 
 (define (loan-test-parent-live? [end? : bool]) : bool
@@ -721,6 +705,9 @@
       (if exclusive-child?
         (__tl_make-array (loan-test-loan 0 false -1) (loan-test-loan 3 true 0))
         (__tl_make-array (loan-test-loan 3 false -1))))
+    (set!
+      body.loan-sources
+      (fixture.ownership-test-sources (array-length body.loans) 5))
     body))
 
 (define (loan-test-scale-body) : own.OwnershipBody
@@ -737,19 +724,8 @@
       (__tl_make-array own.OwnershipInstruction 1000)]
     [index : i64 0]
     (while (< index 300)
-      (set!
-        (array-ref locals index)
-        (own.OwnershipLocal
-          (fixture.ownership-test-type-id 0)
-          true
-          (fixture.ownership-test-source 2)))
-      (set!
-        (array-ref places index)
-        (own.OwnershipPlace
-          (own.OwnershipLocalId (fixture.ownership-test-id) index)
-          (fixture.ownership-test-type-id 0)
-          own.OwnershipProjection.Root
-          (fixture.ownership-test-source 3)))
+      (set! (array-ref locals index) (own.OwnershipLocal 0 true))
+      (set! (array-ref places index) (own.OwnershipPlace index 0 -1 -1))
       (set! index (+ index 1)))
     (set! index 0)
     (while (< index 50)
@@ -765,14 +741,18 @@
       (fixture.ownership-test-id)
       types
       locals
+      (fixture.ownership-test-sources 300 2)
       places
+      (fixture.ownership-test-sources 300 3)
       loans
+      (fixture.ownership-test-sources 50 5)
       (__tl_make-array own.OwnershipCleanup 0)
       (__tl_make-array own.OwnershipObligation 0)
       (__tl_make-array
         (fixture.ownership-test-block
           instructions
           (fixture.ownership-test-return)))
+      (fixture.ownership-test-sources 1 40)
       (fixture.ownership-test-block-id 0))))
 
 ;; With `validate?` false only the `ownership-validate-limits` guard runs, as
@@ -1031,6 +1011,7 @@
         (fixture.ownership-test-local 0 false)
         (fixture.ownership-test-local 1 true)
         (fixture.ownership-test-local 0 false)))
+    (set! body.local-sources (fixture.ownership-test-sources 4 1))
     (set!
       body.places
       (__tl_make-array
@@ -1042,6 +1023,7 @@
         (fixture.ownership-test-place 1 0 -1 0)
         (fixture.ownership-test-place 2 1 -1 0)
         (fixture.ownership-test-place 3 0 -1 0)))
+    (set! body.place-sources (fixture.ownership-test-sources 8 2))
     body))
 
 ;; Whether %loan0 is demanded before the write of p1 (instruction 3).
@@ -1117,20 +1099,15 @@
       (array-ref blocks 0)
       (fixture.ownership-test-block
         (__tl_make-array (loan-test-op 7 0 5))
-        (own.OwnershipTerminator.Goto (fixture.ownership-test-block-id 1))))
+        (own.OwnershipTerminator.Goto 1)))
     (set!
       (array-ref blocks 1)
       (fixture.ownership-test-block
         (__tl_make-array own.OwnershipInstruction 0)
-        (own.OwnershipTerminator.Branch
-          (fixture.ownership-test-place-id 6)
-          (fixture.ownership-test-block-id 2)
-          (fixture.ownership-test-block-id 3))))
+        (own.OwnershipTerminator.Branch 6 2 3)))
     (set!
       (array-ref blocks 2)
-      (fixture.ownership-test-block
-        trip
-        (own.OwnershipTerminator.Goto (fixture.ownership-test-block-id 1))))
+      (fixture.ownership-test-block trip (own.OwnershipTerminator.Goto 1)))
     (set!
       (array-ref blocks 3)
       (fixture.ownership-test-block
@@ -1139,7 +1116,9 @@
           (__tl_make-array own.OwnershipInstruction 0))
         (fixture.ownership-test-return)))
     (set! body.blocks blocks)
+    (set! body.block-sources (fixture.ownership-test-sources 4 40))
     (set! body.loans (__tl_make-array (loan-test-loan 1 (= mode 2) -1)))
+    (set! body.loan-sources (fixture.ownership-test-sources 1 5))
     body))
 
 (define (compiler-ownership-loan-reissue-self-test) : i64
@@ -1205,14 +1184,14 @@
                         (own.ownership-descendant-charged
                           body
                           place
-                          (array-ref body.loans i).place.index
+                          (array-ref body.loans i).place
                           (&mut units)
                           9223372036854775807)
                         1)
                       (=
                         (own.ownership-descendant-charged
                           body
-                          (array-ref body.loans i).place.index
+                          (array-ref body.loans i).place
                           place
                           (&mut units)
                           9223372036854775807)
@@ -1240,6 +1219,7 @@
     [i : i64 0]
     [checked : i64 0]
     (set! body.loans (__tl_make-array own.OwnershipLoan 128))
+    (set! body.loan-sources (fixture.ownership-test-sources 128 5))
     (while (< i 128)
       (set!
         (array-ref body.loans i)
@@ -1468,7 +1448,9 @@
     (let
       [body : own.OwnershipBody (loan-test-body loans instructions)]
       (set! body.locals locals)
+      (set! body.local-sources (fixture.ownership-test-sources (+ holders 3) 1))
       (set! body.places places)
+      (set! body.place-sources (fixture.ownership-test-sources (+ holders 3) 2))
       body)))
 
 ;; 0 when liveness succeeds, 1 when it exhausts its work, 2 for another error.
