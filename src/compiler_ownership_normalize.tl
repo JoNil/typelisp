@@ -19269,7 +19269,8 @@
   (normalize-i64s-push! moves time))
 
 ;; The content of `stored` may go into each place the loans of `receiver`
-;; borrow or, when some such storage is not a local's, outlive the body.
+;; borrow (through an implicit reborrow, the binder's referent, #11921) or, when
+;; some such storage is not a local's, outlive the body.
 (define (normalize-lender-moved!
   [state : (& state NormalizeState)]
   [stored : i64]
@@ -19287,7 +19288,7 @@
         (= (array-ref state.origin-places at) root)
         (let
           [place : i64
-            (array-ref state.body.loans (array-ref state.origin-loans at)).place.index]
+            (normalize-store-target state (array-ref state.origin-loans at))]
           [base : i64 (normalize-place-root state place)]
           (when
             (and
@@ -19314,23 +19315,14 @@
         -1)]
     [at : i64 0]
     (while (< at state.origin-count)
-      (let
-        [loan : i64 (array-ref state.origin-loans at)]
-        [place : i64 (array-ref state.body.loans loan).place.index]
-        (when
-          (= (array-ref state.origin-places at) root)
-          (normalize-lender-flow!
-            state
-            input
-            stored
-            (if (or
-              (normalize-i64-member? (& state.reborrow-loans) loan)
-              (and
-                (normalize-i64-member? (& state.reservation-loans) loan)
-                (normalize-i64-member? (& state.reborrow-loans) (- loan 1))))
-              (normalize-direct-referent-place (& state) place)
-              place)
-            false)))
+      (when
+        (= (array-ref state.origin-places at) root)
+        (normalize-lender-flow!
+          state
+          input
+          stored
+          (normalize-store-target state (array-ref state.origin-loans at))
+          false))
       (set! at (+ at 1)))))
 
 ;; The lender lane of a body with a lender site, between the walk and the

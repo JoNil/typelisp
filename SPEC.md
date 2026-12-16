@@ -7652,7 +7652,9 @@ stores through another argument still depends on the arena it came from, also
 where no type names that arena. That covers content moved out through `&mut`,
 what a callee allocates through a handle it was given, a kept handle, what a
 closure captured or keeps between calls, and what a cleanup function keeps or
-stores through a `&mut` field (#11921). Not covered is what the cleanup of a
+stores through a `&mut` field (#11921). A store through a reference the call
+reborrows from a local reference reaches the storage that local borrows
+(#11921). Not covered is what the cleanup of a
 `with` in the body that rewinds a phase allocates in that phase, through a
 handle in the value it cleans up, and keeps. What the callee does decides, not
 its signature, even where a parameter's type names an arena; foreign code may
@@ -7858,8 +7860,11 @@ is rejected (E0205) when its callee may, directly or through the calls it makes:
   outside that arena: a mutable reference to storage not allocated in it, a
   pointer, or a function value, held directly or inside a struct, tuple, enum,
   array or `Box`. A mutable reference to a Copy referent, or to a slice or
-  array of one, receives no allocation; growing a container declared outside
-  the arena does.
+  array of one, receives no allocation, unless the referent can hold an arena
+  handle and the callee stores there a handle that a call gives it, such as
+  `(arena.current)`, which is the scope's arena itself (#11921); a handle the
+  callee is handed is followed in its caller. Growing a container declared
+  outside the arena receives one.
 
 A by-value argument carrying a scratch region other than the active one is
 checked the same way at any call. A store of a literal or top-level function,

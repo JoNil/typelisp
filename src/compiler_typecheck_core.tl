@@ -104834,6 +104834,91 @@
                   (tc-arena-store-fresh? ctx collector init found)]))))]
       [_ false])))
 
+;; Whether stored value `value` is a Copy value of arena handles that no call
+;; other than a constructor or `arena.make` may give (`tc-arena-store-effect!`).
+(define (tc-arena-store-handed?
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [value : i64]) : bool
+  (let
+    [node : i64 (tc-arena-store-node ctx value)]
+    [known : ast.AstMaybeType
+      (tc-global-effect-known-type ctx collector node collector.bindings.len)]
+    (and
+      (tc-arena-store-fresh-copy? ctx known)
+      (match known
+        [(Some ty) (tc-type-can-hold-arena-handle? ctx ty Nil)]
+        [(No) false])
+      (not
+        (tc-arena-store-called-handle?
+          ctx
+          collector
+          node
+          collector.bindings.len)))))
+
+;; Whether value `id`, with the locals bound below `limit` in scope, may hold
+;; the result of a call other than a constructor or `arena.make`, through
+;; constructors, projections, branches and the initializers of locals.
+(define (tc-arena-store-called-handle?
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [id : i64]
+  [limit : i64]) : bool
+  (match (tc-context-expr-get ctx (tc-context-semantic-id ctx id))
+    [(or (Ann inner _) (StructGet inner _) (TupleRef inner _))
+      (tc-arena-store-called-handle? ctx collector inner limit)]
+    [(If _ yes no)
+      (or
+        (tc-arena-store-called-handle? ctx collector yes limit)
+        (tc-arena-store-called-handle? ctx collector no limit))]
+    [(or (Begin items) (Unsafe items))
+      (and
+        (> items.len 0)
+        (tc-arena-store-called-handle?
+          ctx
+          collector
+          (ast.ast-expr-list-get (& items) (- items.len 1) -1)
+          limit))]
+    [(Call func args)
+      (if (tc-constructor-handle?
+        (tc-global-effect-collector-handle!
+          ctx
+          collector
+          (tc-expr-var-name-id
+            (tc-context-expr-bases ctx)
+            (& (tc-context-expr-get ctx func)))))
+        (let
+          [found : bool false]
+          (for [index (iterator.range 0 args.len)]
+            (when
+              (tc-arena-store-called-handle?
+                ctx
+                collector
+                (ast.ast-expr-list-get (& args) index -1)
+                limit)
+              (set! found true)
+              (break)))
+          found)
+        ;; A fresh owner is no handle of the arena active at the call.
+        (let
+          [callee : i64
+            (tc-flow-function ctx collector (tc-context-semantic-id ctx func))]
+          (not
+            (or
+              (tc-sync-stdlib-function? ctx callee "stdlib.arena/make")
+              (tc-sync-stdlib-function? ctx callee "stdlib.arena/make-atomic")))))]
+    [(Var name)
+      (let
+        [at : i64 (tc-global-effect-binding-index collector name limit)]
+        (and
+          (>= at 0)
+          (match (tc-global-effect-binding collector at)
+            [(Binding _ _ init)
+              (and
+                (>= init 0)
+                (tc-arena-store-called-handle? ctx collector init at))])))]
+    [_ false]))
+
 ;; Whether every argument brings no outside value into a call: a fresh value
 ;; (`tc-arena-store-fresh?`), a shared borrow, or a mutable borrow of a
 ;; global, whose contents are no allocation of the caller's.
@@ -105004,7 +105089,15 @@
             (and
               (>= collector.inarena 0)
               (tc-arena-store-fresh? ctx collector value collector.bindings.len))
-            (tc-arena-store-copy? ctx slot)))]
+            (tc-arena-store-copy? ctx slot)
+            ;; A Copy value of handles stored through an argument holds none
+            ;; of the active arena unless a call may give it one (#11921): what
+            ;; the callee is handed is its caller's to follow.
+            (and
+              (= sink 1)
+              (= collector.flowing 0)
+              (>= value 0)
+              (tc-arena-store-handed? ctx collector value))))]
       (cond
         [(> collector.flowing 0)
           (unless
@@ -109717,7 +109810,10 @@
                   (or
                     (= lifetime region)
                     (tc-type-contains-region (ast.ty-node-get inner) region)))
-                (tc-type-allocation-free? ctx referent stack))))))]
+                ;; A handle it can hold is the arena itself (#11921).
+                (and
+                  (tc-type-allocation-free? ctx referent stack)
+                  (not (tc-type-can-hold-arena-handle? ctx referent Nil))))))))]
     [(Ref _ inner)
       (tc-type-reaches-writable-storage?
         ctx
@@ -110029,6 +110125,9 @@
 ;; A borrowed temporary whose struct or enum declares `:cleanup` runs that
 ;; disposer when the enclosing call returns, under the active arena: queue the
 ;; same kind-0 and kind-1 arena-store queries against the cleanup declaration.
+;; Outside every scoped arena there is nothing to queue: what the cleanup keeps
+;; of an owner's or a phase's content is call flow's, which follows it to that
+;; arena's end (#11692).
 (define (tc-temporary-cleanup-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
