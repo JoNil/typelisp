@@ -9703,17 +9703,25 @@
                 (let
                   [local : i64
                     (lower-spmd-inline-fresh-local-id function-state param-name)]
-                  (when
-                    (and
-                      (lower-spmd-same-variable?
-                        ctx
-                        (& arg)
-                        param-name
-                        children)
-                      (not (lower-spmd-args-set-name? ctx args param-name)))
-                    (set!
-                      children.same
-                      (lower-id-set-insert-ref (& children.same) local)))
+                  (match (lower-context-unspan (& ctx) (& arg))
+                    [(Var read)
+                      (let
+                        [held : i64
+                          (lower_i64_i64_map.get-value-or
+                            (& children.same)
+                            read
+                            (if (< read (ci.intern-structural-key-base))
+                              read
+                              -1))]
+                        (when
+                          (and
+                            (>= held 0)
+                            (not (lower-spmd-args-set-name? ctx args read)))
+                          (lower_i64_i64_map.insert-ref!
+                            (&mut children.same)
+                            local
+                            held)))]
+                    [_ unit])
                   (ast.ast-let-binding-list-push
                     staged
                     (ast.ast-let-binding-id
@@ -9746,13 +9754,14 @@
   (caller LowerSpmdScope)
   (index i64)
   (outer LowerIdSet)
-  ;; Staged locals that hold the caller's variable of their parameter's name.
-  (same LowerIdSet)
+  ;; Each staged local that holds a caller variable, to that variable.
+  (same lower_i64_i64_map.Map)
   (spliced bool)
-  ;; The innermost spliced helper or its arguments have a numeric literal (#11789).
-  (literal? bool)
   ;; A name of the spliced body would mean something else in the caller.
-  (unsettled bool))
+  (unsettled bool)
+  ;; Splicing as main does, and whether the result would meet one of its faults.
+  (plain? bool)
+  (risky bool))
 
 ;; The declaration NAME means in the module of CTX, as in a macro template, or
 ;; NAME itself where it has none.
@@ -9764,9 +9773,42 @@
 
 ;; NAME, free in a spliced helper body of module CTX: as it is where the caller
 ;; gives it the same meaning, otherwise its declaration.
+;; Whether the caller binds NAME: a local, the loop index or a declaration.
+(define (lower-spmd-caller-binds?
+  [name : i64]
+  [captured? : bool]
+  [children : (& LowerSpmdInlineChildren)]) : bool
+  (or
+    captured?
+    (tc_core.tc-source-value-declared?
+      (lower-spmd-scope-ctx (& children.caller))
+      (lower-spmd-scope-type-env (& children.caller))
+      name
+      false)))
+
+;; Whether a local or the loop index of the caller would capture NAME.
+(define (lower-spmd-captured?
+  [name : i64]
+  [children : (& LowerSpmdInlineChildren)]) : bool
+  (let
+    [leading : i64 (ci.intern-leading-dot-id name)]
+    [root : i64
+      (if (>= leading 0)
+        leading
+        name)]
+    (or
+      (lower-id-set-contains? (& children.outer) root)
+      (tc_core.tc-name-lexically-bound-id?
+        (lower-spmd-scope-type-env (& children.caller))
+        root)
+      (string.eq
+        (tc_core.tc-env-key-name-text root)
+        (tc_core.tc-env-key-name-text children.index)))))
+
 (define (lower-spmd-spliced-name
   [ctx : tc_core.TcContext]
   [name : i64]
+  [refused? : bool]
   [children : (&mut children LowerSpmdInlineChildren)]) : i64
   (when
     (or
@@ -9776,40 +9818,22 @@
     (return name))
   (let
     [caller : tc_core.TcContext (lower-spmd-scope-ctx (& children.caller))]
-    [caller-env : tc_core.TcTypeEnv
-      (lower-spmd-scope-type-env (& children.caller))]
-    [leading : i64 (ci.intern-leading-dot-id name)]
-    [root : i64
-      (if (>= leading 0)
-        leading
-        name)]
     [declared : i64 (lower-spmd-declared-name ctx name)]
+    [captured? : bool (lower-spmd-captured? name children)]
+    [binds? : bool (lower-spmd-caller-binds? name captured? children)]
     (cond
       [(and
-          (not (lower-id-set-contains? (& children.outer) root))
-          (not (tc_core.tc-name-lexically-bound-id? caller-env root))
-          (not
-            (string.eq
-              (tc_core.tc-env-key-name-text root)
-              (tc_core.tc-env-key-name-text children.index)))
+          (not captured?)
           (or
             (tc_core.tc-module-ids-same? ctx.module-id caller.module-id)
             (and
               (= declared (lower-spmd-declared-name caller name))
               ;; The entry module finds another's declaration it cannot name.
-              (or
-                (= declared name)
-                (tc_core.tc-source-value-declared? caller caller-env name false)))))
+              (or (= declared name) binds?))))
         name]
-      ;; Remove with the fix of #11789: a literal of an inlined helper loses its
-      ;; type, so a helper with one keeps a name the caller cannot resolve
-      ;; unbound, the E0201 that it always had.
-      [(and
-          children.literal?
-          (not (lower-id-set-contains? (& children.outer) root))
-          (not (tc_core.tc-name-lexically-bound-id? caller-env root))
-          (not (tc_core.tc-source-value-declared? caller caller-env name false)))
-        name]
+      ;; A name the caller cannot resolve keeps its E0201, so that spliced it does
+      ;; not meet #11789 or #11819; the callee of a call refused here does not.
+      [(and (not binds?) (not refused?)) name]
       [(tc_core.macro-hygiene-global-user-binding-id?
           (tc_core.tc-context-structural-session ctx)
           declared)
@@ -9822,18 +9846,19 @@
 (define (lower-spmd-spliced-ref
   [ctx : tc_core.TcContext]
   [expr : ast.AstExpr]
+  [refused? : bool]
   [children : (&mut children LowerSpmdInlineChildren)]) : ast.AstExpr
   (match (lower-context-unspan (& ctx) (& expr))
     [(Var name)
       (let
-        [next : i64 (lower-spmd-spliced-name ctx name children)]
+        [next : i64 (lower-spmd-spliced-name ctx name refused? children)]
         (if (= next name)
           expr
           (Var next)))]
     [_ expr]))
 
 ;; Whether VALUE, what a parameter or local NAME of a helper stands for, reads the
-;; caller's variable NAME, so that NAME may keep its spelling.
+;; caller's variable NAME, also through staged locals, so NAME may keep its spelling.
 (define (lower-spmd-same-variable?
   [ctx : tc_core.TcContext]
   [value : (& ast.AstExpr)]
@@ -9849,11 +9874,14 @@
     [(Var read)
       (or
         (= read name)
-        (and
-          (lower-id-set-contains? (& children.same) read)
-          (string.eq
-            (tc_core.tc-env-key-name-text read)
-            (tc_core.tc-env-key-name-text name))))]
+        (let
+          [held : i64
+            (lower_i64_i64_map.get-value-or (& children.same) read -1)]
+          (and
+            (>= held 0)
+            (string.eq
+              (tc_core.tc-env-key-name-text held)
+              (tc_core.tc-env-key-name-text name)))))]
     [_ false]))
 
 ;; EXPR is a node inlining does not look into. In a spliced helper body it can only
@@ -9884,22 +9912,90 @@
               (match (lower-spmd-inline-subst-lookup subst name)
                 [(Some value)
                   (when
-                    (or
-                      (not
-                        (lower-spmd-same-variable? ctx (& value) name children))
-                      (lower-spmd-sets-name? ctx expr name))
+                    (and
+                      (lower-spmd-caller-binds?
+                        name
+                        (lower-spmd-captured? name children)
+                        children)
+                      (or
+                        (not
+                          (lower-spmd-same-variable?
+                            ctx
+                            (& value)
+                            name
+                            children))
+                        (lower-spmd-sets-name? ctx expr name)))
                     (set! children.unsettled true))]
                 [(No)
                   (when
-                    (!= (lower-spmd-spliced-name ctx name children) name)
+                    (!= (lower-spmd-spliced-name ctx name false children) name)
                     (set! children.unsettled true))]))]
           [_ unit])
         (set! at (lower_i64_i64_map.next-occupied (& names) (+ at 1)))))))
 
-(define (lower-spmd-has-literal? [ctx : tc_core.TcContext] [expr : ast.AstExpr]) : bool
+(define (lower-spmd-binds-param?
+  [ctx : tc_core.TcContext]
+  [body : (& ast.AstExpr)]
+  [params : (& ast.AstParamList)]) : bool
+  (let
+    [flags : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 16)]
+    (lower-spmd-array-view-scan! ctx (&mut flags) (lower-clone-ast-expr body))
+    (for [index (iterator.range 0 (ast.ast-param-list-len params))]
+      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+        [(Param name _ _)
+          (when
+            (!=
+              (bit-and
+                (lower_i64_i64_map.get-value-or (& flags) name 0)
+                lower-spmd-array-view-bound)
+              0)
+            (return true))]))
+    false))
+
+;; Whether EXPR has a call or, with RENAMED?, one whose callee splicing renamed.
+(define (lower-spmd-calls?
+  [ctx : tc_core.TcContext]
+  [renamed? : bool]
+  [expr : ast.AstExpr]) : bool
   (match (lower-context-unspan (& ctx) (& expr))
-    [(Literal (or (Int _ _) (Float _))) true]
-    [_ (lower-spmd-any-child? ctx expr lower-spmd-has-literal? ctx)]))
+    [(Call func-box _)
+      (when
+        (or
+          (not renamed?)
+          (match (lower-context-unspan
+            (& ctx)
+            (& (lower-context-expr-get ctx func-box)))
+            [(Var name)
+              (tc_core.macro-hygiene-global-id?
+                (tc_core.tc-context-structural-session ctx)
+                name)]
+            [_ false]))
+        (return true))
+      (lower-spmd-any-child? ctx expr lower-spmd-calls? ctx renamed?)]
+    [_ (lower-spmd-any-child? ctx expr lower-spmd-calls? ctx renamed?)]))
+
+;; The call of FUNC that a spliced body keeps. Nested in another kept call, it is
+;; one of main's faults, which a renamed callee must not newly reach.
+(define (lower-spmd-keep-call
+  [ctx : tc_core.TcContext]
+  [func : ast.AstExpr]
+  [args : ast.AstExprList]
+  [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExpr
+  (let
+    [call : ast.AstExpr
+      (lower-context-expr-get
+        ctx
+        (ast.ast-expr-call-with-pools
+          (tc_core.tc-context-pools ctx)
+          (lower-context-expr-push ctx func)
+          (ast.clone-ast-expr-list (& args))))]
+    (when
+      (and
+        children.spliced
+        (lower-spmd-calls? ctx false (Begin args))
+        (lower-spmd-calls? ctx true (lower-clone-ast-expr (& call))))
+      (set! children.risky true))
+    (Ok call)))
 
 (define (lower-spmd-sets-name?
   [ctx : tc_core.TcContext]
@@ -9963,7 +10059,8 @@
       [(Binding name maybe-ty init-box)
         (let
           [init : ast.AstExpr (lower-context-expr-get ctx init-box)]
-          [renamed : bool children.spliced]
+          [renamed : bool
+            (or children.spliced (> subst.len 0) (= children.bitcast-mode 2))]
           [bind-id : i64
             (if renamed
               (lower-spmd-inline-fresh-local-id function-state name)
@@ -10020,7 +10117,6 @@
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExpr
   (let
     [nested? : bool children.spliced]
-    [literal? : bool children.literal?]
     [staged : ast.AstLetBindingList (ast.ast-let-binding-list-with-capacity 0)]
     [helper-subst
       (try
@@ -10050,12 +10146,7 @@
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       (lower-id-set-insert-ref (& previous) handle))
-    (set! children.spliced true)
-    (set!
-      children.literal?
-      (or
-        (lower-spmd-has-literal? ctx (lower-clone-ast-expr (& body)))
-        (lower-spmd-has-literal? ctx (Begin (ast.clone-ast-expr-list (& args))))))
+    (set! children.spliced (not children.plain?))
     (set!
       result
       (let
@@ -10083,7 +10174,6 @@
       function-state
       previous)
     (set! children.spliced nested?)
-    (set! children.literal? literal?)
     (let
       [rewritten (try result)]
       (if (= (ast.ast-let-binding-list-len (& staged)) 0)
@@ -10721,6 +10811,7 @@
                   [(Err err) (Err err)])))]
           [_ (lower-spmd-preserve-call ctx func rewritten-args)])))
     (let
+      [refused? : bool false]
       [helper
         (try
           (lower-spmd-inline-helper-lookup-ref
@@ -10748,22 +10839,28 @@
                     env
                     type-env
                     name
-                    params
+                    (ast.clone-ast-param-list (& params))
                     (ast.clone-ast-expr-list (& rewritten-args))
-                    body
+                    (lower-clone-ast-expr (& body))
                     origin
                     children))]
               (unless children.unsettled (return (Ok inlined)))
-              (set! children.unsettled false)))
-          (lower-spmd-preserve-call
+              (set! children.unsettled false)
+              (set! refused? true)
+              (when
+                (lower-spmd-binds-param? ctx (& body) (& params))
+                (set! children.risky true))))
+          (lower-spmd-keep-call
             ctx
-            (lower-spmd-spliced-ref ctx func children)
-            rewritten-args)]
+            (lower-spmd-spliced-ref ctx func refused? children)
+            rewritten-args
+            children)]
         [(or (Scalar) (Imported _ _ _ _ _))
-          (lower-spmd-preserve-call
+          (lower-spmd-keep-call
             ctx
-            (lower-spmd-spliced-ref ctx func children)
-            rewritten-args)]
+            (lower-spmd-spliced-ref ctx func false children)
+            rewritten-args
+            children)]
         [(No)
           (let
             [rewritten-func : ast.AstExpr
@@ -10821,27 +10918,38 @@
   [index : i64]
   [bitcast-mode : i64]) : ResultLowerAstExpr
   (let
-    [children : LowerSpmdInlineChildren
-      (LowerSpmdInlineChildren
-        (ast.ast-expr-list-empty-shared)
-        (ast.ast-expr-child-list-with-capacity 0)
-        bitcast-mode
-        (LowerSpmdScope ctx env type-env)
-        index
-        (lower-id-set-empty)
-        (lower-id-set-empty)
-        false
-        false
-        false)]
-    (lower-spmd-inline-expr-with-children
-      ctx
-      function-state
-      env
-      type-env
-      expr
-      (& (lower-spmd-inline-subst-empty))
-      (& (lower-id-set-insert (lower-id-set-empty) index))
-      (&mut children))))
+    [plain? : bool false]
+    (for [_pass (iterator.range 0 2)]
+      (let
+        [children : LowerSpmdInlineChildren
+          (LowerSpmdInlineChildren
+            (ast.ast-expr-list-empty-shared)
+            (ast.ast-expr-child-list-with-capacity 0)
+            bitcast-mode
+            (LowerSpmdScope ctx env type-env)
+            index
+            (lower-id-set-empty)
+            (lower_i64_i64_map.with-capacity 4)
+            false
+            false
+            plain?
+            false)]
+        [result : ResultLowerAstExpr
+          (lower-spmd-inline-expr-with-children
+            ctx
+            function-state
+            env
+            type-env
+            (lower-clone-ast-expr (& expr))
+            (& (lower-spmd-inline-subst-empty))
+            (& (lower-id-set-insert (lower-id-set-empty) index))
+            (&mut children))]
+        ;; A spliced name would reach a fault of main's own (a kept call nested in
+        ;; another, or a binder spelled like a parameter of a helper kept out of
+        ;; line): splice as main does instead.
+        (when (or plain? (not children.risky)) (return result))
+        (set! plain? true)))
+    (Err (lower-err "lower: SPMD helper splicing did not settle"))))
 
 (define (lower-spmd-inline-expr-with-children
   [ctx : tc_core.TcContext]
@@ -10861,7 +10969,7 @@
       [(Var name)
         (match (lower-spmd-inline-subst-lookup (& subst) name)
           [(Some value) (Ok value)]
-          [(No) (Ok (lower-spmd-spliced-ref ctx expr children))])]
+          [(No) (Ok (lower-spmd-spliced-ref ctx expr false children))])]
       [(Call func-box args)
         (let
           [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
