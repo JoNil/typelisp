@@ -550,8 +550,9 @@ Before moving or deleting a script:
 
 ## CI lanes
 
-Required CI runs each host's gates in two lane jobs, `CI lane linux-1`,
-`CI lane linux-2`, `CI lane windows-1` and `CI lane windows-2` (#7767 slice 2).
+Required CI runs each host's gates in lane jobs, `CI lane linux-1`,
+`CI lane linux-2`, `CI lane windows-1`, `CI lane windows-2` and
+`CI lane windows-3` (#7767 slice 2).
 Each gate fragment `scripts/ci-gates.d/<id>.tsv`
 holds the one assignment: every gate, on each host it runs on, has exactly one
 owning lane (`linux_lane` and `windows_lane`). A lane
@@ -560,9 +561,9 @@ the scheduler, its memory admission, locks and dependency closure are the same
 as in a local full run, which is unchanged. Each lane bootstraps its own
 compiler from the published stage0; no compiler passes between jobs. A gate
 that a lane runs only because its owned gates need it is a duplicate, and
-its lane column must declare it (`OWNER+LANE`). `bootstrap-compiler` runs in both
-lanes of each host that way, and `bootstrap-fixpoint` is declared with `LANE!`:
-the lane requests it, so both runners of a host bootstrap and prove the fixpoint
+its lane column must declare it (`OWNER+LANE`). `bootstrap-compiler` runs in every
+lane of each host that way, and `bootstrap-fixpoint` is declared with `LANE!`:
+the lane requests it, so every runner of a host bootstraps and proves the fixpoint
 and the aggregate compares their converged compilers. Lane 1 also proves
 same-producer embedded parity. The aggregate requires its successful parity
 receipt and matches the stage2 producer and `stage3.s` digests across lanes.
@@ -571,7 +572,8 @@ Standalone and mutation bootstraps run their own embedded parity checks.
 `ci-lane.sh check` validates the affected-path map. It also fails when a gate
 is unassigned, assigned twice, unknown or assigned to a host it does not run
 on, when a duplicate is undeclared or a
-declaration is stale, when a host has more than two lanes, or when
+declaration is stale, when a host's lanes are not `HOST-1`..`HOST-N` with N
+at most three, or when
 `SC_CI_JOB_NAME` (`lib-self-compile.sh`) does not name the lane that runs
 `linux-self-compile-measurement`. Every lane runs it, so a new
 `scripts/ci-gates.d/<id>.tsv` file needs a lane before CI can pass. `ci-lane.sh setup LANE`
@@ -589,7 +591,7 @@ separate job aggregates (it waited for a free runner): each lane then runs
 `ci-lane.sh finish`, which lists the run's jobs and artifacts and returns
 `ready=0` while a host lane still runs without its envelope. A lane uploads
 before it lists, so the last of a host's lanes to finish sees every envelope;
-two finishing together both prove the same envelopes. That lane fetches each
+lanes finishing together all prove the same envelopes. That lane fetches each
 lane's envelope by artifact id, requires the archive digest the server
 recorded at upload, and runs `ci-lane.sh aggregate` on its own checkout bytes
 (a Windows lane for Windows). The lane then posts the required check run
