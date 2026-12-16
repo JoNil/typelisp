@@ -1,11 +1,12 @@
 ;; Native tool selections acquired before compiler or package work begins.
 ;; A target's tools come either from ambient lookup (CC, TYPELISP_*, PATH,
-;; MSVC discovery), run only when `bindings` is first asked for that target,
-;; or from one selected stored toolchain profile (#7368): `--toolchain-profile
-;; <id>`, else the target's `toolchain select` record. A selected profile is
-;; loaded at its pinned generation and every file it seals revalidated once
-;; per process (`resolve!`); its tools then run with an exact, empty
-;; environment and ambient lookup is never reached for that target.
+;; MSVC discovery) over the environment snapshotted at capture, run only when
+;; the target's tools are first needed, or from one selected stored toolchain
+;; profile (#7368): `--toolchain-profile <id>`, else the target's `toolchain
+;; select` record. A selected profile is loaded at its pinned generation and
+;; every file it seals revalidated once per process (`resolve!`); its tools
+;; then run with an exact, empty environment and ambient lookup is never
+;; reached for that target.
 (import native_link_manifest_types as n)
 (import toolchain_profile_host as host)
 (import toolchain_profile_store as store)
@@ -65,15 +66,6 @@
             (return executable))))))
   (string.copy tool))
 
-(define (source-tool-environment-setting
-  [name : String]
-  [fallback : CompilerHostSetting]) : CompilerHostSetting
-  (let
-    [value : String (env.var-value (& name))]
-    (if (string.eq value "")
-      fallback
-      (CompilerHostSetting value name))))
-
 (defstruct SourceToolOrigins
   (assembler String)
   (linker String)
@@ -81,6 +73,45 @@
   (archiver String))
 
 (clone_gen.gen-clone SourceToolOrigins)
+
+;: The environment ambient lookup reads, snapshotted when the invocation
+;: starts so a later change in this process is never seen.
+(defstruct AmbientEnv
+  (linux-cc String)
+  (cc String)
+  (windows-link String)
+  (windows-lib String)
+  (has-path bool)
+  (path String)
+  (inherited process.ProcessEnvList))
+
+(clone_gen.gen-clone AmbientEnv)
+
+(define (ambient-env) : AmbientEnv
+  (let
+    [path-value : env.EnvMaybeString (env.get "PATH")]
+    [inherited : process.ProcessEnvList
+      (source-tool-inherited-env (& path-value))]
+    (AmbientEnv
+      (env.var-value "TYPELISP_LINUX_CC")
+      (env.var-value "CC")
+      (env.var-value "TYPELISP_WINDOWS_LINK")
+      (env.var-value "TYPELISP_WINDOWS_LIB")
+      (match path-value
+        [(EnvSomeString _) true]
+        [(EnvNoString) false])
+      (match path-value
+        [(EnvSomeString text) text]
+        [(EnvNoString) (string.copy "")])
+      inherited)))
+
+(define (setting-of
+  [value : (& str)]
+  [name : String]
+  [fallback : CompilerHostSetting]) : CompilerHostSetting
+  (if (string.eq value "")
+    fallback
+    (CompilerHostSetting (string.copy value) name)))
 
 ;: Where a selected profile comes from: its stored id, the origin of the
 ;: selection (`--toolchain-profile` or `toolchain select`), the record
@@ -104,7 +135,7 @@
 
 (defenum ToolchainSelection
   (AmbientTools)
-  (AmbientDeferred)
+  (AmbientDeferred AmbientEnv)
   (ProfilePending SelectionSource)
   (ProfileRejected String)
   (ProfileSealed SealedSelection))
@@ -146,12 +177,12 @@
 
 (define (source-tool-windows-binding
   [variable : String]
+  [override : String]
   [msvc-tool : String]
   [fallback : String]
   [cwd : (& str)]
   [path : (& env.EnvMaybeStringList)]) : SourceToolSelection
-  (let
-    [override : String (env.var-value (& variable))]
+  (begin
     (if (not (string.eq override ""))
       (SourceToolSelection
         (source-tool-captured-command override cwd path)
@@ -207,56 +238,66 @@
 (define (select-bindings
   [target : target_cfg.CompilerTargetCfg]
   [cwd : (& str)]
-  [path : (& env.EnvMaybeStringList)]
-  [inherited-env : process.ProcessEnvList]) : SourceToolBindings
-  (match target
-    [(Linux)
-      (let
-        [cc : CompilerHostSetting
-          (source-tool-environment-setting
-            "TYPELISP_LINUX_CC"
-            (source-tool-environment-setting
-              "CC"
-              (CompilerHostSetting "cc" "target default")))]
-        (SourceToolBindings
-          (source-tool-captured-command "ld" cwd path)
-          (source-tool-captured-command cc.value cwd path)
-          (process.command "ar" (process.args-empty))
-          (string.copy cwd)
-          inherited-env
-          (SourceToolOrigins
-            "in-process Linux assembler"
-            "target default"
-            cc.origin
-            "target default")
-          (AmbientTools)))]
-    [(Windows)
-      (let
-        [link : SourceToolSelection
-          (source-tool-windows-binding
-            "TYPELISP_WINDOWS_LINK"
-            "link.exe"
-            "lld-link"
-            cwd
-            path)]
-        ;; Preserve the legacy override setting for native-tool config reports.
-        ;; Owned archive production has no archiver to resolve from PATH or MSVC.
-        [lib : CompilerHostSetting
-          (source-tool-environment-setting
-            "TYPELISP_WINDOWS_LIB"
-            (CompilerHostSetting "llvm-ar" "target default"))]
-        (SourceToolBindings
-          link.command
-          (process.command "" (process.args-empty))
-          (process.command lib.value (process.args-empty))
-          (string.copy cwd)
-          inherited-env
-          (SourceToolOrigins
-            "in-process Windows assembler"
-            link.origin
-            "unused on Windows"
-            lib.origin)
-          (AmbientTools)))]))
+  [snapshot : (& AmbientEnv)]) : SourceToolBindings
+  (let
+    [path-list : env.EnvMaybeStringList
+      (if snapshot.has-path
+        (EnvSomeStringList (env.path-split (& snapshot.path)))
+        (EnvNoStringList))]
+    [inherited-env : process.ProcessEnvList
+      (process.clone-process-env-list (& snapshot.inherited))]
+    (match target
+      [(Linux)
+        (let
+          [cc : CompilerHostSetting
+            (setting-of
+              (& snapshot.linux-cc)
+              "TYPELISP_LINUX_CC"
+              (setting-of
+                (& snapshot.cc)
+                "CC"
+                (CompilerHostSetting "cc" "target default")))]
+          (SourceToolBindings
+            (source-tool-captured-command "ld" cwd (& path-list))
+            (source-tool-captured-command cc.value cwd (& path-list))
+            (process.command "ar" (process.args-empty))
+            (string.copy cwd)
+            inherited-env
+            (SourceToolOrigins
+              "in-process Linux assembler"
+              "target default"
+              cc.origin
+              "target default")
+            (AmbientTools)))]
+      [(Windows)
+        (let
+          [link : SourceToolSelection
+            (source-tool-windows-binding
+              "TYPELISP_WINDOWS_LINK"
+              (string.copy (& snapshot.windows-link))
+              "link.exe"
+              "lld-link"
+              cwd
+              (& path-list))]
+          ;; Preserve the legacy override setting for native-tool config reports.
+          ;; Owned archive production has no archiver to resolve from PATH or MSVC.
+          [lib : CompilerHostSetting
+            (setting-of
+              (& snapshot.windows-lib)
+              "TYPELISP_WINDOWS_LIB"
+              (CompilerHostSetting "llvm-ar" "target default"))]
+          (SourceToolBindings
+            link.command
+            (process.command "" (process.args-empty))
+            (process.command lib.value (process.args-empty))
+            (string.copy cwd)
+            inherited-env
+            (SourceToolOrigins
+              "in-process Windows assembler"
+              link.origin
+              "unused on Windows"
+              lib.origin)
+            (AmbientTools)))])))
 
 (defstruct InvocationNativeTools
   (linux SourceToolBindings)
@@ -309,11 +350,16 @@
 
 ;: The target's `toolchain select` record in `dir` as a pending selection,
 ;: or deferred ambient lookup when there is none.
-(define (recorded [dir : (& str)] [linux? : bool] [cwd : (& str)]) : SourceToolBindings
+(define (recorded
+  [dir : (& str)]
+  [linux? : bool]
+  [cwd : (& str)]
+  [snapshot : (& AmbientEnv)]) : SourceToolBindings
   (if (string.eq dir "")
-    (placeholder cwd (AmbientDeferred))
+    (placeholder cwd (AmbientDeferred (clone-ambient-env snapshot)))
     (match (store.read-selection dir linux?)
-      [(NoSelection) (placeholder cwd (AmbientDeferred))]
+      [(NoSelection)
+        (placeholder cwd (AmbientDeferred (clone-ambient-env snapshot)))]
       [(Selected id generation)
         (placeholder
           cwd
@@ -333,14 +379,14 @@
 (define (capture [cwd : (& str)]) : InvocationNativeTools
   (let
     [dir : String (store.config-dir false)]
-    [path-value : env.EnvMaybeString (env.get "PATH")]
+    [snapshot : AmbientEnv (ambient-env)]
     [path : env.EnvMaybeStringList
-      (match path-value
-        [(EnvSomeString text) (EnvSomeStringList (env.path-split (& text)))]
-        [(EnvNoString) (EnvNoStringList)])]
+      (if snapshot.has-path
+        (EnvSomeStringList (env.path-split (& snapshot.path)))
+        (EnvNoStringList))]
     (InvocationNativeTools
-      (recorded (& dir) true cwd)
-      (recorded (& dir) false cwd)
+      (recorded (& dir) true cwd (& snapshot))
+      (recorded (& dir) false cwd (& snapshot))
       (process.command-executable
         (& (source-tool-captured-command "git" cwd (& path))))
       (string.copy cwd))))
@@ -532,17 +578,6 @@
                   stored.profile
                   roots)))))])))
 
-;: The ambient bindings of `target`, looked up now.
-(define (ambient [target : target_cfg.CompilerTargetCfg] [cwd : (& str)]) : SourceToolBindings
-  (let
-    [path-value : env.EnvMaybeString (env.get "PATH")]
-    [rows : process.ProcessEnvList (source-tool-inherited-env (& path-value))]
-    [path : env.EnvMaybeStringList
-      (match path-value
-        [(EnvSomeString text) (EnvSomeStringList (env.path-split (& text)))]
-        [(EnvNoString) (EnvNoStringList)])]
-    (select-bindings target cwd (& path) rows)))
-
 (define (linux-target? [target : (& target_cfg.CompilerTargetCfg)]) : bool
   (match target
     [(Linux) true]
@@ -553,7 +588,7 @@
   [slot : SourceToolBindings]
   [target : target_cfg.CompilerTargetCfg]) : SourceToolBindings
   (match (& slot.selection)
-    [(AmbientDeferred) (ambient target (& slot.cwd))]
+    [(AmbientDeferred snapshot) (select-bindings target (& slot.cwd) snapshot)]
     [_ slot]))
 
 ;: `slot` with a pending selection sealed and deferred lookup run.
@@ -588,7 +623,7 @@
             (set! tools.windows sealed))
           why)]
       ;; Look the ambient tools up once for the rest of the process.
-      [(AmbientDeferred)
+      [(AmbientDeferred _)
         (let
           [ambient-tools : SourceToolBindings (settle slot target)]
           (if linux?
