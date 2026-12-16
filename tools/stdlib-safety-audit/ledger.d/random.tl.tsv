@@ -138,10 +138,10 @@ decl	enum:stdlib.random/RandomSystemSeedError	enum	stdlib/random.tl	63	1	ordinar
 decl	enum:stdlib.random/RandomWeightTotalResult	enum	stdlib/random.tl	125	1	ordinary	-	-	-
 decl	enum:stdlib.random/RandomWeightedIndexResult	enum	stdlib/random.tl	119	1	ordinary	-	-	-
 decl	enum:stdlib.random/ResultSystemSeed	enum	stdlib/random.tl	67	1	ordinary	-	-	-
-decl	enum:stdlib.vector.generated.i64/IntoNext	enum	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IntoNext	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	enum:stdlib.vector.generated.i64/IterMutNext	enum	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IterMutNext	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	enum:stdlib.vector.generated.i64/IterNext	enum	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IterNext	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	enum:stdlib.vector.generated.i64/Pop	enum	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	Pop	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	enum:stdlib.vector.generated.i64/IntoNext	enum	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IntoNext	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	enum:stdlib.vector.generated.i64/IterMutNext	enum	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IterMutNext	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	enum:stdlib.vector.generated.i64/IterNext	enum	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IterNext	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	enum:stdlib.vector.generated.i64/Pop	enum	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	Pop	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	function:stdlib.eq.generated.i64/eq	function	stdlib/random.tl	33	1	ordinary	stdlib.eq/eq	eq	stdlib.eq:stdlib.eq/eq(type_i64)
 decl	function:stdlib.eq.generated.i64/eq?	function	stdlib/random.tl	33	1	ordinary	stdlib.eq/eq	eq?	stdlib.eq:stdlib.eq/eq(type_i64)
 decl	function:stdlib.random/bounded	function	stdlib/random.tl	179	1	ordinary	-	-	-
@@ -232,10 +232,10 @@ decl	macro:stdlib.vector.generated.i64/set!	macro	stdlib/random.tl	33	1	ordinary
 decl	struct:stdlib.random/RandomDraw	struct	stdlib/random.tl	40	1	ordinary	-	-	-
 decl	struct:stdlib.random/RandomState	struct	stdlib/random.tl	36	1	ordinary	-	-	-
 decl	struct:stdlib.random/RandomWeightList	struct	stdlib/random.tl	114	1	ordinary	-	-	-
-decl	struct:stdlib.vector.generated.i64/IntoIter	struct	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IntoIter	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	struct:stdlib.vector.generated.i64/Iter	struct	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	Iter	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	struct:stdlib.vector.generated.i64/IterMut	struct	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IterMut	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	struct:stdlib.vector.generated.i64/Vec	struct	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	struct:stdlib.vector.generated.i64/IntoIter	struct	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IntoIter	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	struct:stdlib.vector.generated.i64/Iter	struct	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	Iter	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	struct:stdlib.vector.generated.i64/IterMut	struct	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IterMut	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	struct:stdlib.vector.generated.i64/Vec	struct	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_i64)
 operation	function:stdlib.eq.generated.i64/eq	surface:=
 operation	function:stdlib.eq.generated.i64/eq	surface:__tl_box-take
 operation	function:stdlib.eq.generated.i64/eq?	surface:=
@@ -1462,10 +1462,10 @@ decl	enum:stdlib.random/RandomSystemSeedError	enum	stdlib/random.tl	63	1	ordinar
 decl	enum:stdlib.random/RandomWeightTotalResult	enum	stdlib/random.tl	125	1	ordinary	-	-	-
 decl	enum:stdlib.random/RandomWeightedIndexResult	enum	stdlib/random.tl	119	1	ordinary	-	-	-
 decl	enum:stdlib.random/ResultSystemSeed	enum	stdlib/random.tl	67	1	ordinary	-	-	-
-decl	enum:stdlib.vector.generated.i64/IntoNext	enum	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IntoNext	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	enum:stdlib.vector.generated.i64/IterMutNext	enum	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IterMutNext	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	enum:stdlib.vector.generated.i64/IterNext	enum	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IterNext	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	enum:stdlib.vector.generated.i64/Pop	enum	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	Pop	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	enum:stdlib.vector.generated.i64/IntoNext	enum	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IntoNext	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	enum:stdlib.vector.generated.i64/IterMutNext	enum	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IterMutNext	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	enum:stdlib.vector.generated.i64/IterNext	enum	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IterNext	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	enum:stdlib.vector.generated.i64/Pop	enum	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	Pop	stdlib.vector:stdlib.vector/vector(type_i64)
 decl	extern:stdlib.random/windows-get-current-process-id	extern	stdlib/random.tl	106	3	ordinary	-	-	-
 decl	extern:stdlib.random/windows-get-current-thread-id	extern	stdlib/random.tl	111	3	ordinary	-	-	-
 decl	extern:stdlib.random/windows-get-system-time-as-file-time	extern	stdlib/random.tl	101	3	ordinary	-	-	-
@@ -1561,10 +1561,10 @@ decl	macro:stdlib.vector.generated.i64/set!	macro	stdlib/random.tl	33	1	ordinary
 decl	struct:stdlib.random/RandomDraw	struct	stdlib/random.tl	40	1	ordinary	-	-	-
 decl	struct:stdlib.random/RandomState	struct	stdlib/random.tl	36	1	ordinary	-	-	-
 decl	struct:stdlib.random/RandomWeightList	struct	stdlib/random.tl	114	1	ordinary	-	-	-
-decl	struct:stdlib.vector.generated.i64/IntoIter	struct	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IntoIter	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	struct:stdlib.vector.generated.i64/Iter	struct	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	Iter	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	struct:stdlib.vector.generated.i64/IterMut	struct	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	IterMut	stdlib.vector:stdlib.vector/vector(type_i64)
-decl	struct:stdlib.vector.generated.i64/Vec	struct	stdlib/random.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	struct:stdlib.vector.generated.i64/IntoIter	struct	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IntoIter	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	struct:stdlib.vector.generated.i64/Iter	struct	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	Iter	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	struct:stdlib.vector.generated.i64/IterMut	struct	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	IterMut	stdlib.vector:stdlib.vector/vector(type_i64)
+decl	struct:stdlib.vector.generated.i64/Vec	struct	stdlib/random.tl	33	1	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_i64)
 extern-link	extern:stdlib.random/windows-get-current-process-id	GetCurrentProcessId
 extern-link	extern:stdlib.random/windows-get-current-thread-id	GetCurrentThreadId
 extern-link	extern:stdlib.random/windows-get-system-time-as-file-time	GetSystemTimeAsFileTime
