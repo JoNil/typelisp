@@ -1267,9 +1267,7 @@ reaches-operation	function:stdlib.io/copy-c-string	surface:ptr-read
 reaches-operation	function:stdlib.io/copy-c-string	surface:string-from-bytes
 reaches-operation	function:stdlib.io/copy-c-string	surface:unsafe
 reaches-operation	function:stdlib.io/copy-c-string	surface:while
-reaches-operation	function:stdlib.io/copy-path	surface:-
 reaches-operation	function:stdlib.io/copy-path	surface:<
-reaches-operation	function:stdlib.io/copy-path	surface:>
 reaches-operation	function:stdlib.io/copy-path	surface:__tl_string_length
 reaches-operation	function:stdlib.io/copy-path	surface:begin
 reaches-operation	function:stdlib.io/copy-path	surface:if
@@ -1298,10 +1296,8 @@ reaches-operation	function:stdlib.io/error	surface:string-length
 reaches-operation	function:stdlib.io/error	surface:syscall
 reaches-operation	function:stdlib.io/error	surface:unsafe
 reaches-operation	function:stdlib.io/error	surface:while
-reaches-operation	function:stdlib.io/error-from-label	surface:-
 reaches-operation	function:stdlib.io/error-from-label	surface:<
 reaches-operation	function:stdlib.io/error-from-label	surface:=
-reaches-operation	function:stdlib.io/error-from-label	surface:>
 reaches-operation	function:stdlib.io/error-from-label	surface:__tl_string_length
 reaches-operation	function:stdlib.io/error-from-label	surface:begin
 reaches-operation	function:stdlib.io/error-from-label	surface:if
@@ -1312,10 +1308,8 @@ reaches-operation	function:stdlib.io/error-from-label	surface:string-from-bytes
 reaches-operation	function:stdlib.io/error-from-label	surface:unsafe
 reaches-operation	function:stdlib.io/error-from-owned-status	surface:=
 reaches-operation	function:stdlib.io/error-from-owned-status	surface:if
-reaches-operation	function:stdlib.io/error-from-status	surface:-
 reaches-operation	function:stdlib.io/error-from-status	surface:<
 reaches-operation	function:stdlib.io/error-from-status	surface:=
-reaches-operation	function:stdlib.io/error-from-status	surface:>
 reaches-operation	function:stdlib.io/error-from-status	surface:__tl_string_length
 reaches-operation	function:stdlib.io/error-from-status	surface:begin
 reaches-operation	function:stdlib.io/error-from-status	surface:if
@@ -2198,9 +2192,7 @@ reaches-operation	function:stdlib.io/ftoa-msb-index	surface:begin
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:cast
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:shr
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:while
-reaches-operation	function:stdlib.io/invalid-path-error	surface:-
 reaches-operation	function:stdlib.io/invalid-path-error	surface:<
-reaches-operation	function:stdlib.io/invalid-path-error	surface:>
 reaches-operation	function:stdlib.io/invalid-path-error	surface:__tl_string_length
 reaches-operation	function:stdlib.io/invalid-path-error	surface:begin
 reaches-operation	function:stdlib.io/invalid-path-error	surface:if
@@ -2687,7 +2679,6 @@ reaches-operation	function:stdlib.io/try-append-file	surface:+
 reaches-operation	function:stdlib.io/try-append-file	surface:-
 reaches-operation	function:stdlib.io/try-append-file	surface:<
 reaches-operation	function:stdlib.io/try-append-file	surface:=
-reaches-operation	function:stdlib.io/try-append-file	surface:>
 reaches-operation	function:stdlib.io/try-append-file	surface:>=
 reaches-operation	function:stdlib.io/try-append-file	surface:__tl_array-data
 reaches-operation	function:stdlib.io/try-append-file	surface:__tl_array-set!
@@ -2711,7 +2702,6 @@ reaches-operation	function:stdlib.io/try-file-exists?	surface:+
 reaches-operation	function:stdlib.io/try-file-exists?	surface:-
 reaches-operation	function:stdlib.io/try-file-exists?	surface:<
 reaches-operation	function:stdlib.io/try-file-exists?	surface:=
-reaches-operation	function:stdlib.io/try-file-exists?	surface:>
 reaches-operation	function:stdlib.io/try-file-exists?	surface:>=
 reaches-operation	function:stdlib.io/try-file-exists?	surface:__tl_array-data
 reaches-operation	function:stdlib.io/try-file-exists?	surface:__tl_array-set!
@@ -2791,7 +2781,6 @@ reaches-operation	function:stdlib.io/try-write-file	surface:+
 reaches-operation	function:stdlib.io/try-write-file	surface:-
 reaches-operation	function:stdlib.io/try-write-file	surface:<
 reaches-operation	function:stdlib.io/try-write-file	surface:=
-reaches-operation	function:stdlib.io/try-write-file	surface:>
 reaches-operation	function:stdlib.io/try-write-file	surface:>=
 reaches-operation	function:stdlib.io/try-write-file	surface:__tl_array-data
 reaches-operation	function:stdlib.io/try-write-file	surface:__tl_array-set!
@@ -4992,9 +4981,7 @@ reaches-operation	function:stdlib.io/copy-c-string	surface:ptr-read
 reaches-operation	function:stdlib.io/copy-c-string	surface:string-from-bytes
 reaches-operation	function:stdlib.io/copy-c-string	surface:unsafe
 reaches-operation	function:stdlib.io/copy-c-string	surface:while
-reaches-operation	function:stdlib.io/copy-path	surface:-
 reaches-operation	function:stdlib.io/copy-path	surface:<
-reaches-operation	function:stdlib.io/copy-path	surface:>
 reaches-operation	function:stdlib.io/copy-path	surface:__tl_string_length
 reaches-operation	function:stdlib.io/copy-path	surface:begin
 reaches-operation	function:stdlib.io/copy-path	surface:if
@@ -5028,10 +5015,8 @@ reaches-operation	function:stdlib.io/error	surface:string-data
 reaches-operation	function:stdlib.io/error	surface:string-length
 reaches-operation	function:stdlib.io/error	surface:unsafe
 reaches-operation	function:stdlib.io/error	surface:while
-reaches-operation	function:stdlib.io/error-from-label	surface:-
 reaches-operation	function:stdlib.io/error-from-label	surface:<
 reaches-operation	function:stdlib.io/error-from-label	surface:=
-reaches-operation	function:stdlib.io/error-from-label	surface:>
 reaches-operation	function:stdlib.io/error-from-label	surface:__tl_string_length
 reaches-operation	function:stdlib.io/error-from-label	surface:begin
 reaches-operation	function:stdlib.io/error-from-label	surface:if
@@ -5042,10 +5027,8 @@ reaches-operation	function:stdlib.io/error-from-label	surface:string-from-bytes
 reaches-operation	function:stdlib.io/error-from-label	surface:unsafe
 reaches-operation	function:stdlib.io/error-from-owned-status	surface:=
 reaches-operation	function:stdlib.io/error-from-owned-status	surface:if
-reaches-operation	function:stdlib.io/error-from-status	surface:-
 reaches-operation	function:stdlib.io/error-from-status	surface:<
 reaches-operation	function:stdlib.io/error-from-status	surface:=
-reaches-operation	function:stdlib.io/error-from-status	surface:>
 reaches-operation	function:stdlib.io/error-from-status	surface:__tl_string_length
 reaches-operation	function:stdlib.io/error-from-status	surface:begin
 reaches-operation	function:stdlib.io/error-from-status	surface:if
@@ -5994,9 +5977,7 @@ reaches-operation	function:stdlib.io/ftoa-msb-index	surface:begin
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:cast
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:shr
 reaches-operation	function:stdlib.io/ftoa-msb-index	surface:while
-reaches-operation	function:stdlib.io/invalid-path-error	surface:-
 reaches-operation	function:stdlib.io/invalid-path-error	surface:<
-reaches-operation	function:stdlib.io/invalid-path-error	surface:>
 reaches-operation	function:stdlib.io/invalid-path-error	surface:__tl_string_length
 reaches-operation	function:stdlib.io/invalid-path-error	surface:begin
 reaches-operation	function:stdlib.io/invalid-path-error	surface:if

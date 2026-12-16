@@ -1035,7 +1035,6 @@ reaches-operation	function:stdlib.json/char-code-eq-at	surface:if
 reaches-operation	function:stdlib.json/char-code-eq-at	surface:string-length
 reaches-operation	function:stdlib.json/char-code-eq-at	surface:string-ref
 reaches-operation	function:stdlib.json/clone-json	surface:+
-reaches-operation	function:stdlib.json/clone-json	surface:-
 reaches-operation	function:stdlib.json/clone-json	surface:<
 reaches-operation	function:stdlib.json/clone-json	surface:>
 reaches-operation	function:stdlib.json/clone-json	surface:__tl_array-set!
@@ -1053,7 +1052,6 @@ reaches-operation	function:stdlib.json/clone-json	surface:string-from-bytes
 reaches-operation	function:stdlib.json/clone-json	surface:unsafe
 reaches-operation	function:stdlib.json/clone-json	surface:while
 reaches-operation	function:stdlib.json/clone-json-member	surface:+
-reaches-operation	function:stdlib.json/clone-json-member	surface:-
 reaches-operation	function:stdlib.json/clone-json-member	surface:<
 reaches-operation	function:stdlib.json/clone-json-member	surface:>
 reaches-operation	function:stdlib.json/clone-json-member	surface:__tl_array-set!
@@ -1071,7 +1069,6 @@ reaches-operation	function:stdlib.json/clone-json-member	surface:string-from-byt
 reaches-operation	function:stdlib.json/clone-json-member	surface:unsafe
 reaches-operation	function:stdlib.json/clone-json-member	surface:while
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:+
-reaches-operation	function:stdlib.json/clone-json-member-seq	surface:-
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:<
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:>
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:__tl_array-set!
@@ -1089,7 +1086,6 @@ reaches-operation	function:stdlib.json/clone-json-member-seq	surface:string-from
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:unsafe
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:while
 reaches-operation	function:stdlib.json/clone-json-seq	surface:+
-reaches-operation	function:stdlib.json/clone-json-seq	surface:-
 reaches-operation	function:stdlib.json/clone-json-seq	surface:<
 reaches-operation	function:stdlib.json/clone-json-seq	surface:>
 reaches-operation	function:stdlib.json/clone-json-seq	surface:__tl_array-set!
@@ -1461,7 +1457,6 @@ reaches-operation	function:stdlib.json/list-count-ref	surface:array-length
 reaches-operation	function:stdlib.json/list-count-ref	surface:if
 reaches-operation	function:stdlib.json/list-empty	surface:__tl_make-array
 reaches-operation	function:stdlib.json/list-get-index	surface:+
-reaches-operation	function:stdlib.json/list-get-index	surface:-
 reaches-operation	function:stdlib.json/list-get-index	surface:<
 reaches-operation	function:stdlib.json/list-get-index	surface:>
 reaches-operation	function:stdlib.json/list-get-index	surface:>=
@@ -1480,7 +1475,6 @@ reaches-operation	function:stdlib.json/list-get-index	surface:string-from-bytes
 reaches-operation	function:stdlib.json/list-get-index	surface:unsafe
 reaches-operation	function:stdlib.json/list-get-index	surface:while
 reaches-operation	function:stdlib.json/list-get-index-owned	surface:+
-reaches-operation	function:stdlib.json/list-get-index-owned	surface:-
 reaches-operation	function:stdlib.json/list-get-index-owned	surface:<
 reaches-operation	function:stdlib.json/list-get-index-owned	surface:>
 reaches-operation	function:stdlib.json/list-get-index-owned	surface:>=
@@ -1657,7 +1651,6 @@ reaches-operation	function:stdlib.json/member-list-reverse	surface:string-from-b
 reaches-operation	function:stdlib.json/member-list-reverse	surface:unsafe
 reaches-operation	function:stdlib.json/member-list-reverse	surface:while
 reaches-operation	function:stdlib.json/member-vec-to-list	surface:+
-reaches-operation	function:stdlib.json/member-vec-to-list	surface:-
 reaches-operation	function:stdlib.json/member-vec-to-list	surface:<
 reaches-operation	function:stdlib.json/member-vec-to-list	surface:>
 reaches-operation	function:stdlib.json/member-vec-to-list	surface:__tl_array-set!
@@ -2646,7 +2639,6 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:=
-reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:begin
@@ -2693,7 +2685,6 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:=
-reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:begin
@@ -2717,7 +2708,6 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-boo
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:=
-reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:begin
@@ -2738,7 +2728,6 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-num
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:-
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:=
-reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:begin
@@ -3772,7 +3761,6 @@ reaches-operation	function:stdlib.json/unicode-escape-error	surface:string-from-
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:unsafe
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:while
 reaches-operation	function:stdlib.json/vec-to-list	surface:+
-reaches-operation	function:stdlib.json/vec-to-list	surface:-
 reaches-operation	function:stdlib.json/vec-to-list	surface:<
 reaches-operation	function:stdlib.json/vec-to-list	surface:>
 reaches-operation	function:stdlib.json/vec-to-list	surface:__tl_array-set!
@@ -5288,7 +5276,6 @@ reaches-operation	function:stdlib.json/char-code-eq-at	surface:if
 reaches-operation	function:stdlib.json/char-code-eq-at	surface:string-length
 reaches-operation	function:stdlib.json/char-code-eq-at	surface:string-ref
 reaches-operation	function:stdlib.json/clone-json	surface:+
-reaches-operation	function:stdlib.json/clone-json	surface:-
 reaches-operation	function:stdlib.json/clone-json	surface:<
 reaches-operation	function:stdlib.json/clone-json	surface:>
 reaches-operation	function:stdlib.json/clone-json	surface:__tl_array-set!
@@ -5306,7 +5293,6 @@ reaches-operation	function:stdlib.json/clone-json	surface:string-from-bytes
 reaches-operation	function:stdlib.json/clone-json	surface:unsafe
 reaches-operation	function:stdlib.json/clone-json	surface:while
 reaches-operation	function:stdlib.json/clone-json-member	surface:+
-reaches-operation	function:stdlib.json/clone-json-member	surface:-
 reaches-operation	function:stdlib.json/clone-json-member	surface:<
 reaches-operation	function:stdlib.json/clone-json-member	surface:>
 reaches-operation	function:stdlib.json/clone-json-member	surface:__tl_array-set!
@@ -5324,7 +5310,6 @@ reaches-operation	function:stdlib.json/clone-json-member	surface:string-from-byt
 reaches-operation	function:stdlib.json/clone-json-member	surface:unsafe
 reaches-operation	function:stdlib.json/clone-json-member	surface:while
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:+
-reaches-operation	function:stdlib.json/clone-json-member-seq	surface:-
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:<
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:>
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:__tl_array-set!
@@ -5342,7 +5327,6 @@ reaches-operation	function:stdlib.json/clone-json-member-seq	surface:string-from
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:unsafe
 reaches-operation	function:stdlib.json/clone-json-member-seq	surface:while
 reaches-operation	function:stdlib.json/clone-json-seq	surface:+
-reaches-operation	function:stdlib.json/clone-json-seq	surface:-
 reaches-operation	function:stdlib.json/clone-json-seq	surface:<
 reaches-operation	function:stdlib.json/clone-json-seq	surface:>
 reaches-operation	function:stdlib.json/clone-json-seq	surface:__tl_array-set!
@@ -5719,7 +5703,6 @@ reaches-operation	function:stdlib.json/list-count-ref	surface:array-length
 reaches-operation	function:stdlib.json/list-count-ref	surface:if
 reaches-operation	function:stdlib.json/list-empty	surface:__tl_make-array
 reaches-operation	function:stdlib.json/list-get-index	surface:+
-reaches-operation	function:stdlib.json/list-get-index	surface:-
 reaches-operation	function:stdlib.json/list-get-index	surface:<
 reaches-operation	function:stdlib.json/list-get-index	surface:>
 reaches-operation	function:stdlib.json/list-get-index	surface:>=
@@ -5738,7 +5721,6 @@ reaches-operation	function:stdlib.json/list-get-index	surface:string-from-bytes
 reaches-operation	function:stdlib.json/list-get-index	surface:unsafe
 reaches-operation	function:stdlib.json/list-get-index	surface:while
 reaches-operation	function:stdlib.json/list-get-index-owned	surface:+
-reaches-operation	function:stdlib.json/list-get-index-owned	surface:-
 reaches-operation	function:stdlib.json/list-get-index-owned	surface:<
 reaches-operation	function:stdlib.json/list-get-index-owned	surface:>
 reaches-operation	function:stdlib.json/list-get-index-owned	surface:>=
@@ -5915,7 +5897,6 @@ reaches-operation	function:stdlib.json/member-list-reverse	surface:string-from-b
 reaches-operation	function:stdlib.json/member-list-reverse	surface:unsafe
 reaches-operation	function:stdlib.json/member-list-reverse	surface:while
 reaches-operation	function:stdlib.json/member-vec-to-list	surface:+
-reaches-operation	function:stdlib.json/member-vec-to-list	surface:-
 reaches-operation	function:stdlib.json/member-vec-to-list	surface:<
 reaches-operation	function:stdlib.json/member-vec-to-list	surface:>
 reaches-operation	function:stdlib.json/member-vec-to-list	surface:__tl_array-set!
@@ -6987,7 +6968,6 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:=
-reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-escape	surface:__tl_make-array
@@ -7046,7 +7026,6 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	su
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:=
-reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-string	surface:__tl_make-array
@@ -7077,7 +7056,6 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-boo
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:=
-reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:__tl_make-array
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	surface:__tl_string_length
@@ -7103,7 +7081,6 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-num
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:<
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:<=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:=
-reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:>
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:>=
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:__tl_array-data
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	surface:__tl_make-array
@@ -8166,7 +8143,6 @@ reaches-operation	function:stdlib.json/unicode-escape-error	surface:string-from-
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:unsafe
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:while
 reaches-operation	function:stdlib.json/vec-to-list	surface:+
-reaches-operation	function:stdlib.json/vec-to-list	surface:-
 reaches-operation	function:stdlib.json/vec-to-list	surface:<
 reaches-operation	function:stdlib.json/vec-to-list	surface:>
 reaches-operation	function:stdlib.json/vec-to-list	surface:__tl_array-set!

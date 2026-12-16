@@ -294,7 +294,14 @@
 
 ;: Return a fresh active-arena copy of borrowed text.
 (define (copy [text : (& text str)]) : String
-  (substring text 0 (__tl_string_length text)))
+  (let
+    [len : i64 (__tl_string_length text)]
+    (when (< len 0) (tl_oob_abort))
+    (let
+      [dst : (MutPtr u8) (string-runtime-alloc len)]
+      (unsafe
+        (str-copy-bytes-into (string-data text) dst 0 len)
+        (string-from-bytes (ptr-cast dst : (Ptr u8)) len)))))
 
 ;: Alias for `append`.
 (define (concat [left : (& left str)] [right : (& right str)]) : String
@@ -1180,6 +1187,26 @@
       (string-test-copy-explicit-borrow "borrow-copy")
       "borrow-copy"
       "copy copies explicitly borrowed text")
+    (let
+      [source : String (string-test-with-nul)]
+      [padded : String (concat3-borrowed "x" (& source) "y")]
+      [view (substring-view (& padded) 1 3)]
+      [owned : String (copy view)]
+      (test.assert-i64-eq
+        (string-length (& owned))
+        3
+        "copy preserves the view length")
+      (test.assert-true
+        (eq (& owned) (& source))
+        "copy preserves bytes across an embedded nul")
+      (test.assert-true
+        (unsafe
+          (!= (ptr->int (string-data (& owned))) (ptr->int (string-data view))))
+        "copy owns fresh storage")
+      (test.assert-owned-string-eq
+        (copy (substring-view (& padded) 5 0))
+        ""
+        "copy accepts an empty view at the end"))
     (test.assert-owned-string-eq
       (string-test-append-explicit-borrow "bor" "row")
       "borrow"

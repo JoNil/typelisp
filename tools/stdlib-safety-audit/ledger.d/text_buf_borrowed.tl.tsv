@@ -499,9 +499,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/chunks-to-owned	surface:tls-
 reaches-operation	function:stdlib.text_buf_borrowed/chunks-to-owned	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/chunks-to-owned	surface:while
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:+
-reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:<
-reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:__tl_make-array
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:__tl_string_length
@@ -517,9 +515,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surf
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:while
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:+
-reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:<
-reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:__tl_make-array
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:__tl_string_length
@@ -1421,9 +1417,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/chunks-to-owned	surface:tls-
 reaches-operation	function:stdlib.text_buf_borrowed/chunks-to-owned	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/chunks-to-owned	surface:while
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:+
-reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:<
-reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:__tl_make-array
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:__tl_string_length
@@ -1439,9 +1433,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surf
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed	surface:while
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:+
-reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:<
-reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:__tl_array-set!
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:__tl_make-array
 reaches-operation	function:stdlib.text_buf_borrowed/clone-text-buf-borrowed-chunks	surface:__tl_string_length

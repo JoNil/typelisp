@@ -1045,7 +1045,6 @@ reaches-operation	function:stdlib.thread/spawn-string	surface:!=
 reaches-operation	function:stdlib.thread/spawn-string	surface:%
 reaches-operation	function:stdlib.thread/spawn-string	surface:*
 reaches-operation	function:stdlib.thread/spawn-string	surface:+
-reaches-operation	function:stdlib.thread/spawn-string	surface:-
 reaches-operation	function:stdlib.thread/spawn-string	surface:/
 reaches-operation	function:stdlib.thread/spawn-string	surface:<
 reaches-operation	function:stdlib.thread/spawn-string	surface:<=
@@ -2588,7 +2587,6 @@ reaches-operation	function:stdlib.thread/spawn-string	surface:!=
 reaches-operation	function:stdlib.thread/spawn-string	surface:%
 reaches-operation	function:stdlib.thread/spawn-string	surface:*
 reaches-operation	function:stdlib.thread/spawn-string	surface:+
-reaches-operation	function:stdlib.thread/spawn-string	surface:-
 reaches-operation	function:stdlib.thread/spawn-string	surface:/
 reaches-operation	function:stdlib.thread/spawn-string	surface:<
 reaches-operation	function:stdlib.thread/spawn-string	surface:<=
