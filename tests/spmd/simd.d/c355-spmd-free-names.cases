@@ -1,0 +1,233 @@
+# A helper spliced into a foreach body keeps the meaning of its free names:
+# where the caller binds the same spelling to a local, the loop index or
+# another declaration, the name stays the helper module's declaration (#11742).
+# Every other name is spliced as it is, so a name the caller cannot resolve
+# keeps its diagnostic and a helper without a clash is unchanged.
+target -
+opt 0 1 2 s
+mode scalar sse2 avx2 avx512
+
+file c355_free_helper.tl
+(define bias : i64 41)
+(define i : i64 41)
+(define (add-bias [x : i64]) : i64 (+ x bias))
+(define (add-i [x : i64]) : i64 (+ x i))
+(define (large [x : i64]) : i64 (+ x (- (+ (- (+ (- (+ x 41) x) 1) 1) 3) 3)))
+(define (outer [x : i64]) : i64 (large x))
+end-file
+
+# The issue's program: main's `bias` was read, exit 71.
+file c355_free_global.tl
+(import c355_free_helper)
+(define bias : i64 70)
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c355_free_helper.add-bias i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+# A helper global spelled like the loop index.
+file c355_free_index.tl
+(import c355_free_helper)
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c355_free_helper.add-i i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+# A nested helper above the inline limit stays a call; its callee is the
+# helper module's `large`, not the caller's.
+file c355_free_callee.tl
+(import c355_free_helper)
+(define (large [x : i64]) : i64 (* x 7))
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c355_free_helper.outer i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+# The same in a module that is not the entry, under a mask.
+file c355_free_mid.tl
+(import c355_free_helper)
+(define (large [x : i64]) : i64 (* x 7))
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (when (> i 0) (set! (array-ref out i) (c355_free_helper.outer i)))))
+end-file
+file c355_free_masked.tl
+(import c355_free_mid)
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (c355_free_mid.fill (&mut out)) (array-ref out 1)))
+end-file
+
+# A helper two modules away, through one that declares its own `bias`.
+file c355_free_inner.tl
+(define bias : i64 41)
+(define (inner [x : i64]) : i64 (+ x bias))
+end-file
+file c355_free_between.tl
+(import c355_free_inner)
+(define bias : i64 5)
+(define (between [x : i64]) : i64 (+ (c355_free_inner.inner x) (- bias 5)))
+end-file
+file c355_free_nested.tl
+(import c355_free_between)
+(define bias : i64 70)
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c355_free_between.between i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+# One module: a parameter of the caller, or a local of the loop body, is
+# spelled like the helper's global.
+file c355_free_param.tl
+(define bias : i64 41)
+(define (add-bias [x : i64]) : i64 (+ x bias))
+(define (fill [out : (&mut out (__tl_dyn-array i64))] [bias : i64]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (add-bias i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out) 70) (array-ref out 1)))
+end-file
+file c355_free_let.tl
+(define bias : i64 41)
+(define (add-bias [x : i64]) : i64 (+ x bias))
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8])
+    (let [bias : i64 (+ i 70)]
+      (set! (array-ref out i) (+ (add-bias i) (- bias (+ i 70)))))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+# No clash: a zero-parameter helper's `let` local read by a node inlining
+# keeps (`match`, `set!`) is spliced as it is. Exit: lane 1 minus the call.
+file c355_free_zero_match.tl
+(define (z) : i64 (let [x : i64 3] (match x [3 10] [_ 20])))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8]) (set! (array-ref out i) (+ i (z))))
+    (- (array-ref out 1) (+ 1 (z)))))
+end-file
+file c355_free_zero_set.tl
+(define (z) : i64 (let [x : i64 3] (set! x (+ x 1)) x))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (foreach ([i : i64 0 8]) (set! (array-ref out i) (+ i (z))))
+    (- (array-ref out 1) (+ 1 (z)))))
+end-file
+
+# No clash: a kept `match` on a parameter whose argument is the caller's
+# index under an identity `ann` stays inlined and vectorized.
+file c355_free_ann.tl
+(define (g [i : i64]) : i64 (match i [2 50] [_ (+ i 1)]))
+(define (run [out : (&mut out (__tl_dyn-array i64))] [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (g (ann i : i64)))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    (run (&mut out) 64)
+    (+ (- (array-ref out 5) (g 5)) (- (array-ref out 2) (g 2)))))
+end-file
+
+# A kept `match` reads the helper's own `kk`, which the caller binds to the
+# same value; nested kept calls under a mask stay right. Exit 0.
+file c355_free_kept_h.tl
+(define kk : i64 7)
+(define (f [x : i64]) : i64 (+ x (match kk [7 100] [_ 200])))
+end-file
+file c355_free_kept.tl
+(import c355_free_kept_h)
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (let [kk : i64 7]
+      (foreach ([i : i64 0 8])
+        (when (> i 1)
+          (set! (array-ref out i) (c355_free_kept_h.f (c355_free_kept_h.f (c355_free_kept_h.f i)))))))
+    (let [j : i64 2]
+      (while (< j 8)
+        (when
+          (!= (array-ref out j) (c355_free_kept_h.f (c355_free_kept_h.f (c355_free_kept_h.f j))))
+          (return (+ j 1)))
+        (set! j (+ j 1))))
+    0))
+end-file
+
+# A name the caller cannot resolve keeps its diagnostic.
+file c355_free_unbound.tl
+(import c355_free_helper)
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8]) (set! (array-ref out i) (c355_free_helper.add-bias i))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)] (fill (&mut out)) (array-ref out 1)))
+end-file
+
+case c355-free-global
+source {{work}}/c355_free_global.tl
+do build-run
+exit 42
+
+case c355-free-index
+source {{work}}/c355_free_index.tl
+do build-run
+exit 42
+
+case c355-free-callee
+source {{work}}/c355_free_callee.tl
+do build-run
+exit 42
+
+case c355-free-masked
+source {{work}}/c355_free_masked.tl
+do build-run
+exit 42
+
+case c355-free-nested
+source {{work}}/c355_free_nested.tl
+do build-run
+exit 42
+
+case c355-free-param
+source {{work}}/c355_free_param.tl
+do build-run
+exit 42
+
+case c355-free-let
+source {{work}}/c355_free_let.tl
+do build-run
+exit 42
+
+case c355-free-zero-match
+source {{work}}/c355_free_zero_match.tl
+do build-run
+exit 0
+
+case c355-free-zero-set
+source {{work}}/c355_free_zero_set.tl
+do build-run
+exit 0
+
+case c355-free-ann
+source {{work}}/c355_free_ann.tl
+do build-run
+exit 0
+
+case c355-free-kept
+source {{work}}/c355_free_kept.tl
+do build-run
+exit 0
+
+case c355-free-ann-shape
+source {{work}}/c355_free_ann.tl
+opt 2
+mode sse2 avx2 avx512
+do compile
+in fn _tl_c355_free_ann_run
+not-contains call _tl_
+
+case c355-free-unbound
+source {{work}}/c355_free_unbound.tl
+opt 0 2
+mode scalar avx2
+do compile
+exit 1
+in stderr
+contains error[E0201]

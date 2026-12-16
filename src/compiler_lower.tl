@@ -9733,7 +9733,89 @@
 (defstruct LowerSpmdInlineChildren
   (ids ast.AstExprList)
   (structural ast.AstExprChildList)
-  (bitcast-mode i64))
+  (bitcast-mode i64)
+  ;; The loop body's scope, and inside a spliced helper body the names the loop
+  ;; body binds around the outermost helper call.
+  (caller LowerSpmdScope)
+  (spliced bool)
+  (outer LowerIdSet))
+
+(define (lower-spmd-inline-children
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [bitcast-mode : i64]) : LowerSpmdInlineChildren
+  (LowerSpmdInlineChildren
+    (ast.ast-expr-list-empty-shared)
+    (ast.ast-expr-child-list-with-capacity 0)
+    bitcast-mode
+    (LowerSpmdScope ctx env type-env)
+    false
+    (lower-id-set-empty)))
+
+;; The declaration NAME names in the module of CTX, or NAME where it has none.
+(define (lower-spmd-declared-name [ctx : tc_core.TcContext] [name : i64]) : i64
+  (tc_core.macro-hygiene-global-name-id
+    (tc_core.tc-context-macro-state ctx)
+    name
+    (tc_core.MacroHygieneContext -1 (tc_core.tc-context-module-id ctx) -1 ctx)
+    false))
+
+;; NAME, free in a helper body of module CTX spliced into a loop body: its
+;; declaration where the caller binds the spelling to a local or to another
+;; declaration (#11742). Every other name stays as it is, so one the caller
+;; cannot resolve keeps its diagnostic.
+(define (lower-spmd-spliced-name
+  [ctx : tc_core.TcContext]
+  [name : i64]
+  [shadowed : (& LowerIdSet)]
+  [children : (& LowerSpmdInlineChildren)]) : i64
+  (when
+    (or (not children.spliced) (>= name (ci.intern-structural-key-base)))
+    (return name))
+  (let
+    [leading : i64 (ci.intern-leading-dot-id name)]
+    [root : i64
+      (if (>= leading 0)
+        leading
+        name)]
+    [declared : i64 (lower-spmd-declared-name ctx name)]
+    (when
+      (or
+        (lower-id-set-contains? shadowed root)
+        (not
+          (tc_core.macro-hygiene-global-user-binding-id?
+            (tc_core.tc-context-structural-session ctx)
+            declared)))
+      (return name))
+    (let
+      [caller : tc_core.TcContext (lower-spmd-scope-ctx (& children.caller))]
+      [caller-env : tc_core.TcTypeEnv
+        (lower-spmd-scope-type-env (& children.caller))]
+      (if (or
+        (lower-id-set-contains? (& children.outer) root)
+        (tc_core.tc-name-lexically-bound-id? caller-env root)
+        (and
+          (!= declared (lower-spmd-declared-name caller name))
+          (tc_core.tc-source-value-declared? caller caller-env name false)))
+        declared
+        name))))
+
+;; FUNC, a variable or the callee of a call a spliced helper body keeps, by
+;; its declaration where `lower-spmd-spliced-name` gives one.
+(define (lower-spmd-spliced-ref
+  [ctx : tc_core.TcContext]
+  [func : ast.AstExpr]
+  [shadowed : (& LowerIdSet)]
+  [children : (& LowerSpmdInlineChildren)]) : ast.AstExpr
+  (match (lower-context-unspan (& ctx) (& func))
+    [(Var name)
+      (let
+        [next : i64 (lower-spmd-spliced-name ctx name shadowed children)]
+        (if (= next name)
+          func
+          (Var next)))]
+    [_ func]))
 
 (define (lower-spmd-inline-expr-list
   [ctx : tc_core.TcContext]
@@ -9886,6 +9968,7 @@
   [args : ast.AstExprList]
   [body : ast.AstExpr]
   [origin : i64]
+  [call-shadowed : (& LowerIdSet)]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExpr
   (let
     [staged : ast.AstLetBindingList (ast.ast-let-binding-list-with-capacity 0)]
@@ -9903,6 +9986,7 @@
           (= children.bitcast-mode 2)))]
     [previous : LowerIdSet
       (compiler-lower-function-state-inline-helper-stack function-state)]
+    [nested? : bool children.spliced]
     [result : ResultLowerAstExpr
       (Err
         (box
@@ -9917,6 +10001,10 @@
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       (lower-id-set-insert-ref (& previous) handle))
+    (unless
+      nested?
+      (set! children.outer (lower-id-set-copy call-shadowed 0))
+      (set! children.spliced true))
     (set!
       result
       (let
@@ -9943,6 +10031,7 @@
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       previous)
+    (set! children.spliced nested?)
     (let
       [rewritten (try result)]
       (if (= (ast.ast-let-binding-list-len (& staged)) 0)
@@ -10646,6 +10735,7 @@
                     rewritten-args
                     body
                     origin
+                    (& shadowed)
                     children)]
                 (set! children.bitcast-mode 1)
                 (match res
@@ -10669,7 +10759,10 @@
       (match helper
         [(Some name params _ body)
           (if (lower-spmd-helper-out-of-line?-ref ctx (& body))
-            (lower-spmd-preserve-call ctx func rewritten-args)
+            (lower-spmd-preserve-call
+              ctx
+              (lower-spmd-spliced-ref ctx func (& shadowed) children)
+              rewritten-args)
             (lower-spmd-inline-helper-body
               ctx
               function-state
@@ -10680,9 +10773,13 @@
               rewritten-args
               body
               origin
+              (& shadowed)
               children))]
         [(or (Scalar) (Imported _ _ _ _ _))
-          (lower-spmd-preserve-call ctx func rewritten-args)]
+          (lower-spmd-preserve-call
+            ctx
+            (lower-spmd-spliced-ref ctx func (& shadowed) children)
+            rewritten-args)]
         [(No)
           (let
             [rewritten-func : ast.AstExpr
@@ -10740,10 +10837,7 @@
   [shadowed : (& shadowed LowerIdSet)]) : ResultLowerAstExpr
   (let
     [children : LowerSpmdInlineChildren
-      (LowerSpmdInlineChildren
-        (ast.ast-expr-list-empty-shared)
-        (ast.ast-expr-child-list-with-capacity 0)
-        0)]
+      (lower-spmd-inline-children ctx env type-env 0)]
     (lower-spmd-inline-expr-with-children
       ctx
       function-state
@@ -10763,10 +10857,7 @@
   [shadowed : (& shadowed LowerIdSet)]) : ResultLowerAstExpr
   (let
     [children : LowerSpmdInlineChildren
-      (LowerSpmdInlineChildren
-        (ast.ast-expr-list-empty-shared)
-        (ast.ast-expr-child-list-with-capacity 0)
-        1)]
+      (lower-spmd-inline-children ctx env type-env 1)]
     (lower-spmd-inline-expr-with-children
       ctx
       function-state
@@ -10795,7 +10886,7 @@
       [(Var name)
         (match (lower-spmd-inline-subst-lookup subst name)
           [(Some value) (Ok value)]
-          [(No) (Ok expr)])]
+          [(No) (Ok (lower-spmd-spliced-ref ctx expr (& shadowed) children))])]
       [(ForeachActive _ _) (Ok expr)]
       [(Call func-box args)
         (let
@@ -50185,8 +50276,21 @@
   [expr : ast.AstExpr]
   [name : (& name str)]) : bool
   (match (lower-context-unspan (& ctx) (& expr))
-    [(Var found) (string.eq (tc_core.tc-env-key-name-text found) name)]
+    [(Var found) (lower-spmd-names-index? ctx found name)]
     [_ false]))
+
+;; Whether NAME is the loop index INDEX. A declaration spliced from a helper
+;; spelled like the index is not (#11742).
+(define (lower-spmd-names-index?
+  [ctx : tc_core.TcContext]
+  [name : i64]
+  [index : (& str)]) : bool
+  (and
+    (string.eq (tc_core.tc-env-key-name-text name) index)
+    (not
+      (tc_core.macro-hygiene-global-id?
+        (tc_core.tc-context-structural-session ctx)
+        name))))
 
 (define (lower-expr-is-program-index?
   [ctx : tc_core.TcContext]
@@ -50427,7 +50531,7 @@
         [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
         (lower-masked-vector-index-offset ctx index (& inner)))]
     [(Var name)
-      (if (string.eq (tc_core.tc-env-key-name-text name) index)
+      (if (lower-spmd-names-index? ctx name index)
         0
         -1)]
     [(Binary op left-box right-box)
@@ -51494,7 +51598,7 @@
         (match (lower_i64_i64_map.get lane-locals name)
           [(LookupFound lanes) lanes]
           [(LookupMissing)
-            (if (string.eq (tc_core.tc-env-key-name-text name) index)
+            (if (lower-spmd-names-index? ctx name index)
               (lower-simd-lanes-for-elem-type mode (& (I64)))
               0)])]
       [(Unary op inner-box)
@@ -53626,7 +53730,7 @@
         (match (lower-vector-map-local-lookup locals name dst-elem)
           [(Some bound) (Some bound)]
           [(No)
-            (if (string.eq (tc_core.tc-env-key-name-text name) index)
+            (if (lower-spmd-names-index? ctx name index)
               (No)
               (let
                 [var-id : i64
@@ -58589,9 +58693,7 @@
     [lanes : i64 m.site.lanes]
     [lane-local? : bool (lower-id-set-contains? (& m.lane-locals) name)]
     (when
-      (and
-        (not lane-local?)
-        (string.eq (tc_core.tc-env-key-name-text name) (& m.index)))
+      (and (not lane-local?) (lower-spmd-names-index? ctx name (& m.index)))
       (return
         (Ok (lower-emit-foreach-index-vector state m.site.index-var lanes))))
     (let
