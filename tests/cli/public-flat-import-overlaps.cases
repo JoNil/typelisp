@@ -1,0 +1,777 @@
+# Flat generated imports `(import (gen args))` overlap unqualified imports and
+# importer declarations per SPEC 3.7 / 4.4 (#11803): own declarations shadow a
+# flat import's functions and macros; any other overlap with a star, item or
+# flat import is E0200 on use, never when unused.
+do none
+target -
+opt 0 1 2 s
+
+case star-fn-flat-fn-ambiguous
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import fnlib.*)
+(import gens)
+(import (gens.genf i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case item-fn-flat-fn-ambiguous
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import fnlib.foo)
+(import gens)
+(import (gens.genf i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case star-mac-flat-fn-ambiguous
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import maclib.*)
+(import gens)
+(import (gens.genf i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case item-mac-flat-fn-ambiguous
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import maclib.foo)
+(import gens)
+(import (gens.genf i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case star-fn-flat-mac-ambiguous
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import fnlib.*)
+(import gens)
+(import (gens.genm i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case star-mac-flat-mac-ambiguous
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import maclib.*)
+(import gens)
+(import (gens.genm i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case flat-fn-flat-mac-ambiguous
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import gens)
+(import (gens.genf i64))
+(import (gens.genm i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case own-fn-flat-mac-shadows
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import gens)
+(import (gens.genm i64))
+(define (foo [a : i64]) : i64 9)
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 9
+
+case own-fn-flat-fn-shadows
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import gens)
+(import (gens.genf i64))
+(define (foo [a : i64]) : i64 9)
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 9
+
+case own-mac-flat-fn-shadows
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import gens)
+(import (gens.genf i64))
+(defmacro (foo [a : i64]) : i64 `(+ ,a 10))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 11
+
+case own-mac-flat-mac-shadows
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import gens)
+(import (gens.genm i64))
+(defmacro (foo [a : i64]) : i64 `(+ ,a 10))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 11
+
+case own-fn-flat-mac-before-import
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(define (foo [a : i64]) : i64 9)
+(import gens)
+(import (gens.genm i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 9
+
+case own-mac-flat-fn-before-import
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 10))
+(import gens)
+(import (gens.genf i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 11
+
+case star-fn-star-mac-collides
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import fnlib.*)
+(import maclib.*)
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0305]: compiler-load: ambiguous unqualified import
+
+case own-fn-star-mac-collides
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import maclib.*)
+(define (foo [a : i64]) : i64 9)
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0305]: compiler-load: unqualified import
+
+case unused-star-mac-flat-fn
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file gensm2.tl
+(defmacro (genm2 [T : type]) : Module
+  `(begin (module generated.m2) (defmacro (foo [a : i64]) : i64 a)))
+end-file
+file main.tl
+(import maclib.*)
+(import gens)
+(import (gens.genf i64))
+(define (main) : i64 0)
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 0
+
+case unused-item-mac-flat-fn
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file gensm2.tl
+(defmacro (genm2 [T : type]) : Module
+  `(begin (module generated.m2) (defmacro (foo [a : i64]) : i64 a)))
+end-file
+file main.tl
+(import maclib.foo)
+(import gens)
+(import (gens.genf i64))
+(define (main) : i64 0)
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 0
+
+case unused-star-fn-flat-mac
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file gensm2.tl
+(defmacro (genm2 [T : type]) : Module
+  `(begin (module generated.m2) (defmacro (foo [a : i64]) : i64 a)))
+end-file
+file main.tl
+(import fnlib.*)
+(import gens)
+(import (gens.genm i64))
+(define (main) : i64 0)
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 0
+
+case unused-flat-fn-flat-mac
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file gensm2.tl
+(defmacro (genm2 [T : type]) : Module
+  `(begin (module generated.m2) (defmacro (foo [a : i64]) : i64 a)))
+end-file
+file main.tl
+(import gens)
+(import (gens.genf i64))
+(import (gens.genm i64))
+(define (main) : i64 0)
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 0
+
+case unused-flat-mac-flat-mac
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file gensm2.tl
+(defmacro (genm2 [T : type]) : Module
+  `(begin (module generated.m2) (defmacro (foo [a : i64]) : i64 a)))
+end-file
+file main.tl
+(import gens)
+(import (gens.genm i64))
+(import gensm2)
+(import (gensm2.genm2 i64))
+(define (main) : i64 0)
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 0
+
+case inner-own-fn-flat-mac
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file inner.tl
+(import gens)
+(import (gens.genm i64))
+(define (foo [a : i64]) : i64 9)
+(define (go) : i64 (foo 1))
+end-file
+file main.tl
+(import inner)
+(define (main) : i64 (inner.go))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 9
+
+case inner-own-mac-flat-fn
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file inner.tl
+(import gens)
+(import (gens.genf i64))
+(defmacro (foo [a : i64]) : i64 `(+ ,a 10))
+(define (go) : i64 (foo 1))
+end-file
+file main.tl
+(import inner)
+(define (main) : i64 (inner.go))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 11
+
+case inner-star-mac-flat-fn-ambiguous
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file inner.tl
+(import maclib.*)
+(import gens)
+(import (gens.genf i64))
+(define (go) : i64 (foo 1))
+end-file
+file main.tl
+(import inner)
+(define (main) : i64 (inner.go))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case inner-star-mac-flat-fn-unused
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file inner.tl
+(import maclib.*)
+(import gens)
+(import (gens.genf i64))
+(define (go) : i64 0)
+end-file
+file main.tl
+(import inner)
+(define (main) : i64 (inner.go))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 0
+
+case star-mac-flat-fn-import-order-reversed
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import (gens.genf i64))
+(import gens)
+(import maclib.*)
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case flat-fn-flat-mac-import-order-reversed
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file fnlib.tl
+(define (foo [a : i64]) : i64 7)
+end-file
+file maclib.tl
+(defmacro (foo [a : i64]) : i64 `(+ ,a 1))
+end-file
+file main.tl
+(import (gens.genm i64))
+(import gens)
+(import (gens.genf i64))
+(define (main) : i64 (foo 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0200]: typecheck: ambiguous unqualified import
+
+case prelude-flat-macro-when-shadows
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file main.tl
+(import gens)
+(import (gens.genwm))
+(define (main) : i64 (when 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 1
+
+case prelude-flat-function-when-kept
+file gens.tl
+(defmacro (genf [T : type]) : Module
+  `(begin (module generated.g) (define (foo [a : i64]) : i64 42)))
+(defmacro (genm [T : type]) : Module
+  `(begin (module generated.m) (defmacro (foo [a : i64]) : i64 a)))
+(defmacro (genwm) : Module
+  `(begin (module generated.wm) (defmacro (when [a : i64]) : i64 a)))
+(defmacro (genwf) : Module
+  `(begin (module generated.wf) (define (when [a : i64]) : i64 42)))
+end-file
+file main.tl
+(import gens)
+(import (gens.genwf))
+(define (main) : i64 (when 1))
+end-file
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/main{{exe}}"
+exit 1
+stderr contains error[E0206]: typecheck: macro operand type mismatch
+stderr contains in expansion of macro `stdlib.core_macros/when`

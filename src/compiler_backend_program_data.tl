@@ -3300,8 +3300,11 @@
                 (= c '.'))
                 (-= first 1)
                 (set! scanning false))))
+          ;; In symbol@modifier(%rip) the token is a relocation modifier.
           (when
-            (< first open)
+            (and
+              (< first open)
+              (or (= first start) (!= (string.char-at text (- first 1)) '@')))
             (let
               [symbol : String (string.substring text first (- open first))]
               (when

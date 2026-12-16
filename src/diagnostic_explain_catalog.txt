@@ -1252,8 +1252,9 @@ E0503: invalid macro output
 Description:
     A transformer did not produce the expression or declarations promised by
     its signature. Module output must begin with exactly one module declaration
-    and agree with any existing generated identity. Syntax and type errors
-    inside valid output retain their E01xx/E02xx codes.
+    and agree with any existing generated identity. Generated declarations may
+    not contain a `test` form. Syntax and type errors inside valid output retain
+    their E01xx/E02xx codes.
 
 Minimal failing example:
     (defmacro (gen) : Module `(define (answer) : i64 42))

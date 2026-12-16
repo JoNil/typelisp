@@ -1699,7 +1699,7 @@
     [decl : ast.AstDecl
       (ast.ast-decl-def-struct-id
         name-id
-        Default
+        (ast.ast-struct-repr-default)
         No
         (ast.ast-field-def-list-new))]
     [key : spec.SpecStructuralKey

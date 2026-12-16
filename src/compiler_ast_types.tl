@@ -663,12 +663,13 @@
 (defstruct AstFieldAligns
   (slots (__tl_dyn-array i64)))
 
-;; `(:repr c)` carries the struct's declared `(:align N)` value (0 when absent)
-;; and its fields' declared values. Explicit alignment is C-layout metadata
-;; only.
-(defenum AstStructRepr
+;; Pointer-sized `AstStructRepr` for compact `AstDecl` (singletons for common cases).
+(defenum AstStructReprValue
   (Default)
   (C i64 AstFieldAligns))
+
+(defstruct AstStructRepr
+  (value (Box AstStructReprValue)))
 
 ;; How an extern is called. `C` and the C varargs forms are user externs.
 ;; `TypeLisp` is a package dependency's TypeLisp function as its consumer sees
@@ -5960,14 +5961,26 @@
   (No)
   (Some i64))
 
+(defstruct AstMacroImport
+  (call i64)
+  (context AstMaybeModuleName))
+
 (defenum AstImportKind
   (Module)
   ;; File-backed unqualified imports are classified by the loader after it
   ;; establishes the longest loadable dotted module prefix.
   (ModuleAll)
   (ModuleItem i64)
-  (Macro i64 AstMaybeModuleName)
-  (MacroDecls i64 AstMaybeModuleName))
+  (Macro (Box AstMacroImport))
+  (MacroDecls (Box AstMacroImport)))
+
+(define (ast-import-kind-macro [call : i64] [context : AstMaybeModuleName]) : AstImportKind
+  (AstImportKind.Macro (box (AstMacroImport call context))))
+
+(define (ast-import-kind-macro-decls
+  [call : i64]
+  [context : AstMaybeModuleName]) : AstImportKind
+  (AstImportKind.MacroDecls (box (AstMacroImport call context))))
 
 (defenum AstImportSpec
   (Spec
@@ -5980,11 +5993,11 @@
 ;; The alias binds a module for ordinary qualified lookup. Selected and
 ;; wildcard imports bind individual names instead.
 (define (ast-import-module-alias-target
-  [kind : AstImportKind]
+  [kind : (& AstImportKind)]
   [expected : AstMaybeModuleName]
   [alias : i64]) : i64
   (match kind
-    [(or (Module) (Macro _ _) (MacroDecls _ _))
+    [(or (Module) (Macro _) (MacroDecls _))
       (match expected
         [(Some target) target]
         [(No) alias])]
@@ -6384,11 +6397,30 @@
             timeout-ms
             (string.copy should-fail))))]))
 
+(define (clone-ast-maybe-module-name [module-name : (& AstMaybeModuleName)]) : AstMaybeModuleName
+  (match module-name
+    [(No) No]
+    [(Some name) (Some name)]))
+
+(define (clone-ast-import-kind [kind : (& AstImportKind)]) : AstImportKind
+  (match kind
+    [(Module) Module]
+    [(ModuleAll) ModuleAll]
+    [(ModuleItem item) (ModuleItem item)]
+    [(Macro info)
+      (ast-import-kind-macro
+        info.call
+        (clone-ast-maybe-module-name (& info.context)))]
+    [(MacroDecls info)
+      (ast-import-kind-macro-decls
+        info.call
+        (clone-ast-maybe-module-name (& info.context)))]))
+
 (define (clone-ast-import-spec [spec : (& AstImportSpec)]) : AstImportSpec
   (match spec
     [(AstImportSpec.Spec kind path module-name alias span)
       (AstImportSpec.Spec
-        kind
+        (clone-ast-import-kind kind)
         (string.copy path)
         module-name
         alias
@@ -12315,20 +12347,14 @@
     [(Module) Module]
     [(ModuleAll) ModuleAll]
     [(ModuleItem item) (ModuleItem item)]
-    [(Macro call module-name)
-      (Macro
-        (ast-compaction-remap-expr-id remap call)
-        (ast-compaction-remap-maybe-module-name module-name))]
-    [(MacroDecls call module-name)
-      (MacroDecls
-        (ast-compaction-remap-expr-id remap call)
-        (ast-compaction-remap-maybe-module-name module-name))]))
-
-(define (ast-compaction-remap-maybe-module-name
-  [module-name : AstMaybeModuleName]) : AstMaybeModuleName
-  (match module-name
-    [(No) No]
-    [(Some name) (Some name)]))
+    [(Macro info)
+      (ast-import-kind-macro
+        (ast-compaction-remap-expr-id remap (deref info).call)
+        (clone-ast-maybe-module-name (& (deref info).context)))]
+    [(MacroDecls info)
+      (ast-import-kind-macro-decls
+        (ast-compaction-remap-expr-id remap (deref info).call)
+        (clone-ast-maybe-module-name (& (deref info).context)))]))
 
 (define (ast-compaction-remap-maybe-import-alias [alias : AstMaybeImportAlias]) : AstMaybeImportAlias
   (match alias
@@ -12343,7 +12369,7 @@
       (Spec
         (ast-compaction-remap-import-kind remap kind)
         (ast-compaction-copy-string path)
-        (ast-compaction-remap-maybe-module-name module-name)
+        (clone-ast-maybe-module-name (& module-name))
         (ast-compaction-remap-maybe-import-alias alias)
         (box (__tl-box-place span)))]))
 
@@ -13154,8 +13180,13 @@
           [_ leaf]))]
     [_ (owned_view.compiler-owned-reference-shared-view expr)]))
 
+(define (ast-struct-repr-value-ref [repr : (& repr AstStructRepr)]) : (&
+    repr
+    AstStructReprValue)
+  (& (__tl-box-place repr.value)))
+
 (define (ast-struct-repr-c? [repr : (& repr AstStructRepr)]) : bool
-  (match repr
+  (match (ast-struct-repr-value-ref repr)
     [(C _ _) true]
     [(Default) false]))
 
@@ -13167,6 +13198,15 @@
   (AstFieldAligns
     (unsafe
       (ptr-read (ptr-addr-of ast-no-field-aligns-storage)))))
+
+(define ast-struct-repr-default-storage : AstStructRepr
+  (AstStructRepr (box AstStructReprValue.Default)))
+(define ast-struct-repr-c-storage : AstStructRepr
+  (AstStructRepr (box (AstStructReprValue.C 0 (ast-no-field-aligns)))))
+
+(define (ast-struct-repr-default) : AstStructRepr
+  (unsafe
+    (ptr-read (ptr-addr-of ast-struct-repr-default-storage))))
 
 ;; The number of field alignment entries.
 (define (ast-field-aligns-len [fields : (& fields AstFieldAligns)]) : i64
@@ -13182,28 +13222,34 @@
 
 ;; `(:repr c)` without declared alignment.
 (define (ast-struct-repr-c) : AstStructRepr
-  (C 0 (ast-no-field-aligns)))
+  (unsafe
+    (ptr-read (ptr-addr-of ast-struct-repr-c-storage))))
+
+(define (ast-struct-repr-c-with [align : i64] [fields : AstFieldAligns]) : AstStructRepr
+  (if (and (= align 0) (= (ast-field-aligns-len (& fields)) 0))
+    (ast-struct-repr-c)
+    (AstStructRepr (box (AstStructReprValue.C align fields)))))
 
 ;; The struct's declared `(:align N)` value, or 0 when it has none.
 (define (ast-struct-repr-declared-align [repr : (& repr AstStructRepr)]) : i64
-  (match repr
-    [(AstStructRepr.C align _) align]
-    [(AstStructRepr.Default) 0]))
+  (match (ast-struct-repr-value-ref repr)
+    [(AstStructReprValue.C align _) align]
+    [(AstStructReprValue.Default) 0]))
 
 ;; Field `index`'s declared `(:align N)` value, or 0 when it has none.
 (define (ast-struct-repr-field-declared-align
   [repr : (& repr AstStructRepr)]
   [index : i64]) : i64
-  (match repr
+  (match (ast-struct-repr-value-ref repr)
     [(C _ fields) (ast-field-aligns-ref fields index)]
     [(Default) 0]))
 
 ;; Whether the struct or any of its fields declares an alignment.
 (define (ast-struct-repr-declares-align? [repr : (& repr AstStructRepr)]) : bool
-  (match repr
-    [(AstStructRepr.C align fields)
+  (match (ast-struct-repr-value-ref repr)
+    [(AstStructReprValue.C align fields)
       (or (> align 0) (> (ast-field-aligns-len fields) 0))]
-    [(AstStructRepr.Default) false]))
+    [(AstStructReprValue.Default) false]))
 
 ;; The first `count` field alignments of `fields` in fresh storage, padded
 ;; with absent entries.
@@ -13211,38 +13257,46 @@
   [fields : (& fields AstFieldAligns)]
   [count : i64]) : AstFieldAligns
   (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [out : (__tl_dyn-array i64)
+      (unsafe
+        (__tl_make-array-uninit i64 count))]
     (for [index (iterator.range 0 count)]
       (set! (array-ref out index) (ast-field-aligns-ref fields index)))
     (AstFieldAligns out)))
 
-;; `repr` with field `index` declaring `align`. The array grows only for a
-;; nonzero `align`, so it never ends in an absent entry.
+(define (ast-struct-repr-with-align [repr : AstStructRepr] [align : i64]) : AstStructRepr
+  (match (ast-struct-repr-value-ref (& repr))
+    [(C _ fields)
+      (ast-struct-repr-c-with
+        align
+        (ast-field-aligns-copy fields (ast-field-aligns-len fields)))]
+    [(Default) (ast-struct-repr-default)]))
+
 (define (ast-struct-repr-with-field-align
   [repr : AstStructRepr]
   [index : i64]
   [align : i64]) : AstStructRepr
   (if (= align 0)
     repr
-    (match repr
+    (match (ast-struct-repr-value-ref (& repr))
       [(C struct-align fields)
         (let
-          [out : AstFieldAligns (ast-field-aligns-copy (& fields) (+ index 1))]
+          [out : AstFieldAligns (ast-field-aligns-copy fields (+ index 1))]
           (set! (array-ref out.slots index) align)
-          (C struct-align out))]
-      [(Default) Default])))
+          (ast-struct-repr-c-with struct-align out))]
+      [(Default) (ast-struct-repr-default)])))
 
 ;; A copy whose field array owns fresh storage, for moving a declaration into
 ;; another arena.
 (define (ast-struct-repr-copy [repr : (& AstStructRepr)]) : AstStructRepr
-  (match repr
+  (match (ast-struct-repr-value-ref repr)
     [(C align fields)
-      (C
+      (ast-struct-repr-c-with
         align
-        (if (= (ast-field-aligns-len (& fields)) 0)
+        (if (= (ast-field-aligns-len fields) 0)
           (ast-no-field-aligns)
-          (ast-field-aligns-copy (& fields) (ast-field-aligns-len (& fields)))))]
-    [(Default) Default]))
+          (ast-field-aligns-copy fields (ast-field-aligns-len fields))))]
+    [(Default) (ast-struct-repr-default)]))
 
 ;; The shared cap on a declared `(:align N)` value: one page on both targets.
 (define ast-declared-align-max : i64

@@ -1,6 +1,6 @@
 ;; C281 review probe p05: a function stored into extern data; must stay E0205.
 (defstruct Hooks
-  (on-step (-> i64 i64)))
+  (on-step (Box (-> i64 i64))))
 
 (import stdlib.string)
 
@@ -20,6 +20,6 @@
 (extern hooks (:symbol "probe_hooks") : Hooks)
 
 (define (main) : i64
-  (set! hooks (Hooks leak))
+  (set! hooks (Hooks (box leak)))
   (with-scratch (go (mkf)))
   0)

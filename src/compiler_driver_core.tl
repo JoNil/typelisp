@@ -2851,7 +2851,10 @@
 
 ;; `mode` must be the backend mode the program was lowered for: SIMD lower
 ;; modes produce vector IR that only the matching backend mode can encode.
-(define (compiler-driver-emit-lowered-with-harness-entry
+;; Emit a harness-lowered program through the chosen output route, with the
+;; bridge state a standalone driver job would have created.
+(define (compiler-driver-emit-lowered-fresh
+  [route : CompilerDriverOutputRoute]
   [input-path : String]
   [program : compiler_ir_types.CompilerIrProgram]
   [spans : compiler_ir_types.CompilerSourceSpans]
@@ -2861,7 +2864,7 @@
   [opt-level : i64]
   [lower-state : compiler_lower.CompilerLowerState]
   [harness-entry? : bool]
-  [crt-entry? : bool]) : ResultCompilerDriver
+  [crt-entry? : bool]) : CompilerDriverEmitted
   (let
     [profile-state : profile_state.CompilerProfileState
       (profile_state.compiler-profile-state-new)]
@@ -2870,16 +2873,16 @@
         (ci.intern-compat-state-capture-active)
         (profile_state.compiler-profile-state-metrics profile-state)
         (& (compiler_load.compiler-load-invocation-debug-path-remap)))]
-    [_harness-entry : unit
-      (when
-        harness-entry?
-        (be_state.compiler-backend-state-enable-test-harness-entry!
-          backend-state))]
-    [_apply-tli : unit
-      (compiler-driver-apply-cached-tli-to-backend! backend-state)]
-    [result : ResultCompilerDriver
-      (match (compiler-driver-emit-lowered
-        (CompilerDriverOutputRoute.Assembly)
+    [_configure : unit
+      (begin
+        (when
+          harness-entry?
+          (be_state.compiler-backend-state-enable-test-harness-entry!
+            backend-state))
+        (compiler-driver-apply-cached-tli-to-backend! backend-state))]
+    [result : ResultCompilerDriverEmit
+      (compiler-driver-emit-lowered
+        route
         (compiler_ast_types.ast-node-pool-reader-context-current)
         (& input-path)
         program
@@ -2893,21 +2896,15 @@
         profile-state
         backend-state
         (compiler_typecheck_core.tc-serial-job-state)
-        lower-state)
-        [(Assembly output)
-          (Ok
-            output
-            (compiler-driver-advisories-for-job
-              (compiler_typecheck_core.tc-serial-job-state)))]
-        [(Err diagnostic)
-          (Err
-            diagnostic
-            (compiler-driver-advisories-for-job
-              (compiler_typecheck_core.tc-serial-job-state)))]
-        [_ (io.panic "compiler driver: unexpected emit result")])]
+        lower-state)]
+    [emitted : CompilerDriverEmitted
+      (Emitted
+        result
+        (compiler-driver-advisories-for-job
+          (compiler_typecheck_core.tc-serial-job-state)))]
     (compiler_backend.compiler-backend-state-release-final-arenas!
       backend-state)
-    result))
+    emitted))
 
 (define (compiler-driver-emit-lowered-with-level-and-mode
   [input-path : String]
@@ -2918,7 +2915,8 @@
   [mode : be_state.CompilerBackendMode]
   [opt-level : i64]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriver
-  (compiler-driver-emit-lowered-with-harness-entry
+  (match (compiler-driver-emit-lowered-fresh
+    (CompilerDriverOutputRoute.Assembly)
     input-path
     program
     spans
@@ -2928,7 +2926,10 @@
     opt-level
     lower-state
     false
-    false))
+    false)
+    [(Emitted (Assembly output) advisories) (Ok output advisories)]
+    [(Emitted (Err diagnostic) advisories) (Err diagnostic advisories)]
+    [_ (io.panic "compiler driver: unexpected emit result")]))
 
 (define (compiler-driver-emit-lowered-with-level
   [input-path : String]

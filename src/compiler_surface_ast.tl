@@ -297,16 +297,16 @@
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [repr : (& ast.AstStructRepr)])
     (:cold) : unit
-    (match repr
+    (match (ast.ast-struct-repr-value-ref repr)
       [(Default) (codec.surface-ast-write-i64! out 0)]
       [(C align fields)
         (codec.surface-ast-write-i64! out 1)
         (codec.surface-ast-write-i64! out align)
-        (codec.surface-ast-write-i64! out (ast.ast-field-aligns-len (& fields)))
-        (for [index (iterator.range 0 (ast.ast-field-aligns-len (& fields)))]
+        (codec.surface-ast-write-i64! out (ast.ast-field-aligns-len fields))
+        (for [index (iterator.range 0 (ast.ast-field-aligns-len fields))]
           (codec.surface-ast-write-i64!
             out
-            (ast.ast-field-aligns-ref (& fields) index)))])))
+            (ast.ast-field-aligns-ref fields index)))])))
 
 ;; A declared `(:align N)` value: 0 when absent, otherwise a power of two
 ;; within the parser's accepted range.
@@ -329,7 +329,7 @@
   [repr : (& repr ast.AstStructRepr)]
   [fields : (& fields ast.AstFieldDefList)])
   (:cold) : unit
-  (match repr
+  (match (ast.ast-struct-repr-value-ref repr)
     [(C _ aligns)
       (when
         (> (ast.ast-field-aligns-len aligns) fields.len)
@@ -344,7 +344,7 @@
   (let
     [tag : i64 (codec.surface-ast-read-i64! reader)]
     (if (= tag 0)
-      Default
+      (ast.ast-struct-repr-default)
       (if (= tag 1)
         (let
           [align : i64 (surface-ast-read-declared-align! reader)]
@@ -363,12 +363,12 @@
             (codec.surface-ast-reader-fail!
               reader
               "surface ast: field alignment list ends in an absent entry"))
-          (C align fields))
+          (ast.ast-struct-repr-c-with align fields))
         (begin
           (codec.surface-ast-reader-fail!
             reader
             "surface ast: invalid struct repr")
-          Default)))))
+          (ast.ast-struct-repr-default))))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -963,14 +963,14 @@
       [(ModuleItem item)
         (codec.surface-ast-write-i64! out 4)
         (codec.surface-ast-write-name! out context item)]
-      [(Macro call module-name)
+      [(Macro info)
         (codec.surface-ast-write-i64! out 1)
-        (codec.surface-ast-write-i64! out call)
-        (surface-ast-write-maybe-module-name! out context module-name)]
-      [(MacroDecls call module-name)
+        (codec.surface-ast-write-i64! out (deref info).call)
+        (surface-ast-write-maybe-module-name! out context (deref info).context)]
+      [(MacroDecls info)
         (codec.surface-ast-write-i64! out 2)
-        (codec.surface-ast-write-i64! out call)
-        (surface-ast-write-maybe-module-name! out context module-name)])))
+        (codec.surface-ast-write-i64! out (deref info).call)
+        (surface-ast-write-maybe-module-name! out context (deref info).context)])))
 
 (define (surface-ast-read-import-kind!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -980,11 +980,11 @@
     (cond
       [(= tag 0) Module]
       [(= tag 1)
-        (Macro
+        (ast.ast-import-kind-macro
           (codec.surface-ast-read-i64! reader)
           (surface-ast-read-maybe-module-name! reader))]
       [(= tag 2)
-        (MacroDecls
+        (ast.ast-import-kind-macro-decls
           (codec.surface-ast-read-i64! reader)
           (surface-ast-read-maybe-module-name! reader))]
       [(= tag 3) ModuleAll]
