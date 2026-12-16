@@ -182,7 +182,7 @@
         (intern-qualified-metadata-case-ok?
           opaque-id
           false
-          8
+          7
           ""
           "hygiene/local")
         (intern-qualified-metadata-case-ok?
