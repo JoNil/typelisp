@@ -397,7 +397,7 @@
     [(ProfilePending source)
       (string.eq (& source.origin) "--toolchain-profile")]
     [(ProfileRejected why)
-      (string.is-string-prefix-at (& why) "--toolchain-profile " 0)]
+      (string.is-string-prefix-at why "--toolchain-profile " 0)]
     [_ false]))
 
 ;: The `config show` origin of a selected profile's tools: `cli` for

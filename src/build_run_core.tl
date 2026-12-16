@@ -1907,7 +1907,7 @@
         (set!
           args
           (process.args-append
-            (source-tool-windows-profile-libpaths (& sealed))
+            (source-tool-windows-profile-libpaths sealed)
             args))]
       [_ unit])
     (Ok (source-tool-bind-command (& tools.linker) args))))
