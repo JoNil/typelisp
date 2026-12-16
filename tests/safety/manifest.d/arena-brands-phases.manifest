@@ -101,7 +101,7 @@ arena_branded_destroy_parameter_field_reject|check-fail|tests/safety/arena_brand
 arena_branded_destroy_parameter_alias_reject|check-fail|tests/safety/arena_branded_destroy_parameter_alias_reject.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place
 arena_branded_call_operand_ok|run-exit|tests/safety/arena_branded_call_operand_ok.tl|42|-
 arena_branded_call_result_destroy_reject|check-fail|tests/safety/arena_branded_call_result_destroy_reject.tl|tests/safety/arena_branded_call_result_destroy_reject.tl:15:29|use of moved value `text`
-arena_branded_call_other_arena_reject|check-fail|tests/safety/arena_branded_call_other_arena_reject.tl|-|the ownership checker does not support a construct in this function body
+arena_branded_call_other_arena_reject|check-fail|tests/safety/arena_branded_call_other_arena_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
 arena_destroy_copied_bare_owner_reject|check-fail|tests/safety/arena_destroy_copied_bare_owner_reject.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place
 arena_bare_owner_copy_destroy_reject|check-fail|tests/safety/arena_bare_owner_copy_destroy_reject.tl|-|use of moved value `owner`
 arena_bare_owner_field_destroy_reject|check-fail|tests/safety/arena_bare_owner_field_destroy_reject.tl|-|use of moved value `owner`
@@ -151,33 +151,34 @@ arena_phase_inner_scope_annotated_reject|check-fail|tests/safety/arena_phase_inn
 arena_phase_inner_scope_branded_reject|check-fail|tests/safety/arena_phase_inner_scope_branded_reject.tl|-|use of moved value `v`
 arena_phase_shadowed_token_reject|check-fail|tests/safety/arena_phase_shadowed_token_reject.tl|-|use of moved value `v`
 arena_phase_rewind_seventy_phases_reject|check-fail|tests/safety/arena_phase_rewind_seventy_phases_reject.tl|-|use of moved value `v`
-arena_bare_handle_return_reject|check-fail|tests/safety/arena_bare_handle_return_reject.tl|-|use of moved value `t`
-arena_bare_handle_struct_reject|check-fail|tests/safety/arena_bare_handle_struct_reject.tl|-|use of moved value `h`
+arena_bare_handle_return_reject|check-fail|tests/safety/arena_bare_handle_return_reject.tl|-|error[E0205]: typecheck: arena `s` ends here while a value allocated in it is used later
+arena_bare_handle_struct_reject|check-fail|tests/safety/arena_bare_handle_struct_reject.tl|-|error[E0205]: typecheck: arena `s` ends here while a value allocated in it is used later
 arena_bare_handle_function_reject|check-fail|tests/safety/arena_bare_handle_function_reject.tl|-|lambda cannot capture immutable reference
-arena_bare_handle_array_reject|check-fail|tests/safety/arena_bare_handle_array_reject.tl|-|use of moved value `xs`
-arena_bare_handle_ref_reject|check-fail|tests/safety/arena_bare_handle_ref_reject.tl|-|use of moved value `t`
-arena_bare_handle_chain_reject|check-fail|tests/safety/arena_bare_handle_chain_reject.tl|-|use of moved value `u`
+arena_bare_handle_array_reject|check-fail|tests/safety/arena_bare_handle_array_reject.tl|-|error[E0205]: typecheck: arena `s` ends here while a value allocated in it is used later
+arena_bare_handle_ref_reject|check-fail|tests/safety/arena_bare_handle_ref_reject.tl|-|error[E0205]: typecheck: arena `s` ends here while a value allocated in it is used later
+arena_bare_handle_chain_reject|check-fail|tests/safety/arena_bare_handle_chain_reject.tl|-|error[E0205]: typecheck: arena `s` ends here while a value allocated in it is used later
 arena_bare_handle_return_defined|run-exit|tests/safety/arena_bare_handle_return_defined.tl|42|-
 arena_bare_handle_chain_defined|run-exit|tests/safety/arena_bare_handle_chain_defined.tl|42|-
 arena_bare_param_branded_caller_reject|check-fail|tests/safety/arena_bare_param_branded_caller_reject.tl|tests/safety/arena_bare_param_branded_caller_reject.tl:9:3|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
-arena_bare_param_callee_store_reject|check-fail|tests/safety/arena_bare_param_callee_store_reject.tl|tests/safety/arena_bare_param_callee_store_reject.tl:15:15|error[E0205]: typecheck: cannot call `keep` here: it allocates in the active arena and may store an allocation through this argument, which would outl
+arena_bare_param_callee_store_reject|check-fail|tests/safety/arena_bare_param_callee_store_reject.tl|tests/safety/arena_bare_param_callee_store_reject.tl:22:5|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
 arena_bare_param_return_reject|check-fail|tests/safety/arena_bare_param_return_reject.tl|tests/safety/arena_bare_param_return_reject.tl:10:3|error[E0205]: typecheck: cannot store region-tagged value into return value; region value would escape
 arena_bare_param_scalar_ok|run-exit|tests/safety/arena_bare_param_scalar_ok.tl|42|-
 arena_handle_borrow_ok|run-exit|tests/safety/arena_handle_borrow_ok.tl|42|-
-arena_phase_rewind_branded_module_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_module_helper_reject.tl|tests/safety/arena_phase_rewind_branded_module_helper_reject.tl:13:20|error[E0208]: typecheck: use of moved value `text`
-arena_phase_rewind_branded_ref_arena_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_arena_helper_reject.tl|tests/safety/arena_phase_rewind_branded_ref_arena_helper_reject.tl:15:20|error[E0208]: typecheck: use of moved value `text`
-arena_phase_rewind_branded_mutref_arena_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_mutref_arena_helper_reject.tl|tests/safety/arena_phase_rewind_branded_mutref_arena_helper_reject.tl:15:20|error[E0208]: typecheck: use of moved value `text`
-arena_phase_rewind_branded_aggregate_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_aggregate_helper_reject.tl|tests/safety/arena_phase_rewind_branded_aggregate_helper_reject.tl:19:20|error[E0208]: typecheck: use of moved value `pair`
-arena_phase_rewind_branded_ref_result_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_result_reject.tl|tests/safety/arena_phase_rewind_branded_ref_result_reject.tl:16:20|error[E0208]: typecheck: use of moved value `v`
-arena_phase_rewind_branded_struct_wrap_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_struct_wrap_helper_reject.tl|tests/safety/arena_phase_rewind_branded_struct_wrap_helper_reject.tl:20:20|error[E0208]: typecheck: use of moved value `text`
-arena_phase_rewind_bare_arena_helper_reject|check-fail|tests/safety/arena_phase_rewind_bare_arena_helper_reject.tl|tests/safety/arena_phase_rewind_bare_arena_helper_reject.tl:15:20|error[E0208]: typecheck: use of moved value `copy`
+arena_phase_rewind_branded_module_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_module_helper_reject.tl|tests/safety/arena_phase_rewind_branded_module_helper_reject.tl:12:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_ref_arena_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_arena_helper_reject.tl|tests/safety/arena_phase_rewind_branded_ref_arena_helper_reject.tl:14:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_mutref_arena_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_mutref_arena_helper_reject.tl|tests/safety/arena_phase_rewind_branded_mutref_arena_helper_reject.tl:14:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_aggregate_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_aggregate_helper_reject.tl|tests/safety/arena_phase_rewind_branded_aggregate_helper_reject.tl:18:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_ref_result_ok|run-exit|tests/safety/arena_phase_rewind_branded_ref_result_ok.tl|42|-
+arena_phase_rewind_branded_ref_result_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_result_reject.tl|-|error[E0207]: typecheck: cannot assign to borrowed place `pre`
+arena_phase_rewind_branded_struct_wrap_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_struct_wrap_helper_reject.tl|tests/safety/arena_phase_rewind_branded_struct_wrap_helper_reject.tl:19:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_bare_arena_helper_reject|check-fail|tests/safety/arena_phase_rewind_bare_arena_helper_reject.tl|tests/safety/arena_phase_rewind_bare_arena_helper_reject.tl:13:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
 arena_phase_rewind_branded_scalar_helper_ok|run-exit|tests/safety/arena_phase_rewind_branded_scalar_helper_ok.tl|42|-
 arena_phase_rewind_branded_ref_before_rewind_ok|run-exit|tests/safety/arena_phase_rewind_branded_ref_before_rewind_ok.tl|42|-
-arena_phase_rewind_branded_ref_struct_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_struct_helper_reject.tl|tests/safety/arena_phase_rewind_branded_ref_struct_helper_reject.tl:20:20|error[E0208]: typecheck: use of moved value `text`
-arena_phase_rewind_branded_ref_enum_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_enum_helper_reject.tl|tests/safety/arena_phase_rewind_branded_ref_enum_helper_reject.tl:23:20|error[E0208]: typecheck: use of moved value `text`
-arena_phase_rewind_branded_ref_wrap_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_wrap_helper_reject.tl|tests/safety/arena_phase_rewind_branded_ref_wrap_helper_reject.tl:25:20|error[E0208]: typecheck: use of moved value `text`
-arena_phase_rewind_branded_erase_arena_reject|check-fail|tests/safety/arena_phase_rewind_branded_erase_arena_reject.tl|tests/safety/arena_phase_rewind_branded_erase_arena_reject.tl:17:20|error[E0208]: typecheck: use of moved value `s`
-arena_phase_rewind_branded_erase_tuple_reject|check-fail|tests/safety/arena_phase_rewind_branded_erase_tuple_reject.tl|tests/safety/arena_phase_rewind_branded_erase_tuple_reject.tl:18:20|error[E0208]: typecheck: use of moved value `s`
-arena_phase_rewind_branded_erase_struct_reject|check-fail|tests/safety/arena_phase_rewind_branded_erase_struct_reject.tl|tests/safety/arena_phase_rewind_branded_erase_struct_reject.tl:20:20|error[E0208]: typecheck: use of moved value `s`
-arena_phase_rewind_bare_arena_copy_alloc_reject|check-fail|tests/safety/arena_phase_rewind_bare_arena_copy_alloc_reject.tl|tests/safety/arena_phase_rewind_bare_arena_copy_alloc_reject.tl:17:20|error[E0208]: typecheck: use of moved value `s`
+arena_phase_rewind_branded_ref_struct_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_struct_helper_reject.tl|tests/safety/arena_phase_rewind_branded_ref_struct_helper_reject.tl:19:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_ref_enum_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_enum_helper_reject.tl|tests/safety/arena_phase_rewind_branded_ref_enum_helper_reject.tl:22:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_ref_wrap_helper_reject|check-fail|tests/safety/arena_phase_rewind_branded_ref_wrap_helper_reject.tl|tests/safety/arena_phase_rewind_branded_ref_wrap_helper_reject.tl:24:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_erase_arena_reject|check-fail|tests/safety/arena_phase_rewind_branded_erase_arena_reject.tl|tests/safety/arena_phase_rewind_branded_erase_arena_reject.tl:16:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_erase_tuple_reject|check-fail|tests/safety/arena_phase_rewind_branded_erase_tuple_reject.tl|tests/safety/arena_phase_rewind_branded_erase_tuple_reject.tl:17:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_branded_erase_struct_reject|check-fail|tests/safety/arena_phase_rewind_branded_erase_struct_reject.tl|tests/safety/arena_phase_rewind_branded_erase_struct_reject.tl:19:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+arena_phase_rewind_bare_arena_copy_alloc_reject|check-fail|tests/safety/arena_phase_rewind_bare_arena_copy_alloc_reject.tl|tests/safety/arena_phase_rewind_bare_arena_copy_alloc_reject.tl:16:5|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
 arena_phase_rewind_branded_copy_before_rewind_ok|run-exit|tests/safety/arena_phase_rewind_branded_copy_before_rewind_ok.tl|42|-

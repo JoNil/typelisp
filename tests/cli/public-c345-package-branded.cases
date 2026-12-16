@@ -1,0 +1,119 @@
+# An argument whose parameter type names an arena, kept by a package dependency:
+# the type names neither the arena nor the phase the string is allocated in
+# (#11653). A dependency's `:invalidate` function that calls the function value
+# it is given with content of the arena it ends. The rejected programs would
+# read freed memory.
+do none
+target -
+opt -
+
+case package-branded
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct Slot (s String) (n i64))
+
+(define (put [_a : (& x (arena.Arena r))] [to : (&mut Slot)] [s : (in r String)]) : unit
+  (set! to.s s))
+
+(defstruct H (a arena.Arena) (n i64))
+
+(define (hold [a : arena.Arena]) : H (H a 1))
+
+(define (make-held [h : (& H)]) : String (in-arena h.a (string.append "ab" "cd")))
+
+(define (spend [gone : (arena.Arena r) (:invalidate r)] [f : (-> String unit)]) : unit
+  (begin
+    (f (make-held (& (hold gone))))
+    (arena.destroy-safe! gone)))
+end-file
+file kept/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file kept/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)] [to (L.Slot "" 1)] [phase (arena.phase o)]
+    (L.put (& o) (&mut to) (in-arena o (string.append "ab" "cd")))
+    (arena.rewind-safe! phase)
+    (string.string-length to.s)))
+end-file
+file valid/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file valid/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)] [to (L.Slot "" 1)] [phase (arena.phase o)]
+    (L.put (& o) (&mut to) (in-arena o (string.append "ab" "cd")))
+    (let [n (string.string-length to.s)]
+      (arena.rewind-safe! phase)
+      (- n 4))))
+end-file
+
+file spent/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file spent/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define kept : String "")
+
+(define (keep [s : String]) : unit
+  (set! kept s))
+
+(define (main) : i64
+  (begin
+    (L.spend (arena.make) keep)
+    (string.string-length kept)))
+end-file
+file spent-valid/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file spent-valid/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define kept : String "")
+
+(define (keep [s : String]) : unit
+  (set! kept (string.copy s)))
+
+(define (main) : i64
+  (begin
+    (L.spend (arena.make) keep)
+    (- (string.string-length kept) 4)))
+end-file
+
+step kept
+run build --manifest-path "{{dir}}/kept/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `phase` ends here while a value allocated in it is used later
+step valid
+run run --manifest-path "{{dir}}/valid/typelisp.pkg" --target {{host-target}}
+exit 0
+step spent
+run build --manifest-path "{{dir}}/spent/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0212]: typecheck: an :invalidate call cannot pass a value tied to the arena it destroys
+step spent-valid
+run run --manifest-path "{{dir}}/spent-valid/typelisp.pkg" --target {{host-target}}
+exit 0

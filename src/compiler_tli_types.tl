@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  12)
+  13)
 (define tli-header-size : i64
   144)
 
@@ -273,8 +273,13 @@
 ;; call through a function value of its signature may reach it (#11283).
 (define tli-fn-spawn-callback : i64
   131072)
+
+;; The function may store into a global what it allocates through a handle of
+;; its own choice (#11653).
+(define tli-fn-stores-chosen-arena : i64
+  262144)
 (define tli-fn-effect-flags-mask : i64
-  262143)
+  524287)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
@@ -287,6 +292,31 @@
   1)
 (define tli-max-spmd-expr-depth : i64
   64)
+
+;; `TliFnSummary.call-flow`: the bit of a parameter `i` below 59 is `1 << i`.
+;; What the function allocates where its caller allocates.
+(define tli-call-flow-own : i64
+  1152921504606846976)
+
+;; Anything: nothing is known of the fact.
+(define tli-call-flow-unknown : i64
+  2305843009213693952)
+(define tli-call-flow-mask : i64
+  4611686018427387903)
+
+;; In the first fact: it may also keep what the function values it calls keep,
+;; which the program that reads the row knows by their types. A value whose type
+;; takes an arena handle keeps it as far as any type says.
+(define tli-call-flow-values : i64
+  576460752303423488)
+
+;; The `call-flow` of a function nothing is known of.
+(define (tli-call-flow-opaque) : (Array i64 4)
+  (let
+    [facts : (Array i64 4) (make-array i64 4)]
+    (for [role (iterator.range 0 4)]
+      (set! (array-ref facts role) tli-call-flow-unknown))
+    facts))
 
 (defstruct TliFnSummary
   (effect-flags i64)
@@ -307,6 +337,10 @@
   ;; signatures of the calls through function values the function's safe
   ;; code reaches, transitively, else -1 (#11168).
   (spawn-call-set i64)
+  ;; Whose content (`tli-call-flow-own`) the function may store into a global,
+  ;; store through an argument and return, and which parameters it calls
+  ;; (#11653).
+  (call-flow (Array i64 4))
   (call-memory i64)
   (call-clean u8)
   (return-alias i64)

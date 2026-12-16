@@ -1,8 +1,6 @@
-;; #9256: why the cross-arena call stays unrepresented. `text` is allocated in
-;; a phase of `a`, the call binds `r` to arena `b`, so `kept` names `b` alone
-;; and the rewind's end by brand does not reach it. A rewind ends no lender
-;; loan either (a phase is not a lender yet), so with the call represented
-;; this use of rewound storage would be accepted.
+;; #9256: `text` is allocated in a phase of `a`, the call binds `r` to arena `b`,
+;; so `kept` names `b` alone. The rewind ends the phase's lender, which `kept`
+;; holds whatever its brand.
 (import stdlib.arena)
 (import stdlib.string)
 

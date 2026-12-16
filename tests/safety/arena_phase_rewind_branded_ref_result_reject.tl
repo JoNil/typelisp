@@ -1,5 +1,5 @@
-;; #9846 sibling: helper taking `(arena.Arena r)` returning `(& r str)` must
-;; carry the owner's active phase across `arena.rewind-safe!`.
+;; #9846 sibling: a reference a helper returns to a value of the phase ends with
+;; it at `arena.rewind-safe!`.
 (import stdlib.arena)
 (import stdlib.string)
 
@@ -9,8 +9,8 @@
 (define (main) : i64
   (let
     [owner (arena.make)]
-    [pre (in-arena owner (string.append "a" "b"))]
     [p (arena.phase owner)]
+    [pre (in-arena owner (string.append "a" "b"))]
     [v (peek-ref owner (& pre))]
     (arena.rewind-safe! p)
     (if (string.eq v "ab")

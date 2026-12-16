@@ -1,0 +1,76 @@
+# Safety corpus cases: call flow (#11558, #11653, #11668, #11690, #11693, #11751),
+# which follows what calls move out of an arena until that arena or phase ends.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+call_flow_take_reject|check-fail|tests/safety/call_flow_take_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_element_reject|check-fail|tests/safety/call_flow_element_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_ok|run-exit|tests/safety/call_flow_ok.tl|0|-
+call_flow_valid_ok|run-exit|tests/safety/call_flow_valid_ok.tl|90|-
+call_flow_lent_ok|run-exit|tests/safety/call_flow_lent_ok.tl|42|-
+call_flow_with_cleanup_ok|run-exit|tests/safety/call_flow_with_cleanup_ok.tl|0|-
+arena_store_flow_generated_ok|run-exit|tests/safety/arena_store_flow_generated_ok.tl|0|-
+call_flow_handle_global_reject|check-fail|tests/safety/call_flow_handle_global_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_field_reject|check-fail|tests/safety/call_flow_handle_field_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_struct_reject|check-fail|tests/safety/call_flow_handle_struct_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_function_value_reject|check-fail|tests/safety/call_flow_handle_function_value_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_lambda_reject|check-fail|tests/safety/call_flow_handle_lambda_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_atomic_reject|check-fail|tests/safety/call_flow_handle_atomic_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_rewind_reject|check-fail|tests/safety/call_flow_handle_rewind_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+call_flow_take_global_reject|check-fail|tests/safety/call_flow_take_global_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_second_reject|check-fail|tests/safety/call_flow_take_second_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_recursive_reject|check-fail|tests/safety/call_flow_take_recursive_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_function_value_reject|check-fail|tests/safety/call_flow_take_function_value_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_enum_reject|check-fail|tests/safety/call_flow_take_enum_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_rewind_reject|check-fail|tests/safety/call_flow_take_rewind_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+call_flow_take_cleanup_reject|check-fail|tests/safety/call_flow_take_cleanup_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_global_reference_reject|check-fail|tests/safety/call_flow_take_global_reference_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+call_flow_lent_global_reject|check-fail|tests/safety/call_flow_lent_global_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_current_reject|check-fail|tests/safety/call_flow_lent_current_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_result_reject|check-fail|tests/safety/call_flow_lent_result_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_callee_reject|check-fail|tests/safety/call_flow_lent_callee_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_body_reject|check-fail|tests/safety/call_flow_lent_body_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_store_reject|check-fail|tests/safety/call_flow_lent_store_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_closure_reject|check-fail|tests/safety/call_flow_lent_closure_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_closure_result_reject|check-fail|tests/safety/call_flow_lent_closure_result_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_rewind_reject|check-fail|tests/safety/call_flow_lent_rewind_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+call_flow_element_tuple_reject|check-fail|tests/safety/call_flow_element_tuple_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_element_temporary_reject|check-fail|tests/safety/call_flow_element_temporary_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_element_reference_reject|check-fail|tests/safety/call_flow_element_reference_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_through_result_reject|check-fail|tests/safety/call_flow_through_result_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+call_flow_through_global_reject|check-fail|tests/safety/call_flow_through_global_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+call_flow_through_parameter_reject|check-fail|tests/safety/call_flow_through_parameter_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+call_flow_through_field_reject|check-fail|tests/safety/call_flow_through_field_reject.tl|-|error[E0205]: typecheck: arena `a` ends here while a value allocated in it is used later
+call_flow_through_rewind_reject|check-fail|tests/safety/call_flow_through_rewind_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+call_flow_closure_handle_reject|check-fail|tests/safety/call_flow_closure_handle_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_closure_state_reject|check-fail|tests/safety/call_flow_closure_state_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_invalidate_reject|check-fail|tests/safety/call_flow_handle_invalidate_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_invalidate_result_reject|check-fail|tests/safety/call_flow_handle_invalidate_result_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_handle_cleanup_hook_reject|check-fail|tests/safety/call_flow_handle_cleanup_hook_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_invalidate_reject|check-fail|tests/safety/call_flow_take_invalidate_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_vector_reject|check-fail|tests/safety/call_flow_take_vector_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_dispatch_reject|check-fail|tests/safety/call_flow_take_dispatch_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_take_cleanup_hook_reject|check-fail|tests/safety/call_flow_take_cleanup_hook_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_cleanup_hook_reject|check-fail|tests/safety/call_flow_lent_cleanup_hook_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_deep_reject|check-fail|tests/safety/call_flow_lent_deep_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_passed_reject|check-fail|tests/safety/call_flow_lent_passed_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_lambda_reject|check-fail|tests/safety/call_flow_lent_lambda_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_lent_vector_reject|check-fail|tests/safety/call_flow_lent_vector_reject.tl|-|error[E0205]: typecheck: arena `p` ends here while a value allocated in it is used later
+call_flow_take_writer_reject|check-fail|tests/safety/call_flow_take_writer_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_wide_take_reject|check-fail|tests/safety/call_flow_wide_take_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_wide_global_reject|check-fail|tests/safety/call_flow_wide_global_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_wide_function_value_reject|check-fail|tests/safety/call_flow_wide_function_value_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_wide_ok|run-exit|tests/safety/call_flow_wide_ok.tl|42|-
+call_flow_take_assigned_lambda_reject|check-fail|tests/safety/call_flow_take_assigned_lambda_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_assigned_lambda_ok|run-exit|tests/safety/call_flow_assigned_lambda_ok.tl|11|-
+call_flow_closure_literal_ok|run-exit|tests/safety/call_flow_closure_literal_ok.tl|3|-
+call_flow_closure_nested_reject|check-fail|tests/safety/call_flow_closure_nested_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_global_store_handle_reject|check-fail|tests/safety/call_flow_global_store_handle_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_global_store_field_reject|check-fail|tests/safety/call_flow_global_store_field_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_global_store_function_reject|check-fail|tests/safety/call_flow_global_store_function_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_function_result_reject|check-fail|tests/safety/call_flow_function_result_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_scope_scratch_reject|check-fail|tests/safety/call_flow_scope_scratch_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+call_flow_scope_with_arena_reject|check-fail|tests/safety/call_flow_scope_with_arena_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+call_flow_scope_nested_reject|check-fail|tests/safety/call_flow_scope_nested_reject.tl|-|error[E0205]: typecheck: a scoped arena ends here while its handle or a value allocated in it is used later
+call_flow_scope_ok|run-exit|tests/safety/call_flow_scope_ok.tl|12|-
+call_flow_unsafe_helper_reject|check-fail|tests/safety/call_flow_unsafe_helper_reject.tl|-|error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+call_flow_scope_constructor_ok|run-exit|tests/safety/call_flow_scope_constructor_ok.tl|7|-

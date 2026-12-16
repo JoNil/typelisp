@@ -203,3 +203,33 @@
         (words.len (& (effects.witness! (&mut graph) 130 9223372036854775806)))
         0
         "adjacent full-width global identities remain distinct"))))
+
+(test
+  global-effects-callers-first
+  (let
+    [graph : effects.Graph (effects.new 6)]
+    [at : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+    ;; 4 calls 2 and 3, which call 0; 1 and 5 call each other; a function value
+    ;; orders nothing.
+    (effects.add-call! (&mut graph) 3 0)
+    (effects.add-call! (&mut graph) 2 0)
+    (effects.add-call! (&mut graph) 4 2)
+    (effects.add-call! (&mut graph) 4 3)
+    (effects.add-call! (&mut graph) 1 5)
+    (effects.add-call! (&mut graph) 5 1)
+    (effects.add-call! (&mut graph) graph.indirect 4)
+    (effects.add-call! (&mut graph) 0 graph.indirect)
+    (let
+      [order : words.Vec (effects.callers-first (& graph) 6)]
+      (test.assert-i64-eq (words.len (& order)) 6 "every function occurs once")
+      (for [index (iterator.range 0 6)]
+        (set! (array-ref at (words.get (& order) index 0)) (+ index 1))))
+    (for [node (iterator.range 0 6)]
+      (test.assert-true (> (array-ref at node) 0) "no function is left out"))
+    (test.assert-true
+      (and
+        (< (array-ref at 4) (array-ref at 2))
+        (< (array-ref at 4) (array-ref at 3))
+        (< (array-ref at 2) (array-ref at 0))
+        (< (array-ref at 3) (array-ref at 0)))
+      "callers come before what they call")))

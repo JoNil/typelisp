@@ -1,0 +1,212 @@
+# What a package dependency's functions, function values and closures keep of an
+# arena's content, read off its interface (#11653), and a function value of a
+# dependency that stores an allocation (#11689). Each rejected program would read
+# freed memory.
+do none
+target -
+opt -
+
+case package-call-flow
+file dep/typelisp.pkg
+(package (name "dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(module dep.src.lib)
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct H (a arena.Arena) (n i64))
+(defstruct Slot (f (-> H unit)) (n i64))
+
+(define (hold [a : arena.Arena]) : H (H a 1))
+
+(define kept : H (hold (arena.make)))
+
+(define text : String "")
+
+(define (alloc [a : arena.Arena]) : i64
+  (string.string-length (in-arena a (string.append "ab" "cd"))))
+
+(define (late) : i64
+  (+ (alloc kept.a) (string.string-length (string.append (string.copy (& text)) "x"))))
+
+(define (keep [h : H]) : unit (set! kept h))
+
+(define (look [h : H]) : unit unit)
+
+(define (write [h : H]) : unit (set! text (in-arena h.a (string.append "ab" "cd"))))
+
+;; It calls a value it cannot name to its reader.
+(define (pick [h : H] [n : i64]) : unit
+  (let [f (if (> n 0) keep look)] (f h)))
+
+(define (field [s : Slot] [h : H]) : unit
+  (let [f s.f] (f h)))
+
+;; Its closure stores what it captured.
+(define (keeper [a : arena.Arena]) : (-> unit)
+  (let [h (hold a)] (lambda () : unit (set! kept (hold h.a)))))
+
+(define (run [f : (-> unit)]) : unit (f))
+
+(define (length [h : H] [f : (-> i64 i64)]) : i64 (+ h.n (f 1)))
+
+(define (save) : unit (set! text (string.append "ab" "cd")))
+
+(define (saver) : (-> unit) save)
+end-file
+file pick/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file pick/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)]
+    (L.pick (L.hold o) 1)
+    (arena.destroy-safe! o)
+    (L.late)))
+end-file
+file field/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file field/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)]
+    (L.field (L.Slot L.keep 1) (L.hold o))
+    (arena.destroy-safe! o)
+    (L.late)))
+end-file
+file closure/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file closure/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)]
+    (L.run (L.keeper o))
+    (arena.destroy-safe! o)
+    (L.late)))
+end-file
+file closure-here/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file closure-here/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)]
+    (let [f (L.keeper o)] (f))
+    (arena.destroy-safe! o)
+    (L.late)))
+end-file
+file chosen/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file chosen/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)]
+    (let [f (if (> (arena.raw-handle o) 0) L.keep L.look)] (f (L.hold o)))
+    (arena.destroy-safe! o)
+    (L.late)))
+end-file
+file writes/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file writes/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)]
+    (let [f (if (> (arena.raw-handle o) 0) L.write L.look)] (f (L.hold o)))
+    (arena.destroy-safe! o)
+    (L.late)))
+end-file
+file saved/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file saved/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (main) : i64
+  (let [o (arena.make)] [f (L.saver)]
+    (in-arena o (f))
+    (arena.destroy-safe! o)
+    (L.late)))
+end-file
+file valid/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "../dep")))
+end-file
+file valid/src/main.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import dep.src.lib as L)
+
+(define (twice [x : i64]) : i64 (* x 2))
+
+(define (main) : i64
+  (let [o (arena.make)] [n (L.length (L.hold o) twice)] [f (L.saver)]
+    (f)
+    (L.look (L.hold o))
+    (arena.destroy-safe! o)
+    (- (+ n (L.late)) 12)))
+end-file
+
+step pick
+run build --manifest-path "{{dir}}/pick/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step field
+run build --manifest-path "{{dir}}/field/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step closure
+run build --manifest-path "{{dir}}/closure/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step closure-here
+run build --manifest-path "{{dir}}/closure-here/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step chosen
+run build --manifest-path "{{dir}}/chosen/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step writes
+run build --manifest-path "{{dir}}/writes/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: arena `o` ends here while a value allocated in it is used later
+step saved
+run build --manifest-path "{{dir}}/saved/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0205]: typecheck: cannot call
+step valid
+run run --manifest-path "{{dir}}/valid/typelisp.pkg" --target {{host-target}}
+exit 0
