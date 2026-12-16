@@ -386,22 +386,27 @@
   false)
 (define embedded-native-full-blocker-diagnostic-active : bool
   false)
-(define native-full-blocker-cap : i64
-  256)
-(define native-full-blockers : (__tl_dyn-array String)
-  (__tl_make-array String native-full-blocker-cap))
-(define native-full-blocker-len : i64
-  0)
-(define native-full-blocker-events : i64
-  0)
-(define native-full-walked : (__tl_dyn-array String)
-  (__tl_make-array String native-full-blocker-cap))
-(define native-full-walked-len : i64
-  0)
-(define native-full-blocker-overflow : bool
-  false)
-(define native-full-walked-overflow : bool
-  false)
+
+(defstruct NativeCapabilitySet
+  (slots (Array String 256))
+  (len i64)
+  (overflow bool))
+
+(defstruct NativeFullReport
+  (blocked NativeCapabilitySet)
+  (walked NativeCapabilitySet)
+  (events i64))
+
+;; One zeroed cell for the serial walker. Only the diagnostic revisit writes
+;; it. Each shell reuses the slots and reads only its live prefixes.
+(define native-full-report : (__tl_dyn-array NativeFullReport)
+  (__tl_make-array NativeFullReport 1))
+
+(define (native-blocker-events)
+  (:cold) : i64
+  (if embedded-native-full-blocker-diagnostic-active
+    (array-ref native-full-report 0).events
+    0))
 
 ;; Full-mode lines are explicit about polarity:
 ;;   identity<TAB>blocked<TAB>capability
@@ -415,87 +420,66 @@
   (:cold) : unit
   (set! embedded-native-full-blocker-report-enabled enabled))
 
-(define (native-full-string-set-contains?
-  [items : (& items (__tl_dyn-array String))]
-  [len : i64]
-  [item : (& item str)])
+(define (native-capabilities-contain?
+  [items : (& NativeCapabilitySet)]
+  [item : (& str)])
   (:cold) : bool
-  (let
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index len))
-      (if (string.eq (& (array-ref items index)) item)
-        (set! found true)
-        (+= index 1)))
-    found))
+  (any? [i (iterator.range 0 items.len)]
+    (string.eq (& (array-ref items.slots i)) item)))
 
-(define (native-full-string-set-add!
-  [items : (&mut items (__tl_dyn-array String))]
-  [len : i64]
-  [item : (& item str)])
-  (:cold) : i64
-  (if (or
-    (>= len native-full-blocker-cap)
-    (native-full-string-set-contains? (& items) len item))
-    len
-    (begin
-      (set! (array-ref items len) (string.copy item))
-      (+ len 1))))
-
-(define (native-full-blocker-reset!)
+(define (native-capabilities-add!
+  [items : (&mut NativeCapabilitySet)]
+  [item : String])
   (:cold) : unit
-  (set! native-full-blocker-len 0)
-  (set! native-full-blocker-events 0)
-  (set! native-full-walked-len 0)
-  (set! native-full-blocker-overflow false)
-  (set! native-full-walked-overflow false))
+  (unless
+    (native-capabilities-contain? items (& item))
+    (if (>= items.len (array-length items.slots))
+      (set! items.overflow true)
+      (begin
+        (set! (array-ref items.slots items.len) item)
+        (+= items.len 1)))))
 
-(define (native-full-walked-note! [capability : String])
+(define (native-capabilities-reset! [items : (&mut NativeCapabilitySet)])
+  (:cold) : unit
+  (set! items.len 0)
+  (set! items.overflow false))
+
+(define (native-full-report-reset! [report : (&mut NativeFullReport)])
+  (:cold) : unit
+  (native-capabilities-reset! (&mut report.blocked))
+  (native-capabilities-reset! (&mut report.walked))
+  (set! report.events 0))
+
+;; A duplicate or dropped blocker still stops the current lowering attempt.
+(define (native-full-report-block!
+  [report : (&mut NativeFullReport)]
+  [reason : String])
+  (:cold) : unit
+  (+= report.events 1)
+  (native-capabilities-add! (&mut report.blocked) reason))
+
+(define (native-walked-node!
+  [context : (& TlciNativeSourceContext)]
+  [node : i64]
+  [prefix : String])
   (:cold) : unit
   (when
     embedded-native-full-blocker-diagnostic-active
-    (when
-      (and
-        (>= native-full-walked-len native-full-blocker-cap)
-        (not
-          (native-full-string-set-contains?
-            (& native-full-walked)
-            native-full-walked-len
-            capability)))
-      (set! native-full-walked-overflow true))
-    (set!
-      native-full-walked-len
-      (native-full-string-set-add!
-        (&mut native-full-walked)
-        native-full-walked-len
-        capability))))
+    (native-capabilities-add!
+      (&mut (array-ref native-full-report 0).walked)
+      (str_cat.str-cat
+        prefix
+        (native-expr-kind-name (embedded-stdlib-tlci-unwrap-expr context node))))))
 
 ;; First writer wins: the outermost walker that gives up would otherwise
 ;; overwrite the specific inner construct that actually failed.
 (define (native-fallback-reason-note! [reason : String])
   (:cold) : unit
   (if embedded-native-full-blocker-diagnostic-active
-    (begin
-      (+= native-full-blocker-events 1)
-      (when
-        (and
-          (>= native-full-blocker-len native-full-blocker-cap)
-          (not
-            (native-full-string-set-contains?
-              (& native-full-blockers)
-              native-full-blocker-len
-              reason)))
-        (set! native-full-blocker-overflow true))
-      (set!
-        native-full-blocker-len
-        (native-full-string-set-add!
-          (&mut native-full-blockers)
-          native-full-blocker-len
-          reason)))
-    (let
-      [empty : bool
-        (= (string.string-length (& (array-ref native-fallback-reason 0))) 0)]
-      (when empty (set! (array-ref native-fallback-reason 0) reason)))))
+    (native-full-report-block! (&mut (array-ref native-full-report 0)) reason)
+    (when
+      (= (string.string-length (& (array-ref native-fallback-reason 0))) 0)
+      (set! (array-ref native-fallback-reason 0) reason))))
 
 ;; Recovery helpers are used only at explicit give-up leaves. The normal pass
 ;; retains its load-bearing failure sentinels; diagnostic mode substitutes a
@@ -517,7 +501,7 @@
 (define (native-fallback-unreported-since? [blockers-before : i64])
   (:cold) : bool
   (if embedded-native-full-blocker-diagnostic-active
-    (= native-full-blocker-events blockers-before)
+    (= (native-blocker-events) blockers-before)
     (= (string.string-length (& (array-ref native-fallback-reason 0))) 0)))
 
 ;; The source-level spelling of an expression node, for the reason string.
@@ -1360,10 +1344,7 @@
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (native-full-walked-note!
-    (str_cat.str-cat
-      "template-node:"
-      (native-expr-kind-name (embedded-stdlib-tlci-unwrap-expr context node))))
+  (native-walked-node! context node "template-node:")
   (native-template-spanned-ops context params node ops ops-count))
 
 ;; The parser wraps every expression it reads, and `ctfe-quote-expr` rebuilds
@@ -2525,10 +2506,7 @@
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (native-full-walked-note!
-    (str_cat.str-cat
-      "computed-node:"
-      (native-expr-kind-name (embedded-stdlib-tlci-unwrap-expr context node))))
+  (native-walked-node! context node "computed-node:")
   (native-computed-expr-ops-inner context params node ops ops-count))
 
 ;; The table pairs each surface spelling with its stack or immediate-argument
@@ -2756,9 +2734,11 @@
             [first-arg : i64 (ast.ast-expr-list-get (& args) 0 0)]
             [second-arg : i64 (ast.ast-expr-list-get (& args) 1 0)]
             [third-arg : i64 (ast.ast-expr-list-get (& args) 2 0)]
-            [_walked : unit
-              (native-full-walked-note!
-                (string.concat3-borrowed "computed-call:" (& head) ""))]
+            (when
+              embedded-native-full-blocker-diagnostic-active
+              (native-capabilities-add!
+                (&mut (array-ref native-full-report 0).walked)
+                (string.concat3-borrowed "computed-call:" (& head) "")))
             (native-computed-call-cases
               context
               params
@@ -5183,10 +5163,7 @@
   [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : String
-  (native-full-walked-note!
-    (str_cat.str-cat
-      "statement-node:"
-      (native-expr-kind-name (embedded-stdlib-tlci-unwrap-expr context node))))
+  (native-walked-node! context node "statement-node:")
   (native-computed-statement-code-inner context params node))
 
 (define (native-computed-statement-code-inner
@@ -6127,7 +6104,7 @@
           [(Literal (String sid))
             (let
               [lit : String (native-intern-str context sid)]
-              [blockers-before : i64 native-full-blocker-events]
+              [blockers-before : i64 (native-blocker-events)]
               [arm-code : String
                 (native-computed-expr-code context params body-node final)]
               [rest-code : String
@@ -6186,7 +6163,7 @@
                     ")))))))\n"))))]
           [(Wildcard)
             (let
-              [blockers-before : i64 native-full-blocker-events]
+              [blockers-before : i64 (native-blocker-events)]
               [arm-code : String
                 (native-computed-expr-code context params body-node final)]
               (if (string.eq arm-code "")
@@ -6313,7 +6290,7 @@
       (ast.ast-let-binding-fallback))
       [(Binding name maybe-ty init)
         (let
-          [blockers-before : i64 native-full-blocker-events]
+          [blockers-before : i64 (native-blocker-events)]
           [binding-code : String
             (native-let-binding-open context params name maybe-ty init opens)]
           (if (string.eq binding-code "$tlci-unsupported")
@@ -7174,13 +7151,10 @@
   [body-node : i64])
   (:cold) : String
   (let
-    [blockers-before : i64 native-full-blocker-events]
-    [text : String (native-body-code-inner context params body-node)]
-    (native-full-walked-note!
-      (str_cat.str-cat
-        "body-shape:"
-        (native-expr-kind-name
-          (embedded-stdlib-tlci-unwrap-expr context body-node))))
+    [blockers-before : i64 (native-blocker-events)]
+    [text : String
+      (native-body-code-inner context params body-node blockers-before)]
+    (native-walked-node! context body-node "body-shape:")
     (when
       (and
         (= (string.string-length text) 0)
@@ -7192,161 +7166,124 @@
             (embedded-stdlib-tlci-unwrap-expr context body-node)))))
     text))
 
+;; The next lowering only runs if its predecessor returned no code and
+;; recorded no blocker, so the entry checkpoint holds for every attempt.
 (define (native-body-code-inner
   [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
-  [body-node : i64])
+  [body-node : i64]
+  [before : i64])
   (:cold) : String
   (let
-    [let-blockers-before : i64 native-full-blocker-events]
-    [let-text : String (native-let-body-code context params body-node)]
-    (if (not (string.eq let-text ""))
-      let-text
-      (if (and
-        embedded-native-full-blocker-diagnostic-active
-        (> native-full-blocker-events let-blockers-before))
-        "  0\n"
-        (let
-          [match-blockers-before : i64 native-full-blocker-events]
-          [match-text : String (native-match-body context params body-node)]
-          (if (not (string.eq match-text ""))
-            match-text
-            (if (and
-              embedded-native-full-blocker-diagnostic-active
-              (> native-full-blocker-events match-blockers-before))
-              "  0\n"
-              (let
-                [int-match-blockers-before : i64 native-full-blocker-events]
-                [int-match-text : String
-                  (native-int-match-body context params body-node)]
-                (if (not (string.eq int-match-text ""))
-                  int-match-text
-                  (if (and
-                    embedded-native-full-blocker-diagnostic-active
-                    (> native-full-blocker-events int-match-blockers-before))
-                    "  0\n"
-                    (let
-                      [value-match-blockers-before : i64
-                        native-full-blocker-events]
-                      [value-match-text : String
-                        (native-value-match-body context params body-node)]
-                      (if (not (string.eq value-match-text ""))
-                        value-match-text
-                        (if (and
-                          embedded-native-full-blocker-diagnostic-active
-                          (>
-                            native-full-blocker-events
-                            value-match-blockers-before))
-                          "  0\n"
-                          (let
-                            [data-if-blockers-before : i64
-                              native-full-blocker-events]
-                            [data-if-text : String
-                              (native-data-if-body context params body-node)]
-                            (if (not (string.eq data-if-text ""))
-                              data-if-text
-                              (if (and
-                                embedded-native-full-blocker-diagnostic-active
-                                (>
-                                  native-full-blocker-events
-                                  data-if-blockers-before))
-                                "  0\n"
-                                (let
-                                  [linear-blockers-before : i64
-                                    native-full-blocker-events]
-                                  [linear-text : String
-                                    (native-linear-body-code
-                                      context
-                                      params
-                                      body-node)]
-                                  (if (not (string.eq linear-text ""))
-                                    linear-text
-                                    (if (and
-                                      embedded-native-full-blocker-diagnostic-active
-                                      (>
-                                        native-full-blocker-events
-                                        linear-blockers-before))
-                                      "  0\n"
-                                      ;; Computed string matches and string-eq
-                                      ;; ifs at body level (the module-generator
-                                      ;; dispatch shapes) share the commit final
-                                      ;; with template bodies. Refs #5603.
-                                      (native-computed-expr-code
-                                        context
-                                        params
-                                        body-node
-                                        "  (comptime-host-commit-result host session 0 0 0)\n"))))))))))))))))))))
+    [text (native-let-body-code context params body-node)]
+    (unless (string.eq text "") (return text)))
+  (when (> (native-blocker-events) before) (return "  0\n"))
+  (let
+    [text (native-match-body context params body-node)]
+    (unless (string.eq text "") (return text)))
+  (when (> (native-blocker-events) before) (return "  0\n"))
+  (let
+    [text (native-int-match-body context params body-node)]
+    (unless (string.eq text "") (return text)))
+  (when (> (native-blocker-events) before) (return "  0\n"))
+  (let
+    [text (native-value-match-body context params body-node)]
+    (unless (string.eq text "") (return text)))
+  (when (> (native-blocker-events) before) (return "  0\n"))
+  (let
+    [text (native-data-if-body context params body-node)]
+    (unless (string.eq text "") (return text)))
+  (when (> (native-blocker-events) before) (return "  0\n"))
+  (let
+    [text (native-linear-body-code context params body-node)]
+    (unless (string.eq text "") (return text)))
+  (when (> (native-blocker-events) before) (return "  0\n"))
+  ;; Computed string matches and string-eq ifs at body level (the module-generator
+  ;; dispatch shapes) share the commit final with template bodies. Refs #5603.
+  (native-computed-expr-code
+    context
+    params
+    body-node
+    "  (comptime-host-commit-result host session 0 0 0)\n"))
 
-(define (native-full-report-append!
-  [identity : (& identity str)]
-  [status : String]
-  [capability : String])
-  (:cold) : unit
-  (set!
-    (array-ref embedded-stdlib-tlci-native-report-full-reasons 0)
-    (str_cat.str-cat
-      (string.copy
-        (& (array-ref embedded-stdlib-tlci-native-report-full-reasons 0)))
-      (string.copy identity)
-      "\t"
-      status
-      "\t"
-      capability
-      "\n")))
-
-;; Revisit the shell, then union in the emitting pass's scalar reason. The union
-;; makes the full report a strict superset of the stable default even if a
-;; recovery placeholder takes a slightly different diagnostic-only branch.
-(define (native-full-blocker-diagnose!
-  [context : (& context TlciNativeSourceContext)]
-  [params : (& params ast.AstMacroParamList)]
-  [body-node : i64])
+(define (native-capabilities-render!
+  [out : (&mut source_buf.ByteBufBuilder)]
+  [report : (& NativeFullReport)]
+  [identity : (& str)]
+  [blocked : bool])
   (:cold) : unit
   (let
-    [first-reason : String
-      (string.copy (& (array-ref native-fallback-reason 0)))]
-    (native-locals-reset!)
-    (native-full-blocker-reset!)
-    (set! embedded-native-full-blocker-diagnostic-active true)
-    (let
-      [_ignored : String (native-body-code context params body-node)]
-      (when
-        (> (string.string-length first-reason) 0)
-        (native-fallback-reason-note! first-reason))
-      (set! embedded-native-full-blocker-diagnostic-active false))))
+    [items
+      (if blocked
+        (& report.blocked)
+        (& report.walked))]
+    [prefix
+      (str_cat.str-cat
+        identity
+        (if blocked
+          "\tblocked\t"
+          "\twalked\t"))]
+    (when
+      (and blocked (= items.len 0))
+      (source_buf.byte-buf-builder-append-string
+        out
+        (str_cat.str-cat (& prefix) "unreported\n")))
+    (for [i (iterator.range 0 items.len)]
+      (let
+        [item (& (array-ref items.slots i))]
+        (when
+          (or
+            blocked
+            (not (native-capabilities-contain? (& report.blocked) item)))
+          (source_buf.byte-buf-builder-append-string
+            out
+            (str_cat.str-cat (& prefix) item "\n")))))
+    (when
+      items.overflow
+      (source_buf.byte-buf-builder-append-string
+        out
+        (str_cat.str-cat (& prefix) "diagnostic-capacity-exceeded\n")))))
 
-(define (native-full-blocker-render! [identity : String])
-  (:cold) : unit
-  (if (= native-full-blocker-len 0)
-    (native-full-report-append! (& identity) "blocked" "unreported")
-    (for [blocker-index (iterator.range 0 native-full-blocker-len)]
-      (native-full-report-append!
-        (& identity)
-        "blocked"
-        (string.copy (& (array-ref native-full-blockers blocker-index))))))
+(define (native-full-report-render
+  [report : (& NativeFullReport)]
+  [identity : (& str)])
+  (:cold) : String
+  (let
+    [out (source_buf.byte-buf-builder-new)]
+    (native-capabilities-render! (&mut out) report identity true)
+    (native-capabilities-render! (&mut out) report identity false)
+    (source_buf.byte-buf-builder-finish-string (& out))))
+
+(define (native-diagnostic-mode-swap! [active : bool])
+  (:cold) : bool
+  (replace! embedded-native-full-blocker-diagnostic-active active))
+
+;; Only the walk needs ambient recovery. Union the emitting pass's first
+;; reason afterwards, even if a placeholder sent the walk down another path.
+(define (native-shell-report
+  [context : (& TlciNativeSourceContext)]
+  [captures : (& TlciNativeMacroCaptures)]
+  [slot : i64]
+  [identity : (& str)]
+  [first-reason : String])
+  (:cold) : String
+  (native-full-report-reset! (&mut (array-ref native-full-report 0)))
   (when
-    native-full-blocker-overflow
-    (native-full-report-append!
-      (& identity)
-      "blocked"
-      "diagnostic-capacity-exceeded"))
-  (for [walked-index (iterator.range 0 native-full-walked-len)]
+    (>= slot 0)
+    (native-locals-reset!)
     (let
-      [capability : String
-        (string.copy (& (array-ref native-full-walked walked-index)))]
+      [saved (native-diagnostic-mode-swap! true)]
+      (native-body-code
+        context
+        (& (array-ref captures.slots slot).params)
+        (array-ref captures.slots slot).body)
+      (native-diagnostic-mode-swap! saved)
       (when
-        (not
-          (native-full-string-set-contains?
-            (& native-full-blockers)
-            native-full-blocker-len
-            capability))
-        (native-full-report-append! (& identity) "walked" capability))))
-  (when
-    native-full-walked-overflow
-    (native-full-report-append!
-      identity
-      "walked"
-      "diagnostic-capacity-exceeded")))
+        (> (string.string-length (& first-reason)) 0)
+        (native-full-report-block!
+          (&mut (array-ref native-full-report 0))
+          first-reason))))
+  (native-full-report-render (& (array-ref native-full-report 0)) identity))
 
 ;; The extern text of every host callback the generated entries may call, one
 ;; declaration per `tlci_core.tlci-host-callback-table` row, assembled once at
@@ -7411,6 +7348,7 @@
       (&mut out)
       (embedded-native-host-externs))
     (for [index (iterator.range 0 count)]
+      (set! (array-ref native-fallback-reason 0) "")
       (let
         [slot : i64
           (tlci-native-macro-capture-slot captures (& (array-ref names index)))]
@@ -7418,7 +7356,6 @@
           (if (>= slot 0)
             (begin
               (native-locals-reset!)
-              (set! (array-ref native-fallback-reason 0) "")
               (native-body-code
                 context
                 (& (__tl-project-field (array-ref captures.slots slot) params))
@@ -7435,32 +7372,32 @@
             (string.int->string index)
             "\") : i64\n"))
         (if (string.eq body-text "")
-          (begin
+          (let
+            [identity (& (array-ref names index))]
+            [first-reason (& (array-ref native-fallback-reason 0))]
+            [prior (& (array-ref embedded-stdlib-tlci-native-report-reasons 0))]
             (set!
               (array-ref embedded-stdlib-tlci-native-report-reasons 0)
-              (str_cat.str-cat
-                (string.copy
-                  (& (array-ref embedded-stdlib-tlci-native-report-reasons 0)))
-                (string.copy (& (array-ref names index)))
-                "\t"
-                (if (=
-                  (string.string-length
-                    (& (array-ref native-fallback-reason 0)))
-                  0)
-                  "unreported"
-                  (string.copy (& (array-ref native-fallback-reason 0))))
-                "\n"))
+              (if (= (string.string-length first-reason) 0)
+                (str_cat.str-cat prior identity "\tunreported\n")
+                (str_cat.str-cat prior identity "\t" first-reason "\n")))
             (when
               embedded-native-full-blocker-report-enabled
-              (if (>= slot 0)
-                (native-full-blocker-diagnose!
-                  context
+              (set!
+                (array-ref embedded-stdlib-tlci-native-report-full-reasons 0)
+                (str_cat.str-cat
                   (&
-                    (__tl-project-field (array-ref captures.slots slot) params))
-                  (__tl-project-field (array-ref captures.slots slot) body))
-                (native-full-blocker-reset!))
-              (native-full-blocker-render!
-                (string.copy (& (array-ref names index)))))
+                    (array-ref
+                      embedded-stdlib-tlci-native-report-full-reasons
+                      0))
+                  (native-shell-report
+                    context
+                    captures
+                    slot
+                    identity
+                    (if (>= slot 0)
+                      (string.copy first-reason)
+                      "")))))
             (source_buf.byte-buf-builder-append-string
               (&mut out)
               (str_cat.str-cat
