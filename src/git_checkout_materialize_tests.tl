@@ -3,7 +3,9 @@
 (import git_object_core as git)
 (import stdlib.byte_buf as bytes)
 (import stdlib.fs)
-(import stdlib.fs_rooted as rooted)
+(cfg
+  (any (all linux fs-rooted-linux-test-hooks) (all windows rooted-windows-test))
+  (import stdlib.fs_rooted as rooted))
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -232,7 +234,7 @@
         (& checked)
         (& path)
         lookup
-        rooted.never-cancelled
+        stage.never-cancelled
         (options true))
       (& checked))
     (require-success
@@ -240,7 +242,7 @@
         (& checked)
         (& repeat)
         lookup
-        rooted.never-cancelled
+        stage.never-cancelled
         (options false))
       (& checked))
     (match (fs.try-file-kind-no-follow (& (child (& path) "a/e")))
@@ -256,7 +258,7 @@
       (& checked)
       (& path)
       lookup
-      rooted.never-cancelled
+      stage.never-cancelled
       (options false))
       [(Err (Filesystem 0 (CreateDirectory) status))
         (require
@@ -280,7 +282,7 @@
       checked
       (& path)
       lookup
-      rooted.never-cancelled
+      stage.never-cancelled
       (options false))
       [(Err (Filesystem 3 (CreateFile) status))
         (require
@@ -295,7 +297,7 @@
 (define cancel-requested : bool
   false)
 
-(define (cancelled) : bool
+(define (cancelled [_at : stage.Poll]) : bool
   cancel-requested)
 
 (define (cancel-lookup
@@ -374,7 +376,7 @@
         checked
         (& path)
         (broken-lookup lookup fault)
-        rooted.never-cancelled
+        stage.never-cancelled
         (options false))
         [(Err (Blob 2 class))
           (require
@@ -401,23 +403,26 @@
   (define concurrent-path : String
     ""))
 
+;; Unsafe: both workers read the shared globals above without
+;; synchronization, which the driver writes before spawn and after join only.
 (cfg
   (not (any fs-rooted-linux-test-hooks rooted-windows-test))
-  (define (concurrent-attempt [lookup : (-> String i64 plan.SourceResult)]) : i64
-    (let
-      [checked : plan.Plan (fixture-plan lookup false)]
-      (match (stage.materialize
-        (& checked)
-        (& concurrent-path)
-        lookup
-        rooted.never-cancelled
-        (options false))
-        [(Ok _) 1]
-        [(Err (Filesystem 0 (CreateDirectory) status))
-          (match status.operation
-            [(AlreadyExists) 0]
-            [_ 10])]
-        [_ 10]))))
+  (unsafe
+    (define (concurrent-attempt [lookup : (-> String i64 plan.SourceResult)]) : i64
+      (let
+        [checked : plan.Plan (fixture-plan lookup false)]
+        (match (stage.materialize
+          (& checked)
+          (& concurrent-path)
+          lookup
+          stage.never-cancelled
+          (options false))
+          [(Ok _) 1]
+          [(Err (Filesystem 0 (CreateDirectory) status))
+            (match status.operation
+              [(AlreadyExists) 0]
+              [_ 10])]
+          [_ 10])))))
 
 (cfg
   (not (any fs-rooted-linux-test-hooks rooted-windows-test))
@@ -433,7 +438,9 @@
       [(I64SpawnErr reason) (io.panic reason)]
       [(I64SpawnOk first)
         (let
-          [second : i64 (concurrent-attempt lookup)]
+          [second : i64
+            (unsafe
+              (concurrent-attempt lookup))]
           [joined : i64 (worker.join-value-or (worker.join first) 10)]
           (require (= (+ joined second) 1) "one exclusive winner"))])
     (check-file (& (child (& concurrent-path) "a/run")) "run\n" true)
@@ -456,7 +463,7 @@
         checked
         (& path)
         lookup
-        rooted.never-cancelled
+        stage.never-cancelled
         (options true))
         [(Err (Filesystem index phase status))
           (require
@@ -555,7 +562,7 @@
 
 (cfg
   (all linux fs-rooted-linux-test-hooks)
-  (define (cancel-after-write) : bool
+  (define (cancel-after-write [_at : stage.Poll]) : bool
     (>
       (linux.linux-rooted-test-call-count
         linux.fs-linux-rooted-syscall-kind-write)
@@ -619,7 +626,7 @@
         checked
         (& path)
         lookup
-        rooted.never-cancelled
+        stage.never-cancelled
         (options true))
         [(Err (Filesystem -1 (OpenRoot) status))
           (require
@@ -641,7 +648,7 @@
         checked
         (& path)
         lookup
-        rooted.never-cancelled
+        stage.never-cancelled
         (options true))
         [(Err (Filesystem 1 (CloseDirectory) status))
           (require
@@ -666,7 +673,7 @@
               checked
               (& path)
               (windows-lookup-fault lookup (array-ref faults i))
-              rooted.never-cancelled
+              stage.never-cancelled
               (options true))]
           (windows.inject! windows.Normal)
           (match result

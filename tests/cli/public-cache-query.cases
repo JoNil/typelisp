@@ -346,37 +346,34 @@ end-file
 file dep/target/locked.txt
 tracked build output
 end-file
-# The publisher clones with --no-checkout, then checks out in the stage.
-# Git waits for this hook before the publisher can validate and publish it.
-file hooks/post-checkout
-#!/bin/sh
-if [ -n "${CACHE_QUERY_EXTRA:-}" ]; then
-    printf 'generated\n' > target/generated.txt
-    exit $?
-fi
-[ -n "${CACHE_QUERY_READY:-}" ] || exit 0
-printf '%s\n' checked-out > "$CACHE_QUERY_READY.tmp" && mv "$CACHE_QUERY_READY.tmp" "$CACHE_QUERY_READY" || exit 1
-attempt=0
-while [ "$attempt" -lt 600 ]; do
-    [ -e "$CACHE_QUERY_PAUSE" ] || exit 0
-    sleep 0.1
-    attempt=$((attempt + 1))
-done
-exit 1
-end-file
-file -x gitconfig
-[core]
-    hooksPath = "{{native-dir}}/hooks"
-[url "{{native-dir}}/dep"]
-    insteadOf = https://github.com/a/b.git
-end-file
+sh printf '%s\t%s\n' "a/b" "$(cc_native_path "{{native-dir}}/dep")" >> "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 # The configured namespace adds 64 characters. Keep the cache fixture short
 # enough for the Windows path budget documented in #9516.
 sh mkdir -p "{{dir}}/bin" "{{dir}}/prefs/typelisp" "{{root}}/target/exp"
 sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
 sh CCV_short=$(mktemp -d "{{root}}/target/exp/q.XXXXXX")
-sh jq -n --arg cache "$(cc_native_path "{{short}}")" '{version:1, "cache-dir":$cache}' > "{{dir}}/prefs/typelisp/config.json"
+sh jq -n --arg cache "$(cc_native_path "{{short}}")" --arg origin "$(cat "{{dir}}/origin")" '{version:1, "cache-dir":$cache, "github-refs-origin":$origin}' > "{{dir}}/prefs/typelisp/config.json"
 sh CCV_cfg=$(cc_native_path "{{dir}}/prefs"); CCV_gitlog=$(cc_native_path "{{dir}}/git.log")
+file plant
+# Hold the fetch, put ENTRY into the claimed cache stage, then release it.
+set -eu
+dir=$1
+root=$2
+: > "$dir/fetch-pause"
+rm -f "$dir/fetch-paused"
+tries=0
+while [ ! -e "$dir/fetch-paused" ]; do
+    tries=$((tries + 1)); [ "$tries" -lt 600 ] || { echo "fetch did not pause" >&2; exit 1; }
+    sleep 0.1
+done
+stage=$(find "$root/_staging" -mindepth 1 -maxdepth 1 -type d)
+printf 'generated\n' > "$stage/$3"
+rm "$dir/fetch-pause"
+end-file
 step fixture
 run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
 stderr empty
@@ -392,18 +389,20 @@ sh CCV_commit=$(git -C "{{dir}}/dep" rev-parse HEAD); sed -i "s/aaaaaaaaaaaaaaaa
 sh CCV_slot=$(printf 'https://github.com/a/b.git#%s' "{{commit}}" | sha256sum | cut -d ' ' -f1)
 sh CCV_entry="{{root}}/git/{{slot}}"
 
+# An initial checkout admits no untracked entry beside its tracked tree.
 step reject-initial-generated-output
-sh chmod +x "{{dir}}/hooks/post-checkout"
-exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file CACHE_QUERY_EXTRA=1 "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
+sh sh "{{dir}}/plant" "{{dir}}" "{{root}}" generated.txt & CCV_planter=$!
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
 exit 1
 stderr contains unexpected checkout entries
+sh wait "{{planter}}"
 test ! -e "{{entry}}"
 test -z "$(find "{{root}}/_staging" -mindepth 1 -print -quit)"
 
 step verify-during-publication
-sh : > "{{dir}}/pause"
-sh (if [ "{{host-target}}" = linux-x86_64 ]; then umask 077 || exit 1; fi; exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file CACHE_QUERY_READY="{{native-dir}}/ready" CACHE_QUERY_PAUSE="{{native-dir}}/pause" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json) > "{{dir}}/publish.out" 2> "{{dir}}/publish.err" & CCV_publisher=$!
-sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/ready" checked-out "{{publisher}}" publish
+sh : > "{{dir}}/fetch-pause" && rm -f "{{dir}}/fetch-paused"
+sh (if [ "{{host-target}}" = linux-x86_64 ]; then umask 077 || exit 1; fi; exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json) > "{{dir}}/publish.out" 2> "{{dir}}/publish.err" & CCV_publisher=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/fetch-paused" paused "{{publisher}}" publish
 test ! -e "{{entry}}"
 sh find "{{dir}}/p" "{{root}}" -printf '%p|%y|%s|%T@\n' > "{{dir}}/paused.raw" && LC_ALL=C sort "{{dir}}/paused.raw" > "{{dir}}/paused.before"
 cwd p/sub
@@ -416,11 +415,11 @@ test ! -e "{{dir}}/git.log"
 test ! -e "{{dir}}/during.git.trace"
 sh find "{{dir}}/p" "{{root}}" -printf '%p|%y|%s|%T@\n' > "{{dir}}/paused.raw" && LC_ALL=C sort "{{dir}}/paused.raw" > "{{dir}}/paused.after"
 same "{{dir}}/paused.before" "{{dir}}/paused.after"
-sh rm "{{dir}}/pause"
+sh rm "{{dir}}/fetch-pause"
 sh wait "{{publisher}}"
 test -f "{{entry}}/typelisp-cache-entry.txt"
 sh if [ "{{host-target}}" = linux-x86_64 ]; then for proof in .typelisp-cache-commit .typelisp-cache-inventory typelisp-cache-entry.txt .typelisp-cache-complete; do test "$(stat -c %a "{{entry}}/$proof")" = 600 || exit 1; done; fi
-sh jq -es '([.[] | select(.kind == "git-invocation") | .operation] == ["clone","checkout","rev-parse"]) and any(.[]; .kind == "git-cache" and .outcome == "published") and .[-1].exit_code == 0' "{{dir}}/publish.out" >/dev/null
+sh jq -es 'all(.[]; .kind != "git-invocation") and any(.[]; .kind == "git-cache" and .outcome == "published") and .[-1].exit_code == 0' "{{dir}}/publish.out" >/dev/null
 
 step locked-build
 cwd p
@@ -431,10 +430,10 @@ test ! -e "{{dir}}/git.log"
 test ! -e "{{dir}}/p/target/typelisp/cache"
 
 step verify-committed-checkout
-sh mv "{{dir}}/dep" "{{dir}}/dep.offline" && mv "{{entry}}/.git" "{{dir}}/cached-git.offline"
+sh mv "{{dir}}/dep" "{{dir}}/dep.offline" && test ! -e "{{entry}}/.git"
 sh printf 'generated\n' > "{{entry}}/target/generated.txt"
 sh cp "{{entry}}/src/lib.tl" "{{dir}}/lib.before" && cp "{{entry}}/target/locked.txt" "{{dir}}/tracked.before"
-sh find "{{dir}}/p" "{{dir}}/dep.offline" "{{dir}}/cached-git.offline" "{{entry}}" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/before"
+sh find "{{dir}}/p" "{{dir}}/dep.offline" "{{entry}}" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/before"
 sh CCV_total=$(find "{{entry}}" -type f -printf '%s\n' | awk '{ total += $1 } END { print total }')
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache verify --manifest-path ./typelisp.pkg --message-format json > "{{dir}}/verified"
 stderr empty
@@ -446,7 +445,7 @@ exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CA
 stdout contains {{slot}}
 stdout contains verified [integrity verified, size
 stderr empty
-sh find "{{dir}}/p" "{{dir}}/dep.offline" "{{dir}}/cached-git.offline" "{{entry}}" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/after"
+sh find "{{dir}}/p" "{{dir}}/dep.offline" "{{entry}}" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/after"
 sh cmp "{{dir}}/before" "{{dir}}/after"
 
 step verify-unreadable-source
@@ -519,6 +518,8 @@ stderr empty
 sh jq -es '([.[] | select(.kind == "cache-reference") | [.dependency,.state,.integrity]] == [["inactive","inactive","unverified"],["remote","verified","verified"]]) and .[-1].exit_code == 0' "{{dir}}/mixed" >/dev/null
 test ! -e "{{dir}}/git.log"
 sh rm -rf -- "{{short}}"
+sh kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"
 
 # Prune, restore and purge a real verified entry, refs #8343. The probe holds
 # entry leases from other processes: a live holder, a killed parent whose
@@ -562,10 +563,11 @@ end-file
 file dep/src/lib.tl
 (define answer : i64 0)
 end-file
-file -x gitconfig
-[url "{{native-dir}}/dep"]
-    insteadOf = https://github.com/a/b.git
-end-file
+sh printf '%s\t%s\n' "a/b" "$(cc_native_path "{{native-dir}}/dep")" >> "{{dir}}/routes"
+sh mkdir -p "{{dir}}/config/typelisp"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
 file outside
 outside the cache
 end-file
@@ -639,7 +641,7 @@ end-file
 sh mkdir -p "{{dir}}/bin" "{{dir}}/prefs/typelisp" "{{root}}/target/exp"
 sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
 sh CCV_short=$(mktemp -d "{{root}}/target/exp/r.XXXXXX")
-sh jq -n --arg cache "$(cc_native_path "{{short}}")" '{version:1, "cache-dir":$cache}' > "{{dir}}/prefs/typelisp/config.json"
+sh jq -n --arg cache "$(cc_native_path "{{short}}")" --arg origin "$(cat "{{dir}}/origin")" '{version:1, "cache-dir":$cache, "github-refs-origin":$origin}' > "{{dir}}/prefs/typelisp/config.json"
 sh CCV_cfg=$(cc_native_path "{{dir}}/prefs")
 sh git -C "{{dir}}/dep" init -q --object-format=sha1 && git -C "{{dir}}/dep" add typelisp.pkg src
 sh git -C "{{dir}}/dep" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "prune fixture"
@@ -653,7 +655,7 @@ run build "{{dir}}/probe.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/
 stderr empty
 step populate
 cwd p
-exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --locked --opt-level 0
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" build --locked --opt-level 0
 stdout contains Built target/dev/prune_root
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --message-format json > "{{dir}}/location"
 stderr empty
@@ -746,7 +748,7 @@ stderr empty
 step waiting-reader-sees-clean-miss
 sh "{{dir}}/bin/probe{{exe}}" exclusive "{{lease}}" "$(cc_native_path "{{dir}}/ex")" "$(cc_native_path "{{dir}}/ex.go")" "$(cc_native_path "{{entry}}")" > "{{dir}}/ex.out" 2> "{{dir}}/ex.err" & CCV_ex=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/ex" ready "{{ex}}" ex
-sh env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json > "{{dir}}/waiting.out" 2> "{{dir}}/waiting.err" & CCV_reader=$!
+sh env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json > "{{dir}}/waiting.out" 2> "{{dir}}/waiting.err" & CCV_reader=$!
 sh sleep 1; kill -0 "{{reader}}"
 sh : > "{{dir}}/ex.go"; wait "{{ex}}"; wait "{{reader}}"
 sh jq -es 'any(.[]; .kind == "git-cache" and .outcome == "miss") and any(.[]; .kind == "git-cache" and .outcome == "published") and .[-1].exit_code == 0' "{{dir}}/waiting.out" >/dev/null
@@ -757,13 +759,13 @@ step corrupt-winner-in-use-is-not-moved
 sh printf 'typelisp-package-cache-v1\nurl=%s\ncommit=stale\n' https://github.com/a/b.git > "{{entry}}/typelisp-cache-entry.txt"
 sh "{{dir}}/bin/probe{{exe}}" hold "{{lease}}" "$(cc_native_path "{{dir}}/corrupt-held")" "$(cc_native_path "{{dir}}/corrupt-held.go")" > "{{dir}}/corrupt-hold.out" 2> "{{dir}}/corrupt-hold.err" & CCV_holder=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/corrupt-held" ready "{{holder}}" hold
-exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
 exit 1
 stderr contains cache entry is corrupt and in use by another process
 sh grep -Fx commit=stale "{{entry}}/typelisp-cache-entry.txt"
 test ! -e "{{entry}}.corrupt.1"
 sh : > "{{dir}}/corrupt-held.go" && wait "{{holder}}"
-exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
 stdout contains prune_root
 test -d "{{entry}}.corrupt.1"
 sh ! grep -Fx commit=stale "{{entry}}/typelisp-cache-entry.txt"
@@ -798,3 +800,5 @@ exit 0
 test ! -e "{{dir}}/rm/tree"
 test -f "{{dir}}/outside-dir/sentinel"
 test -f "{{dir}}/outside"
+sh kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"

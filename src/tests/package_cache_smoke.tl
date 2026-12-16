@@ -7,7 +7,7 @@
   (import stdlib.fs_rooted_linux as native))
 (import package_cache_inventory as proof)
 (import git_checkout_inventory_core as inventory)
-(import stdlib.byte_buf_core as buffer)
+(import git_object_core as git)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.fs)
 (import stdlib.byte_buf)
@@ -215,6 +215,15 @@
       (not
         (string.eq stage-root (cache.package-cache-entry-path root (& key-a)))))))
 
+(define (package-cache-fixture-entry
+  [kind : inventory.GitInventoryKind]
+  [path : String]
+  [hex : (& str)]
+  [size : i64]) : inventory.GitInventoryEntry
+  (match (git.git-object-id-from-hex (Sha1) hex)
+    [(Ok id) (inventory.GitInventoryEntry kind path id.binary size)]
+    [(Err message) (io.panic (& message))]))
+
 (define (package-cache-write-fixture
   [stage : (&mut tx.Stage)]
   [key : (& cache.PackageCacheKey)]) : io.ResultIoUnit
@@ -224,28 +233,43 @@
       "(package (name \"inventory_fixture\") (version \"1\") (kind staticlib))\n"]
     [raw : String
       "tree 1588cb5c17f5a41f720bc67daa296d638ec51ac6\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"]
-    [row : String
-      "100644 blob dc7768497192bea319b0e79bc584e02eb6841f2d      68\ttypelisp.pkg"]
-    [out : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
-    (buffer.byte-buf-builder-append-string
-      (&mut out)
-      "040000 tree c21b2b64943bc265f7466fdf531d105376150bd2 -\tsrc")
-    (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
-    (buffer.byte-buf-builder-append-string
-      (&mut out)
-      "100644 blob b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0 5\tsrc/leaf")
-    (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
-    (buffer.byte-buf-builder-append-string (&mut out) row)
-    (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
+    [entries : (__tl_dyn-array inventory.GitInventoryEntry)
+      (__tl_make-array inventory.GitInventoryEntry 0)]
+    (__tl_array-push!
+      entries
+      (package-cache-fixture-entry
+        (Directory)
+        "src"
+        "c21b2b64943bc265f7466fdf531d105376150bd2"
+        0))
+    (__tl_array-push!
+      entries
+      (package-cache-fixture-entry
+        (Regular)
+        "src/leaf"
+        "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0"
+        5))
+    (__tl_array-push!
+      entries
+      (package-cache-fixture-entry
+        (Regular)
+        "typelisp.pkg"
+        "dc7768497192bea319b0e79bc584e02eb6841f2d"
+        68))
     (let
-      [listing : String (buffer.byte-buf-builder-finish-string (& out))]
+      [commit (package-cache-fixture-entry (Directory) "" (& key.commit) 0)]
+      [tree
+        (package-cache-fixture-entry
+          (Directory)
+          ""
+          "1588cb5c17f5a41f720bc67daa296d638ec51ac6"
+          0)]
       [decoded : inventory.GitCheckoutInventory
-        (match (proof.package-inventory-from-git
-          (& key.commit)
-          (& raw)
-          (& listing))
-          [(Ok value) value]
-          [(Err message) (io.panic message)])]
+        (inventory.GitCheckoutInventory
+          (Sha1)
+          commit.object-id
+          tree.object-id
+          entries)]
       [encoded : String
         (match (inventory.git-inventory-encode (& decoded))
           [(Ok value) value]
@@ -824,23 +848,6 @@
           (package-cache-expect-ok
             (package-cache-write-fixture (&mut second) key)
             "write second stage: ")
-          ;; Keep the tracked proof identical and exercise ordinary deep Git data
-          ;; in the stage which will lose the slot.
-          (let
-            [path : String (fs.path-join (& second-path) ".git")]
-            [depth : i64 0]
-            (package-cache-expect-ok
-              (fs.try-mkdir (& path))
-              "create Git fixture: ")
-            (while (< depth 65)
-              (set! path (fs.path-join (& path) "d"))
-              (package-cache-expect-ok
-                (fs.try-mkdir (& path))
-                "create deep stage directory: ")
-              (+= depth 1))
-            (package-cache-expect-ok
-              (cache.package-cache-write-file (& path) "leaf" "payload")
-              "write deep leaf: "))
           (match (tx.publish!
             (&mut first)
             (& staging)
@@ -863,6 +870,13 @@
           (package-cache-expect-ok
             (cache.package-cache-write-file (& entry) "target/out" "generated")
             "create derived output: ")
+          ;; So is the root `.git` of an entry published by host Git.
+          (package-cache-expect-ok
+            (fs.try-mkdir (& (fs.path-join (& entry) ".git")))
+            "create legacy Git directory: ")
+          (package-cache-expect-ok
+            (cache.package-cache-write-file (& entry) ".git/config" "legacy")
+            "create legacy Git file: ")
           (match (tx.publish!
             (&mut second)
             (& staging)
@@ -967,6 +981,22 @@
                 [(ReusedWinner) unit]
                 [_ (io.panic "second stage did not reuse winner")])]
             [(Err reason) (io.panic (& reason))])
+          ;; The stage which lost the slot is removed with deep untracked data.
+          (let
+            [path : String (fs.path-join (& second-path) "deep")]
+            [depth : i64 0]
+            (package-cache-expect-ok
+              (fs.try-mkdir (& path))
+              "create deep fixture: ")
+            (while (< depth 65)
+              (set! path (fs.path-join (& path) "d"))
+              (package-cache-expect-ok
+                (fs.try-mkdir (& path))
+                "create deep stage directory: ")
+              (+= depth 1))
+            (package-cache-expect-ok
+              (cache.package-cache-write-file (& path) "leaf" "payload")
+              "write deep leaf: "))
           (transaction-finish (&mut second) (& staging))
           (transaction-require
             (and

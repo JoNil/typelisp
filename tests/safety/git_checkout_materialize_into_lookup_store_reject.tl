@@ -26,7 +26,7 @@
         (& checked)
         (& root)
         record-lookup
-        rooted.never-cancelled
+        stage.never-cancelled
         (stage.Options false))
         [(Ok _) 0]
         [(Err _) 1]))))

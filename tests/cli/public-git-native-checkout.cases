@@ -1,0 +1,132 @@
+# Active GitHub pins are fetched, verified and checked out natively over the
+# loopback smart HTTP fixture. The production CLI runs with an empty PATH, so
+# no host Git can run on the client side; only the server runs upload-pack.
+do none
+target -
+opt -
+case gnc
+each sha1 sha256
+sh git init -q --initial-branch=main --object-format={{each}} "{{dir}}/d"
+sh mkdir -p "{{dir}}/d/src/deep" "{{dir}}/config/typelisp"
+sh printf '(package (name "dep") (version "1") (kind staticlib))\n' > "{{dir}}/d/typelisp.pkg"
+sh printf '(define answer : i64 42)\n' > "{{dir}}/d/src/lib.tl" && printf 'nested\n' > "{{dir}}/d/src/deep/data.txt"
+sh printf '#!/bin/sh\nexit 0\n' > "{{dir}}/d/run.sh" && chmod +x "{{dir}}/d/run.sh"
+sh git -C "{{dir}}/d" add -A && git -C "{{dir}}/d" update-index --chmod=+x run.sh
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m first
+sh CCV_first=$(git -C "{{dir}}/d" rev-parse HEAD)
+sh git -C "{{dir}}/d" config uploadpack.allowReachableSHA1InWant true
+sh printf '(define answer : i64 43)\n' > "{{dir}}/d/src/lib.tl"
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -am second && git -C "{{dir}}/d" tag stable
+sh CCV_second=$(git -C "{{dir}}/d" rev-parse HEAD)
+# Committed bytes, without the host's line-ending conversion.
+sh git -C "{{dir}}/d" -c core.autocrlf=false -c core.eol=lf archive --format=tar "{{first}}" | { mkdir "{{dir}}/expected" && tar -x -C "{{dir}}/expected"; }
+sh git -C "{{dir}}/d" cat-file commit "{{first}}" > "{{dir}}/expected.commit"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_refs_server.tl" --opt-level 0 -o "{{native-dir}}/refs{{exe}}" > /dev/null
+sh exec "{{dir}}/refs{{exe}}" "$(cc_native_path "$(command -v git)")" "{{native-dir}}" < /dev/null > "{{dir}}/server.log" 2>&1 & CCV_server=$!
+sh "{{dir}}/refs{{exe}}" "{{native-dir}}"
+sh CCV_cache="{{dir}}/p/target/typelisp/cache/packages/v2"
+sh CCV_entry="{{dir}}/p/target/typelisp/cache/packages/v2/git/$(printf 'https://github.com/a/b.git#%s' "{{first}}" | sha256sum | cut -d ' ' -f1)"
+file p/src/main.tl
+(define (main) : i64 0)
+end-file
+# Builds need the host toolchain on PATH. A Git there only records a call.
+file git-stub.tl
+(import stdlib.byte_buf)
+(import stdlib.env)
+(import stdlib.io)
+(define (main) : i64
+  (io.write-file
+    (& (env.var-value "TYPELISP_TEST_GIT_LOG"))
+    (byte_buf.str-as-bytes "git called\n"))
+  91)
+end-file
+sh mkdir -p "{{dir}}/bin" && "{{compiler}}" build "{{native-dir}}/git-stub.tl" --opt-level 0 -o "{{native-dir}}/bin/git{{exe}}" > /dev/null
+# The historical commit is not a ref tip, so only an exact want serves it.
+step historical
+file -x p/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies (fixed (github "a/b" (rev "{{first}}")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg"
+stderr empty
+sh test "$(grep -c '^FETCH POST /a/b.git/git-upload-pack ' "{{dir}}/requests")" = 1
+same "{{dir}}/expected.commit" "{{entry}}/.typelisp-cache-commit"
+sh test -x "{{entry}}/run.sh" && test ! -e "{{entry}}/.git"
+sh diff -r -x .typelisp-cache-commit -x .typelisp-cache-inventory -x .typelisp-cache-complete -x typelisp-cache-entry.txt "{{dir}}/expected" "{{entry}}"
+in file {{dir}}/p/typelisp.lock
+contains (commit "{{first}}")
+sh mkdir "{{dir}}/saved" && cp "{{entry}}/.typelisp-cache-inventory" "{{entry}}/typelisp-cache-entry.txt" "{{entry}}/.typelisp-cache-complete" "{{dir}}/saved/"
+step replay
+sh rm -rf "{{dir}}/p/target"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json > "{{dir}}/events"
+sh jq -es '([.[] | select(.kind == "git-cache") | .outcome] == ["miss", "published"]) and all(.[]; .kind != "git-invocation") and .[-1].exit_code == 0' "{{dir}}/events" > /dev/null
+sh for proof in .typelisp-cache-inventory typelisp-cache-entry.txt .typelisp-cache-complete; do cmp "{{dir}}/saved/$proof" "{{entry}}/$proof" || exit 1; done
+sh test "$(grep -c '^FETCH ' "{{dir}}/requests")" = 2
+test ! -e "{{dir}}/git.log"
+# Branch and tag pins list one filtered ref and fetch its tip.
+step refs
+file -x p/typelisp.pkg
+(package (name "pins") (version "1") (kind bin)
+  (dependencies
+    (branchpin (github "a/b" (branch "main")))
+    (tagpin (github "a/b" (tag "stable")))))
+end-file
+exec env PATH="" XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --update-lock
+stderr empty
+sh test "$(grep -Fc "(commit \"{{second}}\")" "{{dir}}/p/typelisp.lock")" = 2
+sh test "$(grep -c '^FETCH ' "{{dir}}/requests")" = 4
+step faults
+file faults
+set -eu
+root=$1
+cfg=$2/config
+compiler=$3
+cache=$root/p/target/typelisp/cache/packages/v2
+attempt() {
+    rm -rf "$root/p/target" "$root/p/typelisp.lock"
+    if env PATH="" XDG_CONFIG_HOME="$cfg" APPDATA="$cfg" "$compiler" fetch --manifest-path "$root/p/typelisp.pkg" > "$root/out" 2>&1; then
+        echo "accepted $1"; exit 1
+    fi
+    { grep -q 'GitHub dependency `fixed`' "$root/out" && grep -qF "$2" "$root/out"; } || { echo "$1"; cat "$root/out"; exit 1; }
+    if grep -Eq 'https?://|127\.0\.0\.1' "$root/out"; then cat "$root/out"; exit 1; fi
+    test -z "$(find "$cache/git" -mindepth 1 -maxdepth 1 ! -name "*.lock" ! -name "*.lease" -print -quit 2> /dev/null)"
+    test -z "$(find "$cache/_staging" -mindepth 1 -print -quit 2> /dev/null)"
+    test ! -f "$root/p/typelisp.lock"
+}
+# Pre-populate the claimed stage while the server holds the fetch.
+planted() {
+    : > "$root/fetch-pause"
+    rm -f "$root/fetch-paused"
+    ( attempt "$1" "$2" ) & child=$!
+    tries=0
+    while [ ! -e "$root/fetch-paused" ]; do
+        tries=$((tries + 1)); [ "$tries" -lt 600 ] || { echo "no pause"; exit 1; }
+        sleep 0.1
+    done
+    stage=$(find "$cache/_staging" -mindepth 1 -maxdepth 1 -type d)
+    case $1 in
+        extra) printf 'planted\n' > "$stage/extra.txt" ;;
+        directory) mkdir "$stage/src" ;;
+        file) printf 'planted\n' > "$stage/typelisp.pkg" ;;
+        dotgit) mkdir "$stage/.git" && printf 'x\n' > "$stage/.git/config" ;;
+    esac
+    rm "$root/fetch-pause"
+    wait "$child"
+}
+printf '(package (name "pins") (version "1") (kind bin)\n  (dependencies (fixed (github "a/b" (rev "%s")))))\n' "$4" > "$root/p/typelisp.pkg"
+attempt refused 'refused to serve the requested revision'
+printf '(package (name "pins") (version "1") (kind bin)\n  (dependencies (fixed (github "a/b" (rev "%s")))))\n' "$5" > "$root/p/typelisp.pkg"
+echo 300 > "$root/fetch-limit"
+attempt truncated 'returned an invalid pack'
+rm "$root/fetch-limit"
+planted extra 'unexpected checkout entries'
+planted directory 'could not write the checkout'
+planted file 'could not write the checkout'
+planted dotgit 'unexpected checkout entries'
+end-file
+sh CCV_missing=$(printf '%s' "{{first}}" | tr 0-9a-f 1-9a-f0)
+exec sh "{{dir}}/faults" "{{dir}}" "{{native-dir}}" "{{compiler}}" "{{missing}}" "{{first}}"
+stdout empty
+stderr empty
+sh kill "{{server}}" 2> /dev/null || :
+sh ! grep -q UNEXPECTED "{{dir}}/requests"
