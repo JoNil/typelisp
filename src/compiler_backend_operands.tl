@@ -3918,38 +3918,41 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
   [backend-state : be_state.CompilerBackendState]) : String
-  (if (>= (compiler-backend-forwarded-addr-of-src backend-state var-id) 0)
-    ""
-    (match (compiler-backend-emit-assignment-lookup
-      backend-state
+  (when
+    (>= (compiler-backend-forwarded-addr-of-src backend-state var-id) 0)
+    (return ""))
+  (let
+    [state (be_state.compiler-backend-state-function-state backend-state)]
+    (match (compiler-backend-function-assignment-lookup
+      state
       assignments
       var-id)
-      [(Some location)
-        (match location
-          [(Register home)
-            (let
-              [home-name : String
-                (compiler_abi.compiler-abi-register-spelling home)]
-              (str_cat.str-cat "    testq " home-name ", " home-name "\n"))]
-          [(RegisterPair _ _) ""]
-          [(or (Spill offset) (SpillPair offset _))
-            (str_cat.str-cat
-              "    cmpq $0, "
-              (compiler-backend-frame-offset-with-backend-state
-                backend-state
-                offset)
-              "\n")]
-          ;; A rematerialised home names no register to test here, and this
-          ;; function is also a pure query. Decline like the forwarded-addr arm
-          ;; above, so the caller materialises the value into a scavenged
-          ;; register (and flushes the emergency restore) instead of hardcoding
-          ;; %rax over a live value (#10919).
-          [_ ""])]
+      [(Some (Register home))
+        (if (and
+          (= home compiler_abi.compiler-reg-id-rax)
+          (=
+            (+ var-id 1)
+            (be_state.compiler-backend-function-state-i64
+              state
+              be_state.compiler-backend-function-i64-bool-call)))
+          "    testl %eax, %eax\n"
+          (let
+            [reg (compiler_abi.compiler-abi-register-spelling home)]
+            (str_cat.str-cat "    testq " reg ", " reg "\n")))]
+      [(Some (or (Spill offset) (SpillPair offset _)))
+        (str_cat.str-cat
+          "    cmpq $0, "
+          (compiler-backend-frame-offset-with-backend-state
+            backend-state
+            offset)
+          "\n")]
       [(No)
         (str_cat.str-cat
           "    cmpq $0, "
           (compiler-backend-slot-with-backend-state backend-state var-id)
-          "\n")])))
+          "\n")]
+      ;; Pure query: leave rematerialization and emergency restore to the caller (#10919).
+      [_ ""])))
 
 ;; SS-P5(b) / VG-P-B: the `cmov` mnemonic that reads a comparison's own flags.
 ;; `cmov<cc>` and `j<cc>` name the SAME condition codes, so this is the branch

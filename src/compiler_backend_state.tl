@@ -2392,6 +2392,7 @@
   (function-names (__tl_dyn-array String))
   (function-symbols (__tl_dyn-array String))
   (function-signatures (__tl_dyn-array CompilerBackendMaybeSignature))
+  (bool-returns (__tl_dyn-array bool))
   ;; By function slot: the hidden-argument index of an internal leading
   ;; return-storage function, which returns that argument as `u64` on every
   ;; path, or -1.
@@ -3238,8 +3239,12 @@
 ;; early divmod scratch; see compiler-backend-scratch-csr-save-mask.
 (define compiler-backend-function-i64-emit-scratch-csr-mask : i64
   32)
-(define compiler-backend-function-i64-count : i64
+
+;; One plus the immediately preceding call's normalized Bool result id, or zero.
+(define compiler-backend-function-i64-bool-call : i64
   33)
+(define compiler-backend-function-i64-count : i64
+  34)
 (define compiler-backend-function-bool-current-fn-win64 : i64
   0)
 (define compiler-backend-function-bool-addr-of-forwarding-enabled : i64
