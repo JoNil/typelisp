@@ -5416,6 +5416,60 @@ entry:
         0
         "linked index absent key must not scan whole-program spans"))))
 
+;; IR text parsed as a program; imported arrays get 16 MiB of storage.
+(define (ir-text-program [text : (& str)] [main? : bool]) : ir.CompilerIrProgram
+  (match (irt.program (string.copy text))
+    [(Program globals fns exts auth)
+      (for [i (iterator.range 0 exts.len)]
+        (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+          [(Extern
+              id
+              source
+              name
+              ty
+              abi
+              link
+              inputs
+              provided
+              storage
+              data?
+              _
+              cold?)
+            (set!
+              (array-ref exts.slots i)
+              (ir.CompilerIrExtern.Extern
+                id
+                source
+                name
+                ty
+                abi
+                link
+                inputs
+                provided
+                storage
+                data?
+                (match (& ty)
+                  [(Array _ _) (ir.CompilerIrGlobalStorage.Inline 16777216 8)]
+                  [_ (ir.CompilerIrGlobalStorage.Word)])
+                cold?))]))
+      (if main?
+        (let
+          [main-fn
+            (ir.CompilerIrFunction.Function
+              cbi.compiler-builtin-id-fix-main
+              (ir.compiler-ir-param-seq-empty)
+              (ast.AstType.I64)
+              1
+              (irt.blocks "entry:\n  return 0")
+              (ir.CompilerIrFunctionAbi.Ordinary)
+              false)]
+          (ir.CompilerIrProgram.Program
+            globals
+            (ir.compiler-ir-function-seq-prepend (& main-fn) (& fns))
+            exts
+            auth))
+        (ir.CompilerIrProgram.Program globals fns exts auth))]))
+
 ;; IR text emitted as one object without an entry.
 (define (ir-unit
   [text : (& str)]
@@ -5423,6 +5477,32 @@ entry:
   [lvl : i64]
   [closed? : bool]) : mir_obj.MirObjectUnit
   (ir-debug-unit text target lvl closed? false))
+
+;; IR text emitted as one closed executable image with a synthetic `main`, so
+;; switches are not disabled by library-object or COFF function sections.
+(define (ir-exec-unit
+  [text : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [lvl : i64]) : mir_obj.MirObjectUnit
+  (let
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [prog (ir-text-program text true)]
+    (be_state.compiler-backend-state-set-opt-level! st lvl)
+    (be_state.compiler-backend-state-set-closed-link! st true)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      st
+      (ast.ast-node-pool-reader-context-current)
+      prog
+      target
+      (be_state.CompilerBackendMode.Scalar)
+      (ir.compiler-source-spans-empty)
+      true
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok u) u]
+      [(Err d) (io.panic (deref d).message)])))
 
 (define (ir-debug-unit
   [text : (& str)]
@@ -5434,44 +5514,7 @@ entry:
     [st
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    [prog
-      (match (irt.program (string.copy text))
-        [(Program globals fns exts auth)
-          ;; IR text has no import storage: give an imported array 16 MiB.
-          (for [i (iterator.range 0 exts.len)]
-            (match (ir.compiler-ir-extern-seq-ref (& exts) i)
-              [(Extern
-                  id
-                  source
-                  name
-                  ty
-                  abi
-                  link
-                  inputs
-                  provided
-                  storage
-                  data?
-                  _
-                  cold?)
-                (set!
-                  (array-ref exts.slots i)
-                  (ir.CompilerIrExtern.Extern
-                    id
-                    source
-                    name
-                    ty
-                    abi
-                    link
-                    inputs
-                    provided
-                    storage
-                    data?
-                    (match (& ty)
-                      [(Array _ _)
-                        (ir.CompilerIrGlobalStorage.Inline 16777216 8)]
-                      [_ (ir.CompilerIrGlobalStorage.Word)])
-                    cold?))]))
-          (ir.CompilerIrProgram.Program globals fns exts auth)])]
+    [prog (ir-text-program text false)]
     (be_state.compiler-backend-state-set-opt-level! st lvl)
     (be_state.compiler-backend-state-set-closed-link! st closed?)
     (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -5556,7 +5599,7 @@ entry:
         (return 0))))
   -1)
 
-;; Source emitted as one closed executable object.
+;; Source emitted as one closed executable object; level 3 is -Os.
 (define (src-unit
   [src : (& str)]
   [target : be_state.CompilerBackendTarget]
@@ -5572,6 +5615,9 @@ entry:
               (be_state.compiler-backend-state-new
                 (ci.intern-compat-state-capture-active))]
             (be_state.compiler-backend-state-set-opt-level! st lvl)
+            (be_state.compiler-backend-state-set-optimize-for-size!
+              st
+              (= lvl 3))
             (be_state.compiler-backend-state-set-closed-link! st true)
             (let
               [u
@@ -9115,7 +9161,8 @@ entry:
       "a string used whole keeps both words")))
 
 ;; At -O2 a warm function that calls uses MIR when it has no loop, which may be
-;; a block that branches to itself, and no switch.
+;; a block that branches to itself; a switch alone is no loop. -Os keeps the
+;; warm switch on the legacy path.
 (test
   mir-loop-free-warm-functions-use-framed-mir
   (cbi.compiler-builtin-initialize-for-parse!)
@@ -9164,6 +9211,38 @@ head:
   branch %3, out, head
 out:
   return %2
+}
+function @switched(x=%0 : i64) -> i64 vars 3 {
+entry:
+  switch %0 base 0 [0:one, 1:two] default other
+one:
+  %1 = call g(1) : i64
+  return %1
+two:
+  %2 = call g(%0) : i64
+  return %2
+other:
+  return 0
+}
+function @swcase(x=%0 : i64) -> i64 vars 3 {
+entry:
+  jump head
+head:
+  %1 = phi [%0, entry], [%2, head] : i64
+  %2 = call g(%1) : i64
+  switch %2 base 0 [0:out, 1:head] default out
+out:
+  return %2
+}
+function @swdefault(x=%0 : i64) -> i64 vars 3 {
+entry:
+  jump head
+head:
+  %1 = phi [%0, entry], [%2, head] : i64
+  %2 = call g(%1) : i64
+  switch %2 base 0 [0:out] default head
+out:
+  return %2
 }"]
     [src
       "(define (warm_pick [k : i64] [n : i64]) : i64
@@ -9177,17 +9256,21 @@ out:
         (be_state.CompilerBackendTarget.Linux)
         (be_state.CompilerBackendTarget.Windows))]
       (let
-        [o2 (ir-unit (& text) target 2 true)]
-        [o1 (ir-unit (& text) target 1 true)]
+        [o2 (ir-exec-unit (& text) target 2)]
+        [o1 (ir-exec-unit (& text) target 1)]
         [sw (src-unit (& src) target 2)]
+        [sw-os (src-unit (& src) target 3)]
+        (test.assert-true
+          (>= (unit-fn-frame (& sw) "warm_pick") 0)
+          "a warm switch uses MIR")
         (test.assert-i64-eq
-          (unit-fn-frame (& sw) "warm_pick")
+          (unit-fn-frame (& sw-os) "warm_pick")
           -1
-          "a switch keeps the legacy path")
+          "-Os keeps a warm switch on the legacy path")
         (test.assert-true
           (>= (unit-fn-frame (& sw) "cold_pick") 0)
           "a cold switch uses MIR")
-        (for [name (array "straight" "joined")]
+        (for [name (array "straight" "joined" "switched")]
           (test.assert-true
             (>= (unit-fn-frame (& o2) name) 0)
             "a loop-free function uses MIR"))
@@ -9196,7 +9279,22 @@ out:
             (unit-fn-frame (& o2) name)
             -1
             "a loop keeps the legacy path")
-          (test.assert-true (>= (unit-fn-frame (& o1) name) 0) "-O1 uses MIR"))))))
+          (test.assert-true (>= (unit-fn-frame (& o1) name) 0) "-O1 uses MIR"))
+        (for [name (array "swcase" "swdefault")]
+          (test.assert-i64-eq
+            (unit-fn-frame (& o2) name)
+            -1
+            "a loop keeps the legacy path")
+          (match target
+            [(be_state.CompilerBackendTarget.Windows)
+              (test.assert-i64-eq
+                (unit-fn-frame (& o1) name)
+                -1
+                "Win64 -O1 function sections keep a switch on the legacy path")]
+            [_
+              (test.assert-true
+                (>= (unit-fn-frame (& o1) name) 0)
+                "-O1 uses MIR")]))))))
 
 ;; A pair that a function makes only to return takes no register of its own.
 (test

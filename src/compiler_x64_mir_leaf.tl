@@ -892,8 +892,20 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
+;; Whether a switch with default `dl` and `cases` has an edge to a block in
+;; `seen`.
+(define (switch-back-edge?
+  [seen : (& lmap.Map)]
+  [cases : (& ir.CompilerIrSwitchCaseSeq)]
+  [dl : i64]) : bool
+  (when (>= (lbl-of seen dl) 0) (return true))
+  (for [k (it.range 0 cases.len)]
+    (match (ir.compiler-ir-switch-case-seq-borrow cases k)
+      [(Case _ cl) (when (>= (lbl-of seen cl) 0) (return true))]))
+  false)
+
 ;; Whether `seq` runs each of its blocks at most once per call, with no edge to
-;; itself or back in IR order, and has no switch.
+;; itself or back in IR order.
 (define (loop-free? [seq : (& ir.CompilerIrBlockSeq)]) : bool
   (let
     [seen : lmap.Map (lmap.with-capacity seq.len)]
@@ -908,7 +920,11 @@
                 [(Jump t) (>= (lbl-of (& seen) t) 0)]
                 [(or (Branch _ t f) (TotalEnumBranch _ t f))
                   (or (>= (lbl-of (& seen) t) 0) (>= (lbl-of (& seen) f) 0))]
-                [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) true]
+                [(Switch _ _ cases dl) (switch-back-edge? (& seen) cases dl)]
+                [(TotalEnumSwitch _ _ cases dl trap)
+                  (or
+                    (switch-back-edge? (& seen) cases dl)
+                    (>= (lbl-of (& seen) trap) 0))]
                 [_ false]))
             (return false))]))
     true))
