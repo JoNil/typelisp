@@ -67,9 +67,7 @@
       out)))
 
 (define (locals) : (__tl_dyn-array core.OwnershipLocal)
-  (__tl_make-array
-    (core.OwnershipLocal (type-id 1) false (source 0))
-    (core.OwnershipLocal (type-id 1) false (source 0))))
+  (__tl_make-array (core.OwnershipLocal 1 false) (core.OwnershipLocal 1 false)))
 
 (define (places) : (__tl_dyn-array core.OwnershipPlace)
   (let
@@ -80,29 +78,14 @@
       (while (< owner 2)
         (let
           [base : i64 (* owner 3)]
-          [local : core.OwnershipLocalId (core.OwnershipLocalId (id) owner)]
           (begin
-            (set!
-              (array-ref out base)
-              (core.OwnershipPlace
-                local
-                (type-id 1)
-                core.OwnershipProjection.Root
-                (source 0)))
+            (set! (array-ref out base) (core.OwnershipPlace owner 1 -1 -1))
             (set!
               (array-ref out (+ base 1))
-              (core.OwnershipPlace
-                local
-                (type-id 0)
-                (core.OwnershipProjection.Field (place base) 0)
-                (source 0)))
+              (core.OwnershipPlace owner 0 base 0))
             (set!
               (array-ref out (+ base 2))
-              (core.OwnershipPlace
-                local
-                (type-id 0)
-                (core.OwnershipProjection.Field (place base) 1)
-                (source 0)))
+              (core.OwnershipPlace owner 0 base 1))
             (+= owner 1))))
       out)))
 
@@ -319,7 +302,8 @@
         (set!
           state.terminator
           (core.OwnershipTerminator.ReturnOwned
-            (core.OwnershipPlaceIds (__tl_make-array (root owner)))))
+            (core.OwnershipPlaceIds
+              (__tl_make-array (* (model.owner-index owner) 3)))))
         (set! state.terminal-event event)
         (set! state.finished? true))]
     [(model.Event.Exit)
@@ -327,7 +311,7 @@
         (set!
           state.terminator
           (core.OwnershipTerminator.Return
-            (core.OwnershipPlaceIds (__tl_make-array core.OwnershipPlaceId 0))))
+            (core.OwnershipPlaceIds (__tl_make-array i64 0))))
         (set! state.terminal-event event)
         (set! state.finished? true))]
     [(model.Event.Abort)
@@ -380,16 +364,25 @@
         (id)
         (types)
         (locals)
+        (__tl_make-array (source 0) (source 0))
         (places)
+        (__tl_make-array
+          (source 0)
+          (source 0)
+          (source 0)
+          (source 0)
+          (source 0)
+          (source 0))
         (__tl_make-array core.OwnershipLoan 0)
+        (__tl_make-array core.OwnershipSource 0)
         (cleanups)
         state.obligations
         (__tl_make-array
           (core.OwnershipBlock
             state.instructions
             state.sources
-            state.terminator
-            (source state.terminal-event)))
+            state.terminator))
+        (__tl_make-array (source state.terminal-event))
         (block 0)))))
 
 (define (point-event
@@ -404,7 +397,7 @@
     (if (=
       instruction-index
       (array-length (array-ref body.blocks 0).instructions))
-      (- (array-ref body.blocks 0).source.line 1)
+      (- (array-ref body.block-sources 0).line 1)
       (- (array-ref (array-ref body.blocks 0).sources instruction-index).line 1))))
 
 (define (actions-match?

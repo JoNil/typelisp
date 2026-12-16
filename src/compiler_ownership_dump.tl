@@ -144,23 +144,23 @@
       (text_buf.append!
         out
         (str_cat.str-cat
-          " "
-          (ownership-dump-place (& (array-ref operands.items i)))))
+          " %p"
+          (string.int->string (array-ref operands.items i))))
       (set! i (+ i 1)))
     (text_buf.render out)))
 
 (define (ownership-dump-terminator [term : (& term own.OwnershipTerminator)]) : String
   (match term
     [(own.OwnershipTerminator.Goto target)
-      (str_cat.str-cat "goto " (ownership-dump-block (& target)))]
+      (str_cat.str-cat "goto bb" (string.int->string target))]
     [(own.OwnershipTerminator.Branch condition yes no)
       (str_cat.str-cat
-        "branch "
-        (ownership-dump-place (& condition))
-        " "
-        (ownership-dump-block (& yes))
-        " "
-        (ownership-dump-block (& no)))]
+        "branch %p"
+        (string.int->string condition)
+        " bb"
+        (string.int->string yes)
+        " bb"
+        (string.int->string no))]
     [(own.OwnershipTerminator.Return operands)
       (ownership-dump-return-operands "return" operands)]
     [(own.OwnershipTerminator.ReturnOwned operands)
@@ -223,43 +223,39 @@
               "%l"
               (string.int->string i)
               " : %t"
-              (string.int->string (array-ref body.locals i).type.index)
+              (string.int->string (array-ref body.locals i).type)
               (if (array-ref body.locals i).parameter?
                 " parameter"
                 " local")
               (ownership-dump-source
-                (& (array-ref body.locals i).source)
+                (& (array-ref body.local-sources i))
                 body-path)
               "\n"))
           (set! i (+ i 1)))
         (set! i 0)
         (while (< i (array-length body.places))
-          (text_buf.append!
-            out
-            (str_cat.str-cat
-              "%p"
-              (string.int->string i)
-              " : %t"
-              (string.int->string (array-ref body.places i).type.index)
-              " = %l"
-              (string.int->string (array-ref body.places i).local.index)))
-          (match (& (array-ref body.places i).projection)
-            [(own.OwnershipProjection.Root) (text_buf.append! out " root")]
-            [(own.OwnershipProjection.Field parent ordinal)
-              (text_buf.append!
-                out
-                (str_cat.str-cat
-                  " field "
-                  (ownership-dump-place (& parent))
-                  " "
-                  (string.int->string ordinal)))])
-          (text_buf.append!
-            out
-            (str_cat.str-cat
-              (ownership-dump-source
-                (& (array-ref body.places i).source)
-                body-path)
-              "\n"))
+          (let
+            [place : (& body own.OwnershipPlace) (& (array-ref body.places i))]
+            (text_buf.append!
+              out
+              (str_cat.str-cat
+                "%p"
+                (string.int->string i)
+                " : %t"
+                (string.int->string place.type)
+                " = %l"
+                (string.int->string place.local)
+                (if (= place.parent -1)
+                  " root"
+                  (str_cat.str-cat
+                    " field %p"
+                    (string.int->string place.parent)
+                    " "
+                    (string.int->string place.field)))
+                (ownership-dump-source
+                  (& (array-ref body.place-sources i))
+                  body-path)
+                "\n")))
           (set! i (+ i 1)))
         (set! i 0)
         (while (< i (array-length body.loans))
@@ -272,16 +268,17 @@
                 (string.int->string i)
                 " = "
                 (if (own.ownership-loan-exclusive? loan)
-                  "exclusive "
-                  "shared ")
-                (ownership-dump-place (& loan.place))
-                (match (& loan.origin)
-                  [(own.OwnershipLoanOrigin.Direct) " direct"]
-                  [(own.OwnershipLoanOrigin.Parent parent)
-                    (str_cat.str-cat
-                      " parent "
-                      (ownership-dump-loan (& parent)))])
-                (ownership-dump-source (& loan.source) body-path)
+                  "exclusive %p"
+                  "shared %p")
+                (string.int->string loan.place)
+                (if (= loan.parent -1)
+                  " direct"
+                  (str_cat.str-cat
+                    " parent %loan"
+                    (string.int->string loan.parent)))
+                (ownership-dump-source
+                  (& (array-ref body.loan-sources i))
+                  body-path)
                 "\n"))
             (set! i (+ i 1))))
         (set! i 0)
@@ -398,7 +395,9 @@
               (str_cat.str-cat
                 "  "
                 (ownership-dump-terminator (& block.terminator))
-                (ownership-dump-source (& block.source) body-path)
+                (ownership-dump-source
+                  (& (array-ref body.block-sources i))
+                  body-path)
                 "\n"))
             (set! i (+ i 1))))
         (OwnershipDumpResult.Ok (text_buf.render out)))]))

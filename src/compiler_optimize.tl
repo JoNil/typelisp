@@ -42575,49 +42575,95 @@
         (+= suffix 1)))
     preds))
 
+(define (opt-sub-cf?
+  [a : (& ir.CompilerIrInstrSeq)]
+  [ai : i64]
+  [b : (& ir.CompilerIrInstrSeq)]
+  [bi : i64]) : bool
+  (match (& (array-ref a.slots ai))
+    [(BinOp _ (Sub) (Var x) (Var y) sty)
+      (match (& (array-ref b.slots bi))
+        [(BinOp _ op (Var p) (Var q) cty)
+          (and
+            (ir.ir-type-i64-or-u64? sty)
+            (or (and (= x p) (= y q)) (and (= x q) (= y p)))
+            (match op
+              [(or (Eq) (Ne)) (ir.ir-type-i64-or-u64? cty)]
+              [(or (Lt) (Le) (Gt) (Ge)) (= cty.bits 9)]
+              [_ false]))]
+        [_ false])]
+    [_ false]))
+
 (define (opt-bool-branch-chain-emit!
   [out : (&mut ir.CompilerIrBlockBuilder)]
   [instrs : (& ir.CompilerIrInstrSeq)]
-  [remove : (& (__tl_dyn-array bool))]
+  [remove : (&mut (__tl_dyn-array bool))]
+  [uses : (& (__tl_dyn-array i32))]
   [conjs : (& ir.CompilerIrInstrSeq)]
   [preds : OptLabelSet]
   [yes : i64]
   [no : i64]) : unit
-  (for [i (iterator.range 0 conjs.len)]
-    (let
-      [index (- (- conjs.len 1) i)]
-      [next
-        (if (= index 0)
-          yes
-          (opt-label-ref preds (- index 1)))]
-      [conj (ir.compiler-ir-instr-seq-ref conjs i)]
-      [dst (ir.compiler-ir-instr-dst-or (& conj) -1)]
-      [body
-        (ir.compiler-ir-instr-builder-with-capacity
-          (if (= i 0)
-            (+ instrs.len 1)
-            2))]
-      (when
-        (= i 0)
-        (for [slot (iterator.range 0 (- instrs.len 1))]
-          (let
-            [instr (ir.compiler-ir-instr-seq-ref instrs slot)]
-            [var (ir.compiler-ir-instr-dst-or (& instr) -1)]
-            (unless
-              (and
-                (>= var 0)
-                (< var (array-length remove))
-                (array-ref remove var))
-              (ir.compiler-ir-instr-builder-push! (&mut body) instr)))))
-      (ir.compiler-ir-instr-builder-push! (&mut body) conj)
-      (ir.compiler-ir-instr-builder-push!
-        (&mut body)
-        (Branch (Var dst) next no))
-      (ir.compiler-ir-block-builder-push!
-        out
-        (ir.CompilerIrBlock.Block
-          (opt-label-ref preds index)
-          (ir.compiler-ir-instr-builder-to-seq body))))))
+  (let
+    [sunk (__tl_make-array i64 conjs.len)]
+    [rlen (array-length remove)]
+    (for [slot (iterator.range 0 (- instrs.len 1))]
+      (let
+        [v (ir.compiler-ir-instr-dst-or (& (array-ref instrs.slots slot)) -1)]
+        [tot (opt-bool-branch-use-count uses v)]
+        (when (or (<= tot 0) (array-ref remove v)) (continue))
+        (for [i (iterator.range 0 (- conjs.len 1))]
+          (unless (= (array-ref sunk i) 0) (continue))
+          (unless (opt-sub-cf? instrs slot conjs i) (continue))
+          (for [j (iterator.range (+ i 1) conjs.len)]
+            (match (& (array-ref conjs.slots j))
+              [(BinOp cd _ l r _)
+                (unless (and (< cd rlen) (array-ref remove cd)) (continue))
+                (when (opt-value-is-var? l v) (-= tot 1))
+                (when (opt-value-is-var? r v) (-= tot 1))]
+              [_ unit]))
+          (when
+            (= tot 0)
+            (set! (array-ref remove v) true)
+            (set! (array-ref sunk i) (+ slot 1)))
+          (break))))
+    (for [i (iterator.range 0 conjs.len)]
+      (let
+        [index (- (- conjs.len 1) i)]
+        [next
+          (if (= index 0)
+            yes
+            (opt-label-ref preds (- index 1)))]
+        [conj (ir.compiler-ir-instr-seq-ref conjs i)]
+        [dst (ir.compiler-ir-instr-dst-or (& conj) -1)]
+        [body
+          (ir.compiler-ir-instr-builder-with-capacity
+            (if (= i 0)
+              (+ instrs.len 1)
+              3))]
+        (when
+          (= i 0)
+          (for [slot (iterator.range 0 (- instrs.len 1))]
+            (let
+              [instr (ir.compiler-ir-instr-seq-ref instrs slot)]
+              [var (ir.compiler-ir-instr-dst-or (& instr) -1)]
+              (when
+                (and (>= var 0) (< var rlen) (array-ref remove var))
+                (continue))
+              (ir.compiler-ir-instr-builder-push! (&mut body) instr))))
+        (when
+          (> (array-ref sunk i) 0)
+          (ir.compiler-ir-instr-builder-push!
+            (&mut body)
+            (ir.compiler-ir-instr-seq-ref instrs (- (array-ref sunk i) 1))))
+        (ir.compiler-ir-instr-builder-push! (&mut body) conj)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut body)
+          (Branch (Var dst) next no))
+        (ir.compiler-ir-block-builder-push!
+          out
+          (ir.CompilerIrBlock.Block
+            (opt-label-ref preds index)
+            (ir.compiler-ir-instr-builder-to-seq body)))))))
 
 (define (opt-bool-branch-chain-try
   [type-segment-bases : i64]
@@ -42707,7 +42753,8 @@
                       (opt-bool-branch-chain-emit!
                         (&mut out)
                         instrs
-                        (& remove)
+                        (&mut remove)
+                        uses
                         (& conjs)
                         preds
                         yes
@@ -75108,8 +75155,8 @@
               (Var count-var))])]
       [room : i64 (opt-bce-version-alloc-var cell)]
       (opt-bce-guard-binop! (&mut acc.instrs) room (Sub) (deref length) start)
-      (opt-bce-version-cond-typed cell (Le) (& start) length (U64) acc)
       (opt-bce-version-cond-typed cell (Le) (& count) (& (Var room)) (U64) acc)
+      (opt-bce-version-cond-typed cell (Le) (& start) length (U64) acc)
       (opt-bce-version-cond-counter-seen acc))))
 
 ;; --- index-family fan subsumption -----------------------------------------------
@@ -97429,6 +97476,9 @@
         [index : i64 (- terminator-index 1)]
         (set! plan.targets-loaded? false)
         (set! plan.block-moved? false)
+        (when
+          (and (> index 0) (opt-sub-cf? instrs (- index 1) instrs index))
+          (set! (array-ref block-removed (- index 1)) 1))
         (while (>= index 0)
           (when
             (= (array-ref block-removed index) 0)

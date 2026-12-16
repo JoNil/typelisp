@@ -19837,20 +19837,22 @@
                           (& source)
                           next)])])])])])))
 
+;; The expression a place expression's projections start from: a binder or
+;; any other value expression (a call, a deref).
+(define (tc-selected-place-root-id [ctx : TcContext] [id : i64]) : i64
+  (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx id)))
+    [(or (ast.AstExpr.StructGet receiver _) (ast.AstExpr.TupleRef receiver _)
+         (ast.AstExpr.ArrayRef receiver _) (ast.AstExpr.BoxGet receiver)
+         (ast.AstExpr.BoxTake receiver)
+         (ast.AstExpr.MacroExpansion receiver _ _))
+      (tc-selected-place-root-id ctx receiver)]
+    [_ id]))
+
 ;; The binder name a place expression is rooted at, or -1.
 (define (tc-selected-place-root-name [ctx : TcContext] [id : i64]) : i64
-  (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx id)))
+  (match (ast.ast-expr-unspan
+    (& (tc-context-expr-get ctx (tc-selected-place-root-id ctx id))))
     [(ast.AstExpr.Var name) name]
-    [(ast.AstExpr.StructGet receiver _)
-      (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.TupleRef receiver _)
-      (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.ArrayRef receiver _)
-      (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.BoxGet receiver) (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.BoxTake receiver) (tc-selected-place-root-name ctx receiver)]
-    [(ast.AstExpr.MacroExpansion expanded _ _)
-      (tc-selected-place-root-name ctx expanded)]
     [_ -1]))
 
 ;; The tails of a store receiver that selects its place through control flow
@@ -76439,8 +76441,9 @@
 ;; inferred once against the place's value type; the occurrence replaces the
 ;; formed place's value and yields the old one. That value is the place's own,
 ;; never a view of a reference on its path: `replace!` writes the place
-;; exclusively and the old value leaves it owned, so the occurrence, its
-;; replacement and its result have the formed place's own type.
+;; exclusively and the old value leaves it owned, so the occurrence and its
+;; replacement have the formed place's own type, and its result that type
+;; with the arena regions the place is read with.
 (define (tc-infer-selected-replace
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -76516,6 +76519,7 @@
                           (tc-infer-selected-replace-value
                             ctx
                             env
+                            place-id
                             place
                             place-ty
                             own-ty
@@ -76528,6 +76532,7 @@
                         (tc-infer-selected-replace-value
                           ctx
                           env
+                          place-id
                           place
                           (deref (& place-ty))
                           place-ty
@@ -76537,6 +76542,53 @@
                           formed
                           TcSelectedSink.Query)])]))]))])))
 
+;; The type of the value `replace!` takes out of place `place-id` of own type
+;; `own-ty`: it still lives where the place does, so it keeps every arena region
+;; of the place's read type `place-ty` and of its root's type, whose reference
+;; lifetime is the arena of an arena value it borrows, or a local whose arena
+;; regions it keeps (#11916). The root is a binder or a value such as a call
+;; returning `&mut`. Any other view tag is no arena and is not kept; a root
+;; whose type is unknown keeps the active arena.
+(define (tc-replace-old-value-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [place-id : i64]
+  [own-ty : ast.AstType]
+  [place-ty : (& place-ty ast.AstType)]) : ast.AstType
+  (let
+    [joined : ast.AstType (tc-type-join-regions env own-ty place-ty)]
+    [root-id : i64 (tc-selected-place-root-id ctx place-id)]
+    (match (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx root-id)))
+      [(ast.AstExpr.Var root)
+        (let
+          [leading : i64 (tc-global-effect-name-part ctx root true)]
+          (tc-lookup-id
+            env
+            (if (< leading 0)
+              root
+              leading)))]
+      [_ (tc-expr-id ctx env root-id)])
+      [(ResultTcType.Ok root-ty)
+        (let
+          [kept : ast.AstType (tc-type-join-regions env joined (& root-ty))]
+          ;; A borrow of an arena value has the arena as its lifetime; a
+          ;; borrow of a local has the local's, whose arena regions it keeps.
+          (match (tc-type-strip-region-ref (& root-ty))
+            [(or (Ref lifetime _) (MutRef lifetime _))
+              (cond
+                [(not (tc-selected-arena-region? env lifetime))
+                  (match (tc-lookup-id env lifetime)
+                    [(ResultTcType.Ok borrowed)
+                      (tc-type-join-regions env kept (& borrowed))]
+                    [(ResultTcType.Err _) kept])]
+                [(tc-type-contains-region kept lifetime) kept]
+                [else (ast.ast-ty-region lifetime (& kept))])]
+            [_ kept]))]
+      [(ResultTcType.Err _)
+        (match (tc-active-region env)
+          [(Some region) (ast.ast-ty-region region (& joined))]
+          [(No) joined])])))
+
 ;; The replacement of `replace!` into the formed place of own type `own-ty`
 ;; (`place-ty` is its typing): inferred against that type, validated, and
 ;; moved in. A replacement of another graph
@@ -76545,6 +76597,7 @@
 (define (tc-infer-selected-replace-value
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [place-id : i64]
   [place : ast.AstExpr]
   [place-ty : ast.AstType]
   [own-ty : ast.AstType]
@@ -76575,6 +76628,8 @@
     [(TcSelectedResult.Err message after) (TcSelectedResult.Err message after)]
     [(TcSelectedResult.Ok replacement-ty value after)
       (let
+        [old-ty : ast.AstType
+          (tc-replace-old-value-type ctx env place-id own-ty (& place-ty))]
         [direct-var-place? : bool
           (match (ast.ast-expr-unspan-with-segment-bases
             (tc-context-expr-bases ctx)
@@ -76648,7 +76703,7 @@
                     syntax
                     (& source)
                     (tc-selected-place-assign
-                      (ResultTcType.Ok own-ty)
+                      (ResultTcType.Ok old-ty)
                       true
                       syntax
                       (tc-ownership-source-copy (& source))
@@ -76656,14 +76711,14 @@
                       value
                       after)))
                 (tc-selected-place-assign
-                  (ResultTcType.Ok own-ty)
+                  (ResultTcType.Ok old-ty)
                   true
                   syntax
                   source
                   formed
                   value
                   after))
-              (tc-selected-unrepresented (ResultTcType.Ok own-ty) after))]))]))
+              (tc-selected-unrepresented (ResultTcType.Ok old-ty) after))]))]))
 
 ;; Validate the replacement after inference.
 ;; --- `with` resource scopes (SPEC 5.19, #8449) -------------------------------

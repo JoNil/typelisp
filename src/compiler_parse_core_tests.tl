@@ -843,6 +843,9 @@
       "(include-str payload data.txt)"
       "parse: include-str path must be a string")
     (compiler-parse-error-ok?
+      "(include-str payload data.txt extra)"
+      "parse: include-str path must be a string")
+    (compiler-parse-error-ok?
       "(include-str payload \"data.txt\" extra)"
       "parse: include-str expects exactly two operands")
     (compiler-parse-error-ok?
@@ -867,6 +870,9 @@
       "(include-str-comptime payload data.txt)"
       "parse: include-str-comptime path must be a string")
     (compiler-parse-error-ok?
+      "(include-str-comptime payload data.txt extra)"
+      "parse: include-str-comptime path must be a string")
+    (compiler-parse-error-ok?
       "(include-str-comptime payload \"data.txt\" extra)"
       "parse: include-str-comptime expects exactly two operands")))
 
@@ -886,6 +892,9 @@
       "parse: include-str-lzss name must be a symbol")
     (compiler-parse-error-ok?
       "(include-str-lzss payload data.txt)"
+      "parse: include-str-lzss path must be a string")
+    (compiler-parse-error-ok?
+      "(include-str-lzss payload data.txt extra)"
       "parse: include-str-lzss path must be a string")
     (compiler-parse-error-ok?
       "(include-str-lzss payload \"data.txt\" extra)"
@@ -909,6 +918,9 @@
       "parse: include-bin name must be a symbol")
     (compiler-parse-error-ok?
       "(include-bin payload data.bin)"
+      "parse: include-bin path must be a string")
+    (compiler-parse-error-ok?
+      "(include-bin payload data.bin extra)"
       "parse: include-bin path must be a string")
     (compiler-parse-error-ok?
       "(include-bin payload \"data.bin\" extra)"

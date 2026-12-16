@@ -300,14 +300,6 @@
   (end-line i32)
   (end-col i32))
 
-(define (ast-source-span-box-shared-view [value : (Box AstSourceSpan)]) : AstSourceSpan
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstSourceSpan))))))
-
 (define (ast-source-span
   [start-line : i64]
   [start-col : i64]
@@ -896,26 +888,6 @@
         (clone-ast-pattern (& (array-ref items.slots index)))))
     (AstPatternList slots items.len)))
 
-;; A Box owns its payload, so by-value ownership correctly forbids extracting an
-;; owner-bearing list with `__tl-box-place`. These read-only walkers need the
-;; same shallow handle view used by arena-backed AST nodes, not ownership of the
-;; boxed allocation itself.
-(define (ast-pattern-list-box-shared-view [value : (Box AstPatternList)]) : AstPatternList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstPatternList))))))
-
-(define (ast-extern-metadata-box-shared-view [value : (Box AstExternMetadata)]) : AstExternMetadata
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstExternMetadata))))))
-
 (defenum AstLetBinding
   (Binding i64 AstMaybeType i64))
 
@@ -947,14 +919,6 @@
 (defenum AstLambda
   (Lambda AstParamList AstMaybeType i64))
 
-(define (ast-lambda-box-shared-view [value : (Box AstLambda)]) : AstLambda
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstLambda))))))
-
 (define (ast-param-list-shallow-copy [value : (& value AstParamList)]) : AstParamList
   (let
     [count : i64 value.len]
@@ -975,27 +939,11 @@
 (defenum AstSpmdScan
   (Scan AstReduceOp i64 AstType i64 i64 i64 AstType i64 i64 i64))
 
-(define (ast-spmd-scan-box-shared-view [value : (Box AstSpmdScan)]) : AstSpmdScan
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstSpmdScan))))))
-
 ;; Boxed payload for `AstExpr.SpmdCompact`. The compact surface carries the
 ;; logical range binding, the selected-output slot binding, its uniform initial
 ;; cursor, the predicate, and the selected-only body.
 (defenum AstSpmdCompact
   (Compact i64 AstType i64 i64 i64 AstType i64 i64 i64))
-
-(define (ast-spmd-compact-box-shared-view [value : (Box AstSpmdCompact)]) : AstSpmdCompact
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstSpmdCompact))))))
 
 ;; Boxed payloads for wide AstExpr variants.
 ;; AstExpr.Let inlines AstLetBindingList; AstExpr.SpmdReduce has
@@ -1003,24 +951,8 @@
 (defenum AstLet
   (Let AstLetBindingList i64))
 
-(define (ast-let-box-shared-view [value : (Box AstLet)]) : AstLet
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstLet))))))
-
 (defenum AstSpmdReduce
   (Reduce AstReduceOp i64 AstType i64 i64 i64 i64))
-
-(define (ast-spmd-reduce-box-shared-view [value : (Box AstSpmdReduce)]) : AstSpmdReduce
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstSpmdReduce))))))
 
 ;; Boxed payloads for wide AstExpr variants.
 ;; AstExpr.Foreach inlines an AstType plus four scalars;
@@ -1034,14 +966,6 @@
 (defenum AstForeach
   (Foreach i64 AstType i64 i64 i64)
   (Foreach2 i64 AstType i64 i64 i64 AstType i64 i64 i64))
-
-(define (ast-foreach-box-shared-view [value : (Box AstForeach)]) : AstForeach
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstForeach))))))
 
 (defenum AstWithResource
   (WithResource AstResourceBindingList AstExprList))
@@ -1060,14 +984,6 @@
 ;; one word.
 (defenum AstMatch
   (Match i64 AstMatchArmList))
-
-(define (ast-match-box-shared-view [value : (Box AstMatch)]) : AstMatch
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstMatch))))))
 
 (defenum AstExpr
   (Spanned i64 AstSourceSpan)
@@ -11268,11 +11184,6 @@
   [index : i64]) : bool
   (match (ast-decl-list-unwrapped-ref-at v index)
     [(Import _ _) true]
-    [_ false]))
-
-(define (ast-decl-unwrapped-module-or-import? [decl : (& AstDecl)]) : bool
-  (match (ast-decl-unwrapped-ref decl)
-    [(or (Module _) (Import _ _)) true]
     [_ false]))
 
 (define (ast-decl-list-unwrapped-module-or-import-at?

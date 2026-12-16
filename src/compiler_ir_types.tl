@@ -3985,13 +3985,6 @@
   [index : i64]) : (& seq CompilerIrSpmdPrivateParam)
   (& (array-ref seq.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-spmd-private-param-seq-ref
-  [seq : (& CompilerIrSpmdPrivateParamSeq)]
-  [index : i64]) : CompilerIrSpmdPrivateParam
-  (compiler-ir-array-shared-view seq.slots index))
-
 (define (compiler-ir-function-abi-private [abi : CompilerIrSpmdPrivateAbi]) : CompilerIrFunctionAbi
   (SpmdPrivate (box abi)))
 
