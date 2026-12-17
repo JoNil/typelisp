@@ -388,13 +388,14 @@
     0))
 
 ;; Contiguous id set: `slots[0, len)` holds the members oldest first, so the old
-;; head-first cons walk is the descending index walk. `lower-id-set-insert` is
-;; persistent and copies into a right-sized array, because callers keep both a
-;; set and an extension of it live at the same time. Only the reach worklist,
-;; which threads one state linearly, uses the in-place push/pop pair.
+;; head-first cons walk is the descending index walk. Inline lookup scans at
+;; most 128 slots; membership past that spills into a lazy fallback map.
+;; `lower-id-set-insert` is persistent and copies into a right-sized array,
+;; because callers keep both a set and an extension of it live at the same time.
 (defstruct LowerIdSet
   (slots (__tl_dyn-array i64))
-  (len i64))
+  (len i64)
+  (fallback lower_i64_i64_map.Map))
 
 (defenum LowerSpmdScalarCallContext
   (No)
@@ -414,12 +415,17 @@
   (values (__tl_dyn-array ast.AstExpr))
   (len i64))
 
-;; Function reachability is ID-native. `all-functions` maps the canonical
-;; logical ID to a dense slot, `reachable` is slot-keyed, and the worklist/body
-;; index carry the same logical ID. Display strings never participate in graph
-;; identity.
+;; Reachability keys dense slots; used types: 32 KiB bitset + structural fallback.
+(defstruct LowerUsedTypes
+  (bits (__tl_dyn-array i64))
+  (fallback lower_i64_i64_map.Map)
+  (len i64))
+
+(define (lower-used-types-empty) : LowerUsedTypes
+  (LowerUsedTypes (__tl_make-array i64 4096) (lower_i64_i64_map.new) 0))
+
 (defenum LowerUsedTypePathSeed
-  (Seed lower_i64_i64_map.Map bool))
+  (Seed LowerUsedTypes bool))
 
 ;; A body, its name cache, its declaration path owner, and the dense key of
 ;; that cache: bodies sharing a key resolve every name the same way.
@@ -567,10 +573,10 @@
   ;; Names some place-writing form of the scanned body may write through.
   ;; Only meaningful while `written-roots-complete`; an unscanned or spliced
   ;; body answers "every name is written".
-  (written-roots lower_i64_i64_map.Map)
+  (written-roots LowerIdSet)
   (written-roots-complete bool)
   ;; Right-hand-side expression ids of the `set!` forms inside some loop.
-  (loop-set-values lower_i64_i64_map.Map)
+  (loop-set-values LowerIdSet)
   ;; -1 unavailable; otherwise the exact canonical quick-precheck result.
   (address-precheck i64)
   ;; Direct `Var` names borrowed with `(& name)` inside a loop during the body
@@ -585,9 +591,9 @@
 (define (lower-function-facts-empty) : LowerFunctionFacts
   (LowerFunctionFacts
     false
-    (lower_i64_i64_map.with-capacity 0)
+    (lower-id-set-empty)
     false
-    (lower_i64_i64_map.with-capacity 0)
+    (lower-id-set-empty)
     -1
     (__tl_make-array i64 0)
     true
@@ -724,9 +730,7 @@
   [reach-active-runtime-paths
     : lower_i64_i64_map.Map
     (lower_i64_i64_map.with-capacity 8)]
-  [reach-active-body-used-types
-    : lower_i64_i64_map.Map
-    (lower_i64_i64_map.with-capacity 8)]
+  [reach-active-body-used-types : LowerUsedTypes (lower-used-types-empty)]
   [current-source-path-id : i64 0]
   [expression-source-path-id : i64 -1]
   [spmd-source-present : bool true]
@@ -1377,10 +1381,10 @@
     (lower_i64_i64_map.with-capacity 8))
   (compiler-lower-state-set-reach-active-body-used-types!
     state
-    (lower_i64_i64_map.with-capacity 8)))
+    (lower-used-types-empty)))
 
 (defstruct LowerReachState
-  (reachable lower_i64_i64_map.Map)
+  (reachable (__tl_dyn-array bool))
   (worklist LowerIdSet)
   (owner-address i64)
   (bases i64)
@@ -4001,7 +4005,9 @@
       (ast.ast-expr-span-wrapper-inner id)
       (let
         [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools id)]
-        (if (string.eq (ast.ast-expr-kind-name (& expr)) "spanned")
+        (if (=
+          (ast.ast-expr-storage-tag (& expr))
+          ast.ast-expr-spanned-storage-tag)
           (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids (& expr))) 0 -1)
           -1)))))
 
@@ -8846,19 +8852,27 @@
         (set! (array-ref epochs.arenas epoch) 0))
       (set! epochs.released (+ epoch 1)))))
 
+(define (lower-id-set-empty-fallback) : lower_i64_i64_map.Map
+  (lower_i64_i64_map.Map
+    (__tl_make-array lower_i64_i64_map.GeneratedHashmapSlot 0)
+    0
+    0))
+
 (define (lower-id-set-empty) : LowerIdSet
-  (LowerIdSet (__tl_make-array i64 0) 0))
+  (LowerIdSet (__tl_make-array i64 0) 0 (lower-id-set-empty-fallback)))
 
 (define (lower-id-set-contains? [items : (& items LowerIdSet)] [name : i64]) : bool
   (let
-    [index : i64 items.len]
-    [found : bool false]
-    (while (and (not found) (> index 0))
+    [index : i64
+      (if (> items.len 128)
+        128
+        items.len)]
+    (while (> index 0)
       (-= index 1)
-      (if (= (array-ref items.slots index) name)
-        (set! found true)
-        unit))
-    found))
+      (when (= (array-ref items.slots index) name) (return true)))
+    (and
+      (> items.fallback.len 0)
+      (lower_i64_i64_map.contains? (& items.fallback) name))))
 
 (define (lower-id-set-copy [items : (& LowerIdSet)] [extra : i64]) : LowerIdSet
   (let
@@ -8866,7 +8880,7 @@
     [slots : (__tl_dyn-array i64) (__tl_make-array i64 (+ len extra))]
     (for [index (iterator.range 0 len)]
       (set! (array-ref slots index) (array-ref items.slots index)))
-    (LowerIdSet slots len)))
+    (LowerIdSet slots len (lower_i64_i64_map.clone-map (& items.fallback)))))
 
 (define (lower-id-set-insert-ref [items : (& LowerIdSet)] [name : i64]) : LowerIdSet
   (if (lower-id-set-contains? items name)
@@ -8878,16 +8892,41 @@
     items
     (lower-id-set-push (lower-id-set-copy (& items) 1) name)))
 
+(define (lower-id-set-append! [items : (&mut items LowerIdSet)] [name : i64]) : unit
+  (let
+    [len : i64 items.len]
+    [cap : i64 (array-length items.slots)]
+    (when
+      (>= len cap)
+      (let
+        [doubled : i64 (* cap 2)]
+        [next-cap : i64
+          (if (< doubled 8)
+            8
+            doubled)]
+        [slots : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
+        (for [index (iterator.range 0 len)]
+          (set! (array-ref slots index) (array-ref items.slots index)))
+        (set! items.slots slots)))
+    (set! (array-ref items.slots len) name)
+    (when
+      (>= len 128)
+      (when
+        (= items.fallback.len 0)
+        (set! items.fallback (lower_i64_i64_map.with-capacity 256)))
+      (lower_i64_i64_map.insert-ref! (&mut items.fallback) name 1))
+    (set! items.len (+ len 1))))
+
 ;; Push on an exclusively owned set, reusing its backing array. Popping just shrinks `len`,
 ;; which is why the spare tail slot is overwritten in place when it exists.
 (define (lower-id-set-push [items : LowerIdSet] [name : i64]) : LowerIdSet
   (let
-    [slots : (__tl_dyn-array i64) items.slots]
-    [len : i64 items.len]
-    (if (< len (array-length slots))
-      (set! (array-ref slots len) name)
-      (__tl_array-push! slots name))
-    (LowerIdSet slots (+ len 1))))
+    [next : LowerIdSet items]
+    (lower-id-set-append! (&mut next) name)
+    next))
+
+(define (lower-id-set-add! [items : (&mut items LowerIdSet)] [name : i64]) : unit
+  (unless (lower-id-set-contains? items name) (lower-id-set-append! items name)))
 
 (define (lower-spmd-inline-empty-helper-stack) : LowerIdSet
   (lower-id-set-empty))
@@ -9104,10 +9143,10 @@
     [complete : bool
       (unsafe
         (deref data).facts.written-roots-complete)]
-    [roots : lower_i64_i64_map.Map
+    [roots : LowerIdSet
       (unsafe
         (deref data).facts.loop-set-values)]
-    (or (not complete) (lower_i64_i64_map.contains? (& roots) value-id))))
+    (or (not complete) (lower-id-set-contains? (& roots) value-id))))
 
 ;; A synthesized helper changes this function's analyzed body. Keep all
 ;; body-derived proofs, including the fused quick summary, invalid together.
@@ -9133,10 +9172,10 @@
     [complete : bool
       (unsafe
         (deref data).facts.written-roots-complete)]
-    [roots : lower_i64_i64_map.Map
+    [roots : LowerIdSet
       (unsafe
         (deref data).facts.written-roots)]
-    (or (not complete) (lower_i64_i64_map.contains? (& roots) name))))
+    (or (not complete) (lower-id-set-contains? (& roots) name))))
 
 (define (compiler-lower-function-state-recursion-detected?
   [state : CompilerLowerFunctionState]) : bool
@@ -11019,15 +11058,14 @@
                           (tc_core.tc-pattern-add-bound-name-ids (& pat) Nil))]
                       [bound : LowerIdSet (lower-id-set-empty)]
                       [sh : LowerIdSet (lower-id-set-copy (& shadowed) 0)]
-                      [outer-len : i64 children.outer.len]
+                      [saved-outer : LowerIdSet
+                        (lower-id-set-copy (& children.outer) 0)]
                       (while (not (tc_core.tc-name-id-list-empty? bs))
                         (let
                           [n : i64 (tc_core.tc-name-id-list-head bs)]
-                          (set! bound (lower-id-set-insert bound n))
-                          (set! sh (lower-id-set-insert sh n))
-                          (set!
-                            children.outer
-                            (lower-id-set-insert-ref (& children.outer) n)))
+                          (lower-id-set-add! (&mut bound) n)
+                          (lower-id-set-add! (&mut sh) n)
+                          (lower-id-set-add! (&mut children.outer) n))
                         (set! bs (tc_core.tc-name-id-list-rest bs)))
                       (let
                         [be (lower-context-expr-get ctx body)]
@@ -11041,7 +11079,7 @@
                             (& sub)
                             (& sh)
                             children)]
-                        (set! children.outer.len outer-len)
+                        (set! children.outer saved-outer)
                         (ast.ast-match-arm-list-push
                           (&mut out)
                           (ast.ast-match-arm
@@ -11273,15 +11311,10 @@
   (match (lower_i64_i64_map.get all-functions logical-id)
     [(LookupMissing) unit]
     [(LookupFound slot)
-      (unless
-        (lower_i64_i64_map.contains? (& state.reachable) slot)
-        (lower_i64_i64_map.insert-ref! (&mut state.reachable) slot 1)
-        (let
-          [len : i64 state.worklist.len]
-          (if (< len (array-length state.worklist.slots))
-            (set! (array-ref state.worklist.slots len) logical-id)
-            (__tl_array-push! state.worklist.slots logical-id))
-          (set! state.worklist.len (+ len 1))))]))
+      (when
+        (not (array-ref state.reachable slot))
+        (set! (array-ref state.reachable slot) true)
+        (lower-id-set-append! (&mut state.worklist) logical-id))]))
 
 (define (lower-runtime-prelude-string-helper-id
   [session : cis.InternStructuralSessionHandle]
@@ -12530,15 +12563,15 @@
 ;; slot through the same map the reach walk used and test membership by i64.
 (define (lower-reach-slot-set-contains-id?
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
-  [reachable : (& reachable lower_i64_i64_map.Map)]
+  [reachable : (& reachable (__tl_dyn-array bool))]
   [logical-id : i64]) : bool
   (match (lower_i64_i64_map.get (& all-functions) logical-id)
     [(LookupMissing) false]
-    [(LookupFound slot) (lower_i64_i64_map.contains? (& reachable) slot)]))
+    [(LookupFound slot) (array-ref reachable slot)]))
 
 (define (lower-function-kept-by-reach-or-dispatch?
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
-  [reachable : (& reachable lower_i64_i64_map.Map)]
+  [reachable : (& reachable (__tl_dyn-array bool))]
   [dispatch-variants : (& dispatch-variants lower_i64_i64_map.Map)]
   [logical-id : i64]) : bool
   (or
@@ -12613,13 +12646,33 @@
         base-id)
       base-id)))
 
+(define (lower-used-types-add! [used : (&mut used LowerUsedTypes)] [key : i64]) : unit
+  (if (and (>= key 0) (< key 262144))
+    (let
+      [w : i64 (shr key 6)]
+      [m : i64 (shl 1 (bit-and key 63))]
+      (unless
+        (!= (bit-and (array-ref used.bits w) m) 0)
+        (set! (array-ref used.bits w) (bit-or (array-ref used.bits w) m))
+        (set! used.len (+ used.len 1))))
+    (when
+      (lower_i64_i64_map.insert-if-absent-ref! (&mut used.fallback) key 1)
+      (set! used.len (+ used.len 1)))))
+
+(define (lower-used-types-contains?
+  [used : (& used LowerUsedTypes)]
+  [key : i64]) : bool
+  (if (and (>= key 0) (< key 262144))
+    (!= (bit-and (array-ref used.bits (shr key 6)) (shl 1 (bit-and key 63))) 0)
+    (lower_i64_i64_map.contains? (& used.fallback) key)))
+
 (define (lower-used-type-name-add
   [session : cis.InternStructuralSessionHandle]
-  [used : lower_i64_i64_map.Map]
-  [name : i64]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [name : i64]) : LowerUsedTypes
   (let
-    [with-source : lower_i64_i64_map.Map used]
-    (lower_i64_i64_map.insert-ref! (&mut with-source) name 1)
+    [with-source : LowerUsedTypes used]
+    (lower-used-types-add! (&mut with-source) name)
     (if (or
       (lower-session-name-qualified? session name)
       (>= (lower-session-name-first-dot-id session name) 0))
@@ -12627,38 +12680,37 @@
         [leaf : i64 (lower-used-type-name-leaf-id session name)]
         (if (< leaf 0)
           unit
-          (lower_i64_i64_map.insert-ref! (&mut with-source) leaf 1))
+          (lower-used-types-add! (&mut with-source) leaf))
         with-source)
       with-source)))
 
 (define (lower-used-type-name-contains?
   [session : cis.InternStructuralSessionHandle]
-  [used : (& used lower_i64_i64_map.Map)]
+  [used : (& used LowerUsedTypes)]
   [name : i64]) : bool
-  (if (lower_i64_i64_map.contains? (& used) name)
+  (if (lower-used-types-contains? used name)
     true
     (if (or
       (lower-session-name-qualified? session name)
       (>= (lower-session-name-first-dot-id session name) 0))
       (let
         [leaf : i64 (lower-used-type-name-leaf-id session name)]
-        (and (>= leaf 0) (lower_i64_i64_map.contains? (& used) leaf)))
+        (and (>= leaf 0) (lower-used-types-contains? used leaf)))
       false)))
 
-(define (lower-used-types-precise-empty) : lower_i64_i64_map.Map
+(define (lower-used-types-precise-empty) : LowerUsedTypes
   (let
-    [used : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 8192)]
-    (lower_i64_i64_map.insert-ref!
+    [used : LowerUsedTypes (lower-used-types-empty)]
+    (lower-used-types-add!
       (&mut used)
-      cbi.compiler-builtin-id-fix-dollar_lower_dot_precise_type_dce
-      1)
+      cbi.compiler-builtin-id-fix-dollar_lower_dot_precise_type_dce)
     used))
 
 (define (lower-used-types-add-type-id
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [ty-id : i64]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [ty-id : i64]) : LowerUsedTypes
   (lower-used-types-add-type
     session
     pools
@@ -12668,10 +12720,10 @@
 (define (lower-used-types-add-type-list
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [types : ast.AstTypeList]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [types : ast.AstTypeList]) : LowerUsedTypes
   (let
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     (for [index (iterator.range 0 (ast.ast-type-list-len (& types)))]
       (set!
         current
@@ -12685,8 +12737,8 @@
 (define (lower-used-types-add-type
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [ty : ast.AstType]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [ty : ast.AstType]) : LowerUsedTypes
   (match ty
     [(Func args ret)
       (lower-used-types-add-type-id
@@ -12716,8 +12768,8 @@
 (define (lower-used-types-add-maybe-type
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [maybe-ty : ast.AstMaybeType]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [maybe-ty : ast.AstMaybeType]) : LowerUsedTypes
   (match maybe-ty
     [(No) used]
     [(Some ty) (lower-used-types-add-type session pools used ty)]))
@@ -12725,10 +12777,10 @@
 (define (lower-used-types-add-param-list
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [used : lower_i64_i64_map.Map]
-  [params : ast.AstParamList]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [params : ast.AstParamList]) : LowerUsedTypes
   (let
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     (for [index (iterator.range 0 (ast.ast-param-list-len (& params)))]
       (match (ast.ast-param-list-get (& params) index (ast.ast-param-fallback))
         [(Param _ item _)
@@ -12738,10 +12790,10 @@
 (define (lower-used-types-add-macro-param-list
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [params : ast.AstMacroParamList]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [params : ast.AstMacroParamList]) : LowerUsedTypes
   (let
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     (for [index (iterator.range 0 (ast.ast-macro-param-list-len (& params)))]
       (match (ast.ast-macro-param-list-get
         (& params)
@@ -12755,9 +12807,9 @@
 (define (lower-used-types-add-children-at
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [used : lower_i64_i64_map.Map]
+  [used : LowerUsedTypes]
   [children : (& children ast.AstExprChildList)]
-  [index : i64]) : lower_i64_i64_map.Map
+  [index : i64]) : LowerUsedTypes
   (if (>= index children.len)
     used
     (lower-used-types-add-children-at
@@ -12784,9 +12836,9 @@
 (define (lower-used-types-add-type-then-expr
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [used : lower_i64_i64_map.Map]
+  [used : LowerUsedTypes]
   [ty-id : i64]
-  [expr-id : i64]) : lower_i64_i64_map.Map
+  [expr-id : i64]) : LowerUsedTypes
   (lower-used-types-add-expr-id
     session
     pools
@@ -12800,8 +12852,8 @@
 (define (lower-used-types-add-expr-id
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [used : lower_i64_i64_map.Map]
-  [expr-id : i64]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [expr-id : i64]) : LowerUsedTypes
   ;; The arms below add a type operand before its expression, keep the SPMD
   ;; scan and compact types ahead of their operands, read only some for-owned
   ;; slots and skip quoted syntax; every other variant's children are added
@@ -12880,12 +12932,12 @@
 (define (lower-used-types-add-spmd-children
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [used : lower_i64_i64_map.Map]
+  [used : LowerUsedTypes]
   [index-ty : ast.AstType]
   [slot-ty : ast.AstType]
-  [children : (Array i64 5)]) : lower_i64_i64_map.Map
+  [children : (Array i64 5)]) : LowerUsedTypes
   (let
-    [next : lower_i64_i64_map.Map
+    [next : LowerUsedTypes
       (lower-used-types-add-type
         session
         pools
@@ -12904,8 +12956,8 @@
 (define (lower-used-types-add-structural-children
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [used : lower_i64_i64_map.Map]
-  [expr : ast.AstExpr]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [expr : ast.AstExpr]) : LowerUsedTypes
   (lower-used-types-add-children-at
     session
     pools
@@ -12916,8 +12968,8 @@
 (define (lower-used-types-add-pattern
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [pattern : ast.AstPattern]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [pattern : ast.AstPattern]) : LowerUsedTypes
   (match pattern
     [(Var _ maybe-ty)
       (lower-used-types-add-maybe-type session pools used maybe-ty)]
@@ -12932,7 +12984,7 @@
       (let
         ;; `name` is already the interned id; read the id-keyed metadata slots
         ;; directly instead of re-hashing `(tc-env-key-name-text name)` twice.
-        [with-head : lower_i64_i64_map.Map
+        [with-head : LowerUsedTypes
           (if (or
             (tc_core.tc-name-qualified-id? session name)
             (>= (tc_core.tc-name-first-dot-id session name) 0))
@@ -12948,10 +13000,10 @@
 (define (lower-used-types-add-pattern-list
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [patterns : ast.AstPatternList]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [patterns : ast.AstPatternList]) : LowerUsedTypes
   (let
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     (for [index (iterator.range 0 patterns.len)]
       (set!
         current
@@ -12968,10 +13020,10 @@
 (define (lower-used-types-add-field-list
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [fields : (& ast.AstFieldDefList)]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [fields : (& ast.AstFieldDefList)]) : LowerUsedTypes
   (let
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     (for [index (iterator.range 0 fields.len)]
       (match (ast.ast-field-def-list-get
         fields
@@ -12984,10 +13036,10 @@
 (define (lower-used-types-add-variant-list
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
-  [variants : (& ast.AstVariantDefList)]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [variants : (& ast.AstVariantDefList)]) : LowerUsedTypes
   (let
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     (for [index (iterator.range 0 variants.len)]
       (match (ast.ast-variant-def-list-get
         variants
@@ -13009,11 +13061,11 @@
 
 (define (lower-type-decl-used?
   [session : cis.InternStructuralSessionHandle]
-  [used-types : (& used-types lower_i64_i64_map.Map)]
+  [used-types : (& used-types LowerUsedTypes)]
   [decl : (& ast.AstDecl)]) : bool
   ;; Empty is the fast-path marker for "all type declaration paths are already
   ;; reachable"; precise DCE starts from lower-used-types-precise-empty instead.
-  (if (= (lower_i64_i64_map.len (& used-types)) 0)
+  (if (= used-types.len 0)
     true
     (match decl
       [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)
@@ -13026,8 +13078,8 @@
 (define (lower-used-types-add-kept-runtime-decl
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
-  [used : lower_i64_i64_map.Map]
-  [decl : ast.AstDecl]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [decl : ast.AstDecl]) : LowerUsedTypes
   (match decl
     [(Def decl-meta _ maybe-ty _)
       (lower-used-types-add-maybe-type session pools used maybe-ty)]
@@ -13071,7 +13123,7 @@
   [module : (& str)]
   [module-id : i64]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
-  [reachable : (& reachable lower_i64_i64_map.Map)]
+  [reachable : (& reachable (__tl_dyn-array bool))]
   [dispatch-variants : (& dispatch-variants lower_i64_i64_map.Map)]
   [decl : (& ast.AstDecl)]) : bool
   (match (lower-function-logical-id-from-decl
@@ -13091,8 +13143,8 @@
 
 (define (lower-used-types-add-type-decl-name
   [session : cis.InternStructuralSessionHandle]
-  [used : lower_i64_i64_map.Map]
-  [decl : ast.AstDecl]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]
+  [decl : ast.AstDecl]) : LowerUsedTypes
   (match decl
     [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)
          (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
@@ -13106,10 +13158,10 @@
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [reachable-paths : (& reachable-paths lower_i64_i64_map.Map)]
-  [used : lower_i64_i64_map.Map]
+  [used : LowerUsedTypes]
   [covered : bool]) : LowerUsedTypePathSeed
   (let
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     [all-covered : bool covered]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
@@ -13139,12 +13191,12 @@
   [_module : String]
   [module-id : i64]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
-  [reachable : (& reachable lower_i64_i64_map.Map)]
+  [reachable : (& reachable (__tl_dyn-array bool))]
   [dispatch-variants : (& dispatch-variants lower_i64_i64_map.Map)]
-  [used : lower_i64_i64_map.Map]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]) : LowerUsedTypes
   (let
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     (while (< cursor.index (ast.ast-decl-list-len decls))
       (let
         [decl : ast.AstDecl (lower-decl-cursor-row decls cursor)]
@@ -13188,9 +13240,9 @@
 
 (define (lower-used-types-add-stdlib-arena-support-deps
   [session : cis.InternStructuralSessionHandle]
-  [used : lower_i64_i64_map.Map]
+  [used : LowerUsedTypes]
   [module : (& str)]
-  [name : i64]) : lower_i64_i64_map.Map
+  [name : i64]) : LowerUsedTypes
   ;; `in-arena` and allocation lowering use the arena mark support type even
   ;; when source signatures only mention the public Arena wrapper.
   (if (and
@@ -13205,9 +13257,9 @@
 (define (lower-used-types-add-type-decl-deps
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
-  [used : lower_i64_i64_map.Map]
+  [used : LowerUsedTypes]
   [module : (& str)]
-  [decl : (& ast.AstDecl)]) : lower_i64_i64_map.Map
+  [decl : (& ast.AstDecl)]) : LowerUsedTypes
   (match decl
     [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
       (lower-used-types-add-variant-list session pools used (& variants))]
@@ -13237,7 +13289,7 @@
   [pools : (& pools ast.AstNodePoolContext)]
   [decls : (& decls ast.AstDeclList)]
   [module : String]
-  [used : lower_i64_i64_map.Map]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]) : LowerUsedTypes
   ;; Index cursor rather than `ast-decl-list-step`. The predicates and the
   ;; dependency walk all take `AstDecl` by reference, so handing them the
   ;; backing slot avoids copying 104 B and writing a 144 B result per declaration.
@@ -13246,7 +13298,7 @@
     [decl-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
     [decl-offset : i64 decls.offset]
     [current-module : String module]
-    [current-used : lower_i64_i64_map.Map used]
+    [current-used : LowerUsedTypes used]
     (for [index (iterator.range 0 count)]
       (match (& (array-ref decl-slots (+ decl-offset index)))
         [(Module next-module)
@@ -13278,15 +13330,15 @@
   [session : cis.InternStructuralSessionHandle]
   [pools : (& pools ast.AstNodePoolContext)]
   [decls : (& decls ast.AstDeclList)]
-  [used : lower_i64_i64_map.Map]) : lower_i64_i64_map.Map
+  [used : LowerUsedTypes]) : LowerUsedTypes
   (let
-    [current : lower_i64_i64_map.Map used]
+    [current : LowerUsedTypes used]
     [iterations : i64 0]
     [done : bool false]
     (while (not done)
       (let
-        [before : i64 (lower_i64_i64_map.len (& current))]
-        [next : lower_i64_i64_map.Map
+        [before : i64 current.len]
+        [next : LowerUsedTypes
           (lower-used-types-add-type-decl-deps-in-module
             session
             pools
@@ -13295,9 +13347,7 @@
             (lower-global-shared-view current))]
         (set! current next)
         (+= iterations 1)
-        (if (or
-          (= before (lower_i64_i64_map.len (& current)))
-          (>= iterations 8))
+        (if (or (= before current.len) (>= iterations 8))
           (set! done true)
           unit)))
     current))
@@ -13425,9 +13475,9 @@
   [module : (& str)]
   [module-id : i64]
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
-  [reachable : (& reachable lower_i64_i64_map.Map)]
+  [reachable : (& reachable (__tl_dyn-array bool))]
   [dispatch-variants : (& dispatch-variants lower_i64_i64_map.Map)]
-  [used-types : (& used-types lower_i64_i64_map.Map)]
+  [used-types : (& used-types LowerUsedTypes)]
   [decl : (& ast.AstDecl)]) : bool
   (if (lower-type-decl-ref? decl)
     (or
@@ -13453,9 +13503,9 @@
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
   [all-functions : lower_i64_i64_map.Map]
-  [reachable : lower_i64_i64_map.Map]
+  [reachable : (__tl_dyn-array bool)]
   [dispatch-variants : lower_i64_i64_map.Map]
-  [used-types : lower_i64_i64_map.Map]
+  [used-types : LowerUsedTypes]
   [materialize-program? : bool]) : LowerFilteredReachableWithPlan
   ;; Record the reachability decision for every source declaration in a dense
   ;; keep plan so it can be applied after whole-program typecheck without
@@ -13766,7 +13816,9 @@
                     (ast.ast-node-pool-context-expr-segment-bases pools)]
                   [reach-state : LowerReachState
                     (LowerReachState
-                      (lower_i64_i64_map.with-capacity 8192)
+                      (__tl_make-array
+                        bool
+                        (lower_i64_i64_map.len (& all-functions)))
                       (lower-id-set-empty)
                       lower-state.address
                       bases
@@ -13810,11 +13862,11 @@
                     (& body-index)
                     (&mut reach-state))
                   (let
-                    [reachable : lower_i64_i64_map.Map reach-state.reachable]
+                    [reachable : (__tl_dyn-array bool) reach-state.reachable]
                     [runtime-paths : lower_i64_i64_map.Map
                       (compiler-lower-state-reach-active-runtime-paths
                         lower-state)]
-                    [body-used-types : lower_i64_i64_map.Map
+                    [body-used-types : LowerUsedTypes
                       (compiler-lower-state-reach-active-body-used-types
                         lower-state)]
                     [type-path-seed : LowerUsedTypePathSeed
@@ -13825,11 +13877,11 @@
                         runtime-paths
                         body-used-types
                         true)]
-                    [used-types : lower_i64_i64_map.Map
+                    [used-types : LowerUsedTypes
                       (match type-path-seed
                         [(Seed reachable-path-type-names type-paths-covered)
                           (if type-paths-covered
-                            (lower_i64_i64_map.with-capacity 8)
+                            (lower-used-types-empty)
                             (lower-used-types-expand-fixed
                               (compiler-lower-state-structural-session
                                 lower-state)
@@ -26886,16 +26938,16 @@
 (define (lower-written-roots-note-name-with-cap!
   [ctx : tc_core.TcContext]
   [name : i64]
-  [roots : (&mut roots lower_i64_i64_map.Map)]
+  [roots : (&mut roots LowerIdSet)]
   [capacity : i64]) : bool
   (cond
     [(and (>= name 0) (< name capacity))
-      (lower_i64_i64_map.insert-ref! roots name 1)
+      (lower-id-set-add! roots name)
       (let
         [leading : i64 (ci.intern-leading-dot-id name)]
         (when
           (and (>= leading 0) (!= leading name))
-          (lower_i64_i64_map.insert-ref! roots leading 1)))
+          (lower-id-set-add! roots leading)))
       true]
     [(and
       (>= name capacity)
@@ -26904,7 +26956,7 @@
           (tc_core.tc-context-structural-session ctx)
           name)
         0))
-      (lower_i64_i64_map.insert-ref! roots name 1)
+      (lower-id-set-add! roots name)
       true]
     [else false]))
 
@@ -26928,8 +26980,8 @@
   (address-budget i64)
   (write-budget i64)
   (walk-budget i64)
-  (names lower_i64_i64_map.Map)
-  (loop-set-values lower_i64_i64_map.Map)
+  (names LowerIdSet)
+  (loop-set-values LowerIdSet)
   ;; Each recursive frame appends its children after the pending siblings.
   (child-ids ast.AstExprList)
   ;; The walked pool's segment-bases token and hoisted intern-capacity.
@@ -27170,7 +27222,7 @@
       [(ast.AstExpr.Set name value)
         (when
           inside-loop?
-          (lower_i64_i64_map.insert-ref! (&mut scan.loop-set-values) value 1))
+          (lower-id-set-add! (&mut scan.loop-set-values) value))
         (lower-body-proof-note-name! ctx name scan)
         (return (lower-body-proof-node-id! ctx value ce cl cw scan))]
       [(ast.AstExpr.PtrAddrOf target)
@@ -27393,8 +27445,8 @@
         lower-written-roots-scan-budget
         lower-written-roots-scan-budget
         lower-written-roots-scan-budget
-        (lower_i64_i64_map.with-capacity 16)
-        (lower_i64_i64_map.with-capacity 8)
+        (lower-id-set-empty)
+        (lower-id-set-empty)
         (ast.ast-expr-list-empty-shared)
         (tc_core.tc-context-expr-segment-bases ctx)
         (ci.intern-capacity)
@@ -32103,7 +32155,7 @@
   [expr : ast.AstExpr]
   [origin : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (if (string.eq (ast.ast-expr-kind-name (& expr)) "spanned")
+  (if (= (ast.ast-expr-storage-tag (& expr)) ast.ast-expr-spanned-storage-tag)
     (let
       [inner : i64
         (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids (& expr))) 0 -1)]
@@ -33101,7 +33153,7 @@
   [expr : (& ast.AstExpr)]
   [expected-ty : (& ast.AstType)]
   [origin : i64]) : ResultLowerExpr
-  (if (string.eq (ast.ast-expr-kind-name expr) "spanned")
+  (if (= (ast.ast-expr-storage-tag expr) ast.ast-expr-spanned-storage-tag)
     (let
       [inner : i64
         (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids expr)) 0 -1)]

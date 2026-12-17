@@ -15,6 +15,13 @@ file hello.tl
 (define (main) : i64
   7)
 end-file
+file pkg/typelisp.pkg
+(package (name "select_pkg") (version "1") (target windows-x86_64))
+end-file
+file pkg/src/main.tl
+(define (main) : i64
+  0)
+end-file
 sh mkdir "{{native-dir}}/tools" "{{native-dir}}/xwin" && cp "{{compiler}}" "{{native-dir}}/tools/lld-link.exe" && cp "{{compiler}}" "{{native-dir}}/tools/llvm-lib.exe" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" "{{native-dir}}/xwin/vc" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" "{{native-dir}}/xwin/ucrt" && cp -r "{{native-root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" "{{native-dir}}/xwin/um"
 # A Windows checkout may rewrite the fixture text with CRLF; write each
 # library's bytes exactly so its archive magic survives on every host.
@@ -63,15 +70,30 @@ stderr not-contains missing-link
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello" --target linux-x86_64 --stdlib-root "{{native-root}}/stdlib" --toolchain-profile xwin.md.console
 exit nonzero
 stderr contains --toolchain-profile xwin.md.console selects a Windows profile; this build targets Linux
-# A reimport with changed tool bytes replaces the record the selection
-# pinned: refused until it is selected again.
+# Each stored mode is one generation; an identical import changes nothing.
+exec env {{cfg}} "{{compiler}}" {{import}}
+exit 0
+stdout contains unchanged xwin.md.console md.console
+exec ls "{{native-dir}}/config/typelisp/toolchain-profiles/generations"
+exit 0
+stdout count = 5 ^[0-9a-f]{64}$
+stdout count = 0 stage
+# A package's manifest target picks the slot: its Windows target takes the
+# Windows profile named by the flag, not the host's.
+exec env {{cfg}} {{poison}} "{{compiler}}" test --manifest-path "{{native-dir}}/pkg/typelisp.pkg" --toolchain-profile xwin.md.console
+exit 0
+stderr not-contains this build targets Linux
+# A reimport with changed tool bytes commits a new generation; the selection
+# keeps the one it pinned, whose stale tool is caught by digest until the
+# new generation is selected.
 sh printf 'x' >> "{{native-dir}}/tools/llvm-lib.exe"
 exec env {{cfg}} "{{compiler}}" {{import}}
 exit 0
 stdout contains stored xwin.md.console md.console
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib"
 exit nonzero
-stderr contains toolchain profile xwin.md.console (toolchain select): the stored record was replaced after it was selected; rerun toolchain select
+stderr contains toolchain profile xwin.md.console (toolchain select): sealed file changed: row
+stderr contains tool-archiver/llvm-lib.exe: wrong-size; reimport and reselect the toolchain (--store --select)
 exec env {{cfg}} "{{compiler}}" toolchain select xwin.md.console
 exit 0
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib"
@@ -81,7 +103,7 @@ sh printf 'x' >> "{{native-dir}}/tools/lld-link.exe"
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib"
 exit nonzero
 stderr contains toolchain profile xwin.md.console (toolchain select): sealed file changed: row
-stderr contains tool-linker/lld-link.exe: wrong-size; reimport the toolchain with --store --select
+stderr contains tool-linker/lld-link.exe: wrong-size; reimport and reselect the toolchain (--store --select)
 exec env {{cfg}} "{{compiler}}" toolchain select xwin.md.console
 exit 1
 stderr contains cannot select xwin.md.console: sealed file changed: row
@@ -107,7 +129,7 @@ sh rm -r "{{native-dir}}/xwin/um" && mv "{{native-dir}}/xwin/um-moved" "{{native
 sh printf 'typelisp toolchain selection v2\n' > "{{native-dir}}/config/typelisp/toolchain-profiles/selected-windows.selection"
 exec env {{cfg}} {{poison}} "{{compiler}}" build "{{native-dir}}/hello.tl" -o "{{native-dir}}/hello.exe" --target windows-x86_64 --stdlib-root "{{native-root}}/stdlib"
 exit nonzero
-stderr contains selected-windows.selection: selection version differs; rerun toolchain select or toolchain select --clear
+stderr contains selected-windows.selection: selection version differs or is malformed; rerun toolchain select or toolchain select --clear
 exec env {{cfg}} "{{compiler}}" toolchain select --clear windows
 exit 0
 stdout is cleared windows

@@ -1,0 +1,734 @@
+;; Generation-addressed publication of stored toolchain profiles (#7368):
+;; every injected failure or abandoned writer leaves readers the complete old
+;; or new generation, recovery removes exactly the stages and orphans, a
+;; stale observation or selection is a conflict, and swapped, partial or
+;; unknown-version records are refused. Fake roots and stores only.
+(import toolchain_profile_store as store)
+(import toolchain_profile_revalidate as rv)
+(import toolchain_profile_linux_import as li)
+(import toolchain_profile_linux_import_types as t)
+(import tests.toolchain_profile_linux_import_tests as linux-fixture)
+(import stdlib.byte_buf)
+(import stdlib.fs)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.str_cat)
+(import stdlib.test)
+
+;: One imported profile of the fake Linux tree with its frame and the
+;: bindings of its roots beneath `host`.
+(defstruct Fixture
+  (id String)
+  (mode String)
+  (key String)
+  (frame (__tl_dyn-array u8))
+  (bindings rv.ToolchainRootBindings))
+
+(define (fixture [mode : i64] [host : (& str)]) : Fixture
+  (let
+    [req (linux-fixture.fake-request false)]
+    [bound (linux-fixture.fake-binding (& req) host)]
+    [result
+      (linux-fixture.imported (li.import-linux-profiles (& req) (& bound)))]
+    (match (& (array-ref result.modes mode).status)
+      [(t.ModeProfile profile frame _)
+        (let
+          [key : String (store.import-key (& profile.id) (& (mode-key mode)))]
+          (Fixture
+            (string.copy (& profile.id))
+            (mode-key mode)
+            key
+            (store.copy-array frame)
+            (rv.ToolchainRootBindings
+              rv.bindings-version
+              (rv.copy-roots (& bound.roots)))))]
+      [_ (io.panic "missing fake Linux profile")])))
+
+(define (mode-key [mode : i64]) : String
+  (if (= mode 1)
+    "dyn-nonpie"
+    "pie"))
+
+(define (temp-store) : String
+  (match (fs.try-create-temp-dir "typelisp-store")
+    [(OkIoString path) path]
+    [(ErrIoString why) (io.panic (io.error-message why))]))
+
+;: Remove `path` and everything beneath it.
+(define (remove-tree [path : (& str)]) : unit
+  (when
+    (= (fs.file-kind-status-no-follow path) fs.fs-file-kind-directory-code)
+    (let
+      [names : (__tl_dyn-array String) (store.names-in path)]
+      (for [name (& names)]
+        (remove-tree (& (fs.path-join path name)))))
+    (let
+      [_ (fs.try-remove-dir-if-exists path)]
+      unit))
+  (let
+    [_ (fs.try-remove-file-if-exists path)]
+    unit))
+
+(define (save
+  [dir : (& str)]
+  [f : (& Fixture)]
+  [expected : (& str)]
+  [faults : store.Faults]) : store.SaveResult
+  (store.save!
+    dir
+    (& f.id)
+    (& f.mode)
+    (& f.key)
+    (& f.frame)
+    (& f.bindings)
+    expected
+    true
+    faults))
+
+(define (observed [dir : (& str)] [f : (& Fixture)]) : String
+  (store.observe-head dir (& f.id) (& f.mode)))
+
+(define (result-text [result : (& store.SaveResult)]) : String
+  (match result
+    [(Saved) (string.copy "saved")]
+    [(Unchanged) (string.copy "unchanged")]
+    [(Conflict why) (str_cat.str-cat "conflict: " (string.copy why))]
+    [(SaveFailed why) (str_cat.str-cat "failed: " (string.copy why))]))
+
+;: The generation `f`'s entry loads at, or the reason it does not load.
+(define (loaded [dir : (& str)] [f : (& Fixture)]) : String
+  (match (store.load dir (& f.id) (& f.mode) (& f.key))
+    [(Loaded stored) stored.generation]
+    [(Stale why) (str_cat.str-cat "stale: " why)]))
+
+;: Whether `a` sorts before `b` bytewise.
+(define (before? [a : (& str)] [b : (& str)]) : bool
+  (let
+    [la : i64 (string.string-length a)]
+    [lb : i64 (string.string-length b)]
+    (for [i
+      (iterator.range
+        0
+        (if (< la lb)
+          la
+          lb))]
+      (let
+        [ca : i64 (cast (string.string-ref a i) : i64)]
+        [cb : i64 (cast (string.string-ref b i) : i64)]
+        (when (!= ca cb) (return (< ca cb)))))
+    (< la lb)))
+
+;: `names` sorted bytewise, joined by spaces.
+(define (joined [names : (& (__tl_dyn-array String))]) : String
+  (let
+    [count : i64 (array-length (deref names))]
+    [sorted : (__tl_dyn-array String) (__tl_make-array String count)]
+    [out : String ""]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref sorted i) (string.copy (& (array-ref (deref names) i)))))
+    (for [i (iterator.range 0 count)]
+      (for [j (iterator.range (+ i 1) count)]
+        (when
+          (before? (& (array-ref sorted j)) (& (array-ref sorted i)))
+          (let
+            [low : String (string.copy (& (array-ref sorted j)))]
+            (set! (array-ref sorted j) (string.copy (& (array-ref sorted i))))
+            (set! (array-ref sorted i) low)))))
+    (for [i (iterator.range 0 count)]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (if (= i 0)
+            ""
+            " ")
+          (string.copy (& (array-ref sorted i))))))
+    out))
+
+;: The names in `dir` in key order, joined by spaces: directory order varies
+;: by host.
+(define (listing [dir : (& str)]) : String
+  (joined (& (store.names-in dir))))
+
+(define (pair [first : (& str)] [second : (& str)]) : String
+  (sorted (str_cat.str-cat (string.copy first) " " (string.copy second))))
+
+;: The space-separated words of `text`, sorted.
+(define (sorted [text : String]) : String
+  (let
+    [count : i64 1]
+    [length : i64 (string.string-length (& text))]
+    (for [i (iterator.range 0 length)]
+      (when (= (string.string-ref (& text) i) ' ') (set! count (+ count 1))))
+    (let
+      [words : (__tl_dyn-array String) (__tl_make-array String count)]
+      [start : i64 0]
+      [k : i64 0]
+      (for [i (iterator.range 0 (+ length 1))]
+        (when
+          (or (= i length) (= (string.string-ref (& text) i) ' '))
+          (set!
+            (array-ref words k)
+            (string.substring (& text) start (- i start)))
+          (set! k (+ k 1))
+          (set! start (+ i 1))))
+      (joined (& words)))))
+
+(define (head-file [dir : (& str)] [f : (& Fixture)]) : String
+  (store.head-path dir (& f.id) (& f.mode)))
+
+(define (read-text [path : (& str)]) : String
+  (match (io.try-read-file path)
+    [(OkIoBytes bytes) (byte_buf.bytes-to-string (byte_buf.as-bytes (& bytes)))]
+    [(ErrIoBytes _) (string.copy "<missing>")]))
+
+(define (write-text [path : (& str)] [text : (& str)]) : unit
+  (test.assert-true
+    (io.result-unit-ok? (io.try-write-file path (byte_buf.str-as-bytes text)))
+    (str_cat.str-cat "write " (string.copy path))))
+
+(define (expect [actual : (& str)] [expected : (& str)] [what : (& str)]) : unit
+  (test.assert-true
+    (string.eq actual expected)
+    (str_cat.str-cat
+      (string.copy what)
+      ": expected "
+      (string.copy expected)
+      ", got "
+      (string.copy actual))))
+
+(define (expect-prefix [actual : (& str)] [prefix : (& str)] [what : (& str)]) : unit
+  (test.assert-true
+    (string.is-string-prefix-at actual prefix 0)
+    (str_cat.str-cat
+      (string.copy what)
+      ": expected "
+      (string.copy prefix)
+      "..., got "
+      (string.copy actual))))
+
+;: Write `f` as a generation and head of `dir` without the writer's
+;: admission or lock, as another program could: its generation.
+(define (plant! [dir : (& str)] [f : (& Fixture)]) : String
+  (let
+    [profile : byte_buf.ByteBuf (store.encode-profile (& f.frame))]
+    [record : byte_buf.ByteBuf
+      (store.encode-bindings (& f.key) (& profile) (& f.bindings))]
+    [generation : String (store.buf-trailer-hex (& record))]
+    [path : String (store.generation-dir dir (& generation))]
+    (test.assert-true (store.ensure-dir (& path)) "plant generation")
+    (test.assert-true
+      (io.result-unit-ok?
+        (io.try-write-file
+          (& (fs.path-join (& path) "profile"))
+          (byte_buf.as-bytes (& profile))))
+      "plant profile")
+    (test.assert-true
+      (io.result-unit-ok?
+        (io.try-write-file
+          (& (fs.path-join (& path) "bindings"))
+          (byte_buf.as-bytes (& record))))
+      "plant bindings")
+    (write-text
+      (& (head-file dir f))
+      (&
+        (str_cat.str-cat
+          (string.copy (& store.head-magic))
+          (string.copy (& generation))
+          "\n")))
+    generation))
+
+(test
+  toolchain-store-identical-save-writes-nothing
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    (expect
+      (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+      "saved"
+      "first save")
+    (let
+      [generation (loaded (& dir) (& a))]
+      [head-before (read-text (& (head-file (& dir) (& a))))]
+      (test.assert-true (store.hex-digest? (& generation)) "loads a generation")
+      ;; Any write would reach the first fault point; an identical save
+      ;; reaches none, so the head and generation files keep their mtimes.
+      (for [abandon (iterator.range 0 2)]
+        (expect
+          (&
+            (result-text
+              (&
+                (save
+                  (& dir)
+                  (& a)
+                  (& generation)
+                  (store.Faults 0 (= abandon 1))))))
+          "unchanged"
+          "identical save"))
+      (expect
+        (& (read-text (& (head-file (& dir) (& a)))))
+        (& head-before)
+        "head bytes")
+      (expect
+        (& (listing (& (store.generations-dir (& dir)))))
+        (& generation)
+        "one generation")
+      (remove-tree (& dir)))))
+
+;; Fail or abandon each fault point of a reimport in turn: a reader sees the
+;; complete old or new generation, a failure leaves exactly the old store,
+;; and the next committing writer removes whatever an abandoned one left.
+(test
+  toolchain-store-faults-leave-a-complete-generation
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [b (fixture 2 (cfg windows "C:/moved" "/moved"))]
+    (expect
+      (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+      "saved"
+      "save old")
+    (let
+      [old (loaded (& dir) (& a))]
+      [points : i64 0]
+      (for [abandon (iterator.range 0 2)]
+        (let
+          [step : i64 0]
+          [done : bool false]
+          (while (not done)
+            (let
+              [result
+                (save (& dir) (& b) (& old) (store.Faults step (= abandon 1)))]
+              [text (result-text (& result))]
+              [seen (loaded (& dir) (& b))]
+              (if (string.eq (& text) "saved")
+                (begin
+                  (set! done true)
+                  (when (= abandon 0) (set! points step)))
+                (begin
+                  (expect-prefix
+                    (& text)
+                    (if (= abandon 1)
+                      "failed: abandoned at "
+                      "failed: injected failure at ")
+                    "faulted save")
+                  (test.assert-true
+                    (or
+                      (string.eq (& seen) (& old))
+                      (store.hex-digest? (& seen)))
+                    (str_cat.str-cat "reader after " text ": " seen))
+                  (when
+                    (= abandon 0)
+                    (expect (& seen) (& old) (& text))
+                    (expect
+                      (& (listing (& (store.generations-dir (& dir)))))
+                      (& old)
+                      (& (str_cat.str-cat "exact cleanup after " text))))
+                  ;; Recover: commit the new generation, then the old again.
+                  (let
+                    [now (observed (& dir) (& b))]
+                    [_ (save (& dir) (& b) (& now) (store.no-faults))]
+                    (expect
+                      (&
+                        (result-text
+                          (&
+                            (save
+                              (& dir)
+                              (& a)
+                              (& (observed (& dir) (& a)))
+                              (store.no-faults)))))
+                      "saved"
+                      "restore old"))
+                  (expect
+                    (& (listing (& (store.generations-dir (& dir)))))
+                    (& old)
+                    (& (str_cat.str-cat "recovered after " text)))
+                  (expect
+                    (& (listing (& dir)))
+                    (& (listing-of (& dir) (& a)))
+                    "no stages")))
+              (set! step (+ step 1))))
+          ;; The final save committed: reset for the next pass.
+          (let
+            [_
+              (save
+                (& dir)
+                (& a)
+                (& (observed (& dir) (& a)))
+                (store.no-faults))]
+            unit)))
+      (test.assert-true (= points 18) "every fault point was injected")
+      (remove-tree (& dir)))))
+
+;: The top-level names of a store holding `f`'s entry alone.
+(define (listing-of [dir : (& str)] [f : (& Fixture)]) : String
+  (sorted
+    (str_cat.str-cat
+      (fs.basename (& (head-file dir f)))
+      " "
+      (string.copy "generations")
+      " "
+      (string.copy "store.lock"))))
+
+(test
+  toolchain-store-conflicts-refuse-stale-observations
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [b (fixture 2 (cfg windows "C:/moved" "/moved"))]
+    [before (observed (& dir) (& a))]
+    (expect (& before) "" "no head yet")
+    (expect
+      (& (result-text (& (save (& dir) (& a) (& before) (store.no-faults)))))
+      "saved"
+      "first importer")
+    (let
+      [old (loaded (& dir) (& a))]
+      ;; A second importer that observed the empty store must not overwrite.
+      (expect-prefix
+        (& (result-text (& (save (& dir) (& b) (& before) (store.no-faults)))))
+        "conflict: "
+        "second importer")
+      (expect (& (loaded (& dir) (& a))) (& old) "first import stays")
+      ;; A selector that checked `old` loses to a reimport committed meanwhile.
+      (expect
+        (& (result-text (& (save (& dir) (& b) (& old) (store.no-faults)))))
+        "saved"
+        "reimport")
+      (expect-prefix
+        (&
+          (result-text
+            (& (store.select! (& dir) (& a.id) (& old) (store.no-faults)))))
+        "conflict: "
+        "stale selector")
+      (match (store.read-selection (& dir) true)
+        [(NoSelection) unit]
+        [_ (test.assert-true false "a conflict writes no selection")])
+      ;; A writer that cannot take the lock now skips the save.
+      (match (fs.file-lock-acquire (& (fs.path-join (& dir) "store.lock")))
+        [(OkFsFileLock lock)
+          (expect
+            (&
+              (result-text
+                (&
+                  (store.save!
+                    (& dir)
+                    (& a.id)
+                    (& a.mode)
+                    (& a.key)
+                    (& a.frame)
+                    (& a.bindings)
+                    (& (observed (& dir) (& a)))
+                    false
+                    (store.no-faults)))))
+            "failed: the profile store is busy"
+            "busy store")
+          (let
+            [_ (fs.file-lock-release lock)]
+            unit)]
+        [(ErrFsFileLock _) (test.assert-true false "lock the fake store")])
+      (remove-tree (& dir)))))
+
+;; A selection keeps its pinned generation through a reimport; selecting
+;; again releases it. A faulted selection leaves the previous one.
+(test
+  toolchain-store-selection-pins-its-generation
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [b (fixture 2 (cfg windows "C:/moved" "/moved"))]
+    [other (fixture 1 (cfg windows "C:/sdk" "/sdk"))]
+    (expect
+      (& (result-text (& (save (& dir) (& a) "" (store.no-faults)))))
+      "saved"
+      "save")
+    (expect
+      (& (result-text (& (save (& dir) (& other) "" (store.no-faults)))))
+      "saved"
+      "save other")
+    (let
+      [old (loaded (& dir) (& a))]
+      [go (loaded (& dir) (& other))]
+      (expect
+        (&
+          (result-text
+            (& (store.select! (& dir) (& a.id) (& old) (store.no-faults)))))
+        "saved"
+        "select")
+      (expect
+        (&
+          (result-text
+            (& (store.select! (& dir) (& a.id) (& old) (store.no-faults)))))
+        "unchanged"
+        "select again")
+      (for [step (iterator.range 0 8)]
+        (for [abandon (iterator.range 0 2)]
+          (let
+            [text
+              (result-text
+                (&
+                  (store.select!
+                    (& dir)
+                    (& other.id)
+                    (& go)
+                    (store.Faults step (= abandon 1)))))]
+            [committed? : bool (or (= step 6) (= step 7))]
+            (if (string.eq (& text) "saved")
+              (test.assert-true
+                (and committed? (or (= step 7) (= abandon 0)))
+                (str_cat.str-cat
+                  "only a collect failure or no fault commits: "
+                  (string.int->string step)))
+              (match (store.read-selection (& dir) true)
+                [(Selected id _)
+                  (unless committed? (expect (& id) (& a.id) (& text)))]
+                [_ (test.assert-true false text)]))
+            (expect
+              (&
+                (result-text
+                  (& (store.select! (& dir) (& a.id) (& old) (store.no-faults)))))
+              (if committed?
+                "saved"
+                "unchanged")
+              "restore selection")
+            (expect
+              (& (listing (& dir)))
+              (&
+                (sorted
+                  (str_cat.str-cat
+                    (fs.basename (& (head-file (& dir) (& a))))
+                    " "
+                    (fs.basename (& (head-file (& dir) (& other))))
+                    " generations selected-linux.selection store.lock")))
+              "no stages"))))
+      (expect
+        (& (result-text (& (save (& dir) (& b) (& old) (store.no-faults)))))
+        "saved"
+        "reimport")
+      (let
+        [new (loaded (& dir) (& b))]
+        (match (store.load-selected (& dir) (& a.id) (& old))
+          [(Loaded stored)
+            (expect (& stored.generation) (& old) "pinned generation")]
+          [(Stale why)
+            (test.assert-true false (str_cat.str-cat "pinned: " why))])
+        (expect
+          (& (listing (& (store.generations-dir (& dir)))))
+          (&
+            (sorted
+              (str_cat.str-cat
+                (string.copy (& old))
+                " "
+                (string.copy (& new))
+                " "
+                (string.copy (& go)))))
+          "pinned generation kept")
+        (expect
+          (&
+            (result-text
+              (& (store.select! (& dir) (& a.id) (& new) (store.no-faults)))))
+          "saved"
+          "reselect")
+        (expect
+          (& (listing (& (store.generations-dir (& dir)))))
+          (& (pair (& new) (& go)))
+          "old generation released")
+        (expect
+          (&
+            (result-text
+              (& (store.clear-selection! (& dir) true (store.no-faults)))))
+          "saved"
+          "clear")
+        (expect
+          (&
+            (result-text
+              (& (store.clear-selection! (& dir) true (store.no-faults)))))
+          "unchanged"
+          "clear again"))
+      (remove-tree (& dir)))))
+
+;; Records another program swapped, cut short or wrote in an unknown version
+;; are refused, never repaired; recovery removes exactly the stages and
+;; orphaned generations and leaves foreign and old v1 names alone.
+(test
+  toolchain-store-refuses-swapped-partial-and-unknown-records
+  (let
+    [dir (temp-store)]
+    [a (fixture 2 (cfg windows "C:/sdk" "/sdk"))]
+    [other (fixture 1 (cfg windows "C:/sdk" "/sdk"))]
+    [ga (plant! (& dir) (& a))]
+    [go (plant! (& dir) (& other))]
+    [path-a (store.generation-dir (& dir) (& ga))]
+    [path-o (store.generation-dir (& dir) (& go))]
+    (expect (& (loaded (& dir) (& a))) (& ga) "planted generation loads")
+    (let
+      [bindings-a (read-text (& (fs.path-join (& path-a) "bindings")))]
+      [profile-a (read-text (& (fs.path-join (& path-a) "profile")))]
+      ;; Swap in the other generation's bindings, then its profile.
+      (write-text
+        (& (fs.path-join (& path-a) "bindings"))
+        (& (read-text (& (fs.path-join (& path-o) "bindings")))))
+      (expect
+        (& (loaded (& dir) (& a)))
+        "stale: bindings belong to another generation"
+        "swapped bindings")
+      (write-text (& (fs.path-join (& path-a) "bindings")) (& bindings-a))
+      (write-text
+        (& (fs.path-join (& path-a) "profile"))
+        (& (read-text (& (fs.path-join (& path-o) "profile")))))
+      (expect
+        (& (loaded (& dir) (& a)))
+        "stale: profile belongs to another generation"
+        "swapped profile")
+      ;; A partial generation, then a head naming none.
+      (let
+        [_ (fs.try-remove-file (& (fs.path-join (& path-a) "profile")))]
+        (expect
+          (& (loaded (& dir) (& a)))
+          "stale: the generation has no profile record"
+          "partial generation"))
+      (write-text (& (fs.path-join (& path-a) "profile")) (& profile-a))
+      (expect (& (loaded (& dir) (& a))) (& ga) "restored generation")
+      (write-text
+        (& (head-file (& dir) (& a)))
+        (&
+          (str_cat.str-cat
+            (string.copy (& store.head-magic))
+            (string.copy (& go))
+            "\n")))
+      (expect
+        (& (loaded (& dir) (& a)))
+        "stale: record key differs"
+        "head of another entry")
+      (write-text
+        (& (head-file (& dir) (& a)))
+        (&
+          (str_cat.str-cat
+            (string.copy (& store.head-magic))
+            "0000000000000000000000000000000000000000000000000000000000000000"
+            "\n")))
+      (expect
+        (& (loaded (& dir) (& a)))
+        (&
+          (str_cat.str-cat "stale: " (string.copy (& store.missing-generation))))
+        "missing generation")
+      ;; Unknown versions.
+      (write-text
+        (& (head-file (& dir) (& a)))
+        (&
+          (str_cat.str-cat
+            "typelisp toolchain head v3\n"
+            (string.copy (& ga))
+            "\n")))
+      (expect-prefix
+        (& (loaded (& dir) (& a)))
+        "stale: head version differs"
+        "unknown head version")
+      (expect (& (observed (& dir) (& a))) "?" "unknown head observed")
+      (write-text
+        (& (store.selection-path (& dir) true))
+        (&
+          (str_cat.str-cat
+            "typelisp toolchain selection v1\n"
+            (string.copy (& a.id))
+            "\n"
+            (string.copy (& ga))
+            "\n")))
+      (match (store.read-selection (& dir) true)
+        [(SelectionBad why)
+          (expect-prefix
+            (& why)
+            "selection version differs"
+            "unknown selection version")]
+        [_ (test.assert-true false "an unknown selection version is refused")])
+      (let
+        [_ (fs.try-remove-file (& (store.selection-path (& dir) true)))]
+        unit)
+      (let
+        [record : byte_buf.ByteBuf
+          (store.sealed
+            (store.put-u32
+              (byte_buf.from-string (string.copy (& store.profile-magic)))
+              (cast 3 : u32)))]
+        (write-text
+          (& (head-file (& dir) (& a)))
+          (&
+            (str_cat.str-cat
+              (string.copy (& store.head-magic))
+              (string.copy (& ga))
+              "\n")))
+        (test.assert-true
+          (io.result-unit-ok?
+            (io.try-write-file
+              (& (fs.path-join (& path-a) "profile"))
+              (byte_buf.as-bytes (& record))))
+          "write v3 profile")
+        (expect
+          (& (loaded (& dir) (& a)))
+          "stale: profile record version differs; reimport the toolchain"
+          "unknown record version"))
+      ;; Leftovers of killed writers, an orphaned generation, foreign names.
+      (test.assert-true
+        (store.ensure-dir
+          (& (fs.path-join (& (store.generations-dir (& dir))) ".stage-1-1")))
+        "plant stage")
+      (write-text
+        (&
+          (fs.path-join
+            (& (fs.path-join (& (store.generations-dir (& dir))) ".stage-1-1"))
+            "profile"))
+        "partial")
+      (write-text
+        (& (str_cat.str-cat (head-file (& dir) (& a)) ".stage-9-9"))
+        "partial")
+      (write-text (& (fs.path-join (& dir) "notes.txt")) "kept")
+      (write-text (& (fs.path-join (& dir) "0123.pie.profile")) "old v1 record")
+      ;; The writer replaces the damaged entry it commits; the other entry's
+      ;; generation stays named, and the damaged generation goes unnamed.
+      (test.assert-true
+        (store.ensure-dir
+          (&
+            (store.generation-dir
+              (& dir)
+              "1111111111111111111111111111111111111111111111111111111111111111")))
+        "plant orphan")
+      (write-text
+        (&
+          (fs.path-join
+            (&
+              (store.generation-dir
+                (& dir)
+                "1111111111111111111111111111111111111111111111111111111111111111"))
+            "bindings"))
+        "orphan")
+      (expect
+        (&
+          (result-text
+            (&
+              (save
+                (& dir)
+                (& a)
+                (& (observed (& dir) (& a)))
+                (store.no-faults)))))
+        "saved"
+        "replace damaged entry")
+      (let
+        [ga2 (loaded (& dir) (& a))]
+        (expect (& ga2) (& ga) "the same bytes give the same generation")
+        (expect
+          (& (listing (& (store.generations-dir (& dir)))))
+          (& (pair (& ga) (& go)))
+          "no stage or orphan remains")
+        (test.assert-true
+          (io.file-exists? (fs.path-join (& dir) "notes.txt"))
+          "foreign name kept")
+        (test.assert-true
+          (io.file-exists? (fs.path-join (& dir) "0123.pie.profile"))
+          "v1 name kept")
+        (test.assert-true
+          (not
+            (io.file-exists?
+              (str_cat.str-cat (head-file (& dir) (& a)) ".stage-9-9")))
+          "head stage removed"))
+      (remove-tree (& dir)))))

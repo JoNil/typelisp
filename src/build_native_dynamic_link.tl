@@ -198,16 +198,18 @@
           "` is not an absolute path; it was not found on PATH (set TYPELISP_LINUX_CC or CC)"))))
   (let
     [dir : String (store.cache-dir)]
-    [entry : String
+    [observed : String
       (if (string.eq (& dir) "")
         ""
-        (store.entry-path (& dir) driver-path "dyn-nonpie"))]
+        (store.observe-head (& dir) driver-path "dyn-nonpie"))]
     (unless
-      (string.eq (& entry) "")
+      (string.eq (& dir) "")
       (match (probe.acquire driver-path (& (probe.default-limits)))
         [(OkPinnedExecutable pinned)
           (match (store.load-revalidated
-            (& entry)
+            (& dir)
+            driver-path
+            "dyn-nonpie"
             (& (store-key driver-path pinned.size (& pinned.digest))))
             [(Loaded stored)
               (let
@@ -232,11 +234,22 @@
                 (cat.str-cat
                   "toolchain profile file changed since it was sealed: "
                   stale))))
+          ;; A busy or failed store, or another build's entry, only costs
+          ;; the next build its reuse.
           (unless
-            (string.eq (& entry) "")
+            (string.eq (& dir) "")
             (let
               [_ignored : store.SaveResult
-                (store.save! (& entry) (& key) (& frame) (& sealed.bindings))]
+                (store.save!
+                  (& dir)
+                  driver-path
+                  "dyn-nonpie"
+                  (& key)
+                  (& frame)
+                  (& sealed.bindings)
+                  (& observed)
+                  false
+                  (store.no-faults))]
               unit))
           (Ok
             sealed
@@ -245,12 +258,13 @@
               (string.int->string probes)
               " probes")))])))
 
-;: The selected stored profile (#7368): the record generation this process
-;: already loaded and revalidated, read again from `store` (its digest
-;: trailer pins the bytes). No driver runs and no cache is consulted. It must
-;: be a dyn-nonpie import whose input rows all name sealed files.
+;: The selected stored profile (#7368): the generation this process
+;: already loaded and revalidated, read again from `store` (its digests pin
+;: the bytes) without hashing its files again. No driver runs and no cache is
+;: consulted. It must be a dyn-nonpie import whose input rows all name sealed
+;: files.
 (define (selected-profile [dir : (& str)] [id : (& str)] [generation : (& str)]) : ProfileResult
-  (match (store.load-selected dir id generation)
+  (match (store.load-checked dir id generation false)
     [(Stale why)
       (Err (cat.str-cat "toolchain profile " (string.copy id) ": " why))]
     [(Loaded stored)
@@ -285,16 +299,7 @@
 
 ;; The host path of a profile path: its root's binding joined with it.
 (define (host-path [s : (& s SealedProfile)] [path : (& n.NativePathRef)]) : String
-  (for [i (iterator.range 0 (array-length s.bindings.roots))]
-    (let
-      [root : (& s n.NativeRootBinding) (& (array-ref s.bindings.roots i))]
-      (when
-        (string.eq (& root.root-id) (& path.root-id))
-        (return
-          (if (string.eq (& path.relative) "")
-            (string.copy (& root.host-path))
-            (fs.path-join (& root.host-path) (& path.relative)))))))
-  "")
+  (store.bound-path (& s.bindings.roots) (& path.root-id) (& path.relative)))
 
 (define (file-path [s : (& s SealedProfile)] [id : (& str)]) : String
   (for [i (iterator.range 0 (array-length s.profile.files))]

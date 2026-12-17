@@ -916,6 +916,58 @@
       storage.index]
     [_ -1]))
 
+;; Raw IR can declare a Bool result without clearing the high bits. Only
+;; literals and the immediately preceding comparison prove a 0/1 return.
+(define (normalized-bool-return?
+  [pi : be_state.CompilerBackendProgramIndex]
+  [fn : (& compiler_ir_types.CompilerIrFunction)]) : bool
+  (match fn
+    [(Function name _ (Bool) _ blocks (Ordinary) _)
+      (when
+        (or
+          (be_operand.compiler-backend-index-extern-references? pi name)
+          (not (string.eq (compiler-backend-inline-memory-helper pi name) "")))
+        (return false))
+      (let
+        [seen : bool false]
+        (for [b (compiler_ir_types.compiler-ir-block-list-view blocks)]
+          (match b
+            [(Block _ body)
+              (let
+                [cmp : i64 -1]
+                (for [ins body]
+                  (match ins
+                    [(Return (Some (Bool _))) (set! seen true)]
+                    [(Return (Some (Var v)))
+                      (unless (and (>= v 0) (= v cmp)) (return false))
+                      (set! seen true)]
+                    [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _))
+                      (return false)]
+                    [(BinOp d op _ _ _)
+                      (when
+                        (compiler-backend-compare-op? op)
+                        (set! cmp d)
+                        (continue))]
+                    [_ unit])
+                  (set! cmp -1)))]))
+        seen)]
+    [_ false]))
+
+(define (normalized-bool-call
+  [index : be_state.CompilerBackendProgramIndex]
+  [ins : (& compiler_ir_types.CompilerIrInstr)]) : i64
+  (match ins
+    [(Call dst name _ ty)
+      (unless (compiler_ir_types.ir-type-bool? ty) (return 0))
+      (match (be_operand.compiler-backend-index-function-slot index name)
+        [(LookupFound slot)
+          (let
+            [tables (be_state.compiler-backend-program-tables (& index))]
+            (when (array-ref tables.bool-returns slot) (return (+ dst 1))))]
+        [(LookupMissing) unit])]
+    [_ unit])
+  0)
+
 (define (compiler-backend-program-index-build-with-backend-state-and-profile-state
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
@@ -1008,6 +1060,7 @@
           function-names
           (__tl_make-array String function-count)
           function-signatures
+          (__tl_make-array bool function-count)
           function-leading-sret
           extern-signature-ids
           extern-signatures
@@ -1034,6 +1087,10 @@
       (let
         [tables (be_state.compiler-backend-program-tables index)]
         (for [slot (iterator.range 0 function-count)]
+          (owned_view.compiler-owned-cell-set!
+            tables.bool-returns
+            slot
+            (normalized-bool-return? index (& (array-ref functions.slots slot))))
           (match (& (array-ref functions.slots slot))
             [(Function name _ _ _ _ _ _)
               (owned_view.compiler-owned-cell-set!

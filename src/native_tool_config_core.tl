@@ -1,14 +1,16 @@
 ;; Native tool selections acquired before compiler or package work begins.
-;; A target's tools come either from ambient lookup (CC, TYPELISP_*, PATH,
-;; MSVC discovery) over the environment snapshotted at capture, run only when
-;; the target's tools are first needed, or from one selected stored toolchain
+;; A target's tools come either from ambient lookup, run only when the
+;; target's tools are first needed, or from one selected stored toolchain
 ;; profile (#7368): `--toolchain-profile <id>`, else the target's `toolchain
-;; select` record. A selected profile is loaded at its pinned generation and
-;; every file it seals revalidated once per process (`resolve!`); its tools
-;; then run with an exact, empty environment and ambient lookup is never
-;; reached for that target.
+;; select` record. Ambient lookup reads CC, TYPELISP_* and PATH from the
+;; environment snapshotted at capture; MSVC discovery (`msvc.find-tool`)
+;; reads the live process environment. A selected profile is loaded at its
+;; pinned generation and every file it seals revalidated by the process that
+;; resolves it (`resolve!`) and by each package worker that runs a tool; a
+;; worker that runs none leaves it unresolved, so its tools refuse to run.
+;; The tools then run with an exact, empty environment and ambient lookup is
+;; never reached for that target.
 (import native_link_manifest_types as n)
-(import toolchain_profile_host as host)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_store as store)
 (import stdlib.clone as clone_gen)
@@ -125,14 +127,16 @@
 
 (clone_gen.gen-clone SelectionSource)
 
-;: A selection whose record this process loaded and revalidated, at
+;: A selection whose generation this process loaded and revalidated, at
 ;: `source.generation`, with the `/LIBPATH:` arguments of a Windows profile's
-;: bound library roots. The profile itself is not carried: these bindings sit
-;: in every invocation's paths, and a consumer that needs it (the Linux
-;: C-runtime link) reloads that exact generation.
+;: bound library roots and the linker row's identity, which the spawn checks
+;: the linker's bytes against. The profile itself is not carried: these
+;: bindings sit in every invocation's paths, and a consumer that needs it (the
+;: Linux C-runtime link) reloads that exact generation.
 (defstruct SealedSelection
   (source SelectionSource)
-  (libpaths process.ProcessStringList))
+  (libpaths process.ProcessStringList)
+  (linker n.ExpectedContent))
 
 (clone_gen.gen-clone SealedSelection)
 
@@ -140,7 +144,7 @@
   (AmbientTools)
   (AmbientDeferred)
   (ProfilePending SelectionSource)
-  (ProfileRejected String)
+  (ProfileRejected SelectionSource String)
   (ProfileSealed SealedSelection))
 
 (clone_gen.gen-clone ToolchainSelection)
@@ -325,7 +329,7 @@
     [origin : String
       (match (& selection)
         [(ProfilePending source) (selection-origin source)]
-        [(ProfileRejected why) (string.copy why)]
+        [(ProfileRejected _ why) (string.copy why)]
         [_ (string.copy "")])]
     (SourceToolBindings
       (process.command "" (process.args-empty))
@@ -369,6 +373,7 @@
         (placeholder
           cwd
           (ProfileRejected
+            (SelectionSource "" "toolchain select" "" (string.copy dir))
             (str_cat.str-cat
               "toolchain selection "
               (store.selection-path dir linux?)
@@ -408,22 +413,20 @@
             ": not a stored profile id (it must end in an import mode; see toolchain show)")]
         (set!
           tools.linux
-          (placeholder (& cwd) (ProfileRejected (string.copy (& why)))))
-        (set! tools.windows (placeholder (& cwd) (ProfileRejected why))))
-      (let
-        [chosen : SourceToolBindings
           (placeholder
             (& cwd)
-            (ProfilePending
-              (SelectionSource
-                (string.copy id)
-                "--toolchain-profile"
-                ""
-                (store.config-dir false))))]
+            (ProfileRejected (explicit-source id) (string.copy (& why)))))
+        (set!
+          tools.windows
+          (placeholder (& cwd) (ProfileRejected (explicit-source id) why))))
+      (let
+        [chosen : SourceToolBindings
+          (placeholder (& cwd) (ProfilePending (explicit-source id)))]
         [other : SourceToolBindings
           (placeholder
             (& cwd)
             (ProfileRejected
+              (explicit-source id)
               (str_cat.str-cat
                 flag
                 " selects a "
@@ -438,13 +441,21 @@
             (set! tools.windows chosen)
             (set! tools.linux other)))))))
 
+;: The selection `--toolchain-profile <id>` names.
+(define (explicit-source [id : (& str)]) : SelectionSource
+  (SelectionSource
+    (string.copy id)
+    "--toolchain-profile"
+    ""
+    (store.config-dir false)))
+
 ;: Whether `--toolchain-profile` set this slot's selection.
 (define (explicit-slot? [slot : (& SourceToolBindings)]) : bool
   (match (& slot.selection)
     [(ProfilePending source)
       (string.eq (& source.origin) "--toolchain-profile")]
-    [(ProfileRejected why)
-      (string.is-string-prefix-at why "--toolchain-profile " 0)]
+    [(ProfileRejected source _)
+      (string.eq (& source.origin) "--toolchain-profile")]
     [_ false]))
 
 ;: The `config show` origin of a selected profile's tools: `cli` for
@@ -454,7 +465,7 @@
   (match (& slot.selection)
     [(ProfilePending source) (selection-kind (& source.origin))]
     [(ProfileSealed sealed) (selection-kind (& sealed.source.origin))]
-    [(ProfileRejected _)
+    [(ProfileRejected _ _)
       (if (explicit-slot? slot)
         "cli"
         "user")]
@@ -469,25 +480,22 @@
 (define (explicit? [tools : (& InvocationNativeTools)]) : bool
   (or (explicit-slot? (& tools.linux)) (explicit-slot? (& tools.windows))))
 
-;: The host path of `relative` beneath the root `root-id` is bound to.
-(define (bound-path
-  [roots : (& r (__tl_dyn-array n.NativeRootBinding))]
-  [root-id : (& str)]
-  [relative : (& str)]) : String
-  (for [i (iterator.range 0 (array-length roots))]
-    (let
-      [root : (& r n.NativeRootBinding) (& (array-ref (deref roots) i))]
-      (when
-        (string.eq (& root.root-id) root-id)
-        (return (host.child (& root.host-path) relative)))))
-  "")
-
 (define (role-index [role : (& n.ProfileToolRole)]) : i64
   (match role
     [(n.AssemblerRole) 0]
     [(n.ArchiverRole) 1]
     [(n.LinkerRole) 2]
     [(n.DriverRole) 3]))
+
+;: The sealed identity of the profile's tool of `role`, if it has one.
+(define (tool-content [profile : (& p n.NativeToolchainProfile)] [role : i64]) : n.ExpectedContent
+  (for [tool (& profile.tools)]
+    (when
+      (= (role-index (& tool.role)) role)
+      (return
+        (n.ExactContent
+          (n.ContentIdentity tool.content.algorithm-version tool.content.sha256)))))
+  (n.UnspecifiedContent))
 
 ;: The profile's tool of `role` with an exact, empty environment; an empty
 ;: executable when the profile has none.
@@ -503,83 +511,68 @@
         (return
           (process.command-with-exact-env-list
             (process.command
-              (bound-path roots (& tool.root-id) (& tool.relative))
+              (store.bound-path roots (& tool.root-id) (& tool.relative))
               (process.args-empty))
             (process.env-empty))))))
   (process.command "" (process.args-empty)))
 
-;: Load the selected record and revalidate every file it seals: bindings
-;: whose tools come from it, or a rejection naming the selection.
+;: Load the selected generation and revalidate every file it seals:
+;: bindings whose tools come from it, or a rejection naming the selection.
 (define (seal [source : (& SelectionSource)] [linux? : bool] [cwd : (& str)]) : SourceToolBindings
   (let
     [origin : String (selection-origin source)]
-    (match (store.load-selected
-      (& source.store)
-      (& source.id)
-      (& source.generation))
+    [mode : store.IdMode (store.id-mode (& source.id))]
+    (match (if (or (string.eq (& mode.mode) "") (= mode.linux? linux?))
+      (store.load-checked
+        (& source.store)
+        (& source.id)
+        (& source.generation)
+        true)
+      (store.Stale
+        (str_cat.str-cat
+          "the record targets "
+          (target-name mode.linux?)
+          ", not "
+          (target-name linux?))))
       [(Stale why)
-        (placeholder cwd (ProfileRejected (str_cat.str-cat origin ": " why)))]
+        (placeholder
+          cwd
+          (ProfileRejected
+            (clone-selection-source source)
+            (str_cat.str-cat origin ": " why)))]
       [(Loaded stored)
         (let
-          [profile-linux? : bool
-            (match stored.profile.target
-              [(n.LinuxX86_64) true]
-              [_ false])]
-          [stale : String
-            (if (= profile-linux? linux?)
-              (let
-                [changed : String
-                  (store.stale-file (& stored.profile) (& stored.bindings))]
-                (if (string.eq (& changed) "")
-                  changed
-                  (str_cat.str-cat "sealed file changed: " changed)))
-              (str_cat.str-cat
-                "the record targets "
-                (target-name profile-linux?)
-                ", not "
-                (target-name linux?)))]
-          (unless
-            (string.eq (& stale) "")
-            (return
-              (placeholder
-                cwd
-                (ProfileRejected
-                  (str_cat.str-cat
-                    origin
-                    ": "
-                    stale
-                    "; reimport the toolchain with --store --select")))))
-          (let
-            [bindings : rv.ToolchainRootBindings stored.bindings]
-            [roots : (& bindings (__tl_dyn-array n.NativeRootBinding))
-              (& bindings.roots)]
-            (SourceToolBindings
-              (profile-tool (& stored.profile) roots 2)
+          [bindings : rv.ToolchainRootBindings stored.bindings]
+          [roots : (& bindings (__tl_dyn-array n.NativeRootBinding))
+            (& bindings.roots)]
+          (SourceToolBindings
+            (profile-tool (& stored.profile) roots 2)
+            (if linux?
+              (profile-tool (& stored.profile) roots 3)
+              (process.command "" (process.args-empty)))
+            (profile-tool (& stored.profile) roots 1)
+            (string.copy cwd)
+            (process.env-empty)
+            (SourceToolOrigins
               (if linux?
-                (profile-tool (& stored.profile) roots 3)
-                (process.command "" (process.args-empty)))
-              (profile-tool (& stored.profile) roots 1)
-              (string.copy cwd)
-              (process.env-empty)
-              (SourceToolOrigins
-                (if linux?
-                  "in-process Linux assembler"
-                  "in-process Windows assembler")
+                "in-process Linux assembler"
+                "in-process Windows assembler")
+              (string.copy (& origin))
+              (if linux?
                 (string.copy (& origin))
+                "unused on Windows")
+              origin)
+            (ProfileSealed
+              (SealedSelection
+                (SelectionSource
+                  (string.copy (& source.id))
+                  (string.copy (& source.origin))
+                  (string.copy (& stored.generation))
+                  (string.copy (& source.store)))
                 (if linux?
-                  (string.copy (& origin))
-                  "unused on Windows")
-                origin)
-              (ProfileSealed
-                (SealedSelection
-                  (SelectionSource
-                    (string.copy (& source.id))
-                    (string.copy (& source.origin))
-                    (string.copy (& stored.generation))
-                    (string.copy (& source.store)))
-                  (if linux?
-                    (process.args-empty)
-                    (library-paths (& stored.profile) roots)))))))])))
+                  (process.args-empty)
+                  (library-paths (& stored.profile) roots))
+                (tool-content (& stored.profile) 2)))))])))
 
 ;: `/LIBPATH:` for each bound root the profile's library files lie beneath,
 ;: in profile root order.
@@ -595,7 +588,7 @@
           (any? [file (& profile.files)]
             (string.eq (& file.path.root-id) id))
           (let
-            [host-path : String (bound-path roots id "")]
+            [host-path : String (store.bound-path roots id "")]
             (unless
               (string.eq (& host-path) "")
               (set!
@@ -688,10 +681,22 @@
 ;: Why `tools` must run no tool: a rejected or unresolved selection; "".
 (define (selection-problem [tools : (& SourceToolBindings)]) : String
   (match (& tools.selection)
-    [(ProfileRejected why) (string.copy why)]
+    [(ProfileRejected _ why) (string.copy why)]
     [(ProfilePending source)
       (str_cat.str-cat (selection-origin source) ": not resolved before use")]
     [_ (string.copy "")]))
+
+;: The row identity the linker of `tools` must still have at its spawn: a
+;: selected profile's linker row, else none.
+(define (pinned-linker [tools : (& SourceToolBindings)]) : n.ExpectedContent
+  (match (& tools.selection)
+    [(ProfileSealed sealed)
+      (match (& sealed.linker)
+        [(n.ExactContent identity)
+          (n.ExactContent
+            (n.ContentIdentity identity.algorithm-version identity.sha256))]
+        [_ (n.UnspecifiedContent)])]
+    [_ (n.UnspecifiedContent)]))
 
 ;: The selected sealed profile of `tools`, if any.
 (define (sealed? [tools : (& SourceToolBindings)]) : bool

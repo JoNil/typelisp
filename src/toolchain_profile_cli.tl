@@ -211,6 +211,17 @@
   (let
     [text : String (discovery.render request)]
     (io.stdout-write (byte_buf.str-as-bytes (& text))))
+  (let
+    [observed : store.Observed (observe-store)]
+    (import-planned config request start-bytes (& observed))))
+
+;: `import-discovered` with the store's heads observed before the import, so
+;: an entry another writer changes meanwhile is a conflict, not overwritten.
+(define (import-planned
+  [config : (& DiscoverLinux)]
+  [request : (& d.LinuxDiscoveredImportRequest)]
+  [start-bytes : i64]
+  [observed : (& store.Observed)]) : i64
   (match (discovery_import.plan-import
     request
     (n.RuntimeVersion config.floor.major config.floor.minor config.floor.patch)
@@ -257,7 +268,7 @@
                   (fail "cannot write a profile frame")]
                 [(and
                     config.store?
-                    (not (store-linux result (& planned.roots))))
+                    (not (store-linux result (& planned.roots) observed)))
                   1]
                 [(and
                     (> (string.string-length (& config.select)) 0)
@@ -270,25 +281,36 @@
   (io.stdout-write (byte_buf.str-as-bytes (& line)))
   true)
 
+;: The heads of the configuration root's store, observed before an import.
+(define (observe-store) : store.Observed
+  (store.observe (& (store.config-dir false))))
+
 ;: Store `frame` of `profile`, imported as `mode`, with `bindings` in the
-;: configuration root; print `stored` or `unchanged` with its id and mode.
+;: configuration root unless its entry changed since `observed`; print
+;: `stored` or `unchanged` with its id and mode.
 (define (store-one
   [dir : (& str)]
   [profile : (& n.NativeToolchainProfile)]
   [mode : (& str)]
   [frame : (& (__tl_dyn-array u8))]
-  [bindings : (& rv.ToolchainRootBindings)]) : bool
+  [bindings : (& rv.ToolchainRootBindings)]
+  [observed : (& store.Observed)]) : bool
   (let
     [name : String
       (str_cat.str-cat (string.copy (& profile.id)) " " (string.copy mode))]
     (match (store.save!
-      (& (store.entry-path dir (& profile.id) mode))
+      dir
+      (& profile.id)
+      mode
       (& (store.import-key (& profile.id) mode))
       frame
-      bindings)
+      bindings
+      (& (store.observed-head observed dir (& profile.id) mode))
+      true
+      (store.no-faults))
       [(Saved) (say (str_cat.str-cat "stored " name "\n"))]
       [(Unchanged) (say (str_cat.str-cat "unchanged " name "\n"))]
-      [(SaveFailed why)
+      [(or (Conflict why) (SaveFailed why))
         (report (& (str_cat.str-cat "cannot store " name ": " why)))
         false])))
 
@@ -309,7 +331,8 @@
 
 (define (store-linux
   [result : (& t.LinuxImportResult)]
-  [roots : (& (__tl_dyn-array n.NativeRootBinding))]) : bool
+  [roots : (& (__tl_dyn-array n.NativeRootBinding))]
+  [observed : (& store.Observed)]) : bool
   (let
     [dir : String (store-dir)]
     [bindings : rv.ToolchainRootBindings
@@ -325,7 +348,8 @@
                 profile
                 (& (import_core.mode-key i))
                 frame
-                (& bindings)))
+                (& bindings)
+                observed))
             (return false))]
         [_ unit]))
     true))
@@ -615,34 +639,41 @@
               [(OkEvidenceRows rows compiler)
                 (set! evidence rows)
                 (set! probed compiler)]))
-          (match (windows.import-layout
-            (& layout)
-            (& modes)
-            evidence
-            (& probed)
-            (& profile-id)
-            options.store?
-            (clone.deep
-              (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
-            [(ErrImport message) (fail-windows message)]
-            [(OkImport value)
-              (let
-                [problem : String (windows.import-error (& value))]
-                (if (> (string.string-length (& problem)) 0)
-                  (fail-windows problem)
-                  (let
-                    [text : String (windows.render (& value))]
-                    (io.stdout-write (byte_buf.str-as-bytes (& text)))
-                    (cond
-                      [(and options.store? (not (store-windows (& value)))) 1]
-                      [(and
-                          (> (string.string-length (& options.select)) 0)
-                          (not
-                            (select-stored (& profile-id) (& options.select))))
-                        1]
-                      [else 0]))))])))]))
+          (let
+            [observed : store.Observed (observe-store)]
+            (match (windows.import-layout
+              (& layout)
+              (& modes)
+              evidence
+              (& probed)
+              (& profile-id)
+              options.store?
+              (clone.deep
+                (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
+              [(ErrImport message) (fail-windows message)]
+              [(OkImport value)
+                (let
+                  [problem : String (windows.import-error (& value))]
+                  (if (> (string.string-length (& problem)) 0)
+                    (fail-windows problem)
+                    (let
+                      [text : String (windows.render (& value))]
+                      (io.stdout-write (byte_buf.str-as-bytes (& text)))
+                      (cond
+                        [(and
+                            options.store?
+                            (not (store-windows (& value) (& observed))))
+                          1]
+                        [(and
+                            (> (string.string-length (& options.select)) 0)
+                            (not
+                              (select-stored (& profile-id) (& options.select))))
+                          1]
+                        [else 0]))))]))))]))
 
-(define (store-windows [value : (& windows.WindowsImport)]) : bool
+(define (store-windows
+  [value : (& windows.WindowsImport)]
+  [observed : (& store.Observed)]) : bool
   (let
     [dir : String (store-dir)]
     [bindings : rv.ToolchainRootBindings
@@ -667,7 +698,8 @@
                           (wi.mode-index (& row.mode))
                           (% i wi.output-count)))
                       frame
-                      (& bindings)))
+                      (& bindings)
+                      observed))
                   (return false))]
               [_ unit])))]
       [_ unit])
@@ -752,7 +784,7 @@
         (let
           [name (& (array-ref entries (deref index)))]
           (when
-            (parse.has-suffix? name ".profile")
+            (parse.has-suffix? name ".head")
             (match (with-scratch
               (show.show-record
                 (& dir)
@@ -787,31 +819,17 @@
 (define (select-id [id : (& str)]) : bool
   (let
     [dir : String (store.config-dir false)]
-    (match (store.load-selected (& dir) id "")
-      [(Stale why)
+    [result : store.SaveResult
+      (match (store.load-checked (& dir) id "" true)
+        [(Stale why) (store.SaveFailed why)]
+        [(Loaded stored)
+          (store.select! (& dir) id (& stored.generation) (store.no-faults))])]
+    (match result
+      [(or (Conflict why) (SaveFailed why))
         (report
           (& (str_cat.str-cat "cannot select " (string.copy id) ": " why)))
         false]
-      [(Loaded stored)
-        (let
-          [stale : String
-            (store.stale-file (& stored.profile) (& stored.bindings))]
-          (unless
-            (string.eq (& stale) "")
-            (report
-              (&
-                (str_cat.str-cat
-                  "cannot select "
-                  (string.copy id)
-                  ": sealed file changed: "
-                  stale)))
-            (return false))
-          (match (store.select! (& dir) (& stored))
-            [(SaveFailed why)
-              (report
-                (& (str_cat.str-cat "cannot select " (string.copy id) ": " why)))
-              false]
-            [_ (say (str_cat.str-cat "selected " (string.copy id) "\n"))]))])))
+      [_ (say (str_cat.str-cat "selected " (string.copy id) "\n"))])))
 
 ;: `--select <mode>` after `--store`: select `<profile-id>.<mode>`.
 (define (select-stored [profile-id : (& str)] [mode : (& str)]) : bool
@@ -859,7 +877,12 @@
           [dir : String (store.config-dir false)]
           (if (or
             (string.eq (& dir) "")
-            (store.clear-selection! (& dir) (string.eq (& clear) "linux")))
+            (match (store.clear-selection!
+              (& dir)
+              (string.eq (& clear) "linux")
+              (store.no-faults))
+              [(or (Saved) (Unchanged)) true]
+              [_ false]))
             (begin
               (say (str_cat.str-cat "cleared " clear "\n"))
               0)

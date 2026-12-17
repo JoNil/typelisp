@@ -2293,35 +2293,40 @@
       (test.assert-true
         (>= fns min-fns)
         "checked-op functions must route through -O1 MIR"))
+    (link-run-object (& bytes))))
+
+;; Link object `bytes`, run it on Linux, and return the exit code with stderr
+;; appended after a `|`.
+(define (link-run-object [bytes : (& str)]) : String
+  (let
+    [_mk (fs.mkdir-status "target")]
+    [_mk2 (fs.mkdir-status "target/exp")]
+    [_mk3 (fs.mkdir-status "target/exp/c288")]
+    [obj "target/exp/c288/checked_ops.o"]
+    [bin "target/exp/c288/checked_ops.bin"]
+    [out : String ""]
+    (match (io.try-write-file obj (buf.str-as-bytes bytes))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit e) (io.panic (io.error-message e))])
+    (match (elf_link.link obj "" bin (elf_link.compiler-link-origins) true)
+      [(Linked) unit]
+      [(Failed f) (io.panic f.message)])
+    (when
+      (cfg linux true false)
+      (match (process.run
+        (process.command (string.copy bin) (process.args-empty)))
+        [(OkProcessOutput o)
+          (set!
+            out
+            (str_cat.str-cat
+              (string.int->string o.status)
+              "|"
+              (string.copy (& o.stderr))))]
+        [(ErrProcessOutput err) (io.panic (process.error-message err))]))
     (let
-      [_mk (fs.mkdir-status "target")]
-      [_mk2 (fs.mkdir-status "target/exp")]
-      [_mk3 (fs.mkdir-status "target/exp/c288")]
-      [obj "target/exp/c288/checked_ops.o"]
-      [bin "target/exp/c288/checked_ops.bin"]
-      [out : String ""]
-      (match (io.try-write-file obj (buf.str-as-bytes (& bytes)))
-        [(OkIoUnit) unit]
-        [(ErrIoUnit e) (io.panic (io.error-message e))])
-      (match (elf_link.link obj "" bin (elf_link.compiler-link-origins) true)
-        [(Linked) unit]
-        [(Failed f) (io.panic f.message)])
-      (when
-        (cfg linux true false)
-        (match (process.run
-          (process.command (string.copy bin) (process.args-empty)))
-          [(OkProcessOutput o)
-            (set!
-              out
-              (str_cat.str-cat
-                (string.int->string o.status)
-                "|"
-                (string.copy (& o.stderr))))]
-          [(ErrProcessOutput err) (io.panic (process.error-message err))]))
-      (let
-        [_r1 (fs.remove-file-status bin)]
-        [_r2 (fs.remove-file-status obj)]
-        out))))
+      [_r1 (fs.remove-file-status bin)]
+      [_r2 (fs.remove-file-status obj)]
+      out)))
 
 (test
   mir-checked-ops-copy-divmod-switch-execution-parity
@@ -2672,6 +2677,7 @@
       (no-vars)
       (__tl_make-array ir.CompilerIrValue 1)
       (__tl_make-array ir.CompilerIrValue 1)
+      (no-vars)
       (no-vars)
       (no-vars)
       (no-vars)
@@ -7200,10 +7206,11 @@ entry:
           (>= (lowest-frame-load (& u) "stacked") (+ home args))
           "the object lies above the stack arguments")
         (lowest-frame-load (& u) "outside")
-        ;; The call argument, `%4` in one `lea` off %rsp, and `%6` off `%4`.
+        ;; The call argument and `%4` in one `lea` off %rsp each; the load
+        ;; of `%6` goes off `%4` reloaded.
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "outside" lea)
-          3
+          2
           "an offset outside the object is computed, not addressed off %rsp")
         (test.assert-i64-eq
           (unit-fn-op-count (& u) "twice" lea)
@@ -10843,3 +10850,357 @@ out:
       (unit-fn-op-count (& u) "span_guard" mir_obj.mir-op-cmp-ri)
       1
       "the shift guard kept")))
+
+;; C359: `sum7` keeps some array pointers in the frame across `hook`, and each
+;; access reloads its pointer and indexes off it, with no `lea`. `scale`
+;; multiplies by 3, 5 and 9 with one `lea` each; `kids` forms `2i+1`, `2i+2`
+;; and `y+4i` as one `lea` each and never `2i` or `4i`; `tail` passes
+;; `p + (i+3)*8` as one `lea`.
+(test
+  mir-composes-spilled-bases-scaled-sums-and-deferred-indexes
+  (let
+    [src
+      "(define (same [k : i64]) : i64 (+ k 1))
+(define hook : (-> i64 i64) same)
+(define (note [k : i64]) (:cold) : i64 (hook k))
+(define (at [p : (Ptr i64)] [i : i64]) : i64 (unsafe (ptr-read (ptr-offset p i))))
+(define (sum7 [a : (Ptr i64)] [b : (Ptr i64)] [c : (Ptr i64)] [d : (Ptr i64)] [e : (Ptr i64)] [f : (Ptr i64)] [g : (Ptr i64)] [i : i64]) (:cold) : i64
+  (let [j : i64 (bit-and (note i) 7)]
+    (+ (at a j) (at b j) (at c j) (at d j) (at e j) (at f j) (at g j) (note j))))
+(define (scale [x : i64]) (:cold) : i64 (bit-xor (* x 3) (bit-xor (* x 5) (* x 9))))
+(define (kids [i : i64] [y : i64]) (:cold) : i64
+  (let [l : i64 (+ (* i 2) 1)] [r : i64 (+ (* i 2) 2)] (bit-xor (bit-xor l r) (+ y (* i 4)))))
+(define (see [p : (Ptr i64)]) (:cold) : i64 (if (= (note 0) 99) (see p) (unsafe (ptr-read p))))
+(define (tail [p : (Ptr i64)] [i : i64]) (:cold) : i64 (see (unsafe (ptr-offset p (+ i 3)))))
+(define (main) : i64
+  (let [p : (Array i64 8) (array 3 1 4 1 5 9 2 6)]
+       [q : (Ptr i64) (unsafe (ptr-cast (ptr-addr-of p) : (Ptr i64)))]
+    (%
+      (+
+        (sum7 q q q q q q q 8)
+        (scale (hook 6))
+        (kids (hook 2) (hook 4))
+        (tail q (hook 0)))
+      251)))
+"]
+    [u (src-unit (& src) (be_state.CompilerBackendTarget.Linux) 2)]
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "sum7" mir_obj.mir-op-lea-idx)
+      0
+      "every access indexes off its base")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "scale" mir_obj.mir-op-imul-ri)
+      0
+      "3, 5 and 9 need no imul")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "scale" mir_obj.mir-op-lea-idx)
+      3
+      "one lea per factor")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-imul-ri)
+      0
+      "no product is formed")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-lea-idx)
+      3
+      "one lea per sum")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "kids" mir_obj.mir-op-alu-ri)
+      0
+      "no add of a constant")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "_tail" mir_obj.mir-op-lea-idx)
+      1
+      "the argument is one lea")
+    (assert-runs-like-legacy (& src) "53|")))
+
+;; Build the functions of IR `text` and a `main` of one var running `body` at
+;; -O2 through MIR (mir? true) or the text backend, link them, run them on
+;; Linux, and return the exit code with stderr appended after a `|`. The entry
+;; is the front end's `main`, which the IR text reader cannot name.
+(define (ir-build-run [text : (& str)] [body : (& str)] [mir? : bool]) : String
+  (let
+    [prog
+      (match (irt.program (string.copy text))
+        [(Program globals fns exts auth)
+          (let
+            [all (__tl_make-array ir.CompilerIrFunction (+ fns.len 1))]
+            (for [i (iterator.range 0 fns.len)]
+              (set!
+                (array-ref all i)
+                (ir.compiler-ir-function-seq-ref (& fns) i)))
+            (set!
+              (array-ref all fns.len)
+              (ir.CompilerIrFunction.Function
+                cbi.compiler-builtin-id-fix-main
+                (ir.compiler-ir-param-seq-empty)
+                (ast.AstType.I64)
+                1
+                (irt.blocks (string.copy body))
+                (ir.CompilerIrFunctionAbi.Ordinary)
+                false))
+            (ir.CompilerIrProgram.Program
+              globals
+              (ir.CompilerIrFunctionSeq all (+ fns.len 1))
+              exts
+              auth))])]
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [ps (profile_state.compiler-profile-state-new)]
+    [spans (ir.compiler-source-spans-empty)]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! st 2)
+    (be_state.compiler-backend-state-set-closed-link! st true)
+    (link-run-object
+      (&
+        (if mir?
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            st
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            ps)
+            [(Ok u)
+              (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false)).bytes]
+            [(Err d) (io.panic (deref d).message)])
+          (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+            st
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            ps)
+            [(Ok s)
+              (unwrap-object (linux_asm.assemble-linux-x64-object (& s) false)).bytes]
+            [(Err d) (io.panic (deref d).message)]))))))
+
+;; `%3 = mul x, 2` is reassigned by the first sum, which the second reads, so
+;; the pair is not folded into two `lea`s off `x`: `f` is `y + 2x + 1`.
+(test
+  mir-mul-add-fold-keeps-a-reassigned-product
+  (let
+    [text
+      "function @f(x=%0:i64, y=%1:i64) -> i64 vars 8 cold {
+entry:
+  %3 = mul %0, 2 : i64
+  %3 = add %3, 1 : i64
+  %7 = add %3, %1 : i64
+  return %7
+}"]
+    [body "entry:\n  %0 = call f(5, 3) : i64\n  return %0"]
+    [mir-out (ir-build-run (& text) (& body) true)]
+    [txt-out (ir-build-run (& text) (& body) false)]
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "the program must match the legacy exit code")
+    (when
+      (cfg linux true false)
+      (test.assert-true (string.eq (& mir-out) "14|") "program exit code"))))
+
+;; A `bit_and` count mask whose every use is a shift of its width emits as a
+;; move: the shift masks `%cl` itself. Through a same-width cast too; a mask
+;; with another use stays. A 32-bit bit test takes its count modulo 32 (`btl`).
+(test
+  mir-shift-count-mask-left-to-the-shift
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @mf_shl(x=%0:u64, i=%1:i64) -> u64 vars 5 cold {
+entry:
+  %2 = bit_and %1, 63 : i64
+  %3 = cast %2 : i64 to u64
+  %4 = shl %0, %3 : u64
+  return %4
+}
+function @mf_shr32(x=%0:u32, i=%1:u32) -> u32 vars 4 cold {
+entry:
+  %2 = bit_and %1, 31 : u32
+  %3 = shr %0, %2 : u32
+  return %3
+}
+function @mf_kept(x=%0:u64, i=%1:u64) -> u64 vars 5 cold {
+entry:
+  %2 = bit_and %1, 63 : u64
+  %3 = shl %0, %2 : u64
+  %4 = add %3, %2 : u64
+  return %4
+}
+function @mf_bt32(m=%0:u32, d=%1:u32) -> bool vars 5 cold {
+entry:
+  %2 = bit_and %1, 31 : u32
+  %3 = shr %0, %2 : u32
+  %4 = bit_test_ne %3, 1 : u32
+  return %4
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [name (array "mf_shl" "mf_shr32" "mf_kept")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-shift-cl)
+        1
+        (str_cat.str-cat "one %cl shift: " (string.copy (& name))))
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-cmp-ri)
+        0
+        (str_cat.str-cat "no shift guard: " (string.copy (& name)))))
+    (for [name (array "mf_shl" "mf_shr32" "mf_bt32")]
+      (test.assert-i64-eq
+        (unit-fn-op-count (& u) name mir_obj.mir-op-alu-ri)
+        0
+        (str_cat.str-cat "mask left to the shift: " (string.copy (& name)))))
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "mf_kept" mir_obj.mir-op-alu-ri)
+      1
+      "a mask with another use stays")
+    (test.assert-i64-eq
+      (unit-fn-width-count (& u) "mf_bt32" mir_obj.mir-op-bt 4)
+      1
+      "32-bit bt"))
+  (assert-runs-like-legacy
+    "(define (mf_shl [x : u64] [i : i64]) (:cold) : u64
+  (shl x (cast (bit-and i 63) : u64)))
+(define (mf_shr32 [x : u32] [i : u32]) (:cold) : u32
+  (shr x (bit-and i 31)))
+(define (mf_bt32 [m : u32] [d : u32]) (:cold) : i64
+  (if (!= (bit-and (shr m (bit-and d 31)) 1) 0) 10 20))
+(define (main) : i64
+  (let [bad : i64 0]
+    (if (!= (mf_shl 1 70) 64) (set! bad (+ bad 1)) unit)
+    (if (!= (mf_shl 1 -1) 0x8000000000000000) (set! bad (+ bad 1)) unit)
+    (if (!= (mf_shr32 0x80000000 33) 0x40000000) (set! bad (+ bad 1)) unit)
+    (if (!= (mf_bt32 2 33) 10) (set! bad (+ bad 1)) unit)
+    (if (!= (mf_bt32 2 34) 20) (set! bad (+ bad 1)) unit)
+    bad))
+"
+    "0|"))
+
+;; A compare right after `d = sub a, b` of its operands branches on the sub's
+;; flags (those of `cmp a, b`), swapped operands too; `d ==/!= 0` after a `dec`
+;; branches on its ZF and a signed `d >= 0` on its SF, overflow or not. Any
+;; other instruction between keeps the compare.
+(test
+  mir-compare-reuses-the-flags-of-the-sub-before-it
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [text
+      "function @fr_uge(a=%0:u64, b=%1:u64) -> u64 vars 4 cold {
+entry:
+  %2 = sub %0, %1 : u64
+  %3 = le %1, %0 : u64
+  branch %3, yes, no
+yes:
+  return %2
+no:
+  return 7
+}
+function @fr_slt(a=%0:i64, b=%1:i64) -> i64 vars 4 cold {
+entry:
+  %2 = sub %0, %1 : i64
+  %3 = lt %0, %1 : i64
+  branch %3, yes, no
+yes:
+  return %2
+no:
+  return 7
+}
+function @fr_dec(n=%0:i32, x=%1:i32) -> i32 vars 4 cold {
+entry:
+  %2 = sub %0, 1 : i32
+  %3 = ne %2, 0 : i32
+  branch %3, yes, no
+yes:
+  return %2
+no:
+  return %1
+}
+function @fr_sf(n=%0:i32, x=%1:i32) -> i32 vars 4 cold {
+entry:
+  %2 = sub %0, 1 : i32
+  %3 = ge %2, 0 : i32
+  branch %3, yes, no
+yes:
+  return %2
+no:
+  return %1
+}
+function @fr_sf_set(a=%0:i32, b=%1:i32) -> bool vars 4 cold {
+entry:
+  %2 = add %0, %1 : i32
+  %3 = lt %2, 0 : i32
+  return %3
+}
+function @fr_kept(a=%0:u64, b=%1:u64) -> u64 vars 5 cold {
+entry:
+  %2 = sub %0, %1 : u64
+  %3 = mul %2, 3 : u64
+  %4 = lt %0, %1 : u64
+  branch %4, yes, no
+yes:
+  return %3
+no:
+  return 7
+}"]
+    [u (ir-unit (& text) (be_state.CompilerBackendTarget.Linux) 2 true)]
+    (for [name (array "fr_uge" "fr_slt" "fr_dec" "fr_sf" "fr_sf_set")]
+      (for [op
+        (array
+          mir_obj.mir-op-cmp-rr
+          mir_obj.mir-op-cmp-ri
+          mir_obj.mir-op-test-rr)]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) name op)
+          0
+          (str_cat.str-cat "flags of the sub: " (string.copy (& name))))))
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "fr_dec" mir_obj.mir-op-dec)
+      1
+      "one dec")
+    (test.assert-i64-eq
+      (unit-fn-cc (& u) "fr_sf_set" mir_obj.mir-op-setcc)
+      8
+      "sets on SF")
+    (test.assert-i64-eq
+      (unit-fn-op-count (& u) "fr_kept" mir_obj.mir-op-cmp-rr)
+      1
+      "a mul between keeps the compare"))
+  (assert-runs-like-legacy
+    "(define (fr_uge [a : u64] [b : u64]) (:cold) : u64
+  (let [d : u64 (- a b)] (if (<= b a) d 7)))
+(define (fr_slt [a : i64] [b : i64]) (:cold) : i64
+  (let [d : i64 (- a b)] (if (< a b) d 7)))
+(define (fr_dec [n : i32] [x : i32]) (:cold) : i32
+  (let [d : i32 (- n 1)] (if (!= d 0) d x)))
+(define (fr_sf [n : i32] [x : i32]) (:cold) : i32
+  (let [d : i32 (- n 1)] (if (>= d 0) d x)))
+(define (fr_sf_set [a : i32] [b : i32]) (:cold) : bool
+  (< (+ a b) 0))
+(define (main) : i64
+  (let [bad : i64 0] [lo : i64 -9223372036854775808] [lo32 : i32 -2147483648]
+    (if (!= (fr_sf 0 9) 9) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_sf 1 9) 0) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_sf lo32 9) 2147483647) (set! bad (+ bad 1)) unit)
+    (if (fr_sf_set 2147483647 1) unit (set! bad (+ bad 1)))
+    (if (fr_sf_set lo32 -1) (set! bad (+ bad 1)) unit)
+    (if (fr_sf_set 3 4) (set! bad (+ bad 1)) unit)
+    (if (fr_sf_set -3 1) unit (set! bad (+ bad 1)))
+    (if (!= (fr_uge 5 3) 2) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_uge 3 3) 0) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_uge 3 5) 7) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_uge 1 0xffffffffffffffff) 7) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_slt 3 5) -2) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_slt 5 3) 7) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_slt lo 1) 9223372036854775807) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_slt 1 lo) 7) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_dec 1 9) 9) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_dec 0 9) -1) (set! bad (+ bad 1)) unit)
+    (if (!= (fr_dec 5 9) 4) (set! bad (+ bad 1)) unit)
+    bad))
+"
+    "0|"))

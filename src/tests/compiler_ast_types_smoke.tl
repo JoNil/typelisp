@@ -4719,6 +4719,217 @@
               (ast.ast-node-pool-context-expr-span-oracle-ok? out-pools)))])]
     (and tags-ok independent-ok growth-ok reuse-ok installed-ok compacted-ok)))
 
+;; Persist-in-place compaction skips map slots and 40 B copies for scalar
+;; leaves while preserving Int/Float String payloads across source-arena
+;; destruction and terminating on cyclic non-leaf graphs; non-persist matches.
+(define (compiler-ast-compaction-leaf-payload-cycle-parity-smoke?) : bool
+  (let
+    [home : arena.Arena (arena.current)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 16 8)]
+    [prefix : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 1)))]
+    [base : i64 (ast.ast-node-pool-context-expr-len pools)]
+    [source : arena.Arena (arena.make)]
+    [_enter : unit
+      (unsafe
+        (arena.set! source))]
+    [str-id : i64 (ci.intern "c356-leaf-str")]
+    [var-id : i64 (ci.intern "c356-leaf-var")]
+    [e-var : i64 (ast.ast-node-pool-context-expr-push pools (Var var-id))]
+    [e-bool : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (Bool true)))]
+    [e-char : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (Char 'z')))]
+    [e-str : i64
+      (ast.ast-node-pool-context-expr-push pools (Literal (String str-id)))]
+    [e-unit : i64 (ast.ast-node-pool-context-expr-push pools (Literal (Unit)))]
+    [e-brk : i64 (ast.ast-node-pool-context-expr-push pools (Break))]
+    [e-cont : i64 (ast.ast-node-pool-context-expr-push pools (Continue))]
+    [e-int : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (Literal (Int 42 (str_cat.str-cat "4" "2"))))]
+    [e-flt : i64
+      (ast.ast-node-pool-context-expr-push
+        pools
+        (Literal (Float (str_cat.str-cat "3." "25"))))]
+    [e-bin : i64
+      (ast.ast-node-pool-context-expr-push pools (Binary (Add) e-int e-flt))]
+    [e-if : i64
+      (ast.ast-node-pool-context-expr-push pools (If e-bool e-var e-bin))]
+    [e-cyc : i64 (ast.ast-node-pool-context-expr-push pools (BoxGet e-unit))]
+    [e-cyc-wrap : i64 (ast.ast-node-pool-context-expr-push pools (Try e-cyc))]
+    [_close-cycle : unit
+      (ast.ast-node-pool-context-expr-set!
+        pools
+        e-cyc
+        (& (ast.AstExpr.BoxGet e-cyc-wrap)))]
+    [items : ast.AstExprList (ast.ast-expr-list-new)]
+    [_items : unit
+      (begin
+        (ast.ast-expr-list-push (&mut items) e-var)
+        (ast.ast-expr-list-push (&mut items) e-bool)
+        (ast.ast-expr-list-push (&mut items) e-char)
+        (ast.ast-expr-list-push (&mut items) e-str)
+        (ast.ast-expr-list-push (&mut items) e-unit)
+        (ast.ast-expr-list-push (&mut items) e-brk)
+        (ast.ast-expr-list-push (&mut items) e-cont)
+        (ast.ast-expr-list-push (&mut items) e-int)
+        (ast.ast-expr-list-push (&mut items) e-flt)
+        (ast.ast-expr-list-push (&mut items) e-if)
+        (ast.ast-expr-list-push (&mut items) e-cyc-wrap)
+        (ast.ast-expr-list-push (&mut items) prefix))]
+    [root-id : i64 (ast.ast-node-pool-context-expr-push pools (Tuple items))]
+    [decls : ast.AstDeclList
+      (ast.ast-decl-cons
+        (& (ast.ast-decl-def-id (ci.intern "c356-root") No root-id))
+        (& (ast.ast-decl-list-new)))]
+    [program : ast.AstProgram (Program (box decls))]
+    [end : i64 (ast.ast-node-pool-context-expr-len pools)]
+    [_leave : unit
+      (unsafe
+        (arena.set! home))]
+    [expr-map : (__tl_dyn-array i32)
+      (ast.ast-compaction-id-map-create (- end base))]
+    [type-map : (__tl_dyn-array i32) (ast.ast-compaction-id-map-create 0)]
+    [copied : ast.AstProgramCompaction
+      (ast.ast-program-copy-append-above-with-maps
+        pools
+        pools
+        (& program)
+        base
+        (ast.ast-node-pool-context-type-len pools)
+        (ast.ast-i32-array-address expr-map)
+        (ast.ast-i32-array-address type-map)
+        true)]
+    [_retire : unit
+      (unsafe
+        (arena.destroy source))]
+    [ok : bool
+      (match copied
+        [(AstProgramCompaction _ out-pools)
+          (let
+            [leaf-slots-untouched? : bool
+              (and
+                (= (array-ref expr-map (- e-var base)) (cast 0 : i32))
+                (= (array-ref expr-map (- e-bool base)) (cast 0 : i32))
+                (= (array-ref expr-map (- e-char base)) (cast 0 : i32))
+                (= (array-ref expr-map (- e-str base)) (cast 0 : i32))
+                (= (array-ref expr-map (- e-unit base)) (cast 0 : i32))
+                (= (array-ref expr-map (- e-brk base)) (cast 0 : i32))
+                (= (array-ref expr-map (- e-cont base)) (cast 0 : i32)))]
+            [non-leaf-marked? : bool
+              (and
+                (= (array-ref expr-map (- e-int base)) (cast 1 : i32))
+                (= (array-ref expr-map (- e-flt base)) (cast 1 : i32))
+                (= (array-ref expr-map (- e-if base)) (cast 1 : i32))
+                (= (array-ref expr-map (- e-cyc base)) (cast 1 : i32))
+                (= (array-ref expr-map (- e-cyc-wrap base)) (cast 1 : i32)))]
+            [payloads-ok? : bool
+              (and
+                (match (ast.ast-node-pool-context-expr-get (& out-pools) e-int)
+                  [(Literal (Int 42 text)) (string.eq text "42")]
+                  [_ false])
+                (match (ast.ast-node-pool-context-expr-get (& out-pools) e-flt)
+                  [(Literal (Float text)) (string.eq text "3.25")]
+                  [_ false])
+                (match (ast.ast-node-pool-context-expr-get (& out-pools) e-var)
+                  [(Var v) (= v var-id)]
+                  [_ false])
+                (match (ast.ast-node-pool-context-expr-get (& out-pools) e-str)
+                  [(Literal (String s)) (= s str-id)]
+                  [_ false])
+                (match (ast.ast-node-pool-context-expr-get (& out-pools) e-cyc)
+                  [(BoxGet target) (= target e-cyc-wrap)]
+                  [_ false]))]
+            ;; Non-persist compaction parity on the acyclic subtree (e-if).
+            [acyc-decls : ast.AstDeclList
+              (ast.ast-decl-cons
+                (& (ast.ast-decl-def-id (ci.intern "c356-acyc") No e-if))
+                (& (ast.ast-decl-list-new)))]
+            [acyc-prog : ast.AstProgram (Program (box acyc-decls))]
+            [dest-pools : ast.AstNodePoolContext
+              (ast.ast-node-pool-context-new-with-capacities 16 8)]
+            [_dp : i64
+              (ast.ast-node-pool-context-expr-push
+                dest-pools
+                (Literal (ast.ast-lit-int 1)))]
+            [np-map : (__tl_dyn-array i32)
+              (ast.ast-compaction-id-map-create (- end base))]
+            [np-tmap : (__tl_dyn-array i32)
+              (ast.ast-compaction-id-map-create 0)]
+            [np-out : ast.AstProgramCompaction
+              (ast.ast-program-copy-append-above-with-maps
+                out-pools
+                dest-pools
+                (& acyc-prog)
+                base
+                (ast.ast-node-pool-context-type-len out-pools)
+                (ast.ast-i32-array-address np-map)
+                (ast.ast-i32-array-address np-tmap)
+                false)]
+            [non-persist-ok? : bool
+              (match np-out
+                [(AstProgramCompaction (Program out-decls) np-pools)
+                  (let
+                    [ok-np : bool
+                      (match (ast.ast-decl-list-get
+                        (& (deref out-decls))
+                        0
+                        (ast.ast-decl-fallback))
+                        [(Def _ _ _ body)
+                          (match (ast.ast-node-pool-context-expr-get
+                            (& np-pools)
+                            body)
+                            [(If c t f)
+                              (and
+                                (match (ast.ast-node-pool-context-expr-get
+                                  (& np-pools)
+                                  c)
+                                  [(Literal (Bool true)) true]
+                                  [_ false])
+                                (match (ast.ast-node-pool-context-expr-get
+                                  (& np-pools)
+                                  t)
+                                  [(Var v) (= v var-id)]
+                                  [_ false])
+                                (match (ast.ast-node-pool-context-expr-get
+                                  (& np-pools)
+                                  f)
+                                  [(Binary (Add) l r)
+                                    (and
+                                      (match (ast.ast-node-pool-context-expr-get
+                                        (& np-pools)
+                                        l)
+                                        [(Literal (Int 42 text))
+                                          (string.eq text "42")]
+                                        [_ false])
+                                      (match (ast.ast-node-pool-context-expr-get
+                                        (& np-pools)
+                                        r)
+                                        [(Literal (Float text))
+                                          (string.eq text "3.25")]
+                                        [_ false]))]
+                                  [_ false]))]
+                            [_ false])]
+                        [_ false])]
+                    (ast.ast-node-pool-context-destroy-storage! np-pools)
+                    ok-np)])]
+            (and
+              leaf-slots-untouched?
+              non-leaf-marked?
+              payloads-ok?
+              non-persist-ok?))])]
+    (ast.ast-node-pool-context-destroy-storage! pools)
+    ok))
+
+(test
+  compiler-ast-compaction-leaf-payload-cycle-parity
+  (tl_test.assert-true
+    (compiler-ast-compaction-leaf-payload-cycle-parity-smoke?)
+    "compaction fast leaf path preserves payloads, cycles, and non-persist parity"))
+
 (define (main) : i64
   (unless
     (and
@@ -4774,4 +4985,7 @@
   (unless (compiler-ast-span-forwarding-smoke?) (return 32))
   (unless (compiler-ast-span-forwarding-stale-alias?) (return 34))
   (unless (compiler-ast-macro-expansion-alternate-view-smoke?) (return 33))
+  (unless
+    (compiler-ast-compaction-leaf-payload-cycle-parity-smoke?)
+    (return 35))
   42)

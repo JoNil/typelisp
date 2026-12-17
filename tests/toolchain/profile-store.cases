@@ -1,8 +1,8 @@
 # `typelisp toolchain ... --store` and `toolchain show` (#7368): explicit
 # imports of the committed fake xwin tree persist in the configuration root
-# keyed by profile id and mode; an identical import leaves every record
-# untouched; `show` lists them by logical identity with local roots redacted
-# unless --local, in a human and a versioned machine form.
+# as generations headed by profile id and mode; an identical import leaves
+# every file untouched; `show` lists them by logical identity with local
+# roots redacted unless --local, in a human and a versioned machine form.
 do none
 target -
 opt -
@@ -57,22 +57,24 @@ exit 0
 stderr empty
 stdout contains stored xwin.md.console md.console
 stdout not-contains unchanged
-# Corrupt records and a valid copy under another name are diagnosed by
-# file name. Moving the original away leaves no console profile to show.
+# Corrupt heads and a valid copy under another name are diagnosed by file
+# name; a stray single-file record of an earlier version is not read.
+# Moving the original away leaves no console profile to show.
 sh CCV_store="{{native-dir}}/config/typelisp/toolchain-profiles"
 # sha256("xwin.md.console") followed by its mode suffix.
-sh CCV_console="{{store}}/868a5acb12386d3a31f24d885255e796e1e0e2a7c6f8b00c58ac3c133d6af03a.md.console.profile"
-sh touch "{{store}}/z.profile"
-sh cp "{{console}}" "{{store}}/backup.profile"
-sh touch "{{store}}/a.profile"
+sh CCV_console="{{store}}/868a5acb12386d3a31f24d885255e796e1e0e2a7c6f8b00c58ac3c133d6af03a.md.console.head"
+sh touch "{{store}}/z.head"
+sh cp "{{console}}" "{{store}}/backup.head"
+sh touch "{{store}}/a.head" "{{store}}/old.profile"
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show
 exit 1
-stderr order unreadable record a.profile: record is truncated || unreadable record backup.profile: entry name differs || unreadable record z.profile: record is truncated
+stderr order unreadable record a.head: head version differs or is malformed; reimport the toolchain || unreadable record backup.head: entry name differs || unreadable record z.head: head version differs
+stderr not-contains old.profile
 stdout contains profile xwin.md.console
 sh mv "{{console}}" "{{native-dir}}/original"
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --machine
 exit 1
-stderr contains unreadable record backup.profile: entry name differs
+stderr contains unreadable record backup.head: entry name differs
 stdout not-contains xwin.md.console
 stdout contains xwin.md.dll
 exec env XDG_CONFIG_HOME="{{native-dir}}/config" APPDATA="{{native-dir}}/config" "{{compiler}}" toolchain show --bogus
@@ -107,7 +109,7 @@ stdout not-contains café
 exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --machine --local
 exit 0
 stdout contains {"id":"tool-linker","path":"{{dir}}/café-�-\""}
-exec env LC_ALL=C grep -aFq -- "{{local}}" "{{dir}}/config/typelisp/toolchain-profiles/868a5acb12386d3a31f24d885255e796e1e0e2a7c6f8b00c58ac3c133d6af03a.md.console.profile"
+exec env LC_ALL=C grep -raFq -- "{{local}}" "{{dir}}/config/typelisp/toolchain-profiles/generations"
 exit 0
 
 case toolchain-store-linux-root-bytes
