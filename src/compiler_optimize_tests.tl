@@ -37470,23 +37470,32 @@
     (let
       [count : i64 (shl 1 power)]
       [labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [slots : (__tl_dyn-array i32)
-        (__tl_make-array i32 (opt.opt-cfg-index-id-map-capacity count))]
+      [slots : (__tl_dyn-array i64)
+        (__tl_make-array i64 (opt.opt-cfg-index-id-map-capacity count))]
       [mask : i64 (- (array-length slots) 1)]
       [probes : i64 0]
       (for [id (iterator.range 0 count)]
-        (set! (array-ref labels id) (+ 11 (* id 2048))))
-      (let
-        [_ : bool
-          (opt.opt-cfg-index-fill-id-map! (&mut slots) (& labels) count)]
-        unit)
+        (let
+          [label : i64 (+ 11 (* id 2048))]
+          (set! (array-ref labels id) label)
+          (test.assert-true
+            (ir.compiler-ir-label-id-insert!
+              (&mut slots)
+              (& labels)
+              mask
+              label
+              id)
+            "distinct sparse label inserts as unique")))
       (for [id (iterator.range 0 count)]
         (let
-          [slot : i64 (ir.compiler-ir-label-id-slot (array-ref labels id) mask)]
+          [label : i64 (array-ref labels id)]
+          [want : u64
+            (bit-or (shl (cast (+ label 1) : u64) 32) (cast (+ id 1) : u64))]
+          [slot : i64 (ir.compiler-ir-label-id-slot label mask)]
           [found : bool false]
           (while (not found)
             (+= probes 1)
-            (if (= (cast (array-ref slots slot) : i64) (+ id 1))
+            (if (= (cast (array-ref slots slot) : u64) want)
               (set! found true)
               (set! slot (bit-and (+ slot 1) mask))))))
       (test.assert-true
@@ -63418,7 +63427,7 @@ done:
     [phi-cfg-in-place : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks-in-place
         (opt-cfg-phi-blocks)
-        phi-cfg-in-place-used)]
+        (&mut phi-cfg-in-place-used))]
     [folded-edge-phi : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks (& (opt-cfg-folded-edge-phi-blocks)))]
     [phi-blocks : ir.CompilerIrBlockList
@@ -114599,3 +114608,682 @@ other:
     (test.assert-true
       (not (opt.opt-dom-cell-stored-contains? (& stored) 1080))
       "out-of-range entry false after spill")))
+
+(define (c361-instr-slots-ptr [instrs : (& ir.CompilerIrInstrSeq)]) : i64
+  (unsafe
+    (cast (ptr->int (__tl_array-data instrs.slots)) : i64)))
+
+(define (c361-block-instr-slots-ptr
+  [blocks : (& ir.CompilerIrBlockList)]
+  [at : i64]) : i64
+  (match blocks
+    [(Array seq)
+      (match (ir.compiler-ir-block-seq-borrow seq at)
+        [(Block _ instrs) (c361-instr-slots-ptr instrs)])]))
+
+(define (c361-block-list-slots-ptr [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (match blocks
+    [(Array seq)
+      (unsafe
+        (cast (ptr->int (__tl_array-data seq.slots)) : i64))]))
+
+(test
+  c361-cfg-cow-no-change-identity-and-non-mutation
+  (let
+    [no-fold-instrs : ir.CompilerIrInstrSeq
+      (irt.instrs "%1 = add %0, 1 : i64
+         branch %2, left, right")]
+    [no-fold-ptr : i64 (c361-instr-slots-ptr (& no-fold-instrs))]
+    [no-fold-out : ir.CompilerIrInstrSeq
+      (opt.opt-cfg-fold-branches-instr-seq no-fold-instrs)]
+    [fold-instrs : ir.CompilerIrInstrSeq
+      (irt.instrs "%1 = add %0, 1 : i64
+         branch true, left, right")]
+    [fold-ptr : i64 (c361-instr-slots-ptr (& fold-instrs))]
+    [fold-orig-ref : ir.CompilerIrInstr
+      (ir.compiler-ir-instr-seq-ref (& fold-instrs) 1)]
+    [fold-out : ir.CompilerIrInstrSeq
+      (opt.opt-cfg-fold-branches-instr-seq fold-instrs)]
+    [no-change-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, left, right
+         left:
+           %1 = add %0, 1 : i64
+           jump join
+         right:
+           %2 = add %0, 2 : i64
+           jump join
+         join:
+           %3 = phi [%1, left], [%2, right] : i64
+           return %3")]
+    [no-change-index : opt.OptCfgIndex
+      (opt.opt-cfg-index-build (& no-change-blocks))]
+    [no-change-ptr : i64 (c361-block-list-slots-ptr (& no-change-blocks))]
+    [no-change-join-ptr : i64
+      (c361-block-instr-slots-ptr (& no-change-blocks) 3)]
+    [cleaned-join : ir.CompilerIrInstrSeq
+      (match (& no-change-blocks)
+        [(Array seq)
+          (match (ir.compiler-ir-block-seq-ref seq 3)
+            [(Block label instrs)
+              (opt.opt-cfg-clean-instr-seq (& no-change-index) label instrs)])])]
+    [simplified-no-change : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks (& no-change-blocks))]
+    [used-no-change : (__tl_dyn-array i32) (opt.opt-used-array-new 8)]
+    [in-place-no-change : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks-in-place
+        no-change-blocks
+        (&mut used-no-change))]
+    (test.assert-i64-eq
+      (c361-instr-slots-ptr (& no-fold-out))
+      no-fold-ptr
+      "fold-branches-instr-seq returns original slots unchanged when no branch folds")
+    (test.assert-true
+      (!= (c361-instr-slots-ptr (& fold-out)) fold-ptr)
+      "fold-branches-instr-seq copies slots on first foldable branch")
+    (test.assert-true
+      (match (& fold-orig-ref)
+        [(Branch (Bool true) _ _) true]
+        [_ false])
+      "fold-branches-instr-seq leaves original input unmutated")
+    (test.assert-true
+      (match (ir.compiler-ir-instr-seq-borrow fold-out 1)
+        [(Jump target) (= target (ir.compiler-ir-label "left"))]
+        [_ false])
+      "fold-branches-instr-seq folds constant branch to Jump")
+    (test.assert-i64-eq
+      (c361-instr-slots-ptr (& cleaned-join))
+      no-change-join-ptr
+      "clean-instr-seq keeps original slots when phi needs no clean")
+    (test.assert-i64-eq
+      (c361-block-instr-slots-ptr (& simplified-no-change) 3)
+      no-change-join-ptr
+      "simplify-blocks keeps original block instruction slots when nothing folds or cleans")
+    (test.assert-i64-eq
+      (c361-block-list-slots-ptr (& in-place-no-change))
+      no-change-ptr
+      "simplify-blocks-in-place keeps outer block-list when all reachable and no phi cleans")
+    (test.assert-i64-eq
+      (cast (array-ref used-no-change 0) : i64)
+      3
+      "simplify-blocks-in-place preserves exact used count for %0 on no-change path")
+    (test.assert-i64-eq
+      (cast (array-ref used-no-change 3) : i64)
+      1
+      "simplify-blocks-in-place preserves exact used count for %3 on no-change path"))
+  ;; Unreachable block with no phi clean: compacts block descriptors without
+  ;; cloning kept block instruction slots, and excludes dropped block uses.
+  (let
+    [with-dead : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = add %0, 1 : i64
+           return %1
+         dead:
+           %2 = add %0, 9 : i64
+           return %2")]
+    [entry-ptr : i64 (c361-block-instr-slots-ptr (& with-dead) 0)]
+    [used-dead : (__tl_dyn-array i32) (opt.opt-used-array-new 8)]
+    [out-dead : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks-in-place with-dead (&mut used-dead))]
+    (test.assert-i64-eq
+      (ir.compiler-ir-block-list-count (& out-dead))
+      1
+      "unreachable block compacted out")
+    (test.assert-i64-eq
+      (c361-block-instr-slots-ptr (& out-dead) 0)
+      entry-ptr
+      "kept block instruction slots not cloned when no phi clean is needed")
+    (test.assert-i64-eq
+      (cast (array-ref used-dead 0) : i64)
+      1
+      "used count excludes dropped unreachable block")))
+
+(test
+  c361-cfg-clean-phi-to-mov-hoist-invariant
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           branch %0, left, right
+         left:
+           %1 = add %0, 1 : i64
+           jump join
+         right:
+           %2 = add %0, 2 : i64
+           jump join
+         join:
+           %10 = phi [%1, left], [%2, right] : i64
+           %11 = phi [%0, left], [%0, right] : i64
+           %12 = phi [%2, left], [%1, right] : i64
+           %13 = add %10, %11 : i64
+           %14 = add %13, %12 : i64
+           return %14")]
+    [left-ptr : i64 (c361-block-instr-slots-ptr (& blocks) 1)]
+    [join-ptr : i64 (c361-block-instr-slots-ptr (& blocks) 3)]
+    [orig-join : ir.CompilerIrBlock
+      (match (& blocks)
+        [(Array orig-seq) (ir.compiler-ir-block-seq-ref orig-seq 3)])]
+    [used : (__tl_dyn-array i32) (opt.opt-used-array-new 16)]
+    [out : ir.CompilerIrBlockList
+      (opt.opt-cfg-simplify-blocks-in-place blocks (&mut used))]
+    ;; Untouched blocks keep their original instruction slots; join gets a fresh
+    ;; COW copy with surviving phis hoisted before the folded Mov.
+    (test.assert-i64-eq
+      (c361-block-instr-slots-ptr (& out) 1)
+      left-ptr
+      "untouched sibling block keeps original instruction slots when another block cleans")
+    (test.assert-true
+      (!= (c361-block-instr-slots-ptr (& out) 3) join-ptr)
+      "cleaned join block allocates COW instruction slots")
+    (match (& orig-join)
+      [(Block _ orig-instrs)
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow orig-instrs 1)
+            [(Phi 11 _ _) true]
+            [_ false])
+          "original join block remains unmutated")])
+    (match (& out)
+      [(Array out-seq)
+        (match (ir.compiler-ir-block-seq-borrow out-seq 3)
+          [(Block _ out-instrs)
+            (test.assert-true
+              (match (ir.compiler-ir-instr-seq-borrow out-instrs 0)
+                [(Phi 10 _ _) true]
+                [_ false])
+              "first surviving phi stays at index 0")
+            (test.assert-true
+              (match (ir.compiler-ir-instr-seq-borrow out-instrs 1)
+                [(Phi 12 _ _) true]
+                [_ false])
+              "later surviving phi is hoisted above folded Mov")
+            (test.assert-true
+              (match (ir.compiler-ir-instr-seq-borrow out-instrs 2)
+                [(Mov 11 (Var 0) _) true]
+                [_ false])
+              "folded uniform phi becomes Mov after contiguous phi prefix")])])
+    (test.assert-i64-eq
+      (cast (array-ref used 0) : i64)
+      4
+      "post-clean used count reflects Mov %0 instead of two phi inputs")))
+
+(test
+  c361-cfg-index-packed-label-map-duplicates-and-range-guard
+  (let
+    [ret-instrs : ir.CompilerIrInstrSeq (irt.instrs "return 0")]
+    [b : ir.CompilerIrBlockBuilder (ir.compiler-ir-block-builder-new)]
+    [max-packed : i64 4294967294]
+    [first-wide : i64 4294967295]
+    [wrap-zero : i64 4294967296]
+    [wrap-one : i64 4294967297]
+    [max-i64 : i64 9223372036854775807]
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        0
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        1
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        max-packed
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        first-wide
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        wrap-zero
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        wrap-one
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        -5
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        max-i64
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (let
+      [blocks : ir.CompilerIrBlockList (ir.compiler-ir-block-builder-to-list b)]
+      [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
+      (test.assert-true
+        (opt.opt-cfg-index-labels-unique? (& index))
+        "distinct packable and out-of-32bit-range labels are unique")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) 0)
+          [(Some id) id]
+          [(None) -1])
+        0
+        "label 0 resolves to id 0")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) 1)
+          [(Some id) id]
+          [(None) -1])
+        1
+        "label 1 resolves to id 1")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) max-packed)
+          [(Some id) id]
+          [(None) -1])
+        2
+        "max packable label 2^32-2 resolves cleanly")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) first-wide)
+          [(Some id) id]
+          [(None) -1])
+        3
+        "first fallback label 2^32-1 resolves cleanly")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) wrap-zero)
+          [(Some id) id]
+          [(None) -1])
+        4
+        "2^32 does not collide with label 0")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) wrap-one)
+          [(Some id) id]
+          [(None) -1])
+        5
+        "2^32+1 does not collide with label 1")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) -5)
+          [(Some id) id]
+          [(None) -1])
+        6
+        "negative label resolves cleanly via fallback")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) max-i64)
+          [(Some id) id]
+          [(None) -1])
+        7
+        "i64 max label resolves cleanly via fallback")
+      (test.assert-true
+        (match (opt.opt-cfg-index-id (& index) -1)
+          [(None) true]
+          [(Some _) false])
+        "missing negative label returns None")
+      (test.assert-true
+        (match (opt.opt-cfg-index-id (& index) (+ wrap-one 1))
+          [(None) true]
+          [(Some _) false])
+        "missing wide label returns None")))
+  ;; Duplicate labels (both packed and fallback) set labels-unique=false and
+  ;; preserve first-occurrence lookup semantics.
+  (let
+    [ret-instrs : ir.CompilerIrInstrSeq (irt.instrs "return 0")]
+    [b : ir.CompilerIrBlockBuilder (ir.compiler-ir-block-builder-new)]
+    [wide : i64 4294967296]
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        -5
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        42
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        wide
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        42
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        wide
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (ir.compiler-ir-block-builder-push!
+      (&mut b)
+      (ir.CompilerIrBlock.Block
+        -5
+        (ir.clone-compiler-ir-instr-seq (& ret-instrs))))
+    (let
+      [blocks : ir.CompilerIrBlockList (ir.compiler-ir-block-builder-to-list b)]
+      [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
+      (test.assert-true
+        (not (opt.opt-cfg-index-labels-unique? (& index)))
+        "duplicate labels set labels-unique=false")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) -5)
+          [(Some id) id]
+          [(None) -1])
+        0
+        "duplicate negative label resolves to first occurrence")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) 42)
+          [(Some id) id]
+          [(None) -1])
+        1
+        "duplicate packed label resolves to first occurrence")
+      (test.assert-i64-eq
+        (match (opt.opt-cfg-index-id (& index) wide)
+          [(Some id) id]
+          [(None) -1])
+        2
+        "duplicate wide label resolves to first occurrence"))))
+
+(test
+  c361-cfg-index-switch-and-fallthrough-csr-parity
+  ;; Large switch (>= 16 cases with duplicates and default-matching case) in
+  ;; both full-scan and tail-only modes preserves default-then-case order.
+  (let
+    [case-builder : ir.CompilerIrSwitchCaseBuilder
+      (ir.compiler-ir-switch-case-builder-with-capacity 20)]
+    [blk-builder : ir.CompilerIrBlockBuilder
+      (ir.compiler-ir-block-builder-with-capacity 10)]
+    [ret-instrs : ir.CompilerIrInstrSeq (irt.instrs "return 0")]
+    (for [k (iterator.range 0 20)]
+      (ir.compiler-ir-switch-case-builder-push!
+        (&mut case-builder)
+        (ir.CompilerIrSwitchCase.Case k (+ 100 (% k 5)))))
+    (let
+      [cases : ir.CompilerIrSwitchCaseSeq
+        (ir.compiler-ir-switch-case-builder-to-seq case-builder)]
+      [sw-slots : (__tl_dyn-array ir.CompilerIrInstr)
+        (__tl_make-array ir.CompilerIrInstr 1)]
+      (set!
+        (array-ref sw-slots 0)
+        (ir.CompilerIrInstr.Switch (ir.CompilerIrValue.Var 0) 0 cases 102))
+      (ir.compiler-ir-block-builder-push!
+        (&mut blk-builder)
+        (ir.CompilerIrBlock.Block 10 (ir.CompilerIrInstrSeq sw-slots 1)))
+      (for [t (iterator.range 0 5)]
+        (ir.compiler-ir-block-builder-push!
+          (&mut blk-builder)
+          (ir.CompilerIrBlock.Block
+            (+ 100 t)
+            (ir.clone-compiler-ir-instr-seq (& ret-instrs)))))
+      (let
+        [blocks : ir.CompilerIrBlockList
+          (ir.compiler-ir-block-builder-to-list blk-builder)]
+        [full : opt.OptCfgIndex (opt.opt-cfg-index-build (& blocks))]
+        [tail : opt.OptCfgIndex (opt.opt-cfg-index-build-tail-only (& blocks))]
+        ;; Expected order: default=102 (id 3), then 100 (1), 101 (2), 103 (4), 104 (5).
+        (test.assert-i64-eq
+          (cast (array-ref full.succs.offsets 1) : i64)
+          5
+          "large switch deduplicates 20 cases + default to 5 unique edges")
+        (test.assert-i64-eq
+          (cast (array-ref full.succs.edges 0) : i64)
+          3
+          "switch CSR puts default label first")
+        (test.assert-i64-eq
+          (cast (array-ref full.succs.edges 1) : i64)
+          1
+          "switch CSR keeps first-occurrence case order (100)")
+        (test.assert-i64-eq
+          (cast (array-ref full.succs.edges 2) : i64)
+          2
+          "switch CSR keeps first-occurrence case order (101)")
+        (test.assert-i64-eq
+          (cast (array-ref full.succs.edges 3) : i64)
+          4
+          "switch CSR skips duplicate default (102) and takes 103")
+        (test.assert-i64-eq
+          (cast (array-ref full.succs.edges 4) : i64)
+          5
+          "switch CSR keeps 104 last")
+        (test.assert-i64-eq
+          (cast (array-ref tail.succs.offsets 1) : i64)
+          5
+          "tail-only switch CSR has identical edge count")
+        (for [e (iterator.range 0 5)]
+          (test.assert-i64-eq
+            (cast (array-ref tail.succs.edges e) : i64)
+            (cast (array-ref full.succs.edges e) : i64)
+            "tail-only switch CSR matches full-scan edge order")))))
+  ;; Mid-block terminator followed by non-terminator still falls through to
+  ;; next-label (matching opt-cfg-instr-seq-can-fallthrough?) and records
+  ;; post-terminator-block.
+  (let
+    [malformed : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump target
+           %1 = mov 1 : i64
+         next:
+           return 2
+         target:
+           return 3")]
+    [index : opt.OptCfgIndex (opt.opt-cfg-index-build (& malformed))]
+    (test.assert-true
+      (> (array-ref index.post-terminator-state 0) 0)
+      "mid-block terminator records post-terminator-block")
+    (test.assert-i64-eq
+      (cast (array-ref index.succs.offsets 1) : i64)
+      2
+      "mid-block jump followed by non-terminator keeps both jump and fallthrough edges")
+    (test.assert-i64-eq
+      (cast (array-ref index.succs.edges 0) : i64)
+      2
+      "explicit jump target recorded first")
+    (test.assert-i64-eq
+      (cast (array-ref index.succs.edges 1) : i64)
+      1
+      "fallthrough to next block recorded when last instr is non-terminator")))
+
+(define (c361-first-block-instr-at
+  [func : (& ir.CompilerIrFunction)]
+  [slot : i64]) : ir.CompilerIrInstr
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(Array seq)
+          (match (ir.compiler-ir-block-seq-borrow seq 0)
+            [(Block _ instrs) (ir.compiler-ir-instr-seq-ref instrs slot)])])]))
+
+(define (c361-first-block-instr-count [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(Array seq)
+          (match (ir.compiler-ir-block-seq-borrow seq 0)
+            [(Block _ instrs) instrs.len])])]))
+
+(test
+  c361-level1-dce-fusion-preserves-borrowed-input-slots
+  ;; `opt-cfg-simplify-blocks-in-place` returns untouched blocks sharing the
+  ;; caller's borrowed `(& func)` instruction slots. Level-1 DCE (both `Copy`
+  ;; and `Escape` modes) and fixpoint DCE must emit fused instructions into
+  ;; fresh output slots without mutating `(& func)` in place.
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [tsb : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; 1) Compare + UnOp Not fusion: slots[1] must remain UnOp Not.
+    (let
+      [not-func : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "c361_dce_not_cow")
+          (irt.params "a=%0:i64, b=%1:i64")
+          (Bool)
+          4
+          (irt.blocks
+            "entry:
+               %2 = lt %0, %1 : i64
+               %3 = not %2 : bool
+               return %3")
+          Ordinary
+          false)]
+      [not-before : String (opt-test-render-func (& not-func))]
+      [not-copy : ir.CompilerIrFunction
+        (opt.optimize-function-level1-with-summaries
+          pools
+          tsb
+          (& not-func)
+          (opt.opt-program-summaries-empty))]
+      [not-scratch : i64 (arena.tl_arena_make)]
+      [not-summaries : opt.OptProgramSummaries
+        (opt.opt-program-summaries-empty)]
+      [not-escape : ir.CompilerIrFunction
+        (opt.optimize-function-level1-escaping-with-summaries
+          pools
+          tsb
+          (& not-func)
+          not-scratch
+          (& not-summaries))]
+      (unsafe
+        (arena.tl_arena_destroy not-scratch))
+      (test.assert-true
+        (match (c361-first-block-instr-at (& not-func) 1)
+          [(UnOp 3 (Not) (Var 2) _) true]
+          [_ false])
+        "borrowed input slots[1] must stay UnOp Not after level1 Copy and Escape DCE")
+      (test.assert-true
+        (string.eq (opt-test-render-func (& not-func)) not-before)
+        "borrowed input function render must be unchanged after level1 Not fusion")
+      (test.assert-i64-eq
+        (c361-first-block-instr-count (& not-copy))
+        2
+        "level1 Copy DCE must fuse lt+not and drop dead lt")
+      (test.assert-true
+        (match (c361-first-block-instr-at (& not-copy) 0)
+          [(BinOp 3 (Ge) (Var 0) (Var 1) _) true]
+          [_ false])
+        "level1 Copy DCE output must contain fused Ge")
+      (test.assert-true
+        (opt.opt-function-eq tsb (& not-copy) (& not-escape))
+        "level1 Escape DCE output must match Copy DCE output for Not fusion")
+      (match (& not-func)
+        [(Function _ _ _ frame blocks _ _)
+          (let
+            [fixed : ir.CompilerIrBlockList
+              (opt.opt-dce-block-list-array-fixpoint frame blocks 4)]
+            (test.assert-true
+              (match (c361-first-block-instr-at (& not-func) 1)
+                [(UnOp 3 (Not) (Var 2) _) true]
+                [_ false])
+              "fixpoint DCE probe+copy must leave borrowed input slots[1] as UnOp Not")
+            (test.assert-i64-eq
+              (ir.compiler-ir-block-list-instruction-count (& fixed))
+              2
+              "fixpoint DCE must still fuse lt+not into fresh output"))]))
+    ;; 2) BitAnd + Eq 0 fusion: slots[1] must remain BinOp Eq.
+    (let
+      [bit-func : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "c361_dce_bitand_cow")
+          (irt.params "x=%0:i64")
+          (Bool)
+          3
+          (irt.blocks
+            "entry:
+               %1 = bit_and %0, 8 : i64
+               %2 = eq %1, 0 : i64
+               return %2")
+          Ordinary
+          false)]
+      [bit-before : String (opt-test-render-func (& bit-func))]
+      [bit-copy : ir.CompilerIrFunction
+        (opt.optimize-function-level1-with-summaries
+          pools
+          tsb
+          (& bit-func)
+          (opt.opt-program-summaries-empty))]
+      [bit-scratch : i64 (arena.tl_arena_make)]
+      [bit-summaries : opt.OptProgramSummaries
+        (opt.opt-program-summaries-empty)]
+      [bit-escape : ir.CompilerIrFunction
+        (opt.optimize-function-level1-escaping-with-summaries
+          pools
+          tsb
+          (& bit-func)
+          bit-scratch
+          (& bit-summaries))]
+      (unsafe
+        (arena.tl_arena_destroy bit-scratch))
+      (test.assert-true
+        (match (c361-first-block-instr-at (& bit-func) 1)
+          [(BinOp 2 (Eq) (Var 1) (I64 0) _) true]
+          [_ false])
+        "borrowed input slots[1] must stay BinOp Eq after level1 BitTestEq fusion")
+      (test.assert-true
+        (string.eq (opt-test-render-func (& bit-func)) bit-before)
+        "borrowed input function render must be unchanged after level1 BitTestEq fusion")
+      (test.assert-i64-eq
+        (c361-first-block-instr-count (& bit-copy))
+        2
+        "level1 Copy DCE must fuse bit_and+eq into BitTestEq")
+      (test.assert-true
+        (match (c361-first-block-instr-at (& bit-copy) 0)
+          [(BinOp 2 (BitTestEq) (Var 0) (I64 8) _) true]
+          [_ false])
+        "level1 Copy DCE output must contain fused BitTestEq")
+      (test.assert-true
+        (opt.opt-function-eq tsb (& bit-copy) (& bit-escape))
+        "level1 Escape DCE output must match Copy DCE output for BitTestEq fusion"))
+    ;; 3) Shr/Shl + BitOr rotate fusion: slots[2] must remain BinOp BitOr.
+    (let
+      [rot-func : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "c361_dce_rotate_cow")
+          (irt.params "x=%0:u64")
+          (U64)
+          4
+          (irt.blocks
+            "entry:
+               %1 = shr %0, 5 : u64
+               %2 = shl %0, 59 : u64
+               %3 = bit_or %1, %2 : u64
+               return %3")
+          Ordinary
+          false)]
+      [rot-before : String (opt-test-render-func (& rot-func))]
+      [rot-copy : ir.CompilerIrFunction
+        (opt.optimize-function-level1-with-summaries
+          pools
+          tsb
+          (& rot-func)
+          (opt.opt-program-summaries-empty))]
+      [rot-scratch : i64 (arena.tl_arena_make)]
+      [rot-summaries : opt.OptProgramSummaries
+        (opt.opt-program-summaries-empty)]
+      [rot-escape : ir.CompilerIrFunction
+        (opt.optimize-function-level1-escaping-with-summaries
+          pools
+          tsb
+          (& rot-func)
+          rot-scratch
+          (& rot-summaries))]
+      (unsafe
+        (arena.tl_arena_destroy rot-scratch))
+      (test.assert-true
+        (match (c361-first-block-instr-at (& rot-func) 2)
+          [(BinOp 3 (BitOr) (Var 1) (Var 2) _) true]
+          [_ false])
+        "borrowed input slots[2] must stay BinOp BitOr after level1 Rotr fusion")
+      (test.assert-true
+        (string.eq (opt-test-render-func (& rot-func)) rot-before)
+        "borrowed input function render must be unchanged after level1 Rotr fusion")
+      (test.assert-i64-eq
+        (c361-first-block-instr-count (& rot-copy))
+        2
+        "level1 Copy DCE must fuse shr/shl+bit_or into Rotr")
+      (test.assert-true
+        (match (c361-first-block-instr-at (& rot-copy) 0)
+          [(BinOp 3 (Rotr) (Var 0) (I64 5) _) true]
+          [_ false])
+        "level1 Copy DCE output must contain fused Rotr")
+      (test.assert-true
+        (opt.opt-function-eq tsb (& rot-copy) (& rot-escape))
+        "level1 Escape DCE output must match Copy DCE output for Rotr fusion"))))
