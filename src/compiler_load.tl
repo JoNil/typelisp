@@ -1090,7 +1090,8 @@
   (load-diagnostics (__tl_dyn-array cdiag.CompilerDiagnosticList))
   ;; Programs parsed by the top-level load in progress; see
   ;; CompilerLoadParsedProgramSlot. Slot storage lives in `owner-arena`.
-  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms)))
+  (parsed-programs (__tl_dyn-array CompilerLoadParsedPrograms))
+  (lzss-dict-cache (__tl_dyn-array lzss.CompilerLzssDictCache)))
 
 ;; Per-source traversal data stays explicit without widening the hot recursive
 ;; declaration-loader call for each independently owned field.
@@ -1253,7 +1254,8 @@
         (__tl_make-array CompilerLoadPackageGraphInputs.Absent)
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
-        (__tl_make-array (compiler-load-parsed-programs-empty)))]
+        (__tl_make-array (compiler-load-parsed-programs-empty))
+        (__tl_make-array (lzss.compiler-lzss-dict-cache-empty)))]
     [cell : (__tl_dyn-array CompilerLoadSessionState) (__tl_make-array initial)]
     [address : u64
       (unsafe
@@ -4502,6 +4504,10 @@
   [state : (& state CompilerLoadSessionState)]) : unit
   (compiler-load-session-state-parsed-programs-clear! state)
   (owned_view.compiler-owned-cell-set!
+    state.lzss-dict-cache
+    0
+    (lzss.compiler-lzss-dict-cache-empty))
+  (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.resolved-embedded
     0
     (compiler-load-no-stdlib-roots))
@@ -7459,11 +7465,14 @@
   [pools : ast.AstNodePoolContext]
   [name : i64]
   [contents : (& str)]
-  [history : (& str)]) : ast.AstDecl
+  [history : (& str)]
+  [cache : (& (__tl_dyn-array lzss.CompilerLzssDictCache))]) : ast.AstDecl
   (compiler-load-include-bin-def-with-pools
     pools
     name
-    (lzss.compiler-lzss-encode history contents)))
+    (if (string.eq history "")
+      (lzss.compiler-lzss-encode history contents)
+      (lzss.compiler-lzss-encode-cached cache history contents))))
 
 (define (compiler-load-include-def-with-pools
   [kind : CompilerLoadIncludeKind]
@@ -7514,7 +7523,8 @@
           pools
           name
           (& contents)
-          history)]
+          history
+          (& compiler-load-active-session-state.lzss-dict-cache))]
       [(Binary) (compiler-load-include-bin-def-with-pools pools name contents)])))
 
 (define (compiler-load-include-site-diagnostic
