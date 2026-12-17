@@ -3430,6 +3430,64 @@
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
 
+(test
+  lsp-frame-comptime-repeated-edits-do-not-leak-owners
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri "src/tests/ctfe_edit_leak.tl")]
+    [root : i64 (arena.tl_arena_current)]
+    [floor : (Array i64 8) (make-array i64 8)]
+    [source : String
+      "(define a : i64 (comptime (let [x (+ 1 (shr (bit-not 0) (ann 3 : u8)))] (cast (+ x (comptime (+ (let [y 2] y) 3))) : i64))))\n(define (main) : i64 a)"]
+    (for [version (iterator.range 1 9)]
+      (in-arena
+        transport
+        (lsp-test-install-message
+          (&
+            (lsp-test-document-event
+              (if (= version 1)
+                "textDocument/didOpen"
+                "textDocument/didChange")
+              uri
+              (if (= (% version 2) 0)
+                (string.concat3-borrowed source " " "")
+                (string.copy (& source)))
+              version))
+          transport))
+      (set! state (lsp-test-next state (& roots) job))
+      (unless
+        (match (& (array-ref state.documents.slots 0).check-cache)
+          [(LspCheckCacheOk) true]
+          [_ false])
+        (io.panic "comptime edit check failed"))
+      (if (= version 2)
+        (set! floor (lsp-test-retained-owner-sizes root))
+        (when
+          (> version 2)
+          (let
+            [now (lsp-test-retained-owner-sizes root)]
+            (for [i (iterator.range 0 (array-length floor))]
+              (unless
+                (= (array-ref floor i) (array-ref now i))
+                (io.print-format
+                  "owner {} at version {}: {} -> {}\n"
+                  i
+                  version
+                  (array-ref floor i)
+                  (array-ref now i))
+                (io.panic "comptime edit leaked retained owner arena")))))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
 ;; LSP lint diagnostics use the CLI's effective policy decision (#7334).
 (cfg
   test
