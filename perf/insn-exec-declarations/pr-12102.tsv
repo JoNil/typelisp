@@ -1,0 +1,1 @@
+benchmark/typelisp/array_sum	+38000	warm -O2 loop admission to typed MIR: fill's unrolled loop rematerializes wide constants per use (+37,495 Ir measured vs main); legacy loop constant hoist port deferred (state/cache/c359/hoist/)
